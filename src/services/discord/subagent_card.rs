@@ -79,7 +79,7 @@ enum Event {
     End {
         tool: Option<String>,
         agent: Option<String>,
-        notice: Option<String>,
+        notice_uuid: Option<String>,
         at: DateTime<Utc>,
         success: bool,
         summary: Option<SubagentSummary>,
@@ -141,7 +141,7 @@ fn record_events(row: &Value, at: DateTime<Utc>, events: &mut Vec<Event>) {
                 } => events.push(Event::End {
                     tool: Some(tool),
                     agent,
-                    notice: None,
+                    notice_uuid: None,
                     at,
                     success,
                     summary,
@@ -197,7 +197,10 @@ fn record_events(row: &Value, at: DateTime<Utc>, events: &mut Vec<Event>) {
         events.push(Event::End {
             tool: note.tool_use_id,
             agent: note.task_id,
-            notice: Some(text.to_owned()),
+            notice_uuid: row["uuid"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned),
             at,
             success: !notification_is_error(&status),
             summary: Some(SubagentSummary {
@@ -218,7 +221,7 @@ pub(super) struct Tail {
     token_hash: Option<String>,
     invocations: HashMap<String, String>,
     agents: HashMap<String, Agent>,
-    notices: HashSet<String>,
+    completed_notice_ids: HashSet<String>,
 }
 
 #[derive(Default)]
@@ -227,7 +230,6 @@ struct Agent {
     thread: ThreadBinding,
     running: Option<Running>,
     launch: String,
-    rollout_notices: Vec<bool>,
 }
 
 struct Running {
@@ -311,7 +313,6 @@ impl Tail {
                     }
                     if !resumed || child.launch.is_empty() {
                         child.launch.clone_from(&tool);
-                        child.rollout_notices.clear();
                     }
                     child.running = Some(Running {
                         tool: tool.clone(),
@@ -328,7 +329,7 @@ impl Tail {
             Event::End {
                 tool,
                 agent,
-                notice,
+                notice_uuid,
                 at,
                 success,
                 summary,
@@ -342,38 +343,26 @@ impl Tail {
                 else {
                     return Ok(());
                 };
-                if notice
-                    .as_ref()
-                    .is_some_and(|text| self.notices.contains(text))
-                {
+                let Some(run) = &child.running else {
                     return Ok(());
-                }
-                let exact = child
-                    .running
-                    .as_ref()
-                    .is_some_and(|run| tool.as_ref() == Some(&run.tool));
+                };
+                // A resumed run can receive a notice naming the original launch.
+                // Its timestamp still has to fall within the current run.
+                let exact = tool.as_ref() == Some(&run.tool);
                 let legacy =
-                    notice.is_some() && tool.as_ref().is_none_or(|tool| *tool == child.launch);
-                // A rollout can beat its parent notice. Reconcile that notice once
-                // before treating a reused launch ID as evidence for the resumed run.
-                if legacy
-                    && !exact
-                    && let Some(index) = child
-                        .rollout_notices
-                        .iter()
-                        .position(|status| *status == success)
+                    notice_uuid.is_some() && tool.as_ref().is_none_or(|tool| *tool == child.launch);
+                if at < run.started
+                    || !(exact || legacy)
+                    || notice_uuid
+                        .as_ref()
+                        .is_some_and(|id| self.completed_notice_ids.contains(id))
                 {
-                    child.rollout_notices.remove(index);
-                    self.notices.extend(notice);
-                    return Ok(());
-                }
-                if !(exact || legacy) || child.running.as_ref().is_none_or(|run| at < run.started) {
                     return Ok(());
                 }
                 child
                     .finish(http, terminal_status(success), summary)
                     .await?;
-                self.notices.extend(notice);
+                self.completed_notice_ids.extend(notice_uuid);
             }
         }
         Ok(())
@@ -409,9 +398,7 @@ impl Agent {
         let Some(success) = status else {
             return Ok(());
         };
-        self.finish(http, terminal_status(success), None).await?;
-        self.rollout_notices.push(success);
-        Ok(())
+        self.finish(http, terminal_status(success), None).await
     }
 
     async fn finish(
