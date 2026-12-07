@@ -21,8 +21,58 @@ env:
   POSTGRES_SERVICE_IMAGE: ${{ vars.AGENTDESK_POSTGRES_SERVICE_IMAGE }}
 
 jobs:
+  reuse_pr_sweep:
+    name: Find a full PR sweep for the main tree
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      reused: ${{ steps.lookup.outputs.matched == 'true' && steps.publish.outcome == 'success' && steps.publish.outputs.artifact-id != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        id: checkout
+        continue-on-error: true
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the sweep against the landed tree
+        id: lookup
+        if: steps.checkout.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          BASH_ENV: /dev/null
+          GH_TOKEN: ${{ github.token }}
+        run: timeout 75s python3 scripts/ci/reuse_pr_sweep.py main
+      - name: Check landed user feature map
+        id: landed_map
+        if: steps.lookup.outcome == 'success' && steps.lookup.outputs.matched == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --disable-pip-version-check --break-system-packages pyyaml
+          python3 scripts/generate_user_feature_map.py --check --base-ref HEAD
+      - name: Publish reused baseline and timings
+        id: publish
+        if: steps.landed_map.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: nextest-reused
+          path: ${{ runner.temp }}/nextest-reused
+          if-no-files-found: error
+          retention-days: 14
+
   # The full nextest sweep also supplies timing data to CI PR.
   rust_build:
+    needs: reuse_pr_sweep
+    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Rust tests build and plan
     runs-on: >-
       ${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' &&
@@ -334,8 +384,31 @@ jobs:
           python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
           python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
             --json-out "$NEXTEST_DIR/compare.json"
+      - name: Bind reusable evidence to the checkout
+        id: sweep_proof
+        if: github.run_attempt == 1 && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        run: python3 scripts/ci/reuse_pr_sweep.py record
+      - name: Upload reusable sweep evidence
+        id: sweep_upload
+        if: steps.sweep_proof.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: nextest-reuse-${{ steps.sweep_proof.outputs.tree }}
+          path: |
+            ${{ runner.temp }}/nextest/plan/plan.json
+            ${{ runner.temp }}/nextest-results
+          if-no-files-found: error
+          retention-days: 7
+      - name: Confirm reusable sweep publication
+        if: steps.sweep_upload.outcome == 'success' && steps.sweep_upload.outputs.artifact-id != ''
+        run: echo 'Reusable sweep evidence published'
 
   lint:
+    needs: reuse_pr_sweep
+    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main lint and non-lib tests
     runs-on: ubuntu-latest
     env:
@@ -457,6 +530,8 @@ jobs:
           retention-days: 7
 
   test_non_lib:
+    needs: reuse_pr_sweep
+    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main non-lib tests
     runs-on: >-
       ${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' &&
@@ -550,6 +625,8 @@ jobs:
           retention-days: 7
 
   scripts:
+    needs: reuse_pr_sweep
+    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     # Distinct from the protected PR `Script checks` context. Main-push CI
     # cannot enforce pre-merge anti-growth after a commit has already landed.
     # Each job runs one ci-script-checks.sh shard, as in ci-pr.yml; only this
@@ -661,6 +738,8 @@ jobs:
           retention-days: 7
 
   scripts_guards:
+    needs: reuse_pr_sweep
+    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (guards)
     runs-on: ubuntu-latest
     steps:
@@ -691,6 +770,8 @@ jobs:
           SCRIPT_CHECK_SHARD: guards
 
   scripts_census:
+    needs: reuse_pr_sweep
+    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (census)
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -722,6 +803,8 @@ jobs:
           SCRIPT_CHECK_SHARD: census
 
   scripts_contracts:
+    needs: reuse_pr_sweep
+    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (contracts)
     runs-on: ubuntu-latest
     steps:
@@ -772,6 +855,8 @@ jobs:
         run: python3 scripts/generate_user_feature_map.py --check --base-ref HEAD
 
   scripts_contracts2:
+    needs: reuse_pr_sweep
+    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (contracts2)
     runs-on: ubuntu-latest
     steps:

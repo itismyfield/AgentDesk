@@ -37,6 +37,7 @@ SKIPPED_WHEN_COMMENT_ONLY = (
     "rust_build",
     "base_compare",
     "rust_tests",
+    "test_non_lib",
     "lint",
     "relay_authority_mutations",
     "pg15_owner_proof",
@@ -45,7 +46,7 @@ SKIPPED_WHEN_COMMENT_ONLY = (
 )
 KEPT_WHEN_COMMENT_ONLY = ("scripts", "scripts_guards", "scripts_census", "scripts_contracts",
                           "scripts_contracts2", "test_evidence")
-KEPT_FOR_INCLUDED_RUST = {"rust_build", "base_compare", "rust_tests", "lint",
+KEPT_FOR_INCLUDED_RUST = {"rust_build", "base_compare", "rust_tests", "test_non_lib", "lint",
                           "relay_authority_mutations", "pg15_owner_proof"}
 REQUIRED_CONTEXTS = (
     "Lint",
@@ -619,6 +620,9 @@ def evaluate(expr: str, lookup) -> object:
     whole = re.fullmatch(r"\$\{\{(.*)\}\}", expr, re.S)
     if whole:
         expr = whole.group(1).strip()
+    cache_guard = re.search(r" && (needs\.changes\.outputs\.sweep_cache (?:!= 'full'|== ''))", expr)
+    if cache_guard:
+        return truthy(evaluate(cache_guard[1], lookup)) and evaluate(expr.replace(cache_guard[0], "", 1), lookup)
     guarded_needs = re.search(r"\b[A-Za-z_][\w]*\s*\(", expr) and re.search(r"\bneeds\.", expr)
     if guarded_needs and expr not in PR_SCOPE_CONDITIONS:
         return cancelled_path_gate(expr, lookup)
@@ -736,8 +740,9 @@ class WorkflowSimulation:
             "filter": filters,
             "comment_only": {k: v for k, v in gate_outputs.items() if v is not None},
             "landing_platform": {"deferred": landing_platform_deferred},
+            "sweep_cache": {"mode": ""},
         }
-        outcomes = {"filter": "success", "comment_only": gate_outcome}
+        outcomes = {"filter": "success", "comment_only": gate_outcome, "sweep_cache": "skipped", "reused_cap": "skipped"}
 
         def step_lookup(name: str) -> object:
             parts = name.split(".")
@@ -746,6 +751,8 @@ class WorkflowSimulation:
             _steps, step, _outputs, key = parts
             return steps[step].get(key, "")
 
+        policy = next(step for step in self.jobs["changes"]["steps"] if step.get("id") == "sweep_policy")
+        steps["sweep_policy"] = {"rust_tests": render(policy["env"]["RUST_TESTS"], step_lookup)}
         self.changes = {key: render(value, step_lookup) for key, value in self.jobs["changes"]["outputs"].items()}
         self.results = {"changes": "success"}
         forced = forced or {}
@@ -805,7 +812,7 @@ HEAVY_RAW = outputs(
 )
 OVERRIDDEN = {"high_risk_recovery": "high_risk_recovery", "cross_os_rust": "cross_os_rust",
               "rust_build": "rust_or_policy", "rust_tests": "rust_or_policy"}
-N_JOBS = ("rust_build", "base_compare", "rust_tests", "test_evidence")
+N_JOBS = ("rust_build", "base_compare", "rust_tests", "test_non_lib", "test_evidence")
 # The contexts each upstream job decides, written here independently of the judge's table.
 CONTEXTS_OF = {
     **{job: set(REQUIRED_CONTEXTS) for job in N_JOBS},
