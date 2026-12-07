@@ -37,6 +37,14 @@ runs:
     - name: Require ripgrep
       shell: bash
       run: rg --version
+    - name: Ensure tmux for test fixtures
+      if: runner.environment == 'github-hosted'
+      shell: bash
+      run: |
+        if ! command -v tmux >/dev/null; then
+          sudo apt-get update
+          sudo apt-get install -y tmux
+        fi
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@master
       with:
