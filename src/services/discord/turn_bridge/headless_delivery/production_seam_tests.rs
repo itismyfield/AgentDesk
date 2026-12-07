@@ -499,6 +499,7 @@ async fn scheduled_routine_final_respects_secretary_quiet_hours_pg() {
     use crate::services::discord::outbound::notification_policy as policy;
     use crate::services::discord::routine_presentation::RoutinePresentation;
     use crate::services::discord::shared_state::test_rest;
+    use crate::services::discord::turn_bridge::enqueue_headless_turn_row_for_test;
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use adk_engine::services::routines::store::{NewRoutine, RoutineStore};
     use chrono::{Duration, FixedOffset, TimeZone, Utc};
