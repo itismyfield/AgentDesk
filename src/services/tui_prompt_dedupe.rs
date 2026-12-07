@@ -344,8 +344,6 @@ mod state;
 pub mod terminal_custody;
 
 pub use session_rotation::*;
-#[cfg(test)]
-pub(crate) use shadow_peek::hold_binding_peek_lock_for_tests;
 pub use shadow_peek::peek_tmux_runtime_binding;
 
 pub(crate) use extract::is_discord_relayed_user_prompt;

@@ -44,6 +44,16 @@ pub(super) struct TmuxObservationBudget {
     runtime: HealthProbeRuntime,
 }
 
+#[cfg(unix)]
+impl TmuxObservationBudget {
+    pub(super) fn with_remaining(&self, remaining: std::time::Duration) -> Self {
+        Self {
+            remaining,
+            runtime: self.runtime.clone(),
+        }
+    }
+}
+
 /// What a caller could establish about the execution owner behind a channel.
 ///
 /// Three-valued on purpose (#5942), and three-valued all the way DOWN — which
@@ -270,6 +280,8 @@ pub(super) struct SessionEnrichment {
     pub watcher_output_path: Option<String>,
     pub tmux_session: Option<String>,
     pub inflight_state_present: bool,
+    #[cfg(unix)]
+    pub inflight_absence_confirmed: bool,
     pub tmux_session_mismatch: bool,
     pub last_relay_offset: u64,
     pub last_relay_ts_ms: i64,
@@ -300,8 +312,11 @@ impl SessionEnrichment {
         // look freshly advanced. The parsed value is identical either way:
         // `parse_inflight_state_content` still resolves `finalizer_turn_id`
         // in memory, only the write is dropped.
-        let inflight = provider_kind
-            .and_then(|pk| discord::inflight::load_inflight_state_read_only(pk, channel.get()));
+        let inflight_read = provider_kind
+            .map(|pk| discord::inflight::load_inflight_state_read_only_result(pk, channel.get()));
+        #[cfg(unix)]
+        let inflight_absence_confirmed = matches!(&inflight_read, Some(Ok(None)));
+        let inflight = inflight_read.and_then(Result::ok).flatten();
         let inflight_tmux_session = inflight
             .as_ref()
             .and_then(|state| state.tmux_session_name.clone());
@@ -408,6 +423,8 @@ impl SessionEnrichment {
             watcher_output_path,
             tmux_session,
             inflight_state_present,
+            #[cfg(unix)]
+            inflight_absence_confirmed,
             tmux_session_mismatch,
             last_relay_offset,
             last_relay_ts_ms,
