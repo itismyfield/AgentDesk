@@ -1148,7 +1148,7 @@ mod tui_completion_gate_tests {
     #[test]
     fn process_backend_skips_the_gate() {
         assert!(!should_gate_completion_for_tui_quiescence(
-            Some(RuntimeHandoffKind::ProcessBackend),
+            Some(RuntimeHandoffKind::from_str("process_backend").unwrap()),
             false,
             None,
         ));
@@ -1314,9 +1314,9 @@ mod active_bridge_turn_guard_tests {
 
         let mut state = InflightTurnState::new(
             ProviderKind::Codex,
-            1_479_671_301_387_059_200,
+            900_000_000_008_476_101,
             Some("adk-cdx".to_string()),
-            343_742_347_365_974_026,
+            900_000_000_008_476_102,
             1_520_972_895_491_325_952,
             1_520_975_526_431_424_663,
             "deploy release".to_string(),

@@ -47,17 +47,20 @@ const LIVE_QUEUED_MARKER_STATE_VERSION: u32 = 4;
 const RECENTLY_FINALIZED_TARGET_MAX: usize = 1024;
 const RECENTLY_FINALIZED_TARGET_TTL: time::Duration = time::Duration::from_secs(10 * 60);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TurnViewState {
-    Queued,
-    QueuedMerged,
-    QueuedReconcile,
-    Pending,
-    Completed,
-    Failed,
-    Stopped,
-    None,
-}
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum TurnViewState {
+        Queued => "queued",
+        QueuedMerged => "queued_merged",
+        QueuedReconcile => "queued_reconcile",
+        Pending => "pending",
+        Completed => "completed",
+        Failed => "failed",
+        Stopped => "stopped",
+        None => "none",
+    }
+    fn as_str(self) -> &'static str
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TurnViewDelivery {
@@ -89,19 +92,6 @@ impl TurnViewDelivery {
 }
 
 impl TurnViewState {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Queued => "queued",
-            Self::QueuedMerged => "queued_merged",
-            Self::QueuedReconcile => "queued_reconcile",
-            Self::Pending => "pending",
-            Self::Completed => "completed",
-            Self::Failed => "failed",
-            Self::Stopped => "stopped",
-            Self::None => "none",
-        }
-    }
-
     fn from_str(value: &str) -> Option<Self> {
         match value {
             "queued" => Some(Self::Queued),
@@ -143,20 +133,16 @@ impl TurnViewState {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(in crate::services::discord) enum TurnViewTargetKind {
-    IntakeUserMessage,
-    TuiDirectBotAnchor,
-}
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub(in crate::services::discord) enum TurnViewTargetKind {
+        IntakeUserMessage => "intake_user_message",
+        TuiDirectBotAnchor => "tui_direct_bot_anchor",
+    }
+    fn as_str(self) -> &'static str
+);
 
 impl TurnViewTargetKind {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::IntakeUserMessage => "intake_user_message",
-            Self::TuiDirectBotAnchor => "tui_direct_bot_anchor",
-        }
-    }
-
     fn from_str(value: &str) -> Option<Self> {
         match value {
             "intake_user_message" => Some(Self::IntakeUserMessage),
@@ -356,6 +342,7 @@ pub struct TurnViewReconciler {
     injected: injected::Pending,
     targets: DashMap<TurnViewTarget, AppliedTarget>,
     target_locks: std::sync::Mutex<HashMap<TurnViewTarget, Arc<tokio::sync::Mutex<()>>>>,
+    intake_deferral_logs: std::sync::Mutex<HashMap<TurnViewTarget, (&'static str, time::Instant)>>,
     next_start_attempt: AtomicU64,
     // Bounded history for late notifications. Cold cleanup preserves successful
     // intake reactions when the original view can no longer be loaded.

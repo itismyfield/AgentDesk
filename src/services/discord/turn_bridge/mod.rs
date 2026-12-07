@@ -77,6 +77,7 @@ use crate::services::memory::{
 use crate::services::provider::cancel_requested;
 use output_lifecycle::BridgeOutputOwner;
 pub(super) use panel_lifecycle::record_placeholder_live_event;
+pub use panel_lifecycle::{emit_session_strategy_lifecycle, process_resumed_event};
 use panel_lifecycle::{
     ensure_active_placeholder_card, refresh_session_panel_line_from_lifecycle,
     refresh_task_panel_line_from_dispatch,
@@ -142,9 +143,7 @@ pub use tmux_runtime::{
     ChannelJudgement, ChannelStop, CommandStop, NativeStop, begin_user_stop, keeps_turn,
 };
 pub use tmux_runtime::{stop_active_turn, stop_active_turn_with_outcome, stop_approved_turn};
-pub(in crate::services::discord) use two_message_panel::{
-    two_message_should_reanchor_panel_on_rollover, two_message_status_edit_generation_is_stale,
-};
+pub(in crate::services::discord) use two_message_panel::two_message_status_edit_generation_is_stale;
 pub(super) use watcher_orphan_cleanup::{
     cleanup_or_preserve_watcher_orphan_spinner,
     should_delete_bridge_created_watcher_orphan_response,

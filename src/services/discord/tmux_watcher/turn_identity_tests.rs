@@ -665,17 +665,6 @@ fn status_panel_adopt_and_edit_gate_is_turn_aliasing_safe() {
     assert!(!gate_skips(None, 50));
 }
 
-#[test]
-fn tui_status_panel_bind_guard_mismatch_deletes_and_disowns() {
-    let decision = resolve_tui_status_panel_bind_decision(
-        crate::services::discord::inflight::StatusPanelBindOutcome::GuardMismatch,
-    );
-    assert!(decision.delete_sent_panel);
-    assert!(!decision.adopt_sent_panel);
-    // No owned id to adopt → handle left unset (safe).
-    assert_eq!(decision.owned_panel_id, None);
-}
-
 // #4370 (codex r3 #1). The re-adopted-mailbox ledger's FINISHED stamp is a
 // committed-output branch, so it must take the id==0-INCLUSIVE staleness guard.
 //

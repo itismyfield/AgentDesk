@@ -54,7 +54,7 @@ def _child(src: Path, name: str, attr: str | None, chain: tuple[str, ...], owned
 
     A file reached through `#[path]` owns its own directory (rustc's `relative:
     None`), every other non-`mod.rs` file owns `dir/<stem>/`, and each enclosing
-    inline `mod NAME {` block appends a further directory -- including for a
+    inline `mod NAME {` block appends its `#[path]` or name -- including for a
     nested `#[path]`, which is what hid `voice_barge_in/tests/` (#5834 r3 P1-1).
     """
     root = src.parent if owned or src.stem in {"mod", "lib", "main"} else src.parent / src.stem
@@ -81,20 +81,22 @@ def scan(root: Path) -> tuple[dict[str, bool], set[str]]:
             continue
         seen.add(src)
         lines = src.read_text(encoding="utf-8", errors="replace").splitlines()
-        stack: list[tuple[str, str]] = []
+        stack: list[tuple[str, str, bool]] = []
         for index, line in enumerate(lines):
             # rustfmt closes an inline block at the opener's own indentation.
             while stack and line.startswith(f"{stack[-1][0]}}}"):
                 stack.pop()
             opened = INLINE_MOD.match(line)
             if opened is not None:
-                stack.append((opened.group(1), opened.group(2)))
+                gate, path_attr = _gate_above(lines, index)
+                stack.append((opened.group(1), path_attr or opened.group(2), gate))
             declared = MOD.match(line)
             if declared is None:
                 continue
             gate, path_attr = _gate_above(lines, index)
+            gate = gate or any(inline_gate for _, _, inline_gate in stack)
             (gated if gate else ungated).add(declared.group(1))
-            chain = tuple(name for _, name in stack)
+            chain = tuple(directory for _, directory, _ in stack)
             child = _child(src, declared.group(1), path_attr, chain, src in owned)
             if child is None or not child.exists():
                 continue

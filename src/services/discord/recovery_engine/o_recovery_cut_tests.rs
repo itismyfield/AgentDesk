@@ -16,7 +16,7 @@ const BODY: &str = "ADK-A14B-recovered-body";
 fn recovery_state(
     channel: u64,
     current_msg_id: u64,
-    kind: RuntimeHandoffKind,
+    kind: impl Into<Option<RuntimeHandoffKind>>,
 ) -> inflight::InflightTurnState {
     let mut state = inflight::InflightTurnState::new(
         ProviderKind::Claude,
@@ -33,7 +33,7 @@ fn recovery_state(
         64,
     );
     state.full_response = BODY.to_string();
-    state.runtime_kind = Some(kind);
+    state.runtime_kind = kind.into();
     state
 }
 
@@ -66,18 +66,19 @@ async fn i8372_process_restart_rechecks_thread_before_relay_pg() {
         let shared =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let recorder = start(CHILD).await;
-        let mut state = recovery_state(CHILD, 0, RuntimeHandoffKind::ProcessBackend);
+        let mut state = recovery_state(CHILD, 0, None);
         state.tmux_session_name = None;
         state.channel_name = Some("parent-display-name".to_owned());
         state.turn_nonce = Some(NONCE.into());
         state.born_generation = 41;
-        inflight::save_inflight_state(&state).unwrap();
         let path = inflight::inflight_state_path(
             &inflight::inflight_runtime_root().unwrap(),
             &ProviderKind::Claude,
             CHILD,
         );
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut wire = serde_json::to_value(&state).unwrap();
+        wire["runtime_kind"] = serde_json::json!("process_backend");
         wire["routine_presentation"] = serde_json::json!({"process_thread": {
             "parent_channel_id": PARENT, "channel_id": CHILD, "provider": "claude",
             "turn_nonce": NONCE,

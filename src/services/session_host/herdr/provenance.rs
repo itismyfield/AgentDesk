@@ -302,6 +302,47 @@ pub(crate) fn process_parent(pid: u32) -> Result<u32, RestoreUnverified> {
     linux_stat_parent(&stat).ok_or(RestoreUnverified::ProcessUnreadable)
 }
 
+// Herdr 0.9.5 can omit tty from pane.process_info even for a live terminal.
+#[cfg(target_os = "linux")]
+pub(crate) fn shell_tty(pid: u32) -> Option<std::path::PathBuf> {
+    let children = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).ok()?;
+    if !children.trim().is_empty() {
+        return None;
+    }
+    let path = std::fs::read_link(format!("/proc/{pid}/fd/0")).ok()?;
+    path.starts_with("/dev/pts").then_some(path)
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub(crate) fn shell_tty(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let tdev = u64::from(bsd_info(pid).ok()?.e_tdev);
+    let mut child: libc::pid_t = 0;
+    // SAFETY: the buffer is one pid wide and libproc is given its size in bytes.
+    let bytes = unsafe {
+        libc::proc_listchildpids(
+            pid.try_into().ok()?,
+            (&raw mut child).cast(),
+            size_of_val(&child) as _,
+        )
+    };
+    if bytes != 0 {
+        return None;
+    }
+    std::fs::read_dir("/dev")
+        .ok()?
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("ttys"))
+        .find(|entry| entry.metadata().is_ok_and(|meta| meta.rdev() == tdev))
+        .map(|entry| entry.path())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn shell_tty(_pid: u32) -> Option<std::path::PathBuf> {
+    None
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub(crate) fn process_start(_pid: u32) -> Result<ProcessStart, RestoreUnverified> {
     Err(RestoreUnverified::PlatformUnsupported)

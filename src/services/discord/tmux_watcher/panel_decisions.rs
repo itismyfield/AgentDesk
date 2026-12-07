@@ -92,50 +92,6 @@ pub(super) fn enqueue_watcher_status_panel_orphan(
     );
 }
 
-/// #3077 (codex P1): decision for the TUI-direct status-panel publish site
-/// once the atomic [`bind_status_panel`] has returned — the bind, not the
-/// pre-send snapshot, is authoritative for whether the just-sent panel landed
-/// on the inflight row. `Bound`/`AlreadyBound` → adopt it, don't delete.
-/// `SkippedPanelAlreadySet(owned)` → the row owns a different panel: delete
-/// the duplicate and adopt the row's current `owned` id (not the pre-bind
-/// snapshot, which can be stale under a concurrent writer). `GuardMismatch` /
-/// `Missing` / `IoError` → the bind never happened: delete the duplicate and
-/// adopt nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct TuiStatusPanelBindDecision {
-    /// Delete (or enqueue-delete) the just-sent panel message.
-    pub(super) delete_sent_panel: bool,
-    /// Adopt the just-sent panel id; else adopt `owned_panel_id` (same turn only).
-    pub(super) adopt_sent_panel: bool,
-    /// Row's current owned panel id under `SkippedPanelAlreadySet`; `None` otherwise.
-    pub(super) owned_panel_id: Option<u64>,
-}
-
-pub(super) fn resolve_tui_status_panel_bind_decision(
-    outcome: crate::services::discord::inflight::StatusPanelBindOutcome,
-) -> TuiStatusPanelBindDecision {
-    use crate::services::discord::inflight::StatusPanelBindOutcome as Outcome;
-    match outcome {
-        Outcome::Bound { .. } | Outcome::AlreadyBound => TuiStatusPanelBindDecision {
-            delete_sent_panel: false,
-            adopt_sent_panel: true,
-            owned_panel_id: None,
-        },
-        Outcome::SkippedPanelAlreadySet(owned) => TuiStatusPanelBindDecision {
-            delete_sent_panel: true,
-            adopt_sent_panel: false,
-            owned_panel_id: Some(owned),
-        },
-        Outcome::GuardMismatch | Outcome::Missing | Outcome::IoError => {
-            TuiStatusPanelBindDecision {
-                delete_sent_panel: true,
-                adopt_sent_panel: false,
-                owned_panel_id: None,
-            }
-        }
-    }
-}
-
 pub(super) fn watcher_persisted_status_panel_msg_id(
     inflight: Option<&InflightTurnState>,
     tmux_session_name: &str,

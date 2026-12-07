@@ -1,5 +1,6 @@
 use super::commit_resolver::{refreshed_upstream_base_ref, upstream_base_ref};
 use super::git_command;
+use super::worktree_cleanup::{Preservation, Removal, cleanup as remove_worktree, log_preserved};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +39,7 @@ pub struct ManagedWorktreeCleanup {
     pub skipped_unmerged: usize,
     pub skipped_unmanaged: usize,
     pub failed: usize,
+    pub preserved: Option<Preservation>,
 }
 
 /// Parse `git worktree list --porcelain` output into a flat list of worktrees.
@@ -397,21 +399,12 @@ pub fn remove_automation_worktree(
     worktree_path: &str,
     branch: &str,
 ) -> Result<(), String> {
-    let remove = git_command()
-        .args(["worktree", "remove", "--force", worktree_path])
-        .current_dir(repo_dir)
-        .output()
-        .map_err(|e| format!("git worktree remove: {e}"))?;
-    if !remove.status.success() {
-        return Err(format!(
-            "git worktree remove --force: {}",
-            String::from_utf8_lossy(&remove.stderr).trim()
-        ));
-    }
-    let _ = git_command()
-        .args(["worktree", "prune"])
-        .current_dir(repo_dir)
-        .output();
+    let repo = Path::new(repo_dir);
+    remove_worktree(
+        Path::new(worktree_path),
+        Removal::Git(repo, true, Some(branch)),
+    )?;
+    let _ = remove_worktree(repo, Removal::Prune);
     let del = git_command()
         .args(["branch", "-D", branch])
         .current_dir(repo_dir)
@@ -460,45 +453,41 @@ fn worktree_head_is_merged_to_mainline(repo_dir: &str, worktree_path: &str) -> O
 
 pub fn cleanup_managed_worktree(repo_dir: &str, worktree_path: &str) -> ManagedWorktreeCleanup {
     let mut cleanup = ManagedWorktreeCleanup::default();
-    if !is_managed_worktree_path(repo_dir, worktree_path) {
+    let path = Path::new(worktree_path);
+    if !is_managed_worktree_path(repo_dir, worktree_path) || !path.exists() {
         cleanup.skipped_unmanaged += 1;
-        return cleanup;
-    }
-    if !Path::new(worktree_path).exists() {
-        cleanup.skipped_unmanaged += 1;
-        return cleanup;
-    }
-    let dirty = git_command()
-        .args(["status", "--porcelain"])
-        .current_dir(worktree_path)
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| !String::from_utf8_lossy(&output.stdout).trim().is_empty())
-        .unwrap_or(true);
-    if dirty {
-        cleanup.skipped_dirty += 1;
-        return cleanup;
-    }
-    if worktree_head_is_merged_to_mainline(repo_dir, worktree_path) != Some(true) {
-        cleanup.skipped_unmerged += 1;
-        return cleanup;
-    }
-
-    let removed = git_command()
-        .args(["worktree", "remove", worktree_path])
-        .current_dir(repo_dir)
-        .output()
-        .map(|output| output.status.success())
-        .unwrap_or(false);
-    if removed {
-        let _ = git_command()
-            .args(["worktree", "prune"])
-            .current_dir(repo_dir)
-            .output();
-        cleanup.removed += 1;
+        cleanup.preserved = Some("unmanaged_or_missing");
     } else {
-        cleanup.failed += 1;
+        let dirty = git_command()
+            .args(["status", "--porcelain"])
+            .current_dir(worktree_path)
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| !String::from_utf8_lossy(&output.stdout).trim().is_empty())
+            .unwrap_or(true);
+        if dirty {
+            cleanup.skipped_dirty += 1;
+            cleanup.preserved = Some("dirty_or_status_failed");
+        } else if worktree_head_is_merged_to_mainline(repo_dir, worktree_path) != Some(true) {
+            cleanup.skipped_unmerged += 1;
+            cleanup.preserved = Some("unmerged_or_merge_check_failed");
+        }
+    }
+    if let Some(reason) = cleanup.preserved {
+        log_preserved(path, reason);
+        return cleanup;
+    }
+    let repo = Path::new(repo_dir);
+    match remove_worktree(path, Removal::Git(repo, false, None)) {
+        Ok(()) => {
+            let _ = remove_worktree(repo, Removal::Prune);
+            cleanup.removed += 1;
+        }
+        Err(reason) => {
+            cleanup.preserved = Some(reason);
+            cleanup.failed += usize::from(reason == "git_remove_failed");
+        }
     }
     cleanup
 }

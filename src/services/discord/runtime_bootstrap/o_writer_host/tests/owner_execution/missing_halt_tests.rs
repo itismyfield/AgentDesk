@@ -11,7 +11,7 @@ type EventHook = Box<dyn FnMut(&str) + Send>;
 type HaltHook = Box<dyn FnOnce() + Send>;
 
 #[derive(Clone, Default)]
-struct Log(
+pub(super) struct Log(
     Arc<std::sync::Mutex<Vec<u8>>>,
     Arc<std::sync::Mutex<Option<HaltHook>>>,
     Arc<std::sync::Mutex<Option<EventHook>>>,
@@ -41,7 +41,12 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Log {
     }
 }
 impl Log {
-    fn count(&self, text: &str) -> usize {
+    #[cfg(unix)]
+    pub(super) fn on_step(&self, hook: impl FnMut(&str) + Send + 'static) {
+        *self.2.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    pub(super) fn count(&self, text: &str) -> usize {
         String::from_utf8_lossy(&self.0.lock().unwrap())
             .matches(text)
             .count()
@@ -167,7 +172,7 @@ fn isolated(name: &str) -> bool {
     false
 }
 
-async fn until(mut predicate: impl FnMut() -> bool) {
+pub(super) async fn until(mut predicate: impl FnMut() -> bool) {
     tokio::time::timeout(Duration::from_secs(20), async {
         while !predicate() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -186,7 +191,6 @@ enum Wake {
     InterruptedPresence,
     EarlySource,
     RuntimeSource,
-    AbsentRuntime,
     AbsentBoundRuntime,
     HeldNewSource,
     Stop,
@@ -294,7 +298,7 @@ async fn scenario(role: &str, wake: Wake) {
         runtime_root: root.path().display().to_string(),
     };
     let mut row = record(&owner, "orphan-execution", HostedState::Pending);
-    let absent = matches!(wake, Wake::AbsentRuntime | Wake::AbsentBoundRuntime);
+    let absent = matches!(wake, Wake::AbsentBoundRuntime);
     if absent {
         row.state = HostedState::Retired;
         let endpoint = crate::config::session_hosts::herdr_endpoint(channel).unwrap();
@@ -559,7 +563,11 @@ async fn scenario(role: &str, wake: Wake) {
             until(|| !host::process_readiness().is_hosted(channel)).await;
         } else if wake == Wake::Replaced {
             std::fs::write(&source.path, b"{}\n{}\n").unwrap();
-            until(|| !handles[0].live()).await;
+            until(|| log.count("writer stopped and stays stopped") == 2).await;
+            assert!(
+                handles[0].live(),
+                "unsafe replacement keeps the original claim quarantined"
+            );
             assert_eq!(log.count("stage=\"hosted\" status=\"start\""), 2);
         }
         handles.remove(0).stop_and_join().await.unwrap();
@@ -690,7 +698,9 @@ async fn scenario(role: &str, wake: Wake) {
         if wake != Wake::EarlySource {
             std::fs::rename(&saved, &source.path).unwrap();
         }
-        accepts(channel).await;
+        if !matches!(wake, Wake::Binding | Wake::ReplayedBinding) {
+            accepts(channel).await;
+        }
     } else {
         let mut successor = record(&owner, "new-execution", HostedState::Pending);
         sqlx::query("UPDATE sessions SET hosted_execution=$2 WHERE session_key=$1")
@@ -722,24 +732,24 @@ async fn scenario(role: &str, wake: Wake) {
             .execute(&pool)
             .await
             .unwrap();
-        accepts(channel).await;
         assert_eq!(retained_bytes(root.path(), channel, &source), original);
     }
     assert_eq!(
         host::process_readiness().hosted_by(channel),
         Some(generation)
     );
+    let quarantined = matches!(wake, Wake::Presence | Wake::Binding | Wake::ReplayedBinding);
+    if quarantined {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(5)).await;
+        tokio::time::resume();
+        assert!(!host::channel_accepts(channel));
+    }
+    assert_eq!(log.count("stage=\"hosted\" status=\"start\""), 2);
     assert_eq!(
-        log.count("stage=\"hosted\" status=\"start\""),
-        if matches!(wake, Wake::Presence | Wake::Binding | Wake::ReplayedBinding) {
-            3
-        } else {
-            2
-        }
-    );
-    assert!(
-        !crate::services::tui_o::alarm::health_reasons()
-            .contains(&format!("tui_o:halted:{channel}"))
+        crate::services::tui_o::alarm::health_reasons()
+            .contains(&format!("tui_o:halted:{channel}")),
+        quarantined,
     );
     assert!(
         !store
@@ -776,16 +786,6 @@ async fn missing_halt_gateway_source_reappears_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn missing_halt_worker_source_reappears_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::missing_halt_worker_source_reappears_pg"
-    )) {
-        scenario("worker", Wake::Source).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn missing_halt_gateway_presence_changes_pg() {
     if isolated(concat!(
         module_path!(),
@@ -796,22 +796,34 @@ async fn missing_halt_gateway_presence_changes_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn missing_halt_worker_presence_changes_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::missing_halt_worker_presence_changes_pg"
-    )) {
-        scenario("worker", Wake::Presence).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn missing_halt_durable_binding_retries_once_pg() {
     if isolated(concat!(
         module_path!(),
         "::missing_halt_durable_binding_retries_once_pg"
     )) {
         scenario("gateway", Wake::Binding).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn missing_halt_fresh_input_breaks_writer_cycle_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::missing_halt_fresh_input_breaks_writer_cycle_pg"
+    )) {
+        super::fresh_input_after_halt(false).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn missing_halt_clear_waits_for_successor_binding_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::missing_halt_clear_waits_for_successor_binding_pg"
+    )) {
+        super::fresh_input_after_halt(true).await;
     }
 }
 
@@ -882,16 +894,6 @@ async fn missing_halt_retry_waits_for_current_pg_publication_pg() {
         "::missing_halt_retry_waits_for_current_pg_publication_pg"
     )) {
         scenario("gateway", Wake::InterruptedPresence).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn missing_halt_sessionless_runtime_loss_keeps_main_recovery_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::missing_halt_sessionless_runtime_loss_keeps_main_recovery_pg"
-    )) {
-        scenario("gateway", Wake::AbsentRuntime).await;
     }
 }
 

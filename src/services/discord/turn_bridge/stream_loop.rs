@@ -327,6 +327,16 @@ pub(super) async fn run_stream_loop(
                     let herdr_aborted = herdr_terminal == Some(crate::services::agent_protocol::NativeTerminalKind::Aborted);
                     terminal_control_ready_observed |= was_codex_terminal;
                     match msg {
+                        StreamMessage::ProviderProcessResumed { session_id } => {
+                            status_panel_dirty |= panel_lifecycle::record_process_resume(
+                                &shared_owned,
+                                channel_id,
+                                &turn_id,
+                                &inflight_state,
+                                &session_id,
+                            )
+                            .await;
+                        }
                         content_message @ (StreamMessage::ActiveUsageSnapshot { .. }
                         | StreamMessage::Init { .. }
                         | StreamMessage::Text { .. }
@@ -899,7 +909,7 @@ pub(super) async fn run_stream_loop(
     }
     // #3813 AC#1 tail: emit bridge-side latency spans once at loop exit
     // (observation-only; self-suppresses when no bridge relay happened).
-    bridge_spans.log(channel_id.get(), provider.as_str());
+    bridge_spans.log(channel_id.get(), provider.as_str(), turn_id.as_str());
 
     *state.full_response = full_response;
     *state.last_edit_text = last_edit_text;

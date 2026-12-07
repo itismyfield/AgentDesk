@@ -38,6 +38,173 @@ fn key(name: &str) -> String {
 }
 
 #[tokio::test]
+async fn session_webhook_keeps_newer_active_dispatch_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query("INSERT INTO kanban_cards (id, title) VALUES ('webhook-card', 'Webhook card')")
+        .execute(&pool)
+        .await
+        .expect("create card");
+    sqlx::query(
+        "INSERT INTO task_dispatches (id, kanban_card_id, status, created_at) VALUES
+         ('D1', 'webhook-card', 'completed', '2026-01-01T00:00:00Z'),
+         ('D2', 'webhook-card', 'dispatched', '2026-01-01T00:00:01Z')",
+    )
+    .execute(&pool)
+    .await
+    .expect("create ordered dispatches for the card");
+
+    let session_key = key("AgentDesk-claude-dispatch-webhook");
+    let post = async |status: &str,
+                      dispatch: Option<&str>,
+                      start: Option<&str>,
+                      nonce: Option<&str>,
+                      legacy: bool| {
+        let mut report = params_without_nonce(&session_key);
+        report.status = status;
+        report.active_dispatch_id = dispatch;
+        report.turn_start_nonce = start;
+        report.session_info = Some(dispatch.unwrap_or("no-dispatch"));
+        if let Some(nonce) = nonce {
+            upsert_hook_session_terminal_pg(&pool, report, Some(identity()), nonce).await
+        } else if legacy {
+            upsert_legacy_hook_session_pg(&pool, report).await
+        } else {
+            upsert_hook_session_with_identity_pg(&pool, report, Some(identity())).await
+        }
+    };
+    let snapshot = || async {
+        sqlx::query_as::<_, (Option<String>, String, String)>(
+            "SELECT active_dispatch_id, status, session_info FROM sessions WHERE session_key = $1",
+        )
+        .bind(&session_key)
+        .fetch_one(&pool)
+        .await
+        .expect("read webhook session state")
+    };
+
+    post("turn_active", Some("D1"), Some("n1"), None, false)
+        .await
+        .unwrap();
+    assert_eq!(snapshot().await.0.as_deref(), Some("D1"));
+    post("turn_active", Some("D2"), Some("n2"), None, false)
+        .await
+        .unwrap();
+    let current = (Some("D2".into()), "turn_active".into(), "D2".into());
+    assert_eq!(snapshot().await, current);
+
+    for (status, nonce, legacy) in [
+        ("turn_active", None, false),
+        ("disconnected", None, true),
+        ("idle", Some("n2"), false),
+    ] {
+        let replay = post(status, Some("D1"), None, nonce, legacy).await.unwrap();
+        assert_eq!(snapshot().await, current, "late D1 {status} report");
+        assert!(!replay.applied, "late D1 {status} report");
+    }
+    let wrong_nonce = post("idle", Some("D1"), None, Some("n1"), false)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        wrong_nonce.conflict_kind(),
+        Some(SessionIdentityConflictKind::OwnershipMismatch)
+    );
+    assert_eq!(snapshot().await, current);
+
+    post("turn_active", None, None, None, false).await.unwrap();
+    assert_eq!(
+        snapshot().await,
+        (
+            Some("D2".into()),
+            "turn_active".into(),
+            "no-dispatch".into()
+        )
+    );
+    post("idle", Some("D2"), None, Some("n2"), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        snapshot().await,
+        (Some("D2".into()), "idle".into(), "D2".into())
+    );
+    post("disconnected", Some("D2"), None, None, false)
+        .await
+        .unwrap();
+    assert_eq!(snapshot().await, (None, "disconnected".into(), "D2".into()));
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn session_webhook_alias_release_requires_the_slot_owner_pg() {
+    let (db, pool, old, new, snapshot) = setup().await;
+    promote(&pool, &snapshot, &new).await.unwrap();
+    sqlx::query("INSERT INTO kanban_cards (id, title) VALUES ('webhook-card', 'Webhook card')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO task_dispatches (id, kanban_card_id, created_at) VALUES
+         ('owner', 'webhook-card', '2026-01-01T00:00:00Z'),
+         ('newer', 'webhook-card', '2026-01-01T00:00:01Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut owner = params(&new, "new");
+    owner.status = "turn_active";
+    owner.active_dispatch_id = Some("owner");
+    let outcome = upsert_hook_session_with_identity_pg(&pool, owner, Some(identity()))
+        .await
+        .unwrap();
+    assert!(outcome.applied);
+    let before = state(&pool).await;
+
+    let release = |nonce, active_dispatch_id| HookSessionUpsert {
+        status: "disconnected",
+        active_dispatch_id,
+        ..params(&old, nonce)
+    };
+    let err = upsert_hook_session_with_identity_pg(
+        &pool,
+        release("old", Some("newer")),
+        Some(identity()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err.conflict_kind(),
+        Some(SessionIdentityConflictKind::OwnershipMismatch)
+    );
+    assert_eq!(state(&pool).await, before);
+
+    let outcome = upsert_hook_session_with_identity_pg(
+        &pool,
+        release("new", Some("newer")),
+        Some(identity()),
+    )
+    .await
+    .unwrap();
+    assert!(!outcome.applied);
+    assert_eq!(state(&pool).await, before);
+
+    let outcome =
+        upsert_hook_session_with_identity_pg(&pool, release("new", None), Some(identity()))
+            .await
+            .unwrap();
+    assert!(outcome.applied);
+    let owner: Option<String> =
+        sqlx::query_scalar("SELECT active_dispatch_id FROM sessions WHERE session_key = $1")
+            .bind(&new)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(owner, None);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn key_promotion_recreation_commits_primary_alias_and_outcome_pg() {
     let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let dir = tempfile::tempdir().unwrap();

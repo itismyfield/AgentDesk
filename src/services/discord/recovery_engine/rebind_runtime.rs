@@ -765,6 +765,7 @@ pub(super) fn codex_rebind_stream_message_json(
         // must stay on its actor-bound admission path, never become plain success JSON.
         crate::services::agent_protocol::StreamMessage::ClaudeTuiTerminalDone { .. } => None,
         crate::services::agent_protocol::StreamMessage::ActiveUsageSnapshot { .. }
+        | crate::services::agent_protocol::StreamMessage::ProviderProcessResumed { .. }
         | crate::services::agent_protocol::StreamMessage::StatusEvents { .. }
         | crate::services::agent_protocol::StreamMessage::TmuxReady { .. }
         | crate::services::agent_protocol::StreamMessage::RuntimeReady { .. }

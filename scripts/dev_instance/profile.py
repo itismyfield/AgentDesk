@@ -6,12 +6,15 @@ import re
 from .files import AGY_CREDENTIAL_NAMES, InstanceError, LIVE_CREDENTIAL_NAMES
 
 TEST_ANTIGRAVITY_APP_ID = "1573471163663785994"
+AGY_ACP_PROFILE = "agy-acp"
 # Bot roles, channel count, admitted credentials, pinned app IDs and whether `up` may skip admission.
+_AGY_PROFILE = {"providers": ("antigravity",), "channels": 1, "credentials": AGY_CREDENTIAL_NAMES,
+                "pinned": {"antigravity": TEST_ANTIGRAVITY_APP_ID}, "gated": False, "verified_run": True}
 PROFILES = {
     "tui-live": {"providers": ("claude", "codex"), "channels": 2, "credentials": LIVE_CREDENTIAL_NAMES,
                  "pinned": {}, "gated": True, "verified_run": False},
-    "agy-headless": {"providers": ("antigravity",), "channels": 1, "credentials": AGY_CREDENTIAL_NAMES,
-                     "pinned": {"antigravity": TEST_ANTIGRAVITY_APP_ID}, "gated": False, "verified_run": True},
+    "agy-headless": _AGY_PROFILE,
+    AGY_ACP_PROFILE: _AGY_PROFILE,
 }
 
 ENV_FLAGS = {
@@ -54,7 +57,7 @@ def profile_spec(profile):
 
 
 def spec_for_bots(bots):
-    """Select the profile whose declared bot roles are exactly these keys."""
+    """Select the identity contract for these roles, shared by both agy profiles."""
     for spec in PROFILES.values():
         if isinstance(bots, dict) and set(bots) == {*spec["providers"], "driver"}:
             return spec
@@ -103,6 +106,8 @@ def validate_profile(profile):
     for key in ("tui_writer", "tui_turn", "capacity_aware"):
         if type(features[key]) is not bool:
             raise InstanceError("feature switches must be explicit booleans")
+    if profile["name"] == AGY_ACP_PROFILE and not features["tui_writer"]:
+        raise InstanceError("agy-acp requires its test channel in the writer list")
     if features["preferred_node"] != "local":
         raise InstanceError("only the instance local node may be preferred")
     return applied

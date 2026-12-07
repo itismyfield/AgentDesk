@@ -1,4 +1,6 @@
-use super::Config;
+use std::num::NonZeroU64;
+
+use super::{AgentChannel, Config};
 use crate::services::provider_hosting::RuntimeMode;
 
 /// Inspect every raw runtime, including shadowed providers and channels without usable IDs.
@@ -21,6 +23,22 @@ pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
         .any(|mode| mode == RuntimeMode::Retired)
     {
         anyhow::bail!("runtime 'claude-e' was removed — delete it from agentdesk.yaml");
+    }
+    for agent in &config.agents {
+        for (provider, channel) in agent.channels.iter() {
+            if let AgentChannel::Detailed(binding) = channel
+                && binding.e2e_cell.is_some()
+                && !binding
+                    .channel_id()
+                    .is_some_and(|id| id.parse::<NonZeroU64>().is_ok())
+            {
+                tracing::warn!(
+                    agent = %agent.id,
+                    provider,
+                    "Ignoring e2e_cell without a positive Discord channel ID"
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -48,10 +66,10 @@ pub mod test_support {
             let mut agent: AgentDef = serde_yaml::from_str("id: fixture\nname: Fixture\n").unwrap();
             agent.channels.insert(
                 provider,
-                AgentChannel::Detailed(AgentChannelConfig {
+                AgentChannel::Detailed(Box::new(AgentChannelConfig {
                     runtime: runtime.map(str::to_owned),
                     ..Default::default()
-                }),
+                })),
             );
             config.agents.push(agent);
         } else {
@@ -80,9 +98,42 @@ pub mod test_support {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::test_support::{ResetHosting, fixture, write_config};
-    use crate::config::{AgentChannel, AgentChannelConfig};
+    use crate::config::{AgentChannel, AgentChannelConfig, Config};
     use crate::services::provider::ProviderKind;
     use crate::services::provider_hosting::{self, ProviderSessionDriver};
+
+    #[test]
+    fn load_preserves_explicit_e2e_cell_channel_markers() {
+        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("candidate.yaml");
+        let mut yaml = serde_yaml::to_value(Config::default()).unwrap();
+        for (channel, marker) in [
+            ("{id: '42', e2e_cell: true}", Some(true)),
+            ("{id: '42', e2e_cell: false}", Some(false)),
+            ("{id: '42', name: adk-fixture-e2e}", None),
+            ("{name: adk-fixture-e2e, e2e_cell: true}", Some(true)),
+        ] {
+            yaml["agents"] = serde_yaml::from_str(&format!(
+                "[{{id: fixture, name: Fixture, channels: {{claude: {channel}}}}}]"
+            ))
+            .unwrap();
+            std::fs::write(&path, serde_yaml::to_string(&yaml).unwrap()).unwrap();
+            let config = crate::config::load_from_path(&path).unwrap();
+            let Some(AgentChannel::Detailed(binding)) = config.agents[0].channels.get("claude")
+            else {
+                panic!("expected a detailed binding for {channel}");
+            };
+            assert_eq!(binding.e2e_cell, marker, "{channel}");
+            let serialized = serde_yaml::to_value(binding).unwrap();
+            assert_eq!(
+                serialized
+                    .get("e2e_cell")
+                    .and_then(serde_yaml::Value::as_bool),
+                marker
+            );
+        }
+    }
 
     #[test]
     fn strict_load_preserves_supported_unknown_and_legacy_selection() {
@@ -105,11 +156,11 @@ pub(crate) mod tests {
                     if channel {
                         config.agents[0].channels.insert(
                             "claude",
-                            AgentChannel::Detailed(AgentChannelConfig {
+                            AgentChannel::Detailed(Box::new(AgentChannelConfig {
                                 id: Some("42".to_owned()),
                                 runtime: runtime.map(str::to_owned),
                                 ..Default::default()
-                            }),
+                            })),
                         );
                     }
                     write_config(&path, &config);

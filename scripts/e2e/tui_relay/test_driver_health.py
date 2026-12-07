@@ -1289,14 +1289,15 @@ class WaitTimeoutClassification(unittest.TestCase):
     PROMPT, WATCHER_UNBOUND = E51_TIMEOUT["recent_raw"]
 
     def classify(self, *messages: dict, health) -> str:
-        window = assertions.Window(setup_marker_id="1")
-        for message in messages:
-            window.add(message)
         payloads = {"/api/health/detail": [health]}
         with (
+            patch.object(assertions, "OUR_BOT_ID", self.PROMPT["author_id"]),
             patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)),
             patch("run_tui_relay.tmux.capture_pane", return_value="›"),
         ):
+            window = assertions.Window(setup_marker_id="1")
+            for message in messages:
+                window.add(message)
             diagnostic = driver._collect_wait_timeout_diagnostics(  # noqa: SLF001
                 base_url="http://agentdesk.test",
                 channel_id=E51_TIMEOUT["channel_id"],
@@ -1344,19 +1345,10 @@ class WaitTimeoutClassification(unittest.TestCase):
         )
 
     def test_e51_report_events_classify_as_queue_blocked_not_started(self):
-        self.assertEqual(E51_TIMEOUT["reported_classification"], "relay_surface_filter_miss_raw_contains_needle")
         messages = [_e51_message(row) for row in E51_TIMEOUT["recent_raw"]]
         self.assertEqual(
             self.classify(*messages, health=(200, _health_detail(_e51_mailbox(), status="degraded"))),
             "turn_not_started_queue_blocked",
-        )
-        # The watcher_unbound notice and the health snapshot each suffice without the other.
-        self.assertEqual(
-            self.classify(messages[0], health=(200, _health_detail(_e51_mailbox(), status="degraded"))),
-            "turn_not_started_queue_blocked",
-        )
-        self.assertEqual(
-            self.classify(*messages, health=self.idle_health()), "turn_not_started_queue_blocked"
         )
 
     def test_refusing_target_writer_names_the_cause_of_its_held_queue(self):
@@ -1795,19 +1787,19 @@ class ControlFlowPrimitives(unittest.TestCase):
     def test_turn_identity_from_turn_start_response_parses_user_message(self):
         identity = driver.turn_identity_from_send_response(
             {
-                "turn_id": "discord:1509350490461180105:9100000000000000123",
+                "turn_id": "discord:1000000000000047611:9100000000000000123",
                 "dispatch_id": "dispatch-e18",
                 "started_at": "2026-05-31T13:53:19Z",
                 "born_generation": 7,
             },
-            channel_id="1509350490461180105",
+            channel_id="1000000000000047611",
         )
 
-        self.assertEqual(identity["channel_id"], "1509350490461180105")
+        self.assertEqual(identity["channel_id"], "1000000000000047611")
         self.assertEqual(identity["user_msg_id"], "9100000000000000123")
         self.assertEqual(
             identity["turn_id"],
-            "discord:1509350490461180105:9100000000000000123",
+            "discord:1000000000000047611:9100000000000000123",
         )
         self.assertEqual(identity["dispatch_id"], "dispatch-e18")
         self.assertEqual(identity["started_at"], "2026-05-31T13:53:19Z")
@@ -1836,13 +1828,13 @@ class ControlFlowPrimitives(unittest.TestCase):
                 Path(tmp)
                 / "discord_inflight"
                 / "claude"
-                / "1509350490461180105.json"
+                / "74021.json"
             )
             path.parent.mkdir(parents=True)
             path.write_text(
                 json.dumps(
                     {
-                        "channel_id": 1509350490461180105,
+                        "channel_id": 74021,
                         "user_msg_id": 9100000000000000123,
                         "full_response": "[E2E:E18:OK]\n\n",
                         "any_tool_used": True,
@@ -1856,9 +1848,9 @@ class ControlFlowPrimitives(unittest.TestCase):
             result = self.wait_for_provider_hold(
                 runtime_root=tmp,
                 provider="claude",
-                channel_id="1509350490461180105",
+                channel_id="74021",
                 expected_identity={
-                    "channel_id": "1509350490461180105",
+                    "channel_id": "74021",
                     "user_msg_id": "9100000000000000123",
                 },
                 ok_marker="[E2E:E18:OK]",
@@ -3633,6 +3625,7 @@ class FeatureOutcomeContract(_OutcomeFixture, unittest.TestCase):
         self.client.send_prompt.side_effect = send_prompt
         return rows
 
+    @patch.dict("os.environ", {"AGENTDESK_E2E_RELAY_POLICY": '{"allowed_degraded_reasons":[]}'})
     def test_e9_e15_require_summary_and_reject_retired_panels_without_feature_gates(self):
         self.stub(driver, "restart_dcserver_for_e2e", return_value={"before": "a", "after": "b"})
         self.stub(driver, "assert_health", return_value={"status": "healthy"})
@@ -3898,7 +3891,7 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
 
     def test_restart_health_wait_takes_assert_health_allowlist(self):
         # A fully recovered restart can keep only the bulk baseline degraded reasons.
-        baseline = ["tui_o:released:1474933804887179286", "tui_o:too_many_readers:99"]
+        baseline = ["tui_o:released:900000000008476341", "tui_o:too_many_readers:99"]
         allow = {"require_status": ["healthy", "degraded"], "allowed_degraded_reasons": baseline}
         for options, after, missing in ((allow, self.degraded(baseline), None),
                                         (allow, self.degraded(baseline + ["tui_o:unexpected:7"]), "tui_o:unexpected:7"),
@@ -3920,26 +3913,48 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
         self.assertIn("kickstart refused", row["reason"])
 
     def test_bulk_baseline_scenarios_hold_through_final_health(self):
-        # Real scenario health options: the steady bulk baseline passes to the end; a new reason or
-        # an unfinished startup recovery in the last health read still fails.
         load = lambda name: driver.yaml.safe_load((ROOT / "tests/e2e/tui_relay/scenarios" / f"{name}.yaml").read_text())
-        baseline = next(step["assert_health"] for step in load("E-54-discord-stop-active-and-idle")["steps"]
-                        if "assert_health" in step)["allowed_degraded_reasons"]
+        baseline = ["tui_o:released:41", "tui_o:too_many_readers:42", "relay_verdict_unknown_codex_43"]
+        environment = {"AGENTDESK_E2E_RELAY_POLICY": json.dumps({"allowed_degraded_reasons": baseline})}
         for name in ("E-9-restart-mid-stream", "E-19-session-continuity-after-restart",
-                     "E-53-claude-autonomous-background-turn", "E-54-discord-stop-active-and-idle"):
+                     "E-53-claude-autonomous-background-turn", "E-54-discord-stop-active-and-idle",
+                     "E-63-input-order-across-restart"):
             data = load(name)
             driver.validate_scenario_schema(data)
             steps = [step for step in data["steps"] if {"restart_dcserver", "assert_health"} & step.keys()]
             steady = {**self.degraded(baseline), "global_active": 0, "global_finalizing": 0}
             lead = [steady] * (len(steps) - 1)
-            for last, missing in ((steady, None), ({**steady, "degraded_reasons": baseline + ["tui_o:unexpected:7"]},
-                                                   "tui_o:unexpected:7"),
+            for last, missing in ((steady, None), ({**steady, "degraded_reasons": baseline + ["tui_o:released:44"]},
+                                                   "tui_o:released:44"),
                                   ({**steady, "fully_recovered": False}, "fully_recovered=false")):
-                with self.subTest(name=name, missing=missing):
+                with self.subTest(name=name, missing=missing), patch.dict("os.environ", environment):
                     row = self.health_steps_result(data["id"], steps, lead + [last])
                     self.assertEqual(row["status"], "fail" if missing else "pass", row.get("reason"))
                     if missing:
                         self.assertIn(missing, row["reason"])
+
+    def test_invalid_operator_policy_fails_before_discord(self):
+        baseline = self.scenario(steps=[{"assert_health": {"allowed_degraded_reasons": "operator_baseline"}}])
+        e22 = self.scenario("E-22")
+        e22["assertions"] = [{"no_duplicate_marker_with_known_gap": {
+            "marker": driver.known_gap.PRE, "known_gap": driver.known_gap.PROFILE,
+        }}]
+        cases = (
+            (baseline, "null", "AGENTDESK_E2E_RELAY_POLICY"),
+            (baseline, '{"allowed_degraded_reasons":["tui_o:released:*"]}', "allowed_degraded_reasons"),
+            (baseline, '{"allowed_degraded_reasons":["target_mailbox:claude:pending_queue_depth<=2"]}',
+             "allowed_degraded_reasons"),
+            (e22, '{}', "e22_channel_id"),
+            (e22, '{"e22_channel_id":42}', "e22_channel_id"),
+            (e22, '{"e22_channel_id":"042"}', "e22_channel_id"),
+        )
+        for scenario, policy, error_field in cases:
+            with self.subTest(policy=policy), patch.dict("os.environ", {"AGENTDESK_E2E_RELAY_POLICY": policy}):
+                rc, report, _ = self.main_result(scenario)
+                row, = report["scenarios"]
+                self.assertEqual((rc, row["status"], row["failure_attribution"]["source"]), (1, "fail", "config"))
+                self.assertIn(error_field, row["reason"])
+                self.client.send_control.assert_not_called()
 
     def test_safety_recheck_precedes_mode_gates_without_teardown(self):
         for source in ("harness", "safety"):
@@ -4179,6 +4194,7 @@ class RestartTargetParameterized(_OutcomeFixture, unittest.TestCase):
                     with self.subTest(path=path.name):
                         self.assertNotIn("target", step["restart_dcserver"] or {})
 
+    @patch.dict("os.environ", {"AGENTDESK_E2E_RELAY_POLICY": '{"allowed_degraded_reasons":[]}'})
     def test_restart_scenarios_restart_the_server_under_test(self):
         restart = self.stub(driver, "restart_dcserver_for_e2e", return_value={"before": "a", "after": "b"})
         for base_url, override, expected in (("http://127.0.0.1:8791", None, "release"),

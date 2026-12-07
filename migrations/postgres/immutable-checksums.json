@@ -997,6 +997,11 @@
       "version": 205
     },
     {
+      "path": "migrations/postgres/0206_hosted_resume_plans.sql",
+      "sha256": "09d05f867e150a38b4db2a1563478e822e0875f1051c4d0314dc1ed29f7b3178",
+      "version": 206
+    },
+    {
       "path": "migrations/postgres/0207_session_transcripts_dispatch_index.sql",
       "sha256": "880c5e5753fdd9c3ae7470ee4380f023ed678bfcca1bd4580d9f480219b1b77e",
       "version": 207
@@ -1005,6 +1010,26 @@
       "path": "migrations/postgres/0208_discord_a2ui_cards.sql",
       "sha256": "531ba4265d6225ffcd0bdcb0bed7a7940e5a859e05ae1381258a6c2e565d0116",
       "version": 208
+    },
+    {
+      "path": "migrations/postgres/0209_decision_publications.sql",
+      "sha256": "bbc0410998806309b3067662b81049ec4d93b47c33b8af6d564a959caa332f71",
+      "version": 209
+    },
+    {
+      "path": "migrations/postgres/0210_intake_outbox_dispatched_clock_validate.sql",
+      "sha256": "8ba5c172c0950aa0af1918a579e359867f9812359b4f15928d2cc4f323d4bc5b",
+      "version": 210
+    },
+    {
+      "path": "migrations/postgres/0212_intake_outbox_replay_disposition_validate.sql",
+      "sha256": "a31b0a9b23ade7c1ca815702268b2274b2832f2e76e4b158fa24c54bbf21c0e5",
+      "version": 212
+    },
+    {
+      "path": "migrations/postgres/0213_task_dispatches_replay_projection_validate.sql",
+      "sha256": "3ee6dc8f147149ae66d7a45d500489fa442fc603d1714bc9fb248f8a415b69a6",
+      "version": 213
     }
   ],
   "version": 1
