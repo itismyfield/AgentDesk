@@ -241,6 +241,10 @@ impl Fixture {
         Self::new(tag, "--dangerously-bypass-hook-trust --no-daemon")
     }
 
+    fn logical(&self) -> &str {
+        &self.owner.logical_key
+    }
+
     fn ports<'a>(&'a self, launcher: &Arc<Launcher>) -> Ports<'a> {
         Ports {
             boot: BootPorts {
