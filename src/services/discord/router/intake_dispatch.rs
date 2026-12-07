@@ -483,17 +483,21 @@ pub(in crate::services::discord::router) async fn defer_live_submission(
     submission: IntakeSubmission,
     all_sources: bool,
 ) -> bool {
-    let outcome = enqueue_live_submission(deps, submission, all_sources).await;
-    outcome.is_none_or(|outcome| {
-        let duplicate = matches!(
-            outcome.refusal_reason,
-            Some(
-                crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued
-                    | crate::services::turn_orchestrator::EnqueueRefusalReason::LastItemDedup
-            )
-        );
-        (outcome.enqueued || outcome.merged || duplicate) && outcome.persistence_error.is_none()
-    })
+    enqueue_live_submission(deps, submission, all_sources)
+        .await
+        .as_ref()
+        .is_none_or(live_enqueue_committed)
+}
+
+fn live_enqueue_committed(outcome: &super::super::MailboxEnqueueOutcome) -> bool {
+    let duplicate = matches!(
+        outcome.refusal_reason,
+        Some(
+            crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued
+                | crate::services::turn_orchestrator::EnqueueRefusalReason::LastItemDedup
+        )
+    );
+    (outcome.enqueued || outcome.merged || duplicate) && outcome.persistence_error.is_none()
 }
 
 /// The live enqueue behind [`defer_live_submission`]; `None` for a queued drain the queue holds.

@@ -862,9 +862,11 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                     .execute(&mut *lock)
                     .await
                     .unwrap();
-                let proxy = f.proxy.as_ref().unwrap();
-                proxy.reset_executions();
+                use router::message_handler::{
+                    RootRecoveryDriveEvent, install_root_recovery_drive_probe,
+                };
                 let channel = serenity::ChannelId::new(f.channel);
+                let (_probe, handoffs) = install_root_recovery_drive_probe(channel, false);
                 input_ingress::ADOPTS
                     .scope(true, async {
                         assert_eq!(
@@ -876,12 +878,7 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                             Duration::from_secs(8),
                         )
                         .await
-                        .unwrap_or_else(|error| {
-                            panic!(
-                                "live admission failed: {error:?}, SQL: {:?}",
-                                proxy.executions()
-                            )
-                        });
+                        .unwrap();
                     })
                     .await;
 
@@ -892,41 +889,42 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                     1
                 );
                 assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
-                // An uncached home query times out during Parse, before the proxy sees
-                // Execute. The preceding turn receipt lookup marks each owner admission.
-                let attempts = || {
-                    proxy
-                        .executions()
-                        .iter()
-                        .filter(|sql| {
-                            sql.starts_with("SELECT EXISTS(SELECT 1 FROM turns WHERE turn_id")
-                        })
-                        .count()
+                let mut observed = 0;
+                let mut attempts = || {
+                    for event in handoffs.try_iter() {
+                        let RootRecoveryDriveEvent::Handoff(message, Err(error)) = event else {
+                            panic!("the locked home must hold every owner handoff");
+                        };
+                        assert_eq!(message, f.message);
+                        assert_eq!(error, router::TRANSIENT_HELD);
+                        observed += 1;
+                    }
+                    observed
                 };
                 poll_within(
-                    async || {
-                        (attempts() >= 4)
-                            .then_some(())
-                            .ok_or_else(|| "waiting for repeated home admission".into())
+                    || {
+                        let ready = attempts() >= 4;
+                        async move {
+                            ready
+                                .then_some(())
+                                .ok_or_else(|| "waiting for repeated home admission".into())
+                        }
                     },
                     Duration::from_secs(9),
                     "retry even while SELECT 1 succeeds",
                 )
                 .await
-                .unwrap_or_else(|error| {
-                    panic!(
-                        "{error}; lookup attempts: {}; SQL: {:?}",
-                        attempts(),
-                        proxy.executions()
-                    )
-                });
+                .unwrap();
                 let previous = attempts();
                 let started = tokio::time::Instant::now();
                 poll_within(
-                    async || {
-                        (attempts() >= previous + 2)
-                            .then_some(())
-                            .ok_or_else(|| "waiting for the next retries".into())
+                    || {
+                        let ready = attempts() >= previous + 2;
+                        async move {
+                            ready
+                                .then_some(())
+                                .ok_or_else(|| "waiting for the next retries".into())
+                        }
                     },
                     Duration::from_secs(7),
                     "repeated holds recheck on the retry clock",

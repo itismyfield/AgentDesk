@@ -299,26 +299,7 @@ pub(super) async fn retain(
     };
     submission.preloaded_uploads.extend(uploads);
     submission.attachments.clear();
-    // Keep the notice context while the original moves into the existing durable enqueue.
-    let request = submission.request.clone();
-    let result = super::hold_in_custody(deps, submission, "writer is held".into()).await;
-    if let Err(error) = result {
-        let reason = IntakeBlockedReason::RoutingDependencyFailed {
-            detail: error.to_string(),
-        };
-        let notice = IntakeSubmission {
-            provider,
-            request,
-            origin: super::IntakeOrigin::LiveMessage,
-            preserve_on_cancel: false,
-            has_nonportable_uploads: false,
-            attachments: Vec::new(),
-            preloaded_uploads: Vec::new(),
-            owner: None,
-        };
-        super::notify_blocked_intake(deps, &notice, &reason).await;
-        return Err(error);
-    }
+    commit_writer_custody(deps, submission, "writer is held".into()).await?;
     // A ready edge before this commit saw an empty queue; this level check closes that window.
     if host::channel_accepts(channel.get()) {
         queue_io::schedule_writer_ready_queue_kick(deps.shared.clone(), provider, channel);
@@ -353,9 +334,43 @@ pub(super) async fn retain_transient(
         submission.request.channel_id,
         submission.request.user_msg_id,
     );
-    super::hold_in_custody(deps, submission, format!("{reason:?}")).await?;
+    commit_writer_custody(deps, submission, format!("{reason:?}")).await?;
     retry::start(deps, provider, source, reason);
     Ok(())
+}
+
+/// Preserve the checkpoint on any failed commit. Only definitive loss warrants a refusal.
+async fn commit_writer_custody(
+    deps: &IntakeDeps<'_>,
+    submission: IntakeSubmission,
+    why: String,
+) -> Result<(), crate::services::discord::Error> {
+    let provider = submission.provider.clone();
+    let request = submission.request.clone();
+    let outcome = super::enqueue_live_submission(deps, submission, true).await;
+    let Some(outcome) = outcome.filter(|outcome| !super::live_enqueue_committed(outcome)) else {
+        return Ok(());
+    };
+    let channel = request.channel_id.get();
+    if outcome.owner_pending {
+        return Err(format!("{why}; channel {channel} awaits custody confirmation").into());
+    }
+    let notice = IntakeSubmission {
+        provider,
+        request,
+        origin: super::IntakeOrigin::LiveMessage,
+        preserve_on_cancel: false,
+        has_nonportable_uploads: false,
+        attachments: Vec::new(),
+        preloaded_uploads: Vec::new(),
+        owner: None,
+    };
+    refuse(
+        deps,
+        &notice,
+        format!("{why}; channel {channel} refused custody"),
+    )
+    .await
 }
 
 async fn refuse(

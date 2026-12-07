@@ -14,7 +14,6 @@ struct Fixture {
     discord: Discord,
     gateway_posts:
         crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::DiscordMockState,
-    proxy: Option<crate::db::pg_wire_proxy::PgWireProxy>,
     effects: Arc<AtomicUsize>,
     checkpoints: Arc<AtomicUsize>,
 }
@@ -124,22 +123,20 @@ async fn scenario_with_lock_timeout(
     let host_mapping = crate::config::session_hosts::force_for_test(Some("mac-a"), &[]);
     let db = TestPostgresDb::create().await;
     let migrated = db.connect_and_migrate().await;
-    let (pool, pg_proxy) = if let Some(lock_timeout) = lock_timeout {
-        let proxy =
-            crate::db::pg_wire_proxy::PgWireProxy::start(&db.database_url, Duration::ZERO).await;
+    let pool = if let Some(lock_timeout) = lock_timeout {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(4)
             .connect_with(
-                (*proxy.pool(4).connect_options())
+                (*migrated.connect_options())
                     .clone()
                     .options([("lock_timeout", lock_timeout)]),
             )
             .await
             .unwrap();
         migrated.close().await;
-        (pool, Some(proxy))
+        pool
     } else {
-        (migrated, None)
+        migrated
     };
     let selection = select(&ProviderKind::Claude, channel, "mac-a", "mac-a");
     execution::tests::admission(&pool, "claude", channel, owner).await;
@@ -243,7 +240,6 @@ async fn scenario_with_lock_timeout(
         handles,
         discord,
         gateway_posts,
-        proxy: pg_proxy,
         effects,
         checkpoints: Arc::new(AtomicUsize::new(0)),
     };
