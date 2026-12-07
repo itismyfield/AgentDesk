@@ -5,6 +5,7 @@ impl HerdrTarget {
     /// `None` means a listed tool is in the foreground. An unreported list alone is neutral.
     pub fn hold_bound_capture(&self) -> Result<Option<String>, ()> {
         let pane = &self.0;
+        let expected = pane.expected.as_ref().ok_or(())?;
         let witness = pane.transport.server_witness().map_err(|_| ())?;
         let reads = Reads {
             transport: pane.transport.as_ref(),
@@ -13,7 +14,6 @@ impl HerdrTarget {
         };
         let (processes, answered) = reads.processes();
         let (root, foreground) = processes.map_err(|_| ())?;
-        let expected = &pane.expected;
         if answered.ok().as_ref() != Some(&witness)
             || root != Some(expected.root.pid)
             || [&expected.root, &expected.provider_process]
