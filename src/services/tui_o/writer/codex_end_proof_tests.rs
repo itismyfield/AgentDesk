@@ -214,9 +214,6 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
     };
     use crate::services::codex::herdr_turn::restart_intent::live_source;
     use crate::services::codex_tui::execution_end::{attempt, herdr};
-    use crate::services::codex_tui::session::source_observation::{
-        CodexHookSourceClaim, CodexRolloutSource, verify_codex_hook_source,
-    };
     use crate::services::herdr_launch::HerdrLaunchEndpoint;
     use crate::services::tui_o::writer::binding::BindingLog;
     use crate::services::tui_prompt_dedupe::binding_context::{
@@ -245,28 +242,6 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
     }
     let _binding_root = RestoreBindingRoot(binding_events::test_root());
     binding_events::set_test_root(Some(&root));
-    let bind = |context: &BindingContext, source: &SourceId| {
-        let verified = verify_codex_hook_source(
-            context.provider_root.as_deref().unwrap(),
-            &CodexHookSourceClaim {
-                session_id: &source.session_id,
-                transcript_path: Some(&source.path),
-                expected_source: CodexRolloutSource::Cli,
-            },
-        )
-        .unwrap();
-        let hook = HookSignal {
-            event: "session_start".into(),
-            source: Some("startup".into()),
-            transcript_path: Some(source.path.display().to_string()),
-            received_at: Utc::now(),
-            published_at: None,
-        };
-        assert!(
-            binding_events::codex::record(context, &source.session_id, &hook, Some(&verified))
-                .unwrap()
-        );
-    };
     let old = &fixture.old_context;
     let owner = HostedOwner {
         provider: old.provider.clone(),
@@ -302,15 +277,18 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
         named_session: endpoint.herdr_session.clone(),
         pane_id: "pane-test".into(),
     });
-    install_herdr_execution(&old.tmux_session, &old.execution_nonce);
-    let marker = crate::services::tmux_common::session_temp_path(&old.tmux_session, "spawn_nonce");
-    std::fs::write(&marker, &old.execution_nonce).unwrap();
-    register_codex_herdr_placeholder(&old.tmux_session, CHANNEL);
-    let envelope = HookBindingEnvelope {
-        context: CapturedContext::Captured(old.clone().into()),
-        observed: Default::default(),
+    let prepare_hook = |context: &BindingContext| {
+        install_herdr_execution(&context.tmux_session, &context.execution_nonce);
+        let marker =
+            crate::services::tmux_common::session_temp_path(&context.tmux_session, "spawn_nonce");
+        std::fs::write(marker, &context.execution_nonce).unwrap();
+        register_codex_herdr_placeholder(&context.tmux_session, CHANNEL);
+        HookBindingEnvelope {
+            context: CapturedContext::Captured(context.clone().into()),
+            observed: Default::default(),
+        }
     };
-    let hook = |path: &Path| {
+    let hook = |envelope: &HookBindingEnvelope, session: &str, path: &Path| {
         let hook = HookSignal {
             event: "session_start".into(),
             source: Some("startup".into()),
@@ -318,20 +296,22 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
             received_at: Utc::now(),
             published_at: None,
         };
-        observe_codex_herdr_hook(&fixture.old.session_id, &hook, Some(&envelope)).unwrap()
+        observe_codex_herdr_hook(session, &hook, Some(envelope)).unwrap()
     };
-    let temporarily_unavailable = fixture.old_path.with_extension("waiting");
-    std::fs::rename(&fixture.old_path, &temporarily_unavailable).unwrap();
-    assert_eq!(
-        hook(&fixture.old_path),
-        IngressOutcome::Durable(DurableKind::Pending)
-    );
-    assert!(live_source(CHANNEL, &execution).is_err());
-    std::fs::rename(temporarily_unavailable, &fixture.old_path).unwrap();
-    assert_eq!(
-        hook(&fixture.old_path),
-        IngressOutcome::Durable(DurableKind::Adopted)
-    );
+    let resolve = |envelope: &HookBindingEnvelope, source: &SourceId| {
+        let temporarily_unavailable = source.path.with_extension("waiting");
+        std::fs::rename(&source.path, &temporarily_unavailable).unwrap();
+        assert_eq!(
+            hook(envelope, &source.session_id, &source.path),
+            IngressOutcome::Durable(DurableKind::Pending)
+        );
+        std::fs::rename(temporarily_unavailable, &source.path).unwrap();
+        assert_eq!(
+            hook(envelope, &source.session_id, &source.path),
+            IngressOutcome::Durable(DurableKind::Adopted)
+        );
+    };
+    resolve(&prepare_hook(old), &fixture.old);
     let events = binding_events::binding_events_since(CHANNEL, 0).unwrap();
     assert!(matches!(
         &events[..],
@@ -387,6 +367,14 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
     streaming.finish_spawn();
     herdr::record_clear(CHANNEL, &execution).unwrap();
     drop(streaming);
+    let mut successor = execution.clone();
+    successor
+        .execution_nonce
+        .clone_from(&fixture.new_context.execution_nonce);
+    successor
+        .source_ref
+        .execution_nonce
+        .clone_from(&successor.execution_nonce);
     execution.state = HostedState::Retired;
     let _attempt = attempt::begin(Some(CHANNEL), Some(&owner.logical_key));
     let claim = herdr::Claim::take(
@@ -396,7 +384,8 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
         Some(&HostedRecord::Known(execution)),
     )
     .expect("the first attempt claims the exact clear");
-    bind(&fixture.new_context, &fixture.new);
+    let successor_hook = prepare_hook(&fixture.new_context);
+    resolve(&successor_hook, &fixture.new);
     claim.seal(&fixture.new_context, &fixture.new);
     let ends = codex_end::read_durable(&root, CHANNEL).unwrap();
     assert_eq!(ends.len(), 1);
@@ -414,6 +403,42 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
     sources.tend_at(&mut writer, now + RETIRE_QUIET).unwrap();
     assert!(retired(&fixture.harness, &fixture.old));
     assert!(!retired(&fixture.harness, &fixture.new));
+
+    let (store, source) = live_source(CHANNEL, &successor).expect("live successor cursor");
+    assert_eq!(source, fixture.new);
+    let pending_session = uuid::Uuid::new_v4().to_string();
+    let pending_path = fixture
+        .new_path
+        .with_file_name(format!("rollout-next-{pending_session}.jsonl"));
+    assert_eq!(
+        hook(&successor_hook, &pending_session, &pending_path),
+        IngressOutcome::Durable(DurableKind::Pending)
+    );
+    let history = binding_events::binding_events_since(CHANNEL, 0).unwrap();
+    let last = history.last().unwrap();
+    assert_eq!(
+        last.execution_nonce.as_deref(),
+        Some(successor.execution_nonce.as_str())
+    );
+    assert!(
+        matches!(&last.new, BindingTarget::Pending { payload_session_id, .. }
+        if payload_session_id == &pending_session)
+    );
+    assert!(
+        store
+            .peek_cursors(CHANNEL)
+            .unwrap()
+            .iter()
+            .any(|cursor| cursor.source == source && !cursor.retired)
+    );
+    assert!(
+        live_source(CHANNEL, &successor).is_err(),
+        "pending successor must block the still-live cursor"
+    );
+    release_herdr_execution(&successor.owner.logical_key, &successor.execution_nonce);
+    let _ = crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(
+        &successor.owner.logical_key,
+    );
 }
 
 #[tokio::test(start_paused = true)]
