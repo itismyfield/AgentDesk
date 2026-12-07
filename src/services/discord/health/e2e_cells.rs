@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use super::HealthStatus;
 use crate::config::{self, AgentChannel};
-use crate::services::discord::session_runtime::known_thread_parent;
+use crate::services::{discord::session_runtime::known_thread_parent, tui_o::alarm};
 
 #[derive(Debug, Default, Serialize)]
 pub(super) struct E2eCells {
@@ -79,7 +79,11 @@ impl E2eCells {
         });
     }
 
-    pub(super) fn collect_alarms(
+    pub(super) fn collect_alarms(&mut self, status: &mut HealthStatus, reasons: &mut Vec<String>) {
+        self.collect_alarms_from(alarm::health_reasons(), status, reasons);
+    }
+
+    fn collect_alarms_from(
         &mut self,
         alarms: Vec<String>,
         status: &mut HealthStatus,
@@ -125,7 +129,7 @@ mod tests {
         };
         let mut status = HealthStatus::Healthy;
         let mut reasons = Vec::new();
-        cells.collect_alarms(health.current_at(Instant::now()), &mut status, &mut reasons);
+        cells.collect_alarms_from(health.current_at(Instant::now()), &mut status, &mut reasons);
 
         assert_eq!(status, HealthStatus::Healthy, "node reasons: {reasons:?}");
         assert!(reasons.is_empty());
