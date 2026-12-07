@@ -2133,6 +2133,8 @@ session-lifecycle/HerdrSessionNamingWithoutAbsenceGuard.cfg	HerdrSession	LiveOld
 session-lifecycle/HerdrSessionNamingWithoutNonceCAS.cfg	HerdrSession	PrimaryNamesCurrentLogical,PrimaryNotAlias,LateOldHookRejected,NoDeadlock	-
 session-lifecycle/HerdrSessionNamingWithoutPromotion.cfg	HerdrSession	PrimaryNamesCurrentLogical,PrimaryNotAlias,NoDeadlock	-
 session-lifecycle/HerdrSessionNamingWithoutPromotionNonceGuard.cfg	HerdrSession	PromotionNonceWasCurrent	-
+session-lifecycle/HerdrSessionPlacedBefore.cfg	HerdrSession	-	PlacedProgress
+session-lifecycle/HerdrSessionPlacedFixed.cfg	HerdrSession	-	-
 session-lifecycle/HerdrSessionRawAliasFixed.cfg	HerdrSession	-	-
 session-lifecycle/HerdrSessionRawAliasProviderDefault.cfg	HerdrSession	RawProviderFromRecord	-
 session-lifecycle/SessionHostSelection.cfg	SessionHostSelection	-	-
