@@ -9,6 +9,12 @@ use crate::db::session_agent_resolution::resolve_agent_id_for_session_pg;
 mod event;
 pub use event::{SessionTranscriptEvent, SessionTranscriptEventKind};
 
+mod channel_clear_boundary;
+pub use channel_clear_boundary::{
+    PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
+    fetch_recent_channel_prompt_context, record_recent_context_boundary,
+};
+
 const FETCH_RECENT_CHANNEL_PAIRS_SQL: &str = "SELECT transcript.user_message,
             transcript.assistant_message,
             transcript.created_at,

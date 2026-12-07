@@ -381,18 +381,27 @@ async fn start_reserved_headless_turn_admitted(
     let shares_channel_session = isolated_run.is_none();
     let routine_agent_identity_changed =
         shares_channel_session && replay_request.identity_changed().await;
-    if routine_agent_identity_changed {
-        if let Err(error) = crate::db::session_transcripts::record_channel_clear_boundary(
-            shared.pg_pool.as_ref(),
-            &channel_id.get().to_string(),
+    let identity_boundary = if routine_agent_identity_changed {
+        let boundary = record_fresh_session_context_boundary(
+            shared,
+            &provider,
+            channel_id,
+            super::super::super::previous_provider_session::Selection {
+                session_id: session_id.as_deref(),
+                cwd: Some(std::path::Path::new(&current_path)),
+                ..Default::default()
+            },
         )
-        .await
-        {
-            unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
-            return Err(HeadlessTurnStartError::Internal(format!(
-                "failed to persist routine agent identity context boundary: {error}"
-            )));
-        }
+        .await;
+        let boundary = match boundary {
+            Ok(boundary) => boundary,
+            Err(error) => {
+                unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
+                return Err(HeadlessTurnStartError::Internal(format!(
+                    "failed to persist routine agent identity context boundary: {error}"
+                )));
+            }
+        };
         let mut data = shared.core.lock().await;
         if let Some(session) = data.sessions.get_mut(&channel_id) {
             session.channel_name = channel_name_hint.clone();
@@ -401,7 +410,10 @@ async fn start_reserved_headless_turn_admitted(
             memento_context_loaded = false;
             session_strategy_reason = "routine_agent_identity_changed";
         }
-    }
+        Some(boundary)
+    } else {
+        None
+    };
     if shares_channel_session {
         replay_request
             .isolate(
@@ -541,7 +553,7 @@ async fn start_reserved_headless_turn_admitted(
     let goal_fresh = matches!(headless_goal_kind, GoalCommandKind::FreshStart);
     // Routine metadata reasserts the fresh boundary on every routine run, while
     // later user-authored turns carry no routine marker. Persist both deliberate
-    // severances so no later turn can re-inject transcript pairs from before one.
+    // severances so the next fresh prompt can find the correct transcript frontier.
     // #4658: a scheduled-snapshot turn must NOT join the channel-mutating
     // `fresh_context_severance` path — that path records a DURABLE channel clear
     // boundary (breaking future live turns' recent-context) and wipes the
@@ -557,10 +569,35 @@ async fn start_reserved_headless_turn_admitted(
     // clear in-memory, DB, stale IDs, and live-TUI bindings; skip restoration;
     // and force a cold provider launch. Prompt rewriting remains goal-only.
     let force_fresh_provider_session = fresh_context_severance || routine_agent_identity_changed;
+    let previous_session_id = fresh_context_severance
+        .then(|| session_id.clone())
+        .flatten();
     let severance = persist_boundary_before_provider_clear(
         fresh_context_severance,
         force_fresh_provider_session,
-        || record_fresh_session_context_boundary(shared, channel_id),
+        || async {
+            if let Some(boundary) = identity_boundary.as_ref() {
+                return crate::db::session_transcripts::record_recent_context_boundary(
+                    shared.pg_pool.as_ref(),
+                    &channel_id.get().to_string(),
+                    boundary,
+                )
+                .await;
+            }
+            record_fresh_session_context_boundary(
+                shared,
+                &provider,
+                channel_id,
+                super::super::super::previous_provider_session::Selection {
+                    key: adk_session_key.as_deref(),
+                    session_id: previous_session_id.as_deref(),
+                    cwd: Some(std::path::Path::new(&current_path)),
+                    logical: tmux_session_name.as_deref(),
+                },
+            )
+            .await
+            .map(|_| ())
+        },
         || {
             clear_codex_goal_start_provider_session(
                 shared,
@@ -727,14 +764,6 @@ async fn start_reserved_headless_turn_admitted(
         memento_context_loaded,
     )
     .await;
-    let selected_strategy = (
-        session_id.clone(),
-        session_strategy_reason,
-        session_retry_context
-            .as_ref()
-            .map(|ctx| ctx.recovery_message_count()),
-    );
-
     drop(session_transition_guard);
 
     // General recall stays model-owned; session anchors use the native instruction layer.
@@ -754,6 +783,14 @@ async fn start_reserved_headless_turn_admitted(
         session_retry_context.as_ref(),
     )
     .await;
+    let selected_strategy = (
+        session_id.clone(),
+        session_strategy_reason,
+        super::turn_context::panel_history_count(
+            channel_recent_context.as_ref(),
+            session_retry_context.as_ref(),
+        ),
+    );
     let materialized_uploads =
         match crate::services::cluster::attachment_transfer::materialize::prepare(
             &pending_uploads,

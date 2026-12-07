@@ -1027,6 +1027,10 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             ],
         ),
         (
+            214,
+            &["column:channel_session_clear_boundaries.recent_context"],
+        ),
+        (
             216,
             &["validated_constraint:public.intake_outbox:intake_outbox_admission_kind_check"],
         ),
