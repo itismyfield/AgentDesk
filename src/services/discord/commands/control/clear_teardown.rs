@@ -10,7 +10,10 @@ use tokio::sync::OwnedMutexGuard;
 use super::super::super::SharedData;
 use super::super::super::turn_bridge::stop_active_turn_with_outcome;
 use super::{ClearReport, ManagedSessionClearBehavior, managed_session_clear_behavior};
-use crate::db::session_transcripts;
+use crate::db::session_transcripts::{
+    PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
+    record_recent_context_boundary,
+};
 use crate::services::provider::{CancelToken, ProviderKind};
 
 #[cfg(unix)]
@@ -28,18 +31,23 @@ pub(super) mod resume_fence;
 pub(super) async fn write_boundary(
     shared: &SharedData,
     channel_id: serenity::ChannelId,
+    previous: Result<Option<PreviousProviderSession>, String>,
     report: &mut ClearReport,
 ) {
     let Some(pool) = shared.pg_pool.as_ref() else {
         report.fail("pg_boundary", "postgres pool unavailable");
         return;
     };
-    let key = channel_id.get().to_string();
-    let key = key.as_str();
-    let write = move || async move {
-        let tx = session_transcripts::begin_channel_clear_boundary_tx(pool).await?;
-        session_transcripts::finish_channel_clear_boundary_tx(tx, key).await
+    let previous_session = previous.unwrap_or_else(|error| {
+        report.note_previous_session_error(&error);
+        None
+    });
+    let context = RecentContextBoundary {
+        kind: RecentContextBoundaryKind::Cleared,
+        previous_session,
     };
+    let channel_key = channel_id.get().to_string();
+    let write = || record_recent_context_boundary(Some(pool), &channel_key, &context);
     report.attempt("pg_boundary", write).await;
 }
 

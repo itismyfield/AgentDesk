@@ -159,6 +159,31 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
             "{provider:?}: no native source is available to record"
         );
 
+        let channel_key = channel.get().to_string();
+        for index in 0..4 {
+            use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
+            assert!(
+                persist_turn_db(
+                    Some(&pool),
+                    PersistSessionTranscript {
+                        turn_id: &format!("before-clear-{n}-{index}"),
+                        session_key: Some(&managed.key),
+                        channel_id: Some(&channel_key),
+                        agent_id: None,
+                        provider: Some(provider.as_str()),
+                        dispatch_id: None,
+                        user_message: &format!("question before clear {index}"),
+                        assistant_message: "answer before clear",
+                        events: &[],
+                        duration_ms: None,
+                        turn_started_at_millis: None,
+                    },
+                )
+                .await
+                .unwrap()
+            );
+        }
+
         let reply = clear(&shared, &provider, channel).await;
 
         assert_eq!(reply, cleared(1), "{provider:?}");
@@ -186,6 +211,24 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
                 .unwrap()
                 .is_empty()
         );
+        let recent = crate::services::discord::load_channel_recent_context(
+            Some(&pool),
+            channel,
+            None,
+            false,
+            false,
+            false,
+            crate::services::discord::prompt_builder::DispatchProfile::Full,
+            None,
+            Option::<&()>::None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(recent.pair_count, 3, "{provider:?}");
+        assert!(recent.rendered_context.contains("question before clear 3"));
+        assert!(!recent.rendered_context.contains("question before clear 0"));
+        assert!(recent.rendered_context.contains(OLD_SESSION));
+        assert!(!reply.contains(OLD_SESSION));
     }
     pool.close().await;
     db.drop().await;
@@ -349,6 +392,9 @@ fn a_herdr_clear_ends_a_never_attached_pending_with_recorded_evidence_pg() {
 #[tokio::test]
 async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::db::session_transcripts::{
+        PersistSessionTranscript, fetch_recent_channel_prompt_context, persist_turn_db,
+    };
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
@@ -393,6 +439,28 @@ async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() 
         .execute(&pool)
         .await
         .expect("seed the thread's row");
+        for (channel, message) in [(parent, "parent input"), (thread.get(), "thread input")] {
+            assert!(
+                persist_turn_db(
+                    Some(&pool),
+                    PersistSessionTranscript {
+                        turn_id: &format!("thread-clear-{n}-{channel}"),
+                        session_key: None,
+                        channel_id: Some(&channel.to_string()),
+                        agent_id: None,
+                        provider: Some(provider.as_str()),
+                        dispatch_id: None,
+                        user_message: message,
+                        assistant_message: "answer",
+                        events: &[],
+                        duration_ms: None,
+                        turn_started_at_millis: None,
+                    },
+                )
+                .await
+                .unwrap()
+            );
+        }
 
         let reply = clear(&shared, &provider, thread).await;
 
@@ -409,6 +477,26 @@ async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() 
         .await
         .unwrap();
         assert!(fenced, "{n}: the cleared conversation is not resumed");
+        let (pairs, boundary) =
+            fetch_recent_channel_prompt_context(&pool, &thread.get().to_string(), 3)
+                .await
+                .unwrap();
+        assert_eq!(
+            boundary.unwrap().previous_session.unwrap().session_id,
+            OLD_SESSION
+        );
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].user_message, "thread input");
+        let (parent_pairs, parent_boundary) =
+            fetch_recent_channel_prompt_context(&pool, &parent.to_string(), 3)
+                .await
+                .unwrap();
+        assert!(parent_boundary.is_none());
+        assert!(
+            parent_pairs
+                .iter()
+                .all(|pair| pair.user_message == "parent input")
+        );
     }
     pool.close().await;
     db.drop().await;
