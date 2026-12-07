@@ -75,7 +75,6 @@ impl Geometry {
     }
 }
 
-#[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaneIdentity {
     session: String,
@@ -170,8 +169,15 @@ fn read_capture(mut output: Output, geometry: &Geometry) -> Option<String> {
 #[cfg(any(test, feature = "test-support"))]
 pub mod transport_tests;
 
-#[cfg(unix)]
 impl PaneIdentity {
+    pub(crate) fn pane_id(&self) -> &str {
+        &self.pane
+    }
+
+    pub(crate) fn condition(&self, previous: &str) -> String {
+        crate::services::tui_input::target_epoch::physical_condition(&self.epoch_fields(), previous)
+    }
+
     pub(crate) fn epoch_fields(&self) -> [String; 5] {
         [
             self.server_pid.clone(),
