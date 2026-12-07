@@ -1034,7 +1034,6 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "validated_constraint:public.task_dispatches:task_dispatches_replay_projection_check",
             ],
         ),
-        (214, &["column:routines.execution_node"]),
         (
             216,
             &["validated_constraint:public.intake_outbox:intake_outbox_admission_kind_check"],
@@ -1054,6 +1053,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             219,
             &["validated_constraint:public.intake_outbox:intake_outbox_status_check"],
         ),
+        (220, &["column:routines.execution_node"]),
     ];
     assert_eq!(
         expected

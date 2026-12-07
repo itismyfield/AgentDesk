@@ -1032,11 +1032,6 @@
       "version": 213
     },
     {
-      "path": "migrations/postgres/0214_routine_execution_node.sql",
-      "sha256": "a85f400d80c89c2f1de2419f8f7baa8751803f754ae6b7b61ea445023ec14a0b",
-      "version": 214
-    },
-    {
       "path": "migrations/postgres/0216_intake_outbox_admission_kind_validate.sql",
       "sha256": "8e7721fe5d5daa771caa84e6cc5950af8717ae78754cfe21976400f8d93c2f1c",
       "version": 216
@@ -1055,6 +1050,11 @@
       "path": "migrations/postgres/0219_intake_outbox_status_validate.sql",
       "sha256": "42d94b4467f8db2e23dca3e693c565b15b667d4a88b16e8bb88131037f531b6d",
       "version": 219
+    },
+    {
+      "path": "migrations/postgres/0220_routine_execution_node.sql",
+      "sha256": "a85f400d80c89c2f1de2419f8f7baa8751803f754ae6b7b61ea445023ec14a0b",
+      "version": 220
     }
   ],
   "version": 1

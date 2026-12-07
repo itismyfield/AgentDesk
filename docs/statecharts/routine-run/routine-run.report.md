@@ -10,7 +10,7 @@ TLC 1.7.4는 고유 상태 142,350개를 탐색했고 세 불변식을 모두 �
 
 | 모델 전이와 관측 | 구현 진입점 |
 |---|---|
-| `PlacementInit` · 정의 생성 | [POST 핸들러](../../../src/server/routes/routines/handlers.rs)에서 [정의 INSERT](../../../src/services/routines/store/definitions.rs)를 호출한다. [마이그레이션 0214](../../../migrations/postgres/0214_routine_execution_node.sql)은 기존 정의의 값을 NULL로 둔다. |
+| `PlacementInit` · 정의 생성 | [POST 핸들러](../../../src/server/routes/routines/handlers.rs)에서 [정의 INSERT](../../../src/services/routines/store/definitions.rs)를 호출한다. [마이그레이션 0220](../../../migrations/postgres/0220_routine_execution_node.sql)은 기존 정의의 값을 NULL로 둔다. |
 | `PlacementPatch` · 정의 변경 | PATCH 핸들러는 같은 [정의 UPDATE](../../../src/services/routines/store/definitions.rs)에서 해당 필드의 보존 또는 해제를 적용한다. |
 | `PlacementScheduled` · 정기 실행 | [리더 워커 등록](../../../src/server/worker_registry/registry.rs)에서 [루틴 런타임](../../../src/server/routine_runtime.rs)에 claimant ID를 전달한다. |
 | `PlacementManual` · 수동 실행 | [run-now 핸들러](../../../src/server/routes/routines/handlers.rs)가 요청을 받은 서버의 ID로 claim한다. |
