@@ -53,6 +53,7 @@ from audit_maintainability.checks import (  # noqa: E402
 from audit_maintainability.checks import giant_files  # noqa: E402
 from audit_maintainability.checks import giant_file_ratchet  # noqa: E402
 from audit_maintainability.checks import parent_test_residue  # noqa: E402
+from rust_production import _production_text  # noqa: E402
 
 
 def _write(root: Path, rel: str, body: str) -> None:
@@ -199,6 +200,15 @@ class GiantFileRatchetCheck(unittest.TestCase):
     _BASELINE = "scripts/audit_maintainability_giant_baseline.toml"
     # The admission audit reads this; without it every run adds a metadata error.
     _HISTORY = {"scripts/ratchet_admission_history.toml": "schema_version = 1\nadmission = []\n"}
+
+    def test_postgres_and_health_api_stay_within_lowered_baselines(self) -> None:
+        baseline = giant_file_ratchet.load_giant_baseline(REPO_ROOT / self._BASELINE)
+        for path in ("src/db/postgres.rs", "src/server/routes/health_api.rs"):
+            with self.subTest(path=path):
+                source = (REPO_ROOT / path).read_text(encoding="utf-8")
+                production_lines, _ = giant_files._INVENTORY.split_prod_test_lines(source)
+                self.assertLessEqual(production_lines, baseline[path])
+                self.assertLessEqual(baseline[path], 1500)
 
     def test_real_pin_overrun_and_threshold_controls_reach_check_exit_code(self) -> None:
         path = "src/pinned.rs"
@@ -708,6 +718,15 @@ class ServiceServerBackflowCheck(unittest.TestCase):
 
 
 class ServiceServerBackflowRegressionCheck(unittest.TestCase):
+    def test_skill_manifest_cli_callers_do_not_depend_on_server(self) -> None:
+        for path in (
+            "src/cli/dcserver/startup.rs",
+            "src/cli/doctor/orchestrator/configuration_audit.rs",
+        ):
+            with self.subTest(path=path):
+                source = _production_text(REPO_ROOT / path)
+                self.assertEqual(service_server_backflow._server_reference_offsets(source), [])
+
     def _fixture_check(self, files, allowlist=None):
         baseline = json.dumps({"schema_version": 1, "total_count": 0, "files": {}})
         allowlist = {} if allowlist is None else allowlist

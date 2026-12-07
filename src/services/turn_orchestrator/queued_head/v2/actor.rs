@@ -14,6 +14,20 @@ impl Message {
 }
 
 impl ChannelMailboxHandle {
+    /// Tests the live V2 owner and any candidate save it has yet to settle, without recovery.
+    pub async fn v2_holds_source(&self, message: u64) -> Result<bool, String> {
+        self.v2_request(move |slot| {
+            Ok(slot.as_ref().is_some_and(|owner| {
+                owner.snapshot.holds_source(message)
+                    || owner
+                        .pending
+                        .as_ref()
+                        .is_some_and(|(_, next)| next.holds_source(message))
+            }))
+        })
+        .await
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub async fn v2_adopt(&self, path: PathBuf, namespace: String) -> Result<(), String> {
         self.v2_request(move |slot| {
@@ -119,6 +133,21 @@ pub fn v2_queue(
         );
     let namespace = format!("{}/{token}", provider.as_str());
     Ok((path.ok_or("pending queue root unavailable")?, namespace))
+}
+
+/// A retained original's acknowledged notice is already durable in the outbox. Its unacknowledged
+/// notice belongs to the queue owner's recovery drain, which also handles a crash before the ack.
+pub fn owns_retained_notice(path: &std::path::Path, namespace: &str, original: u64) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|raw| {
+        super::sources::restore(&raw, namespace).is_ok_and(|snapshot| {
+            snapshot.retained_inputs.iter().any(|entry| {
+                entry
+                    .input
+                    .members()
+                    .any(|item| item.message_id == original)
+            })
+        })
+    })
 }
 
 /// Whether the queue file at `path` still holds the owner's proof that the exact attempt `key` sent

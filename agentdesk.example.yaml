@@ -71,6 +71,8 @@ cluster:
 discord:
   guild_id: "YOUR_GUILD_ID"
   owner_id: "YOUR_DISCORD_USER_ID"
+  # Optional positive channel or thread IDs for the message-read API. Defaults to [].
+  # message_read_channel_ids: [123456789012345678]
   # Optional recipients that every scheduled Discord push must mention.
   # Request-specific discordMentionUserIds are preserved and appended.
   # scheduled_message_required_mention_user_ids:
@@ -95,7 +97,7 @@ providers:
     # `claude -p` tmux-wrapper path. Operators must explicitly opt
     # into the alternative runtimes:
     #   - `runtime: tui`      → long-running interactive Claude TUI
-    #                           inside a tmux pane (keystroke relay).
+    #                           on the channel's selected host (keystroke relay).
     #                           Also enabled implicitly when only
     #                           `tui_hosting: true` is set and no
     #                           `runtime` field is present (back-compat).
@@ -160,6 +162,7 @@ agents:
   # the `ADK E2E` Discord category. Channel IDs below are placeholders —
   # `scripts/setup-multi-provider-e2e.sh` provisions the real category +
   # channels through the announce bot and emits the ids to paste in.
+  # e2e_cell separates TUI output alarms from operational health once a real channel ID is set.
   # The orchestrator drives fan-out by `send-to-agent` to each worker.
   - id: adk-claude-pipe-e2e
     peer_directory: false
@@ -169,6 +172,7 @@ agents:
     channels:
       claude:
         id: "PLACEHOLDER_ADK_CLAUDE_PIPE_E2E"
+        e2e_cell: true
         name: "adk-claude-pipe-e2e"
         workspace: "~/.adk/release/workspaces/adk-claude-pipe-e2e"
         prompt_file: "~/.adk/release/config/agents/adk-claude-pipe-e2e.prompt.md"
@@ -184,6 +188,7 @@ agents:
     channels:
       claude:
         id: "PLACEHOLDER_ADK_CLAUDE_TUI_E2E"
+        e2e_cell: true
         name: "adk-claude-tui-e2e"
         workspace: "~/.adk/release/workspaces/adk-claude-tui-e2e"
         prompt_file: "~/.adk/release/config/agents/adk-claude-tui-e2e.prompt.md"
@@ -191,8 +196,7 @@ agents:
     keywords: ["e2e", "claude", "tui"]
     department: devsecops
 
-  # claude-tui's tmux worker; adk-claude-tui-e2e above serves claude-herdr once
-  # its channel is mapped under session_hosts.herdr.
+  # Add this worker's channel to session_hosts.tmux_channels when enabling a Herdr default.
   - id: adk-claude-tui-2-e2e
     peer_directory: false
     name: "ADK Claude tui (tmux) E2E"
@@ -201,6 +205,7 @@ agents:
     channels:
       claude:
         id: "PLACEHOLDER_ADK_CLAUDE_TUI_2_E2E"
+        e2e_cell: true
         name: "adk-claude-tui-2-e2e"
         workspace: "~/.adk/release/workspaces/adk-claude-tui-2-e2e"
         prompt_file: "~/.adk/release/config/agents/adk-claude-tui-2-e2e.prompt.md"
@@ -216,6 +221,7 @@ agents:
     channels:
       codex:
         id: "PLACEHOLDER_ADK_CODEX_PIPE_E2E"
+        e2e_cell: true
         name: "adk-codex-pipe-e2e"
         workspace: "~/.adk/release/workspaces/adk-codex-pipe-e2e"
         prompt_file: "~/.adk/release/config/agents/adk-codex-pipe-e2e.prompt.md"
@@ -231,6 +237,7 @@ agents:
     channels:
       codex:
         id: "PLACEHOLDER_ADK_CODEX_TUI_E2E"
+        e2e_cell: true
         name: "adk-codex-tui-e2e"
         workspace: "~/.adk/release/workspaces/adk-codex-tui-e2e"
         prompt_file: "~/.adk/release/config/agents/adk-codex-tui-e2e.prompt.md"
@@ -254,6 +261,21 @@ agents:
         runtime: pipe
     keywords: ["e2e", "orchestrator", "전체"]
     department: devsecops
+
+# Host selection takes effect on restart. Replace the sample ID with your Discord channel ID.
+# An explicit Herdr channel mapping overrides the default. List tmux exceptions in tmux_channels.
+# For tmux-only use, omit default_endpoint and list every Claude or Codex TUI channel in tmux_channels.
+# Enable runtime.herdr_turn_enabled for Claude and runtime.herdr_codex_turn_enabled for Codex on Herdr.
+# session_hosts:
+#   herdr:
+#     default_endpoint: example-local
+#     endpoints:
+#       example-local:
+#         execution_node: example-main-node
+#         socket_path: /example/herdr/herdr.sock
+#         herdr_home: /example/herdr
+#         herdr_session: agentdesk
+#   tmux_channels: ["123456789012345679"]
 
 github:
   repos:

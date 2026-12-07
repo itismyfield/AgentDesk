@@ -1,6 +1,7 @@
 //! Explicit reader policy, leaving the existing actor on its legacy path.
 
 use super::*;
+use crate::services::tui_o::writer::boot::{ResumeReplay, add_elapsed};
 
 #[path = "missing_park.rs"]
 mod missing_park;
@@ -39,8 +40,23 @@ impl<B: BindingEvents> Sources<B> {
         wall_now: SystemTime,
         check_clock: &dyn Fn() -> SystemTime,
     ) -> Result<(), WriterAlarm> {
-        let started = std::time::Instant::now();
-        let mut records = 0;
+        let mut replay = ResumeReplay::new();
+        let result = self.resume_readers(writer, deriver, owed, wall_now, check_clock, &mut replay);
+        writer
+            .boot
+            .resume_replay(replay, result.is_ok().then_some(self.replayed));
+        result
+    }
+
+    fn resume_readers<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+        &mut self,
+        writer: &mut ChannelWriter<P, L, A>,
+        deriver: &mut UnitDeriver,
+        owed: &mut impl Owe,
+        wall_now: SystemTime,
+        check_clock: &dyn Fn() -> SystemTime,
+        replay: &mut ResumeReplay,
+    ) -> Result<(), WriterAlarm> {
         if self.reader_config.is_some() {
             self.observe_clock(wall_now)?;
             writer
@@ -83,10 +99,8 @@ impl<B: BindingEvents> Sources<B> {
             .filter(|cursor| self.resume_selected(&cursor.source))
             .cloned()
             .collect();
-        cursors.sort_by_key(|cursor| {
-            let seq = self.rotation.link(&cursor.source).map_or(0, |l| l.seq);
-            (predecessors(&self.rotation, &cursor.source), seq)
-        });
+        replay.costs.sources = cursors.len();
+        let _order_work = replay_order::sort(&self.rotation, &mut cursors);
         let now = Instant::now();
         let consumed: HashMap<String, (u64, String)> = (cursors.iter())
             .map(|cursor| {
@@ -117,19 +131,17 @@ impl<B: BindingEvents> Sources<B> {
             };
             let settled = self
                 .settled_parked_replay(&cursor, &key)
-                .filter(|_| missing_now());
+                .filter(|_| add_elapsed(&mut replay.costs.source_open_verify, missing_now));
             let mut captured_any = match settled {
                 Some(captured_any) => captured_any,
-                None => self.replay_cursor(
-                    writer.store(),
-                    deriver,
-                    owed,
-                    &cursor,
-                    &mut records,
-                    bindings,
-                )?,
+                None => {
+                    self.replay_cursor(writer.store(), deriver, owed, &cursor, replay, bindings)?
+                }
             };
-            let capture = match self.reopen_native(&cursor) {
+            let reopened = add_elapsed(&mut replay.costs.source_open_verify, || {
+                self.reopen_native(&cursor)
+            });
+            let capture = match reopened {
                 Ok(capture) => Some(capture),
                 Err(Reopen::Unread(_)) if cursor.retired => None,
                 Err(Reopen::Unread(error))
@@ -138,7 +150,7 @@ impl<B: BindingEvents> Sources<B> {
                         || self.current.historical(&cursor.source)
                         || archive_eof::candidate(self.provider, &cursor.source))
                         && error.kind() == std::io::ErrorKind::NotFound
-                        && missing_now() =>
+                        && add_elapsed(&mut replay.costs.source_open_verify, missing_now) =>
                 {
                     None
                 }
@@ -151,7 +163,7 @@ impl<B: BindingEvents> Sources<B> {
                         deriver,
                         owed,
                         &cursor,
-                        &mut records,
+                        replay,
                         bindings,
                     )?;
                 }
@@ -184,8 +196,11 @@ impl<B: BindingEvents> Sources<B> {
                 None => None,
             };
             // A retired reader is never captured again, so its prefix-only end is judged here.
-            let ended = (reader.capture.as_ref())
-                .is_none_or(|capture| capture.file_len().ok() == Some(cursor.captured_through));
+            let ended = (reader.capture.as_ref()).is_none_or(|capture| {
+                add_elapsed(&mut replay.costs.source_open_verify, || {
+                    capture.file_len().ok() == Some(cursor.captured_through)
+                })
+            });
             if self.reader_config.is_some() && !cursor.retired {
                 reader.observation = writer
                     .store()
@@ -193,9 +208,10 @@ impl<B: BindingEvents> Sources<B> {
                     .map_err(halted("cleanup witness"))?;
                 reader.persisted_at = reader.observation.as_ref().map(|w| w.observed_at);
                 if ended && let Some(capture) = reader.capture.as_ref() {
-                    let fp = capture
-                        .verify_eof(cursor.captured_through, &cursor.prefix_hash)
-                        .map_err(|e| halt(format!("restore EOF: {e}")))?;
+                    let fp = add_elapsed(&mut replay.costs.source_open_verify, || {
+                        capture.verify_eof(cursor.captured_through, &cursor.prefix_hash)
+                    })
+                    .map_err(|e| halt(format!("restore EOF: {e}")))?;
                     let checked_at = check_clock();
                     self.observe_clock(checked_at)?;
                     if fp.modified > checked_at {
@@ -203,7 +219,7 @@ impl<B: BindingEvents> Sources<B> {
                             "source mtime is in the future: source={} modified={:?} sampled_at={wall_now:?} checked_at={checked_at:?} replay_elapsed_ms={}",
                             cursor.source.path.display(),
                             fp.modified,
-                            started.elapsed().as_millis()
+                            replay.elapsed().as_millis()
                         )));
                     }
                 }
@@ -214,6 +230,7 @@ impl<B: BindingEvents> Sources<B> {
             reader.capture = reader.capture.filter(|_| !cursor.retired);
             self.readers.push(reader);
         }
+        replay.begin_postprocess();
         self.restore_legacy_hops(writer)?;
         self.flush(writer)?;
         for index in 0..self.readers.len() {
@@ -222,7 +239,13 @@ impl<B: BindingEvents> Sources<B> {
                 && !self.current.historical(&reader.source)
                 && archive_eof::candidate(self.provider, &reader.source)
             {
-                self.retire_boot_archive(writer, index, deriver.has_unsealed(), check_clock)?;
+                self.retire_boot_archive(
+                    writer,
+                    index,
+                    deriver.has_unsealed(),
+                    check_clock,
+                    &mut replay.costs.source_open_verify,
+                )?;
             }
         }
         if self.reader_config.is_some() {
@@ -249,15 +272,22 @@ impl<B: BindingEvents> Sources<B> {
                         .successors
                         .contains_key(&source_key(&reader.source))
                     && reader.drain_to.is_none()
-                    && let Some(capture) = reader
-                        .capture
-                        .as_ref()
-                        .filter(|c| c.file_len().ok() == Some(cursor.captured_through))
+                    && let Some(capture) = reader.capture.as_ref().filter(|capture| {
+                        add_elapsed(&mut replay.costs.source_open_verify, || {
+                            capture.file_len().ok() == Some(cursor.captured_through)
+                        })
+                    })
                 {
-                    let fingerprint = capture
-                        .verify_eof(cursor.captured_through, &cursor.prefix_hash)
+                    let (fingerprint, current) =
+                        add_elapsed(&mut replay.costs.source_open_verify, || {
+                            capture
+                                .verify_eof(cursor.captured_through, &cursor.prefix_hash)
+                                .map(|fingerprint| {
+                                    (fingerprint, Fingerprint::path(&reader.source).ok())
+                                })
+                        })
                         .map_err(|e| halt(format!("restore validation: {e}")))?;
-                    if Fingerprint::path(&reader.source).ok().as_ref() != Some(&fingerprint) {
+                    if current.as_ref() != Some(&fingerprint) {
                         return Err(halt("source changed during restore"));
                     }
                     let witness = witness(&cursor, fingerprint, wall_now);
@@ -294,12 +324,10 @@ impl<B: BindingEvents> Sources<B> {
         self.wake_resumed_proofs(writer)?;
         self.reconcile_boundary_pending(writer);
         self.replayed = owed.finish_replay(writer.store().ledger());
-        writer.boot.replay(
-            "resume_replay",
-            records,
-            self.replayed,
-            started.elapsed().as_millis() as u64,
-        );
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.replayed.order_links_checked = _order_work.links_checked;
+        }
         Ok(())
     }
 
@@ -508,6 +536,7 @@ impl<B: BindingEvents> Sources<B> {
         index: usize,
         unsealed: bool,
         check_clock: &dyn Fn() -> SystemTime,
+        source_open_verify: &mut Duration,
     ) -> Result<(), WriterAlarm> {
         let reader = &self.readers[index];
         let source = reader.source.clone();
@@ -534,8 +563,10 @@ impl<B: BindingEvents> Sources<B> {
         }
         let checked_at = check_clock();
         self.observe_clock(checked_at)?;
-        let proof = archive_eof::verify(self.provider, &cursor, checked_at)
-            .map_err(|error| failure(format!("archive boot verification: {error}")))?;
+        let proof = add_elapsed(source_open_verify, || {
+            archive_eof::verify(self.provider, &cursor, checked_at)
+        })
+        .map_err(|error| failure(format!("archive boot verification: {error}")))?;
         let current = writer
             .store()
             .cursor(&source)
@@ -546,8 +577,7 @@ impl<B: BindingEvents> Sources<B> {
         }
         let checked_at = check_clock();
         self.observe_clock(checked_at)?;
-        proof
-            .recheck(&current, checked_at)
+        add_elapsed(source_open_verify, || proof.recheck(&current, checked_at))
             .map_err(|error| failure(format!("archive boot commit: {error}")))?;
         writer
             .store()

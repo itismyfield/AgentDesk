@@ -18,6 +18,8 @@ use crate::db::dispatched_session_canonical_identity::{
 pub mod http_force;
 #[path = "hosted_execution/legacy_return.rs"]
 pub mod legacy_return;
+#[path = "hosted_execution/resume_plan.rs"]
+pub mod resume_plan;
 
 pub const HOSTED_EXECUTION_SCHEMA: u32 = 1;
 const HERDR_HOST: &str = "herdr";
@@ -373,6 +375,30 @@ pub async fn list_local_unplaced_pending_pg(
     listed.map_err(|error| format!("decode unplaced herdr rows: {error}"))
 }
 
+/// Locks a channel's current records and dispatch markers for an idle workspace close.
+#[cfg(unix)]
+pub async fn lock_idle_workspace_channel(
+    connection: &mut sqlx::PgConnection,
+    channel: &str,
+) -> Result<(Vec<HostedRecord>, bool), sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT id, provider, identity_kind, discord_token_hash, channel_id, hosted_execution,
+                active_dispatch_id IS NOT NULL AS dispatch_in_flight
+         FROM sessions WHERE channel_id = $1 OR thread_channel_id = $1
+         ORDER BY id FOR UPDATE NOWAIT",
+    )
+    .bind(channel)
+    .fetch_all(connection)
+    .await?;
+    let mut dispatch_in_flight = false;
+    let mut records = Vec::new();
+    for row in &rows {
+        dispatch_in_flight |= row.try_get::<bool, _>("dispatch_in_flight")?;
+        records.push(observe_listed(row)?.record);
+    }
+    Ok((records, dispatch_in_flight))
+}
+
 /// A listed row's record; one naming another owner than its row reads as Unknown.
 fn observe_listed(row: &PgRow) -> Result<HostedObservation, sqlx::Error> {
     let identity: [Option<String>; 4] = [
@@ -594,8 +620,8 @@ fn plan_state_change(
 
 /// Single-statement CAS on row id, canonical identity and the observed value's jsonb text,
 /// so a numerically equal respelling the decoder reads differently counts as a change.
-async fn compare_and_set_pg(
-    pool: &PgPool,
+async fn compare_and_set_pg<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     observed: &HostedObservation,
     next: &HostedExecution,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
@@ -621,7 +647,7 @@ async fn compare_and_set_pg(
     .bind(&next.owner.provider)
     .bind(&next.owner.discord_token_hash)
     .bind(&next.owner.channel_id)
-    .execute(pool)
+    .execute(executor)
     .await
     .map_err(|error| HostedTransitionError::Database(format!("write hosted execution: {error}")))?;
     Ok(if updated.rows_affected() == 1 {

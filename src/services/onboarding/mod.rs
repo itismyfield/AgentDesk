@@ -581,12 +581,15 @@ struct ResolvedChannelMapping {
     resolution: ChannelResolutionKind,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum OnboardingRerunPolicy {
-    ReuseExisting,
-    ReplaceExisting,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum OnboardingRerunPolicy {
+        ReuseExisting => "reuse_existing",
+        ReplaceExisting => "replace_existing",
+    }
+    fn as_str(self) -> &'static str
+);
 
 impl OnboardingRerunPolicy {
     fn parse(raw: Option<&str>) -> Result<Self, String> {
@@ -596,32 +599,18 @@ impl OnboardingRerunPolicy {
             Some(other) => Err(format!("unsupported rerun_policy '{other}'")),
         }
     }
+}
 
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::ReuseExisting => "reuse_existing",
-            Self::ReplaceExisting => "replace_existing",
-        }
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum OnboardingCompletionStage {
+        ChannelsResolved => "channels_resolved",
+        ArtifactsPersisted => "artifacts_persisted",
+        Completed => "completed",
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum OnboardingCompletionStage {
-    ChannelsResolved,
-    ArtifactsPersisted,
-    Completed,
-}
-
-impl OnboardingCompletionStage {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::ChannelsResolved => "channels_resolved",
-            Self::ArtifactsPersisted => "artifacts_persisted",
-            Self::Completed => "completed",
-        }
-    }
-}
+    fn as_str(self) -> &'static str
+);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct OnboardingCompletionChannelState {
@@ -1330,7 +1319,7 @@ fn channel_config_from_existing(
     current: Option<crate::config::AgentChannel>,
 ) -> crate::config::AgentChannelConfig {
     match current {
-        Some(crate::config::AgentChannel::Detailed(config)) => config,
+        Some(crate::config::AgentChannel::Detailed(config)) => *config,
         Some(crate::config::AgentChannel::Legacy(raw)) => {
             let mut config = crate::config::AgentChannelConfig::default();
             let trimmed = raw.trim();
@@ -1619,9 +1608,10 @@ fn write_agentdesk_channel_bindings(
         channel.name = Some(mapping.channel_name.clone());
         channel.workspace = Some(workspace);
         channel.provider = Some(provider.to_string());
-        agent
-            .channels
-            .insert(provider, crate::config::AgentChannel::Detailed(channel));
+        agent.channels.insert(
+            provider,
+            crate::config::AgentChannel::Detailed(Box::new(channel)),
+        );
     }
 
     crate::config::save_to_path(&config_path, &config)

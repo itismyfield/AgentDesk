@@ -198,7 +198,7 @@ mod tests {
 
         let mut state = InflightTurnState::new(
             ProviderKind::Claude,
-            1_479_671_301_387_059_200,
+            4_000_000_000_008_477_400,
             Some("adk-cc".to_string()),
             REAL_OWNER,
             1_520_972_895_491_325_952,

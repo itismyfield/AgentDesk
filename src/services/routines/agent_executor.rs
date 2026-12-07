@@ -70,22 +70,17 @@ struct AgentQualityCompletionRow {
     created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AgentTurnCompletionEvidence {
-    AssistantTranscript,
-    NoReplyTranscript,
-    TerminalTurn,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum AgentTurnCompletionEvidence {
+        AssistantTranscript => "session_transcripts",
+        NoReplyTranscript => "session_transcripts_no_reply",
+        TerminalTurn => "agent_quality_event_terminal",
+    }
+    fn as_str(self) -> &'static str
+);
 
 impl AgentTurnCompletionEvidence {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::AssistantTranscript => "session_transcripts",
-            Self::NoReplyTranscript => "session_transcripts_no_reply",
-            Self::TerminalTurn => "agent_quality_event_terminal",
-        }
-    }
-
     fn confirms_assistant_delivery(self) -> bool {
         matches!(self, Self::AssistantTranscript)
     }
@@ -2372,14 +2367,13 @@ pub(crate) mod tests {
 
     #[test]
     fn started_turn_is_dm_false_for_thread_turn() {
-        assert!(!started_turn_is_dm(&json!({
-            "is_dm": false,
-            "dm_user_id": Value::Null,
-            "discord_thread_id": "1485506232256168011",
-        })));
-        assert!(!started_turn_is_dm(&json!({
-            "discord_thread_id": "1485506232256168011",
-        })));
+        for result in [
+            json!({ "is_dm": false, "dm_user_id": null, "discord_thread_id": "9100000000000847602" }),
+            json!({ "discord_thread_id": "9100000000000847602" }),
+        ] {
+            assert!(result["discord_thread_id"] == "9100000000000847602");
+            assert!(!started_turn_is_dm(&result));
+        }
         assert!(!started_turn_is_dm(&json!({})));
     }
 }

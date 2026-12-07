@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::ReplaySummary;
 use crate::services::tui_o::shadow::ShadowProvider;
@@ -24,7 +24,16 @@ struct Run {
 
 // Writer-private; test builds also name it, as the field type of the captured `Event` below.
 mod details {
-    use super::ReplaySummary;
+    use super::{Duration, ReplaySummary};
+
+    #[derive(Clone, Debug, Default)]
+    pub struct ResumeReplayCosts {
+        pub sources: usize,
+        pub spool_calls: u64,
+        pub spool: Duration,
+        pub source_open_verify: Duration,
+        pub postprocess: Duration,
+    }
 
     #[derive(Clone, Debug, Default)]
     pub struct Details {
@@ -35,12 +44,46 @@ mod details {
         pub msg_id: u64,
         pub epoch: u64,
         pub replay: ReplaySummary,
+        pub resume_replay: Option<ResumeReplayCosts>,
     }
 }
 #[cfg(not(any(test, feature = "test-support")))]
 pub(super) use details::Details;
 #[cfg(any(test, feature = "test-support"))]
 pub use details::Details;
+
+pub(super) struct ResumeReplay {
+    started: Instant,
+    postprocess: Option<(Instant, Duration)>,
+    pub records: u64,
+    pub costs: details::ResumeReplayCosts,
+}
+
+impl ResumeReplay {
+    pub fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            postprocess: None,
+            records: 0,
+            costs: details::ResumeReplayCosts::default(),
+        }
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    pub fn begin_postprocess(&mut self) {
+        self.postprocess = Some((Instant::now(), self.costs.source_open_verify));
+    }
+}
+
+pub(super) fn add_elapsed<T>(total: &mut Duration, operation: impl FnOnce() -> T) -> T {
+    let started = Instant::now();
+    let result = operation();
+    *total += started.elapsed();
+    result
+}
 
 impl Trace {
     pub(super) fn new(
@@ -152,8 +195,32 @@ impl Trace {
         );
     }
 
+    pub(super) fn resume_replay(&self, mut replay: ResumeReplay, summary: Option<ReplaySummary>) {
+        let finished = Instant::now();
+        let elapsed = finished.duration_since(replay.started);
+        if let Some((started, source_before)) = replay.postprocess {
+            let source_during = replay.costs.source_open_verify - source_before;
+            // Source checks in the cleanup pass belong to the source bucket.
+            replay.costs.postprocess = finished
+                .duration_since(started)
+                .saturating_sub(source_during);
+        }
+        self.emit(
+            "resume_replay",
+            if summary.is_some() { "ok" } else { "stopped" },
+            elapsed.as_millis() as u64,
+            Details {
+                records: replay.records,
+                replay: summary.unwrap_or_default(),
+                resume_replay: Some(replay.costs),
+                ..Details::default()
+            },
+        );
+    }
+
     fn emit(&self, stage: &'static str, status: &'static str, elapsed_ms: u64, details: Details) {
         let run = &self.0;
+        let costs = details.resume_replay.as_ref();
         let provider = match run.provider {
             Some(ShadowProvider::Claude) => "claude",
             Some(ShadowProvider::Codex) => "codex",
@@ -170,6 +237,11 @@ impl Trace {
             elapsed_ms,
             boot_ms = run.started.elapsed().as_millis() as u64,
             records = details.records,
+            sources = costs.map(|costs| costs.sources),
+            spool_calls = costs.map(|costs| costs.spool_calls),
+            spool_replay_ms = costs.map(|costs| costs.spool.as_millis() as u64),
+            source_open_verify_ms = costs.map(|costs| costs.source_open_verify.as_millis() as u64),
+            postprocess_ms = costs.map(|costs| costs.postprocess.as_millis() as u64),
             drain_steps = details.done,
             new_prepared = details.prepared,
             serial = details.serial,
@@ -190,6 +262,7 @@ impl Trace {
                     stage,
                     status,
                     details,
+                    elapsed_ms,
                 });
             }
         });
@@ -239,6 +312,7 @@ pub struct Event {
     pub stage: &'static str,
     pub status: &'static str,
     pub details: Details,
+    pub elapsed_ms: u64,
 }
 
 #[cfg(any(test, feature = "test-support"))]

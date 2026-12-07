@@ -29,39 +29,24 @@ struct Read {
     log: String,
 }
 
-#[derive(Debug)]
-pub(crate) enum Component {
-    WatcherBinding,
-    WatcherOwnership,
-    NonceMarker,
-    LaunchContext,
-    HostIdentity,
-    HostedExecution,
-    HostInventory,
-    RuntimeBinding,
-    NativeSource,
-    BindingLog,
-    PaneCensus,
-    PrepareWorker,
-}
-impl Component {
-    pub(crate) fn as_str(&self) -> &'static str {
-        match self {
-            Self::WatcherBinding => "watcher_binding",
-            Self::WatcherOwnership => "watcher_ownership",
-            Self::NonceMarker => "nonce_marker",
-            Self::LaunchContext => "launch_context",
-            Self::HostIdentity => "host_identity",
-            Self::HostedExecution => "hosted_execution",
-            Self::HostInventory => "host_inventory",
-            Self::RuntimeBinding => "runtime_binding",
-            Self::NativeSource => "native_source",
-            Self::BindingLog => "binding_log",
-            Self::PaneCensus => "pane_census",
-            Self::PrepareWorker => "prepare_worker",
-        }
+enum_labels!(
+    #[derive(Debug)]
+    pub(crate) enum Component {
+        WatcherBinding => "watcher_binding",
+        WatcherOwnership => "watcher_ownership",
+        NonceMarker => "nonce_marker",
+        LaunchContext => "launch_context",
+        HostIdentity => "host_identity",
+        HostedExecution => "hosted_execution",
+        HostInventory => "host_inventory",
+        RuntimeBinding => "runtime_binding",
+        NativeSource => "native_source",
+        BindingLog => "binding_log",
+        PaneCensus => "pane_census",
+        PrepareWorker => "prepare_worker",
     }
-}
+    pub(crate) fn as_str(&self) -> &'static str
+);
 #[derive(Debug)]
 pub(crate) struct Unavailable {
     pub component: Component,

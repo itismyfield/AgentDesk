@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -28,6 +30,40 @@ impl TurnTokenUsage {
             .saturating_add(self.cache_create_tokens)
             .saturating_add(self.cache_read_tokens)
     }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct StoredTurnTokenCounts {
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+}
+
+/// Load counts for the selected transcript turns. A default zero has no measurement evidence.
+pub async fn load_turn_token_counts_pg(
+    pool: &PgPool,
+    turn_ids: &[&str],
+) -> Result<HashMap<String, StoredTurnTokenCounts>, sqlx::Error> {
+    if turn_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let rows = sqlx::query_as::<_, (String, i64, i64)>(
+        "SELECT turn_id, input_tokens, output_tokens FROM turns WHERE turn_id = ANY($1)",
+    )
+    .bind(turn_ids)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|(turn_id, input_tokens, output_tokens)| {
+            let counts = StoredTurnTokenCounts {
+                input_tokens: (input_tokens > 0).then_some(input_tokens),
+                output_tokens: (output_tokens > 0).then_some(output_tokens),
+            };
+            (turn_id, counts)
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -210,26 +246,18 @@ async fn upsert_turn_owned_pg(pool: &PgPool, entry: &PersistTurnOwned) -> Result
     Ok(())
 }
 
-/// How an execution actually ended; a hand-off or retry that keeps the execution is not one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TerminalOutcome {
-    Completed,
-    Cancelled,
-    Failed,
-    Empty,
-}
-
-impl TerminalOutcome {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Completed => "completed",
-            Self::Cancelled => "cancelled",
-            Self::Failed => "failed",
-            Self::Empty => "empty",
-        }
+enum_labels!(
+    /// How an execution actually ended; a hand-off or retry that keeps the execution is not one.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum TerminalOutcome {
+        Completed => "completed",
+        Cancelled => "cancelled",
+        Failed => "failed",
+        Empty => "empty",
     }
-}
+    pub fn as_str(self) -> &'static str
+);
 
 /// The receipt an execution leaves on its `turns` row, independent of any answer text.
 pub struct TurnReceipt<'a> {

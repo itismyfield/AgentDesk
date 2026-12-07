@@ -89,10 +89,7 @@ fn skill_fixture_reports_stale_agent_and_unlisted_directory_and_clean_has_zero()
             ids.clone(),
             Some(ids.clone()),
             Some(ids.clone()),
-            vec![(
-                manifest.clone(),
-                crate::server::routes::skills_manifest_audit::DirectoryScope::OwnManifest,
-            )],
+            vec![(manifest.clone(), skills::DirectoryScope::OwnManifest)],
         ))
     };
     std::fs::write(

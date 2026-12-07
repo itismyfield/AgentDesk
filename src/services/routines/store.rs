@@ -1,28 +1,32 @@
 use anyhow::{Result, anyhow};
 mod agent_start;
+mod definition_reads;
 mod execution_modes;
+mod hook;
+pub use hook::{HookClaim, hook_token_hash};
+mod records;
 mod recovery;
+mod retirement;
+mod run_discord_log;
 mod session_interrupt;
 mod thread_choices;
 #[macro_use]
 mod failure_escalation;
+mod run_history;
 use chrono::{DateTime, Utc};
 #[cfg(any(test, feature = "test-support"))]
 pub use failure_escalation::incident_content;
-use serde::{Deserialize, Serialize};
+pub use records::{RoutineMetrics, RoutineRecord, RoutineRunRecord, RoutineRunSearchRecord};
+pub use retirement::DeleteRoutineResult;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::sync::Arc;
 use uuid::Uuid;
 
-use crate::api_caller_observability::{
-    IdentityConsumptionFields, RequestPrincipal, emit_identity_consumption,
-    identity_consumption_fields,
-};
 use crate::domain::automation_contract::PIPELINE_STAGE_ID;
 use crate::services::automation_candidate_contract::has_complete_loop_contract;
 use crate::services::scheduling::{next_due_after, next_due_after_anchor, validate_schedule};
-use crate::utils::api::clamp_api_limit;
 
 use super::execution_mode::ProviderChoice;
 use super::execution_mode::{DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT, ExecutionDefinition};
@@ -366,202 +370,6 @@ pub struct ClaimedRoutineRun {
     pub lease_expires_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
-pub struct RoutineRecord {
-    pub id: String,
-    pub agent_id: Option<String>,
-    pub fallback_agent_id: Option<String>,
-    pub max_retries: i32,
-    pub script_ref: String,
-    pub name: String,
-    pub status: String,
-    pub execution_strategy: String,
-    pub schedule: Option<String>,
-    pub next_due_at: Option<DateTime<Utc>>,
-    pub last_run_at: Option<DateTime<Utc>>,
-    pub last_result: Option<String>,
-    pub checkpoint: Option<Value>,
-    pub discord_thread_id: Option<String>,
-    pub timeout_secs: Option<i32>,
-    pub in_flight_run_id: Option<String>,
-    /// Cause of the most recent pause. Set when status transitions to 'paused'.
-    /// - `Some("failure")` → set by `fail_run_and_pause_routine` (run failed/timed-out).
-    /// - `Some("manual")` → set by `pause_routine` (operator-initiated).
-    /// - `Some("migration_invalid")` → set when a migrated-launchd run fails validation.
-    /// - `None` → pre-existing row (unknown cause; treated conservatively as manual).
-    pub pause_reason: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
-pub struct RoutineRunRecord {
-    pub id: String,
-    pub routine_id: String,
-    pub status: String,
-    pub action: Option<String>,
-    pub turn_id: Option<String>,
-    pub lease_expires_at: Option<DateTime<Utc>>,
-    pub retry_count: i32,
-    pub next_retry_at: Option<DateTime<Utc>>,
-    pub attempts: Value,
-    pub result_json: Option<Value>,
-    pub error: Option<String>,
-    pub discord_log_status: Option<String>,
-    pub discord_log_error: Option<String>,
-    pub discord_message_id: Option<String>,
-    pub discord_log_sections: Value,
-    /// Definition pinned at claim; `None` for runs claimed before execution modes existed.
-    pub run_spec: Option<Value>,
-    pub started_at: DateTime<Utc>,
-    pub finished_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    /// Incident state on a headless streak's first failed run; only `list_runs` reads it.
-    #[sqlx(default)]
-    pub failure_incident: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
-pub struct RoutineRunSearchRecord {
-    pub id: String,
-    pub routine_id: String,
-    pub agent_id: Option<String>,
-    pub script_ref: String,
-    pub name: String,
-    pub status: String,
-    pub action: Option<String>,
-    pub result_json: Option<Value>,
-    pub error: Option<String>,
-    pub started_at: DateTime<Utc>,
-    pub finished_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct RoutineMetrics {
-    pub routines_total: i64,
-    pub routines_enabled: i64,
-    pub routines_paused: i64,
-    pub routines_detached: i64,
-    pub runs_total: i64,
-    pub runs_running: i64,
-    pub runs_succeeded: i64,
-    pub runs_failed: i64,
-    pub runs_skipped: i64,
-    pub runs_paused: i64,
-    pub runs_interrupted: i64,
-    pub runs_error: i64,
-    pub avg_latency_ms: Option<f64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DeleteRoutineResult {
-    Deleted {
-        run_history_deleted: u64,
-        routine_agent_id: Option<String>,
-        caller_agent_id: Option<String>,
-    },
-    NotFound {
-        caller_agent_id: Option<String>,
-    },
-    NotDetached {
-        status: String,
-        routine_agent_id: Option<String>,
-        caller_agent_id: Option<String>,
-    },
-    InFlight {
-        routine_agent_id: Option<String>,
-        caller_agent_id: Option<String>,
-    },
-    Forbidden {
-        owner: String,
-        caller_agent_id: Option<String>,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum RoutineHardDeleteGate {
-    Allowed,
-    NotDetached { status: String },
-    InFlight,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum RoutineDeleteScopeGate {
-    Allowed,
-    Unresolved { owner: String },
-    OtherAgent { owner: String, caller: String },
-}
-
-fn routine_hard_delete_gate(
-    status: &str,
-    in_flight_run_id: Option<&str>,
-    has_running_run: bool,
-) -> RoutineHardDeleteGate {
-    if in_flight_run_id
-        .map(str::trim)
-        .is_some_and(|value| !value.is_empty())
-        || has_running_run
-    {
-        return RoutineHardDeleteGate::InFlight;
-    }
-    if status == "detached" {
-        RoutineHardDeleteGate::Allowed
-    } else {
-        RoutineHardDeleteGate::NotDetached {
-            status: status.to_string(),
-        }
-    }
-}
-
-fn routine_delete_scope_gate(
-    routine_agent_id: Option<&str>,
-    caller_agent_id: Option<&str>,
-    principal: Option<&RequestPrincipal>,
-) -> RoutineDeleteScopeGate {
-    emit_identity_consumption(routine_delete_identity_consumption_fields(
-        principal,
-        caller_agent_id,
-    ));
-
-    let Some(owner) = routine_agent_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return RoutineDeleteScopeGate::Allowed;
-    };
-    let Some(caller) = caller_agent_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return RoutineDeleteScopeGate::Unresolved {
-            owner: owner.to_string(),
-        };
-    };
-    if caller == owner {
-        RoutineDeleteScopeGate::Allowed
-    } else {
-        RoutineDeleteScopeGate::OtherAgent {
-            owner: owner.to_string(),
-            caller: caller.to_string(),
-        }
-    }
-}
-
-fn routine_delete_identity_consumption_fields(
-    principal: Option<&RequestPrincipal>,
-    caller_agent_id: Option<&str>,
-) -> IdentityConsumptionFields {
-    identity_consumption_fields(
-        "DELETE /api/routines/{id}",
-        principal,
-        caller_agent_id,
-        false,
-    )
-}
-
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct RunningAgentRoutineRun {
     pub run_id: String,
@@ -736,7 +544,7 @@ impl RoutineStore {
 
         let mut claimed = Vec::with_capacity(candidates.len());
         for candidate in candidates {
-            claimed.push(Self::insert_running_run(&mut tx, candidate).await?);
+            claimed.push(Self::insert_running_run(&mut tx, candidate, false).await?);
         }
 
         tx.commit().await?;
@@ -795,31 +603,6 @@ impl RoutineStore {
         }
 
         Ok(())
-    }
-
-    pub async fn list_routines(
-        &self,
-        agent_id: Option<&str>,
-        status: Option<&str>,
-    ) -> Result<Vec<RoutineRecord>> {
-        sqlx::query_as(
-            r#"
-            SELECT id, agent_id, script_ref, name, status, execution_strategy,
-                   schedule, next_due_at, last_run_at, last_result, checkpoint,
-                   discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                   in_flight_run_id, pause_reason,
-                   created_at, updated_at
-            FROM routines
-            WHERE ($1::text IS NULL OR agent_id = $1)
-              AND ($2::text IS NULL OR status = $2)
-            ORDER BY created_at DESC, id ASC
-            "#,
-        )
-        .bind(agent_id)
-        .bind(status)
-        .fetch_all(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("list routines: {e}"))
     }
 
     /// Routines that have been stuck in `paused` since before `threshold`.
@@ -977,69 +760,6 @@ impl RoutineStore {
 
         tx.commit().await?;
         Ok(result.rows_affected() == 1)
-    }
-
-    pub async fn get_routine(&self, routine_id: &str) -> Result<Option<RoutineRecord>> {
-        sqlx::query_as(
-            r#"
-            SELECT id, agent_id, script_ref, name, status, execution_strategy,
-                   schedule, next_due_at, last_run_at, last_result, checkpoint,
-                   discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                   in_flight_run_id, pause_reason,
-                   created_at, updated_at
-            FROM routines
-            WHERE id = $1
-            "#,
-        )
-        .bind(routine_id)
-        .fetch_optional(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("get routine {routine_id}: {e}"))
-    }
-
-    pub async fn list_runs(&self, routine_id: &str, limit: i64) -> Result<Vec<RoutineRunRecord>> {
-        let limit = clamp_api_limit(usize::try_from(limit).ok()) as i64;
-        sqlx::query_as(concat!(
-            r#"
-            SELECT id, routine_id, status, action, turn_id, lease_expires_at,
-                   retry_count, next_retry_at, attempts,
-                   result_json, error, discord_log_status, discord_log_error,
-                   discord_message_id, discord_log_sections, run_spec, started_at,
-                   finished_at, created_at, updated_at, "#,
-            failure_incident_projection!(),
-            r#"
-            FROM routine_runs
-            WHERE routine_id = $1
-            ORDER BY started_at DESC, created_at DESC
-            LIMIT $2
-            "#
-        ))
-        .bind(routine_id)
-        .bind(limit)
-        .fetch_all(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("list routine runs {routine_id}: {e}"))
-    }
-
-    /// The newest run of each listed routine, ordered as `list_runs` orders them.
-    pub async fn latest_runs(&self, routine_ids: &[String]) -> Result<Vec<RoutineRunRecord>> {
-        sqlx::query_as(
-            r#"
-            SELECT DISTINCT ON (routine_id)
-                   id, routine_id, status, action, turn_id, lease_expires_at,
-                   retry_count, next_retry_at, attempts,
-                   result_json, error, discord_log_status, discord_log_error,
-                   discord_message_id, discord_log_sections, run_spec, started_at,
-                   finished_at, created_at, updated_at
-            FROM routine_runs
-            WHERE routine_id = ANY($1)
-            ORDER BY routine_id, started_at DESC, created_at DESC
-            "#,
-        )
-        .bind(routine_ids)
-        .fetch_all(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("list latest routine runs: {e}"))
     }
 
     /// Only a run with its own `turn_id` owns a fresh agent session (#3006).
@@ -1231,53 +951,6 @@ impl RoutineStore {
                 .try_get("avg_latency_ms")
                 .map_err(|e| anyhow!("decode routine metric avg_latency_ms: {e}"))?,
         })
-    }
-
-    pub async fn search_run_results(
-        &self,
-        query: &str,
-        agent_id: Option<&str>,
-        status: Option<&str>,
-        since: Option<DateTime<Utc>>,
-        limit: i64,
-    ) -> Result<Vec<RoutineRunSearchRecord>> {
-        let limit = clamp_api_limit(usize::try_from(limit).ok()) as i64;
-        let pattern = format!("%{}%", escape_like_pattern(query));
-        sqlx::query_as(
-            r#"
-            SELECT
-                rr.id,
-                rr.routine_id,
-                r.agent_id,
-                r.script_ref,
-                r.name,
-                rr.status,
-                rr.action,
-                rr.result_json,
-                rr.error,
-                rr.started_at,
-                rr.finished_at,
-                rr.created_at,
-                rr.updated_at
-            FROM routine_runs rr
-            JOIN routines r ON r.id = rr.routine_id
-            WHERE rr.result_json IS NOT NULL
-              AND rr.result_json::text ILIKE $1 ESCAPE '\'
-              AND ($2::text IS NULL OR r.agent_id = $2)
-              AND ($3::text IS NULL OR rr.status = $3)
-              AND ($4::timestamptz IS NULL OR rr.created_at >= $4)
-            ORDER BY rr.created_at DESC
-            LIMIT $5
-            "#,
-        )
-        .bind(pattern)
-        .bind(agent_id)
-        .bind(status)
-        .bind(since)
-        .bind(limit)
-        .fetch_all(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("search routine run results: {e}"))
     }
 
     /// Fetch recent routine and system signals formatted as bounded observation items.
@@ -2112,6 +1785,7 @@ impl RoutineStore {
             execution,
             headless_failure_notice_limit,
             &choice,
+            None,
         )
         .await
     }
@@ -2122,6 +1796,7 @@ impl RoutineStore {
         execution: Option<&ExecutionDefinition>,
         headless_failure_notice_limit: i32,
         choice: &ProviderChoice,
+        hook_token_sha256: Option<&str>,
     ) -> Result<RoutineRecord> {
         if execution.is_some() {
             new_routine.execution_strategy = "fresh".to_string();
@@ -2141,6 +1816,13 @@ impl RoutineStore {
         } else {
             None
         };
+        let mut runner = execution.map(|definition| definition.runner.clone());
+        if let Some(hash) = hook_token_sha256 {
+            let runner = runner.get_or_insert_with(|| {
+                super::execution_mode::quickjs_runner(&new_routine.script_ref)
+            });
+            runner["$adk"] = json!({"hook": {"tokenSha256": hash, "seen": []}});
+        }
         let id = Uuid::new_v4().to_string();
         sqlx::query_as(
             r#"
@@ -2166,13 +1848,17 @@ impl RoutineStore {
         .bind(new_routine.execution_strategy)
         .bind(schedule)
         .bind(next_due_at)
-        .bind(new_routine.checkpoint)
+        .bind(
+            new_routine
+                .checkpoint
+                .map(super::action::without_engine_state),
+        )
         .bind(discord_thread_id)
         .bind(new_routine.timeout_secs)
         .bind(fallback_agent_id)
         .bind(max_retries)
         .bind(execution.map(|definition| definition.mode.as_str()))
-        .bind(execution.map(|definition| definition.runner.clone()))
+        .bind(runner)
         .bind(headless_failure_notice_limit)
         .bind(&choice.provider)
         .bind(&choice.model)
@@ -2247,7 +1933,9 @@ impl RoutineStore {
                 fallback_agent_id = CASE WHEN $14 THEN $15 ELSE fallback_agent_id END,
                 max_retries = CASE WHEN $16 THEN $17 ELSE max_retries END,
                 execution_mode = COALESCE($18, execution_mode),
-                runner = COALESCE($19, runner),
+                runner = CASE WHEN $19::jsonb IS NOT NULL AND runner ? '$adk'
+                              THEN $19 || jsonb_build_object('$adk', runner->'$adk')
+                              ELSE COALESCE($19, runner) END,
                 headless_failure_notice_limit = COALESCE($20, headless_failure_notice_limit),
                 updated_at = NOW()
             WHERE id = $1
@@ -2267,7 +1955,7 @@ impl RoutineStore {
         .bind(update_next_due_at)
         .bind(next_due_at)
         .bind(patch.checkpoint.is_some())
-        .bind(patch.checkpoint.flatten())
+        .bind(patch.checkpoint.flatten().map(super::action::without_engine_state))
         .bind(discord_thread_id_was_set)
         .bind(discord_thread_id.flatten())
         .bind(timeout_secs_was_set)
@@ -2312,7 +2000,7 @@ impl RoutineStore {
         .map_err(|e| anyhow!("claim run-now routine {routine_id}: select candidate: {e}"))?;
 
         let claimed = match candidate {
-            Some(candidate) => Some(Self::insert_running_run(&mut tx, candidate).await?),
+            Some(candidate) => Some(Self::insert_running_run(&mut tx, candidate, false).await?),
             None => None,
         };
 
@@ -2528,42 +2216,6 @@ impl RoutineStore {
         Ok(result.rows_affected() == 1)
     }
 
-    /// Records the concrete tmux session a fresh-strategy run owns (#3022).
-    ///
-    /// Called once the headless agent turn has been started and its backing
-    /// session is up, so the run row carries positive, run-specific ownership
-    /// proof. Boot recovery uses this to reap the exact orphaned fresh session
-    /// after a dcserver restart, instead of guessing the "latest session in the
-    /// routine log thread" — which after a restart can no longer be attributed
-    /// to the run, or could match an unrelated session sharing the thread.
-    ///
-    /// Guarded on `status = 'running'` so a run that already finished (and was
-    /// torn down) is not re-stamped; the in-line completion path tears the
-    /// session down itself, so a late ownership stamp would only be a harmless
-    /// dangling name. Returns `true` when the running run row was updated.
-    pub async fn set_run_owned_tmux_session(
-        &self,
-        run_id: &str,
-        owned_tmux_session: &str,
-    ) -> Result<bool> {
-        let result = sqlx::query(
-            r#"
-            UPDATE routine_runs
-            SET owned_tmux_session = $2,
-                updated_at = NOW()
-            WHERE id = $1
-              AND status = 'running'
-            "#,
-        )
-        .bind(run_id)
-        .bind(owned_tmux_session)
-        .execute(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("record routine run owned session {run_id}: {e}"))?;
-
-        Ok(result.rows_affected() == 1)
-    }
-
     pub async fn complete_agent_run(
         &self,
         run_id: &str,
@@ -2732,160 +2384,6 @@ impl RoutineStore {
         Ok(result.rows_affected() == 1)
     }
 
-    pub async fn detach_routine(&self, routine_id: &str) -> Result<bool> {
-        let result = sqlx::query(
-            r#"
-            UPDATE routines
-            SET status = 'detached',
-                next_due_at = NULL,
-                updated_at = NOW()
-            WHERE id = $1
-              AND status <> 'detached'
-              AND in_flight_run_id IS NULL
-            "#,
-        )
-        .bind(routine_id)
-        .execute(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("detach routine {routine_id}: {e}"))?;
-
-        Ok(result.rows_affected() == 1)
-    }
-
-    pub async fn delete_detached_routine(
-        &self,
-        routine_id: &str,
-        caller_agent_id: Option<&str>,
-        principal: Option<&RequestPrincipal>,
-    ) -> Result<DeleteRoutineResult> {
-        let caller_agent_id = caller_agent_id
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(ToOwned::to_owned);
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| anyhow!("delete routine {routine_id}: {e}"))?;
-
-        let row = sqlx::query(
-            r#"
-            SELECT status, in_flight_run_id, agent_id
-            FROM routines
-            WHERE id = $1
-            FOR UPDATE
-            "#,
-        )
-        .bind(routine_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| anyhow!("delete routine {routine_id}: {e}"))?;
-
-        let Some(row) = row else {
-            return Ok(DeleteRoutineResult::NotFound { caller_agent_id });
-        };
-
-        let status: String = row
-            .try_get("status")
-            .map_err(|e| anyhow!("delete routine {routine_id}: {e}"))?;
-        let in_flight_run_id: Option<String> = row
-            .try_get("in_flight_run_id")
-            .map_err(|e| anyhow!("delete routine {routine_id}: {e}"))?;
-        let routine_agent_id: Option<String> = row
-            .try_get("agent_id")
-            .map_err(|e| anyhow!("delete routine {routine_id}: {e}"))?;
-
-        match routine_delete_scope_gate(
-            routine_agent_id.as_deref(),
-            caller_agent_id.as_deref(),
-            principal,
-        ) {
-            RoutineDeleteScopeGate::Allowed => {}
-            RoutineDeleteScopeGate::Unresolved { owner } => {
-                return Ok(DeleteRoutineResult::Forbidden {
-                    owner,
-                    caller_agent_id: None,
-                });
-            }
-            RoutineDeleteScopeGate::OtherAgent { owner, caller } => {
-                return Ok(DeleteRoutineResult::Forbidden {
-                    owner,
-                    caller_agent_id: Some(caller),
-                });
-            }
-        }
-
-        let has_running_run: bool = sqlx::query_scalar(
-            r#"
-            SELECT EXISTS (
-                SELECT 1
-                FROM routine_runs
-                WHERE routine_id = $1
-                  AND status = 'running'
-            )
-            "#,
-        )
-        .bind(routine_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| anyhow!("delete routine {routine_id}: {e}"))?;
-
-        match routine_hard_delete_gate(&status, in_flight_run_id.as_deref(), has_running_run) {
-            RoutineHardDeleteGate::Allowed => {}
-            RoutineHardDeleteGate::InFlight => {
-                return Ok(DeleteRoutineResult::InFlight {
-                    routine_agent_id,
-                    caller_agent_id,
-                });
-            }
-            RoutineHardDeleteGate::NotDetached { status } => {
-                return Ok(DeleteRoutineResult::NotDetached {
-                    status,
-                    routine_agent_id,
-                    caller_agent_id,
-                });
-            }
-        }
-
-        let deleted_runs = sqlx::query(
-            r#"
-            DELETE FROM routine_runs
-            WHERE routine_id = $1
-            "#,
-        )
-        .bind(routine_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| anyhow!("delete routine run history for {routine_id}: {e}"))?;
-
-        let deleted_routine = sqlx::query(
-            r#"
-            DELETE FROM routines
-            WHERE id = $1
-            "#,
-        )
-        .bind(routine_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| anyhow!("delete routine {routine_id}: {e}"))?;
-
-        if deleted_routine.rows_affected() != 1 {
-            return Err(anyhow!(
-                "delete routine {routine_id}: locked routine row disappeared before delete"
-            ));
-        }
-
-        tx.commit()
-            .await
-            .map_err(|e| anyhow!("delete routine {routine_id}: {e}"))?;
-
-        Ok(DeleteRoutineResult::Deleted {
-            run_history_deleted: deleted_runs.rows_affected(),
-            routine_agent_id,
-            caller_agent_id,
-        })
-    }
-
     /// Extend the lease for a running routine run.
     ///
     /// Executors must call this periodically while JS execution is active.
@@ -2905,134 +2403,6 @@ impl RoutineStore {
         .execute(&*self.pool)
         .await
         .map_err(|e| anyhow!("heartbeat routine run {run_id}: {e}"))?;
-
-        Ok(result.rows_affected() == 1)
-    }
-
-    pub async fn record_discord_log_result(
-        &self,
-        run_id: &str,
-        status: &str,
-        error: Option<&str>,
-    ) -> Result<bool> {
-        let result = sqlx::query(
-            r#"
-            UPDATE routine_runs
-            SET discord_log_status = CASE
-                    WHEN discord_log_status = 'failed' AND $2 <> 'failed'
-                    THEN discord_log_status
-                    ELSE $2
-                END,
-                discord_log_error = CASE
-                    WHEN discord_log_status = 'failed' AND $2 <> 'failed'
-                    THEN discord_log_error
-                    ELSE $3
-                END,
-                updated_at = NOW()
-            WHERE id = $1
-            "#,
-        )
-        .bind(run_id)
-        .bind(status)
-        .bind(error)
-        .execute(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("record routine discord log result {run_id}: {e}"))?;
-
-        Ok(result.rows_affected() == 1)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn get_run_discord_log_failure(
-        &self,
-        run_id: &str,
-    ) -> Result<Option<RunDiscordLogFailure>> {
-        let state: Option<RunDiscordLogFailure> = sqlx::query_as(
-            r#"
-            SELECT discord_log_status AS status,
-                   discord_log_error AS error
-            FROM routine_runs
-            WHERE id = $1
-              AND discord_log_status = 'failed'
-            "#,
-        )
-        .bind(run_id)
-        .fetch_optional(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("load routine run discord log failure {run_id}: {e}"))?;
-        Ok(state)
-    }
-
-    pub async fn record_run_discord_log_section(
-        &self,
-        run_id: &str,
-        section_key: &str,
-        section_text: &str,
-    ) -> Result<RunDiscordLogState> {
-        let mut tx = self.pool.begin().await?;
-        let row: Option<(Option<String>, Value)> = sqlx::query_as(
-            r#"
-            SELECT discord_message_id, discord_log_sections
-            FROM routine_runs
-            WHERE id = $1
-            FOR UPDATE
-            "#,
-        )
-        .bind(run_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| anyhow!("load routine run discord log state {run_id}: {e}"))?;
-
-        let Some((message_id, sections)) = row else {
-            return Err(anyhow!("routine run {run_id} not found for discord log"));
-        };
-
-        let mut object = sections.as_object().cloned().unwrap_or_default();
-        object.insert(
-            section_key.trim().to_string(),
-            Value::String(section_text.to_string()),
-        );
-        let sections = Value::Object(object);
-
-        sqlx::query(
-            r#"
-            UPDATE routine_runs
-            SET discord_log_sections = $2,
-                updated_at = NOW()
-            WHERE id = $1
-            "#,
-        )
-        .bind(run_id)
-        .bind(&sections)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| anyhow!("record routine run discord log section {run_id}: {e}"))?;
-
-        tx.commit().await?;
-        Ok(RunDiscordLogState {
-            message_id,
-            sections,
-        })
-    }
-
-    pub async fn record_run_discord_message_id(
-        &self,
-        run_id: &str,
-        message_id: &str,
-    ) -> Result<bool> {
-        let result = sqlx::query(
-            r#"
-            UPDATE routine_runs
-            SET discord_message_id = $2,
-                updated_at = NOW()
-            WHERE id = $1
-            "#,
-        )
-        .bind(run_id)
-        .bind(message_id)
-        .execute(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("record routine run discord message id {run_id}: {e}"))?;
 
         Ok(result.rows_affected() == 1)
     }
@@ -3203,6 +2573,7 @@ impl RoutineStore {
     async fn insert_running_run(
         tx: &mut Transaction<'_, Postgres>,
         candidate: RoutineClaimCandidate,
+        from_hook: bool,
     ) -> Result<ClaimedRoutineRun> {
         let run_id = Uuid::new_v4().to_string();
 
@@ -3242,7 +2613,7 @@ impl RoutineStore {
                 candidate.id
             ));
         }
-        Self::pin_run_spec(tx, &run_id, &candidate.id).await?;
+        Self::pin_run_spec(tx, &run_id, &candidate.id, from_hook).await?;
 
         Ok(ClaimedRoutineRun {
             run_id,
@@ -3366,13 +2737,6 @@ fn get_i64(row: &sqlx::postgres::PgRow, column: &str) -> Result<i64> {
         .map_err(|e| anyhow!("decode routine metric {column}: {e}"))
 }
 
-fn escape_like_pattern(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
-}
-
 #[derive(Debug, Clone, Copy)]
 pub enum NextDueAtUpdate {
     Preserve,
@@ -3413,6 +2777,10 @@ struct CloseRun<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::retirement::{
+        RoutineDeleteScopeGate, RoutineHardDeleteGate, routine_delete_identity_consumption_fields,
+        routine_delete_scope_gate, routine_hard_delete_gate,
+    };
     use super::{
         API_FRICTION_OBSERVATION_QUERY, CONFIRM_AGENT_TURN_STARTED_QUERY, checkpoint_size_error,
         include_automation_candidate_card_observations, precomputed_observation_from_kv,
@@ -3817,18 +3185,18 @@ mod tests {
     #[test]
     fn routine_hard_delete_gate_allows_only_detached_without_inflight() {
         assert_eq!(
-            super::routine_hard_delete_gate("detached", None, false),
-            super::RoutineHardDeleteGate::Allowed
+            routine_hard_delete_gate("detached", None, false),
+            RoutineHardDeleteGate::Allowed
         );
         assert_eq!(
-            super::routine_hard_delete_gate("paused", None, false),
-            super::RoutineHardDeleteGate::NotDetached {
+            routine_hard_delete_gate("paused", None, false),
+            RoutineHardDeleteGate::NotDetached {
                 status: "paused".to_string()
             }
         );
         assert_eq!(
-            super::routine_hard_delete_gate("enabled", None, false),
-            super::RoutineHardDeleteGate::NotDetached {
+            routine_hard_delete_gate("enabled", None, false),
+            RoutineHardDeleteGate::NotDetached {
                 status: "enabled".to_string()
             }
         );
@@ -3837,38 +3205,38 @@ mod tests {
     #[test]
     fn routine_hard_delete_gate_rejects_inflight_signals() {
         assert_eq!(
-            super::routine_hard_delete_gate("detached", Some("run-1"), false),
-            super::RoutineHardDeleteGate::InFlight
+            routine_hard_delete_gate("detached", Some("run-1"), false),
+            RoutineHardDeleteGate::InFlight
         );
         assert_eq!(
-            super::routine_hard_delete_gate("detached", Some("  "), true),
-            super::RoutineHardDeleteGate::InFlight
+            routine_hard_delete_gate("detached", Some("  "), true),
+            RoutineHardDeleteGate::InFlight
         );
         assert_eq!(
-            super::routine_hard_delete_gate("enabled", Some("run-1"), true),
-            super::RoutineHardDeleteGate::InFlight
+            routine_hard_delete_gate("enabled", Some("run-1"), true),
+            RoutineHardDeleteGate::InFlight
         );
     }
 
     #[test]
     fn routine_hard_delete_scope_gate_fails_closed_for_owned_routine() {
         assert_eq!(
-            super::routine_delete_scope_gate(Some("codex"), Some("codex"), None),
-            super::RoutineDeleteScopeGate::Allowed
+            routine_delete_scope_gate(Some("codex"), Some("codex"), None),
+            RoutineDeleteScopeGate::Allowed
         );
         assert_eq!(
-            super::routine_delete_scope_gate(None, None, None),
-            super::RoutineDeleteScopeGate::Allowed
+            routine_delete_scope_gate(None, None, None),
+            RoutineDeleteScopeGate::Allowed
         );
         assert_eq!(
-            super::routine_delete_scope_gate(Some("codex"), None, None),
-            super::RoutineDeleteScopeGate::Unresolved {
+            routine_delete_scope_gate(Some("codex"), None, None),
+            RoutineDeleteScopeGate::Unresolved {
                 owner: "codex".to_string()
             }
         );
         assert_eq!(
-            super::routine_delete_scope_gate(Some("codex"), Some("claude"), None),
-            super::RoutineDeleteScopeGate::OtherAgent {
+            routine_delete_scope_gate(Some("codex"), Some("claude"), None),
+            RoutineDeleteScopeGate::OtherAgent {
                 owner: "codex".to_string(),
                 caller: "claude".to_string()
             }
@@ -3884,12 +3252,8 @@ mod tests {
         };
 
         assert_eq!(
-            super::routine_delete_scope_gate(
-                Some("codex"),
-                Some("resolved-codex"),
-                Some(&principal)
-            ),
-            super::RoutineDeleteScopeGate::OtherAgent {
+            routine_delete_scope_gate(Some("codex"), Some("resolved-codex"), Some(&principal)),
+            RoutineDeleteScopeGate::OtherAgent {
                 owner: "codex".to_string(),
                 caller: "resolved-codex".to_string()
             }
@@ -3906,11 +3270,8 @@ mod tests {
         // umbrella #5003.
         assert_eq!(LOG_TARGET, "agentdesk::api_caller_observability");
         assert_eq!(
-            super::routine_delete_identity_consumption_fields(
-                Some(&principal),
-                Some("resolved-codex")
-            )
-            .named_values(),
+            routine_delete_identity_consumption_fields(Some(&principal), Some("resolved-codex"))
+                .named_values(),
             vec![
                 ("endpoint", "DELETE /api/routines/{id}".to_string()),
                 ("auth_strength", "ServerAdmin".to_string()),

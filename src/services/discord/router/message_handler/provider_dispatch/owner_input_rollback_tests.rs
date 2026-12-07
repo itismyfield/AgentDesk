@@ -1053,8 +1053,7 @@ async fn a_start_waiting_across_a_restart_runs_once_after_the_carried_row_closes
     inflight::save_inflight_state(&row).unwrap();
 
     // The restarted process recovers the owner's queue and wakes its drive.
-    discord::router::message_handler::owner_recover(&shared, channel).await;
-    tokio::time::sleep(Duration::from_secs(6)).await;
+    native_read::recover_and_wait_for_held_front(&rig).await;
     let waiting = (
         events(&rig.renderer),
         origin_receipts(&pool, ORIGIN).await,

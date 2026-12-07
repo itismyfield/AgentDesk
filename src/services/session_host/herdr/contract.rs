@@ -371,3 +371,17 @@ pub(crate) fn foreground_result(
         other => Err(unexpected(&other).into()),
     }
 }
+
+pub(crate) fn process_info_result(
+    call: &HerdrCall,
+    outcome: HerdrOutcome,
+    pane_id: &str,
+) -> Result<super::model::HerdrProcessInfo, HostError> {
+    match reply_result(call, outcome)? {
+        HerdrResult::PaneProcessInfo { process_info } => {
+            same_pane(pane_id, &process_info.pane_id)?;
+            Ok(process_info)
+        }
+        other => Err(unexpected(&other).into()),
+    }
+}

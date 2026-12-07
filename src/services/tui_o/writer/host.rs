@@ -15,7 +15,7 @@ use super::actor::{self, Demand, Owing, Undelivered};
 use super::adoption::LegacyView;
 use super::binding::BindingEvents;
 use super::deliver::{ChannelWriter, StopCause};
-use super::resume::{self, Backoff};
+
 use super::{AlarmSink, DeliveryLease, DiscordPort, ReaderConfig, WriterAlarm, WriterConfig};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::channel_policy::{Adoption, Candidate};
@@ -23,7 +23,6 @@ use crate::services::tui_o::cutover;
 use crate::services::tui_o::ownership::{GatewayOwnership, OwnershipGate};
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::store::ChannelStore;
-use crate::services::tui_o::store::ledger::Unsent;
 
 mod activation_io;
 pub mod agy_host;
@@ -33,13 +32,14 @@ mod fresh_input;
 mod managed_start;
 mod missing;
 mod recover;
+mod restart;
 mod transition;
 pub use super::actor::native_input::RepostTurn;
 use super::actor::native_input::{hold, stopped, unless_stopped};
 pub use activation_io::{Custody, FencedFacts};
 pub use child_retirement::{ChildStores, keep_stoppable};
 pub use fresh_input::initial_fresh_refusal;
-use recover::{Recovered, recover, recover_boot};
+use recover::{Recovered, recover_boot};
 /// Only pane writers enter the native turn retirement callback.
 pub enum PaneAdoptionProvider {
     Claude,
@@ -187,6 +187,7 @@ struct Live {
     stopping: watch::Receiver<bool>,
     submission: Option<actor::codex_submission::Port>,
     transition: Option<super::transition_port::TransitionPort>,
+    halted_fresh: bool,
 }
 
 /// The actor's published owed view and the demand that requests a store read.
@@ -261,6 +262,7 @@ impl Readiness {
             stopping,
             submission: None,
             transition: None,
+            halted_fresh: false,
         };
         locked(&self.live).insert(channel, live);
     }
@@ -386,9 +388,21 @@ type Watched = (
 // Every live entry this process judges goes through this readiness, so the turn host's writer
 // judgement is installed before any entry exists.
 static PROCESS: LazyLock<Arc<Readiness>> = LazyLock::new(|| {
-    crate::services::turn_host::install_writer_refusal(initial_fresh_refusal);
+    install_fresh_start_checks();
     Arc::default()
 });
+
+pub(in crate::services::tui_o) fn install_fresh_start_checks() {
+    crate::services::codex::fresh_start::install(initial_fresh_refusal, |channel| {
+        if cutover::intake_route::selected_codex_input("codex", channel)
+            && !channel_accepts(channel)
+        {
+            initial_fresh_refusal(channel)
+        } else {
+            None
+        }
+    });
+}
 
 pub fn process_readiness() -> Arc<Readiness> {
     Arc::clone(&PROCESS)
@@ -668,63 +682,6 @@ struct Hosted<'a, I: HostIo> {
 }
 
 impl<I: HostIo> Hosted<'_, I> {
-    /// Keeps Missing halts claimed until evidence changes; store errors retain their backoff.
-    async fn serve(self, mut store: ChannelStore) {
-        let (channel, alarms) = (self.channel, &self.alarms);
-        let mut backoff = Backoff::default();
-        let mut attempt = 0u32;
-        let mut observed = missing::Observation::default();
-        // Once a resume was tried, leaving the loop ends the wait for health as well.
-        let settle = |attempt: u32| {
-            if attempt > 0 {
-                alarms.resume_pending(channel, false);
-            }
-        };
-        loop {
-            let started = tokio::time::Instant::now();
-            // Keep the evidence used by this start, including changes before its halt settles.
-            let known: Vec<_> = store
-                .cursors()
-                .map(|cursor| {
-                    let present = std::fs::metadata(&cursor.source.path).is_ok();
-                    (cursor.source.clone(), present)
-                })
-                .collect();
-            let Some(absent) = unless_stopped(&self.stopping, observed.starting(&self)).await
-            else {
-                return;
-            };
-            let Some((cause, ready)) = self.run(store, attempt, absent).await else {
-                settle(attempt);
-                return;
-            };
-            if !resume::resumable(&cause) {
-                settle(attempt);
-                self.io.writer_unavailable(channel);
-                let alarm = &cause.alarm;
-                tracing::error!(channel, ?alarm, "[tui_o] writer stopped and stays stopped");
-                if let Some(recovered) = observed.resume(&self, &cause, &known, ready).await {
-                    attempt += 1;
-                    store = recovered;
-                    super::deliver::seed_last_posted(channel, store.ledger());
-                    continue;
-                }
-                return;
-            }
-            observed = missing::Observation::default();
-            if started.elapsed() >= resume::STABLE_RUN {
-                backoff = Backoff::default();
-            }
-            alarms.resume_pending(channel, true);
-            let Some(recovered) = self.recover_after(cause, &mut backoff, &mut attempt).await
-            else {
-                return;
-            };
-            store = recovered;
-            super::deliver::seed_last_posted(channel, store.ledger());
-        }
-    }
-
     /// Starts one actor and returns, once it has ended, how it stopped and whether it got ready.
     async fn run(
         &self,
@@ -808,67 +765,6 @@ impl<I: HostIo> Hosted<'_, I> {
         readiness.close_transition(channel, port);
         cause.map(|cause| (cause, ready.load(Ordering::SeqCst)))
     }
-
-    /// Waits and recovers the store until it opens; `None` once recovery fails for good. Evidence
-    /// of an unposted piece is offered to every attempt and dropped with the first store it opens.
-    async fn recover_after(
-        &self,
-        cause: StopCause,
-        backoff: &mut Backoff,
-        attempt: &mut u32,
-    ) -> Option<ChannelStore> {
-        let channel = self.channel;
-        let (alarm, io, unsent) = (cause.alarm, cause.io, cause.unsent);
-        let unsent_serial = unsent.as_ref().map(Unsent::serial);
-        loop {
-            let wait = backoff.next_wait();
-            *attempt += 1;
-            let (attempt, wait_secs) = (*attempt, wait.as_secs());
-            tracing::warn!(
-                channel,
-                attempt,
-                wait_secs,
-                ?alarm,
-                ?io,
-                unsent_serial,
-                "[tui_o] writer halted on a transient store error; resuming after a wait"
-            );
-            if unless_stopped(&self.stopping, tokio::time::sleep(wait))
-                .await
-                .is_none()
-            {
-                self.alarms.resume_pending(channel, false);
-                return None;
-            }
-            let phase = self.boot.attempt(attempt).phase("recover");
-            let recovered = recover(self.runtime_root, channel, unsent.as_ref());
-            phase.finish(if recovered.is_ok() { "ok" } else { "held" });
-            match recovered {
-                Ok(Recovered::Store(store)) => return Some(store),
-                Err(error) if error.transient => {
-                    let detail = error.detail;
-                    tracing::warn!(
-                        channel,
-                        attempt,
-                        detail,
-                        "[tui_o] writer store recovery failed transiently; waiting again"
-                    );
-                }
-                Ok(Recovered::Fresh(_)) => {
-                    self.alarms.resume_pending(channel, false);
-                    self.io.writer_unavailable(channel);
-                    hold(&self.alarms, channel, "init missing on resume");
-                    return None;
-                }
-                Err(error) => {
-                    self.alarms.resume_pending(channel, false);
-                    self.io.writer_unavailable(channel);
-                    hold(&self.alarms, channel, &error.detail);
-                    return None;
-                }
-            }
-        }
-    }
 }
 
 /// Returns once the gate is Owned; a gate not yet acquired at startup is waited on, not held.
@@ -929,6 +825,40 @@ async fn publish(
         tracing::error!(channel, %error, "writer actor ended abnormally; hosting remains reserved");
         None
     })
+}
+
+/// Runs fixtures before actor startup and after an aborted actor leaves its reservation behind.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn after_actor_abort_for_test<T, U>(
+    channel: u64,
+    before_start: impl std::future::Future<Output = T>,
+    after_abort: impl std::future::Future<Output = U>,
+) -> (T, U) {
+    let readiness = process_readiness();
+    let claim = readiness
+        .claim(channel)
+        .expect("fixture channel already hosted");
+    let starting = before_start.await;
+    let (gate, gate_rx) = watch::channel(GatewayOwnership::Lost);
+    let (resumed, resumed_rx) = watch::channel(false);
+    let (stop, stop_rx) = watch::channel(false);
+    let actor = tokio::spawn(std::future::pending());
+    actor.abort();
+    publish(
+        channel,
+        &claim,
+        (gate_rx, resumed_rx, stop_rx),
+        (actor, &stop),
+        || {},
+        || {},
+    )
+    .await;
+    assert!(!claim.settled.load(Ordering::SeqCst));
+    drop((gate, resumed));
+    claim.clear(false);
+    let aborted = after_abort.await;
+    claim.release();
+    (starting, aborted)
 }
 
 /// A gateway stand-in for tests that drive the real host: every POST is recorded with its

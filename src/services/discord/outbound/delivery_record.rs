@@ -2007,20 +2007,14 @@ mod tests {
 
     #[test]
     fn ledger_append_keys_by_delivery_channel_not_watcher_owner_4564() {
-        // #4564 channel-split silent-loss regression (counter-model finding). A
-        // recovered/reused-watcher bridge delivers channel Y's answered turn while
-        // reusing channel X's tmux session, so the funnel is invoked with
-        // `channel = watcher_owner_channel_id = X` even though the delivered turn
-        // belongs to Y. X still holds a PRESERVED, UNANSWERED inflight row
-        // (user_msg_id = B). The completed-turn ledger MUST key by the delivery
-        // channel Y and record Y's EXPLICIT user_msg_id (A) — it must NOT reload X's
-        // row and false-Settle B (which would make catch-up skip B's recovery on the
-        // next restart = silent loss, the #4600 class re-introduced by a new vector).
+        // The bridge delivers Y's turn through X's tmux session. Only Y's turn
+        // settles, leaving X's unanswered turn available for recovery.
         let _root = IsolatedRoot::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
         let provider = ProviderKind::Codex;
         let watcher_owner_x = ChannelId::new(4_564_100); // offset-authority / session owner
         let delivery_y = ChannelId::new(4_564_200); // where the answered user msg lives
+        let requester_id = 42_001;
         let unanswered_b: u64 = 88_000_001; // X's preserved, un-delivered turn
         let answered_a: u64 = 99_000_002; // Y's delivered turn
 
@@ -2029,7 +2023,7 @@ mod tests {
             provider.clone(),
             watcher_owner_x.get(),
             Some("adk-test".to_string()),
-            343_742_347_365_974_026,
+            requester_id,
             unanswered_b,
             0,
             "미답변 메시지".to_string(),
@@ -2063,23 +2057,24 @@ mod tests {
             Some(answered_a), // explicit inbound turn id from Y's snapshot
         );
 
-        // (b) Y's answered turn is recorded under Y.
         assert!(
             completed_turn_ledger::settled_user_msg_ids(&provider, delivery_y.get())
                 .contains(&answered_a),
             "the answered turn's user_msg_id must be recorded under the delivery channel Y"
         );
-        // (a) X's UNANSWERED turn must NOT be false-Settled.
-        let x_settled =
-            completed_turn_ledger::settled_user_msg_ids(&provider, watcher_owner_x.get());
         assert!(
-            !x_settled.contains(&unanswered_b),
-            "MUTATION: reverting to a commit-time reload of `channel`=X would append X's \
-             unanswered B here — silently losing B on restart (#4600 class)"
+            completed_turn_ledger::settled_user_msg_ids(&provider, watcher_owner_x.get())
+                .is_empty(),
+            "the watcher owner channel must have no settled turns"
         );
-        assert!(
-            x_settled.is_empty(),
-            "no ledger entry may be written under the offset-authority channel X"
+        let x_row = crate::services::discord::inflight::load_inflight_state_read_only(
+            &provider,
+            watcher_owner_x.get(),
+        )
+        .expect("the watcher owner's unanswered turn must remain in flight");
+        assert_eq!(
+            (x_row.user_msg_id, x_row.request_owner_user_id),
+            (unanswered_b, requester_id)
         );
     }
 

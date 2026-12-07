@@ -157,7 +157,7 @@ mod tests {
 
         let mut state = inflight::InflightTurnState::new(
             ProviderKind::Codex,
-            1_479_671_301_387_059_200,
+            4_000_000_000_008_477_400,
             Some("adk-cdx".to_string()),
             SYNTHETIC_REQUEST_OWNER_USER_ID,
             1_518_710_986_180_137_051,

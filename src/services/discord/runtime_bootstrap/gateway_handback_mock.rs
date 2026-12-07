@@ -3,6 +3,13 @@ use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::response::IntoResponse;
 use axum::{Json, Router, routing::get};
 
+pub(super) async fn advance_lease_keepalive() {
+    // The lease interval is 15s. Resume before observing real PostgreSQL or gateway I/O.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(15)).await;
+    tokio::time::resume();
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Events {
     pub(super) ready: Arc<AtomicUsize>,
@@ -139,22 +146,38 @@ pub(super) async fn observe_deferred_restart(fixture: &Fixture, backup: &Running
     pid
 }
 
-// Only the current-thread live-waiter test jumps the clock. Keep the PG observations on real time.
-async fn advance_keepalive_clock() {
+// The current-thread tests can jump the lease clock. Keep the PG observations on real time.
+pub(super) async fn advance_keepalive_clock() {
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(15)).await;
     tokio::time::resume();
 }
 
-pub(super) async fn observe_two_keepalives(fixture: &Fixture) -> (i32, Instant) {
+pub(super) async fn observe_keepalives(fixture: &Fixture, count: usize) -> (i32, Instant) {
     let started = Instant::now();
     let pid = fixture.holder().await.expect("backup holds the lease");
-    for _ in 0..2 {
+    for _ in 0..count {
         let after = postgres_now(fixture).await;
         advance_keepalive_clock().await;
         wait_for_keepalive(fixture, pid, after).await;
     }
     (pid, started)
+}
+
+pub(super) async fn advance_lease_ticks(fixture: &Fixture, running: &Running, count: usize) {
+    let messages = running.events.messages.load(Ordering::SeqCst);
+    observe_keepalives(fixture, count).await;
+    crate::test_support::wait::poll_within(
+        async || {
+            (running.events.messages.load(Ordering::SeqCst) > messages)
+                .then_some(())
+                .ok_or_else(|| "gateway did not dispatch a message".to_owned())
+        },
+        WAIT_CAP,
+        "gateway dispatch during keepalive",
+    )
+    .await
+    .unwrap();
 }
 
 pub(super) async fn advance_to_handback(fixture: &Fixture, (pid, started): (i32, Instant)) {
@@ -186,4 +209,49 @@ pub(super) async fn wait_for_handback_health(
     )
     .await
     .unwrap();
+}
+
+impl Fixture {
+    pub(super) async fn backup_with_breaker(&self, mut breaker: GatewayHandbackBreaker) -> Running {
+        let shared =
+            super::super::super::make_shared_data_for_tests_with_storage(Some(self.pool.clone()));
+        let GatewayLeaseOutcome::Proceed(Some(acquired)) =
+            self.acquire(&shared, &mut breaker).await
+        else {
+            panic!("backup acquires lease")
+        };
+        Running::start(shared, acquired, Some(breaker)).await
+    }
+
+    pub(super) fn handback_breaker_path(&self) -> std::path::PathBuf {
+        self._root
+            .path()
+            .join("gateway_handback_breaker/claude-7465737467617465.json")
+    }
+
+    pub(super) fn hold_handbacks_until(&self, until: u64) -> Vec<u8> {
+        let path = self.handback_breaker_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let state = json!({"pending": null, "empty": [], "activations": [], "suppress_until": until, "manual": false});
+        let bytes = serde_json::to_vec(&state).unwrap();
+        std::fs::write(path, &bytes).unwrap();
+        bytes
+    }
+
+    pub(super) async fn backup_with_clock(
+        &self,
+        now: u64,
+    ) -> (Running, Arc<std::sync::atomic::AtomicU64>) {
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(now));
+        let breaker_clock = clock.clone();
+        let config = self.config.cluster.gateway_handback_breaker.clone();
+        let breaker = GatewayHandbackBreaker::with_sources(
+            "claude",
+            TOKEN,
+            Some(self._root.path().to_path_buf()),
+            move || breaker_clock.load(Ordering::SeqCst),
+            move || config.clone(),
+        );
+        (self.backup_with_breaker(breaker).await, clock)
+    }
 }
