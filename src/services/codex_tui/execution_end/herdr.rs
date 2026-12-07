@@ -17,13 +17,16 @@ pub fn bound_source(
     channel: u64,
     execution: &HostedExecution,
 ) -> Result<binding_events::codex::settled::SettledSource, String> {
-    let source = binding_events::codex::settled::read(channel, &execution.owner.logical_key)
-        .map_err(|error| format!("binding log unreadable: {error}"))?
-        .ok_or("execution has no settled native source")?;
-    if source.execution_nonce.as_deref() != Some(execution.execution_nonce.as_str()) {
-        return Err("settled source belongs to another execution".into());
+    if execution.owner.provider != "codex" || execution.owner.channel_id != channel.to_string() {
+        return Err("execution belongs to another provider or channel".into());
     }
-    Ok(source)
+    binding_events::codex::settled::read_herdr(
+        channel,
+        &execution.owner.logical_key,
+        &execution.execution_nonce,
+    )
+    .map_err(|error| format!("binding log unreadable: {error}"))?
+    .ok_or_else(|| "execution has no settled native source".into())
 }
 
 /// Called with the exact termination's retirement exclusion still held.
