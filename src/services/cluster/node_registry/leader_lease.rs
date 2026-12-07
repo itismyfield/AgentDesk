@@ -35,7 +35,7 @@ enum PreferredLeader {
 #[derive(Default)]
 struct Heartbeats {
     last_sample: Option<HeartbeatSample>,
-    advanced: bool,
+    has_fresh_sample: bool,
 }
 
 #[derive(Clone, Copy, sqlx::FromRow)]
@@ -46,22 +46,22 @@ struct HeartbeatSample {
 
 impl Heartbeats {
     fn observe(&mut self, sample: Option<HeartbeatSample>) -> bool {
-        let previous = self.last_sample;
-        let advanced = sample.is_some_and(|sample| {
-            previous.is_none_or(|previous| {
-                sample.started_at != previous.started_at
-                    || sample.last_heartbeat_at > previous.last_heartbeat_at
-            })
-        });
-        let recovered = self.advanced
-            && advanced
-            && previous
-                .zip(sample)
-                .is_some_and(|(old, new)| old.started_at == new.started_at);
-        self.advanced = advanced;
-        if advanced {
-            self.last_sample = sample;
+        let Some(sample) = sample else {
+            self.has_fresh_sample = false;
+            return false;
+        };
+        let mut recovered = false;
+        if let Some(previous) = self.last_sample
+            && sample.started_at == previous.started_at
+        {
+            if sample.last_heartbeat_at <= previous.last_heartbeat_at {
+                self.has_fresh_sample &= sample.last_heartbeat_at == previous.last_heartbeat_at;
+                return false;
+            }
+            recovered = self.has_fresh_sample;
         }
+        self.last_sample = Some(sample);
+        self.has_fresh_sample = true;
         recovered
     }
 }
@@ -246,10 +246,12 @@ async fn preferred_heartbeat(
 ) -> Result<Option<HeartbeatSample>, sqlx::Error> {
     // A waiting lock for this boot proves that the preferred node can take over.
     sqlx::query_as(
-        "SELECT n.started_at, n.last_heartbeat_at
+        r#"SELECT n.started_at, n.last_heartbeat_at
            FROM worker_nodes n
           WHERE n.instance_id = $1 AND n.status = 'online'
-            AND n.last_heartbeat_at >= NOW() - ($3::BIGINT * INTERVAL '1 second')
+            AND EXTRACT(EPOCH FROM (NOW() - n.last_heartbeat_at)) <= GREATEST($3::BIGINT,
+                2 * jsonb_path_query_first(n.capabilities,
+                    '$.cluster_heartbeat_interval_secs ? (@.type() == "number")')::DOUBLE PRECISION)
             AND EXISTS (
                  SELECT 1 FROM pg_locks l
                    JOIN pg_stat_activity a ON a.pid = l.pid
@@ -257,7 +259,7 @@ async fn preferred_heartbeat(
                     AND a.application_name = $2 || n.process_id::text
                     AND l.locktype = 'advisory' AND NOT l.granted
                     AND l.classid = 0 AND l.objid = $4::BIGINT::OID AND l.objsubid = 1
-            )",
+            )"#,
     )
     .bind(instance_id)
     .bind(application_prefix)

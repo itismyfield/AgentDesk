@@ -515,11 +515,13 @@ async fn mark_stale_worker_nodes_offline(
     self_instance_id: &str,
 ) -> Result<u64, String> {
     let result = sqlx::query(
-        "UPDATE worker_nodes
+        r#"UPDATE worker_nodes
             SET status = 'offline'
           WHERE status = 'online'
             AND instance_id <> $2
-            AND last_heartbeat_at < NOW() - ($1::BIGINT * INTERVAL '1 second')",
+            AND EXTRACT(EPOCH FROM (NOW() - last_heartbeat_at)) > GREATEST($1::BIGINT,
+                2 * jsonb_path_query_first(capabilities,
+                    '$.cluster_heartbeat_interval_secs ? (@.type() == "number")')::DOUBLE PRECISION)"#,
     )
     .bind(stale_threshold_secs.max(1) as i64)
     .bind(self_instance_id)
@@ -1056,6 +1058,8 @@ mod tests {
 
     #[tokio::test]
     async fn leader_lease_returns_to_preferred_after_failover_pg() {
+        const BACKUP_SECS: u64 = 1;
+        const PREFERRED_SECS: u64 = 3;
         let fixture = TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let original = try_leader_lock(&pool).await.unwrap();
@@ -1082,10 +1086,10 @@ mod tests {
             backup_active.clone(),
             wait_for_workers,
         );
-        backup.on_heartbeat(&pool, backup_id, 10).await;
+        backup.on_heartbeat(&pool, backup_id, BACKUP_SECS).await;
         assert!(!backup_active.load(Ordering::Acquire));
         terminate(&pool, original.session().pid).await;
-        backup.on_heartbeat(&pool, backup_id, 10).await;
+        backup.on_heartbeat(&pool, backup_id, BACKUP_SECS).await;
         assert!(backup_active.load(Ordering::Acquire));
 
         let mut preferred = LeaderLease::new(
@@ -1097,7 +1101,7 @@ mod tests {
             no_leader_workers,
         );
         let acquire = async {
-            let mut tick = tokio::time::interval(Duration::from_millis(10));
+            let mut tick = tokio::time::interval(Duration::from_secs(PREFERRED_SECS));
             while !preferred_active.load(Ordering::Acquire) {
                 preferred
                     .wait_until_heartbeat(&pool, preferred_id, &mut tick)
@@ -1108,10 +1112,15 @@ mod tests {
             while leader_lock_pid(&pool, false).await.is_none() {
                 tokio::task::yield_now().await;
             }
-            for (publish, still_leader) in
-                [(true, true), (false, true), (true, true), (true, false)]
-            {
-                if publish {
+            let mut config = Config::default();
+            config.cluster.heartbeat_interval_secs = PREFERRED_SECS;
+            let capabilities = super::super::session_routing::node_capabilities(&config);
+            let mut tick = tokio::time::interval(Duration::from_secs(BACKUP_SECS));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Let the first sample expire, then resume the preferred node's slower cadence.
+            for elapsed in 0..=7 + PREFERRED_SECS {
+                tick.tick().await;
+                if matches!(elapsed, 0 | 7) || elapsed == 7 + PREFERRED_SECS {
                     upsert_worker_node(
                         &pool,
                         preferred_id,
@@ -1120,14 +1129,18 @@ mod tests {
                         ClusterRole::Hub,
                         ClusterRole::Runner,
                         &json!([]),
-                        &json!({}),
+                        &capabilities,
                         false,
                     )
                     .await
                     .unwrap();
                 }
-                backup.on_heartbeat(&pool, backup_id, 10).await;
-                assert_eq!(backup_active.load(Ordering::Acquire), still_leader);
+                backup.on_heartbeat(&pool, backup_id, BACKUP_SECS).await;
+                assert_eq!(
+                    backup_active.load(Ordering::Acquire),
+                    elapsed < 7 + PREFERRED_SECS,
+                    "backup leadership at tick {elapsed}"
+                );
             }
         };
         await_within(futures::future::join(acquire, handback), WAIT_CAP).await;
