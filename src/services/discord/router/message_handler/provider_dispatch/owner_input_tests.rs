@@ -769,6 +769,7 @@ fn retained_unconfirmed_input_keeps_its_custody_notice_until_settled() {
         IDLE,
         1_500_000_000_000_000_597,
     );
+    let _driver = rig.trace_driver();
     let owner = rig.f.root.path().join("rc-keyed-marker");
     fs::write(&owner, "owner").unwrap();
     assert!(start_failure::run_keyed_load_refusal(&rig, &owner).is_err());
