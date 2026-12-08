@@ -32,12 +32,19 @@ interface Page {
   styleFailed: boolean;
   suspended: boolean;
   check: Check | null;
-  followUp: Check | null;
+  followUp: FollowUp | null;
 }
 interface Check {
   sameBuild: boolean;
   visit: number;
 }
+// A failure on the running check's own visit is asked again only if that check found this build
+// (`onlyAfterSameBuild`); when it gave up, asking again would only double the attempts.
+interface FollowUp {
+  sameBuild: boolean;
+  onlyAfterSameBuild: boolean;
+}
+type Outcome = "reloaded" | "same_build" | "stopped";
 let installed: Page | null = null;
 let mountedBoundaries = 0;
 // Bumped when the user leaves a route; a failure on the same visit belongs to the check already running.
@@ -48,22 +55,23 @@ let routeVisit = 0;
  * (or a network blip) leaves the error on screen instead of reloading. Keep asking while index.html can't be read.
  * The stored target allows one reload per build; this build reloads only for a user's "Try again" (`sameBuild`).
  */
-async function reloadIfRedeployed(page: Page, check: Check): Promise<boolean> {
+async function reloadIfRedeployed(page: Page, check: Check): Promise<Outcome> {
   const { win } = page;
   let latest = await servedEntry(win);
   for (let attempt = 1; !latest && attempt < MAX_ATTEMPTS; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
     latest = await servedEntry(win);
   }
-  if (!latest || page.suspended) return false;
+  if (!latest || page.suspended) return "stopped";
   if (latest === entryUrl(win.document, win.location.href)) {
-    if (check.sameBuild) win.location.reload();
-    return check.sameBuild;
+    if (!check.sameBuild) return "same_build";
+    win.location.reload();
+    return "reloaded";
   }
-  if (win.sessionStorage.getItem(RELOADED_TO_KEY) === latest) return false;
+  if (win.sessionStorage.getItem(RELOADED_TO_KEY) === latest) return "stopped";
   win.sessionStorage.setItem(RELOADED_TO_KEY, latest);
   win.location.reload();
-  return true;
+  return "reloaded";
 }
 
 /**
@@ -75,21 +83,22 @@ function startCheck(page: Page, sameBuild: boolean): void {
   if (page.check) {
     if (sameBuild) {
       page.check.sameBuild = true;
-      page.followUp = { sameBuild, visit: routeVisit };
-    } else if (page.check.visit !== routeVisit) {
-      page.followUp ??= { sameBuild, visit: routeVisit };
+      page.followUp = { sameBuild, onlyAfterSameBuild: false };
+    } else {
+      page.followUp ??= { sameBuild, onlyAfterSameBuild: page.check.visit === routeVisit };
     }
     return;
   }
   const check = { sameBuild, visit: routeVisit };
   page.check = check;
   void reloadIfRedeployed(page, check)
-    .catch(() => false)
-    .then((reloaded) => {
+    .catch((): Outcome => "stopped")
+    .then((outcome) => {
       const next = page.followUp;
       page.check = null;
       page.followUp = null;
-      if (!reloaded && next) startCheck(page, next.sameBuild);
+      if (!next || outcome === "reloaded" || (next.onlyAfterSameBuild && outcome !== "same_build")) return;
+      startCheck(page, next.sameBuild);
     });
 }
 

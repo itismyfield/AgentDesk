@@ -8,7 +8,7 @@ import { MAX_ATTEMPTS, RETRY_MS, installStaleChunkReload, lazyRoute } from "./st
 const indexHtml = (entry: string) => `<!doctype html><html><head><script type="module" crossorigin src="/assets/${entry}"></script></head></html>`;
 
 // Successive answers of /index.html: a build's entry file, "missing" while a deploy swaps dist, "offline", or "held"
-// (answers "missing" once the page releases it). The last answer repeats.
+// (answers what the page releases it with, "missing" by default). The last answer repeats.
 let answers: string[] = [];
 const serve = (...next: string[]) => {
   answers = next;
@@ -18,12 +18,12 @@ const serve = (...next: string[]) => {
 // sessionStorage, which survives reloads.
 function openPage(running: string, storage = new Map<string, string>()) {
   const reload = vi.fn();
-  let release = () => {};
+  let release = (_answer: string) => {};
   const fetch = vi.fn(async () => {
-    const answer = answers.length > 1 ? answers.shift()! : answers[0];
-    if (answer === "held") await new Promise<void>((resolve) => (release = resolve));
+    let answer = answers.length > 1 ? answers.shift()! : answers[0];
+    if (answer === "held") answer = await new Promise<string>((resolve) => (release = resolve));
     if (answer === "offline") throw new TypeError("Failed to fetch");
-    if (answer === "missing" || answer === "held") return { ok: false, text: async () => "Not Found" };
+    if (answer === "missing") return { ok: false, text: async () => "Not Found" };
     return { ok: true, text: async () => indexHtml(answer) };
   });
   const win = Object.assign(new EventTarget(), {
@@ -49,7 +49,7 @@ function openPage(running: string, storage = new Map<string, string>()) {
     link.rel = "stylesheet";
     link.dispatchEvent(new Event("error"));
   };
-  return { reload, fetch, storage, openMissingRoute, missingChunk, failStylesheet, release: () => release() };
+  return { reload, fetch, storage, openMissingRoute, missingChunk, failStylesheet, release: (answer = "missing") => release(answer) };
 }
 
 const mounted: Root[] = [];
@@ -286,6 +286,18 @@ describe("installStaleChunkReload", () => {
 
     // Signed in again: the next route fails over the network, after the boundary mounted.
     await showRoute(() => Promise.resolve().then(page.missingChunk));
+    expect(page.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("a second chunk failure while the check waits on the old build asks again and finds the new one", async () => {
+    serve("held");
+    const page = openPage("index-a.js");
+    page.openMissingRoute();
+    serve("index-b.js");
+    page.openMissingRoute();
+    page.release("index-a.js");
+    await vi.runAllTimersAsync();
+    expect(page.fetch).toHaveBeenCalledTimes(2);
     expect(page.reload).toHaveBeenCalledTimes(1);
   });
 });
