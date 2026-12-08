@@ -501,9 +501,8 @@ fn unanswered_frame(case: &Case) -> StreamMessage {
     }
 }
 
-/// A stop Escape delivered before any reply: Claude records no interrupt, so the quiet turn ends
-/// as aborted once the window passes, and admission takes it. Without a delivered stop, or once
-/// the turn has a reply, only the transcript's own terminal ends it.
+/// A stop delivered before any reply ends the quiet turn as an admitted abort; without that stop,
+/// or once the turn has a reply, only the transcript's own terminal ends it.
 #[tokio::test(flavor = "current_thread")]
 async fn a_stop_delivered_before_any_reply_ends_the_turn_as_aborted() {
     use crate::services::claude::herdr_unanswered_stop::QUIET;
