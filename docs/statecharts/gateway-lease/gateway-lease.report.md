@@ -190,3 +190,21 @@ stateDiagram-v2
 `run_bot_spawn_gateway_lease_keepalive` in `src/services/discord/runtime_bootstrap/gateway_lease.rs` owns these transitions. In `Unknown`, the writer admission gate is closed and the hosted writer remains in process. A fresh grant reopens the gate and restarts the provisional history tenure for a non-preferred gateway. Only an observed different holder in this recovery path calls `self_fence_gateway`. The voluntary handback also self-fences after releasing the lease. A same-process socket can see EOF before PostgreSQL observes the upstream close, so one failed `pg_try_advisory_lock` cannot identify the holder as a peer.
 
 The December 8 incidents at 16:39 and 19:50 KST coincided with `deploy-release.sh` restarting the loopback PostgreSQL SSH tunnel at `127.0.0.1:15432`, about two minutes before stopping the old `dcserver`. The LaunchAgent restart closed all four provider sockets. The release build preceded this step. `AdvisoryLockLease` opens a dedicated `PgConnection` from the pool's connection options, so pooled idle eviction, maximum lifetime, and checkout probes do not apply to those sessions. The tunnel phase now keeps a loaded LaunchAgent when the installed executable wrapper and plist match and the canonical SQL probe succeeds. [Incident timeline](https://github.com/itismyfield/AgentDesk/issues/8829#issuecomment-7517014285)
+
+### Lease state after a client-side socket EOF
+
+`GatewayTenureQueue.tla` models a keepalive failure as a client-side EOF. `NLose` moves the gateway to `Unknown` (`nLost`, which closes `NActive`) while `lease` stays `"N"`: the previous backend still holds the lock. `NBackendEnd` frees the lock once PostgreSQL ends that backend, and only then can `NReacquire` or `PAcquire` take it. Earlier, `NLose` set `lease = "free"` at once, so the preferred node could acquire before PostgreSQL saw the close.
+
+TLC 1.7.4 checked the 18 `GatewayTenureQueue` configurations on WSL (`java -workers 2`) before and after this change. Every configuration has the same verdict and the same first violated rule:
+
+| Result | Configurations (distinct states after the change) |
+| --- | --- |
+| No error | `Design` 4,416; `DesignNoExec` 2,540; `DesignRefused` 6,088; `RepairFailover` 5,876; `Slice1Handback` 1,676 |
+| `NoHandledRequeue` (expected) | `Main`, `MainHandback`, `MainNoExec`, `NoGate`, `DesignSlowBoot`, `DesignPReturns`, `Slice1Failover`, `Slice1FailoverFrontGuard` |
+| Other expected violations | `DesignKnownGaps` `NoReverseDuplicate`; `DesignKnownGapsFrontGuard` `NoLiveLeftDuplicate`; `R1Refused` `NewInputServed`; `R3Handback`, `R3HandbackNoExec` `NoLeaselessRetryBlock` |
+
+After the reacquire attempt is refused, the holder lookup opens its own connection from the pool's options (`gateway_lease_diagnostics::read_holder`). Because of that, a saturated `PgPool` cannot hide a peer holder, and the keepalive still self-fences.
+
+### Post-deploy observation
+
+Watch the next three deploys that ship a release build together with the PostgreSQL tunnel phase. For each deploy, collect the inputs that the custody watch logged as `intake_hold` and that the owner later settled as delivered. The deploy passes only if none of those inputs still has a visible custody notice: every one needs an `intake_notice_cleared` log line or a `Cleared`/`DeleteUnavailable` journal entry. Also, none may have an `intake_notice_cleared` line logged before its settle. If any input fails this check, the boot-custody change is not done.

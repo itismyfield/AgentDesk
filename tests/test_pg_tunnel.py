@@ -738,6 +738,7 @@ case "$1" in
   --check-config) grep -q '^PG_TUNNEL_SSH_TARGET=[A-Za-z0-9_.:@][A-Za-z0-9_.:@-]*$' "$2" ;;
   --probe-remote) exec "$FAKE_BIN/probe" ;;
   --canonical-kind) [ "${FAIL_KIND_SNAPSHOT:-0}" != 1 ] || exit 1; printf '%s\\n' "${MANUAL_KIND:-none}" ;;
+  --canonical-target-matches) grep -qx "PG_TUNNEL_SSH_TARGET=${RUNNING_TARGET:-mac-mini}" "$2" ;;
   --take-over-canonical) printf 'takeover\\n' >> "$EVENT_LOG" ;;
   --restore-canonical)
     printf 'restore %s\\n' "$3" >> "$EVENT_LOG"
@@ -1739,7 +1740,7 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
             raise AssertionError(f"rollback config missing: {backup_path}")
 
     def test_redeploy_restarts_tunnel_only_when_changed_or_unhealthy(self):
-        for changed in (None, "wrapper", "plist", "probe", "tcp", "none"):
+        for changed in (None, "wrapper", "plist", "probe", "tcp", "none", "target"):
             with self.subTest(changed=changed), tempfile.TemporaryDirectory() as tmp:
                 home = Path(tmp) / "home"
                 adk = Path(tmp) / "adk"
@@ -1757,6 +1758,10 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
                     plist = home / "Library/LaunchAgents/com.agentdesk.pg-tunnel.plist"
                     with plist.open("a", encoding="utf-8") as installed:
                         installed.write("\n<!-- previous version -->\n")
+                if changed == "target":
+                    (adk / "config/pg-tunnel.env").write_text(
+                        "PG_TUNNEL_SSH_TARGET=mac-studio\n", encoding="utf-8"
+                    )
                 p, _, event_log = self._run_block(
                     adk, home, job_loaded=True, fail_existing_probe=changed == "probe",
                     manual_kind=changed if changed in ("tcp", "none") else "unix",

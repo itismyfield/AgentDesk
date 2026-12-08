@@ -23,8 +23,23 @@ pub struct Holder {
     pub backend_start: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+/// Reads the live holder on its own connection, like the lease attempt itself, so a
+/// saturated pool cannot hide a peer that took the lease.
 pub async fn read_holder(pool: &sqlx::PgPool, key: i64) -> Result<Option<Holder>, sqlx::Error> {
-    read_lock_snapshot(pool, key, EXCLUSIVE_LOCK_HOLDER).await
+    use sqlx::Connection;
+    let options = (*pool.connect_options()).clone();
+    let query = async move {
+        let mut conn = sqlx::PgConnection::connect_with(&options).await?;
+        let holder = sqlx::query_as::<_, Holder>(EXCLUSIVE_LOCK_HOLDER)
+            .bind(key)
+            .fetch_optional(&mut conn)
+            .await;
+        let _ = conn.close().await;
+        holder
+    };
+    tokio::time::timeout(Duration::from_secs(5), query)
+        .await
+        .unwrap_or_else(|_| Err(sqlx::Error::Io(std::io::ErrorKind::TimedOut.into())))
 }
 
 const EXCLUSIVE_LOCK_HOLDER: &str =

@@ -187,10 +187,20 @@ mod retry {
             return mailbox
                 .v2_request(move |owner| {
                     let owner = owner.as_ref().ok_or("V2 owner unavailable")?;
-                    Ok(owner.snapshot.items.iter().any(|item| {
+                    let snapshot = &owner.snapshot;
+                    let names = |item: &crate::services::turn_orchestrator::PendingQueueItem| {
                         item.message_id == input.get()
                             || item.source_message_ids.contains(&input.get())
-                    }))
+                    };
+                    // Custody lasts until the owner settles the input, not only while it is queued.
+                    Ok(snapshot.items.iter().any(names)
+                        || (snapshot.head_injection.iter())
+                            .flat_map(|head| head.members())
+                            .any(names)
+                        || snapshot
+                            .retained_inputs
+                            .iter()
+                            .any(|entry| entry.owed_to_owner() && entry.input.members().any(names)))
                 })
                 .await
                 .ok();

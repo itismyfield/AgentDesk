@@ -66,12 +66,35 @@ pub(super) struct Rig {
 
 /// A known pane over `transcript` and an owner with one admitted original.
 fn rig(name: &str, channel: u64, mode: &str, before: String, transcript: &str) -> Rig {
+    rig_with_id(
+        name,
+        channel,
+        mode,
+        before,
+        transcript,
+        synthetic_id(channel),
+    )
+}
+
+fn synthetic_id(channel: u64) -> u64 {
+    8_000_000_000_000_005_000 + channel % 1000
+}
+
+/// As `rig`, with the admitted original under message `id`.
+fn rig_with_id(
+    name: &str,
+    channel: u64,
+    mode: &str,
+    before: String,
+    transcript: &str,
+    id: u64,
+) -> Rig {
     let f = Fixture::after_shared_test_env_lock();
     let nonce = format!("{:032x}", channel);
     let shown =
         crate::services::claude_tui::busy_inject::frame("discord", AUTHOR, NAME, &nonce, PROMPT);
     let renderer = renderer_with(&f, name, mode, before, transcript, &shown);
-    owned(f, name, channel, renderer, "claude")
+    owned_with_id(f, name, channel, renderer, "claude", id)
 }
 
 /// An owner with one admitted original over the `provider` pane in session `name`. Its tmux fails
@@ -83,6 +106,17 @@ pub(super) fn owned(
     channel: u64,
     renderer: std::path::PathBuf,
     provider: &str,
+) -> Rig {
+    owned_with_id(f, name, channel, renderer, provider, synthetic_id(channel))
+}
+
+fn owned_with_id(
+    f: Fixture,
+    name: &str,
+    channel: u64,
+    renderer: std::path::PathBuf,
+    provider: &str,
+    id: u64,
 ) -> Rig {
     let nonce = format!("{:032x}", channel);
     let pane = f.tmux(&[
@@ -140,7 +174,6 @@ pub(super) fn owned(
     let entered = runtime.enter();
     let registry = ChannelMailboxRegistry::default();
     let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
-    let id = 8_000_000_000_000_005_000 + channel % 1000;
     let original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
         "message_id":id,"channel_id":channel,"source_message_ids":[id],
         "queued_generation":1,"text":PROMPT,"queue_notice_claimed":false}))
@@ -714,6 +747,114 @@ fn owned_failure_after_a_key_keeps_the_created_session() {
     rig.uncertain();
     assert!(matches!(rig.bind(), TurnBind::Armed(_)));
     rig.kept(&owner);
+}
+
+/// An unconfirmed input the owner moved from its queue into retention keeps its custody notice;
+/// only the owner's delivered settle lets the watch delete it.
+#[test]
+fn retained_unconfirmed_input_keeps_its_custody_notice_until_settled() {
+    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+    use crate::services::turn_orchestrator::queued_head::v2_types::AttemptRef;
+    use crate::test_support::wait::poll_within;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let dialog = "Resume from summary\n❯ 1. Resume from summary\n  2. Resume full session\n\
+        Enter to confirm · Esc to cancel\n";
+    let rig = rig_with_id(
+        "rc-keyed",
+        7_272_597,
+        "startup",
+        dialog.into(),
+        IDLE,
+        1_500_000_000_000_000_597,
+    );
+    let owner = rig.f.root.path().join("rc-keyed-marker");
+    fs::write(&owner, "owner").unwrap();
+    assert!(start_failure::run_keyed_load_refusal(&rig, &owner).is_err());
+    rig.uncertain();
+    let due = rig.snapshot()["head_injection"]["confirmation_deadline_ms"]
+        .as_u64()
+        .unwrap_or(0);
+    let key = rig
+        .runtime
+        .block_on(rig.mailbox.v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            owner.tick(due)?;
+            let entry = owner
+                .snapshot
+                .retained_inputs
+                .first()
+                .ok_or("not retained")?;
+            assert!(entry.owed_to_owner());
+            Ok(AttemptRef {
+                identity: entry.input.identity.clone(),
+                attempt: entry.input.attempt.clone().ok_or("no attempt")?,
+            })
+        }))
+        .unwrap();
+    assert_eq!(rig.snapshot()["items"], json!([]));
+
+    let mut shared = crate::services::discord::make_shared_data_for_tests();
+    Arc::get_mut(&mut shared).unwrap().mailboxes = rig._registry.clone();
+    let posts = discord_mock::DiscordMockState::new();
+    posts.allow_channel(rig.channel);
+    let server = rig.runtime.block_on(async {
+        let (rest, gateway, server) = discord_mock::start(posts.clone()).await;
+        let ctx = discord_mock::serenity_context(rest, gateway).await;
+        assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+        server.abort_handle()
+    });
+    let channel = poise::serenity_prelude::ChannelId::new(rig.channel);
+    let input = rig.original.message_id;
+    let notices = pending_queue_file_path(&ProviderKind::Claude, &shared.token_hash, channel)
+        .unwrap()
+        .with_extension("custody-notices");
+    fs::create_dir_all(&notices).unwrap();
+    posts.seed_message(301, "custody notice from prior process");
+    fs::write(
+        notices.join(format!("{input}.json")),
+        json!({"first_held_ms":0,"delivery":{"Posted":301}}).to_string(),
+    )
+    .unwrap();
+    let http = shared.serenity_http_or_token_fallback().unwrap();
+    {
+        let _entered = rig.runtime.enter();
+        crate::services::discord::router::intake_dispatch::watch_notice_sources(
+            (&shared, &http),
+            &ProviderKind::Claude,
+            channel,
+            poise::serenity_prelude::MessageId::new(input),
+            [],
+        );
+    }
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(
+        !posts.deleted().contains(&301),
+        "a retained, unsettled input keeps its custody notice"
+    );
+
+    rig.runtime
+        .block_on(
+            rig.mailbox.v2_request(move |slot| {
+                slot.as_mut().ok_or("no owner")?.settle(&key, true, due + 1)
+            }),
+        )
+        .unwrap();
+    rig.runtime
+        .block_on(poll_within(
+            async || {
+                posts
+                    .deleted()
+                    .contains(&301)
+                    .then_some(())
+                    .ok_or_else(|| "settled input still shows its custody notice".to_string())
+            },
+            Duration::from_secs(8),
+            "the delivered settle clears the custody notice",
+        ))
+        .unwrap();
+    server.abort();
 }
 
 /// The turn's inflight row as the running turn records it: its pane and live transcript.

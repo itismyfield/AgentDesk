@@ -144,6 +144,25 @@ canonical_forward_kind() {
     printf '%s\n' "${kind:-none}"
 }
 
+# Succeeds only when every running Unix-socket forward on the canonical
+# listener reaches the configured SSH target. An unchanged wrapper and plist do
+# not prove the live ssh process was started with the current config.
+canonical_target_matches() {
+    local pids pid command target seen=0
+    pids=$(/usr/bin/pgrep -f "$TAKEOVER_PATTERN" 2>/dev/null || true)
+    # pgrep returns one numeric pid per line; intentional whitespace splitting.
+    # shellcheck disable=SC2086
+    for pid in $pids; do
+        case "$pid" in *[!0-9]*|"") continue ;; esac
+        command=$(/bin/ps -p "$pid" -o command= 2>/dev/null || true)
+        printf '%s\n' "$command" | /usr/bin/grep -Eq "$UNIX_FORWARD_PATTERN" || continue
+        target=${command##*[[:space:]]}
+        [ "$target" = "$PG_TUNNEL_SSH_TARGET" ] || return 1
+        seen=1
+    done
+    [ "$seen" = 1 ]
+}
+
 restore_canonical_forward() {
     local kind=$1 endpoint
     case "$kind" in
@@ -171,6 +190,12 @@ case "${1:-}" in
         [ "$#" -eq 1 ] || die "usage: $0 --canonical-kind"
         canonical_forward_kind
         exit 0
+        ;;
+    --canonical-target-matches)
+        [ "$#" -eq 2 ] || die "usage: $0 --canonical-target-matches CONFIG"
+        load_config "$2"
+        canonical_target_matches
+        exit $?
         ;;
     --take-over-canonical)
         [ "$#" -eq 1 ] || die "usage: $0 --take-over-canonical"

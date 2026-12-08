@@ -3105,6 +3105,7 @@ _migrate_pg_tunnel_before_release_stop() {
       && launchctl print "$PG_TUNNEL_LAUNCHD_DOMAIN/$PG_TUNNEL_LABEL" >/dev/null 2>&1 \
       && canonical_kind=$("$wrapper_source" --canonical-kind) \
       && [ "$canonical_kind" = unix ] \
+      && "$wrapper_source" --canonical-target-matches "$PG_TUNNEL_CONFIG" \
       && _pg_sql_probe 15432 1; then
         echo "✓ Existing PG tunnel is unchanged and SQL-ready"
         return 0
