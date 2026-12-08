@@ -688,12 +688,12 @@ pub fn owner_observer(
     }))
 }
 
-/// A write into a running native turn, read as `owner_observer` reads an idle one: the joined turn's
-/// rollout is tailed from its current end to that turn's end, so the bridge ends on its answer.
+/// A write into a running native turn: its rollout is read from the current end as that turn's own
+/// (`own_turn`), so the read ends on that turn's own `task_complete` and the bridge on its answer.
 #[cfg(unix)]
 pub fn busy_owner_observer(
     (pane, prompt, channel): (&str, &str, u64),
-    (rollout, session_id): (&Path, &str),
+    (rollout, session_id, own_turn): (&Path, &str, Option<String>),
     herdr: bool,
     sender: Sender<StreamMessage>,
     cancel: std::sync::Arc<CancelToken>,
@@ -701,30 +701,37 @@ pub fn busy_owner_observer(
     crate::services::codex::wire_cancel_token_to_tmux_session(Some(&cancel), pane);
     let start = std::fs::metadata(rollout).ok()?.len();
     let handoff = claim_handoff(pane, prompt, Some(channel));
-    let (pane, prompt) = (pane.to_string(), prompt.to_string());
+    let pane = pane.to_string();
     let (rollout, session) = (rollout.to_path_buf(), session_id.to_string());
     Some(Box::new(move || {
         let _handoff = handoff;
         // A Herdr pane has no tmux session to probe; its turn's end and the cancel close the read.
         let alive = || herdr || host_input::legacy_pane_alive(&pane);
-        let tail = super::rollout_tail::tail_warm_followup_rollout_for_tmux;
-        let cancelled = Some(cancel.clone());
-        match tail(
-            &rollout,
-            start,
-            &session,
+        let tail = super::rollout_tail::tail_idle_rollout_for_tmux;
+        let read = tail(
+            (&rollout, start),
+            Some(session),
             sender.clone(),
-            cancelled,
+            Some(cancel.clone()),
             alive,
             &pane,
-            &prompt,
-        ) {
-            Ok(tail) => crate::services::codex::emit_codex_tui_post_tail_handoff(
-                tail,
-                sender,
-                Some(cancel),
-                &pane,
-            ),
+            own_turn,
+        );
+        match read {
+            Ok((read_result, outcome)) => {
+                let tail = super::rollout_tail::CodexTuiTailResult {
+                    read_result,
+                    rollout_path: outcome.rollout_path,
+                    final_offset: outcome.final_offset,
+                    session_id: outcome.session_id,
+                };
+                crate::services::codex::emit_codex_tui_post_tail_handoff(
+                    tail,
+                    sender,
+                    Some(cancel),
+                    &pane,
+                )
+            }
             Err(_) if cancel_requested(Some(cancel.as_ref())) => Ok(()),
             Err(error) => Err(error),
         }

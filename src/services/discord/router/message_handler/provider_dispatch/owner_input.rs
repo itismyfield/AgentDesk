@@ -1224,7 +1224,9 @@ fn codex_busy_observer(
     let nonce = owner.attempt["nonce"].as_str()?;
     let frame = busy_inject::frame("discord", &owner.author, &owner.name, nonce, turn.prompt);
     let pane = (turn.tmux_session_name?, frame.as_str(), turn.channel_id);
-    let rollout = (owner.transcript.as_path(), native.as_deref()?);
+    let own_turn = crate::services::codex_tui::busy_inject::read_latest_turn(&owner.transcript)
+        .and_then(|read| read.turn);
+    let rollout = (owner.transcript.as_path(), native.as_deref()?, own_turn);
     let herdr = matches!(turn.host, TurnHost::Herdr(_));
     let (sender, cancel) = (sender.clone(), std::sync::Arc::clone(&turn.cancel));
     crate::services::codex_tui::warm_followup::busy_owner_observer(

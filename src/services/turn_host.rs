@@ -281,6 +281,19 @@ pub async fn session_start_is_cold(
     }
 }
 
+/// `session_start_is_cold` for a Herdr plan already resolved: no live execution of the channel's
+/// own owner would take the turn.
+#[cfg(unix)]
+pub async fn herdr_plan_is_cold(
+    plan: &HerdrTurnPlan,
+    provider: &ProviderKind,
+    channel_id: u64,
+    session_key: Option<&str>,
+) -> bool {
+    let owner = expected_owner(provider, channel_id, session_key);
+    herdr_session_start_is_cold(plan, owner.as_ref()).await
+}
+
 #[cfg(unix)]
 async fn herdr_session_start_is_cold(plan: &HerdrTurnPlan, owner: Option<&HostedOwner>) -> bool {
     use crate::services::session_host::{

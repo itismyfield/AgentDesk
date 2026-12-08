@@ -18,8 +18,8 @@ pub(in crate::services::discord) struct Selected<'a> {
 /// The turn's pane name and session key, as its caller resolved them.
 pub(in crate::services::discord) type Target<'a> = (Option<&'a str>, Option<&'a str>);
 
-/// Whether this Claude turn would cold-launch a tmux pane resuming `native` only to be refused:
-/// no verified binding names `native`, the host reads as tmux and the pane is observed gone.
+/// Whether this Claude turn would cold-launch resuming `native` only to be refused: no verified
+/// binding names `native` and no live execution would take it (a gone tmux pane or no live Herdr).
 #[cfg(unix)]
 async fn replaces(
     shared: &SharedData,
@@ -39,10 +39,14 @@ async fn replaces(
         return false;
     }
     let pool = shared.pg_pool.as_ref();
-    matches!(
-        for_observation(pool, provider, channel, session_key).await,
-        TurnHost::Tmux
-    ) && pane(tmux).await == PaneLiveness::DeadOrAbsent
+    match for_observation(pool, provider, channel, session_key).await {
+        TurnHost::Tmux => pane(tmux).await == PaneLiveness::DeadOrAbsent,
+        TurnHost::Herdr(plan) => {
+            crate::services::turn_host::herdr_plan_is_cold(&plan, provider, channel, session_key)
+                .await
+        }
+        TurnHost::Return(_) | TurnHost::Refused(_) => false,
+    }
 }
 
 #[cfg(not(unix))]

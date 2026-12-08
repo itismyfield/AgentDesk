@@ -361,14 +361,14 @@ mod person_origin {
         }
     }
 
-    /// A start on a pane whose transcript ends mid-record is not held for a readiness proof: it is
-    /// written at once, settled delivered, with no readiness hold or watch left behind.
+    /// A start on a pane whose transcript ends mid-record is claimed with no start hold: no unsent
+    /// settlement or readiness hold; the writer's own read writes it once the record completes.
     #[tokio::test]
-    async fn http_start_on_an_unproven_transcript_is_written_without_a_readiness_hold_pg() {
+    async fn http_start_on_an_unproven_transcript_is_claimed_without_a_start_hold_pg() {
         if !creator_child(concat!(
             module_path!(),
             "::",
-            "http_start_on_an_unproven_transcript_is_written_without_a_readiness_hold_pg"
+            "http_start_on_an_unproven_transcript_is_claimed_without_a_start_hold_pg"
         )) {
             return;
         }
@@ -377,7 +377,6 @@ mod person_origin {
             Activity, activity_now,
             tests::{BindingRoot, bind_turn_mode_transcript, end, prompt, settled_reason, write},
         };
-        use crate::test_support::wait::{WAIT_CAP, await_within};
 
         let _root = crate::config::TestRuntimeRootGuard::new();
         let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
@@ -416,12 +415,17 @@ mod person_origin {
 
         let (drive, mut settled) = rig.drive();
         drive::wake(drive);
-        assert_eq!(
-            await_within(settled.recv(), WAIT_CAP).await,
-            Some(Ok(())),
-            "{}",
-            rig.trace.text()
-        );
+        let early = tokio::time::timeout(Duration::from_secs(3), settled.recv()).await;
+        assert!(early.is_err(), "settled before the record ended: {early:?}");
+        let during = rig.state().await;
+        assert!(during["readiness_holds"].is_null(), "{during}");
+        assert!(events(&rig.renderer).is_empty());
+
+        transcript.write_all(&record.as_bytes()[10..]).unwrap();
+        transcript.write_all(b"\n").unwrap();
+        write(source, &[end()]);
+        let ran = tokio::time::timeout(Duration::from_secs(30), settled.recv()).await;
+        assert_eq!(ran.ok().flatten(), Some(Ok(())), "{}", rig.trace.text());
         let after = rig.state().await;
         assert_eq!(after["items"], json!([]), "{after}");
         assert!(after["head_injection"].is_null(), "{after}");
@@ -429,6 +433,8 @@ mod person_origin {
         assert!(after["readiness_holds"].is_null(), "{after}");
         assert!(!held_watch::has_watch(id));
         assert_eq!(events(&rig.renderer), ["paste", "Enter"]);
+        let again = tokio::time::timeout(Duration::from_secs(3), settled.recv()).await;
+        assert!(again.is_err(), "a second handoff: {again:?}");
         drop(rig);
         pool.close().await;
         db.drop().await;
