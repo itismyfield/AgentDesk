@@ -24,6 +24,11 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
         }
         return Err(issue);
     }
+    // Current detail snapshots use Herdr diagnostics. This classifier still
+    // accepts liveness evidence from a dcserver that publishes the legacy pair.
+    if snapshot.get("tmux_present").is_none() && snapshot.get("process_present").is_none() {
+        return Ok(None);
+    }
     let cancel = boolean(snapshot, "has_cancel_token")?;
     let queue = count(snapshot, "queue_depth")?;
     let watcher = boolean(snapshot, "watcher_attached")?;

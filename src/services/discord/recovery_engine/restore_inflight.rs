@@ -18,10 +18,6 @@ use super::idle_captured_response::{
 
 use super::{terminal_watcher::restart_report_watcher_start, *};
 
-use super::tmux_probe::{
-    RestoredRead, RestoredReader, read_restored_output, restart_pane, restart_session,
-};
-
 #[cfg(not(unix))]
 fn build_tmux_death_diagnostic(_name: &str, _output_path: Option<&str>) -> Option<String> {
     None
@@ -643,8 +639,9 @@ pub async fn restore_inflight_states(
             // re-attaches a watcher to pick up the remaining output).
             // If the session is dead, delegate to the flush loop for fallback.
             let tmux_name = restart_tmux_name;
-            let probe = restart_pane(shared, provider, &state, tmux_name.as_deref()).await;
-            let Some(session_alive) = probe.alive() else {
+            let Some(session_alive) =
+                restart_execution_alive(shared, provider, &state, tmux_name.as_deref(), true).await
+            else {
                 continue;
             };
             // Derive channel_name from tmux session name if not in inflight state.
@@ -1254,10 +1251,7 @@ pub async fn restore_inflight_states(
             }
             continue;
         }
-        if matches!(
-            recovery_phase_after_output_scan(terminal_success_drained, false),
-            RecoveryPhase::Done
-        ) {
+        if terminal_success_drained {
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::info!(
                 "  [{ts}] ✓ recovering completed turn for channel {}: output contains result after offset {}",
@@ -1532,16 +1526,12 @@ pub async fn restore_inflight_states(
             continue;
         }
 
-        let tmux_ready_without_new_output = tmux_session_name.as_deref().map_or(false, |name| {
-            !output_has_new_bytes
-                && recovery_has_post_work_ready_evidence(&state)
-                && inflight_or_legacy_tmux_ready_for_input(provider, &state, name, true)
-        });
-
-        if matches!(
-            recovery_phase_after_output_scan(false, tmux_ready_without_new_output),
-            RecoveryPhase::Done
-        ) {
+        if !output_has_new_bytes
+            && recovery_has_post_work_ready_evidence(&state)
+            && tmux_session_name.as_deref().is_some_and(|name| {
+                inflight_or_legacy_tmux_ready_for_input(provider, &state, name, true)
+            })
+        {
             if settle_ready_without_output(shared, provider, &state, |final_text| {
                 let state = &state;
                 async move {
@@ -1561,15 +1551,19 @@ pub async fn restore_inflight_states(
             }
         }
 
-        let probe = restart_session(shared, provider, &state, tmux_session_name.as_deref()).await;
-        let Some(can_recover) = probe.alive() else {
+        let Some(can_recover) = restart_execution_alive(
+            shared,
+            provider,
+            &state,
+            tmux_session_name.as_deref(),
+            false,
+        )
+        .await
+        else {
             continue;
         };
 
-        if matches!(
-            recovery_phase_after_tmux_probe(can_recover, None),
-            RecoveryPhase::Done
-        ) {
+        if !can_recover {
             let ts = chrono::Local::now().format("%H:%M:%S");
             // Even without a live tmux session, the output file may contain
             // response data. Try extracting from the full file first, then
@@ -1776,14 +1770,12 @@ pub async fn restore_inflight_states(
         // If the tmux pane is alive, skip the recovery reader entirely. The idle
         // session gets a watcher immediately rather than deferring to
         // restore_tmux_watchers() — that ~50s gap raced and lost the response.
-        let probe = restart_pane(shared, provider, &state, Some(&tmux_session_name)).await;
-        let Some(pane_alive) = probe.alive() else {
+        let Some(pane_alive) =
+            restart_execution_alive(shared, provider, &state, Some(&tmux_session_name), true).await
+        else {
             continue;
         };
-        if matches!(
-            recovery_phase_after_tmux_probe(true, Some(pane_alive)),
-            RecoveryPhase::WatcherReattach
-        ) {
+        if pane_alive {
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::info!(
                 "  [{ts}] ↻ inflight recovery: pane alive for channel {}, spawning watcher immediately",
@@ -2260,62 +2252,56 @@ pub async fn restore_inflight_states(
         let start_offset = state.last_offset;
         let recovery_session_id = state.session_id.clone();
         let retry_channel_id = channel_id.get();
-        let reader = RestoredReader {
-            provider: provider.clone(),
-            row: state.clone(),
-            name: tmux_session_name.clone(),
+        let output_for_reader = output_path.clone();
+        let session_for_reader = tmux_session_name.clone();
+        let probe = restored_output_probe(
+            provider,
+            &state,
+            &session_for_reader,
             runtime_kind,
-            output_path: output_path.clone(),
-        };
+            &output_for_reader,
+        );
         std::thread::spawn(move || {
-            let read = read_restored_output(&reader, start_offset, &tx, cancel_for_reader);
-            #[cfg(any(test, feature = "test-support"))]
-            let traced = (
-                reader.name.clone(),
-                super::tmux_probe::reader_trace::end_of(&read),
-            );
-            match read {
-                Ok(RestoredRead::HandOff(offset)) => {
-                    #[cfg(any(test, feature = "test-support"))]
-                    super::tmux_probe::reader_trace::runtime_ready(&reader.name);
+            match crate::services::session_backend::read_output_file_until_result(
+                &output_for_reader,
+                start_offset,
+                tx.clone(),
+                Some(cancel_for_reader),
+                probe,
+            ) {
+                Ok(
+                    ReadOutputResult::Completed { offset } | ReadOutputResult::Cancelled { offset },
+                ) => {
                     let _ = tx.send(StreamMessage::RuntimeReady {
                         handoff: runtime_handoff_for_recovery(
-                            reader.runtime_kind,
-                            reader.output_path,
+                            runtime_kind,
+                            output_for_reader,
                             input_for_reader,
-                            reader.name,
+                            session_for_reader,
                             recovery_session_id,
                             offset,
                         ),
                     });
                 }
-                // A result read past a pane the host never confirmed live: no watcher handoff.
-                Ok(RestoredRead::Ended) => {}
-                Ok(RestoredRead::Died) => {
-                    // Session truly died during restart recovery. Fall back
-                    // to the generic auto-retry path so restart handling
-                    // does not get a special handoff-only branch.
-                    let ts = chrono::Local::now().format("%H:%M:%S");
+                Ok(ReadOutputResult::SessionDied { .. }) => {
                     tracing::warn!(
-                        "  [{ts}] ↻ Recovery: session died, signaling generic auto-retry (channel {})",
-                        retry_channel_id
+                        channel_id = retry_channel_id,
+                        "recovery output reader lost its execution, using generic retry"
                     );
                     let _ = tx.send(StreamMessage::Done {
                         result: "__session_died_retry__".to_string(),
                         session_id: recovery_session_id,
                     });
                 }
-                Err(e) => {
+                Err(message) => {
                     let _ = tx.send(StreamMessage::Error {
-                        message: e,
+                        message,
                         stdout: String::new(),
                         stderr: String::new(),
                         exit_code: None,
                     });
                 }
             }
-            #[cfg(any(test, feature = "test-support"))]
-            super::tmux_probe::reader_trace::ended(&traced.0, traced.1);
         });
         let recovery_dispatch_id = parse_dispatch_id(&state.user_text)
             .or(lookup_pending_dispatch_for_thread(shared.api_port, channel_id.get()).await);
