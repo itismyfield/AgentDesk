@@ -9,7 +9,7 @@ use super::retry_delay::{
     relay_recovery_retry_delay_secs,
 };
 use crate::services::discord::SharedData;
-use crate::services::discord::inflight::{InflightTurnIdentity, InflightTurnState};
+use crate::services::discord::inflight::InflightTurnIdentity;
 use crate::services::provider::ProviderKind;
 
 use state::{RedriveAttemptState, RedriveEpisode};
@@ -93,16 +93,6 @@ impl SharedData {
             }
             state.attempts = 0;
             state.capped_alarm_emitted = false;
-            state.retry_not_before_unix = None;
-        }
-        if state
-            .retry_not_before_unix
-            .is_some_and(|not_before| now_unix < not_before)
-        {
-            return RedriveAttemptDecision {
-                attempt: None,
-                emit_capped_alarm: false,
-            };
         }
         if state.attempts > 0 {
             let delay = relay_recovery_retry_delay_secs(u32::from(state.attempts));
@@ -125,7 +115,6 @@ impl SharedData {
         channel_id: ChannelId,
         shield_channel_id: ChannelId,
         now_unix: i64,
-        reattached: bool,
     ) -> RedriveAttemptDecision {
         let now_millis = chrono::Utc::now().timestamp_millis();
         let key = self.redrive_key(provider, channel_id);
@@ -135,22 +124,6 @@ impl SharedData {
         let decision = state.advance(now_unix);
         let first_attempt_of_episode = state.attempts == 1;
         let shield_started_at_millis = *state.shield_started_at_millis.get_or_insert(now_millis);
-        if reattached {
-            let current = self
-                .tmux_relay_coord(channel_id)
-                .reconnect_count
-                .load(Ordering::Acquire);
-            if current == state.episode.reconnect_count.saturating_add(1) {
-                state.episode.reconnect_count = current;
-            }
-            if let Some(post) =
-                crate::services::discord::inflight::load_inflight_state(provider, channel_id.get())
-                && let Some((identity, turn_nonce)) = state.episode.self_reattach_identity(&post)
-            {
-                state.episode.identity = Some(identity);
-                state.episode.turn_nonce = turn_nonce;
-            }
-        }
         let episode = if shield_channel_id == channel_id {
             state.episode.clone()
         } else {
@@ -200,18 +173,6 @@ impl SharedData {
             .advance(now_unix)
     }
 
-    pub fn note_redrive_noop(
-        &self,
-        provider: &ProviderKind,
-        channel_id: ChannelId,
-        now_unix: i64,
-        cooldown_secs: i64,
-    ) {
-        if let Some(mut state) = REDRIVE_ATTEMPTS.get_mut(&self.redrive_key(provider, channel_id)) {
-            state.retry_not_before_unix = Some(now_unix.saturating_add(cooldown_secs.max(30)));
-        }
-    }
-
     pub fn redrive_placeholder_shield_context(
         &self,
         provider: &ProviderKind,
@@ -237,10 +198,7 @@ impl SharedData {
 }
 
 mod state {
-    use super::{
-        InflightTurnIdentity, InflightTurnState, REDRIVE_MAX_NO_PROGRESS_ATTEMPTS,
-        RedriveAttemptDecision,
-    };
+    use super::{InflightTurnIdentity, REDRIVE_MAX_NO_PROGRESS_ATTEMPTS, RedriveAttemptDecision};
 
     #[derive(Clone, Debug, Eq, PartialEq)]
     pub struct RedriveEpisode {
@@ -259,30 +217,6 @@ mod state {
                 || (self.turn_nonce.is_some() && self.turn_nonce != previous.turn_nonce)
                 || self.reconnect_count != previous.reconnect_count
         }
-
-        pub fn self_reattach_identity(
-            &self,
-            post: &InflightTurnState,
-        ) -> Option<(InflightTurnIdentity, Option<String>)> {
-            let previous = self.identity.as_ref()?;
-            let post_identity = InflightTurnIdentity::from_state(post);
-            let previous_nonce = self.turn_nonce.as_deref().filter(|nonce| !nonce.is_empty());
-            let post_nonce = post.turn_nonce.as_deref().filter(|nonce| !nonce.is_empty());
-            let same_nonce = previous_nonce.is_some() && previous_nonce == post_nonce;
-            let same_managed_turn = previous.user_msg_id != 0
-                && previous.user_msg_id == post_identity.user_msg_id
-                && previous.started_at == post_identity.started_at
-                && previous.tmux_session_name == post_identity.tmux_session_name;
-            let synthetic_rebind = post.rebind_origin
-                && post_identity.user_msg_id == 0
-                && previous.tmux_session_name == post_identity.tmux_session_name
-                && !matches!(
-                    post.turn_source,
-                    crate::services::discord::inflight::TurnSource::MonitorTriggered
-                );
-            (same_nonce || same_managed_turn || synthetic_rebind)
-                .then_some((post_identity, post_nonce.map(str::to_string)))
-        }
     }
 
     #[derive(Clone, Debug)]
@@ -291,7 +225,6 @@ mod state {
         pub attempts: u8,
         pub last_attempt_unix: i64,
         pub capped_alarm_emitted: bool,
-        pub retry_not_before_unix: Option<i64>,
         pub shield_started_at_millis: Option<i64>,
     }
 
@@ -302,7 +235,6 @@ mod state {
                 attempts: 0,
                 last_attempt_unix: now_unix,
                 capped_alarm_emitted: false,
-                retry_not_before_unix: None,
                 shield_started_at_millis: None,
             }
         }
@@ -311,7 +243,6 @@ mod state {
         pub(super) fn advance(&mut self, now_unix: i64) -> RedriveAttemptDecision {
             self.attempts += 1;
             self.last_attempt_unix = now_unix;
-            self.retry_not_before_unix = None;
             let emit_capped_alarm =
                 self.attempts == REDRIVE_MAX_NO_PROGRESS_ATTEMPTS && !self.capped_alarm_emitted;
             self.capped_alarm_emitted |= emit_capped_alarm;
