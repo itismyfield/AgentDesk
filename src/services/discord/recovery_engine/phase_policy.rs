@@ -114,17 +114,6 @@ pub(super) fn can_fast_path_captured_full_response(
         && state.last_watcher_relayed_offset.is_none()
 }
 
-pub(super) fn recovery_phase_after_output_scan(
-    output_already_completed: bool,
-    tmux_ready_without_new_output: bool,
-) -> RecoveryPhase {
-    let phase = match (output_already_completed, tmux_ready_without_new_output) {
-        (true, _) | (_, true) => RecoveryPhase::Done,
-        (false, false) => RecoveryPhase::Pending,
-    };
-    canonical_recovery_phase(phase)
-}
-
 pub(super) fn recovery_has_post_work_ready_evidence(state: &inflight::InflightTurnState) -> bool {
     !state.full_response.trim().is_empty()
         || state.any_tool_used
@@ -208,17 +197,4 @@ pub(super) fn recovery_terminal_delivery_already_committed(
     // this fast path is only for stale ordinary turns whose Discord terminal
     // response was already delivered before recovery tried to re-register them.
     state.terminal_delivery_completed() && state.restart_mode.is_none() && !state.rebind_origin
-}
-
-pub(super) fn recovery_phase_after_tmux_probe(
-    can_recover: bool,
-    pane_alive: Option<bool>,
-) -> RecoveryPhase {
-    let phase = match (can_recover, pane_alive) {
-        (false, _) => RecoveryPhase::Done,
-        (true, Some(true)) => RecoveryPhase::WatcherReattach,
-        (true, Some(false)) => RecoveryPhase::InflightRestore,
-        (true, None) => RecoveryPhase::Pending,
-    };
-    canonical_recovery_phase(phase)
 }
