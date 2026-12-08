@@ -64,7 +64,9 @@ async fn tmux_nonce(identity: &SessionIdentity) -> Result<String, &'static str> 
     }
     let tmux = identity.tmux_name.clone();
     tokio::task::spawn_blocking(move || {
-        if !crate::services::platform::tmux::has_session(&tmux) {
+        // The host boundary admits only a session whose host evidence is local tmux.
+        let liveness = crate::services::discord::host_liveness::observe_liveness(&tmux, None);
+        if liveness != crate::services::provider::session_probe::SessionLiveness::Alive {
             return Err(TMUX_NONCE_UNPROVEN);
         }
         match observe_spawn_nonce_marker(&tmux) {

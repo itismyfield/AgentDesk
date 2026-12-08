@@ -323,6 +323,11 @@ fn legacy_tmux_claude_row_is_targeted_by_its_pane_nonce_and_unproven_is_skipped_
     let marker = tc::session_temp_path(tmux, "spawn_nonce");
     std::fs::create_dir_all(PathBuf::from(&marker).parent().unwrap()).unwrap();
     std::fs::write(&marker, &nonce).unwrap();
+    use crate::services::session_host::{HostLiveness, HostSessionRef};
+    let _live = crate::services::session_host::test_support::InjectedLivenessGuard::set(
+        HostSessionRef::tmux(tmux),
+        HostLiveness::Live,
+    );
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
