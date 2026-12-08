@@ -26,26 +26,14 @@ pub(super) enum Use {
 
 /// A registry generation: revisions come from one process-wide counter on every load and
 /// publication, so equal non-empty revisions name equal registrations.
-#[derive(Clone, PartialEq)]
-pub(super) struct Generation {
+#[derive(PartialEq)]
+struct Generation {
     revisions: Vec<u64>,
     channel: u64,
     devices: Vec<u64>,
-    used: Use,
 }
 
-impl Generation {
-    pub(super) fn of(revisions: &[u64], channel: u64, devices: &[u64], used: Use) -> Option<Self> {
-        (!revisions.is_empty()).then(|| Self {
-            revisions: revisions.to_vec(),
-            channel,
-            devices: devices.to_vec(),
-            used,
-        })
-    }
-}
-
-/// The registrations' spelling, the analysis key, and their fingerprint.
+/// The registrations' fingerprint and, for observation only, their spelling as the analysis key.
 #[derive(Clone)]
 pub(super) struct Stamp {
     pub(super) spelled: Option<Arc<[u8]>>,
@@ -59,9 +47,6 @@ struct Memo {
     /// Inputs reduced through this seed, for the cost tests.
     #[cfg(any(test, feature = "test-support"))]
     reduced: usize,
-    /// Registration lists spelled and fingerprinted through this seed, for the cost tests.
-    #[cfg(any(test, feature = "test-support"))]
-    stamps: usize,
 }
 
 pub(super) struct Seed {
@@ -92,31 +77,35 @@ impl Seed {
         }
     }
 
-    /// The registrations' spelling and fingerprint, computed once per registry generation: an
-    /// idle source observed on every tick serializes and hashes them only when a registry moves.
+    /// The stamp of `registrations`, computed once per registry generation of a channel's
+    /// devices; a snapshot without revisions has no generation and is stamped every time.
     pub(super) fn stamp(
         &self,
-        generation: Option<Generation>,
+        used: Use,
+        (revisions, channel, devices): (&[u64], u64, &[u64]),
         registrations: &[Registration],
     ) -> Result<Stamp, String> {
+        let generation = (!revisions.is_empty()).then(|| Generation {
+            revisions: revisions.to_vec(),
+            channel,
+            devices: devices.to_vec(),
+        });
         let mut memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
-        let slot = generation.as_ref().map_or(0, |g| g.used as usize);
+        let slot = &mut memo.stamped[used as usize];
         if let Some(generation) = &generation
-            && let Some((kept, stamp)) = &memo.stamped[slot]
+            && let Some((kept, stamp)) = slot
             && kept == generation
         {
             return Ok(stamp.clone());
         }
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            memo.stamps += 1;
-        }
         let stamp = Stamp {
-            spelled: spelled(registrations).map(Arc::from),
+            spelled: (used == Use::Observed)
+                .then(|| spelled(registrations).map(Arc::from))
+                .flatten(),
             fingerprint: registrations_fingerprint(registrations)?,
         };
         if let Some(generation) = generation {
-            memo.stamped[slot] = Some((generation, stamp.clone()));
+            *slot = Some((generation, stamp.clone()));
         }
         Ok(stamp)
     }
@@ -162,11 +151,6 @@ impl Seed {
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn reduced(&self) -> usize {
         self.memo.lock().unwrap_or_else(|e| e.into_inner()).reduced
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn stamps(&self) -> usize {
-        self.memo.lock().unwrap_or_else(|e| e.into_inner()).stamps
     }
 }
 

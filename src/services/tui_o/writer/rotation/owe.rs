@@ -403,9 +403,9 @@ impl NativeSources {
                 registration
             })
             .collect();
+        let generation = (revisions, channel, devices);
         let used = observe_memo::Use::Anchored;
-        let generation = observe_memo::Generation::of(revisions, channel, devices, used);
-        let Ok(stamp) = seed.stamp(generation, &registrations) else {
+        let Ok(stamp) = seed.stamp(used, generation, &registrations) else {
             return false;
         };
         let key = (
@@ -455,10 +455,8 @@ impl NativeSources {
                 r.ticket.channel_id == channel && (r.ticket.source.is_none() || r.matches(&binding))
             })
             .collect();
-        let used = observe_memo::Use::Observed;
-        let generation =
-            observe_memo::Generation::of(&snapshot.registry_revisions, channel, devices, used);
-        let stamp = seed.stamp(generation, &registrations)?;
+        let generation = (snapshot.registry_revisions.as_slice(), channel, devices);
+        let stamp = seed.stamp(observe_memo::Use::Observed, generation, &registrations)?;
         let (evidence, barriers, receipts) = seed.analyzed(&registrations, stamp.spelled, raw)?;
         Ok((
             Observation {

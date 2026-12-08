@@ -104,11 +104,12 @@ fn a_reopened_or_replaced_source_never_answers_from_an_older_memo() {
     }
 }
 
-/// Idle ticks of one registry generation fingerprint it once; a registration written, or another
+/// Idle ticks of one registry generation hash it once; a registration written, or another
 /// device set, is a new generation answered at once.
 #[test]
 fn an_unchanged_registry_generation_is_fingerprinted_once_and_a_new_one_at_once() {
     use super::super::super::super::input_facts::native::registrations_fingerprint;
+    use crate::services::tui_input::human_frame::history::v2::native::fingerprints_on_thread;
     let f = Fixture::new();
     f.register("ours", "our input");
     f.append(&[
@@ -139,34 +140,60 @@ fn an_unchanged_registry_generation_is_fingerprinted_once_and_a_new_one_at_once(
         binding_seq: 1,
         execution_nonce: "birth-1".into(),
     };
+    let snapshot = || Snapshot {
+        generation: 1,
+        registrations: f.history.native_classification_registrations().unwrap(),
+        registry_revisions: vec![f.history.native_classification_revision().unwrap()],
+        has_open_barrier: false,
+    };
     let observe = |devices: &[u64]| {
-        let snapshot = Snapshot {
-            generation: 1,
-            registrations: f.history.native_classification_registrations().unwrap(),
-            registry_revisions: vec![f.history.native_classification_revision().unwrap()],
-            has_open_barrier: false,
-        };
-        let observed = native.observe((channel, devices), &source, &origin, snapshot, None);
+        let observed = native.observe((channel, devices), &source, &origin, snapshot(), None);
         observed.unwrap().0.registrations_fingerprint
     };
-    let stamps = || native.seeds[&source].stamps();
+    let anchor = |devices: &[u64]| {
+        let snapshot = snapshot();
+        let revisions = snapshot.registry_revisions.as_slice();
+        native.settle_anchors(
+            (channel, devices),
+            &source,
+            (snapshot.registrations, revisions),
+        )
+    };
+    let hashed = fingerprints_on_thread();
     let idle = observe(&[]);
+    anchor(&[]);
     for _ in 0..20 {
         assert_eq!(observe(&[]), idle);
+        anchor(&[]);
     }
-    assert_eq!(stamps(), 1, "idle ticks spell and hash the generation once");
+    assert_eq!(
+        fingerprints_on_thread() - hashed,
+        2,
+        "idle ticks hash the generation once for observation and once for anchors"
+    );
+    let seed = &native.seeds[&source];
+    let anchored = (&[1][..], channel, &[][..]);
+    let stamp = seed.stamp(Use::Anchored, anchored, &[]).unwrap();
+    assert!(stamp.spelled.is_none(), "anchors keep no spelling");
 
     f.register("theirs", "their input");
+    let hashed = fingerprints_on_thread();
     let written = observe(&[]);
-    assert_eq!(stamps(), 2, "a registration written is a new generation");
+    assert_eq!(observe(&[]), written);
+    assert_eq!(
+        fingerprints_on_thread() - hashed,
+        1,
+        "a write is a new generation"
+    );
     let mut current = f.history.native_classification_registrations().unwrap();
     current.retain(|r| r.ticket.channel_id == channel && r.matches(&f.binding));
     assert_ne!(written, idle);
     assert_eq!(written, registrations_fingerprint(&current).unwrap());
 
     let devices = [f.binding.source.dev];
+    let hashed = fingerprints_on_thread();
     let moved = observe(&devices);
-    assert_eq!(stamps(), 3, "another device set is another generation");
+    assert_eq!(fingerprints_on_thread() - hashed, 1, "another device set");
     current.iter_mut().for_each(|r| r.devices.extend(devices));
     assert_eq!(moved, registrations_fingerprint(&current).unwrap());
 }
