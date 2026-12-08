@@ -19,7 +19,7 @@ use super::renumbered::{self, Logged, Names, Reopen, reopen};
 use super::{AlarmSink, DeliveryLease, DiscordPort, ReaderConfig, WriterAlarm};
 use crate::services::claude_tui::hook_server::HookEventKind;
 use crate::services::tui_o::shadow::SourceAnomalyKind;
-use crate::services::tui_o::shadow::capture::{Fingerprint, SourceCapture};
+use crate::services::tui_o::shadow::capture::{Fingerprint, SourceCapture, same_file};
 use crate::services::tui_o::shadow::identity::{RecordFact, classify};
 use crate::services::tui_o::shadow::{
     CaptureBatch, CaptureOutcome, CaptureSource, MAX_READ_BYTES, ShadowProvider, SourceId, UnitKind,
@@ -621,7 +621,9 @@ impl<B: BindingEvents> Sources<B> {
         if let Some(r) = self.readers.iter_mut().find(|r| r.source == new) {
             (r.rotated_at, r.quiet, r.drain_to, r.growth_alarmed) = (None, None, None, false);
         }
-        if let Some(old) = old.filter(|old| **old != new) {
+        let prelaunch =
+            old.is_some_and(|old| self.prelaunch_predecessor(writer.store(), old, &new));
+        if let Some(old) = old.filter(|old| **old != new && !prelaunch) {
             let through = writer
                 .store()
                 .cursor(old)
@@ -676,6 +678,21 @@ impl<B: BindingEvents> Sources<B> {
             }
             Some(_) => Ok(()),
         }
+    }
+
+    /// A predecessor a prelaunch init settled: unread, bound only at or below its floor and not
+    /// `new`'s file, so no successor drain waits on it. Judged from the persisted init alone.
+    fn prelaunch_predecessor(&self, store: &ChannelStore, old: &SourceId, new: &SourceId) -> bool {
+        let init = store.init();
+        let Some(floor) = init.initial_binding_seq.filter(|_| init.sources.is_empty()) else {
+            return false;
+        };
+        let log = self.bindings.binding_events_since(self.channel, 0);
+        let only_settled = log.is_ok_and(|events| {
+            let mut binds = events.iter().filter(|e| bound_source(e) == Some(old));
+            binds.all(|event| event.seq <= floor)
+        });
+        old != new && !same_file(old, new) && store.cursor(old).is_none() && only_settled
     }
 
     /// A parked predecessor may use only the alias its applied prefix already confirmed.

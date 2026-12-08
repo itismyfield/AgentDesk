@@ -494,6 +494,7 @@ mod settle_over_http {
             let (sources, build_digest, at) = (Vec::new(), "b".to_owned(), Utc::now());
             let initial_anchor = 100;
             Ok(Initialized {
+                initial_binding_seq: None,
                 policy_parent: None,
                 channel,
                 sources,

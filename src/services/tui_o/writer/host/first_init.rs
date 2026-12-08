@@ -328,3 +328,80 @@ async fn activate_owner<I: HostIo>(
         }
     }
 }
+
+/// A reserved Herdr Claude root's first init, before the launch that waits for its readiness: the
+/// log so far is Legacy's settled prefix, so O starts above it. `false` once no longer deferred.
+pub(in crate::services::tui_o::writer) async fn prelaunch<I: HostIo>(
+    io: &I,
+    (channel, provider): (u64, ShadowProvider),
+    store: &OStore,
+    log: &I::Bindings,
+    candidate: &Candidate,
+    gate: &OwnershipGate,
+) -> bool {
+    use crate::services::tui_o::channel_policy::Adoption;
+    let mut wake = late_adopt::Wake::new(log, channel);
+    let mut logged = None;
+    while candidate.peek() == Adoption::Deferred {
+        if io.late_adopt_enabled() {
+            until_owned(gate).await;
+            let detail =
+                match prelaunch_once(io, (channel, provider), store, log, candidate, gate).await {
+                    Ok(true) => return true,
+                    Ok(false) => return false,
+                    Err(detail) => detail,
+                };
+            if candidate.peek() == Adoption::Held {
+                hold(&io.alarms(), channel, &detail);
+                return false;
+            }
+            if logged.as_ref() != Some(&detail) {
+                tracing::info!(channel, detail, "[tui_o] Claude prelaunch init waits");
+                logged = Some(detail);
+            }
+            candidate.observe_late_adoption_reason("Claude prelaunch init waits");
+        }
+        wake.wait().await;
+    }
+    false
+}
+
+/// One fenced try: `Ok(false)` once a final blocker released the channel to Legacy.
+async fn prelaunch_once<I: HostIo>(
+    io: &I,
+    (channel, provider): (u64, ShadowProvider),
+    store: &OStore,
+    log: &I::Bindings,
+    candidate: &Candidate,
+    gate: &OwnershipGate,
+) -> Result<bool, String> {
+    let fenced = io.prelaunch_fence(channel, provider).await?;
+    if let Some(detail) = fenced.facts.final_blocker() {
+        let _ = fenced.hold.release().await;
+        release(candidate, &io.alarms(), channel, &detail);
+        return Ok(false);
+    }
+    let facts = (fenced.facts, fenced.queued_bodies);
+    let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
+    let floor = || settled_prefix(log, channel);
+    let created = admitted(channel, gate, || {
+        activation::activate_prelaunch(store, channel, facts, local, candidate, floor)
+    });
+    if let Err(error) = fenced.hold.release().await {
+        tracing::warn!(channel, %error, "[tui_o] prelaunch fence release failed");
+    }
+    let created = created.unwrap_or_else(|| Err("gateway ownership changed".into()));
+    created.map(|()| true)
+}
+
+/// A gapless log of the channel's own binds, whose last seq a prelaunch init starts above.
+fn settled_prefix<B: BindingEvents>(log: &B, channel: u64) -> Result<u64, String> {
+    let events = log.binding_events_since(channel, 0);
+    let events = events.map_err(|error| format!("binding log: {error}"))?;
+    let gapless = (events.iter().enumerate())
+        .all(|(index, event)| event.seq == index as u64 + 1 && event.channel_id == channel);
+    match gapless {
+        true => Ok(events.last().map_or(0, |event| event.seq)),
+        false => Err("the binding log is not one gapless log of the channel".into()),
+    }
+}

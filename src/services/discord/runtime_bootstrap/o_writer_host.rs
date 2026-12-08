@@ -100,6 +100,46 @@ fn scoped_port(
     })
 }
 
+impl GatewayHost {
+    /// Reads other pool-backed policy before reserving the intake fence's connection.
+    async fn fence(&self, channel: u64, prelaunch: bool) -> Result<FencedFacts, String> {
+        if let Some(execution) = self.execution_permit(channel) {
+            let permit = execution?;
+            return owner_port::facts(&permit).await;
+        }
+        let pool = self.shared.pg_pool.as_ref().ok_or("no PG pool")?;
+        let id = channel.to_string();
+        let local = local_id(self.configured_id.as_deref(), self.self_id_wait).await?;
+        // Finish pool lookups before the fence takes its connection, including a one-slot pool.
+        let agent_node = crate::services::cluster::agent_execution_node::for_channel(pool, &id)
+            .await
+            .map_err(|error| format!("agent node: {error}"))?;
+        let node_override = super::super::commands::channel_node_override(
+            pool,
+            &self.shared.provider,
+            ChannelId::new(channel),
+        )
+        .await
+        .map_err(|error| format!("shared home read failed: {error}"))?;
+        use crate::db::o_channel_activation::{fenced_activation_rows, fenced_prelaunch_rows};
+        let fenced = match prelaunch {
+            true => fenced_prelaunch_rows(pool, &id, &local).await,
+            false => fenced_activation_rows(pool, &id, &local).await,
+        };
+        let (hold, rows, queued_bodies) =
+            fenced.map_err(|error| format!("activation fence: {error}"))?;
+        Ok(FencedFacts {
+            hold,
+            facts: ActivationFacts {
+                open_intake: rows.open_intake,
+                runner_sessions: rows.foreign_sessions,
+                node_override: node_override.or(agent_node),
+            },
+            queued_bodies,
+        })
+    }
+}
+
 impl HostIo for GatewayHost {
     type Port = GatewayPort;
     type Lease = ChannelLeases;
@@ -294,43 +334,20 @@ impl HostIo for GatewayHost {
         }
     }
 
-    /// Reads other pool-backed policy before reserving the intake fence's connection.
     async fn intake_fence(
         &self,
         channel: u64,
         _provider: ShadowProvider,
     ) -> Result<FencedFacts, String> {
-        if let Some(execution) = self.execution_permit(channel) {
-            let permit = execution?;
-            return owner_port::facts(&permit).await;
-        }
-        let pool = self.shared.pg_pool.as_ref().ok_or("no PG pool")?;
-        let id = channel.to_string();
-        let local = local_id(self.configured_id.as_deref(), self.self_id_wait).await?;
-        // Finish pool lookups before the fence takes its connection, including a one-slot pool.
-        let agent_node = crate::services::cluster::agent_execution_node::for_channel(pool, &id)
-            .await
-            .map_err(|error| format!("agent node: {error}"))?;
-        let node_override = super::super::commands::channel_node_override(
-            pool,
-            &self.shared.provider,
-            ChannelId::new(channel),
-        )
-        .await
-        .map_err(|error| format!("shared home read failed: {error}"))?;
-        let (hold, rows, queued_bodies) =
-            crate::db::o_channel_activation::fenced_activation_rows(pool, &id, &local)
-                .await
-                .map_err(|error| format!("activation fence: {error}"))?;
-        Ok(FencedFacts {
-            hold,
-            facts: ActivationFacts {
-                open_intake: rows.open_intake,
-                runner_sessions: rows.foreign_sessions,
-                node_override: node_override.or(agent_node),
-            },
-            queued_bodies,
-        })
+        self.fence(channel, false).await
+    }
+
+    async fn prelaunch_fence(
+        &self,
+        channel: u64,
+        _provider: ShadowProvider,
+    ) -> Result<FencedFacts, String> {
+        self.fence(channel, true).await
     }
 
     /// Legacy inflight, delivery custody and pending starts, durable or in memory: all local files.

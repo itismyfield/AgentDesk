@@ -135,6 +135,8 @@ fn held_with(
                     .filter(|&&channel| snapshot.kind(channel).is_none())
                     .copied(),
             );
+            let reserved = |&&channel: &&u64| prelaunch_in(snapshot, channel);
+            channels.extend(snapshot.channels().iter().filter(reserved).copied());
         }
     });
     channels
@@ -163,6 +165,7 @@ fn route_parsed_with(
         )),
         Some(channel) => match super::owned_kind(channel) {
             Some(kind) => judge(provider, channel, kind),
+            None if prelaunch_reserved(channel) => writer_unready(channel),
             None if super::test_override::with_channels(|snapshot| {
                 snapshot
                     .is_some_and(|s| s.channels().contains(&channel) && s.kind(channel).is_none())
@@ -179,6 +182,29 @@ fn route_parsed_with(
 
 fn judge(provider: &str, channel: u64, kind: RuntimeHandoffKind) -> IntakeRoute {
     judge_with(provider, channel, kind, writer_route)
+}
+
+/// A Herdr Claude root on the O home whose writer makes its init before any launch: its input
+/// waits for that writer instead of running on Legacy.
+pub fn prelaunch_reserved(channel: u64) -> bool {
+    super::test_override::with_channels(|snapshot| {
+        snapshot.is_some_and(|s| prelaunch_in(s, channel))
+    })
+}
+
+fn prelaunch_in(snapshot: &super::BootChannels, channel: u64) -> bool {
+    use super::channel_policy::Adoption;
+    let reserved = snapshot.output_candidate(channel).is_some_and(|candidate| {
+        candidate.peek() == Adoption::Deferred
+            && candidate.late_adopt_origin()
+            && candidate.child_surface().is_none()
+    });
+    reserved
+        && snapshot.child(channel).is_none()
+        && snapshot.kind(channel) == Some(RuntimeHandoffKind::ClaudeTui)
+        && snapshot.hosts_output(channel)
+        && matches!(snapshot.site(), super::Site::Home)
+        && crate::services::herdr_launch::herdr_configured_for_tui_launch(Some(channel))
 }
 
 fn judge_with(

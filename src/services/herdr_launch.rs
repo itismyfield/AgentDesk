@@ -375,6 +375,7 @@ pub fn o_store_for_test(
         .unwrap();
     let init = |channel| {
         Ok(Initialized {
+            initial_binding_seq: None,
             policy_parent: None,
             channel,
             sources: Vec::new(),

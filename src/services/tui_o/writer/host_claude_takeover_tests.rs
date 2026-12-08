@@ -706,3 +706,169 @@ fn a_reserved_thread_launch_registers_its_pane_before_the_first_input() {
         "only the reserved thread's pane is registered, and before any hook or rehydrate pass"
     );
 }
+
+/// A reserved Herdr Claude root over a binding log `history` wrote, with its host started.
+#[cfg(unix)]
+async fn prelaunched(
+    channel: u64,
+    history: impl FnOnce(&Path, &Binds) -> Option<SourceId>,
+) -> (Reserved, impl Drop, Option<SourceId>) {
+    let hosts = crate::config::session_hosts::force_for_test(None, &[(channel, "local")]);
+    let harness = fresh_on(channel);
+    harness.gate.acquired();
+    let reserved = reserve_for(channel, None);
+    p5::set_test_root(Some(harness._runtime.path()));
+    let binds = Binds::new(channel);
+    let old = history(harness._runtime.path(), &binds);
+    let io = TestIo::over(&harness);
+    io.late_enabled.store(true, Ordering::SeqCst);
+    let path = harness._runtime.path().join("no-legacy.jsonl");
+    let legacy = Arc::new(Legacy {
+        path,
+        frontier: AtomicU64::new(0),
+    });
+    let mut fixture = Reserved {
+        harness,
+        io,
+        legacy,
+        binds,
+        host: None,
+        _reserved: reserved,
+    };
+    fixture.start_host();
+    polls(3).await;
+    (fixture, hosts, old)
+}
+
+/// The next launch's start hook as P5 records it on the channel's pane, waking the writer.
+#[cfg(unix)]
+fn launched(f: &Reserved, session: &str, path: &Path, source: &str) {
+    let hook = p5::HookSignal::from_payload_for_test(
+        "session_start",
+        &serde_json::json!({ "source": source }),
+    );
+    let proposal = p5::Proposal {
+        channel_id: f.harness.channel_id,
+        provider: "claude",
+        tmux_session: &f.binds.tmux,
+        session_id: Some(session),
+        path: path.to_str().unwrap(),
+        replaced: None,
+        cause: p5::CauseSource::Hook(hook.cause_for_test()),
+        hook: Some(&hook),
+    };
+    let committed = p5::record_source(&proposal).unwrap();
+    assert_eq!(committed, p5::Committed::Appended);
+}
+
+/// Before any launch: committed, sourceless, floored at the log's end and seeded there, which is
+/// all a Herdr launch's `o_writer_ready` reads of the store.
+#[cfg(unix)]
+fn assert_prelaunch_init(f: &Reserved, floor: u64) {
+    let (channel, store) = (f.harness.channel_id, &f.harness.store);
+    let halted = f.io.alarms.halted();
+    assert_eq!(
+        reserved_adoption(channel),
+        Adoption::Committed,
+        "{halted:?}"
+    );
+    let init = store.read_init(channel).unwrap().unwrap();
+    assert_eq!(
+        (init.sources.len(), init.initial_binding_seq),
+        (0, Some(floor))
+    );
+    let origin = store.read_init_origin(channel).unwrap();
+    assert_eq!(origin, crate::services::tui_o::store::InitOrigin::Fresh);
+    let era = store.read_era().unwrap().unwrap();
+    assert_eq!(era.initial_channels, [channel]);
+    assert_eq!(store.peek_binding_checkpoint(channel).unwrap(), Some(floor));
+}
+
+/// #8657 T1: a new Herdr Claude channel no longer waits for a launch that waits for its writer;
+/// the first launch's first output is O's, posted once.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_new_herdr_claude_root_is_ready_before_its_first_launch_and_posts_its_first_output() {
+    const CH: u64 = 8_657_001;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (f, _hosts, _) = prelaunched(CH, |_, _| None).await;
+    assert_prelaunch_init(&f, 0);
+    let new = f.file("new.jsonl", &prompted());
+    launched(&f, SESSION, &new, "startup");
+    polls(3).await;
+    append(
+        &new,
+        &[answer("first", "first answer"), turn_end()].concat(),
+    );
+    polls(3).await;
+    assert_eq!(
+        f.body_posts(),
+        ["first answer"],
+        "{:?}",
+        f.io.alarms.halted()
+    );
+}
+
+/// #8657 T2 (wtfw-cc, 원창-qw): after a launch that died before its transcript and a Legacy session
+/// that answered and ended, a restart starts O above both; the next session's `!clear` bind names
+/// the old transcript, which is neither posted again nor halts, and the new answer posts once.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_herdr_claude_root_restarted_after_ended_legacy_sessions_posts_only_new_output() {
+    const CH: u64 = 8_657_002;
+    const NEW: &str = "c1a0de00-0000-4000-8000-000000008657";
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (f, _hosts, old) = prelaunched(CH, |root, binds| {
+        let dead = p5::BindingTarget::Pending {
+            payload_session_id: SESSION.into(),
+            payload_transcript_path: None,
+        };
+        binds.bind(root, "dead-launch", dead);
+        let old = root.join("legacy.jsonl");
+        std::fs::write(&old, closed_reply(SESSION, "old", "old answer")).unwrap();
+        Some(binds.source(root, "legacy", &old))
+    })
+    .await;
+    assert_prelaunch_init(&f, 2);
+    let new = f.file("new.jsonl", &prompt_in(NEW, "u2"));
+    launched(&f, NEW, &new, "clear");
+    let events =
+        f.io.bindings(CH, ShadowProvider::Claude)
+            .binding_events_since(CH, 2);
+    let event = events.unwrap().pop().unwrap();
+    let named = matches!(&event.record, BindingRecord::Bound { old: Some(named), .. }
+        if named.path == old.as_ref().unwrap().path);
+    assert!(
+        named,
+        "the next session's bind names the ended transcript: {event:?}"
+    );
+    polls(3).await;
+    append(&new, &closed_reply(NEW, "new", "new answer"));
+    polls(3).await;
+    assert_eq!(f.body_posts(), ["new answer"], "{:?}", f.io.alarms.halted());
+    assert!(f.io.alarms.halted().is_empty());
+}
+
+/// #8657 I2: until its prelaunch init a reserved Herdr Claude root's input waits for the writer
+/// instead of running on Legacy, and no worker claims it; a root without Herdr routes as before.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_prelaunch_root_holds_its_input_for_its_writer() {
+    use crate::services::cluster::intake_router_hook::TransientIntake;
+    use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
+    const CH: u64 = 8_657_003;
+    let _boot = reserve_for(CH, None);
+    let hosts = crate::config::session_hosts::force_for_test(None, &[(CH, "local")]);
+    let route = intake_route::route("claude", CH);
+    assert!(matches!(&route, IntakeRoute::Hold(_)), "{route:?}");
+    let reason = intake_route::transient_placement("claude", CH, &route);
+    assert_eq!(reason, Some(TransientIntake::WriterStarting));
+    assert!(
+        intake_route::held_input_channels("claude")
+            .await
+            .unwrap()
+            .contains(&CH.to_string())
+    );
+    drop(hosts);
+    assert_eq!(intake_route::route("claude", CH), IntakeRoute::Unselected);
+}

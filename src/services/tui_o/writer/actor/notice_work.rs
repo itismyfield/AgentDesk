@@ -70,8 +70,8 @@ fn frozen_cohort(
 ) -> Result<MigrationSnapshot, String> {
     use super::super::binding::{BindingRecord, BindingTarget};
     let checkpoint = (store.binding_checkpoint())
-        .map_err(|error| format!("input notice migration checkpoint: {error:?}"))?
-        .unwrap_or(0);
+        .map_err(|error| format!("input notice migration checkpoint: {error:?}"))?;
+    let checkpoint = store.init().binding_floor(checkpoint).unwrap_or(0);
     let mut frozen: Vec<(SourceId, u64, String, bool)> = (store.cursors())
         .map(|cursor| {
             let at = (cursor.captured_through, cursor.prefix_hash.clone());
@@ -145,7 +145,15 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             return !self.writer.is_stopped();
         }
         let now = self.utc_now();
-        let checkpoint = self.writer.store().binding_checkpoint().ok().flatten();
+        let store = self.writer.store();
+        let checkpoint = match store.binding_checkpoint() {
+            Ok(checkpoint) => store.init().binding_floor(checkpoint),
+            Err(error) => {
+                let detail = format!("input notice migration checkpoint: {error:?}");
+                self.writer.stop(WriterAlarm::Halted { detail });
+                return false;
+            }
+        };
         let channel = self.writer.channel();
         let bound = match self
             .bindings

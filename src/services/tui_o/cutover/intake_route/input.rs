@@ -59,7 +59,10 @@ pub fn transient_placement(
     channel: u64,
     route: &IntakeRoute,
 ) -> Option<TransientIntake> {
-    let kind = super::super::owned_kind(channel)?;
+    let Some(kind) = super::super::owned_kind(channel) else {
+        let held = super::prelaunch_reserved(channel) && *route == super::writer_unready(channel);
+        return held.then_some(TransientIntake::WriterStarting);
+    };
     let mut reason = None;
     super::judge_with(provider, channel, kind, |channel| {
         reason = super::writer_wait(provider, channel);

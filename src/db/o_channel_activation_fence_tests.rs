@@ -1,4 +1,4 @@
-use super::{ActivationRows, activation_rows, fenced_activation_rows};
+use super::{ActivationRows, activation_rows, fenced_activation_rows, fenced_prelaunch_rows};
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::intake_outbox::{FailedPreAcceptSweepOutcome, sweep_failed_pre_accept_once};
 use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_returning_id_with_ttl};
@@ -149,6 +149,31 @@ async fn fenced_rows_preserve_all_open_status_and_legacy_session_predicates_pg()
     assert_eq!(actual, expected);
     assert_eq!(actual.foreign_sessions, 1);
     hold.release().await?;
+    pool.close().await;
+    pg_db.drop().await;
+    Ok(())
+}
+
+/// #8657 P1-A: the prelaunch fence passes over an input row nobody claimed, which waits for the
+/// writer it would otherwise deadlock, yet counts it once claimed; the ordinary fence counts both.
+#[tokio::test]
+async fn prelaunch_fence_skips_only_an_unclaimed_pending_input_row_pg() -> Result<(), sqlx::Error> {
+    let pg_db = TestPostgresDb::create().await;
+    let pool = pg_db.connect_and_migrate().await;
+    let row = intake(&pool, "7", "pending").await?;
+    let (hold, rows, _) = fenced_prelaunch_rows(&pool, "7", "gateway").await?;
+    hold.release().await?;
+    assert_eq!(rows.open_intake, 0);
+    let (hold, rows, _) = fenced_activation_rows(&pool, "7", "gateway").await?;
+    hold.release().await?;
+    assert_eq!(rows.open_intake, 1);
+    sqlx::query("UPDATE intake_outbox SET claim_owner = 'worker' WHERE id = $1")
+        .bind(row)
+        .execute(&pool)
+        .await?;
+    let (hold, rows, _) = fenced_prelaunch_rows(&pool, "7", "gateway").await?;
+    hold.release().await?;
+    assert_eq!(rows.open_intake, 1);
     pool.close().await;
     pg_db.drop().await;
     Ok(())

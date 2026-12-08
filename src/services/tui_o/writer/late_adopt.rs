@@ -147,6 +147,13 @@ async fn attempt<I: HostIo>(
     if provider == ShadowProvider::Codex {
         return codex::activate(io, channel, store, log, candidate, gate).await;
     }
+    // A Herdr Claude root launches only once O is ready, so its init comes before any launch.
+    let root = candidate.child_surface().is_none()
+        && !crate::services::tui_o::cutover::thread_child(channel);
+    if root && crate::services::herdr_launch::herdr_configured_for_tui_launch(Some(channel)) {
+        let at = (channel, provider);
+        return super::host::first_init::prelaunch(io, at, store, log, candidate, gate).await;
+    }
     let alarms = io.alarms();
     let mut wake = Wake::new(log, channel);
     let mut checked = false;

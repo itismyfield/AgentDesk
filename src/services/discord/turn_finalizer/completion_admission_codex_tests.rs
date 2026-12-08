@@ -209,6 +209,7 @@ fn init_from_start(
     use crate::services::tui_o::store::{InitSource, Initialized, OStore, StoreConfig};
     let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root);
     let init = Initialized {
+        initial_binding_seq: None,
         policy_parent: None,
         channel: CHANNEL,
         sources: vec![InitSource {

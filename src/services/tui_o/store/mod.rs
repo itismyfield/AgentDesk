@@ -77,6 +77,16 @@ pub struct Initialized {
     pub at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_parent: Option<u64>,
+    /// A prelaunch init's settled binding prefix: O applies only binds past this seq.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_binding_seq: Option<u64>,
+}
+
+impl Initialized {
+    /// Where binding replay starts: the checkpoint, else a prelaunch init's settled prefix.
+    pub fn binding_floor(&self, checkpoint: Option<u64>) -> Option<u64> {
+        checkpoint.or(self.initial_binding_seq)
+    }
 }
 
 /// How a channel's `init` came to be, kept beside its fields; one written without it is `Fresh`.
@@ -228,8 +238,8 @@ impl OStore {
         Ok(Some(store))
     }
 
-    /// Seals the era a late takeover's `begin_era_as` left unsealed: only when its `init` is the
-    /// store's sole one and the channel recovers under that era. Anything else is left to hold.
+    /// Seals the era a late takeover's or a prelaunch's `begin_era_as` left unsealed: only when its
+    /// `init` is the store's sole one and the channel recovers under that era. Else it holds.
     fn seal_interrupted_takeover(&self, can_seal: impl FnOnce(u64) -> bool) {
         let _sealing = SEALING.lock().unwrap_or_else(PoisonError::into_inner);
         let Ok(None) = self.read_era() else { return };
@@ -243,12 +253,16 @@ impl OStore {
             return;
         }
         let origin = self.read_init_origin(channel);
-        let Ok(InitOrigin::LateCodexTakeover | InitOrigin::LateClaudeTakeover) = origin else {
-            return;
-        };
         let Ok(Some(init)) = self.read_init(channel) else {
             return;
         };
+        // A prelaunch init is sourceless with a floor; a Fresh init without one stays unsealed.
+        let prelaunch = init.initial_binding_seq.is_some() && init.sources.is_empty();
+        match origin {
+            Ok(InitOrigin::LateCodexTakeover | InitOrigin::LateClaudeTakeover) => {}
+            Ok(InitOrigin::Fresh) if prelaunch => {}
+            _ => return,
+        }
         let era = OEra {
             switch_at: init.at,
             initial_channels: vec![channel],
@@ -634,6 +648,7 @@ mod tests {
     pub(super) fn initialized(channel: u64, sources: Vec<InitSource>) -> Initialized {
         let (initial_anchor, build_digest, at) = (100, "build-a".to_string(), Utc::now());
         Initialized {
+            initial_binding_seq: None,
             policy_parent: None,
             channel,
             sources,
@@ -793,6 +808,39 @@ mod tests {
         let era = enabled(runtime.path()).read_era().unwrap().unwrap();
         assert_eq!((era.switch_at, era.initial_channels), (init.at, vec![1]));
         assert_eq!(store.read_init(1).unwrap(), Some(init));
+    }
+
+    /// #8657 R2-A: a prelaunch init a crash left without era is sealed on the next open and keeps
+    /// its floor; a floorless Fresh init stays unsealed, and a v1 init's bytes do not change.
+    #[test]
+    fn opening_seals_a_prelaunch_init_cut_off_before_its_era_but_not_a_floorless_one() {
+        let floorless = initialized(1, Vec::new());
+        assert!(
+            !serde_json::to_string(&floorless)
+                .unwrap()
+                .contains("initial_binding_seq")
+        );
+        let runtime = tempfile::tempdir().unwrap();
+        let store = enabled(runtime.path());
+        store
+            .init_fixture_channel_as(&floorless, InitOrigin::Fresh)
+            .unwrap();
+        assert_eq!(enabled(runtime.path()).read_era().unwrap(), None);
+
+        let runtime = tempfile::tempdir().unwrap();
+        let prelaunch = Initialized {
+            initial_binding_seq: Some(4),
+            ..initialized(1, Vec::new())
+        };
+        let store = enabled(runtime.path());
+        store
+            .init_fixture_channel_as(&prelaunch, InitOrigin::Fresh)
+            .unwrap();
+        let era = enabled(runtime.path()).read_era().unwrap().unwrap();
+        assert_eq!(era.initial_channels, vec![1]);
+        let opened = store.open_channel(&era, 1).unwrap().unwrap();
+        assert_eq!(opened.init().binding_floor(None), Some(4));
+        assert_eq!(opened.init().binding_floor(Some(6)), Some(6));
     }
 
     #[test]

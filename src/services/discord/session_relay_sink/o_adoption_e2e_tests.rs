@@ -237,6 +237,7 @@ fn seal_era(root: &Path) {
     let other = 640099;
     let init = |channel| {
         Ok(Initialized {
+            initial_binding_seq: None,
             policy_parent: None,
             channel,
             sources: Vec::new(),
