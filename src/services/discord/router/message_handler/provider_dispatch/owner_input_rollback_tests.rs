@@ -601,7 +601,38 @@ async fn owner_injection_matrix_pg() {
     discord::queue_io::input_owner::drive::wake(drive);
     let written = fresh_renderer.as_ref().unwrap_or(&rig.renderer);
     if fresh_renderer.is_some() {
+        use crate::services::claude_tui::{hook_server::HookEventKind, readiness};
+        use crate::services::tui_prompt_dedupe::binding_context::{
+            SpawnNonceMarker, execution_context, observe_spawn_nonce_marker,
+        };
         use crate::test_support::wait::poll_within;
+        let name = written.file_name().unwrap().to_str().unwrap();
+        let (context, native, transcript) = poll_within(
+            || async {
+                let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(name) else {
+                    return Err("new pane has no spawn marker".to_string());
+                };
+                let context = execution_context("claude", &nonce)?;
+                let native = fs::read_to_string(written.join("native-sid"))
+                    .map_err(|error| error.to_string())?;
+                let path = fs::read_to_string(written.join("record-path"))
+                    .map_err(|error| error.to_string())?;
+                Ok((context, native, path))
+            },
+            Duration::from_secs(15),
+            "the fresh provider starts",
+        )
+        .await
+        .unwrap();
+        readiness::note_hook(
+            "claude",
+            &HookEventKind::SessionStart,
+            &native,
+            &json!({"source":"startup","session_id":native,"transcript_path":transcript}),
+            Some(&context),
+            Some(chrono::Utc::now()),
+            false,
+        );
         poll_within(
             || async {
                 let observed = events(written);
@@ -647,6 +678,7 @@ async fn owner_injection_matrix_pg() {
 }
 
 fn new_launch_renderer(rig: &IntakeRig, label: &str) -> std::path::PathBuf {
+    crate::services::claude_tui::readiness::initialize();
     let root = rig._tmux.root.path();
     let name = ProviderKind::Claude.build_tmux_session_name(label);
     let target = root.join(name);
