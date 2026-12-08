@@ -976,6 +976,49 @@ async fn a_herdr_claude_root_restarted_after_a_clear_cut_an_open_turn_takes_its_
     restarted_after_a_legacy_clear(8_657_008, open).await;
 }
 
+/// A Legacy launch `!clear` ended before it wrote a transcript leaves a Pending its markers can no
+/// longer restore: it holds nothing, so the root's prelaunch init commits and its first input posts.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_dead_legacy_pending_does_not_hold_a_herdr_claude_roots_first_input() {
+    use crate::services::tmux_common::spawn_markers::stamp_session_generation_marker;
+    const CH: u64 = 8_657_010;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let tmux = Binds::new(CH).tmux;
+    let (f, _hosts, _, _) = prelaunched(
+        CH,
+        |root, binds| {
+            let dead = p5::BindingTarget::Pending {
+                payload_session_id: "dead0000-0000-4000-8000-000000008657".into(),
+                payload_transcript_path: None,
+            };
+            binds.bind(root, "dead-launch", dead);
+            assert!(stamp_session_generation_marker(&tmux).is_some());
+            crate::services::tmux_common::cleanup_session_temp_files(&tmux);
+            None
+        },
+        |_, _, _| (),
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    polls(3).await;
+    assert_prelaunch_init(&f, 1, &[]);
+    let new = f.file("new.jsonl", &prompted());
+    launched(&f, SESSION, &new, "startup");
+    polls(3).await;
+    append(
+        &new,
+        &[answer("first", "first answer"), turn_end()].concat(),
+    );
+    polls(3).await;
+    assert_eq!(
+        f.body_posts(),
+        ["first answer"],
+        "{:?}",
+        f.io.alarms.halted()
+    );
+}
+
 /// A bound output source followed by a bind still pending holds the prelaunch init: the pending
 /// launch may still name output, so O neither starts with no source nor skips past it.
 #[cfg(unix)]
@@ -1129,6 +1172,8 @@ async fn a_prelaunch_root_holds_its_input_for_its_writer() {
     use crate::services::cluster::intake_router_hook::TransientIntake;
     use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
     const CH: u64 = 8_657_003;
+    // The shared environment lock serializes this test's turns of the process's Claude gate.
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let _boot = reserve_for(CH, None);
     let hosts = crate::config::session_hosts::force_for_test(None, &[(CH, "local")]);
     let route = intake_route::route("claude", CH);
@@ -1142,8 +1187,12 @@ async fn a_prelaunch_root_holds_its_input_for_its_writer() {
     gate.acquired();
     let reason = intake_route::transient_placement("claude", CH, &route);
     assert_eq!(reason, Some(TransientIntake::WriterStarting));
-    assert_eq!(intake_route::transient_placement("codex", CH, &route), None);
-    assert_ne!(intake_route::route("codex", CH), route);
+    // Another provider's input waits durably on the reserved root instead of a worker running it.
+    let codex = intake_route::route("codex", CH);
+    assert!(matches!(&codex, IntakeRoute::Hold(_)), "{codex:?}");
+    assert_eq!(intake_route::transient_placement("codex", CH, &codex), None);
+    let held = intake_route::held_input_channels("codex").await.unwrap();
+    assert!(held.contains(&CH.to_string()));
     assert!(
         intake_route::held_input_channels("claude")
             .await

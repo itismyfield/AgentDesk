@@ -810,8 +810,8 @@ mod tests {
         assert_eq!(store.read_init(1).unwrap(), Some(init));
     }
 
-    /// A sourceless prelaunch init a crash left without era is sealed on the next open and keeps
-    /// its floor; a floorless or sourced Fresh init stays unsealed; v1 init bytes do not change.
+    /// A prelaunch init with no output a crash left without era is sealed on the next open and
+    /// keeps its floor; a floorless or output-holding Fresh init stays unsealed.
     #[test]
     fn opening_seals_a_prelaunch_init_cut_off_before_its_era_but_not_a_floorless_or_sourced_one() {
         let floorless = initialized(1, Vec::new());
@@ -862,6 +862,28 @@ mod tests {
             .init_fixture_channel_as(&sourced, InitOrigin::Fresh)
             .unwrap();
         assert_eq!(enabled(runtime.path()).read_era().unwrap(), None);
+
+        // A bound transcript still empty holds no output: its prelaunch init seals at byte 0.
+        let runtime = tempfile::tempdir().unwrap();
+        let path = runtime.path().join("empty.jsonl");
+        std::fs::write(&path, b"").unwrap();
+        let source = InitSource {
+            source_id: crate::services::tui_o::shadow::binding_reader::source_id_for("s", &path)
+                .unwrap(),
+            delivery_start: 0,
+            prefix_hash: hex::encode(sha2::Sha256::digest(b"")),
+        };
+        let empty = Initialized {
+            initial_binding_seq: Some(1),
+            ..initialized(1, vec![source])
+        };
+        let store = enabled(runtime.path());
+        store
+            .init_fixture_channel_as(&empty, InitOrigin::Fresh)
+            .unwrap();
+        let era = enabled(runtime.path()).read_era().unwrap().unwrap();
+        assert_eq!(era.initial_channels, vec![1]);
+        assert!(store.open_channel(&era, 1).unwrap().is_some());
     }
 
     #[test]
