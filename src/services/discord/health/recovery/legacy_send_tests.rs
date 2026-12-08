@@ -1,5 +1,5 @@
 //! Stale-leak recovery still delivers a non-TUI (ProcessBackend) row: its edit and every
-//! continuation post carry the W33 census. Typed TUI rows are cut (#7651 D20).
+//! continuation post carry the W33 census. Typed TUI rows are cut.
 
 use std::sync::{Arc, Mutex};
 

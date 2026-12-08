@@ -4020,7 +4020,7 @@ mod post_cancel_drain_tests {
     }
 }
 
-/// Stale-leak recovery of a typed TUI row: detection stays, nothing is resent (#7651 D20).
+/// Stale-leak recovery of a typed TUI row: detection stays, nothing is resent.
 #[cfg(test)]
 mod o_stale_leak_cut_tests {
     use super::super::HealthRegistry;
@@ -4164,7 +4164,7 @@ mod o_stale_leak_cut_tests {
         if let Ok(case) = std::env::var(CASE) {
             return recover(&case).await;
         }
-        // #7651 D20: an unsent typed TUI row gets no EDIT or POST, outside the selection or with
+        // An unsent typed TUI row gets no EDIT or POST, outside the selection or with
         // its adoption pending; only the confirm-only pass settles it, from the chunk ledger alone.
         for case in ["legacy", "pending", "pending-resend", "pending-confirmed"] {
             assert_eq!(discord_connections(case), 0, "{case}");

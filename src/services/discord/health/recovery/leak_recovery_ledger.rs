@@ -36,7 +36,7 @@ pub(super) fn leak_recovery_unrelayed_range(
     }
 }
 
-/// #7651 D20 - O posts a typed Claude/Codex TUI row's body (its persisted `runtime_kind`, never
+/// O posts a typed Claude/Codex TUI row's body (its persisted `runtime_kind`, never
 /// the provider name), so W33 re-sends none of it; a ledger confirming every chunk still settles.
 pub(super) fn leak_recovery_tui_resend_cut(
     state: &discord::inflight::InflightTurnState,

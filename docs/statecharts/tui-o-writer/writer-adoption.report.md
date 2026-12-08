@@ -59,7 +59,7 @@ Main's violations are code paths on the baseline. Legacy posts the Deferred turn
 
 | Transition or entry | Code |
 |---|---|
-| `RecoveryBody` owned / typed TUI / settle | `health/recovery.rs:452` peek and `:613` claim; `:460` → `recovery/leak_recovery_ledger.rs:41` returns before any Discord call; a fully confirmed ledger settles at `:836` |
+| `RecoveryBody` owned / typed TUI / settle | `health/recovery.rs:452` peek and `:613` claim; `:460` → `recovery/leak_recovery_ledger.rs` `leak_recovery_tui_resend_cut` returns before any Discord call; a fully confirmed ledger settles at `health/recovery.rs:836` |
 | `HeadlessTerminal` | non-TUI or untyped rows keep the W33 EDIT `:634` and POST `:666` |
 | Watchdog, wake | `runtime_bootstrap/framework_setup.rs:166` → `recovery/stall_watchdog_task.rs:12` → `recovery/watchdog_pass.rs:674`; woken by `stream_loop/provider_recovery.rs:85`, `message_handler/foreign_row.rs:93` |
 | Boot, manual | restart-mode and rebind-origin rows return at `health/recovery.rs:396`; W33 has no manual caller |
