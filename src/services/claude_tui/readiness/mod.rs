@@ -795,9 +795,8 @@ pub fn note_hook(
     changed(&mut state);
 }
 
-/// A stop admission settled the unanswered turn that ends at `end` of `path`: the fence that turn's
-/// own input and its UserPromptSubmit hook set, at or before `end`, is spent with it. A fence set
-/// past `end` belongs to a later input and stays.
+/// A stop settled the unanswered turn ending at `end` of `path`: a fence at or before `end` (its
+/// own input and UserPromptSubmit hook) is spent; one past `end` belongs to a later input and stays.
 pub fn settle_unanswered_stop(path: &Path, end: u64) {
     let canonical = std::fs::canonicalize(path).ok();
     let same = |other: &Path| {

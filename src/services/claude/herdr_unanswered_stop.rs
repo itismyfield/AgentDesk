@@ -228,9 +228,8 @@ pub fn forget_settled(path: &std::path::Path, expected: &Settlement) {
     forget(&key, expected);
 }
 
-/// Admission took a stop that met its turn unanswered: that turn ended at `end` of file `file`.
-/// Kept on disk first, so a restart never finds the abort without it; a failed write keeps nothing
-/// and the caller refuses the abort. Readiness then spends that turn's own input fence.
+/// Admission took a stop that met its turn unanswered at `end` of `file`; kept on disk first, so a
+/// failed write keeps nothing and the abort is refused. Readiness then spends that turn's fence.
 pub fn record_settled(
     path: &std::path::Path,
     file: (u64, u64),
@@ -677,9 +676,8 @@ mod tests {
         wait.with(|budget| budget.set(None));
     }
 
-    /// In the order a live session runs: the input goes in, Claude records its prompt, the
-    /// UserPromptSubmit hook raises the input fence to that end, and a stop settles the turn
-    /// unanswered. The next two inputs go in without waiting on that spent fence.
+    /// Input, recorded prompt, UserPromptSubmit fence, then a stop settling the turn unanswered:
+    /// the next two inputs go in without waiting on that spent fence.
     #[test]
     fn a_settled_stop_spends_the_fence_its_own_submit_hook_raised() {
         use crate::services::claude_tui::{hook_server::HookEventKind, readiness};
@@ -777,7 +775,7 @@ mod tests {
             InputRun::Applied
         );
         let prompt = json!({"type":"user","message":{"role":"user","content":"[User: a] 멈춰"}});
-        rows(&[prompt.clone()]);
+        rows(std::slice::from_ref(&prompt));
         hook(
             HookEventKind::UserPromptSubmit,
             json!({"session_id":native,"transcript_path":path}),
