@@ -378,9 +378,6 @@ async fn restart_recovers_existing_turn_when_host_appears_on_recheck_pg() {
         )
     });
     assert_eq!(watcher.output_path, row.output_path.as_deref().unwrap());
-    watcher
-        .cancel
-        .store(true, std::sync::atomic::Ordering::Release);
     drop(watcher);
     let kept = inflight::load_inflight_state_read_only(&provider, channel.get())
         .expect("the turn stays in flight");
