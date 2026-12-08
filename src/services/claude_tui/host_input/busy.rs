@@ -257,7 +257,8 @@ impl BusyObservation {
         let context = self.context.clone();
         Box::new(move || {
             if context.as_ref().is_some_and(|context| {
-                context.cleared() || (context.accepts_output() && context.bound_source().is_some())
+                let read = context.read();
+                read.state == BusyState::Busy || read.idle_verified
             }) {
                 Screen::Ready
             } else {

@@ -203,13 +203,21 @@ pub(crate) fn when_idle(
                 return ControlFlow::Continue(());
             }
             first = false;
-            if let Some(block) = capture().as_deref().and_then(input_block) {
+            let pane = capture();
+            if let Some(block) = pane.as_deref().and_then(input_block) {
                 dialog.set(matches!(block, InputBlock::Dialog));
                 return ControlFlow::Break(None);
             }
             let Some(proof) = proof else {
                 return ControlFlow::Continue(());
             };
+            if !proof.restart()
+                && !pane.as_deref().is_some_and(|pane| {
+                    readiness::empty_draft(pane) || composer_owner(pane) == ComposerOwner::Empty
+                })
+            {
+                return ControlFlow::Continue(());
+            }
             match readiness::reserve(proof) {
                 Some(reservation) => ControlFlow::Break(Some(reservation)),
                 None => ControlFlow::Continue(()),

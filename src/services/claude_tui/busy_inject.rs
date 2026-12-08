@@ -492,6 +492,18 @@ fn before_paste_by(pane: &Pane, park: Park, screen_proven: bool) -> Result<Seen,
     {
         return Err(Veto::PaneUnavailable);
     }
+    let Some(capture) = pane.capture() else {
+        return match screen_proven {
+            true => Err(Veto::ScreenUnread),
+            false => Ok(Seen {
+                park: false,
+                unproven: false,
+            }),
+        };
+    };
+    if modal(&capture) {
+        return Err(Veto::Modal);
+    }
     if screen_proven {
         let at = [
             "display-message",
@@ -500,18 +512,12 @@ fn before_paste_by(pane: &Pane, park: Park, screen_proven: bool) -> Result<Seen,
             pane.target(),
             "#{pane_in_mode}",
         ];
-        if pane.ok(&at).is_some_and(|mode| mode.trim() == "1") {
-            return Err(Veto::CopyMode);
+        // Only a read `0` proves Enter submits; an unread mode is held like an unread screen.
+        match pane.ok(&at).map(|mode| mode.trim().to_string()).as_deref() {
+            Some("0") => {}
+            Some("1") => return Err(Veto::CopyMode),
+            _ => return Err(Veto::ScreenUnread),
         }
-    }
-    let Some(capture) = pane.capture() else {
-        return Ok(Seen {
-            park: false,
-            unproven: screen_proven,
-        });
-    };
-    if modal(&capture) {
-        return Err(Veto::Modal);
     }
     let park = park.is_some_and(|park| park(&capture));
     let unproven = screen_proven && !park && ownership::draft_unproven(&capture);

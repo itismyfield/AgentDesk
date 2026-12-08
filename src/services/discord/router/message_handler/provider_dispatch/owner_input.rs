@@ -908,7 +908,14 @@ fn native_read(provider: &ProviderKind, target: &NativeTarget) -> Screen {
         return Screen::Unknown;
     };
     match observe_claude_jsonl_turn_state(&path) {
-        TuiTurnState::Idle | TuiTurnState::Unknown => Screen::Ready,
+        TuiTurnState::Idle => Screen::Ready,
+        TuiTurnState::Unknown
+            if crate::services::claude_tui::readiness::observe(&target.tmux, Some(&path))
+                .is_some() =>
+        {
+            Screen::Ready
+        }
+        TuiTurnState::Unknown => Screen::Unknown,
         TuiTurnState::Streaming | TuiTurnState::UserSubmitted => Screen::ActiveTurn,
     }
 }

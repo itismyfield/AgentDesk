@@ -55,6 +55,16 @@ impl Adapter {
             return Err(BusyReport::refused(reason));
         }
         let capture = self.target.capture_ansi(-80);
+        if capture.is_none()
+            && !self.observation.as_ref().is_some_and(|read| {
+                read.state() == BusyState::Idle && self.target.execution_alive()
+            })
+        {
+            return Err(BusyReport::not_sent(
+                Veto::PaneUnavailable,
+                self.observation.as_ref().map(BusyObservation::probe),
+            ));
+        }
         if capture.as_deref().is_some_and(busy_inject::modal) {
             let target = self.target.clone();
             let probe = move || match target.capture_ansi(-80) {
@@ -335,7 +345,14 @@ pub fn observe(
     let read = context.read();
     let source = context
         .accepts_output()
-        .then(|| read.source.or_else(|| context.bound_source()))
+        .then(|| {
+            read.source.or_else(|| {
+                (read.state == BusyState::Idle && !context.cleared())
+                    .then(|| context.bound_source())
+                    .flatten()
+                    .filter(|source| context.completed(&source.id.path))
+            })
+        })
         .flatten();
     BusyObservation {
         context: Some(context),
@@ -348,6 +365,10 @@ pub fn observe(
 impl Context {
     pub(super) fn accepts_output(&self) -> bool {
         (self.output_ready)(self.channel)
+    }
+
+    fn completed(&self, path: &std::path::Path) -> bool {
+        crate::services::claude_tui::readiness::observe_terminal_completion(&self.logical, path)
     }
 
     pub(super) fn bound_source(&self) -> Option<Source> {

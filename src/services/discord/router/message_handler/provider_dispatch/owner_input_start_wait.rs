@@ -186,7 +186,6 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
         let screen = match observation.state() {
             BusyState::Idle => Screen::Ready,
             BusyState::Busy => Screen::ActiveTurn,
-            BusyState::Held if observation.transcript().is_some() => Screen::Ready,
             BusyState::Held | BusyState::Legacy => Screen::Unknown,
         };
         (screen, logical, observation.held_reason())

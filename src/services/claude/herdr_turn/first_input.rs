@@ -386,6 +386,14 @@ fn write(
             crate::services::claude_tui::owner_input::record_preparation_watch(Box::new(
                 move || {
                     use crate::services::claude_tui::busy_inject::Screen;
+                    let proof = (!clearing)
+                        .then(|| {
+                            crate::services::claude_tui::readiness::observe_restored(
+                                &watched_session,
+                                Some(&watched_path),
+                            )
+                        })
+                        .flatten();
                     let ready = if clearing {
                         crate::services::claude_tui::readiness::clear_wakeable(
                             &watched_session,
@@ -393,18 +401,16 @@ fn write(
                             &clear_path,
                         )
                     } else {
-                        crate::services::claude_tui::readiness::observe_restored(
-                            &watched_session,
-                            Some(&watched_path),
-                        )
-                        .is_some()
+                        proof.is_some()
                     };
+                    let capture = ready.then(|| pane.capture_ansi(-80)).flatten();
+                    let restart = proof.is_some_and(|proof| proof.restart());
                     if ready
-                        && !pane
-                            .capture_ansi(-80)
-                            .as_deref()
-                            .and_then(composer::input_block)
-                            .is_some()
+                        && capture.as_deref().and_then(composer::input_block).is_none()
+                        && (restart
+                            || capture
+                                .as_deref()
+                                .is_some_and(crate::services::claude_tui::readiness::empty_draft))
                     {
                         Screen::Ready
                     } else {

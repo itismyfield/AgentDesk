@@ -488,26 +488,8 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
             "agentId":"child","data":{"type":"agent_progress"}})]);
         stop();
 
-        // The session marker leaves activity unknown without invalidating the source.
-        append(&started.path, &[
-            json!({"type":"api-request-shape","sessionId":session}),
-            json!({"type":"permission-mode","sessionId":session}),
-        ]);
-        let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).unwrap();
-        let host = crate::services::turn_host::for_turn(
-            Some(&fx.pool), &ProviderKind::Claude, CHANNEL, row.session_key.as_deref(),
-        ).await;
-        let observation = claude_handoff::observe_busy(CHANNEL, fx.logical(), &host, &intake.shared.token_hash);
-        assert_eq!(observation.held_reason(), Some("jsonl_unknown"));
-        assert_eq!(observation.transcript(), Some(started.path.as_path()));
+        // A completed parent transcript authorizes the queue even with no usable pane capture.
         fx.rig.answer("pane.read", json!({"type":"ok"}));
-        assert_eq!(
-            dispatch::OwnerTurn::start_wait_screen_for_test(
-                &intake.shared, ChannelId::new(CHANNEL), &json!({"source":"api"}),
-            ).await,
-            Some(crate::services::claude_tui::busy_inject::Screen::Ready),
-            "an exact host and source can admit a start with no usable capture"
-        );
         let follower = "follow up after the held front";
         for (message, text) in [(MESSAGE, INPUT), (MESSAGE + 1, follower)] {
             assert!(matches!(admit(&intake.mailbox, &admit_input(message, text), AdmissionTicket::new()).await,

@@ -36,22 +36,26 @@ pub(super) async fn running(
         host,
         shared.map_or("", |shared| shared.token_hash.as_str()),
     );
-    let error = match prepare(
-        mailbox.clone(),
-        provider,
-        origin,
-        host,
-        session,
-        front,
-        observation.clone(),
-    ) {
-        Ok(registered) => {
-            finish_identity_hold(mailbox, front)
-                .await
-                .map_err(effect::unsent)?;
-            return Ok(Some(registered));
+    let error = if matches!(observation.state(), BusyState::Busy | BusyState::Idle) {
+        match prepare(
+            mailbox.clone(),
+            provider,
+            origin,
+            host,
+            session,
+            front,
+            observation.clone(),
+        ) {
+            Ok(registered) => {
+                finish_identity_hold(mailbox, front)
+                    .await
+                    .map_err(effect::unsent)?;
+                return Ok(Some(registered));
+            }
+            Err(error) => error,
         }
-        Err(error) => error,
+    } else {
+        effect::unsent(observation.held_reason().unwrap_or(SOURCE_HELD).into())
     };
     let channel = ChannelId::new(channel);
     decided(channel, "hold", &error, &observation);
@@ -129,20 +133,28 @@ impl OwnerTurn {
             BusyState::Idle => return Ok((Some(owner), false)),
             _ => {}
         }
-        let registered = prepare(
-            owner.mailbox.clone(),
-            provider,
-            owner.origin,
-            &host,
-            session,
-            owner.front(),
-            observation.clone(),
-        );
+        let registered = if state == BusyState::Held {
+            Err(effect::unsent(
+                observation.held_reason().unwrap_or(SOURCE_HELD).into(),
+            ))
+        } else {
+            prepare(
+                owner.mailbox.clone(),
+                provider,
+                owner.origin,
+                &host,
+                session,
+                owner.front(),
+                observation.clone(),
+            )
+        };
         let registered = match registered {
             Ok(registered) => registered,
             Err(error) => {
-                if observation.held_reason() != Some("output_not_ready")
-                    && owner.mailbox.has_active_turn().await == Ok(false)
+                if !matches!(
+                    observation.held_reason(),
+                    Some("output_not_ready" | "jsonl_unknown")
+                ) && owner.mailbox.has_active_turn().await == Ok(false)
                 {
                     return owner
                         .recover_or_discard(
@@ -331,7 +343,12 @@ pub(super) fn late(
     );
     match observation.state() {
         BusyState::Legacy | BusyState::Idle => legacy(),
-        BusyState::Busy | BusyState::Held => {
+        BusyState::Held => {
+            let reason = effect::unsent(observation.held_reason().unwrap_or(SOURCE_HELD).into());
+            hold_late(turn, mailbox, front, &observation, &reason);
+            Err(reason)
+        }
+        BusyState::Busy => {
             let registered = prepare(
                 mailbox.clone(),
                 turn.provider,
