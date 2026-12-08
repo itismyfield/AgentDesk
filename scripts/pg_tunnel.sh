@@ -144,6 +144,43 @@ canonical_forward_kind() {
     printf '%s\n' "${kind:-none}"
 }
 
+# Prints the destination of an ssh command line: the first argument that is
+# neither an option nor an option's value (ssh accepts options after the host
+# too, so the last word is not necessarily the host).
+ssh_destination() {
+    local word rest letter skip=0 options=1
+    local -a words
+    read -r -a words <<< "$1"
+    for word in "${words[@]:1}"; do
+        if [ "$skip" = 1 ]; then
+            skip=0
+            continue
+        fi
+        if [ "$options" = 1 ]; then
+            case "$word" in
+                --) options=0; continue ;;
+                -?*)
+                    rest=${word#-}
+                    while [ -n "$rest" ]; do
+                        letter=${rest:0:1}
+                        rest=${rest:1}
+                        case "$letter" in
+                            [BbcDEeFIiJLlmOoPpQRSWw])
+                                [ -n "$rest" ] || skip=1
+                                break
+                                ;;
+                        esac
+                    done
+                    continue
+                    ;;
+            esac
+        fi
+        printf '%s\n' "$word"
+        return 0
+    done
+    return 1
+}
+
 # Succeeds only when every running Unix-socket forward on the canonical
 # listener reaches the configured SSH target. An unchanged wrapper and plist do
 # not prove the live ssh process was started with the current config.
@@ -156,7 +193,7 @@ canonical_target_matches() {
         case "$pid" in *[!0-9]*|"") continue ;; esac
         command=$(/bin/ps -p "$pid" -o command= 2>/dev/null || true)
         printf '%s\n' "$command" | /usr/bin/grep -Eq "$UNIX_FORWARD_PATTERN" || continue
-        target=${command##*[[:space:]]}
+        target=$(ssh_destination "$command") || return 1
         [ "$target" = "$PG_TUNNEL_SSH_TARGET" ] || return 1
         seen=1
     done
@@ -175,7 +212,7 @@ canonical_forward_target() {
         case "$pid" in *[!0-9]*|"") continue ;; esac
         command=$(/bin/ps -p "$pid" -o command= 2>/dev/null || true)
         printf '%s\n' "$command" | /usr/bin/grep -Eq "$TAKEOVER_PATTERN" || continue
-        target=${command##*[[:space:]]}
+        target=$(ssh_destination "$command") || target=""
         case "$target" in
             ""|-*|*[!A-Za-z0-9_.:@-]*) die "running canonical tunnel has an unsafe target" ;;
         esac

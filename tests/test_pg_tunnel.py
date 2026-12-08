@@ -115,6 +115,40 @@ class WrapperSafetyTests(unittest.TestCase):
             )
             self.assertNotEqual(p.returncode, 0)
 
+    def test_canonical_target_reads_the_ssh_destination_not_the_last_word(self):
+        cases = {
+            "/usr/bin/ssh -f -N mac-mini -L 127.0.0.1:15432:/tmp/.s.PGSQL.5432": "mac-mini",
+            "ssh -f -N mac-mini -L 127.0.0.1:15432:127.0.0.1:5432": "mac-mini",
+            "/usr/bin/ssh -N -T -o BatchMode=yes -o ConnectTimeout=10 "
+            "-L 127.0.0.1:15432:/tmp/.s.PGSQL.5432 mac-mini": "mac-mini",
+            "ssh -fN -oBatchMode=yes -L 127.0.0.1:15432:/tmp/.s.PGSQL.5432 -- mac-mini": "mac-mini",
+        }
+        for command, expected in cases.items():
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as tmp:
+                stubs = Path(tmp)
+                (stubs / "pgrep").write_text("#!/bin/sh\necho 4242\n", encoding="utf-8")
+                (stubs / "ps").write_text(
+                    '#!/bin/sh\nprintf "%s\\n" "$SSH_COMMAND"\n', encoding="utf-8"
+                )
+                for stub in ("pgrep", "ps"):
+                    (stubs / stub).chmod(0o755)
+                wrapper = stubs / "pg_tunnel.sh"
+                wrapper.write_text(
+                    WRAPPER.read_text(encoding="utf-8")
+                    .replace("/usr/bin/pgrep", str(stubs / "pgrep"))
+                    .replace("/bin/ps", str(stubs / "ps")),
+                    encoding="utf-8",
+                )
+                wrapper.chmod(0o755)
+                p = subprocess.run(
+                    [str(wrapper), "--canonical-target"],
+                    capture_output=True,
+                    text=True,
+                    env={**os.environ, "SSH_COMMAND": command},
+                )
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(p.stdout, f"{expected}\n")
+
     def test_wrapper_refuses_noncanonical_launchd_arguments(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / "pg-tunnel.env"
@@ -1458,41 +1492,53 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
             self.assertNotIn("release-stop", events)
 
     def test_retarget_failure_restores_the_previous_target_and_its_sql(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            adk = Path(tmp) / "adk"
-            for sub in ("bin", "config", "logs"):
-                (adk / sub).mkdir(parents=True)
-            config = adk / "config/pg-tunnel.env"
-            config.write_text("PG_TUNNEL_SSH_TARGET=mac-studio\n", encoding="utf-8")
-            home = Path(tmp) / "home"
-            home.mkdir()
-            p, _, event_log = self._run_block(
-                adk,
-                home,
-                fail_canonical=True,
-                job_loaded=True,
-                old_wrapper="old-wrapper\n",
-                old_plist="old-plist\n",
-                running_target="mac-mini",
-                check_rollback_target=True,
-            )
-            events = event_log.read_text(encoding="utf-8")
-            output = p.stdout + p.stderr + events
-            self.assertNotEqual(p.returncode, 0, output)
-            self.assertIn("psql-state rollback", events, output)
-            self.assertIn("Previous PG tunnel state restored and verified", p.stderr, output)
-            restored = subprocess.run(
-                ["bash", "-c", '. "$1"; printf %s "$PG_TUNNEL_SSH_TARGET"', "_", str(config)],
-                capture_output=True,
-                text=True,
-                check=True,
-            ).stdout
-            self.assertEqual(restored, "mac-mini", output)
-            self.assertEqual(
-                Path(f"{config}.rejected").read_text(encoding="utf-8"),
-                "PG_TUNNEL_SSH_TARGET=mac-studio\n",
-            )
-            self.assertNotIn("release-stop", events)
+        for retargeted in (
+            "PG_TUNNEL_SSH_TARGET=mac-studio\n",
+            "PG_TUNNEL_SSH_TARGET=mac-studio",
+            "PG_TUNNEL_SSH_TARGET=mac-studio\n# retargeted for this deploy",
+        ):
+            with self.subTest(retargeted=retargeted), tempfile.TemporaryDirectory() as tmp:
+                adk = Path(tmp) / "adk"
+                for sub in ("bin", "config", "logs"):
+                    (adk / sub).mkdir(parents=True)
+                config = adk / "config/pg-tunnel.env"
+                config.write_text(retargeted, encoding="utf-8")
+                home = Path(tmp) / "home"
+                home.mkdir()
+                p, _, event_log = self._run_block(
+                    adk,
+                    home,
+                    fail_canonical=True,
+                    job_loaded=True,
+                    old_wrapper="old-wrapper\n",
+                    old_plist="old-plist\n",
+                    running_target="mac-mini",
+                    check_rollback_target=True,
+                )
+                events = event_log.read_text(encoding="utf-8")
+                output = p.stdout + p.stderr + events
+                self.assertNotEqual(p.returncode, 0, output)
+                self.assertIn("psql-state rollback", events, output)
+                self.assertIn(
+                    "Previous PG tunnel state restored and verified", p.stderr, output
+                )
+                restored = subprocess.run(
+                    ["bash", "-c", '. "$1"; printf %s "$PG_TUNNEL_SSH_TARGET"', "_", str(config)],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout
+                self.assertEqual(restored, "mac-mini", output)
+                checked = subprocess.run(
+                    [str(WRAPPER), "--check-config", str(config)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+                self.assertEqual(
+                    Path(f"{config}.rejected").read_text(encoding="utf-8"), retargeted
+                )
+                self.assertNotIn("release-stop", events)
 
     def test_canonical_failure_restores_manual_tcp_tunnel_with_source_wrapper(self):
         with tempfile.TemporaryDirectory() as tmp:

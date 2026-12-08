@@ -3218,7 +3218,8 @@ _migrate_pg_tunnel_before_release_stop() {
     esac
     # A retargeted config must not be what the rollback restarts the previous tunnel with.
     if [ -n "$running_target" ] && [ "$running_target" != "$config_target" ]; then
-        if ! printf 'PG_TUNNEL_SSH_TARGET=%s\n' "$running_target" \
+        # The leading newline ends a last line the operator left unterminated.
+        if ! printf '\nPG_TUNNEL_SSH_TARGET=%s\n' "$running_target" \
             >> "$PG_TUNNEL_ROLLBACK_DIR/config"; then
             echo "✗ Failed to record the running PG tunnel target"
             rm -rf "$PG_TUNNEL_ROLLBACK_DIR" 2>/dev/null || true
