@@ -501,7 +501,7 @@ async fn reclaim_subagent_card(
     channel: serenity::ChannelId,
     id: serenity::MessageId,
 ) -> bool {
-    let boot = crate::services::process_boot::initialize()
+    let boot = adk_runtime::services::process_boot::initialize()
         .started_at_ms
         .div_euclid(1000);
     if id.created_at().unix_timestamp() >= boot {
