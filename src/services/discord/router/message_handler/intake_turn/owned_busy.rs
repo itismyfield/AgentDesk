@@ -33,7 +33,10 @@ pub(super) async fn running(
     (channel, session, host): (u64, &str, &TurnHost),
     front: &Front,
 ) -> Result<Option<Registration>, String> {
-    if *provider != ProviderKind::Claude || matches!(host, TurnHost::Tmux) {
+    if *provider != ProviderKind::Claude
+        || matches!(host, TurnHost::Tmux)
+        || origin == InputOrigin::RestartSeed
+    {
         return Ok(None);
     }
     let observation = claude_handoff::observe_busy(
@@ -101,7 +104,7 @@ impl OwnerTurn {
         let Some(owner) = owner else {
             return Ok((None, true));
         };
-        if fresh || *provider != ProviderKind::Claude {
+        if fresh || *provider != ProviderKind::Claude || owner.origin == InputOrigin::RestartSeed {
             return Ok((Some(owner), true));
         }
         #[cfg(test)]
@@ -325,7 +328,10 @@ pub(super) fn late(
     front: &Front,
     legacy: impl FnOnce() -> Result<Registration, String>,
 ) -> Result<Registration, String> {
-    if turn.force_fresh || *turn.provider != ProviderKind::Claude {
+    if turn.force_fresh
+        || *turn.provider != ProviderKind::Claude
+        || origin == InputOrigin::RestartSeed
+    {
         return legacy();
     }
     #[cfg(test)]

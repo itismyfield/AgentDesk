@@ -88,6 +88,11 @@ impl SocketHerdrReader {
             nonce: stored.execution_nonce.clone(),
         })
     }
+
+    /// Whether Herdr reports the pane's agent as between turns (`idle` or `done`).
+    pub fn agent_idle(&self) -> bool {
+        matches!(self.view.agent_status().as_deref(), Some("idle" | "done"))
+    }
 }
 
 impl HerdrExecutionReader for SocketHerdrReader {

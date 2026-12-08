@@ -595,6 +595,9 @@ async fn owner_injection_matrix_pg() {
             Err(effect::unsent("session_selection_witness".into())),
             "an unread row reaches the same target entry as other inputs"
         );
+        drop(rig);
+        pool.close().await;
+        db.drop().await;
         return;
     }
     let (drive, mut settled) = rig.drive();

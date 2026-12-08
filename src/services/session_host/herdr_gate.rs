@@ -955,6 +955,14 @@ impl HerdrPaneView {
         Ok(PaneReading::Present { root, provider })
     }
 
+    /// The pane's Herdr-reported `agent_status` from one snapshot; `None` when it cannot be read.
+    pub fn agent_status(&self) -> Option<String> {
+        let call = next_call(&self.next_id, HerdrRequest::SessionSnapshot {});
+        let (outcome, answered) = self.transport.call(&call);
+        answered.ok()?;
+        contract::snapshot_agent_status(&call, outcome, &self.pane)
+    }
+
     /// `confirmed_ended` of `reading` over this view's process reads.
     pub fn ended(&self, record: &HostedExecution, reading: &PaneReading) -> bool {
         confirmed_ended(self.os.as_ref(), record, reading)

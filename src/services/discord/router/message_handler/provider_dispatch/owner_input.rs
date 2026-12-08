@@ -327,7 +327,9 @@ pub(in crate::services::discord) fn owner_drive(
             owned_busy::note_drive_result(channel, &result);
             let refusal = result.as_ref().err().map(String::as_str);
             let held_grant = grant.filter(|_| {
-                refusal.is_some_and(|error| ingress::Hold::from_refusal(error).is_some())
+                refusal.is_some_and(|error| {
+                    error == START_RECOVERY_PENDING || ingress::Hold::from_refusal(error).is_some()
+                })
             });
             let prefer_person = synthetic
                 && origin != InputOrigin::EffortContinue
@@ -775,21 +777,8 @@ enum Wait {
 async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value) -> Wait {
     use crate::services::discord::receipt_settle::settle_marked_row;
     use crate::services::discord::recovery_engine::{herdr_row_end, herdr_server_replaced};
-    use crate::services::discord::turn_finalizer::native_prepare::boot_ready;
     if !super::super::headless_turn::owner_start_takes_channel(shared, context).await {
         return Wait::Go;
-    }
-    if !boot_ready(shared, channel).await {
-        // An earlier execution may exit without retiring or changing its native input's ledger.
-        let shared = shared.clone();
-        let read = move || {
-            if tokio::runtime::Handle::current().block_on(boot_ready(&shared, channel)) {
-                Screen::Ready
-            } else {
-                Screen::Unknown
-            }
-        };
-        return Wait::Watch(Screen::Unknown, Box::new(read));
     }
     let (provider, id) = (&shared.provider, channel.get());
     use crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest;
@@ -1115,7 +1104,9 @@ pub(super) fn execute_owned(
         let live = matches!(turn.host, TurnHost::Tmux)
             && pane_liveness(session) == PaneLiveness::Live
             && !other_account(turn.provider.as_str(), session);
-        let existing = !late.clear_binding && !turn.force_fresh;
+        // A restart's greeting opens its successor session and never reads the running one.
+        let existing =
+            !late.clear_binding && !turn.force_fresh && origin != InputOrigin::RestartSeed;
         let native = turn.session_id.filter(|_| late.own_pane && existing);
         let running = match turn.provider {
             ProviderKind::Claude if live && existing => running_transcript(&turn, session, native)
@@ -1135,9 +1126,11 @@ pub(super) fn execute_owned(
                 );
                 let mut owner =
                     Registration::observed(mailbox.clone(), kind, at, &claim.front().1, None)?;
-                if *turn.provider == ProviderKind::Claude {
-                    owner.until_done = busy_observer(&turn, &sender, &mut owner);
-                }
+                // The joined turn is read to its end, so its bridge never ends on an empty answer.
+                owner.until_done = match turn.provider {
+                    ProviderKind::Codex => codex_busy_observer(&turn, &sender, &owner, native),
+                    _ => busy_observer(&turn, &sender, &mut owner),
+                };
                 Ok(owner)
             }
             None => {
@@ -1217,6 +1210,25 @@ fn busy_observer(
         sender.clone(),
         cancel,
         on_native_user,
+    )
+}
+
+/// A Codex front joining a running native turn: that turn's rollout is read from its current end to
+/// the turn's end on this turn's sender.
+fn codex_busy_observer(
+    turn: &StreamingTurn<'_>,
+    sender: &std::sync::mpsc::Sender<crate::services::agent_protocol::StreamMessage>,
+    owner: &Registration,
+    native: &Option<String>,
+) -> Option<UntilDone> {
+    let nonce = owner.attempt["nonce"].as_str()?;
+    let frame = busy_inject::frame("discord", &owner.author, &owner.name, nonce, turn.prompt);
+    let pane = (turn.tmux_session_name?, frame.as_str(), turn.channel_id);
+    let rollout = (owner.transcript.as_path(), native.as_deref()?);
+    let herdr = matches!(turn.host, TurnHost::Herdr(_));
+    let (sender, cancel) = (sender.clone(), std::sync::Arc::clone(&turn.cancel));
+    crate::services::codex_tui::warm_followup::busy_owner_observer(
+        pane, rollout, herdr, sender, cancel,
     )
 }
 

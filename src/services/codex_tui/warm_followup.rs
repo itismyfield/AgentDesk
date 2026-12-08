@@ -688,6 +688,50 @@ pub fn owner_observer(
     }))
 }
 
+/// The busy owner's write into a running native turn, read as the idle owner reads its own: the
+/// handoff and channel are recorded before the write, then the joined turn's rollout is tailed from
+/// its current end to that turn's end on `sender`, so the bridge ends on the turn's own answer.
+#[cfg(unix)]
+pub fn busy_owner_observer(
+    (pane, prompt, channel): (&str, &str, u64),
+    (rollout, session_id): (&Path, &str),
+    herdr: bool,
+    sender: Sender<StreamMessage>,
+    cancel: std::sync::Arc<CancelToken>,
+) -> Option<Box<dyn FnOnce() -> Result<(), String> + Send>> {
+    crate::services::codex::wire_cancel_token_to_tmux_session(Some(&cancel), pane);
+    let start = std::fs::metadata(rollout).ok()?.len();
+    let handoff = claim_handoff(pane, prompt, Some(channel));
+    let (pane, prompt) = (pane.to_string(), prompt.to_string());
+    let (rollout, session) = (rollout.to_path_buf(), session_id.to_string());
+    Some(Box::new(move || {
+        let _handoff = handoff;
+        // A Herdr pane has no tmux session to probe; its turn's end and the cancel close the read.
+        let alive = || herdr || host_input::legacy_pane_alive(&pane);
+        let tail = super::rollout_tail::tail_warm_followup_rollout_for_tmux;
+        let cancelled = Some(cancel.clone());
+        match tail(
+            &rollout,
+            start,
+            &session,
+            sender.clone(),
+            cancelled,
+            alive,
+            &pane,
+            &prompt,
+        ) {
+            Ok(tail) => crate::services::codex::emit_codex_tui_post_tail_handoff(
+                tail,
+                sender,
+                Some(cancel),
+                &pane,
+            ),
+            Err(_) if cancel_requested(Some(cancel.as_ref())) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }))
+}
+
 #[cfg(unix)]
 fn preflight_warm_effect(
     tmux: &str,

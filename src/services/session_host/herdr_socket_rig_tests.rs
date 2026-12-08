@@ -449,11 +449,16 @@ impl HerdrRig {
 
     /// Every later snapshot is complete and lists exactly `panes`.
     pub fn show_panes(&self, panes: &[&str]) {
+        self.show_panes_as(panes, "idle");
+    }
+
+    /// `show_panes`, each pane reporting `agent_status`.
+    pub fn show_panes_as(&self, panes: &[&str], agent_status: &str) {
         let panes: Vec<Value> = panes
             .iter()
             .map(|pane| {
                 json!({"pane_id": pane, "terminal_id": "t1", "workspace_id": "w1",
-                "tab_id": "w1:1", "focused": false, "agent_status": "idle", "revision": 7})
+                "tab_id": "w1:1", "focused": false, "agent_status": agent_status, "revision": 7})
             })
             .collect();
         let snapshot = json!({"version": "0.9.3", "protocol": 22, "workspaces": [], "tabs": [],

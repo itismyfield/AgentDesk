@@ -73,6 +73,10 @@ pub fn route(
     if execution == Execution::RemoteTui {
         return Some(Route::Held("remote_placement"));
     }
+    // A restart's greeting opens the successor session; it is never written into a running turn.
+    if origin == InputOrigin::RestartSeed && phase == Phase::Busy {
+        return Some(Route::Held("restart_seed_busy"));
+    }
     Some(match (provider, host, phase) {
         ("claude" | "codex", "tmux" | "herdr", Phase::Absent) => Route::Cold,
         ("claude", "tmux" | "herdr", Phase::Busy) => Route::ClaudeBusy,
@@ -108,6 +112,29 @@ mod tests {
                     "{origin:?} {provider} {host}"
                 );
             }
+        }
+    }
+
+    /// A restart's greeting opens its successor session, so no busy pane ever takes it.
+    #[test]
+    fn a_restart_greeting_never_takes_a_busy_route() {
+        for (provider, host) in [
+            ("claude", "tmux"),
+            ("claude", "herdr"),
+            ("codex", "tmux"),
+            ("codex", "herdr"),
+        ] {
+            let at = |phase| {
+                route(
+                    Execution::LocalTui,
+                    InputOrigin::RestartSeed,
+                    provider,
+                    host,
+                    phase,
+                )
+            };
+            assert_eq!(at(Phase::Busy), Some(Route::Held("restart_seed_busy")));
+            assert_eq!(at(Phase::Absent), Some(Route::Cold), "{provider} {host}");
         }
     }
 

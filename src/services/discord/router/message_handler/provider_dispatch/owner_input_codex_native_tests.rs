@@ -83,6 +83,16 @@ async fn http_start_joins_a_native_codex_turn_without_a_mailbox_turn_pg() {
     )
     .unwrap();
     assert_eq!(rig.mailbox.has_active_turn().await, Ok(false));
+    let session = || async {
+        let core = rig.shared.core.lock().await;
+        core.sessions[&rig.channel].session_id.clone()
+    };
+    let before = session().await;
+    assert!(before.is_some());
+    let (completed, bridge) = tokio::sync::oneshot::channel();
+    *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
+        .lock()
+        .unwrap() = Some((rig.channel, completed));
     let (drive, mut settled) = rig.drive();
     input_owner::drive::wake(drive);
     assert_eq!(
@@ -95,6 +105,55 @@ async fn http_start_joins_a_native_codex_turn_without_a_mailbox_turn_pg() {
     let body = fs::read_to_string(rig.renderer.join("body")).unwrap();
     assert!(body.contains(PROMPT), "{body}");
     assert_eq!(rig.state().await["retained_inputs"], json!([]));
+    // The joined native turn answers and ends; the start's bridge ends on that answer.
+    const ANSWER: &str = "joined native turn answer";
+    let outbox = pool.clone();
+    let worker = tokio::spawn(async move {
+        loop {
+            let sent = "UPDATE message_outbox SET status = 'sent' WHERE status = 'pending'";
+            let _ = sqlx::query(sent).execute(&outbox).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
+    std::io::Write::write_all(
+        &mut fs::OpenOptions::new()
+            .append(true)
+            .open(&rig.transcript)
+            .unwrap(),
+        format!(
+            "{}{}",
+            row(
+                json!({"type":"response_item","payload":{"type":"message","role":"assistant",
+                "content":[{"type":"output_text","text":ANSWER}]}})
+            ),
+            row(json!({"type":"event_msg","payload":{"type":"task_complete",
+                "turn_id":"native-turn","last_agent_message":ANSWER}}))
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(90), bridge)
+        .await
+        .unwrap_or_else(|_| panic!("the joined turn's bridge never ended: {}", rig.trace.text()))
+        .unwrap();
+    worker.abort();
+    // No stale-resume reset, no second attempt and no empty-answer notice.
+    assert_eq!(session().await, before, "{}", rig.trace.text());
+    assert_eq!(events(&rig.renderer), ["paste", "Enter"]);
+    let written = rig.mock.written_texts();
+    let answers = written.iter().filter(|text| text.contains(ANSWER)).count();
+    assert_eq!(answers, 1, "{written:?}");
+    assert!(
+        !rig.trace
+            .text()
+            .contains("auto-retrying with fresh session"),
+        "{}",
+        rig.trace.text()
+    );
+    assert_eq!(
+        origin_receipts(&pool, "codex-native-origin").await,
+        ["completed"]
+    );
     drop(rig);
     pool.close().await;
     db.drop().await;

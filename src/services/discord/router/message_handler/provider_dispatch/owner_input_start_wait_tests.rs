@@ -76,52 +76,17 @@ impl Orphan {
         }
     }
 
-    /// A live Bound execution holds an unsettled input in this already running owner.
-    pub(crate) async fn install_bound(
-        shared: &Shared,
-        channel: ChannelId,
-        host: herdr::HerdrRig,
-    ) -> (Self, InjectedPresenceGuard) {
-        let root = crate::services::discord::runtime_store::runtime_root().unwrap();
-        let mut orphan =
-            Self::with_host(&root, channel.get(), shared.pg_pool.as_ref().unwrap(), host);
-        let (token, nonce) = (shared.token_hash.clone(), orphan.nonce.clone());
-        orphan.leave(&root, ("herdr", &token, &nonce));
-        orphan.seed(&MATCH).await;
-        orphan.mark("spawn_nonce", &nonce);
-        let session = InjectedPresenceGuard::set(HostSessionRef::tmux(&orphan.owner), Missing);
-        native_prepare::BootInputs::prepare_off_worker(root, shared.restart.current_generation)
-            .await
-            .unwrap()
-            .restore(shared)
-            .await
-            .unwrap();
-        assert!(!native_prepare::boot_ready(shared, channel).await);
-        (orphan, session)
-    }
-
-    pub(crate) fn lose_pane(&self) {
-        self.rig.show_panes(&[]);
-    }
-
-    pub(crate) fn exit_provider(&self) {
-        self.rig.exists(herdr::PROVIDER, false);
-    }
-
-    pub(crate) async fn assert_bound(&self) {
+    /// The earlier execution keeps its Bound row and its input stays unsettled: the gate opened on
+    /// a read, not on a settlement it wrote.
+    async fn assert_unsettled_bound(&self) {
         let rows::HostedLookup::Found(row) = self.lookup().await else {
             panic!("lost earlier row")
         };
         assert!(matches!(row.record, rows::HostedRecord::Known(ref stored)
             if stored.state == HostedState::Bound && stored.execution_nonce == self.nonce));
         let (ns, ticket) = &self.records[0];
-        assert!(
-            !self
-                .history
-                .native_settlement(ns, ticket)
-                .unwrap()
-                .cleanup_complete
-        );
+        let saved = self.history.native_settlement(ns, ticket).unwrap();
+        assert!(saved.outcome.is_none() && !saved.cleanup_complete);
     }
 
     /// An attempt `nonce`'s execution on `host` took under `token` and left with no outcome.
@@ -294,25 +259,15 @@ impl Orphan {
         next
     }
 
-    /// Whether a machine start may take its turn (`Wait::Go`); a boot hold watches the gate. Every
-    /// record stays unproven either way.
+    /// Whether the channel's boot gate reads open over these records; every record stays unproven
+    /// either way.
     async fn starts(&self, shared: &Shared) -> bool {
-        use super::super::{Wait, start_waits};
-        let named = format!("orphan-{}", self.channel);
-        let context =
-            json!({"origin":"headless","channel_name_hint":named,"synthetic_label":named});
-        let wait = start_waits(shared, ChannelId::new(self.channel), &context).await;
+        let ready = native_prepare::boot_ready(shared, ChannelId::new(self.channel)).await;
         for (namespace, ticket) in &self.records {
             let saved = self.history.native_settlement(namespace, ticket).unwrap();
             assert!(saved.outcome.is_none() && !saved.cleanup_complete);
         }
-        match wait {
-            Wait::Go => true,
-            Wait::Watch(Screen::Unknown, _) => false,
-            Wait::Watch(cause, _) => panic!("unexpected boot hold: {cause:?}"),
-            Wait::Event(cause) => panic!("boot hold has no probe: {cause:?}"),
-            Wait::Reject(reason) => panic!("rejected: {reason}"),
-        }
+        ready
     }
 }
 
@@ -347,7 +302,7 @@ async fn on_each(
     db.drop().await;
 }
 
-/// An earlier execution that ended no longer holds its channel's machine start.
+/// An earlier execution that ended no longer holds its channel's boot gate.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_ended_executions_unsettled_record_lets_the_machine_start_go_pg() {
     let returned = Row::Returned {
@@ -366,6 +321,51 @@ async fn an_ended_executions_unsettled_record_lets_the_machine_start_go_pg() {
         ("tmux", Row::Absent, Missing, "none"),
     ];
     on_each(850_001, true, &cases).await;
+}
+
+/// The operational hold: an earlier attempt's input left unsettled on a Herdr execution that still
+/// runs. Only Herdr's own report that its agent is between turns opens the gate, and the owner's
+/// recovery then wakes the channel's drive; a working agent keeps both closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_herdr_pane_between_turns_opens_the_boot_gate_and_recovery_wakes_pg() {
+    use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let root = guard.path().join("runtime");
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut orphan = Orphan::new(&root, 850_101, &pool);
+    let (token, nonce) = (orphan.token.clone(), orphan.nonce.clone());
+    orphan.leave(&root, ("herdr", &token, &nonce));
+    let _registry = orphan.rig.registry_on_this_thread();
+    let _session = InjectedPresenceGuard::set(HostSessionRef::tmux(&orphan.owner), Present);
+    orphan.seed(&MATCH).await;
+    orphan.mark("spawn_nonce", &nonce);
+    let shared = orphan.boot(&root).await;
+    let channel = ChannelId::new(orphan.channel);
+    let wakes = std::sync::Arc::new(AtomicUsize::new(0));
+    let counted = wakes.clone();
+    set_owner_wake_for_tests(
+        channel,
+        Some(std::sync::Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        })),
+    );
+    for (status, open) in [("working", false), ("done", true), ("idle", true)] {
+        orphan.rig.show_panes_as(&[herdr::PANE], status);
+        assert_eq!(orphan.starts(&shared).await, open, "{status}");
+        let before = wakes.load(Ordering::SeqCst);
+        super::super::recover(&shared, channel).await;
+        let woke = wakes.load(Ordering::SeqCst) > before;
+        assert_eq!(
+            woke, open,
+            "{status}: recovery wakes the drive only through an open gate"
+        );
+    }
+    orphan.assert_unsettled_bound().await;
+    set_owner_wake_for_tests(channel, None);
+    pool.close().await;
+    db.drop().await;
 }
 
 #[derive(Clone, Default)]

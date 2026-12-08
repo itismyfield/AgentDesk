@@ -135,6 +135,18 @@ pub(in crate::services::discord) async fn owner_start_takes_channel(
     admission::Standing::of(metadata, label, true) == admission::Standing::Channel
 }
 
+/// Whether a kept start is a fresh routine, which opens a session of its own and so never joins the
+/// channel's running turn; read from its metadata as its headless start reads it.
+#[cfg(unix)]
+pub(in crate::services::discord) fn owner_start_fresh(context: &serde_json::Value) -> bool {
+    let scheduled = context["origin"] == "scheduled" && context["metadata"].is_null();
+    let metadata = match scheduled {
+        true => Some(context),
+        false => Some(&context["metadata"]).filter(|metadata| !metadata.is_null()),
+    };
+    fresh_routine_turn(metadata)
+}
+
 /// A start whose pane its channel's name gives, while the lookup of that name failed.
 #[derive(Debug)]
 pub(in crate::services::discord) struct Unnamed;

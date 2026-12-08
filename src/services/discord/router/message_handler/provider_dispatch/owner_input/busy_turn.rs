@@ -1,6 +1,7 @@
 use super::*;
 
-/// Uses the running turn's writer only when the selected session belongs to this channel.
+/// Uses the running turn's writer only when the selected session belongs to this channel. A
+/// restart's greeting and a fresh routine open their own session, so they never join a running one.
 pub(super) async fn can_join(
     mailbox: &ChannelMailboxHandle,
     (provider, channel): (&ProviderKind, u64),
@@ -9,6 +10,11 @@ pub(super) async fn can_join(
 ) -> Result<bool, crate::services::turn_orchestrator::MailboxUnreachable> {
     use crate::services::discord::inflight::{TurnSource, load_inflight_state_read_only};
     use crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest;
+    if let Some(context) = context
+        && opens_own_session(context)
+    {
+        return Ok(false);
+    }
     if let (Some(shared), Some(context)) = (shared, context)
         && !super::super::super::headless_turn::owner_start_takes_channel(shared, context).await
     {
@@ -22,6 +28,12 @@ pub(super) async fn can_join(
             row.turn_source != TurnSource::Managed && row.tmux_session_name.is_some()
         }) && !holds_rest(provider, channel),
     )
+}
+
+/// A restart's greeting or a fresh routine: an input whose turn is a new session of its own.
+pub(super) fn opens_own_session(context: &Value) -> bool {
+    InputOrigin::from_context(Some(context)) == InputOrigin::RestartSeed
+        || super::super::super::headless_turn::owner_start_fresh(context)
 }
 
 pub(super) fn build<'a>(

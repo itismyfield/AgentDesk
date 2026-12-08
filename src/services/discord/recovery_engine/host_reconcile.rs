@@ -140,6 +140,8 @@ pub(in crate::services::discord) async fn earlier_execution(
                 match (stored_ended(stored).await, stored.state) {
                     (true, HostedState::Retired) => return Ended,
                     (true, _) => {}
+                    // The same execution still runs but sits between turns: the earlier turn is over.
+                    (false, HostedState::Bound) if stored_idle(stored).await => return Ended,
                     (false, _) => return Held,
                 }
             }
@@ -160,6 +162,19 @@ pub(in crate::services::discord) async fn earlier_execution(
         _ if row_gone => RowGone,
         _ => Held,
     }
+}
+
+/// Whether the stored Bound execution still runs on its pane and Herdr reports that pane's agent
+/// as between turns; read from Herdr's structured pane state only, never from the screen.
+async fn stored_idle(stored: &HostedExecution) -> bool {
+    let Some(reader) = SocketHerdrReader::of(stored) else {
+        return false;
+    };
+    let record = HostedRecord::Known(stored.clone());
+    let read = tokio::task::spawn_blocking(move || {
+        reconcile_record(&record, &reader).admits_reconnect() && reader.agent_idle()
+    });
+    read.await.unwrap_or(false)
 }
 
 /// Whether the stored execution reads as over where it ran, its provider's process too. Endpoints

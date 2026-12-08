@@ -158,6 +158,25 @@ pub(crate) fn snapshot_observation(
     }
 }
 
+/// The `agent_status` a protocol-matching snapshot reports for `pane_id`; `None` when the reply,
+/// its protocol or the pane gives no status.
+pub(crate) fn snapshot_agent_status(
+    call: &HerdrCall,
+    outcome: HerdrOutcome,
+    pane_id: &str,
+) -> Option<String> {
+    match reply_result(call, outcome) {
+        Ok(HerdrResult::SessionSnapshot { snapshot }) if snapshot.protocol == HERDR_PROTOCOL => {
+            let pane = snapshot
+                .panes
+                .into_iter()
+                .find(|pane| pane.pane_id == pane_id);
+            pane.and_then(|pane| pane.agent_status)
+        }
+        _ => None,
+    }
+}
+
 /// A protocol-matching snapshot that also lists its workspaces; anything less is no answer.
 pub(crate) fn labeled_snapshot(
     call: &HerdrCall,
