@@ -344,13 +344,17 @@ impl TurnFinalizer {
         history: crate::services::tui_input::human_frame::history::v2::Registry,
         shared: Arc<SharedData>,
     ) -> Result<bool, String> {
+        let started = Instant::now();
+        let key = work.primary_key();
         let settlement = contain_panic(work.prepare_notice(&history, &shared)).await??;
+        let prepared = Instant::now();
         super::terminal_handler::native_supply::native_completion::record_live(
             &shared,
             &settlement,
             &work,
         )
         .await;
+        let recorded = Instant::now();
         let (ack, result) = oneshot::channel();
         self.tx
             .send(FinalizeMsg::Native {
@@ -360,9 +364,22 @@ impl TurnFinalizer {
                 ack,
             })
             .map_err(|_| "native finalizer unavailable")?;
-        result
+        let result = result
             .await
-            .map_err(|_| "native finalizer reply unavailable")?
+            .map_err(|_| "native finalizer reply unavailable")?;
+        if let Some(key) = key
+            && started.elapsed() >= std::time::Duration::from_secs(5)
+        {
+            tracing::info!(
+                channel_id = key.channel_id.get(),
+                user_msg_id = key.user_msg_id,
+                prepare_ms = (prepared - started).as_millis() as u64,
+                records_ms = (recorded - prepared).as_millis() as u64,
+                cleanup_ms = recorded.elapsed().as_millis() as u64,
+                "[native] turn completion delayed"
+            );
+        }
+        result
     }
 }
 
