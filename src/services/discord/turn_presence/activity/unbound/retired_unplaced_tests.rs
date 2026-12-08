@@ -112,7 +112,8 @@ async fn unplaced_pending_or_foreign_owner_or_inflight_still_holds_pg() {
 }
 
 // A Herdr channel's disconnected Legacy history is no session beside unrelated orphan tmux; its
-// own candidate live in tmux still holds, and a local history keeps same-provider orphans held.
+// own candidate live in tmux or an unread listing still holds, and a local history keeps
+// same-provider orphans held.
 #[test]
 fn historical_absence_ignores_unrelated_orphan_tmux() {
     let name = ProviderKind::Claude.build_tmux_session_name("s0u-host");
@@ -135,6 +136,16 @@ fn historical_absence_ignores_unrelated_orphan_tmux() {
     }
     let own = decide(Scope::HerdrHistorical, &name);
     assert_eq!(own, Verdict::Hold("watcher_unbound"));
+    // A failed tmux listing cannot show its own candidate gone.
+    let failed = Inventory::ProbeFailed("tmux timed out".into());
+    let host = HostScope {
+        channel: CHANNEL,
+        provider: ProviderKind::Claude,
+        name: name.clone(),
+        result: Scope::HerdrHistorical,
+    };
+    let unread = decide_unbound(names.clone(), host, &failed, &BTreeMap::new());
+    assert_eq!(unread, Verdict::Hold("probe_failed"));
     let local = |orphan| decide(Scope::HistoricalInventory, orphan);
     assert_eq!(local(&codex), Verdict::Absent(Absence::LocalInventory));
     assert_eq!(local(&claude), Verdict::Hold("owner_unresolved"));
