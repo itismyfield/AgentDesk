@@ -6,6 +6,7 @@ use poise::serenity_prelude::{ChannelId, MessageId};
 use tokio::sync::OwnedMutexGuard;
 
 use super::super::super::{SharedData, inflight};
+use super::clear_audit::ClearAudit;
 use super::clear_report::ExecutionCleanup;
 use super::{ClearReport, native};
 use crate::db::dispatched_session_canonical_identity::{
@@ -24,6 +25,7 @@ pub(super) async fn clear(
     channel: ChannelId,
     guard: Option<&OwnedMutexGuard<()>>,
     report: &mut ClearReport,
+    audit: Option<&mut ClearAudit<'_>>,
 ) -> bool {
     // A thread's execution runs on its parent's endpoint.
     use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
@@ -70,6 +72,11 @@ pub(super) async fn clear(
             _ => return false,
         }
     };
+    if let Some(audit) = audit {
+        audit
+            .checkpoint_hosted(row.session_id(), row.session_key())
+            .await;
+    }
     if let Some(candidate) = candidate.as_ref() {
         root_replaced::remember_candidate(candidate);
     }
