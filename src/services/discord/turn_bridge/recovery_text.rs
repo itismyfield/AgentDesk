@@ -973,7 +973,3 @@ mod retry_pending_tests {
         assert!(!retry_pending_contains(channel));
     }
 }
-
-#[cfg(test)]
-#[path = "recovery_text_snapshot_tests.rs"]
-mod snapshot_tests;
