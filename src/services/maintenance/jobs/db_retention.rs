@@ -152,7 +152,7 @@ pub async fn db_retention_job(pool: &PgPool, dry_run: bool) -> Result<RetentionR
 /// foreground headroom so it never queues ahead of turn work in a saturated pool.
 async fn yield_to_foreground(pool: &PgPool) {
     for _ in 0..30 {
-        if !crate::db::postgres::background_should_yield(pool) {
+        if !crate::db::postgres::pressure_snapshot(pool).should_yield() {
             return;
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;

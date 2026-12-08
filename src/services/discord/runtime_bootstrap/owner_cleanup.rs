@@ -38,7 +38,7 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
                 publish_routing_owner(&shared, &provider).await;
                 let busy = !running.lock().unwrap_or_else(|p| p.into_inner()).is_empty();
                 let control = control_due(&mut idle, busy, || {
-                    crate::db::postgres::background_should_yield(&pool)
+                    crate::db::postgres::pressure_snapshot(&pool).should_yield()
                 });
                 if control
                     && let Err(error) = cleanup::advance_pending(&pool, provider.as_str())
