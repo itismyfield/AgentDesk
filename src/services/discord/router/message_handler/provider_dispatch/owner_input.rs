@@ -868,8 +868,7 @@ fn named_wait(shared: &Shared, channel: ChannelId, context: &Value) -> Wait {
     Wait::Watch(Screen::Unknown, Box::new(read))
 }
 
-/// A start's read of its own pane: a running or unreadable native turn holds it with a watch of
-/// that pane; an idle or gone pane lets it go on.
+/// A start watches a verified running turn or a pane whose identity cannot be verified.
 fn native_wait(provider: &ProviderKind, target: NativeTarget) -> Wait {
     let provider = provider.clone();
     let read = move || native_read(&provider, &target);
@@ -888,7 +887,7 @@ struct NativeTarget {
 }
 
 /// One read of a start's pane: gone (dead, absent or another account's), a running native turn, an
-/// idle one, or unknown when the pane or its transcript cannot be read.
+/// available one, or unknown when the pane or its transcript identity cannot be verified.
 fn native_read(provider: &ProviderKind, target: &NativeTarget) -> Screen {
     use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
     match crate::services::platform::tmux::pane_liveness(&target.tmux) {
@@ -909,9 +908,8 @@ fn native_read(provider: &ProviderKind, target: &NativeTarget) -> Screen {
         return Screen::Unknown;
     };
     match observe_claude_jsonl_turn_state(&path) {
-        TuiTurnState::Idle => Screen::Ready,
+        TuiTurnState::Idle | TuiTurnState::Unknown => Screen::Ready,
         TuiTurnState::Streaming | TuiTurnState::UserSubmitted => Screen::ActiveTurn,
-        TuiTurnState::Unknown => Screen::Unknown,
     }
 }
 
@@ -1222,8 +1220,7 @@ pub(super) fn execute_owned(
         ..turn
     };
     let session = turn.tmux_session_name.unwrap_or_default();
-    // A start never joins a running or unreadable native turn: read once before it registers, it
-    // waits unsent with a watch of that pane.
+    // Read before registration so a verified active turn or unresolved pane can be watched.
     let synthetic = !origin.joins_running_turn()
         && matches!(turn.host, TurnHost::Tmux)
         && matches!(turn.provider, ProviderKind::Claude | ProviderKind::Codex);

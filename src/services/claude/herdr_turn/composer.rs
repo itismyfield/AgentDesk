@@ -164,14 +164,21 @@ pub fn run_ready(
     )
 }
 
+pub(super) enum InputBlock {
+    Dialog,
+    DraftOrModal,
+}
+
 /// A visible draft or dialog owns the composer until it is cleared.
-pub(super) fn input_blocked(pane: &str) -> bool {
-    dialog_open(pane)
-        || matches!(
-            composer_owner(pane),
-            ComposerOwner::Person | ComposerOwner::AgentDesk
-        )
-        || crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(pane)
+pub(super) fn input_block(pane: &str) -> Option<InputBlock> {
+    if dialog_open(pane) {
+        return Some(InputBlock::Dialog);
+    }
+    (matches!(
+        composer_owner(pane),
+        ComposerOwner::Person | ComposerOwner::AgentDesk
+    ) || crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(pane))
+    .then_some(InputBlock::DraftOrModal)
 }
 
 /// Readiness comes from the current source; the capture only protects a person's composer.
@@ -196,14 +203,9 @@ pub(crate) fn when_idle(
                 return ControlFlow::Continue(());
             }
             first = false;
-            if let Some(pane) = capture() {
-                if dialog_open(&pane) {
-                    dialog.set(true);
-                    return ControlFlow::Break(None);
-                }
-                if input_blocked(&pane) {
-                    return ControlFlow::Break(None);
-                }
+            if let Some(block) = capture().as_deref().and_then(input_block) {
+                dialog.set(matches!(block, InputBlock::Dialog));
+                return ControlFlow::Break(None);
             }
             let Some(proof) = proof else {
                 return ControlFlow::Continue(());

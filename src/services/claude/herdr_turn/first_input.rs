@@ -403,7 +403,8 @@ fn write(
                         && !pane
                             .capture_ansi(-80)
                             .as_deref()
-                            .is_some_and(composer::input_blocked)
+                            .and_then(composer::input_block)
+                            .is_some()
                     {
                         Screen::Ready
                     } else {

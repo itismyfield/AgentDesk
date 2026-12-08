@@ -1269,6 +1269,39 @@ fn idle_observer_with_mismatched_restored_binding(stale_exists: bool) {
     assert!(matches!(rig.bind(), TurnBind::Settled(_)));
 }
 
+#[test]
+fn tmux_owned_start_delivers_after_permission_mode() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let session = uuid::Uuid::new_v4().to_string();
+    let transcript = format!(
+        "{}\n",
+        json!({"type":"permission-mode","permissionMode":"bypassPermissions","sessionId":session})
+    );
+    let rig = rig(
+        "oi-idle-permission",
+        7_272_693,
+        "normal",
+        view("", false),
+        &transcript,
+    );
+    rehydrate(&rig, &session);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let (drive, inbox) = rig.drive();
+    rig.wake(&drive);
+    let front = crate::test_support::wait::recv_within(&inbox, WAIT_CAP);
+    let mut answering = answers(&rig);
+    let at = (session.as_str(), elsewhere.path());
+    let (result, sent) = idle_turn(&rig, at, answering.token(), front, |_| None);
+    answering.finish();
+    crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&rig.name);
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(enters(&rig.renderer), 1);
+    assert!(sent.iter().any(|message| matches!(message,
+        StreamMessage::Text { content } if content.contains("answer 1"))));
+    assert!(matches!(rig.bind(), TurnBind::Settled(_)));
+}
+
 fn admit_second_question(rig: &Rig) {
     let second: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
         "message_id":rig.original.message_id + 1,"channel_id":rig.channel,
