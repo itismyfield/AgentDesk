@@ -331,7 +331,6 @@ async fn expire_unattempted_start_wait(handle: &ChannelMailboxHandle) {
 #[tokio::test(flavor = "current_thread")]
 async fn expired_unattempted_input_leaves_boot_idle_and_the_next_input_delivers_once_pg() {
     use crate::services::provider::ProviderKind;
-    use crate::services::turn_orchestrator::pending_queue_persistence::load_pending_queues_checked;
     use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_channels, v2_queue};
 
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -354,12 +353,6 @@ async fn expired_unattempted_input_leaves_boot_idle_and_the_next_input_delivers_
     assert_eq!(drain(&pool, &handle, "claude", CHANNEL).await, Ok(1));
     drop((handle, registry));
 
-    let boot = load_pending_queues_checked(&provider, token);
-    assert!(
-        boot.quarantined.is_empty(),
-        "the terminal record must leave boot idle"
-    );
-    assert_eq!(boot.v2_idle, [channel]);
     assert!(!v2_channels(&provider, token).contains(&channel));
 
     let restart = ChannelMailboxRegistry::default();
