@@ -424,6 +424,8 @@ async fn fresh_input_after_halt(explicit_clear: bool) {
             (fresh_path.clone(), held_fresh.clone()),
         ];
         let mut losses = paths.into_iter().take(if rehalt { 2 } else { 1 });
+        let evidence_checked = Arc::new(tokio::sync::Notify::new());
+        let checked = evidence_checked.clone();
         log.on_step(move |line| {
             // Unlink after the verified identity check, before the actor opens the transcript.
             if line.contains("stage=\"resume\" status=\"start\"")
@@ -431,11 +433,22 @@ async fn fresh_input_after_halt(explicit_clear: bool) {
             {
                 std::fs::rename(path, held).unwrap();
             }
+            if explicit_clear
+                && (line.contains("missing-source retry remains parked")
+                    || line.contains("missing-source evidence changed; recovering"))
+            {
+                checked.notify_waiters();
+            }
         });
         let _tracing = tracing::subscriber::set_default(
             tracing_subscriber::fmt()
                 .without_time()
                 .with_ansi(false)
+                .with_max_level(if explicit_clear {
+                    tracing::Level::TRACE
+                } else {
+                    tracing::Level::INFO
+                })
                 .with_writer(log.clone())
                 .finish(),
         );
@@ -469,6 +482,18 @@ async fn fresh_input_after_halt(explicit_clear: bool) {
         until(|| log.count("writer stopped and stays stopped") == 1).await;
         assert!(!host::channel_accepts(channel));
         let first_actor = readiness.submission(channel).unwrap();
+        let assert_waiting_for_binding = || {
+            assert!(
+                !host::channel_accepts(channel)
+                    && readiness
+                        .submission(channel)
+                        .is_some_and(|actor| first_actor.same_run(&actor))
+                    && log.count("missing-source evidence changed; recovering") == 0
+                    && log.count("stage=\"hosted\" status=\"start\"") == 1,
+                "the missing writer spent its retry before the successor bound a source\n{}",
+                log.contents()
+            );
+        };
         if explicit_clear {
             let discord_channel = serenity::ChannelId::new(channel);
             await_within(
@@ -493,14 +518,9 @@ async fn fresh_input_after_halt(explicit_clear: bool) {
                 (absent.activity, absent.reason),
                 (Activity::Idle, "no_session")
             );
-            let restarted =
-                until(|| !first_actor.same_run(&readiness.submission(channel).unwrap()));
-            assert!(
-                tokio::time::timeout(Duration::from_secs(5), restarted)
-                    .await
-                    .is_err(),
-                "the missing writer spent its retry before the successor bound a source"
-            );
+            assert_waiting_for_binding();
+            await_within(evidence_checked.notified(), WAIT_CAP).await;
+            assert_waiting_for_binding();
         } else {
             launch::target_missing(&fixture, true);
         }
@@ -534,7 +554,12 @@ async fn fresh_input_after_halt(explicit_clear: bool) {
                 vec![launch::instruction(channel + 101, launch::Q1)],
             )
             .await;
-            assert!(launch::kickoff(&fixture, &api).await);
+            assert!(
+                await_within(launch::kickoff(&fixture, &api), WAIT_CAP).await,
+                "fresh queued turn did not start\ntmux: {:?}\n{}",
+                fixture.fake.take_calls(),
+                log.contents()
+            );
             let turn = fixture.turn_failure_guard().await;
             let token = fixture
                 .shared
@@ -546,6 +571,12 @@ async fn fresh_input_after_halt(explicit_clear: bool) {
             let fresh =
                 launch::wait_context_after(&fixture, &fixture.context.execution_nonce).await;
             assert_eq!(fresh.launch_mode, "fresh");
+            if explicit_clear {
+                // Let the writer evaluate the live pane before sending its SessionStart hook.
+                assert_waiting_for_binding();
+                await_within(evidence_checked.notified(), WAIT_CAP).await;
+                assert_waiting_for_binding();
+            }
             let path = launch::publish_named_source(&fixture, &fresh, NEW_NATIVE_ID);
             if rehalt {
                 until(|| log.count("writer stopped and stays stopped") == 2).await;
