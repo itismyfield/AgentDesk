@@ -1289,11 +1289,17 @@ fn idle_observer_with_mismatched_restored_binding(stale_exists: bool) {
 
 #[test]
 fn tmux_owned_start_delivers_after_permission_mode() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let home = root.path().join("claude-home");
+    let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "CLAUDE_CONFIG_DIR",
+        &home,
+    );
     let session = uuid::Uuid::new_v4().to_string();
     let transcript = format!(
-        "{IDLE}{}\n",
-        json!({"type":"permission-mode","permissionMode":"bypassPermissions","sessionId":session})
+        "{IDLE}{}\n{}\n",
+        json!({"type":"mode","mode":"default","sessionId":session}),
+        json!({"type":"permission-mode","permissionMode":"default","sessionId":session})
     );
     let rig = rig(
         "oi-idle-permission",
@@ -1302,13 +1308,35 @@ fn tmux_owned_start_delivers_after_permission_mode() {
         view("", false),
         &transcript,
     );
+    let workspace = tempfile::tempdir().unwrap();
+    let path = crate::services::claude_tui::transcript_tail::claude_transcript_path(
+        workspace.path(),
+        &session,
+        Some(&home),
+    )
+    .unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, &transcript).unwrap();
+    fs::remove_file(rig.transcript()).unwrap();
+    std::os::unix::fs::symlink(&path, rig.transcript()).unwrap();
     rehydrate(&rig, &session);
-    let elsewhere = tempfile::tempdir().unwrap();
+    let mut binding =
+        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&rig.name).unwrap();
+    binding.output_path = path.display().to_string();
+    register_tmux_runtime_binding(&rig.name, binding);
+    crate::services::claude_tui::readiness::test_support::pre_source(&rig.name, &path);
+    use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
+    assert_eq!(
+        observe_claude_jsonl_turn_state(&path),
+        TuiTurnState::Unknown
+    );
+    assert!(crate::services::claude_tui::readiness::observe(&rig.name, Some(&path)).is_some());
+
     let (drive, inbox) = rig.drive();
     rig.wake(&drive);
     let front = crate::test_support::wait::recv_within(&inbox, WAIT_CAP);
     let mut answering = answers(&rig);
-    let at = (session.as_str(), elsewhere.path());
+    let at = (session.as_str(), workspace.path());
     let (result, sent) = start_tmux_turn(
         &rig,
         at,
