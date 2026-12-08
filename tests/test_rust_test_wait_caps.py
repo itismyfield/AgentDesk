@@ -250,6 +250,48 @@ class UnboundedWaitCheckTest(unittest.TestCase):
         self.assertIn("unbounded wait allowlist: src/added_tests.rs waits without a cap but is not listed; "
                       "the first allowlist names exactly the files that wait without one", found)
 
+    def test_rows_in_their_own_files_drop_on_two_branches_without_a_merge_conflict(self):
+        entries = self.repo / "scripts/ci/test_wait_allowlist.d"
+        entries.mkdir()
+        self.allowlist.write_text("src/lib.rs\ntests/smoke.rs\n", encoding="utf-8")
+        for rel in ("src/joins_tests.rs", "src/recv_tests.rs"):
+            (entries / (rel.replace("/", "__") + ".txt")).write_text(rel + "\n", encoding="utf-8")
+        git(self.repo, "init", "-q", "-b", "main")
+        commit = lambda message: (git(self.repo, "add", "-A"),
+                                  git(self.repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", message))
+        commit("base with two rows in their own files")
+        base = git(self.repo, "rev-parse", "HEAD").strip()
+        self.assertEqual(rts.check_findings(self.repo, "HEAD")[1], [])
+        for branch, rel, capped in (("a", "src/joins_tests.rs", JOINS.replace(".join().unwrap()", ".is_finished()")),
+                                    ("b", "src/recv_tests.rs", RECVS.replace("rx.recv()", "rx.try_recv()"))):
+            git(self.repo, "checkout", "-q", "-b", branch, base)
+            (self.repo / rel).write_text(capped, encoding="utf-8")
+            (entries / (rel.replace("/", "__") + ".txt")).unlink()
+            commit(f"cap {rel}")
+        merged = subprocess.run(["git", "-C", str(self.repo), "merge-tree", "--write-tree", "a", "b"],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(merged.returncode, 0, merged.stdout)
+        tree = merged.stdout.split()[0]
+        head = git(self.repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit-tree", tree, "-p", "a", "-p", "b",
+                   "-m", "synthetic merge").strip()
+        git(self.repo, "checkout", "-q", "--detach", head)
+        self.assertEqual(rts.check_findings(self.repo, base)[1], [])
+        # A row the base never had stays new, in its own file as in the list.
+        (self.repo / "src/lib.rs").write_text(LIB + "#[cfg(test)]\nmod late_tests;\n", encoding="utf-8")
+        (self.repo / "src/late_tests.rs").write_text(JOINS, encoding="utf-8")
+        entries.mkdir(exist_ok=True)  # the merge removed both files, so git dropped the empty directory
+        (entries / "src__late_tests.rs.txt").write_text("src/late_tests.rs\n", encoding="utf-8")
+        found = rts.check_findings(self.repo, base)[1]
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("src/late_tests.rs is new against the base allowlist", found[0])
+        # A row in both places, or a file not named after its path, is malformed.
+        (entries / "src__lib.rs.txt").write_text("src/lib.rs\n", encoding="utf-8")
+        (entries / "misnamed.txt").write_text("tests/smoke.rs\n", encoding="utf-8")
+        problems = rts.wait_allowlist(self.repo)[1]
+        self.assertEqual(len(problems), 3, problems)
+        self.assertTrue(any("duplicate entry src/lib.rs" in p for p in problems), problems)
+        self.assertTrue(any("misnamed.txt must hold exactly one path" in p for p in problems), problems)
+
     def test_the_tree_passes_against_its_allowlist(self):
         try:
             base = git(ROOT, "merge-base", "HEAD", "origin/main").strip()
