@@ -31,6 +31,12 @@ fn herdr_delivery_sends_once_for_both_providers() {
             runtime.block_on(case.delivery("/stop")),
             HerdrDelivery::Sent
         );
+        // A confirmed Claude Escape is what lets the reader end a turn it met unanswered.
+        let state = case.token.herdr_interrupt_state().unwrap();
+        assert_eq!(
+            state.stop_sent.get().is_some(),
+            matches!(case.provider, ProviderKind::Claude)
+        );
         let next = runtime.block_on(interrupt_herdr(
             case.shared.pg_pool.as_ref().unwrap(),
             &case.token,

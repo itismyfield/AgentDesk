@@ -9,6 +9,8 @@ use crate::services::session_host::HerdrTarget;
 
 const ATTEMPTS: u32 = 10;
 const PAUSE: Duration = Duration::from_millis(500);
+const SETTLE_LOOKS: u32 = 3;
+const SETTLE: Duration = Duration::from_millis(100);
 
 /// The composer a cleanup reads and clears.
 pub trait Composer {
@@ -39,7 +41,15 @@ pub fn clear_if_sent(sent: &str, composer: &dyn Composer) -> Restored {
     match held_read(&capture) {
         HeldRead::Empty => Restored::Empty,
         HeldRead::Text(Some(body)) if normalized(&body) == normalized(sent) => {
-            let empty = || composer.capture().map(|c| held_read(&c)) == Some(HeldRead::Empty);
+            // The pane may show the keys a moment late; a few short looks settle it.
+            let empty = || {
+                (0..SETTLE_LOOKS).any(|look| {
+                    if look > 0 {
+                        std::thread::sleep(SETTLE);
+                    }
+                    composer.capture().map(|c| held_read(&c)) == Some(HeldRead::Empty)
+                })
+            };
             match composer.clear(body.chars().count()) && empty() {
                 true => Restored::Cleared,
                 false => Restored::Uncleared,

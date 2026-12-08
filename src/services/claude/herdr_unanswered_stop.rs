@@ -156,36 +156,93 @@ fn file_identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
     }
 }
 
+/// The settlement kept beside the session files, so a restarted daemon still reads it.
+fn record_file(key: &std::path::Path) -> std::path::PathBuf {
+    use sha2::{Digest, Sha256};
+    let digest = format!("{:x}", Sha256::digest(key.as_os_str().as_encoded_bytes()));
+    let dir = crate::services::tmux_common::agentdesk_temp_dir();
+    std::path::Path::new(&dir).join(format!("claude-unanswered-stop-{}.json", &digest[..32]))
+}
+
+fn store(key: &std::path::Path, (file, end): Settled) {
+    let body = serde_json::json!({"path": key, "dev": file.0, "ino": file.1, "end": end});
+    let record = record_file(key);
+    let written = crate::domain::atomic_write::prepare(&record, &body.to_string())
+        .and_then(|prepared| prepared.publish());
+    if let Err(failure) = written {
+        tracing::warn!(path = %record.display(), error = %failure.error, "unanswered stop settlement not kept on disk");
+    }
+}
+
+fn load(key: &std::path::Path) -> Option<Settled> {
+    let text = std::fs::read_to_string(record_file(key)).ok()?;
+    let body: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let field = |name: &str| body.get(name).and_then(serde_json::Value::as_u64);
+    if body.get("path").and_then(serde_json::Value::as_str) != key.to_str() {
+        return None;
+    }
+    Some(((field("dev")?, field("ino")?), field("end")?))
+}
+
+fn forget(key: &std::path::Path) {
+    settled_map().remove(key);
+    let _ = std::fs::remove_file(record_file(key));
+}
+
 /// Admission took a stop that met its turn unanswered: that turn ended at `end` of file `file`.
 pub fn record_settled(path: &std::path::Path, file: (u64, u64), end: u64) {
     let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    store(&key, (file, end));
     settled_map().insert(key, (file, end));
 }
 
+/// What the transcript holds after a settled stop's end.
+enum After {
+    Quiet,
+    /// A record not yet written whole: nothing is decided until it is.
+    Torn,
+    Turn,
+}
+
 /// The settled stop's end while the same file holds after it only records that start no turn;
-/// a prompt, reply or result after it ends the settlement for good.
+/// a completed prompt, reply or result after it ends the settlement for good.
 pub fn settled_end(path: &std::path::Path) -> Option<u64> {
     let key = std::fs::canonicalize(path).ok()?;
-    let (file, end) = *settled_map().get(&key)?;
-    let quiet = (|| {
+    let cached = settled_map().get(&key).copied();
+    let (file, end) = match cached {
+        Some(settled) => settled,
+        None => {
+            let settled = load(&key)?;
+            settled_map().insert(key.clone(), settled);
+            settled
+        }
+    };
+    let after = (|| {
         let mut opened = std::fs::File::open(&key).ok()?;
         let meta = opened.metadata().ok()?;
         if file_identity(&meta) != Some(file) || meta.len() < end {
-            return Some(false);
+            return Some(After::Turn);
         }
         opened.seek(SeekFrom::Start(end)).ok()?;
-        let mut after = String::new();
-        opened.read_to_string(&mut after).ok()?;
-        let mut lines = after.split_inclusive('\n');
-        Some(lines.all(|line| line.ends_with('\n') && !starts_turn(line)))
+        let mut after = Vec::new();
+        opened.read_to_end(&mut after).ok()?;
+        let mut torn = false;
+        for line in after.split_inclusive(|byte| *byte == b'\n') {
+            if line.last() != Some(&b'\n') {
+                torn = true;
+            } else if starts_turn(&String::from_utf8_lossy(line)) {
+                return Some(After::Turn);
+            }
+        }
+        Some(if torn { After::Torn } else { After::Quiet })
     })();
-    match quiet {
-        Some(true) => Some(end),
-        Some(false) => {
-            settled_map().remove(&key);
+    match after? {
+        After::Quiet => Some(end),
+        After::Torn => None,
+        After::Turn => {
+            forget(&key);
             None
         }
-        None => None,
     }
 }
 
