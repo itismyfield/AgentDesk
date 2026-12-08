@@ -211,7 +211,6 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "session_relay_sink/journal.rs": {"send_long_message*": 2},
     "session_relay_sink/short_controller.rs": {"deliver_turn_output*": 1},
     "session_relay_sink/task_notification_context.rs": {"send_long_message*": 1, "send_task_response_chunks_with_card_repair": 1},
-    "standby_relay.rs": {"deliver_turn_output*": 1, "replace_long_message*": 1, "send_long_message*": 2},
     "startup_reclaim.rs": {"edit_outbound_message": 1},
     "subagent_card.rs": {"edit_channel_message*": 1, "send_channel_message*": 1},
     "task_notification_delivery/response_chunks.rs": {"send_channel_message*": 2},
@@ -329,7 +328,6 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "session_relay_sink/journal.rs": ("W20b", "COV:W20"),
     "session_relay_sink/short_controller.rs": ("W20a", "COV:W20"),
     "session_relay_sink/task_notification_context.rs": ("W20d,W21", "COV:W20"),
-    "standby_relay.rs": ("W06", "CUT_D"),
     "startup_reclaim.rs": ("1-D-notice", "KEEP_NONBODY"),
     "subagent_card.rs": ("SUBAGENT-CARD", "KEEP_NONBODY"),
     "task_notification_delivery/response_chunks.rs": ("W21", "COV:W20"),
@@ -425,9 +423,6 @@ EXPECTED_GATES: dict[str, tuple[str, ...]] = {
         "task_response_claim_for_card:peek",
         "deliver_new_message_with_task_authority:claim",
         "deliver_new_message_with_task_authority:claim",
-    ),
-    "src/services/discord/standby_relay.rs": (
-        "run_standby_relay:claim",
     ),
     "src/services/discord/task_notification_delivery/response_chunks.rs": (
         "post_chunk:claim",
@@ -707,7 +702,7 @@ TRANSPORT_PROBES = {
     'O_REPOST_CREATED_ACK': {'id': 'O_REPOST_CREATED_ACK', 'path': 'src/services/discord/outbound/o_writer_repost_io.rs', 'entrypoint': 'create', 'op': 'POST', 'guard': 'O_CREATED_ACK_ONCE'},
 }
 
-CLAIM_PROBES = {'CLAIM_GATE_REASON': {'id': 'CLAIM_GATE_REASON', 'path': 'src/services/tui_o/cutover/channel_gate.rs', 'entrypoint': 'decide_with_snapshot', 'guard': 'CLAIM_REASON_AT_DECISION'}, 'CLAIM_ADOPTION_REASON': {'id': 'CLAIM_ADOPTION_REASON', 'path': 'src/services/tui_o/channel_policy/adoption.rs', 'entrypoint': 'claim_body_from', 'guard': 'CLAIM_REASON_UNDER_STATE_LOCK'}, 'CLAIM_SITE_NONE_HELD': {'id': 'CLAIM_SITE_NONE_HELD', 'path': 'src/services/tui_o/cutover/channel_gate.rs', 'entrypoint': 'claim_then_send_at/claim_then_send_held_at', 'consumer_path': 'src/services/discord/standby_relay.rs', 'consumer_function': 'run_standby_relay', 'site': 'W06', 'guard': 'SITE_NONE_HELD_INHERITED_ONLY'}}
+CLAIM_PROBES = {'CLAIM_GATE_REASON': {'id': 'CLAIM_GATE_REASON', 'path': 'src/services/tui_o/cutover/channel_gate.rs', 'entrypoint': 'decide_with_snapshot', 'guard': 'CLAIM_REASON_AT_DECISION'}, 'CLAIM_ADOPTION_REASON': {'id': 'CLAIM_ADOPTION_REASON', 'path': 'src/services/tui_o/channel_policy/adoption.rs', 'entrypoint': 'claim_body_from', 'guard': 'CLAIM_REASON_UNDER_STATE_LOCK'}, 'CLAIM_SITE_NONE_HELD': {'id': 'CLAIM_SITE_NONE_HELD', 'path': 'src/services/tui_o/cutover/channel_gate.rs', 'entrypoint': 'claim_then_send_at/claim_then_send_held_at', 'guard': 'SITE_NONE_HELD_INHERITED_ONLY'}}
 
 
 def _claim_guard_problems(root: Path) -> list[str]:
@@ -721,7 +716,7 @@ def _claim_guard_problems(root: Path) -> list[str]:
     classifier = _load_classifier()
     gate_path = "src/services/tui_o/cutover/channel_gate.rs"
     adoption_path = "src/services/tui_o/channel_policy/adoption.rs"
-    paths = {gate_path, adoption_path, "src/services/discord/standby_relay.rs"}
+    paths = {gate_path, adoption_path}
     texts = {path: classifier._production_text(root / path) if (root / path).is_file() else "" for path in paths}
 
     def body(path, name):
@@ -772,7 +767,6 @@ def _claim_guard_problems(root: Path) -> list[str]:
     scoped = scoped and "claim_then_send_held_at(site,claim,send).await?" in body(gate_path, "claim_then_send_at")
     legacy = body(gate_path, "claim_then_send_held")
     scoped = scoped and "reserve_body(claim)?" in legacy and "BodySend::Sent(send().await)" in legacy and "census_scope" not in legacy
-    scoped = scoped and "claim_then_send_at(BodySite::StandbyRelay,claim,send).await" in body("src/services/discord/standby_relay.rs", "run_standby_relay")
     scoped = scoped and not re.search(r"\b(?:tokio|task_supervisor|thread)\s*::\s*spawn|\bspawn_blocking\s*\(", texts[gate_path])
     if "CLAIM_SITE_NONE_HELD" in active and not scoped:
         problems.append("claim guard: site/None/held must preserve inherited metadata across the full transport")

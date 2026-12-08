@@ -744,14 +744,13 @@ fn row_custody(pair: &Pair) {
 }
 
 /// A's row as Legacy left it: a turn from the transcript's start that nothing clears.
-fn stale_row(leg: &Leg) -> crate::services::discord::inflight::InflightTurnState {
+fn stale_row(leg: &Leg) {
     let session = &leg.binding.expected_session_name;
     let mut row = inflight_with_identity_offset(leg.channel, session, 712, STARTED, Some(0));
     row.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
     row.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
     row.current_msg_id = 88012;
     crate::services::discord::inflight::save_inflight_state(&row).unwrap();
-    row
 }
 
 /// Legacy's sink handed the first turn's terminal frame again, as a recovered watcher would.
@@ -846,7 +845,7 @@ async fn row_over_a_dead_tail() {
     std::fs::write(&leg.binding.expected_rollout_path, first_turn(&leg.body)).unwrap();
     pair.read_legacy();
     let cursor = rehydrated(leg);
-    let row = stale_row(leg);
+    stale_row(leg);
     row_custody(&pair);
     let candidates =
         cutover::test_override::force_candidates(&[(A, RuntimeHandoffKind::ClaudeTui)]);
@@ -874,31 +873,6 @@ async fn row_over_a_dead_tail() {
         (0, 0),
         "the retried tail is posted by neither"
     );
-    let judged = cutover::claims_judged(A);
-    // Legacy's standby relay over the row reaches the body gate and stops there.
-    let (timeout, began) = (Duration::from_secs(60), tokio::time::Instant::now());
-    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    crate::services::discord::standby_relay::run_standby_relay(
-        Arc::new(poise::serenity_prelude::Http::new("")),
-        ChannelId::new(A),
-        None,
-        leg.binding.expected_rollout_path.clone(),
-        crate::services::discord::standby_relay::StandbyRelayTurnBinding::from_state(&row),
-        0,
-        Arc::clone(&cancel),
-        pair.shared.clone(),
-        ProviderKind::Claude,
-        timeout,
-    )
-    .await;
-    let after = cutover::claims_judged(A);
-    assert_eq!(after[judged.len()..], [true], "the standby body went to O");
-    assert!(
-        began.elapsed() < timeout,
-        "the relay ended at the gate, not its deadline"
-    );
-    assert!(!cancel.load(std::sync::atomic::Ordering::SeqCst));
-
     let (start, rows) = write_second(&leg.binding.expected_rollout_path, &leg.body);
     deliver_second(leg, start, &rows).await;
     settle().await;
