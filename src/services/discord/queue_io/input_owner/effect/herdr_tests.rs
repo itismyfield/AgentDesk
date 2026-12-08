@@ -408,9 +408,8 @@ fn owner_herdr_parks_a_visible_draft_before_the_payload_starts() {
     assert!(snapshot["head_injection"].is_null(), "{snapshot}");
 }
 
-/// A failed pane read may hide a person's draft the paste would join: nothing is sent, and the
-/// watch the refusal leaves stays unready until a read succeeds, so the front neither joins a
-/// draft nor wakes again on the same failure.
+/// A failed pane read may hide a person's draft, so nothing is sent and the watch stays unready
+/// until a read succeeds.
 #[test]
 fn owner_herdr_failed_pane_read_sends_nothing_until_a_read_succeeds() {
     use crate::services::claude_tui::busy_inject::Screen;

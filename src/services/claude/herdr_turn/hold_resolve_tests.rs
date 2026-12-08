@@ -227,9 +227,8 @@ fn screen(composer: &str) -> Option<String> {
     ))
 }
 
-/// Expiry clears our own frame batch by batch, each batch after a capture showing exactly the
-/// text it shortens. A refused batch keeps the hold and the next pass knows the prefix it left;
-/// an unread capture after the keys, or text that is no longer ours, releases without more keys.
+/// Expiry clears only our own frame by batches; a refused batch resumes on the next pass, and an
+/// unread capture after the keys or text no longer ours releases without more keys.
 #[test]
 fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
     let root = tempfile::tempdir().unwrap();

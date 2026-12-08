@@ -195,10 +195,8 @@ fn warn_scanned(scanned: &HoldRecord) {
 /// Backspaces per key batch; each batch is one pane write.
 const CLEAR_BATCH: usize = 32;
 
-/// An undelivered frame left whole in the composer is ours to clear before the next input reads it
-/// as a draft. Every batch follows a capture showing exactly the text it shortens, and the digests
-/// of the prefixes between batches are recorded first, so a later pass knows a part we left. Only
-/// our own text still on screen keeps the hold; an unread or other composer never does.
+/// Clears our expired frame by batches, each after a capture of exactly the text it shortens;
+/// only our own text still shown keeps the hold, and prefix digests let a later pass resume.
 fn own_frame_gone(record: &mut HoldRecord, ports: &dyn Ports) -> Result<bool, String> {
     use crate::services::claude_tui::busy_inject::typed_body;
     if !record.screen_exact {
