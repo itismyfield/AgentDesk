@@ -626,11 +626,10 @@ fn idle_read(
     if *root != expected.root || *running != expected.provider_process {
         return Err("exec_changed");
     }
-    let screen = target.capture(-80).ok_or("composer_unreadable")?;
     match provider {
         ProviderKind::Claude => {
             let input = InputTarget::Herdr(target.clone());
-            let capture = HostCapture::Complete(screen);
+            let capture = HostCapture::Complete(target.capture(-80).ok_or("composer_unreadable")?);
             let classify = crate::services::claude_tui::host_input::classify;
             match classify(&input, SessionLiveness::Alive, &capture) {
                 HostInputOutcome::ReadySameExecution => {}
@@ -641,11 +640,11 @@ fn idle_read(
         }
         ProviderKind::Codex => {
             use crate::services::codex_tui::input::{self as codex, ComposerContent};
-            if !codex::pane_looks_ready_for_codex_prompt(&screen) {
-                return Err("composer_busy");
-            }
-            if codex::active_composer_content_in_pane(&screen) != ComposerContent::Empty {
-                return Err("composer_draft");
+            let screen = target.capture_ansi(-80).ok_or("composer_unreadable")?;
+            match codex::active_composer_content_in_pane(&screen) {
+                ComposerContent::Empty => {}
+                ComposerContent::Draft => return Err("composer_draft"),
+                ComposerContent::Unread => return Err("composer_busy"),
             }
         }
         _ => return Err("composer_unreadable"),

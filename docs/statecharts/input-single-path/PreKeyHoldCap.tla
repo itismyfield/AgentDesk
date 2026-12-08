@@ -7,7 +7,7 @@ CapT == 3
 VARIABLES input, session, clock, run, told, grant, sends, awaitRead
 vars == <<input, session, clock, run, told, grant, sends, awaitRead>>
 Init == input = "queued" /\ session = "unproven" /\ clock = 0 /\ run = 0
-        /\ told = 0 /\ grant = FALSE /\ sends = 0 /\ awaitRead = FALSE
+        /\ told = "none" /\ grant = FALSE /\ sends = 0 /\ awaitRead = FALSE
 Queued == input = "queued"
 \* Abnormal wait: the stored hold's clock runs; `run` is the abnormal time of this episode.
 Tick == /\ Queued /\ session = "unproven" /\ clock < CapT
@@ -32,11 +32,13 @@ Deliver == /\ grant /\ ~awaitRead /\ session = "ready" /\ (Queued \/ (~Revoke /\
            /\ input' \in IF Queued THEN {"delivered", "write-uncertain"} ELSE {input}
            /\ sends' = sends + 1 /\ grant' = FALSE
            /\ UNCHANGED <<session, clock, run, told, awaitRead>>
-\* retain_capped_front: retained unsent, one notice owed, the grant revoked.
+\* retain_capped_front: retained unsent, the grant revoked.
+\* The stored origin decides whether a person notice is owed or a failure receipt suffices.
 CapRetain == /\ Cap /\ Queued /\ ~awaitRead /\ clock >= CapT /\ input' = "retained"
              /\ grant' = IF Revoke THEN FALSE ELSE grant
-             /\ UNCHANGED <<session, clock, run, told, sends, awaitRead>>
-Tell == /\ input = "retained" /\ told = 0 /\ told' = 1
+             /\ told' \in {"person_owed", "automatic_receipt"}
+             /\ UNCHANGED <<session, clock, run, sends, awaitRead>>
+Tell == /\ input = "retained" /\ told = "person_owed" /\ told' = "person_told"
         /\ UNCHANGED <<input, session, clock, run, grant, sends, awaitRead>>
 \* A restart drops the grant and preserves the hold's age, including downtime. If the saved hold
 \* is already at its cap, a turn may have started while down and the cap waits for the first read.
@@ -65,6 +67,7 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Tick) /\ WF_vars(CapRetain) /\ WF_vars(
 SpecBug == Init /\ [][Next \/ BootRetain \/ SplitRetain]_vars /\ WF_vars(Tick)
 TypeOK == /\ input \in {"queued", "delivered", "retained", "write-uncertain"}
           /\ session \in {"unproven", "turn", "ready"} /\ clock \in 0..CapT /\ run \in 0..CapT
+          /\ told \in {"none", "person_owed", "person_told", "automatic_receipt"}
           /\ awaitRead \in BOOLEAN
 OneDelivery == sends <= 1
 NoSendAfterRetain == ~(input = "retained" /\ sends > 0)
@@ -74,6 +77,6 @@ RetainOnlyAtCap == input = "retained" => run >= CapT
 RetainNotInTurn == input = "retained" => session # "turn"
 RetainAfterRead == input = "retained" => ~awaitRead
 HeldFrontLeaves == (<>[](session = "unproven") /\ <>[][~Restart]_vars) => <>(input # "queued")
-RetainedIsTold == (input = "retained") ~> (told = 1)
+RetainedIsTold == (input = "retained") ~> (told \in {"person_told", "automatic_receipt"})
 ReadyDelivers == (Queued /\ session = "ready") ~> (input # "queued")
 =============================================================================
