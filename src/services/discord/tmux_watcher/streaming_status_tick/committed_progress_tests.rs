@@ -28,6 +28,7 @@ async fn recorder(channel: ChannelId, delete_ok: bool) -> Recorder {
 #[rustfmt::skip]
 struct TickLocals {
     last: tokio::time::Instant, spin: usize,
+    host: WatchHost,
     placeholder: Option<serenity::MessageId>, restored: bool,
     edit: String, sent: usize, frozen: Vec<serenity::MessageId>,
     panel_id: Option<serenity::MessageId>, panel_text: String,
@@ -39,6 +40,7 @@ struct TickLocals {
 fn tick_locals(fx: &Fixture, placeholder: Option<u64>) -> TickLocals {
     TickLocals {
         last: tokio::time::Instant::now(), spin: 0,
+        host: WatchHost::Legacy,
         placeholder: placeholder.map(serenity::MessageId::new), restored: false,
         edit: String::new(), sent: 0, frozen: Vec::new(),
         panel_id: None, panel_text: String::new(),
@@ -83,7 +85,7 @@ async fn run_tick_body(
         },
         turn_identity: Some(&fx.identity),
         turn_nonce: fx.nonce.as_deref(),
-        turn_delivered: &delivered_flag, host: &HostSnapshot::new(WatchHost::Legacy),
+        turn_delivered: &delivered_flag, host: &HostSnapshot::new(locals.host),
     };
     let turn = StreamingStatusTickTurn {
         data_start_offset: 0, current_offset: full.len() as u64, full_response: &full,
@@ -153,10 +155,12 @@ fn committed_progress_pinned_identity_suppresses_trailing_body() {
     }
 }
 
-/// A delegated TUI session with a live placeholder and a body long enough to roll over
-/// writes none of that body to Discord, while the Legacy owner of the same tick does.
+/// A long TUI frame leaves the parsed progress durable without publishing a preview.
 #[test]
 fn o_delegated_rollover_tick_writes_no_body() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::tui_o::cutover::test_override::bind_claude_tui_session;
+
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
         module_path!(),
@@ -170,21 +174,22 @@ fn o_delegated_rollover_tick_writes_no_body() {
         let body: String = (0..300)
             .map(|line| format!("ADK-W02 rollover line {line}\n"))
             .collect();
-        for (case, delegated) in [(14, false), (15, true)] {
+        for (case, bound, delegated, host, placeholder) in [
+            (14, false, false, WatchHost::Legacy, Some(PLACEHOLDER_MSG)),
+            (15, true, true, WatchHost::Legacy, Some(PLACEHOLDER_MSG)),
+            (16, true, false, WatchHost::Legacy, Some(PLACEHOLDER_MSG)),
+            (17, true, false, WatchHost::Herdr, None),
+        ] {
             let fx = seed_row(guard.root.path(), case, false, false);
             let shared = crate::services::discord::make_shared_data_for_tests();
             let rec = recorder(fx.channel, true).await;
-            let mut locals = tick_locals(&fx, Some(PLACEHOLDER_MSG));
-            let _bound = delegated.then(|| {
-                crate::services::tui_o::cutover::test_override::bind_claude_tui_session(
-                    &fx.tmux,
-                    &fx.output_path,
-                )
-            });
+            let mut locals = tick_locals(&fx, placeholder);
+            locals.host = host;
+            let _bound = bound.then(|| bind_claude_tui_session(&fx.tmux, &fx.output_path));
             let _forced = delegated.then(|| {
                 crate::services::tui_o::cutover::test_override::force_channels(&[(
                     fx.channel.get(),
-                    crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+                    ClaudeTui,
                 )])
             });
             run_tick_body(
@@ -204,16 +209,21 @@ fn o_delegated_rollover_tick_writes_no_body() {
                 .iter()
                 .filter(|content| content.contains("ADK-W02 rollover line"))
                 .count();
-            if delegated {
+            if bound {
                 assert_eq!(
-                    body_writes, 0,
-                    "O owns the body: no rollover edit or tail send"
+                    body_writes,
+                    0,
+                    "{host:?}, O selected={delegated}: no rollover edit or tail send \
+                     (POST={}, PATCH={})",
+                    rec.seen("POST").len(),
+                    rec.seen("PATCH").len(),
                 );
-                assert_eq!(
-                    locals.placeholder,
-                    msg(PLACEHOLDER_MSG),
-                    "placeholder untouched"
-                );
+                assert_eq!(locals.placeholder, placeholder.and_then(msg));
+                assert_eq!(locals.sent, 0);
+                assert!(locals.frozen.is_empty());
+                let row = load_inflight_state(&fx.provider, fx.channel.get()).unwrap();
+                assert_eq!(row.full_response, body);
+                assert_eq!(row.response_sent_offset, 0);
             } else {
                 assert!(
                     body_writes >= 2,
