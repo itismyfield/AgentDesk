@@ -631,8 +631,14 @@ fn a_herdr_launch_then_a_writer_stop_posts_each_result_once_from_the_store_pg() 
             .unwrap();
         std::io::Write::write_all(&mut file, format!("{row}\n").as_bytes()).unwrap();
     };
+    // Idle polls around the new result leave it to the writer, which posts it once.
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    idle_polls_leave_the_herdr_source(herdr, &shared);
     polls(3);
     result("m1", "posted before the stop");
+    idle_polls_leave_the_herdr_source(herdr, &shared);
+    polls(3);
+    idle_polls_leave_the_herdr_source(herdr, &shared);
     polls(3);
     assert_eq!(
         posts.to(channel),
@@ -663,15 +669,63 @@ fn a_herdr_launch_then_a_writer_stop_posts_each_result_once_from_the_store_pg() 
     polls(2);
 }
 
-// An idle poll of the admitted execution's own live source is not registry drift and adds no tmux
-// body or watcher; a withheld, re-listed or tmux-run pane keeps the drift drop.
+/// Repeated idle polls of `herdr`'s pane through its provider's real source phase on its Herdr
+/// host: no drift warn or repair, no tmux watcher and no legacy body for that pane.
+fn idle_polls_leave_the_herdr_source(
+    herdr: &Herdr,
+    shared: &Arc<crate::services::discord::SharedData>,
+) {
+    use super::super::source_tick::{claude_source_phase, codex_source_phase};
+    use crate::services::discord::idle_relay_drift::{
+        DRIFT_TEST_LOCK, repair_attempt_recorded_for_tests, should_emit_drift_warn,
+    };
+    let logical = herdr.logical();
+    let _drift = DRIFT_TEST_LOCK.blocking_lock();
+    let _hosts =
+        crate::config::session_hosts::force_for_test(None, &[(herdr.channel, "test-node")]);
+    let probe = should_emit_drift_warn(logical);
+    let base = if probe.emit {
+        0
+    } else {
+        probe.suppressed_count
+    };
+    for _ in 0..3 {
+        let polled = herdr.rt.block_on(async {
+            if herdr.owner.provider == ProviderKind::Codex.as_str() {
+                let mut next = tokio::time::Instant::now() + std::time::Duration::from_secs(3600);
+                let found = codex_source_phase(shared, &mut next).await;
+                found
+                    .into_iter()
+                    .map(|found| found.tmux_session_name)
+                    .collect::<Vec<_>>()
+            } else {
+                let found = claude_source_phase(shared).await;
+                found
+                    .into_iter()
+                    .map(|found| found.tmux_session_name)
+                    .collect::<Vec<_>>()
+            }
+        });
+        assert!(!polled.iter().any(|name| name == logical), "{polled:?}");
+    }
+    let warned = should_emit_drift_warn(logical).suppressed_count;
+    assert_eq!(warned, base + 1, "no idle poll counted as registry drift");
+    assert!(
+        !repair_attempt_recorded_for_tests(logical),
+        "no drift repair"
+    );
+    let watcher = shared.tmux_watchers.owner_channel_for_tmux_session(logical);
+    assert_eq!(watcher, None, "no tmux watcher is made for the Herdr pane");
+}
+
+// An idle poll of the admitted execution's own live source is not registry drift; a withheld,
+// re-listed or tmux-run pane keeps the drift drop.
 #[test]
 fn an_idle_poll_reads_only_the_admitted_herdr_source_as_no_drift_pg() {
     use super::super::RelayEmissionKind::{ObservedPrompt, Poll};
     use crate::services::discord::idle_relay_drift::{DRIFT_TEST_LOCK, should_emit_drift_warn};
     use poise::serenity_prelude::ChannelId;
     let herdr = &mut Herdr::new("idle-poll");
-    let _drift = DRIFT_TEST_LOCK.blocking_lock();
     let a = uuid();
     herdr.ingress.transcript(&a);
     let nonce = herdr.launch(&a);
@@ -680,42 +734,76 @@ fn an_idle_poll_reads_only_the_admitted_herdr_source_as_no_drift_pg() {
         attached,
         HerdrSourceAttach::Published { bound: true, .. }
     ));
-    let (channel, logical) = (herdr.channel, herdr.logical().to_owned());
     let shared = crate::services::discord::make_shared_data_for_tests();
+    idle_polls_leave_the_herdr_source(herdr, &shared);
+    let _drift = DRIFT_TEST_LOCK.blocking_lock();
+    let (channel, logical) = (herdr.channel, herdr.logical().to_owned());
     let hosts = crate::config::session_hosts::force_for_test(None, &[(channel, "test-node")]);
     let owner = |kind| {
         let claude = &ProviderKind::Claude;
         super::super::owner_channel_for_tmux_session(&shared, claude, &logical, kind)
     };
-    // Whether `poll` counted as drift: the warn limiter suppressed one more than this probe.
-    let drifts = |poll: &dyn Fn()| {
+    // Whether one poll counted as drift: the warn limiter suppressed one more than this probe.
+    let drifts = || {
         let before = should_emit_drift_warn(&logical).suppressed_count;
-        poll();
+        assert_eq!(owner(Poll), None);
         should_emit_drift_warn(&logical).suppressed_count > before + 1
     };
-    let source_phase = || {
-        let phase = super::super::source_tick::claude_source_phase(&shared);
-        let polled = herdr.rt.block_on(phase);
-        assert!(
-            polled
-                .iter()
-                .all(|candidate| candidate.tmux_session_name != logical)
-        );
-    };
-    assert!(!drifts(&|| (0..3).for_each(|_| source_phase())));
-    let watcher = shared
-        .tmux_watchers
-        .owner_channel_for_tmux_session(&logical);
-    assert_eq!(watcher, None, "no tmux watcher is made for the Herdr pane");
     assert_eq!(owner(ObservedPrompt), Some(ChannelId::new(channel)));
-    let unrouted = || assert_eq!(owner(Poll), None);
     withhold_herdr_execution(&logical, Some(&nonce));
-    assert!(drifts(&unrouted), "withheld");
+    assert!(drifts(), "withheld");
     dedupe::install_herdr_execution(&logical, "another-execution");
     admit_herdr_execution(&logical, "another-execution");
-    assert!(drifts(&unrouted), "another execution's listing");
+    assert!(drifts(), "another execution's listing");
     dedupe::install_herdr_execution(&logical, &nonce);
     admit_herdr_execution(&logical, &nonce);
     drop(hosts);
-    assert!(drifts(&unrouted), "a tmux pane's registry miss");
+    assert!(drifts(), "a tmux pane's registry miss");
+}
+
+// A Codex pane whose launch published its source and the real attach admitted it is read the same
+// way by the Codex idle source phase.
+#[test]
+fn a_codex_idle_poll_reads_the_admitted_herdr_source_as_no_drift_pg() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let herdr = &mut Herdr::with_provider("idle-poll-codex", rt, &ProviderKind::Codex);
+    let session = uuid();
+    let nonce = herdr.launch(&session);
+    let rollout = herdr.ingress.transcript(&session);
+    let (channel, logical) = (herdr.channel, herdr.logical().to_owned());
+    dedupe::register_tmux_channel(&logical, channel);
+    register_tmux_runtime_binding(
+        &logical,
+        TuiRuntimeBinding {
+            runtime_kind: RuntimeHandoffKind::CodexTui,
+            output_path: rollout.display().to_string(),
+            relay_output_path: None,
+            input_fifo_path: None,
+            session_id: Some(session),
+            last_offset: 0,
+            relay_last_offset: None,
+        },
+    );
+    let latest = herdr.log().pop().unwrap();
+    assert_eq!(latest.execution_nonce.as_deref(), Some(nonce.as_str()));
+    let source = source_of(&latest).unwrap().clone();
+    let reader = herdr.pane(&nonce, |_| {});
+    let attach = attach_launched_codex_herdr_source(
+        &herdr.pool,
+        &herdr.owner,
+        channel,
+        &nonce,
+        &source,
+        &reader,
+    );
+    let attached = herdr.rt.block_on(attach);
+    assert!(
+        matches!(attached, HerdrSourceAttach::Published { bound: true, .. }),
+        "{attached:?}"
+    );
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    idle_polls_leave_the_herdr_source(herdr, &shared);
 }
