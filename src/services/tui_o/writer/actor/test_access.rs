@@ -49,7 +49,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     ) -> Box<dyn Fn(u64)> {
         let anchors = super::super::reply_anchor::Anchors::default();
         anchors.track(source);
-        let key = |by: u64| (through + by, "stalled".to_owned());
+        let key = move |by: u64| (through + by, "stalled".to_owned());
         assert!(anchors.settle(source, key(0), || Ok(Vec::new())));
         self.writer.attach_reply_anchors(anchors.clone());
         let source = source.clone();
