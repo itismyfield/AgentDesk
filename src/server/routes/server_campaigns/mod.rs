@@ -1,10 +1,11 @@
+#[cfg(test)]
+use axum::http::StatusCode;
 use axum::{
     Json,
     extract::{
         Path, Query, State,
         rejection::{JsonRejection, QueryRejection},
     },
-    http::StatusCode,
     response::Response,
 };
 use chrono::Utc;
@@ -14,7 +15,7 @@ use super::AppState;
 use crate::{
     db::server_campaigns as store,
     domain::campaign::model::{CampaignState, Command, CommandEnvelope},
-    error::{AppError, AppResult, ErrorCode},
+    error::{AppError, AppResult},
     services::campaign_execution::{commands, view},
 };
 
@@ -25,16 +26,6 @@ use dto::*;
 use protocol::{body, id, store_error};
 
 pub(super) const BODY_LIMIT_BYTES: usize = 2 * 1024 * 1024;
-
-fn pool(state: &AppState) -> AppResult<&sqlx::PgPool> {
-    state.pg_pool_ref().ok_or_else(|| {
-        AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Database,
-            "canonical PostgreSQL pool unavailable",
-        )
-    })
-}
 
 fn document(state: &CampaignState, view: view::ServerCampaignView<'_>) -> Value {
     json!({"definition": state.definition.input(), "view": view})
@@ -83,7 +74,7 @@ pub(super) async fn list(
             "limit must be 1..100 and offset nonnegative",
         ));
     }
-    let pool = pool(&state)?;
+    let pool = state.require_pg_pool()?;
     let campaigns = store::list(pool, query.limit, query.offset)
         .await
         .map_err(store_error)?;
@@ -116,7 +107,7 @@ pub(super) async fn detail(
 ) -> AppResult<Json<Value>> {
     id(&campaign_id)?;
     let Query(_) = query.map_err(|error| AppError::bad_request(error.body_text()))?;
-    let pool = pool(&state)?;
+    let pool = state.require_pg_pool()?;
     let campaign = store::get(pool, &campaign_id)
         .await
         .map_err(store_error)?
@@ -135,7 +126,7 @@ pub(super) async fn create(
     id(&input.id)?;
     protocol::saved(
         commands::create(
-            pool(&state)?,
+            state.require_pg_pool()?,
             &input.id,
             &input.definition,
             &input.idempotency_key,
@@ -165,8 +156,9 @@ pub(super) async fn edit(
             change: input.change,
         },
     };
+    let pool = state.require_pg_pool()?;
     protocol::saved(
-        commands::execute(pool(&state)?, &campaign_id, &envelope, protocol::edited)
+        commands::execute(pool, &campaign_id, &envelope, protocol::edited)
             .await
             .map_err(store_error)?,
     )
@@ -185,8 +177,9 @@ pub(super) async fn command(
         observed_at: Utc::now(),
         command: input.command.into_domain()?,
     };
+    let pool = state.require_pg_pool()?;
     protocol::saved(
-        commands::execute(pool(&state)?, &campaign_id, &envelope, protocol::commanded)
+        commands::execute(pool, &campaign_id, &envelope, protocol::commanded)
             .await
             .map_err(store_error)?,
     )
@@ -208,7 +201,7 @@ pub(super) async fn events(
     {
         return Err(AppError::bad_request("invalid event pagination or run_id"));
     }
-    let pool = pool(&state)?;
+    let pool = state.require_pg_pool()?;
     store::get(pool, &campaign_id)
         .await
         .map_err(store_error)?

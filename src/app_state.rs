@@ -9,7 +9,10 @@
 
 use std::sync::Arc;
 
+use axum::http::StatusCode;
+
 use crate::engine::PolicyEngine;
+use crate::error::{AppError, AppResult, ErrorCode};
 
 /// Shared application state passed to all route handlers; `R` is the runtime health registry.
 pub struct AppState<R> {
@@ -39,6 +42,16 @@ impl<R> Clone for AppState<R> {
 impl<R> AppState<R> {
     pub fn pg_pool_ref(&self) -> Option<&sqlx::PgPool> {
         self.pg_pool.as_ref()
+    }
+
+    pub(crate) fn require_pg_pool(&self) -> AppResult<&sqlx::PgPool> {
+        self.pg_pool_ref().ok_or_else(|| {
+            AppError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::Database,
+                "canonical PostgreSQL pool unavailable",
+            )
+        })
     }
 
     pub fn dispatch_service(&self) -> crate::services::dispatches::DispatchService {
