@@ -52,8 +52,8 @@ function openPage(running: string, storage = new Map<string, string>()) {
 
 const mounted: Root[] = [];
 
-// Renders a lazy route under the route boundary as AppShell does and lets the build checks run out.
-async function showRoute(load: () => Promise<{ default: ComponentType }>) {
+// Renders lazy routes under the route boundary as AppShell does, opening the first, and lets the build checks run out.
+async function showRoute(...loads: (() => Promise<{ default: ComponentType }>)[]) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(console, "error").mockImplementation(() => {});
   const container = document.createElement("div");
@@ -63,10 +63,12 @@ async function showRoute(load: () => Promise<{ default: ComponentType }>) {
     await act(async () => run());
     await vi.runAllTimersAsync();
   };
-  const route = createElement(Suspense, null, createElement(lazyRoute(load)));
-  await step(() => root.render(createElement(RouteErrorBoundary, { resetKey: "/stats", isKo: false, onGoHome() {} }, route)));
+  const routes = loads.map((load) => createElement(Suspense, null, createElement(lazyRoute(load))));
+  const open = (index: number) =>
+    step(() => root.render(createElement(RouteErrorBoundary, { resetKey: `/${index}`, isKo: false, onGoHome() {} }, routes[index])));
+  await open(0);
   const retry = () => step(() => container.querySelector<HTMLButtonElement>('[data-testid="route-error-retry"]')!.click());
-  return { container, retry };
+  return { container, retry, open };
 }
 
 describe("installStaleChunkReload", () => {
@@ -184,5 +186,29 @@ describe("installStaleChunkReload", () => {
     await view.retry();
     expect(page.reload).toHaveBeenCalledTimes(1);
     expect(view.container.querySelector('[data-testid="route-view"]')).toBeNull();
+  });
+
+  it("a Try again on one route leaves no same-build reload to another failed route opened later", async () => {
+    serve("offline");
+    const page = openPage("index-a.js");
+    const view = await showRoute(page.missingChunk, page.missingChunk);
+    await view.open(1);
+    await view.retry();
+    serve("index-a.js");
+    await view.open(0);
+    expect(page.reload).not.toHaveBeenCalled();
+    await view.retry();
+    expect(page.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("a Try again after a stylesheet failed keeps asking while a deploy swaps dist", async () => {
+    serve("offline");
+    const page = openPage("index-a.js");
+    page.failStylesheet();
+    const view = await showRoute(page.missingChunk);
+    expect(page.fetch).toHaveBeenCalledTimes(MAX_ATTEMPTS);
+    serve("missing", "index-b.js");
+    await view.retry();
+    expect(page.reload).toHaveBeenCalledTimes(1);
   });
 });

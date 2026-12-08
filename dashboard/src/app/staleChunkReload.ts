@@ -23,24 +23,28 @@ async function servedEntry(win: Window): Promise<string | null> {
   }
 }
 
+/** The page the checks act on, whether one of its stylesheets failed, and the check now running. */
+interface Page {
+  win: Window;
+  styleFailed: boolean;
+  check: { sameBuild: boolean } | null;
+}
+let installed: Page | null = null;
+
 /**
  * Reload only when the server now serves a different build than this page runs, so a chunk that is really missing
- * (or a network blip) leaves the error on screen instead of reloading. Keep asking while index.html can't be read;
- * after that only the route's "Try again" imports again. The stored target allows one reload per build.
+ * (or a network blip) leaves the error on screen instead of reloading. Keep asking while index.html can't be read.
+ * The stored target allows one reload per build; this build reloads only for a user's "Try again" (`sameBuild`).
  */
-async function reloadIfRedeployed(win: Window): Promise<void> {
+async function reloadIfRedeployed(win: Window, check: { sameBuild: boolean }): Promise<void> {
   let latest = await servedEntry(win);
   for (let attempt = 1; !latest && attempt < MAX_ATTEMPTS; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
     latest = await servedEntry(win);
   }
-  if (latest) reloadToward(win, latest, false);
-}
-
-/** Another build reloads once per tab; this build reloads only when the user asked (`sameBuild`). */
-function reloadToward(win: Window, latest: string, sameBuild: boolean): void {
+  if (!latest) return;
   if (latest === entryUrl(win.document, win.location.href)) {
-    if (sameBuild) win.location.reload();
+    if (check.sameBuild) win.location.reload();
     return;
   }
   if (win.sessionStorage.getItem(RELOADED_TO_KEY) === latest) return;
@@ -48,66 +52,73 @@ function reloadToward(win: Window, latest: string, sameBuild: boolean): void {
   win.location.reload();
 }
 
-/** The page the checks act on, and whether one of its stylesheets failed to load. */
-let installed: { win: Window; styleFailed: boolean } | null = null;
-
-/** A user's "Try again" that can't be served in place reloads once the server answers; offline keeps the error. */
-async function reloadAfterRetry(win: Window): Promise<void> {
-  const latest = await servedEntry(win);
-  if (latest) reloadToward(win, latest, true);
+/** One check runs at a time; a "Try again" while it runs lets it reload this build too. */
+function startCheck(page: Page, sameBuild: boolean): void {
+  if (page.check) {
+    page.check.sameBuild ||= sameBuild;
+    return;
+  }
+  const check = { sameBuild };
+  page.check = check;
+  void reloadIfRedeployed(page.win, check).finally(() => {
+    page.check = null;
+  });
 }
 
 /**
  * A tab opened before a deploy still asks for chunk files the deploy removed. Vite reports that as
  * `vite:preloadError` (React.lazy swallows it, so no window `error` fires); the route boundary shows the error
- * until the reload picks up the new build. One check runs at a time however many imports fail together.
+ * until the reload picks up the new build.
  */
 export function installStaleChunkReload(win: Window = window): void {
-  const page = { win, styleFailed: false };
+  const page: Page = { win, styleFailed: false, check: null };
   installed = page;
   const markStyleFailure = (event: Event) => {
     if (event.target instanceof Element && event.target.matches('link[rel="stylesheet"]')) page.styleFailed = true;
   };
   win.document.addEventListener("error", markStyleFailure, true);
-  let checking = false;
-  win.addEventListener("vite:preloadError", () => {
-    if (checking) return;
-    checking = true;
-    void reloadIfRedeployed(win).finally(() => {
-      checking = false;
-    });
-  });
+  win.addEventListener("vite:preloadError", () => startCheck(page, false));
 }
 
 const failedRoutes = new Set<() => void>();
+// Set from a "Try again" click until the boundary has rendered the route again, so only that import may reload.
+let retrying = false;
 
 /**
  * React.lazy keeps a rejected import for good, so a lazy route swaps in a fresh one when the user retries. Browsers
  * that cache the failed module reject that again, so a failed retry falls back to reloading the document.
  */
 export function lazyRoute<T extends ComponentType<any>>(load: () => Promise<{ default: T }>): ComponentType<ComponentProps<T>> {
-  const fresh = (retried: boolean): LazyExoticComponent<T> =>
-    lazy(() =>
-      load().catch((error: unknown) => {
+  const fresh = (): LazyExoticComponent<T> =>
+    lazy(() => {
+      const asked = retrying;
+      return load().catch((error: unknown) => {
         failedRoutes.add(renew);
-        if (retried && installed) void reloadAfterRetry(installed.win);
+        if (asked && installed) startCheck(installed, true);
         throw error;
-      }),
-    );
-  let current = fresh(false);
+      });
+    });
+  let current = fresh();
   const renew = () => {
-    current = fresh(true);
+    current = fresh();
   };
   return (props: ComponentProps<T>) => createElement(current, props);
 }
 
-/** Makes the next render of every route whose chunk failed to load import it again. */
-export function retryFailedRoutes(): void {
+/**
+ * Makes the next render of every route whose chunk failed to load import it again. Call the returned function once
+ * the boundary has rendered the route again.
+ */
+export function retryFailedRoutes(): () => void {
   // Vite never re-adds a stylesheet it already tried, so a route missing its CSS only comes back with a reload.
   if (installed?.styleFailed) {
-    void reloadAfterRetry(installed.win);
-    return;
+    startCheck(installed, true);
+    return () => {};
   }
   for (const renew of failedRoutes) renew();
   failedRoutes.clear();
+  retrying = true;
+  return () => {
+    retrying = false;
+  };
 }

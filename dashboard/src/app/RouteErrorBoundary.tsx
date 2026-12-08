@@ -17,12 +17,15 @@ interface RouteErrorBoundaryState {
 
 export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, RouteErrorBoundaryState> {
   state: RouteErrorBoundaryState = { error: null };
+  private endRetry: (() => void) | null = null;
 
   static getDerivedStateFromError(error: unknown): RouteErrorBoundaryState {
     return { error: error instanceof Error ? error : new Error(String(error)) };
   }
 
   componentDidUpdate(prevProps: RouteErrorBoundaryProps) {
+    this.endRetry?.();
+    this.endRetry = null;
     if (this.state.error && prevProps.resetKey !== this.props.resetKey) {
       this.setState({ error: null });
     }
@@ -33,7 +36,7 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
   }
 
   private handleRetry = () => {
-    retryFailedRoutes();
+    this.endRetry = retryFailedRoutes();
     this.setState({ error: null });
   };
 
