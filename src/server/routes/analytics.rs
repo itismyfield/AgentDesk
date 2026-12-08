@@ -4,8 +4,6 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
-use chrono::Utc;
-use chrono_tz::Asia::Seoul;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -14,11 +12,7 @@ use std::{
     time::{Duration as StdDuration, Instant},
 };
 
-use super::{
-    AppState,
-    skill_usage_analytics::{collect_skill_usage_pg, query_skill_usage_matrix_pg},
-    skills_api::sync_skills_from_disk_pg,
-};
+use super::AppState;
 use crate::server::dto::analytics::AnalyticsErrorResponse;
 use crate::services::analytics as analytics_service;
 
@@ -215,12 +209,6 @@ pub struct AuditLogsQuery {
     agent_id: Option<String>,
     since: Option<String>,
     actor: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct SkillsTrendQuery {
-    days: Option<i64>,
-    group_by: Option<String>,
 }
 
 /// GET /api/analytics
@@ -423,60 +411,5 @@ pub async fn rate_limits(State(state): State<AppState>) -> (StatusCode, Json<Val
     json_response(
         StatusCode::OK,
         analytics_service::rate_limits_pg(pool, now).await,
-    )
-}
-
-/// GET /api/skills-trend?days=30[&group_by=skill]
-pub async fn skills_trend(
-    State(state): State<AppState>,
-    Query(params): Query<SkillsTrendQuery>,
-    headers: HeaderMap,
-) -> Response {
-    let days = params.days.unwrap_or(30).clamp(1, 90);
-    let by_skill = params.group_by.as_deref() == Some("skill");
-    let today = Utc::now().with_timezone(&Seoul).date_naive();
-    let mode = if by_skill { "skill" } else { "total" };
-    let cache_key = namespaced_key(&format!("skills_trend|{mode}|{days}|{today}"));
-    if let Some(entry) = read_analytics_cache(&cache_key) {
-        return build_analytics_response(&headers, &entry, "hit");
-    }
-
-    let Some(pool) = state.pg_pool_ref() else {
-        return analytics_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "postgres pool unavailable".to_string(),
-        );
-    };
-
-    if by_skill {
-        return match query_skill_usage_matrix_pg(pool, days, today).await {
-            Ok(body) => cache_miss_response(&headers, cache_key, body),
-            Err(error) => analytics_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("usage query failed: {error}"),
-            ),
-        };
-    }
-
-    if let Err(error) = sync_skills_from_disk_pg(pool).await {
-        return analytics_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("skill sync failed: {error}"),
-        );
-    }
-    let usage = match collect_skill_usage_pg(pool, Some(days)).await {
-        Ok(data) => data,
-        Err(error) => {
-            return analytics_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("usage query failed: {error}"),
-            );
-        }
-    };
-
-    cache_miss_response(
-        &headers,
-        cache_key,
-        analytics_service::skills_trend_from_days(usage.into_iter().map(|record| record.day)),
     )
 }
