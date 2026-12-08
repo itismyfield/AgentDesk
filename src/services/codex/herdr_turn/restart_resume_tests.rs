@@ -281,8 +281,9 @@ mod greeting {
             dev: meta.dev(),
             ino: meta.ino(),
         };
-        let observe =
-            |hook| dedupe::observe_codex_herdr_hook(&source.session_id, hook, Some(&envelope));
+        let observe = |hook: &HookSignal| {
+            dedupe::observe_codex_herdr_hook(&source.session_id, hook, Some(&envelope))
+        };
         if let Some(pending_path) = pending_path(&source) {
             let pending = HookSignal {
                 transcript_path: Some(pending_path.display().to_string()),
