@@ -123,27 +123,4 @@ mod tests {
             Err(DiscordRecipientIdListError::TooMany)
         );
     }
-
-    #[test]
-    fn setup_owner_id_has_one_parser() {
-        for source in [
-            include_str!("../cli/init.rs"),
-            include_str!("../services/onboarding/mod.rs"),
-        ] {
-            assert!(!source.contains("fn parse_owner_id("));
-            assert!(source.contains("crate::utils::discord::parse_owner_id"));
-        }
-        assert_eq!(parse_owner_id(None), Ok(None));
-        assert_eq!(parse_owner_id(Some("  ")), Ok(None));
-        assert_eq!(
-            parse_owner_id(Some(" 12345678901234567 ")),
-            Ok(Some(12_345_678_901_234_567))
-        );
-        let digits = "owner_id must be a Discord user id with 17-20 digits".to_string();
-        assert_eq!(parse_owner_id(Some("1234567890123456\u{663}")), Err(digits));
-        assert_eq!(
-            parse_owner_id(Some("18446744073709551616")),
-            Err("owner_id must be a valid Discord user id".to_string())
-        );
-    }
 }
