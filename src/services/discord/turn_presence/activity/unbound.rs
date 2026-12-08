@@ -472,8 +472,11 @@ pub fn decide_unbound(
                 matches!(c.origin, Origin::Binding(_) | Origin::Inflight)
                     || owners.get(&c.name).is_some_and(Option::is_some)
             });
+            // A Legacy history may still run its own candidate in tmux; only a listing shows it gone.
             return match (hosted, trace) {
-                (Some(absence), false) => Verdict::Absent(absence),
+                (Some(absence), false) if absence != Absence::HerdrHistorical => {
+                    Verdict::Absent(absence)
+                }
                 _ => Verdict::Hold("probe_failed"),
             };
         }
