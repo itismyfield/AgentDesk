@@ -648,6 +648,24 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                 assert_eq!(before.v2_queue.is_some(), v2);
                 assert_eq!(before.queue_depth(), 1);
                 assert!(f.gateway_posts.written_texts().iter().all(|text| !text.starts_with("⛔")));
+                let posted = if v2 {
+                    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+                    let input = serenity::MessageId::new(f.message);
+                    let watch = router::abort_transient_watch_for_test(&f.shared, channel, input)
+                        .expect("the former runtime watched the retained input");
+                    crate::test_support::wait::poll_within(async || {
+                        watch.is_finished().then_some(()).ok_or_else(|| "old watch is running".into())
+                    }, Duration::from_secs(5), "stop the former runtime's watch").await.unwrap();
+                    let path = pending_queue_file_path(&ProviderKind::Claude, &f.shared.token_hash, channel)
+                        .unwrap().with_extension("custody-notices").join(format!("{input}.json"));
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    let posted = f.message + 100;
+                    f.gateway_posts.seed_message(posted, "custody notice from prior process");
+                    std::fs::write(path, json!({"first_held_ms":0,"delivery":{"Posted":posted}}).to_string()).unwrap();
+                    Some(posted)
+                } else {
+                    None
+                };
                 let parts = parts_with_rest(
                     &f.shared,
                     &ProviderKind::Claude,
@@ -693,6 +711,12 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                             snapshot.queue_depth(), snapshot.pending_user_dispatch, f.gateway_posts.written_texts()))
                     }
                 }, Duration::from_secs(7), "held input must be refused and released").await.unwrap();
+                if let Some(posted) = posted {
+                    crate::test_support::wait::poll_within(async || {
+                        f.gateway_posts.deleted().contains(&posted).then_some(())
+                            .ok_or_else(|| "prior custody notice still visible".into())
+                    }, Duration::from_secs(6), "delete prior custody notice after V2 refusal").await.unwrap();
+                }
                 deliver_gateway(f, &event).await;
                 assert_eq!(f.gateway_posts.post_count(f.channel, held_notice), 1);
                 f.message += 1;

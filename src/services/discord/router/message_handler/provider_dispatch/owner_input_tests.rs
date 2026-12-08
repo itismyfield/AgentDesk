@@ -10,7 +10,7 @@ use crate::services::discord::queue_io::input_owner::admission::{
 use crate::services::discord::queue_io::input_owner::drive::{Drive, Front, Handoff, claim_turn};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
-use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
+use crate::services::turn_orchestrator::PendingQueueItem;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -56,7 +56,7 @@ pub(super) struct Rig {
     pub(super) renderer: std::path::PathBuf,
     pub(super) program: std::path::PathBuf,
     pub(super) runtime: tokio::runtime::Runtime,
-    _registry: ChannelMailboxRegistry,
+    shared: Shared,
     pub(super) mailbox: ChannelMailboxHandle,
     ticket: AdmissionTicket,
     pub(super) original: PendingQueueItem,
@@ -138,8 +138,8 @@ pub(super) fn owned(
         .build()
         .unwrap();
     let entered = runtime.enter();
-    let registry = ChannelMailboxRegistry::default();
-    let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let mailbox = shared.mailbox(poise::serenity_prelude::ChannelId::new(channel));
     let id = 8_000_000_000_000_005_000 + channel % 1000;
     let original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
         "message_id":id,"channel_id":channel,"source_message_ids":[id],
@@ -168,7 +168,7 @@ pub(super) fn owned(
         renderer,
         program,
         runtime,
-        _registry: registry,
+        shared,
         mailbox,
         ticket,
         original,
@@ -740,18 +740,35 @@ fn running_row(rig: &Rig, pane: &str) {
 /// attempt; input that never merges, or arrives after the claim, waits for the next.
 #[test]
 fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
+    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+    use crate::test_support::wait::poll_within;
+
     let _root = crate::config::TestRuntimeRootGuard::new();
     let rig = &rig("hb-unit", 7_272_596, "normal", view("", false), BUSY);
     running_row(rig, &rig.name);
+    let posts = discord_mock::DiscordMockState::new();
+    posts.allow_channel(rig.channel);
+    let server = rig.runtime.block_on(async {
+        let (rest, gateway, server) = discord_mock::start(posts.clone()).await;
+        let ctx = discord_mock::serenity_context(rest, gateway).await;
+        assert!(rig.shared.http.cached_serenity_ctx.set(ctx).is_ok());
+        server
+    });
     let hand = |front: Front| {
         let owner = (rig.mailbox.clone(), None);
-        let handed = hand_busy(owner, ProviderKind::Claude, (rig.channel, front), None);
+        let handed = hand_busy(
+            owner,
+            ProviderKind::Claude,
+            (rig.channel, front),
+            Some(rig.shared.clone()),
+        );
         rig.runtime.block_on(handed)
     };
     assert_eq!(hand(rig.granted_front()), Ok(()));
     let queue = |offset: u64, text: &str, merge: bool| {
         let mut item = rig.original.clone();
-        item.message_id += offset;
+        item.message_id = 1_500_000_000_000_000_000 + offset;
         item.source_message_ids = vec![item.message_id];
         (item.text, item.merge_consecutive) = (text.into(), merge);
         let ticket = AdmissionTicket::new();
@@ -770,6 +787,20 @@ fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
     };
     let (a, b) = (queue(1, "UNIT-A", true), queue(2, "UNIT-B", true));
     let _never_merges = queue(3, "UNIT-C", false);
+    let channel = poise::serenity_prelude::ChannelId::new(rig.channel);
+    let notices = pending_queue_file_path(&ProviderKind::Claude, &rig.shared.token_hash, channel)
+        .unwrap()
+        .with_extension("custody-notices");
+    fs::create_dir_all(&notices).unwrap();
+    for (offset, posted) in [(1, 201), (2, 202)] {
+        let input = 1_500_000_000_000_000_000_u64 + offset;
+        posts.seed_message(posted, "custody notice from prior process");
+        fs::write(
+            notices.join(format!("{input}.json")),
+            json!({"first_held_ms":0,"delivery":{"Posted":posted}}).to_string(),
+        )
+        .unwrap();
+    }
     assert_eq!(hand(rig.granted_front()), Ok(()));
     let pasted = fs::read_to_string(rig.renderer.join("body")).unwrap();
     let at = |part: &str| (pasted.matches(part).count(), pasted.find(part));
@@ -780,6 +811,19 @@ fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
     assert!(!pasted.contains("UNIT-C"), "{pasted}");
     assert!(matches!(a(), TurnBind::Settled(_)), "{:?}", a());
     assert_eq!(a(), b(), "one attempt settles both");
+    rig.runtime
+        .block_on(poll_within(
+            async || {
+                let deleted = posts.deleted();
+                (deleted.contains(&201) && deleted.contains(&202))
+                    .then_some(())
+                    .ok_or_else(|| format!("prior custody notices still visible: {deleted:?}"))
+            },
+            Duration::from_secs(6),
+            "busy handoff clears the head and merged follower notices",
+        ))
+        .unwrap();
+    server.abort();
     assert_eq!(
         hand(rig.granted_front()),
         Ok(()),

@@ -609,6 +609,8 @@ class DeploymentWiringTests(unittest.TestCase):
         fake_bin.mkdir(parents=True, exist_ok=True)
         event_log = home / "events.log"
         launchctl_log = home / "launchctl.log"
+        probe_tmp = home / "tmp"
+        probe_tmp.mkdir(exist_ok=True)
         for path in (event_log, launchctl_log, home / "probe.ready"):
             path.unlink(missing_ok=True)
         for name, body in {
@@ -772,6 +774,7 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
             f"REPO={shlex.quote(str(repo))}\n"
             f"ADK_REL={shlex.quote(str(adk_rel))}\n"
             f"HOME={shlex.quote(str(home))}\n"
+            f"export TMPDIR={shlex.quote(str(probe_tmp))}\n"
             f"EVENT_LOG={shlex.quote(str(event_log))}\n"
             f"LAUNCHCTL_LOG={shlex.quote(str(launchctl_log))}\n"
             f"FAIL_PROBE={int(fail_probe)}\n"
@@ -1735,7 +1738,7 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
             raise AssertionError(f"rollback config missing: {backup_path}")
 
     def test_redeploy_restarts_tunnel_only_when_changed_or_unhealthy(self):
-        for changed in (None, "wrapper", "plist", "probe"):
+        for changed in (None, "wrapper", "plist", "probe", "tcp", "none"):
             with self.subTest(changed=changed), tempfile.TemporaryDirectory() as tmp:
                 home = Path(tmp) / "home"
                 adk = Path(tmp) / "adk"
@@ -1754,12 +1757,16 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
                     with plist.open("a", encoding="utf-8") as installed:
                         installed.write("\n<!-- previous version -->\n")
                 p, _, event_log = self._run_block(
-                    adk, home, job_loaded=True, fail_existing_probe=changed == "probe"
+                    adk, home, job_loaded=True, fail_existing_probe=changed == "probe",
+                    manual_kind=changed if changed in ("tcp", "none") else "unix",
                 )
                 events = event_log.read_text(encoding="utf-8")
                 self.assertEqual(p.returncode, 0, p.stdout + p.stderr + events)
                 self.assertIn("psql-state canonical", events)
                 self.assertIn("release-stop", events)
+                if changed == "probe":
+                    self.assertEqual(list((home / "tmp").glob("agentdesk-pgpass.*")), [])
+                    self.assertEqual(list((home / "tmp").glob("agentdesk-pg-probe.*")), [])
                 for operation in ("bootout", "bootstrap", "kickstart"):
                     self.assertEqual(
                         events.count(f"launchctl {operation} "),
