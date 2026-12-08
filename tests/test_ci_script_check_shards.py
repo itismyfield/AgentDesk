@@ -137,6 +137,21 @@ class ScriptCheckShardOwnership(unittest.TestCase):
         self.assertEqual({title for _, title in listed(census)}, CENSUS_CHECKS)
         self.assertTrue(CENSUS_CHECKS.isdisjoint(title for _, title in listed(guards)))
 
+    def test_main_census_job_skips_shell_tool_setup(self) -> None:
+        # #8464: census checks use only Python and Git; shellcheck runs in guards.
+        jobs = load_jobs(MAIN_WORKFLOW)
+
+        def shell_installs(job_id: str) -> list[str]:
+            return [str(step.get("run", "")) for step in jobs[job_id].get("steps", [])
+                    if re.search(r"apt-get install\b.*\b(shellcheck|zsh)\b", str(step.get("run", "")))]
+
+        self.assertEqual(shell_installs("scripts_census"), [])
+        self.assertTrue(any("shellcheck" in run for run in shell_installs("scripts_guards")))
+        self.assertEqual(workflow_shards(jobs)["scripts_census"], "census")
+        census = list_checks(SCRIPT, "census")
+        self.assertEqual(census.returncode, 0, census.stderr)
+        self.assertEqual({title for _, title in listed(census)}, CENSUS_CHECKS)
+
     def test_sharded_run_rejects_a_check_without_a_shard(self) -> None:
         source = SCRIPT.read_text(encoding="utf-8")
         fixtures = {
