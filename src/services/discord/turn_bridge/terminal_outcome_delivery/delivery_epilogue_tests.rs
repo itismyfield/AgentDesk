@@ -218,25 +218,6 @@ async fn o_delegated_cancelled_partial_body_is_not_replaced() {
     }
 }
 
-#[cfg(unix)]
-impl TerminalDeliveryDriver {
-    fn isolate_tmux_env(
-        &self,
-        sockets: &std::path::Path,
-    ) -> (
-        crate::config::TestEnvVarGuard,
-        crate::config::TestEnvVarGuard,
-    ) {
-        use crate::config::TestEnvVarGuard;
-
-        let tmpdir = TestEnvVarGuard::set_path_after_shared_test_env_lock("TMUX_TMPDIR", sockets);
-        let tmux = TestEnvVarGuard::capture_after_shared_test_env_lock("TMUX");
-        // SAFETY: The driver holds the shared test environment lock.
-        unsafe { std::env::remove_var("TMUX") };
-        (tmpdir, tmux)
-    }
-}
-
 /// A /stop whose turn runs on a host that is not legacy tmux leaves the turn's inflight row for
 /// its owner through the completion postlude; a legacy or process turn's row is cleared there.
 #[cfg(unix)]
