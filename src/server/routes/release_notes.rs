@@ -49,16 +49,6 @@ fn summary_json(row: &Summary) -> Value {
     })
 }
 
-fn pool(state: &AppState) -> AppResult<&sqlx::PgPool> {
-    state.pg_pool_ref().ok_or_else(|| {
-        AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Database,
-            "canonical PostgreSQL pool unavailable",
-        )
-    })
-}
-
 fn database(error: sqlx::Error) -> AppError {
     tracing::error!(%error, "release notes database operation failed");
     AppError::internal("release notes database operation failed").with_code(ErrorCode::Database)
@@ -114,7 +104,7 @@ pub async fn put(
     body: Result<Json<PutReleaseNote>, JsonRejection>,
 ) -> AppResult<Json<Value>> {
     let (body, start, end) = validate(body)?;
-    let mut tx = pool(&state)?.begin().await.map_err(database)?;
+    let mut tx = state.require_pg_pool()?.begin().await.map_err(database)?;
     let expired =
         sqlx::query("DELETE FROM release_notes WHERE period_end < CURRENT_DATE - $1::int")
             .bind(RETENTION_DAYS)
@@ -161,7 +151,7 @@ pub async fn list(State(state): State<AppState>) -> AppResult<Json<Value>> {
          ORDER BY period_end DESC, period_start DESC, id DESC",
     )
     .bind(RETENTION_DAYS)
-    .fetch_all(pool(&state)?)
+    .fetch_all(state.require_pg_pool()?)
     .await
     .map_err(database)?;
     let notes: Vec<Value> = rows.iter().map(summary_json).collect();
@@ -188,7 +178,7 @@ pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> AppRe
     )
     .bind(id)
     .bind(RETENTION_DAYS)
-    .fetch_optional(pool(&state)?)
+    .fetch_optional(state.require_pg_pool()?)
     .await
     .map_err(database)?;
     let (id, start, end, title, created_at, updated_at, messages, data_model) =
@@ -281,6 +271,27 @@ mod tests {
             .iter()
             .map(|n| n["title"].as_str().unwrap().to_owned())
             .collect()
+    }
+
+    #[tokio::test]
+    async fn canonical_pg_pool_routes_share_one_guard() {
+        let app = app(None);
+        let error = "canonical PostgreSQL pool unavailable";
+        let expected = json!({"error": error, "code": "database", "context": {}});
+        for (path, source) in [
+            ("/campaigns", include_str!("campaigns.rs")),
+            ("/server-campaigns", include_str!("server_campaigns/mod.rs")),
+            ("/release-notes", include_str!("release_notes.rs")),
+        ] {
+            let (status, body) = send(&app, Method::GET, path, None).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+            assert_eq!(body, expected, "{path}");
+            let production = source.split("\n#[cfg(test)]").next().unwrap();
+            assert!(
+                !production.contains(error),
+                "{path} assembles the pool error"
+            );
+        }
     }
 
     #[tokio::test]
