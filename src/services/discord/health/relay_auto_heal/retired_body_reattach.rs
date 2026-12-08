@@ -1,4 +1,4 @@
-//! #7651 D22: the probe no longer reattaches a retired TUI body watcher.
+//! The probe no longer reattaches a retired TUI body watcher.
 
 use poise::serenity_prelude::ChannelId;
 
