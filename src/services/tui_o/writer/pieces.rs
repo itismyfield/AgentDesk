@@ -77,6 +77,10 @@ pub struct UnitDeriver {
 }
 
 impl UnitDeriver {
+    pub(super) fn sealed_bytes(&self) -> usize {
+        self.seals.sealed_bytes()
+    }
+
     pub fn new(channel: u64, provider: ShadowProvider) -> Self {
         let seals = SealRegistry::default();
         Self {

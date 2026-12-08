@@ -45,6 +45,88 @@ fn detail_health_carries_one_boot_incarnation_per_process() {
         });
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn process_boot_logs_one_memory_sample_at_ten_minutes() {
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use crate::services::process_boot::{initialize, schedule_memory_sample};
+    use crate::test_support::wait::{WAIT_CAP, poll_within};
+
+    if super::super::db_deadline_tests::resource_regression_tests::rerun_alone(concat!(
+        module_path!(),
+        "::process_boot_logs_one_memory_sample_at_ten_minutes"
+    )) {
+        return;
+    }
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(Mutex::new(file.reopen().unwrap()))
+        .finish();
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+    let boot = initialize();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    let read_log = || std::fs::read_to_string(file.path()).unwrap();
+    runtime.block_on(async {
+        tokio::time::advance(Duration::from_secs(60)).await;
+        schedule_memory_sample();
+        schedule_memory_sample();
+        tokio::time::advance(Duration::from_secs(539)).await;
+        tokio::task::yield_now().await;
+        assert!(read_log().is_empty());
+
+        tokio::time::advance(Duration::from_secs(2)).await;
+        poll_within(
+            async || {
+                read_log()
+                    .contains("process boot memory sample")
+                    .then_some(())
+                    .ok_or_else(|| "boot memory sample has not been logged".into())
+            },
+            WAIT_CAP,
+            "process boot memory sample",
+        )
+        .await
+        .unwrap();
+        schedule_memory_sample();
+        tokio::time::advance(Duration::from_secs(600)).await;
+        tokio::task::yield_now().await;
+    });
+    drop(runtime);
+
+    let log = read_log();
+    let samples: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("process boot memory sample"))
+        .collect();
+    let [sample] = samples.as_slice() else {
+        panic!("expected one process boot memory sample: {log}");
+    };
+    assert!(sample.contains(&format!("boot_id={}", boot.id)));
+    let field = |name| {
+        sample
+            .split_ascii_whitespace()
+            .filter_map(|part| part.split_once('='))
+            .find(|&(key, _)| key == name)
+            .and_then(|(_, value)| value.parse::<u64>().ok())
+            .unwrap_or_else(|| panic!("missing {name} in {sample}"))
+    };
+    assert!((600..610).contains(&field("uptime_secs")));
+    assert!(field("rss_bytes") > 0 && field("boot_peak_rss_bytes") > 0);
+    #[cfg(target_os = "linux")]
+    assert!(field("pss_bytes") > 0);
+    #[cfg(target_os = "macos")]
+    assert!(field("phys_footprint_bytes") > 0);
+}
+
 #[test]
 fn m9_unwitnessed_health_omits_running_binary_on_both_paths() {
     if super::super::db_deadline_tests::resource_regression_tests::rerun_alone(concat!(

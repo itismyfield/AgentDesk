@@ -17,6 +17,8 @@ use super::{StoreError, damage};
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::{SourceId, UnitKey};
 
+mod byte_estimates;
+pub(in crate::services::tui_o) use byte_estimates::LedgerBytes;
 pub(in crate::services::tui_o) mod exclusion_reason;
 mod exclusions;
 pub mod input_notices;
