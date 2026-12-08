@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { act, createElement, Suspense } from "react";
-import { createRoot } from "react-dom/client";
+import { act, createElement, Suspense, type ComponentType } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RouteErrorBoundary } from "./RouteErrorBoundary";
 import { MAX_ATTEMPTS, installStaleChunkReload, lazyRoute } from "./staleChunkReload";
@@ -36,12 +36,43 @@ function openPage(running: string, storage = new Map<string, string>()) {
   installStaleChunkReload(win as unknown as Window);
   // What Vite does when a lazy route's chunk is gone.
   const openMissingRoute = () => win.dispatchEvent(new Event("vite:preloadError"));
-  return { reload, fetch, storage, openMissingRoute };
+  // A route chunk that stays gone; browsers that cache a failed module import also answer this way.
+  const missingChunk = async () => {
+    openMissingRoute();
+    throw new TypeError("Failed to fetch dynamically imported module");
+  };
+  // The stylesheet link Vite adds for a route's CSS fails to load.
+  const failStylesheet = () => {
+    const link = win.document.head.appendChild(win.document.createElement("link"));
+    link.rel = "stylesheet";
+    link.dispatchEvent(new Event("error"));
+  };
+  return { reload, fetch, storage, openMissingRoute, missingChunk, failStylesheet };
+}
+
+const mounted: Root[] = [];
+
+// Renders a lazy route under the route boundary as AppShell does and lets the build checks run out.
+async function showRoute(load: () => Promise<{ default: ComponentType }>) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  mounted.push(root);
+  const step = async (run: () => void) => {
+    await act(async () => run());
+    await vi.runAllTimersAsync();
+  };
+  const route = createElement(Suspense, null, createElement(lazyRoute(load)));
+  await step(() => root.render(createElement(RouteErrorBoundary, { resetKey: "/stats", isKo: false, onGoHome() {} }, route)));
+  const retry = () => step(() => container.querySelector<HTMLButtonElement>('[data-testid="route-error-retry"]')!.click());
+  return { container, retry };
 }
 
 describe("installStaleChunkReload", () => {
   beforeEach(() => vi.useFakeTimers());
-  afterEach(() => {
+  afterEach(async () => {
+    for (const root of mounted.splice(0)) await act(async () => root.unmount());
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -118,29 +149,40 @@ describe("installStaleChunkReload", () => {
   });
 
   it("after the checks give up, one Try again opens the build now served and reloads at most once per tab", async () => {
-    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    vi.spyOn(console, "error").mockImplementation(() => {});
     serve("offline");
     const page = openPage("index-a.js");
-    const Route = lazyRoute(async () => {
-      page.openMissingRoute();
-      throw new TypeError("Failed to fetch dynamically imported module");
-    });
-    const container = document.createElement("div");
-    const root = createRoot(container);
-    const step = async (run: () => void) => {
-      await act(async () => run());
-      await vi.runAllTimersAsync();
-    };
-    const route = createElement(Suspense, null, createElement(Route));
-    await step(() => root.render(createElement(RouteErrorBoundary, { resetKey: "/stats", isKo: false, onGoHome() {} }, route)));
+    const view = await showRoute(page.missingChunk);
     expect(page.fetch).toHaveBeenCalledTimes(MAX_ATTEMPTS);
     serve("index-b.js");
-    const retry = () => step(() => container.querySelector<HTMLButtonElement>('[data-testid="route-error-retry"]')!.click());
-    await retry();
+    await view.retry();
     expect(page.reload).toHaveBeenCalledTimes(1);
-    await retry();
+    await view.retry();
     expect(page.reload).toHaveBeenCalledTimes(1);
-    await act(async () => root.unmount());
+  });
+
+  it("a Try again the browser still rejects from its module cache reloads this build once the server answers", async () => {
+    serve("offline");
+    const page = openPage("index-a.js");
+    const view = await showRoute(page.missingChunk);
+    await view.retry();
+    expect(page.reload).not.toHaveBeenCalled();
+    serve("index-a.js");
+    await view.retry();
+    expect(page.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("a Try again after a stylesheet failed reloads instead of showing the route without its CSS", async () => {
+    serve("offline");
+    const page = openPage("index-a.js");
+    let imports = 0;
+    const view = await showRoute(async () => {
+      if (imports++ > 0) return { default: () => createElement("p", { "data-testid": "route-view" }) };
+      page.failStylesheet();
+      return page.missingChunk();
+    });
+    serve("index-a.js");
+    await view.retry();
+    expect(page.reload).toHaveBeenCalledTimes(1);
+    expect(view.container.querySelector('[data-testid="route-view"]')).toBeNull();
   });
 });
