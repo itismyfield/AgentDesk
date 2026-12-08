@@ -106,9 +106,8 @@ fn binding_stamp(store: &ChannelStore) -> Option<Fingerprint> {
         .and_then(generation::fingerprint)
 }
 
-/// The binding log and native source stamps every kept scope of one refresh compares, each
-/// taken once per refresh rather than once per scope. As with context stamps, a zero inode
-/// cannot detect replacement and is taken again.
+/// Binding log and native source stamps, taken once per refresh rather than once per kept scope.
+/// As with context stamps, a zero inode cannot detect replacement and is taken again.
 #[derive(Default)]
 struct Shared {
     binding: Option<Option<Fingerprint>>,

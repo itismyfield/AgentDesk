@@ -24,9 +24,8 @@ pub(super) enum Use {
     Anchored,
 }
 
-/// One registry generation as a port names it. A history's revision is drawn from one process-
-/// wide counter on every load and publication, so equal non-empty revisions name equal
-/// registrations; a snapshot without revisions has no generation and is always spelled again.
+/// A registry generation: revisions come from one process-wide counter on every load and
+/// publication, so equal non-empty revisions name equal registrations.
 #[derive(Clone, PartialEq)]
 pub(super) struct Generation {
     revisions: Vec<u64>,

@@ -104,9 +104,8 @@ fn a_reopened_or_replaced_source_never_answers_from_an_older_memo() {
     }
 }
 
-/// #8385: an idle source is observed on every tick from snapshots of one registry generation.
-/// Its registrations are spelled and fingerprinted once for that generation; a registration
-/// written, or another device set, is a new generation answered at once.
+/// Idle ticks of one registry generation fingerprint it once; a registration written, or another
+/// device set, is a new generation answered at once.
 #[test]
 fn an_unchanged_registry_generation_is_fingerprinted_once_and_a_new_one_at_once() {
     use super::super::super::super::input_facts::native::registrations_fingerprint;

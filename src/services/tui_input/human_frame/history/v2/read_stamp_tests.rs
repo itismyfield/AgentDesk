@@ -189,8 +189,8 @@ fn a_stored_barrier_is_validated_on_every_call_beside_kept_registrations() {
             std::fs::rename(&aside, &transcript).unwrap();
         }
     }
-    // #8385: the barred registration's source is checked on every call, so a missing transcript
-    // still fails it, but neither registration is derived again for the same generation.
+    // The barred source is checked on every call, so a missing transcript still fails it, but
+    // neither registration is derived again for the same generation.
     assert_eq!(seen, [(Some(2), 2), (Some(2), 0), (None, 0), (Some(2), 0)]);
 
     // A write to the barred settlement is a new generation, derived at once.

@@ -304,10 +304,8 @@ impl Cache {
         }))
     }
 
-    /// `evidence_registrations`, keeping each result that the snapshot alone decides. A stored
-    /// barrier's result is kept only once it held, and its source file's identity, the one input
-    /// outside the snapshot, is checked again on every call. Completed barriers from other
-    /// channels only require validation of their stored data.
+    /// `evidence_registrations`, keeping each result the snapshot decides; a held stored barrier
+    /// rechecks only its source file. Other channels' completed barriers need only stored data.
     pub(super) fn evidence(
         &mut self,
         classify: bool,
