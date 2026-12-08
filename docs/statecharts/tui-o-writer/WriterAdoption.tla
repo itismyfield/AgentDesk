@@ -447,6 +447,7 @@ LateClaudeEligibleCommits ==
 AgyPages == IF Fix = "short" THEN 1 ELSE 3
 AgyTurnLimit == IF Fix = "two" THEN 2 ELSE 1
 AgyZero == [i \in 1..AgyPages |-> 0]
+AgyNoPostOwner == [i \in 1..AgyPages |-> "none"]
 AgyHttpOn == Fix = "httpOn"
 AgyHttpFixture == Fix \in {"httpOn", "httpOff"}
 AgyHttpOrigin == agy.ingress = "authenticatedHttp"
@@ -457,9 +458,10 @@ AgyTurn(id, phase) ==
      ingress |-> "discordForeground", accepted |-> FALSE,
      deltas |-> 0, terminal |-> "none", spool |-> FALSE,
      prepared |-> FALSE, discarded |-> FALSE, unresolved |-> FALSE,
-     remote |-> AgyZero, offset |-> 0, frontier |-> 0, ends |-> 0, effects |-> 0, answers |-> 0,
+     remote |-> AgyZero, postedBy |-> AgyNoPostOwner,
+     offset |-> 0, frontier |-> 0, ends |-> 0, effects |-> 0, answers |-> 0,
      applied |-> 0, releases |-> 0, claims |-> 0, kicked |-> FALSE, receiptRejected |-> FALSE,
-     authority |-> TRUE, interrupted |-> FALSE, reconcile |-> FALSE,
+     authority |-> TRUE, dbOwner |-> "original", interrupted |-> FALSE, reconcile |-> FALSE,
      rejected |-> FALSE, retried |-> FALSE,
      legacy |-> 0, alarm |-> FALSE, stale |-> FALSE,
      http |-> [valid |-> FALSE, key |-> 0, busy |-> FALSE, writer |-> FALSE,
@@ -563,11 +565,19 @@ AgyPrepare ==
     /\ agy.phase = "delivery" /\ agy.terminal = "done" /\ agy.authority /\ ~agy.discarded
     /\ ~agy.prepared /\ agy.offset < AgyPages
     /\ agy' = [agy EXCEPT !.prepared = TRUE]
+AgyDbOwnerCurrent == agy.dbOwner = "original"
 AgyPost ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ agy.phase = "delivery" /\ agy.prepared /\ agy.authority /\ agy.offset < AgyPages
+    /\ AgyDbOwnerCurrent
     /\ agy.remote[agy.offset + 1] = 0
-    /\ agy' = [agy EXCEPT !.remote[agy.offset + 1] = 1]
+    /\ agy' = [agy EXCEPT !.remote[agy.offset + 1] = 1,
+                         !.postedBy[agy.offset + 1] = agy.dbOwner]
+AgyReplaceDbOwner ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ Fix = "dbOwner" /\ AgyDbOwnerCurrent
+    /\ agy.phase = "delivery" /\ agy.prepared
+    /\ agy' = [agy EXCEPT !.dbOwner = "successor"]
 AgyReceipt ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ agy.phase = "delivery" /\ agy.prepared /\ agy.authority /\ agy.offset < AgyPages
@@ -644,7 +654,8 @@ AgyBlindRepost ==
     /\ Mut = "repost" /\ agy.phase = "delivery" /\ agy.prepared
     /\ agy.reconcile /\ agy.authority /\ agy.offset < AgyPages
     /\ agy.remote[agy.offset + 1] = 1
-    /\ agy' = [agy EXCEPT !.remote[agy.offset + 1] = 2]
+    /\ agy' = [agy EXCEPT !.remote[agy.offset + 1] = 2,
+                         !.postedBy[agy.offset + 1] = agy.dbOwner]
 AgyRepeatDone ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ agy.terminal = "done" /\ agy.spool /\ ~agy.retried /\ agy.offset >= 2
@@ -659,12 +670,12 @@ AgyPrematurePost ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ Mut = "preview" /\ agy.phase = "running" /\ agy.deltas > 0
     /\ agy.remote[1] = 0
-    /\ agy' = [agy EXCEPT !.remote[1] = 1]
+    /\ agy' = [agy EXCEPT !.remote[1] = 1, !.postedBy[1] = agy.dbOwner]
 AgyRest == UNCHANGED <<agy, vars, lateVars>>
 AgyNext ==
        \/ AgyLegacyReceipt \/ AgyAdopt \/ AgyReserve \/ AgySpawn \/ AgyAppendDelta
        \/ AgyObserveSuccess \/ AgyAppendDone \/ AgyObserveFailure \/ AgyChildFailed \/ AgyDiscard
-       \/ AgyReadSeal \/ AgyPrepare \/ AgyPost \/ AgyReceipt \/ AgyRejectReceipt
+       \/ AgyReadSeal \/ AgyPrepare \/ AgyPost \/ AgyReplaceDbOwner \/ AgyReceipt \/ AgyRejectReceipt
        \/ AgyNotifyFailure \/ AgyLoseAuthority \/ AgyRestore \/ AgyRejectFinish \/ AgyFinish
        \/ AgyApplyEnd \/ AgyAckEnd
        \/ AgyArchive \/ AgyNextInput \/ AgyHeadlessAnswer \/ AgyLegacyRace \/ AgyBlindRepost
@@ -691,6 +702,8 @@ AgyHttpOffKept == (Fix = "httpOff") => <>(agy.phase = "headlessDone" /\ agy.lega
 AgyNoDuplicate ==
     AgyOPath => /\ agy.legacy = 0
                 /\ \A i \in 1..AgyPages : agy.remote[i] <= 1
+PostRequiresOwner ==
+    \A i \in 1..AgyPages : agy.remote[i] > 0 => agy.postedBy[i] = "original"
 AgyNoSilentLoss ==
     /\ agy.accepted => agy.spool \/ agy.phase = "ended"
     /\ (AgyOPath /\ agy.phase # "waiting") => ~agy.oldDebt

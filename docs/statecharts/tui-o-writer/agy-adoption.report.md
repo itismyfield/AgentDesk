@@ -81,3 +81,18 @@ cd docs/statecharts/tui-o-writer
 | `WriterAgyHttpMissing.cfg` | 예상 RED. 원본 없는 활성 요청에 거절 응답을 내지 않으면 `AgyHttpDisposition` 위반이다. |
 
 TLC 1.7.4에서 기존 및 신규 `WriterAdoption` cfg 44개가 기대와 일치했다. 바이트·SQL 일치, 운영 watcher의 현재 wire 형식 및 writer 세대 배선은 구현·활성화 증거로 별도 확인한다. [조각 1b 설계](../../design/i8274/slice-1b.md)
+
+## #8339 S4c agy POST 소유권
+
+`WriterAgyOwnerPost.cfg`에서 DB 소유권 교체는 준비 직후 또는 Discord가 조각을 생성한 뒤에 일어날 수 있다. `AgyPost`는 현재 DB 소유자가 원래 접수의 소유자일 때 진행한다. `AgyRestore`는 writer 권한을 되살리고 DB 세대는 그대로 둔다. `AgyReceipt`는 이미 생성된 조각의 증거를 확정할 수 있다. 영구 교체 뒤 새 조각은 보류되므로 이 cfg는 `PostRequiresOwner`, `AgyNoDuplicate`, `AgyNoSilentLoss`를 검사한다. TLC에서 659개 고유 상태가 통과했고, 기존 `WriterAgyLong.cfg`는 진행성 검사까지 418개 고유 상태가 통과했다.
+
+| 진입점 | 코드 좌표 | 전송 또는 읽기 |
+|---|---|---|
+| 원본 접수와 조각 준비 | `src/services/cluster/intake_router_hook/owner_record/input_start.rs:90`, `src/services/tui_o/writer/agy_delivery/plan.rs:57,93,97,120` | 원본 `Origin`으로 분할된 본문과 말미 조각의 각 payload를 봉인한다. |
+| 최초 POST 및 전송 전 보류 이후 재시도 | `src/services/tui_o/writer/agy_delivery/mod.rs:85,134,165,172,206,212`, `src/services/discord/outbound/o_writer_io/agy.rs:35,60` | `Replay::open` → `advance` → `Prepared` → `Transport::post`. 같은 전송 경계를 본문과 말미가 공유한다. |
+| DB 검증 및 HTTP | `src/services/discord/outbound/o_writer_io.rs:117,186,215`, `src/services/cluster/intake_router_hook/owner_record/output.rs:80,106,110,161` | `post_origin` → `owner_guarded` → `Scope::acquire`. 원본과 현재 세대를 같은 custody 잠금 아래 비교하고 POST가 끝날 때까지 잠금을 유지한다. |
+| DB 소유권 교체 | `src/services/cluster/intake_router_hook/owner_record/custody.rs:151,202`, `src/services/cluster/intake_router_hook/owner_record.rs:363,414,430` | `promote`가 같은 custody 잠금 아래 이전 세대를 supersede하고 새 세대를 만든다. PG 회귀는 동일한 transfer를 `src/services/cluster/intake_router_hook/owner_record/output_fixture_tests.rs:180`에서 호출한다. |
+| 복원 후 확인 읽기 | `src/services/tui_o/writer/agy_delivery/mod.rs:96,233,260,276`, `src/services/discord/outbound/o_writer_io/agy.rs:73,83` | `Replay::recover` → `HandedOff` → `confirm` → `history_before`. Discord GET에서 채널, bot, correlation, 본문 해시를 확인한다. |
+| 전송 경계 직접 호출 | `src/services/discord/outbound/o_writer_repost_io_tests/owner_tests.rs:32` | `agy_post_checks_current_db_owner_pg`가 scope를 구성하고 허용과 철회를 실제 PG와 가짜 Discord HTTP로 검사한다. 현재 `GatewayPort`의 agy `Transport` 직접 호출자는 이 시험이다. |
+
+`Replay::recover`로 불러온 `Prepared`도 같은 POST 검사를 거친다. `Replay::open`과 `Replay::recover`의 생산 호출은 S5 연결 시 생긴다. `agy_post_checks_current_db_owner_pg`의 시험 기준은 ② 전달 보장 불변식이다.
