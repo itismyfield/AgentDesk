@@ -43,7 +43,7 @@ def install_guard(repo):
     scripts = repo.root / "scripts/ci"
     scripts.mkdir(exist_ok=True, parents=True)
     for name in ("list_merge_guard.py", "list_merge.py", "statecharts_tlc.py", "rust_test_sources.py",
-                 "source_guard_rows.py", "nextest_removal.py", "merge_candidate.py"):
+                 "source_guard_rows.py", "nextest_removal.py", "merge_candidate.py", "wait_allow_entries.py"):
         source = ROOT / "scripts/ci" / name
         if source.exists():
             shutil.copyfile(source, scripts / name)
@@ -131,6 +131,13 @@ class UnionMergeGuardTest(unittest.TestCase):
         self.assertEqual(self.repo.merged.returncode, 0)
         self.repo.write(EXPECTED, SEED[EXPECTED])
         self.assert_rejected("missing keys")
+
+    def test_duplicate_wait_allowlist_row(self):
+        wait = "scripts/ci/test_wait_allowlist.txt"
+        self.repo.merge(theirs={wait: SEED[wait] + "src/b.rs\n"})
+        self.assertEqual(self.repo.merged.returncode, 0)
+        self.repo.write(wait, SEED[wait] + "src/b.rs\nsrc/b.rs\n")
+        self.assert_rejected("duplicate entry src/b.rs")
 
     def test_duplicate_cfg(self):
         self.repo.merge({EXPECTED: SEED[EXPECTED] + "zz/New.cfg\tNew\tFirst\t-\n"},
