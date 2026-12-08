@@ -184,7 +184,7 @@ p.write_text(json.dumps(data)+'\\n')
         for name in (".gitattributes", "scripts/setup-merge-drivers.sh", "scripts/landing/merge_pr_base.sh"):
             self.write(name, (ROOT / name).read_text())
         for name in ("list_merge.py", "list_merge_guard.py", "merge_candidate.py", "nextest_removal.py",
-                     "rust_test_sources.py", "source_guard_rows.py", "statecharts_tlc.py"):
+                     "rust_test_sources.py", "source_guard_rows.py", "statecharts_tlc.py", "wait_allow_entries.py"):
             path = f"scripts/ci/{name}"
             self.write(path, (ROOT / path).read_text())
 
@@ -263,6 +263,33 @@ p.write_text(json.dumps(data)+'\\n')
                 self.assertIn(f"+++ b/{name}\n", diff.read_text())
                 self.assertIn("-" + rows["b"], diff.read_text())
         self.assertEqual(self.git("show", f":{name}").stdout, tampered)
+
+    def test_a_row_removed_before_its_move_to_an_entry_file_drops_the_file(self) -> None:
+        listed, entry = "scripts/ci/test_wait_allowlist.txt", "scripts/ci/test_wait_allowlist.d/src__a.rs.txt"
+        self.write(listed, "src/a.rs\nsrc/b.rs\n")
+        self.run_regen()
+        self.git("add", "--", *REGEN.OUTPUTS, listed)
+        self.git("commit", "-m", "canonical base")
+        self.git("branch", "theirs")
+        self.git("switch", "-c", "ours")
+        self.write(listed, "src/b.rs\n")
+        self.write(entry, "src/a.rs\n")
+        self.git("add", ".")
+        self.git("commit", "-m", "move a into its own file")
+        self.git("switch", "theirs")
+        self.write(listed, "src/b.rs\n")
+        self.git("commit", "-am", "a waits with a cap now")
+        self.git("switch", "ours")
+        self.git("merge", "--no-commit", "theirs")
+        self.run_regen()
+        self.assertFalse((self.root / entry).exists())
+        self.assertEqual(self.git("ls-files", "--", entry).stdout, "")
+        self.git("commit", "-m", "canonical merge")
+        self.assertEqual(self.run_regen(check=True)["status"], "REGEN_OK")
+        self.write(entry, "src/a.rs\n")
+        self.git("add", entry)
+        self.git("commit", "--amend", "-m", "merge that keeps the dropped row")
+        self.assertEqual(self.run_regen(expected=1, check=True)["status"], "DRIFT")
 
     def test_landing_preserves_reviewed_pins_after_protected_body_changes(self) -> None:
         from scripts import check_legacy_supervision_census as census

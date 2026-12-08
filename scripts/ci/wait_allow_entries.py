@@ -39,26 +39,36 @@ def parse(sources):
 
 
 def read_tree(repo_root):
-    """Rows of a checkout; an absent list or directory has none."""
-    sources = []
+    """Rows of a checkout; an absent list or directory has none. Only regular files count, as in a git tree."""
+    sources, problems = [], []
     if (repo_root / LIST).is_file():
         sources.append((LIST, (repo_root / LIST).read_text("utf-8"), False))
     folder = repo_root / ENTRY_DIR
-    if folder.is_dir():
-        sources += [(f"{ENTRY_DIR}/{p.name}", p.read_text("utf-8"), True) for p in sorted(folder.iterdir())]
-    return parse(sources)
+    for path in sorted(folder.iterdir()) if folder.is_dir() else ():
+        label = f"{ENTRY_DIR}/{path.name}"
+        if path.is_symlink() or not path.is_file():
+            problems.append(f"{label} must be a regular file")
+            continue
+        sources.append((label, path.read_text("utf-8"), True))
+    entries, found = parse(sources)
+    return entries, problems + found
 
 
 def read_rev(repo_root, rev):
-    """Row paths at git `rev`; None when neither the list nor the directory exists there (first introduction)."""
+    """Row paths at git `rev`; None when neither the list nor the directory exists there (first introduction).
+    Symlinks and nested paths are skipped, matching what read_tree accepts."""
     git = ["git", "-C", str(repo_root)]
-    listed = subprocess.run(git + ["ls-tree", "-r", "--name-only", rev, "--", LIST, ENTRY_DIR],
+    listed = subprocess.run(git + ["ls-tree", "-r", "-z", rev, "--", LIST, ENTRY_DIR],
                             capture_output=True, text=True, check=False)
     if listed.returncode:
         raise ValueError(listed.stderr.strip() or f"git ls-tree {rev} failed")
-    paths = sorted(listed.stdout.split())
-    if not paths:
+    tree = [line.split("\t", 1) for line in listed.stdout.split("\0") if line]
+    if not tree:
         return None
+    paths = sorted(path for meta, path in tree if meta.split()[0] in ("100644", "100755")
+                   and (path == LIST or path.rsplit("/", 1)[0] == ENTRY_DIR))
+    if not paths:
+        return set()
     blobs = subprocess.run(git + ["cat-file", "--batch"], input="".join(f"{rev}:{p}\n" for p in paths).encode(),
                            capture_output=True, check=False)
     if blobs.returncode:
@@ -70,3 +80,19 @@ def read_rev(repo_root, rev):
         sources.append((path, out[:size].decode("utf-8"), path != LIST))
         out = out[size + 1:]
     return set(parse(sources)[0])
+
+
+def dropped_entry_files(repo_root, parents):
+    """Entry files of a two-parent merge whose row the merge base had and either parent removed.
+    A removal wins as in the list merge driver, so a row moved into a file on one side and dropped on the other goes."""
+    if len(parents) != 2:
+        return []
+    found = subprocess.run(["git", "-C", str(repo_root), "merge-base", "--all", *parents],
+                           capture_output=True, text=True, check=False)
+    bases = found.stdout.split()
+    if found.returncode or len(bases) != 1:
+        return []
+    had = read_rev(repo_root, bases[0]) or set()
+    kept = set.intersection(*((read_rev(repo_root, ref) or set()) for ref in parents))
+    return [f"{ENTRY_DIR}/{entry_name(row)}" for row in sorted(had - kept)
+            if (repo_root / ENTRY_DIR / entry_name(row)).is_file()]

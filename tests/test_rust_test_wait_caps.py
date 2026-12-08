@@ -292,6 +292,20 @@ class UnboundedWaitCheckTest(unittest.TestCase):
         self.assertTrue(any("duplicate entry src/lib.rs" in p for p in problems), problems)
         self.assertTrue(any("misnamed.txt must hold exactly one path" in p for p in problems), problems)
 
+    def test_a_symlinked_entry_file_reads_the_same_from_the_checkout_and_from_git(self):
+        entries = self.repo / "scripts/ci/test_wait_allowlist.d"
+        entries.mkdir()
+        self.allowlist.write_text("tests/smoke.rs\n", encoding="utf-8")
+        (self.repo / "outside.txt").write_text("src/lib.rs\n", encoding="utf-8")
+        (entries / "src__lib.rs.txt").symlink_to("../../../outside.txt")
+        git(self.repo, "init", "-q")
+        git(self.repo, "add", "-A")
+        git(self.repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "symlinked row")
+        rows, problems = rts.wait_allowlist(self.repo)
+        self.assertEqual(set(rows), rts.base_allowlist(self.repo, "HEAD"))
+        self.assertEqual(set(rows), {"tests/smoke.rs"})
+        self.assertIn("scripts/ci/test_wait_allowlist.d/src__lib.rs.txt must be a regular file", problems)
+
     def test_the_tree_passes_against_its_allowlist(self):
         try:
             base = git(ROOT, "merge-base", "HEAD", "origin/main").strip()
