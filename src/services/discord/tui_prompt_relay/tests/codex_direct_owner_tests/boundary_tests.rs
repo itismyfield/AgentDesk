@@ -384,7 +384,7 @@ fn live_pane_tmux(root: &Path) -> crate::config::TestEnvVarGuard {
     let tmux = dir.join("tmux");
     std::fs::write(
         &tmux,
-        "#!/bin/sh\nwhile [ \"${1#-}\" != \"$1\" ]; do case \"$1\" in -L|-S) shift;; esac; shift; done\ncase \"$1\" in list-sessions) /bin/cat \"$(dirname \"$0\")/names\" 2>/dev/null;; list-panes) [ -f \"$(dirname \"$0\")/dead\" ] && echo 1 || echo 0;; esac\nexit 0\n",
+        "#!/bin/sh\nwhile [ \"${1#-}\" != \"$1\" ]; do case \"$1\" in -L|-S) shift;; esac; shift; done\ncase \"$1\" in list-sessions) /bin/cat \"$(dirname \"$0\")/names\" 2>/dev/null;; list-panes) [ -f \"$(dirname \"$0\")/dead\" ] && echo 1 || echo 0;; capture-pane) [ ! -f \"$(dirname \"$0\")/ready\" ] || echo 'Ready for input (type message + Enter)';; esac\nexit 0\n",
     )
     .expect("fake tmux");
     std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -529,6 +529,136 @@ fn codex_direct_same_prompt_twice_keeps_each_answer_on_its_own_input() {
             assert_eq!(fx.anchor_of(RESPONSE), first_anchor);
             assert_eq!(fx.anchor_of(RESPONSE2), second_anchor);
             fx.finish();
+        })
+    });
+}
+
+#[test]
+fn codex_idle_pinned_terminal_skips_legacy_body_and_drains() {
+    run(|root| {
+        Box::pin(async move {
+            use crate::services::agent_protocol::{CapturedTuiTerminalSource, NativeTerminalKind};
+            use crate::services::discord::{
+                make_shared_data_for_tests_with_storage, tui_prompt_relay,
+            };
+            use std::os::unix::fs::MetadataExt;
+
+            let _pane = live_pane_tmux(&root);
+            std::fs::write(root.join("fake-tmux/ready"), b"").unwrap();
+            let root = root.canonicalize().unwrap();
+            let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            Arc::get_mut(&mut shared)
+                .unwrap()
+                .router_ports
+                .capture_dormant_partial = |shared, row, output| {
+                Box::pin(tui_prompt_relay::capture_dormant_partial(
+                    shared, row, output,
+                ))
+            };
+            let (channel, tmux) = (5_704_965, "AgentDesk-codex-5704-pinned");
+            let (a, b) = (turn(1), turn(2));
+            let path = root.join(format!("{tmux}-rollout.jsonl"));
+            std::fs::write(
+                &path,
+                rollout_line(serde_json::json!({"type":"session_meta", "payload":{"id":"s-5704"}}))
+                    + &opening(&a, PROMPT),
+            )
+            .unwrap();
+            std::fs::write(
+                crate::services::tmux_common::session_temp_path(tmux, "generation"),
+                b"1",
+            )
+            .unwrap();
+            let mut fx = Fixture::prepare_inner(&root, channel, tmux, true, shared, false).await;
+            crate::services::cluster::relay_producer_registry::global_relay_producer_registry()
+                .deregister(tmux);
+            let prompt = fx.hook(PROMPT, &a).await;
+            tui_prompt_relay::relay_observed_prompt(&fx.shared, prompt).await;
+            let provider = ProviderKind::Codex;
+            let lease = crate::services::tui_prompt_dedupe::external_input_relay_lease(
+                "codex", tmux, channel,
+            )
+            .unwrap();
+            let bridge = synthetic_start::bridge_handoff::capture(
+                &fx.shared,
+                &provider,
+                fx.codex.channel,
+                tmux,
+                &path,
+                &lease,
+            )
+            .await
+            .unwrap();
+            let mut row = bridge.row.clone();
+            let mut baseline = row.clone();
+            let identity = inflight::InflightTurnIdentity::from_state(&row);
+            let end = fx.append(&answer_for(&a, RESPONSE));
+            let source = std::fs::metadata(&path).unwrap();
+            let frame = StreamMessage::CodexTuiTerminalDone {
+                result: RESPONSE.into(),
+                session_id: Some("s-5704".into()),
+                rollout_path: path.display().to_string(),
+                tmux_session_name: tmux.into(),
+                turn_nonce: row.turn_nonce.clone().unwrap(),
+                source_start: row.turn_start_offset.unwrap(),
+                complete_record_end: end,
+                kind: NativeTerminalKind::Completed,
+                captured_source: Some(CapturedTuiTerminalSource {
+                    generation_mtime_ns:
+                        crate::services::discord::turn_bridge::tmux_generation_file_mtime_ns(tmux),
+                    source_file_dev: source.dev(),
+                    source_file_ino: source.ino(),
+                    actor: Arc::downgrade(&bridge.actor),
+                }),
+            };
+            let (_, admitted, _, _) = row
+                .admit_tui_terminal_frame(
+                    &mut baseline,
+                    &identity,
+                    true,
+                    (&fx.shared, &bridge.actor),
+                    RESPONSE,
+                    frame,
+                )
+                .await
+                .unwrap();
+            assert!(admitted.is_some() && row.requires_pinned_terminal_recovery());
+            drop(bridge);
+            let successor = fx.hook(PROMPT2, &b).await;
+            fx.append(&opening(&b, PROMPT2));
+            fx.start_idle_rollout_relay();
+            assert!(
+                wait_for(Duration::from_secs(10), || poll_notes(
+                    tmux,
+                    PollNote::Visit
+                ) >= 2)
+                .await
+            );
+            assert!(
+                fx.sent(RESPONSE)
+                    .into_iter()
+                    .all(|(method, _, _)| method != "POST" && method != "PATCH"),
+                "the idle poll reposted the pinned terminal body"
+            );
+            let receipt: Vec<String> = sqlx::query_scalar("SELECT terminal_outcome FROM turns WHERE turn_id = $1 AND terminal_outcome IS NOT NULL")
+                .bind(crate::db::turns::discord_turn_id(channel, row.user_msg_id))
+                .fetch_all(&pool).await.unwrap();
+            assert_eq!(receipt, ["completed"]);
+            assert!(fx.codex.row().is_none(), "pinned terminal retired");
+
+            tui_prompt_relay::relay_observed_prompt(&fx.shared, successor).await;
+            let next = fx.codex.row().expect("next input claimed").user_msg_id;
+            fx.append(&answer_for(&b, RESPONSE2));
+            assert!(fx.delivered(RESPONSE2).await);
+            fx.assert_answer(RESPONSE2, next);
+            assert_eq!(fx.wait_completed_turns(&[next]).await, 1);
+            assert_eq!(tail_starts(fx.codex.channel), 1);
+            fx.assert_released().await;
+            fx.finish();
+            pool.close().await;
+            db.drop().await;
         })
     });
 }
