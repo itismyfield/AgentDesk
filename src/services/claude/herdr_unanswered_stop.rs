@@ -131,14 +131,15 @@ pub fn normalized(text: &str) -> String {
     lines.join("\n").trim_matches('\n').to_owned()
 }
 
-/// Admitted unanswered stops by transcript: the file's (dev, ino) and the settled range's end.
-static SETTLED: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, ((u64, u64), u64)>>,
-> = std::sync::LazyLock::new(Default::default);
+/// A settled stop's transcript file (dev, ino) and the settled range's end.
+type Settled = ((u64, u64), u64);
+type SettledMap = std::collections::HashMap<std::path::PathBuf, Settled>;
 
-fn settled_map()
--> std::sync::MutexGuard<'static, std::collections::HashMap<std::path::PathBuf, ((u64, u64), u64)>>
-{
+/// Admitted unanswered stops by transcript.
+static SETTLED: std::sync::LazyLock<std::sync::Mutex<SettledMap>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn settled_map() -> std::sync::MutexGuard<'static, SettledMap> {
     SETTLED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
