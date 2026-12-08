@@ -107,6 +107,17 @@ const INTAKE_OUTBOX_COUNT_STATEMENT_TIMEOUT: std::time::Duration =
 /// Runs every retention policy once. With `dry_run = true` it runs only
 /// `SELECT COUNT(*)` probes.
 pub async fn db_retention_job(pool: &PgPool, dry_run: bool) -> Result<RetentionReport> {
+    db_retention_pass(pool, dry_run, || {
+        crate::db::postgres::pressure_snapshot(pool).should_yield()
+    })
+    .await
+}
+
+async fn db_retention_pass(
+    pool: &PgPool,
+    dry_run: bool,
+    should_yield: impl Fn() -> bool,
+) -> Result<RetentionReport> {
     let mut report = RetentionReport {
         dry_run,
         tables: Vec::with_capacity(12),
@@ -114,23 +125,23 @@ pub async fn db_retention_job(pool: &PgPool, dry_run: bool) -> Result<RetentionR
 
     // `agent_quality_event` is owned by the hourly observability retention sweep.
     retain_session_transcripts(pool, dry_run, &mut report).await?;
-    yield_to_foreground(pool).await;
+    yield_to_foreground(&should_yield).await;
     retain_message_outbox(pool, dry_run, &mut report).await?;
-    yield_to_foreground(pool).await;
+    yield_to_foreground(&should_yield).await;
     queue_and_dispatch::retain_auto_queue_entries(pool, dry_run, &mut report).await?;
-    yield_to_foreground(pool).await;
+    yield_to_foreground(&should_yield).await;
     queue_and_dispatch::retain_task_dispatches(pool, dry_run, &mut report).await?;
-    yield_to_foreground(pool).await;
+    yield_to_foreground(&should_yield).await;
     retain_turn_lifecycle_events(pool, dry_run, &mut report).await?;
-    yield_to_foreground(pool).await;
+    yield_to_foreground(&should_yield).await;
     retain_skill_usage(pool, dry_run, &mut report).await?;
-    yield_to_foreground(pool).await;
+    yield_to_foreground(&should_yield).await;
     retain_turns(pool, dry_run, &mut report).await?;
-    yield_to_foreground(pool).await;
+    yield_to_foreground(&should_yield).await;
     record_caps::retain(pool, dry_run, &mut report).await?;
-    yield_to_foreground(pool).await;
+    yield_to_foreground(&should_yield).await;
     image_retention::retain(pool, dry_run, &mut report).await?;
-    yield_to_foreground(pool).await;
+    yield_to_foreground(&should_yield).await;
     count_intake_outbox_candidates_bounded(
         pool,
         INTAKE_OUTBOX_COUNT_STATEMENT_TIMEOUT,
@@ -150,9 +161,9 @@ pub async fn db_retention_job(pool: &PgPool, dry_run: bool) -> Result<RetentionR
 
 /// each step commits alone; between steps the weekly sweep waits (bounded) for
 /// foreground headroom so it never queues ahead of turn work in a saturated pool.
-async fn yield_to_foreground(pool: &PgPool) {
+async fn yield_to_foreground(should_yield: &impl Fn() -> bool) {
     for _ in 0..30 {
-        if !crate::db::postgres::pressure_snapshot(pool).should_yield() {
+        if !should_yield() {
             return;
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -608,6 +619,113 @@ mod tests {
             .unwrap_or_else(|err| panic!("count query `{sql}`: {err}"))
             .try_get::<i64, _>("n")
             .unwrap_or(0)
+    }
+
+    #[tokio::test]
+    async fn db_retention_pool_pressure_regression_pg() {
+        use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+        use std::cell::Cell;
+
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        tokio::select! {
+            _ = yield_to_foreground(&|| true) => {}
+            _ = tokio::time::sleep(WAIT_CAP + Duration::from_secs(1)) => {
+                panic!("persistent pressure must not keep retention waiting forever");
+            }
+        }
+        assert!(started.elapsed() >= WAIT_CAP);
+        tokio::time::resume();
+
+        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+            "agentdesk_db_retention_pressure",
+            "db_retention pressure and step commits",
+        )
+        .await;
+        let pool = db.connect_and_migrate_with_max_connections(2).await;
+        sqlx::query(
+            "INSERT INTO session_transcripts (turn_id, created_at)
+             VALUES ('pressure-turn', NOW() - INTERVAL '100 days')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut foreground = pool.acquire().await.unwrap();
+        let has_pressure = || {
+            let mut snapshot = crate::db::postgres::pressure_snapshot(&pool);
+            snapshot.effective_reserve = 1;
+            snapshot.should_yield()
+        };
+        assert!(has_pressure());
+        let first_probe = Cell::new(false);
+        let first_step_allowed = Cell::new(false);
+        let next_step_allowed = Cell::new(false);
+        let between_steps = tokio::sync::Notify::new();
+        let pass = db_retention_pass(&pool, false, || {
+            if !first_probe.replace(true) {
+                return has_pressure();
+            }
+            if !first_step_allowed.get() {
+                if has_pressure() {
+                    return true;
+                }
+                first_step_allowed.set(true);
+                return false;
+            }
+            if !next_step_allowed.get() {
+                between_steps.notify_one();
+                return true;
+            }
+            false
+        });
+        tokio::pin!(pass);
+        assert!(futures::poll!(&mut pass).is_pending());
+        assert!(
+            first_probe.get(),
+            "retention must check pressure before the first SQL step"
+        );
+        assert!(!first_step_allowed.get());
+        foreground.return_to_pool().await;
+
+        await_within(async {
+            tokio::select! {
+                _ = between_steps.notified() => {}
+                result = &mut pass => panic!("retention passed the inter-step yield: {result:?}"),
+            }
+        }, WAIT_CAP).await;
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) AS n FROM session_transcripts_archive WHERE turn_id = 'pressure-turn'").await,
+            1,
+            "the first step must commit before yielding",
+        );
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) AS n FROM session_transcripts").await,
+            0
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) AS n FROM pg_stat_activity
+                    WHERE datname = current_database() AND pid <> pg_backend_pid()
+                      AND xact_start IS NOT NULL"
+            )
+            .await,
+            0,
+            "no retention transaction may remain open across the yield",
+        );
+
+        next_step_allowed.set(true);
+        let report = await_within(pass, WAIT_CAP).await.expect("retention pass");
+        assert_eq!(
+            report
+                .get("session_transcripts", "delete")
+                .unwrap()
+                .rows_affected,
+            1
+        );
+        pool.close().await;
+        db.drop().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
