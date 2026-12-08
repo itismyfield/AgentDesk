@@ -866,8 +866,10 @@ fn a_codex_idle_poll_reads_the_admitted_herdr_source_as_no_drift_pg() {
     });
     assert_eq!(halted.count(), 0, "{alarms:?}");
     let posted = io.posts.to(channel);
-    assert_eq!(posted.len(), 1, "the answer is posted once: {posted:?}");
-    assert!(posted[0].contains("codex answer"), "{posted:?}");
+    // The answer once, then the turn's completed footer.
+    assert_eq!(posted.len(), 2, "{posted:?}");
+    assert_eq!(posted[0], "codex answer");
+    crate::services::turn_summary_line::assert_completed_footer(&posted[1]);
     tasks.iter().for_each(tokio::task::JoinHandle::abort);
     polls(2);
 }
