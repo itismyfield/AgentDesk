@@ -104,7 +104,7 @@
   {
     "category": "ops",
     "curl_example": "curl http://localhost:8787/api/health/detail",
-    "description": "Local/protected detailed health with provider diagnostics and latest startup doctor detail. mailboxes[].reachability.coverage (schema_version 1) reports first-observed uncovered/unproven/pending counts, observation state, cursor/observed EOF/commit time and exact-receipt/frontier-prefix/mixed provenance, including reachable grace; unavailable counts are null. Cumulative incomplete-observation history keeps coverage incomplete even at EOF, preserving known counts; it does not distinguish temporary cap lag from skipped records or change the verdict. Legacy reachability.uncovered_ranges presence and value follow the in-band variant: Degraded/Unreachable publish held counts, Reachable omits the field. An external tier worsening the final verdict neither creates nor recalculates this legacy field (rowless_active_turn retains its existing uncovered-only exception).",
+    "description": "Local/protected detailed health with provider diagnostics and latest startup doctor detail. decision_gate.calls counts each judgement sent to Gemini once, including failures and fallback under the same deadline. decision_gate.input_tokens sums the input usage Gemini reports. Both counters accumulate since server start and include the issue-duplicate check. mailboxes[].reachability.coverage (schema_version 1) reports first-observed uncovered/unproven/pending counts, observation state, cursor/observed EOF/commit time and exact-receipt/frontier-prefix/mixed provenance, including reachable grace; unavailable counts are null. Cumulative incomplete-observation history keeps coverage incomplete even at EOF, preserving known counts; it does not distinguish temporary cap lag from skipped records or change the verdict. Legacy reachability.uncovered_ranges presence and value follow the in-band variant: Degraded/Unreachable publish held counts, Reachable omits the field. An external tier worsening the final verdict neither creates nor recalculates this legacy field (rowless_active_turn retains its existing uncovered-only exception).",
     "error_example": {
       "request": {},
       "response": {
@@ -117,6 +117,10 @@
     "example": {
       "request": {},
       "response": {
+        "decision_gate": {
+          "calls": 3,
+          "input_tokens": 142
+        },
         "delivery_record_rollout": {
           "authority_enabled": true,
           "configuration_warnings": [],
@@ -12412,6 +12416,120 @@
       }
     },
     "path": "/api/agents/{id}/execution-node"
+  },
+  {
+    "category": "dispatches",
+    "description": "Ask Gemini Decisions to judge caller-supplied state. A local process may call the API under the server's configured auth policy. A configured server auth_token can be sent as Bearer. A 200 response returns a string choice key, numeric score, or boolean answer with confidence and a probability map. Probability keys are option keys for choice, zero-based level indices as strings for score, and true/false for bool. A bool becomes true at a probability of 0.5. The shared gate uses decision_gate.enabled and decision_gate.features.api (enabled by default, deadline_ms 5000). A disabled or unavailable gate returns 503 decision_disabled. Invalid decision inputs return 400 decision_no_answer, timeouts return 504, and other upstream failures return 502 with a safe reason.",
+    "error_example": {
+      "request": {
+        "body": {
+          "format": "choice",
+          "options": [
+            [
+              "run",
+              "Run now"
+            ],
+            [
+              "wait",
+              "Wait"
+            ]
+          ],
+          "question": "Which action fits the current state?",
+          "state": {
+            "ready": true
+          }
+        }
+      },
+      "response": {
+        "error": "decision_disabled",
+        "reason": "missing_key"
+      },
+      "scenario": "error",
+      "status": 503
+    },
+    "example": {
+      "request": {
+        "body": {
+          "format": "choice",
+          "options": [
+            [
+              "run",
+              "Run now"
+            ],
+            [
+              "wait",
+              "Wait"
+            ]
+          ],
+          "question": "Which action fits the current state?",
+          "state": {
+            "ready": true
+          }
+        }
+      },
+      "response": {
+        "answer": "run",
+        "confidence": 0.9,
+        "probabilities": {
+          "run": 0.85,
+          "wait": 0.15
+        }
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "false_description": {
+        "description": "Optional description of a false result for bool.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "format": {
+        "description": "Decision output format",
+        "enum": [
+          "choice",
+          "score",
+          "bool"
+        ],
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "levels": {
+        "description": "Required for score. Provide 2–255 nonempty descriptions in increasing order.",
+        "location": "body",
+        "required": false,
+        "type": "array"
+      },
+      "options": {
+        "description": "Required for choice. Provide 2–255 [key, description] pairs with unique nonempty keys and nonempty descriptions.",
+        "location": "body",
+        "required": false,
+        "type": "array"
+      },
+      "question": {
+        "description": "Nonempty question or decision instructions",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "state": {
+        "description": "State to evaluate. Strings pass through as text. Other values are encoded as JSON text.",
+        "location": "body",
+        "required": true,
+        "type": "any"
+      },
+      "true_description": {
+        "description": "Optional description of a true result for bool.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/decision",
+    "subcategory": "internal"
   },
   {
     "category": "agents",

@@ -69,7 +69,7 @@ pub mod services {
                 config.validate().expect("fixed policy");
                 let mut gate = DecisionGate::new(
                     Arc::new(move || Some(config.clone())),
-                    SecretString::new(key.to_string()),
+                    [SecretString::new(key.to_string()), None],
                 );
                 if let Some(endpoint) = endpoint {
                     gate.endpoint = endpoint;
@@ -82,7 +82,7 @@ pub mod services {
                         .ok();
                 }
                 // Keep boot symbols linked without invoking key lookup or installation.
-                let _ = (installed, install, key::load, key::capture_initial_key);
+                let _ = (installed, install, usage, key::load, key::capture_initial_keys);
                 let _ = (
                     crate::utils::redact::register_common_env_secrets,
                     crate::utils::redact::register_secret_or_dsn,

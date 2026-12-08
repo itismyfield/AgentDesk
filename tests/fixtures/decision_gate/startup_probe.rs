@@ -44,8 +44,9 @@ mod services {
 mod initial_env;
 
 fn main() {
-    let key = unsafe { initial_env::take() };
+    let [key, fallback] = unsafe { initial_env::take() };
     assert_eq!(key.as_deref(), Some("fixture-probe-sentinel"));
+    assert_eq!(fallback.as_deref(), Some("fixture-fallback-sentinel"));
     let stub = std::env::args().nth(1).unwrap();
     for mut command in [
         services::platform::runtime_path::runtime_command(&stub).unwrap(),
@@ -53,7 +54,7 @@ fn main() {
     ] {
         let output = command.output().unwrap();
         assert!(output.status.success());
-        assert_eq!(output.stdout, b"unset", "child inherited credential");
+        assert_eq!(output.stdout, b"unset:unset", "child inherited credential");
     }
     println!("captured=true children=2 inherited=0");
 }

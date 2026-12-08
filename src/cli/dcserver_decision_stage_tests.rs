@@ -16,7 +16,7 @@ fn unstaged_boot_skips_lookup_and_staged_missing_key_is_consumed_once() {
             initialize_staged().await.unwrap();
             assert!(!marker.exists());
             assert!(decision_gate::installed().is_none());
-            stage(None);
+            stage([None, None]);
             initialize_staged().await.unwrap();
             assert_eq!(std::fs::read(&marker).unwrap(), b"x");
             assert!(decision_gate::installed().is_some());
@@ -30,7 +30,10 @@ fn unstaged_boot_skips_lookup_and_staged_missing_key_is_consumed_once() {
     let stub = dir.path().join("agent-op");
     std::fs::write(
         &stub,
-        format!("#!/bin/sh\nprintf x >> '{}'\n", marker.display()),
+        format!(
+            "#!/bin/sh\ncase \"$2\" in *Fallback*) exit 0;; esac\nprintf x >> '{}'\n",
+            marker.display()
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700)).unwrap();
