@@ -336,7 +336,8 @@ async fn restart_recovers_existing_turn_when_host_appears_on_recheck_pg() {
     let channel = ChannelId::new(1_479_671_301_776_700_090);
     let provider = ProviderKind::Codex;
     shared.settings.write().await.provider = provider.clone();
-    let name = provider.build_tmux_session_name("boot-host-recheck");
+    let channel_name = "boot-host-recheck-cdx";
+    let name = provider.build_tmux_session_name(channel_name);
     let session = HostSessionRef::tmux(&name);
     let _presence =
         InjectedPresenceGuard::sequence(session, [HostPresence::Missing, HostPresence::Present]);
@@ -351,7 +352,7 @@ async fn restart_recovers_existing_turn_when_host_appears_on_recheck_pg() {
     let mut row = inflight::InflightTurnState::new(
         provider.clone(),
         channel.get(),
-        None,
+        Some(channel_name.into()),
         7,
         channel.get() + 1,
         channel.get() + 2,
@@ -370,10 +371,12 @@ async fn restart_recovers_existing_turn_when_host_appears_on_recheck_pg() {
 
     restore_inflight_turns(&discord.http, &shared, &provider).await;
 
-    let watcher = shared
-        .tmux_watchers
-        .get(&channel)
-        .expect("reattach the original turn");
+    let watcher = shared.tmux_watchers.get(&channel).unwrap_or_else(|| {
+        panic!(
+            "reattach the original turn; notices: {:?}",
+            discord.contents()
+        )
+    });
     assert_eq!(watcher.output_path, row.output_path.as_deref().unwrap());
     watcher
         .cancel
