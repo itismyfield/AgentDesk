@@ -323,9 +323,8 @@ async fn an_ended_executions_unsettled_record_lets_the_machine_start_go_pg() {
     on_each(850_001, true, &cases).await;
 }
 
-/// The operational hold: an earlier attempt's input left unsettled on a Herdr execution that still
-/// runs. Only Herdr's own report that its agent is between turns opens the gate, and the owner's
-/// recovery then wakes the channel's drive; a working agent keeps both closed.
+/// An unsettled input on a live Herdr execution: Herdr reporting its agent between turns opens the
+/// boot gate and recovery wakes the drive; a working agent keeps both closed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_live_herdr_pane_between_turns_opens_the_boot_gate_and_recovery_wakes_pg() {
     use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;

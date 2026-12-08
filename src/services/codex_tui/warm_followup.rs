@@ -688,9 +688,8 @@ pub fn owner_observer(
     }))
 }
 
-/// The busy owner's write into a running native turn, read as the idle owner reads its own: the
-/// handoff and channel are recorded before the write, then the joined turn's rollout is tailed from
-/// its current end to that turn's end on `sender`, so the bridge ends on the turn's own answer.
+/// A write into a running native turn, read as `owner_observer` reads an idle one: the joined turn's
+/// rollout is tailed from its current end to that turn's end, so the bridge ends on its answer.
 #[cfg(unix)]
 pub fn busy_owner_observer(
     (pane, prompt, channel): (&str, &str, u64),
