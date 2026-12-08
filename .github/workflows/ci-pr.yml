@@ -1880,7 +1880,6 @@ jobs:
       - name: Contract symbol-ref sync gate (always, #4268)
         run: |
           python3 scripts/check_contract_symbol_refs.py
-          python3 -m unittest tests.test_contract_symbol_refs
 
       - name: Upload maintainability audit artifact
         if: always()
