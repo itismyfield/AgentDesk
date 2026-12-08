@@ -41,7 +41,8 @@ async fn a2_s2_superseded_collection_preserves_live_presence_pg() {
         ProviderKind::Claude,
         id,
     ));
-    supervisor.tick().await;
+    let initial = tokio::time::Instant::now();
+    supervisor.tick_at(initial).await;
     let before = supervisor.state();
     assert_eq!(before["activity"], "idle");
     assert_eq!(before["reason"], "no_session");
@@ -55,8 +56,19 @@ async fn a2_s2_superseded_collection_preserves_live_presence_pg() {
     });
     lock(&PAUSES).insert(id, pause.clone());
     let _pause = PauseGuard(id);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        supervisor.tick_at(initial + LiveSupervisor::SUPERVISOR_TICK),
+    )
+    .await
+    .expect("an unchanged idle tick must skip PG collection");
+    assert_eq!(pause.count.load(Ordering::SeqCst), 0);
     let ticking = supervisor.clone();
-    let task = tokio::spawn(async move { ticking.tick().await });
+    let task = tokio::spawn(async move {
+        ticking
+            .tick_at(initial + LiveSupervisor::UNBOUND_REFRESH)
+            .await;
+    });
     tokio::time::timeout(std::time::Duration::from_secs(20), pause.entered.notified())
         .await
         .expect("live supervisor did not reach its first collected files");
