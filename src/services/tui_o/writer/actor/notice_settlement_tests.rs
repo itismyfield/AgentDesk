@@ -84,7 +84,7 @@ async fn unchanged_unavailable_scope_retries_less_often_until_its_inputs_change(
     c.excluded(&mut actor, "missing");
 }
 
-/// #8787: a native view re-settled at the same key every tick, short of the body after a pending
+/// A native view re-settled at the same key every tick, short of the body after a pending
 /// notice, held that body as Ready forever and raised `WaitingTooLong`.
 #[tokio::test(start_paused = true)]
 async fn body_after_pending_notice_posts_once_when_native_analysis_stops_advancing() {

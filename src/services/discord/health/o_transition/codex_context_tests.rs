@@ -305,7 +305,7 @@ fn pg_configured_herdr_production_prepare_is_complete_and_extra_pane_is_unknown(
     assert!(rig.sends().is_empty());
 }
 
-/// #8787: a tmux-hosted Claude row (no hosted record) was always `target_unavailable`, so its
+/// A tmux-hosted Claude row (no hosted record) was always `target_unavailable`, so its
 /// retained old sources were never retired; its pane's spawn nonce now proves the execution.
 #[test]
 fn legacy_tmux_claude_row_is_targeted_by_its_pane_nonce_and_unproven_is_skipped_pg() {
