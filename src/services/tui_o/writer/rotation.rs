@@ -680,17 +680,25 @@ impl<B: BindingEvents> Sources<B> {
         }
     }
 
-    /// A predecessor a prelaunch init settled: unread, bound only at or below its floor and not
-    /// `new`'s file, so no successor drain waits on it. Judged from the persisted init alone.
+    /// A predecessor a prelaunch init settled: unread, bound at least once and only at or below
+    /// its binding floor, and not `new`'s file, so no successor drain waits on it.
     fn prelaunch_predecessor(&self, store: &ChannelStore, old: &SourceId, new: &SourceId) -> bool {
         let init = store.init();
-        let Some(floor) = init.initial_binding_seq.filter(|_| init.sources.is_empty()) else {
+        if init.initial_binding_seq.is_none() {
+            return false;
+        }
+        let Ok(checkpoint) = store.binding_checkpoint() else {
+            return false;
+        };
+        let Some(floor) = init.binding_floor(checkpoint) else {
             return false;
         };
         let log = self.bindings.binding_events_since(self.channel, 0);
+        // A source the log never bound was never settled below the floor: its cursor stays owed.
         let only_settled = log.is_ok_and(|events| {
-            let mut binds = events.iter().filter(|e| bound_source(e) == Some(old));
-            binds.all(|event| event.seq <= floor)
+            let binds = events.iter().filter(|e| bound_source(e) == Some(old));
+            let mut binds = binds.peekable();
+            binds.peek().is_some() && binds.all(|event| event.seq <= floor)
         });
         old != new && !same_file(old, new) && store.cursor(old).is_none() && only_settled
     }

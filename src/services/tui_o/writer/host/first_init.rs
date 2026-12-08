@@ -366,7 +366,8 @@ pub(in crate::services::tui_o::writer) async fn prelaunch<I: HostIo>(
     false
 }
 
-/// One fenced try: `Ok(false)` once a final blocker released the channel to Legacy.
+/// One fenced try: `Ok(false)` once a final blocker released the channel to Legacy. A log that
+/// already holds output starts O at Legacy's delivered end of it, and waits while Legacy owes any.
 async fn prelaunch_once<I: HostIo>(
     io: &I,
     (channel, provider): (u64, ShadowProvider),
@@ -375,7 +376,18 @@ async fn prelaunch_once<I: HostIo>(
     candidate: &Candidate,
     gate: &OwnershipGate,
 ) -> Result<bool, String> {
+    let legacy = io.legacy();
+    let pinned = match adoption::holds_output(log, channel) {
+        true => Some(legacy_settled(&legacy, log, channel).await?),
+        false => None,
+    };
+    // Facts a fence read under an earlier gateway epoch are not acted on, as late adoption's.
+    let expected = gate.current();
     let fenced = io.prelaunch_fence(channel, provider).await?;
+    if gate.current() != expected || !owned_now(gate) {
+        let _ = fenced.hold.release().await;
+        return Err("gateway ownership changed while the prelaunch fence was read".into());
+    }
     if let Some(detail) = fenced.facts.final_blocker() {
         let _ = fenced.hold.release().await;
         release(candidate, &io.alarms(), channel, &detail);
@@ -383,15 +395,39 @@ async fn prelaunch_once<I: HostIo>(
     }
     let facts = (fenced.facts, fenced.queued_bodies);
     let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
-    let floor = || settled_prefix(log, channel);
+    let settled = || {
+        let floor = settled_prefix(log, channel)?;
+        let sources = match &pinned {
+            Some(pinned) => pinned.recheck(&*legacy, log, channel)?,
+            None => Vec::new(),
+        };
+        Ok((sources, floor))
+    };
     let created = admitted(channel, gate, || {
-        activation::activate_prelaunch(store, channel, facts, local, candidate, floor)
+        activation::activate_prelaunch(store, channel, facts, local, candidate, settled)
     });
     if let Err(error) = fenced.hold.release().await {
         tracing::warn!(channel, %error, "[tui_o] prelaunch fence release failed");
     }
     let created = created.unwrap_or_else(|| Err("gateway ownership changed".into()));
     created.map(|()| true)
+}
+
+/// The log's sources pinned where Legacy delivered them, off the runtime's threads: refused while
+/// a turn is open or Legacy's frontier stops short of its cursor, so nothing it owes is skipped.
+async fn legacy_settled<B: BindingEvents>(
+    legacy: &Arc<dyn adoption::LegacyView>,
+    log: &B,
+    channel: u64,
+) -> Result<adoption::Snapshot, String> {
+    let events = log.binding_events_since(channel, 0);
+    let events = events.map_err(|error| format!("binding log: {error}"))?;
+    let events = renumbered::first_named(events);
+    let legacy = Arc::clone(legacy);
+    let pinned =
+        tokio::task::spawn_blocking(move || adoption::pin_late(&*legacy, &events, channel));
+    let pinned = pinned.await.map_err(|error| format!("pin task: {error}"))?;
+    pinned.map_err(|refused| format!("Legacy may still owe output: {refused}"))
 }
 
 /// A gapless log of the channel's own binds, whose last seq a prelaunch init starts above.

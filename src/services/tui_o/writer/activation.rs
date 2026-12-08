@@ -85,18 +85,19 @@ pub fn activate_with(
     )
 }
 
-/// A Herdr Claude root's first init before its first launch: no source, starting above the
-/// settled binding prefix `floor` reads under the adoption lock. Queued bodies refuse.
+/// A Herdr Claude root's first init before its first launch: Legacy's settled sources at their
+/// delivered ends, above the binding prefix `settled` reads under the adoption lock. Queued bodies
+/// refuse.
 pub(crate) fn activate_prelaunch(
     store: &OStore,
     channel: u64,
     (facts, queued_bodies): (ActivationFacts, i64),
     local_custody: impl FnOnce() -> Result<bool, String>,
     candidate: &Candidate,
-    floor: impl FnOnce() -> Result<u64, String>,
+    settled: impl FnOnce() -> Result<(Vec<InitSource>, u64), String>,
 ) -> Result<(), String> {
     let plan = || match queued_bodies {
-        0 => Ok((Vec::new(), Some(floor()?))),
+        0 => settled().map(|(sources, floor)| (sources, Some(floor))),
         queued => Err(format!("{queued} queued Legacy bodies")),
     };
     let origin = (InitOrigin::Fresh, None);

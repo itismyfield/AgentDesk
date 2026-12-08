@@ -707,12 +707,55 @@ fn a_reserved_thread_launch_registers_its_pane_before_the_first_input() {
     );
 }
 
-/// A reserved Herdr Claude root over a binding log `history` wrote, with its host started.
+/// Legacy as a restart finds a bound session: its pane ended or live, delivered through `delivered`.
+#[cfg(unix)]
+struct Settled {
+    path: PathBuf,
+    ended: std::sync::atomic::AtomicBool,
+    delivered: AtomicU64,
+}
+
+#[cfg(unix)]
+impl crate::services::tui_o::writer::adoption::LegacyView for Settled {
+    fn started(&self) -> bool {
+        true
+    }
+
+    fn cursor(&self, tmux: &str) -> crate::services::tui_o::writer::adoption::LegacyCursor {
+        self.late_cursor(tmux).unwrap()
+    }
+
+    fn late_cursor(
+        &self,
+        _: &str,
+    ) -> Result<crate::services::tui_o::writer::adoption::LegacyCursor, String> {
+        use crate::services::tui_o::writer::adoption::LegacyCursor;
+        Ok(match self.ended.load(Ordering::SeqCst) {
+            true => LegacyCursor::NoPane,
+            false => LegacyCursor::Bound {
+                path: self.path.clone(),
+                offset: std::fs::metadata(&self.path).map_or(0, |meta| meta.len()),
+            },
+        })
+    }
+
+    fn frontier(&self, _: u64, _: &str, _: u64) -> Option<u64> {
+        Some(self.delivered.load(Ordering::SeqCst))
+    }
+
+    fn tail_running(&self, _: &str) -> bool {
+        false
+    }
+}
+
+/// A reserved Herdr Claude root over a binding log `history` wrote, with its host started. Legacy's
+/// session on the bound source ended after delivering all of it unless `setup` says otherwise.
 #[cfg(unix)]
 async fn prelaunched(
     channel: u64,
     history: impl FnOnce(&Path, &Binds) -> Option<SourceId>,
-) -> (Reserved, impl Drop, Option<SourceId>) {
+    setup: impl FnOnce(&Arc<TestIo>, &Arc<crate::services::tui_o::ownership::OwnershipGate>, &Settled),
+) -> (Reserved, impl Drop, Option<SourceId>, Arc<Settled>) {
     let hosts = crate::config::session_hosts::force_for_test(None, &[(channel, "local")]);
     let harness = fresh_on(channel);
     harness.gate.acquired();
@@ -723,6 +766,15 @@ async fn prelaunched(
     let io = TestIo::over(&harness);
     io.late_enabled.store(true, Ordering::SeqCst);
     let path = harness._runtime.path().join("no-legacy.jsonl");
+    let legacy_path = old.as_ref().map_or(path.clone(), |old| old.path.clone());
+    let eof = std::fs::metadata(&legacy_path).map_or(0, |meta| meta.len());
+    let settled = Arc::new(Settled {
+        path: legacy_path,
+        ended: true.into(),
+        delivered: AtomicU64::new(eof),
+    });
+    setup(&io, &harness.gate, &settled);
+    *io.legacy.lock().unwrap() = Some(settled.clone());
     let legacy = Arc::new(Legacy {
         path,
         frontier: AtomicU64::new(0),
@@ -737,34 +789,41 @@ async fn prelaunched(
     };
     fixture.start_host();
     polls(3).await;
-    (fixture, hosts, old)
+    (fixture, hosts, old, settled)
 }
 
-/// The next launch's start hook as P5 records it on the channel's pane, waking the writer.
+/// A start hook as P5 records it on the channel's pane, waking the writer.
 #[cfg(unix)]
-fn launched(f: &Reserved, session: &str, path: &Path, source: &str) {
+fn hooked(channel: u64, session: &str, path: &Path, source: &str) -> p5::Committed {
     let hook = p5::HookSignal::from_payload_for_test(
         "session_start",
         &serde_json::json!({ "source": source }),
     );
+    let tmux = Binds::new(channel).tmux;
     let proposal = p5::Proposal {
-        channel_id: f.harness.channel_id,
+        channel_id: channel,
         provider: "claude",
-        tmux_session: &f.binds.tmux,
+        tmux_session: &tmux,
         session_id: Some(session),
         path: path.to_str().unwrap(),
         replaced: None,
         cause: p5::CauseSource::Hook(hook.cause_for_test()),
         hook: Some(&hook),
     };
-    let committed = p5::record_source(&proposal).unwrap();
+    p5::record_source(&proposal).unwrap()
+}
+
+/// The next launch's start hook, appended to the channel's log.
+#[cfg(unix)]
+fn launched(f: &Reserved, session: &str, path: &Path, source: &str) {
+    let committed = hooked(f.harness.channel_id, session, path, source);
     assert_eq!(committed, p5::Committed::Appended);
 }
 
-/// Before any launch: committed, sourceless, floored at the log's end and seeded there, which is
-/// all a Herdr launch's `o_writer_ready` reads of the store.
+/// Before any launch: committed, floored at the log's end and seeded there, over Legacy's settled
+/// `sources` at their delivered ends; all a Herdr launch's `o_writer_ready` reads of the store.
 #[cfg(unix)]
-fn assert_prelaunch_init(f: &Reserved, floor: u64) {
+fn assert_prelaunch_init(f: &Reserved, floor: u64, sources: &[(SourceId, u64)]) {
     let (channel, store) = (f.harness.channel_id, &f.harness.store);
     let halted = f.io.alarms.halted();
     assert_eq!(
@@ -773,9 +832,12 @@ fn assert_prelaunch_init(f: &Reserved, floor: u64) {
         "{halted:?}"
     );
     let init = store.read_init(channel).unwrap().unwrap();
+    let started: Vec<_> = (init.sources.into_iter())
+        .map(|source| (source.source_id, source.delivery_start))
+        .collect();
     assert_eq!(
-        (init.sources.len(), init.initial_binding_seq),
-        (0, Some(floor))
+        (started.as_slice(), init.initial_binding_seq),
+        (sources, Some(floor))
     );
     let origin = store.read_init_origin(channel).unwrap();
     assert_eq!(origin, crate::services::tui_o::store::InitOrigin::Fresh);
@@ -791,8 +853,8 @@ fn assert_prelaunch_init(f: &Reserved, floor: u64) {
 async fn a_new_herdr_claude_root_is_ready_before_its_first_launch_and_posts_its_first_output() {
     const CH: u64 = 8_657_001;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let (f, _hosts, _) = prelaunched(CH, |_, _| None).await;
-    assert_prelaunch_init(&f, 0);
+    let (f, _hosts, _, _) = prelaunched(CH, |_, _| None, |_, _, _| ()).await;
+    assert_prelaunch_init(&f, 0, &[]);
     let new = f.file("new.jsonl", &prompted());
     launched(&f, SESSION, &new, "startup");
     polls(3).await;
@@ -809,43 +871,156 @@ async fn a_new_herdr_claude_root_is_ready_before_its_first_launch_and_posts_its_
     );
 }
 
-/// A restart after a transcript-less dead launch and an ended Legacy session starts O above both:
-/// the next `!clear` bind's old transcript neither reposts nor halts, and the new answer posts once.
+/// The ended Legacy session of a dead launch's restart starts O at its delivered end, so the resume
+/// gate finds O's cursor on it and the resumed session's next answer, only that, posts once.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_herdr_claude_root_restarted_after_ended_legacy_sessions_posts_only_new_output() {
     const CH: u64 = 8_657_002;
-    const NEW: &str = "c1a0de00-0000-4000-8000-000000008657";
+    const DEAD: &str = "dead0000-0000-4000-8000-000000008657";
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let (f, _hosts, old) = prelaunched(CH, |root, binds| {
-        let dead = p5::BindingTarget::Pending {
-            payload_session_id: SESSION.into(),
-            payload_transcript_path: None,
-        };
-        binds.bind(root, "dead-launch", dead);
-        let old = root.join("legacy.jsonl");
-        std::fs::write(&old, closed_reply(SESSION, "old", "old answer")).unwrap();
-        Some(binds.source(root, "legacy", &old))
-    })
+    let (f, _hosts, old, _) = prelaunched(
+        CH,
+        |root, binds| {
+            let dead = p5::BindingTarget::Pending {
+                payload_session_id: DEAD.into(),
+                payload_transcript_path: None,
+            };
+            binds.bind(root, "dead-launch", dead);
+            let old = root.join("legacy.jsonl");
+            std::fs::write(&old, closed_reply(SESSION, "old", "old answer")).unwrap();
+            assert_eq!(
+                hooked(CH, SESSION, &old, "startup"),
+                p5::Committed::Appended
+            );
+            Some(source_id_for(SESSION, &old).unwrap())
+        },
+        |_, _, _| (),
+    )
     .await;
-    assert_prelaunch_init(&f, 2);
-    let new = f.file("new.jsonl", &prompt_in(NEW, "u2"));
-    launched(&f, NEW, &new, "clear");
-    let events =
-        f.io.bindings(CH, ShadowProvider::Claude)
-            .binding_events_since(CH, 2);
-    let event = events.unwrap().pop().unwrap();
-    let named = matches!(&event.record, BindingRecord::Bound { old: Some(named), .. }
-        if named.path == old.as_ref().unwrap().path);
-    assert!(
-        named,
-        "the next session's bind names the ended transcript: {event:?}"
+    let old = old.unwrap();
+    let eof = std::fs::metadata(&old.path).unwrap().len();
+    let log = f.io.bindings(CH, ShadowProvider::Claude);
+    let floor = log.binding_events_since(CH, 0).unwrap().last().unwrap().seq;
+    assert_prelaunch_init(&f, floor, &[(old.clone(), eof)]);
+    let cursors = f.harness.store.peek_cursors(CH).unwrap();
+    let reads = crate::services::tui_o::writer::claude_cursor_continues(&cursors, &old);
+    assert_eq!(
+        reads,
+        Ok(true),
+        "a resume of the ended session finds O's cursor"
     );
+    let _ = hooked(CH, SESSION, &old.path, "resume");
     polls(3).await;
-    append(&new, &closed_reply(NEW, "new", "new answer"));
+    append(&old.path, &closed_reply(SESSION, "new", "new answer"));
     polls(3).await;
     assert_eq!(f.body_posts(), ["new answer"], "{:?}", f.io.alarms.halted());
     assert!(f.io.alarms.halted().is_empty());
+}
+
+/// A bound Legacy session whose direct-input answer Legacy has not delivered holds the prelaunch
+/// init; once delivered and ended, O starts past it and neither writer drops or repeats it.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_prelaunch_init_waits_while_legacy_owes_a_bound_sessions_answer() {
+    const CH: u64 = 8_657_004;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (f, _hosts, old, settled) = prelaunched(
+        CH,
+        |root, _| {
+            let old = root.join("legacy.jsonl");
+            std::fs::write(&old, closed_reply(SESSION, "direct", "direct answer")).unwrap();
+            assert_eq!(
+                hooked(CH, SESSION, &old, "startup"),
+                p5::Committed::Appended
+            );
+            Some(source_id_for(SESSION, &old).unwrap())
+        },
+        |_, _, settled| {
+            settled.ended.store(false, Ordering::SeqCst);
+            settled.delivered.store(0, Ordering::SeqCst);
+        },
+    )
+    .await;
+    polls(3).await;
+    assert_eq!(reserved_adoption(CH), Adoption::Deferred);
+    assert_eq!(f.harness.store.read_init(CH).unwrap(), None);
+    let old = old.unwrap();
+    let eof = std::fs::metadata(&old.path).unwrap().len();
+    settled.delivered.store(eof, Ordering::SeqCst);
+    settled.ended.store(true, Ordering::SeqCst);
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    polls(3).await;
+    assert_prelaunch_init(&f, 1, &[(old, eof)]);
+    assert!(f.body_posts().is_empty(), "{:?}", f.io.alarms.halted());
+}
+
+/// A gateway epoch that changed while the prelaunch fence was read voids its blocker: nothing is
+/// released to Legacy on it, and the next fenced read under the new epoch commits the init.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_prelaunch_blocker_read_across_a_gateway_epoch_change_releases_nothing() {
+    const CH: u64 = 8_657_005;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (f, _hosts, _, _) = prelaunched(
+        CH,
+        |_, _| None,
+        |io, gate, _| {
+            *io.facts.lock().unwrap() = Ok(ActivationFacts {
+                node_override: Some("stale-node".into()),
+                ..ActivationFacts::default()
+            });
+            let (first, gate) = (io.clone(), gate.clone());
+            *io.on_facts.lock().unwrap() = Some(Box::new(move || {
+                gate.uncertain();
+                gate.reacquired();
+                let next = first.clone();
+                *first.on_facts.lock().unwrap() = Some(Box::new(move || {
+                    *next.facts.lock().unwrap() = Ok(ActivationFacts::default());
+                }));
+            }));
+        },
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    polls(3).await;
+    assert_prelaunch_init(&f, 0, &[]);
+}
+
+/// A bind naming as old a source the log never bound is not a settled prelaunch predecessor:
+/// its missing cursor still halts the writer instead of being skipped.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_prelaunch_writer_halts_on_an_old_source_the_log_never_bound() {
+    const CH: u64 = 8_657_006;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (f, _hosts, _, _) = prelaunched(CH, |_, _| None, |_, _, _| ()).await;
+    assert_prelaunch_init(&f, 0, &[]);
+    let unbound = f.file(
+        "unbound.jsonl",
+        &closed_reply(SESSION, "u", "unbound answer"),
+    );
+    let unbound = source_id_for(SESSION, &unbound).unwrap();
+    let new = f.file("new.jsonl", &prompted());
+    let new = source_id_for(SESSION, &new).unwrap();
+    let root = f.root().to_owned();
+    f.binds.append(
+        &root,
+        "launch",
+        Some(unbound),
+        p5::BindingTarget::Source(new),
+        p5::BindingCause::Startup,
+    );
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    polls(3).await;
+    let halted = f.io.alarms.halted();
+    assert!(
+        halted
+            .iter()
+            .any(|(_, detail)| detail.contains("never read")),
+        "{halted:?}"
+    );
+    assert!(f.body_posts().is_empty());
 }
 
 /// Until its prelaunch init a reserved Herdr Claude root's input waits for the writer

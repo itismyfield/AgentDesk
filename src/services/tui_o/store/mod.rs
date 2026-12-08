@@ -256,8 +256,8 @@ impl OStore {
         let Ok(Some(init)) = self.read_init(channel) else {
             return;
         };
-        // A prelaunch init is sourceless with a floor; a Fresh init without one stays unsealed.
-        let prelaunch = init.initial_binding_seq.is_some() && init.sources.is_empty();
+        // A prelaunch init carries a floor; a Fresh init without one stays unsealed.
+        let prelaunch = init.initial_binding_seq.is_some();
         match origin {
             Ok(InitOrigin::LateCodexTakeover | InitOrigin::LateClaudeTakeover) => {}
             Ok(InitOrigin::Fresh) if prelaunch => {}

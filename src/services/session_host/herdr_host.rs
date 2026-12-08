@@ -248,10 +248,6 @@ impl<T: HerdrTransport> HerdrHost<T> {
 }
 
 impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
-    fn launch_awaits_o_writer(&self) -> bool {
-        true
-    }
-
     fn kind(&self) -> HostKind {
         HostKind::Herdr
     }
@@ -478,10 +474,6 @@ fn no_endpoint<R>() -> Result<R, HostError> {
 }
 
 impl InteractiveSessionHost for UnconfiguredHerdrHost {
-    fn launch_awaits_o_writer(&self) -> bool {
-        true
-    }
-
     fn kind(&self) -> HostKind {
         HostKind::Herdr
     }
