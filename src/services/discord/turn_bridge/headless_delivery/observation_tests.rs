@@ -846,6 +846,11 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
         driver.inflight.provider = provider.as_str().to_string();
         driver.inflight.runtime_kind = runtime_kind;
         driver.inflight.turn_start_offset = tmux_last_offset.map(|_| 10);
+        crate::services::discord::inflight::clear_inflight_state(
+            &ProviderKind::Claude,
+            driver.inflight.channel_id,
+        );
+        crate::services::discord::inflight::save_inflight_state(&driver.inflight).unwrap();
         driver.gateway =
             crate::services::discord::tui_prompt_relay::bridge_gateway::terminal_notice_test_gateway(
                 Arc::new(observation::client(&mock)),
