@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -77,7 +78,7 @@ def listed(result: subprocess.CompletedProcess[str]) -> list[tuple[str, str]]:
 
 class ScriptCheckShardOwnership(unittest.TestCase):
     def test_relay_ratchets_run_once_per_pr_in_guards(self) -> None:
-        # Token counts on comment-stripped lines, so whitespace or interpreter variants still count.
+        # Every mention counts, and only a real Python argv (not `: ...`) in the owning block passes.
         hotfile, inflight = "Hotfile LOC ratchet guard (#3565)", "Inflight blind-save ratchet guard (#4259)"
         blocks = {"check_hotfile_ratchet.py": hotfile, "test_ratchet_admission": hotfile,
                   "check_inflight_blind_save_ratchet.py": inflight, "test_inflight_blind_save_ratchet": inflight}
@@ -85,11 +86,15 @@ class ScriptCheckShardOwnership(unittest.TestCase):
         owner, calls = None, []
         for line in SCRIPT.read_text(encoding="utf-8").splitlines():
             owner = (m := re.match(r'\s*if run_check (\S+) "(.*)"; then', line)) and m.groups() or owner
-            calls += [(name, owner) for name in pattern.findall(re.sub(r"(^|\s)#.*", "", line))]
+            names = pattern.findall(re.sub(r"(^|\s)#.*", "", line))
+            argv = shlex.split(line, comments=True) if names else []
+            runs = argv[:1] in (["$PYTHON"], ["python3"], ["python"]) and not {"|", "||", "&", "&&"} & set(argv) and (
+                argv[1:3] == ["-m", "unittest"] or argv[1:2] != [] and argv[1].endswith(".py"))
+            calls += [(name, owner, runs) for name in names]
         for job_id, job in load_jobs().items():
-            calls += [(name, ("workflow", job_id)) for step in job.get("steps", [])
+            calls += [(name, ("workflow", job_id), False) for step in job.get("steps", [])
                       for name in pattern.findall(str(step.get("run", "")))]
-        self.assertEqual(sorted(calls), sorted((name, ("guards", title)) for name, title in blocks.items()))
+        self.assertEqual(sorted(calls), sorted((name, ("guards", title), True) for name, title in blocks.items()))
 
     def test_every_check_is_owned_by_a_shard_that_a_pr_job_runs(self) -> None:
         self.assert_shards_cover_every_check_once(PR_WORKFLOW)
