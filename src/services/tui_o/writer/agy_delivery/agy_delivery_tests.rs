@@ -255,3 +255,67 @@ async fn receipt_write_rejection_recovers_the_exact_post() {
     finish(&mut replay, &wire, &effects).await;
     assert_eq!(wire.messages.lock().unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn exact_receipt_survives_more_than_1000_later_messages() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan("short answer");
+    let wire = Wire::default();
+    let effects = Effects::default();
+    let mut store = fixture.open_store();
+    let mut replay = Replay::open(
+        &mut store,
+        &fixture.gate,
+        fixture.epoch(),
+        fixture.lease,
+        &plan,
+    )
+    .unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    *wire.next.lock().unwrap() = Some(Post::Unknown);
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(_)
+    ));
+    drop(replay);
+
+    let posted = {
+        let mut messages = wire.messages.lock().unwrap();
+        let posted = messages[0].id;
+        messages.extend((1..=1001).map(|offset| Evidence {
+            id: id(posted.get() + offset),
+            channel: fixture.key.destination.get(),
+            bot: 42,
+            content: "unrelated".into(),
+            correlation: None,
+        }));
+        posted
+    };
+    let mut store = fixture.open_store();
+    let mut replay = Replay::open(
+        &mut store,
+        &fixture.gate,
+        fixture.epoch(),
+        fixture.lease,
+        &plan,
+    )
+    .unwrap();
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(_)
+    ));
+    assert_eq!(replay.confirmed_bytes(), 0);
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    drop(replay);
+
+    let mut store = fixture.open_store();
+    let replay = Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &plan).unwrap();
+    assert_eq!(replay.journal.state().receipts[0].message, posted);
+    assert_eq!(wire.calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+}

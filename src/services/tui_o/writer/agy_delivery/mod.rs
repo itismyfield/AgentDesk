@@ -13,6 +13,8 @@ pub use crate::services::tui_o::store::agy_delivery::TurnLease;
 use crate::services::tui_o::store::agy_delivery::{Attempt, Journal, Receipt, Stage, State};
 use crate::services::tui_o::store::{ChannelStore, StoreError};
 
+const CONFIRM_PAGES_PER_ADVANCE: usize = 10;
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Progress {
     More,
@@ -73,12 +75,21 @@ pub trait Projection {
     ) -> impl Future<Output = Result<(), String>> + Send;
 }
 
+/// Progress for the one handed-off piece in this replay. The journal owns the attempt.
+#[derive(Default)]
+struct Confirmation {
+    bot: Option<NonZeroU64>,
+    before: Option<NonZeroU64>,
+    candidate: Option<NonZeroU64>,
+}
+
 pub(crate) struct Replay<'a> {
     gate: &'a OwnershipGate,
     epoch: u64,
     lease: TurnLease,
     plan: &'a Plan,
     journal: Journal<'a>,
+    confirmation: Confirmation,
 }
 
 impl<'a> Replay<'a> {
@@ -120,6 +131,7 @@ impl<'a> Replay<'a> {
             lease: journal.lease(),
             plan,
             journal,
+            confirmation: Confirmation::default(),
         })
     }
 
@@ -258,7 +270,7 @@ impl<'a> Replay<'a> {
     }
 
     async fn confirm(
-        &self,
+        &mut self,
         port: &impl Transport,
         piece: &Piece,
         bot: NonZeroU64,
@@ -270,33 +282,47 @@ impl<'a> Replay<'a> {
             .receipts
             .last()
             .map_or(self.plan.key.id.get(), |receipt| receipt.message.get());
-        let mut before = None;
-        let mut candidate = None;
-        for _ in 0..super::confirm::MAX_PAGES {
-            let page = super::confirm::bounded(port.history_before(channel, before)).await?;
+        let search = &mut self.confirmation;
+        if search.bot != Some(bot) {
+            *search = Confirmation {
+                bot: Some(bot),
+                ..Confirmation::default()
+            };
+        }
+        for _ in 0..CONFIRM_PAGES_PER_ADVANCE {
+            let page = super::confirm::bounded(port.history_before(channel, search.before)).await?;
+            if let Some(before) = search.before
+                && page.iter().any(|evidence| evidence.id >= before)
+            {
+                return Err("agy history did not advance".into());
+            }
+            let mut candidate = search.candidate;
             for evidence in page.iter().filter(|evidence| evidence.id.get() > after) {
-                if evidence.channel == channel
-                    && evidence.bot == bot.get()
-                    && evidence.correlation.as_deref() == Some(piece.correlation.as_str())
-                    && (hash(&evidence.content) != piece.payload_hash
-                        || candidate.replace(evidence.id).is_some())
+                if evidence.channel != channel
+                    || evidence.bot != bot.get()
+                    || evidence.correlation.as_deref() != Some(piece.correlation.as_str())
                 {
+                    continue;
+                }
+                if hash(&evidence.content) != piece.payload_hash
+                    || candidate.is_some_and(|id| id != evidence.id)
+                {
+                    *search = Confirmation::default();
                     return Err("agy receipt correlation conflict".into());
                 }
+                candidate = Some(evidence.id);
             }
             let oldest = page.iter().map(|evidence| evidence.id).min();
             if page.len() < super::confirm::HISTORY_PAGE
                 || oldest.is_some_and(|id| id.get() <= after)
             {
+                *search = Confirmation::default();
                 return candidate.ok_or_else(|| "agy POST remains unconfirmed".into());
             }
-            before = Some(
-                oldest
-                    .filter(|&oldest| before.is_none_or(|before| oldest < before))
-                    .ok_or("agy history did not advance")?,
-            );
+            search.before = oldest;
+            search.candidate = candidate;
         }
-        Err("agy confirmation history exceeded page limit".into())
+        Err("agy confirmation history has more pages".into())
     }
 
     async fn project(

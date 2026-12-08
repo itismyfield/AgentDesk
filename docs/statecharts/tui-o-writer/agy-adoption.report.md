@@ -81,3 +81,37 @@ cd docs/statecharts/tui-o-writer
 | `WriterAgyHttpMissing.cfg` | 예상 RED. 원본 없는 활성 요청에 거절 응답을 내지 않으면 `AgyHttpDisposition` 위반이다. |
 
 TLC 1.7.4에서 기존 및 신규 `WriterAdoption` cfg 44개가 기대와 일치했다. 바이트·SQL 일치, 운영 watcher의 현재 wire 형식 및 writer 세대 배선은 구현·활성화 증거로 별도 확인한다. [조각 1b 설계](../../design/i8274/slice-1b.md)
+
+## 게시 응답 유실 뒤 이력 확인
+
+`WriterAgyHistoryConfirm.cfg`는 한 조각의 확인 이력을 두 묶음으로 모델링한다. 두 번째 묶음에서만 하한을 확정한다. 이른 고유 일치, 늦은 고유 일치, 일치 없음, 서로 다른 두 일치, 후보를 찾은 뒤 읽기 실패를 탐색한다. `AgyNoDuplicate`와 `AgyHistoryReceiptIsUnique`는 두 번째 POST와 불확실한 영수증을 금지한다. `AgyHistoryAdvances`는 고유 일치가 있는 읽기 가능한 이력에서 영수증이 오프셋을 전진시키는지 검사한다. 지속되는 읽기 실패와 불일치는 보류로 추상화한다.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Prepared
+    Prepared --> HandedOff: POST를 인계하고 응답 유실
+    HandedOff --> LaterBatch: 후보와 다음 조회 위치 보존
+    LaterBatch --> Settled: 하한까지 고유 ID 한 건 확인
+    LaterBatch --> Held: 읽기 실패 또는 일치가 0건이나 복수
+    LaterBatch --> HandedOff: 저널을 다시 열어 최신 이력부터 확인
+    Held --> HandedOff: 저널을 다시 열어 확인
+```
+
+| 게시·복구 모델 전이 | 코드 좌표와 동작 |
+|---|---|
+| `AgyReadSeal`, `AgyPrepare` | [plan.rs:54](../../../src/services/tui_o/writer/agy_delivery/plan.rs#L54)에서 조각 계획을 만들고 [mod.rs:217](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L217)에서 `Prepared`를 저장한다. |
+| `AgyPost`, `AgyUnknownResponse` | [mod.rs:218](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L218)에서 `HandedOff`를 저장하고 첫 POST를 진행한다. [mod.rs:233](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L233)에서 제한 시간 초과를 `Unknown`으로 처리하고 [mod.rs:240](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L240)에서 보류한다. |
+| `AgyHistoryPage` | [mod.rs:292](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L292)에서 호출당 최대 10쪽을 읽고 [mod.rs:322](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L322)에서 후보와 다음 `before`를 보존한다. |
+| `AgyHistoryBoundary` | [mod.rs:300](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L300)에서 대상·봇·상관 키·본문 해시를 확인하고 [mod.rs:315](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L315)에서 기존 하한 또는 마지막 페이지에 도달한 경우에만 고유 ID를 반환한다. 충돌과 일치 없음은 보류한다. |
+| `AgyHistoryReadFailed` | [mod.rs:293](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L293)의 읽기 실패 또는 잘못된 커서는 [mod.rs:245](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L245)에서 보류한다. 다음 호출은 마지막으로 성공한 위치를 사용한다. |
+| `AgyReceipt`, `AgyRejectReceipt` | [mod.rs:261](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L261)에서 본문 또는 footer 영수증을 커밋한다. 저장 실패가 나면 저널을 다시 연다. [agy_delivery.rs:159](../../../src/services/tui_o/store/agy_delivery.rs#L159) |
+| `AgyLoseAuthority`, `AgyRestore` | [mod.rs:152](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L152)와 [mod.rs:365](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L365)에서 소유권을 검사한다. 재열기는 [mod.rs:124](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L124)의 저널과 [mod.rs:134](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L134)의 빈 조회 상태에서 시작한다. |
+| `AgyFinish`, `AgyApplyEnd`, `AgyAckEnd` | [mod.rs:180](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L180)에서 footer 단계로 진입하고 [mod.rs:187](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L187)과 [mod.rs:328](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L328)에서 종료 효과를 적용하고 기록한다. |
+
+| 진입점 | 최초 POST·응답 유실·재열기 경로 |
+|---|---|
+| 최초 POST | 본문과 footer 모두 `Replay::advance → deliver → guarded → Transport::post`를 사용한다. [mod.rs:172](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L172), [agy.rs:35](../../../src/services/discord/outbound/o_writer_io/agy.rs#L35) |
+| 응답 유실 | Discord의 `Uncertain` 또는 writer의 POST 제한 시간 초과가 `Unknown`이 된다. 다음 `advance`는 `HandedOff`의 `confirm → history_before`로 진입한다. [agy.rs:56](../../../src/services/discord/outbound/o_writer_io/agy.rs#L56), [mod.rs:233](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L233), [mod.rs:245](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L245), [agy.rs:60](../../../src/services/discord/outbound/o_writer_io/agy.rs#L60) |
+| 재열기 | lease를 가진 `Replay::open`과 저널에 의존하는 `Replay::recover`가 `open_journal`을 사용한다. 두 진입점은 `HandedOff`를 보존하고 최신 이력부터 조회한다. 현재 코드에는 운영 actor 호출자가 없으며 시험에서 이 진입점을 실행한다. [mod.rs:96](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L96), [mod.rs:107](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L107), [agy_delivery_tests.rs:260](../../../src/services/tui_o/writer/agy_delivery/agy_delivery_tests.rs#L260) |
+
+위 차트는 직접 POST 성공, 권한 회수, 종료 효과를 생략한다. TLC 재현은 위 검증 명령의 cfg를 `WriterAgyHistoryConfirm.cfg`로 바꾸고 `--view`를 생략한다.
