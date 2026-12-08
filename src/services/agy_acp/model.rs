@@ -40,7 +40,10 @@ impl ModelOptions {
                 if entry.get("value").is_some() {
                     std::slice::from_ref(entry)
                 } else {
-                    entry["options"].as_array().map_or(&[], Vec::as_slice)
+                    entry["options"]
+                        .as_array()
+                        .map(Vec::as_slice)
+                        .unwrap_or_default()
                 }
             })
             .filter_map(|option| option["value"].as_str());
