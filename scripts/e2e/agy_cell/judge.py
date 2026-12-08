@@ -39,6 +39,8 @@ class Turn:
     session: str = None
     observed_until: float = None
     timed_out: bool = False
+    guid: str = None
+    acp: list = None
 
     def observe(self, row, now):
         """Fold one provider-authored row; an edit of the same ID replaces its body."""
@@ -66,6 +68,14 @@ class Turn:
         return bodies
 
 
+def acp_complete(records):
+    """The ACP child opened this human HTTP input, initialised a conversation and finished it."""
+    kinds = [row.get("kind") for row in records]
+    opened = next((row for row in records if row.get("kind") == "open"), {})
+    return (isinstance(opened.get("data"), dict) and opened["data"].get("ingress") == "imessage_http"
+            and "init" in kinds and "done" in kinds and "failed" not in kinds)
+
+
 def judge_turn(turn, last):
     reasons = []
     if turn.timed_out:
@@ -76,6 +86,8 @@ def judge_turn(turn, last):
         reasons.append("turn_identity_unobserved")
     if turn.idle_at is None:
         reasons.append("lease_not_released")
+    if turn.guid is not None and not acp_complete(turn.acp or []):
+        reasons.append("acp_evidence_missing")
     bodies = turn.ordered()
     contents = [body["content"] for body in bodies]
     if len(set(contents)) != len(contents):
@@ -115,5 +127,6 @@ def verdict(turns, health_nonce_before, health_nonce_after):
         reasons.setdefault("scenario", []).append("conversation_not_continued")
     if health_nonce_before is None or health_nonce_before != health_nonce_after:
         reasons.setdefault("scenario", []).append("instance_restarted_or_unobserved")
+    acp = any(turn.guid is not None for _, turn in turns)
     return {"status": "FAIL" if reasons else "PASS", "reasons": reasons, "tool_observation": "unobserved",
-            "output_path": "legacy"}
+            "output_path": "acp" if acp else "legacy"}

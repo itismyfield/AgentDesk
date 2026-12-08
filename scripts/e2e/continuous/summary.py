@@ -196,7 +196,7 @@ def agy_evidence(summaries, ledger, head, now):
 
     Zero live runs is reported as missing evidence; token usage is unmeasured, so this never yields usage PASS.
     """
-    live, verdicts = 0, {}
+    live, verdicts = [], {}
     for value in summaries:
         completed = _stamp(value.get("completed_at")) if isinstance(value, dict) else None
         if completed is None or not now - AGY_WINDOW_S < completed <= now or value.get("head") != head:
@@ -204,15 +204,22 @@ def agy_evidence(summaries, ledger, head, now):
         for row in value.get("occurrences") or []:
             if isinstance(row, dict) and row.get("scenario") == "E-66" and row.get("head") == head:
                 sent = row.get("transmissions")
-                live += type(sent) is int and sent > 0
+                if type(sent) is int and sent > 0:
+                    live.append(completed)
                 verdict = row.get("functional_status") or row.get("status") or "UNKNOWN"
                 verdicts[verdict] = verdicts.get(verdict, 0) + 1
     attempts = {}
     for _, row in ledger:
         if isinstance(row.get("agy"), dict) and row["agy"].get("requests") != 0:
             attempts[row.get("kind", "unknown")] = attempts.get(row.get("kind", "unknown"), 0) + 1
-    return {"head": head, "live_24h": live, "functional_24h": verdicts, "attempts_24h": attempts,
-            "usage_complete": False, "reason": "none" if live else "NO_LIVE_E66_24H"}
+    return agy_window({"head": head, "live_at": live, "functional_24h": verdicts, "attempts_24h": attempts,
+                       "usage_complete": False}, now)
+
+
+def agy_window(evidence, now):
+    """Recount live runs against `now`, so a stored block from a stopped supervisor expires instead of repeating."""
+    stamps = [stamp for stamp in evidence.get("live_at") or [] if _number(stamp) and now - AGY_WINDOW_S < stamp <= now]
+    return {**evidence, "live_at": stamps, "live_24h": len(stamps), "reason": "none" if stamps else "NO_LIVE_E66_24H"}
 
 
 def consume(value, status, *, head, now):
@@ -234,7 +241,7 @@ def consume(value, status, *, head, now):
         check.update(result=result, reason=reason)
 
     if isinstance(state.get("agy"), dict):
-        monitor["agy"] = state["agy"]
+        monitor["agy"] = agy_window(state["agy"], now) if _number(now) else state["agy"]
     if value is None and status is None:
         return {"check": check, "monitor": monitor}
     if state.get("unavailable") is True or source.get("unavailable") is True:

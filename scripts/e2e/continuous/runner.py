@@ -30,6 +30,13 @@ def load_config(path):
     config = read_json(path, {"enabled": False})
     if not isinstance(config, dict):
         raise ValueError("runner config must be a JSON object")
+    if isinstance(config.get("runner"), dict):
+        # The agy cell file: its switch governs the runner, whose state sits under the cell's own state.
+        state, lock = config.get("state_dir"), config.get("deploy_lock")
+        config = {"state_dir": f"{state}/runner" if isinstance(state, str) else None,
+                  "driver": ["python3", "-E", "-s", "-m", "scripts.e2e.agy_cell.driver", "run", "--config", str(path)],
+                  **config["runner"], "release_host": {"deploy_lock": lock, **config["runner"].get("release_host", {})},
+                  "enabled": config.get("enabled"), "agy_cell_config": str(path)}
     return config
 
 
@@ -112,6 +119,11 @@ def _abandon_orphans(state, run_id, config=None):
             if row.get("request", {}).get("kind") == "deploy":
                 if inbox.ledger(state).get(row["request"]["request_id"]) in (None, "RUNNING"):
                     inbox.record(state, {row["request"]["request_id"]: result})
+            if result == "ABANDONED" and row.get("request", {}).get("kind") == "scheduled" and plan.agy_cell(config or {}):
+                # An agy run may have sent before its supervisor died; its due is spent, not repeated.
+                cursor = plan.cursor(state)
+                if cursor["index"] <= row["cursor_index"]:
+                    plan.save_cursor(state, {"index": row["cursor_index"] + 1, "last_scheduled_at": row["started_at"]})
             if config is not None and result == "ABANDONED":
                 publication.finish(state, row, config)
                 _record(state, row, applied=True)

@@ -39,6 +39,7 @@ def main(argv=None):
         sub.add_argument("--instance", required=True)
         if name == "run":
             sub.add_argument("--scenario", choices=("E-65",), default="E-65")
+            sub.add_argument("--config", required=True)
     args = parser.parse_args(argv)
     base = safe_absolute(Path.home() / ".adk/dev/instances")
     spec = scenario.load_spec()
@@ -48,7 +49,10 @@ def main(argv=None):
         elif args.command == "preflight":
             result = preflight(base, args.instance, spec)
         elif args.command == "run":
-            result = scenario.execute(base, args.instance, spec, profiles=scenario.AGY_PROFILES)
+            # A manual run takes the same deploy-lock and input-lock gates as deploy and scheduled runs.
+            config = instance.load_config(args.config)
+            result = instance.guarded(config, lambda: scenario.execute(
+                base, args.instance, spec, profiles=scenario.AGY_PROFILES, author=config.get("deliver_author")))
         else:
             config = instance.load_config(args.config)
             if args.command == "ensure":
@@ -60,7 +64,8 @@ def main(argv=None):
                     except (InstanceError, OSError, ValueError, KeyError):
                         return {"status": "INSTANCE_UNAVAILABLE", "transmissions": 0}
                     return instance.live_run(config, instance_id, request["deploy_sha"],
-                                             lambda uuid: scenario.execute(base, uuid, spec, profiles=scenario.AGY_PROFILES))
+                                             lambda uuid: scenario.execute(base, uuid, spec, profiles=scenario.AGY_PROFILES,
+                                                                           author=config.get("deliver_author")))
                 result = instance.drain(config, run_request)
     except (InstanceError, OSError, ValueError) as error:
         result = {"status": "REJECTED", "reason": type(error).__name__}

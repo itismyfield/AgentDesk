@@ -25,6 +25,8 @@ STEPS = ("T1", "L", "T2")
 def report(result, config, run_id):
     """Schema-2 runner report: identity of the admitted instance, per-step assertions and the evidence file."""
     sent = result.get("transmissions")
+    if result.get("status") in ("DEFERRED_BUSY", "DEFERRED_DEPLOY") and sent == 0:
+        return {"schema_version": 2, "status": result["status"], "reason": result.get("reason"), "transmissions": 0}
     value = {"schema_version": 2, "scenario": "E-66", "transmissions": sent,
              "status": result["status"] if result.get("status") in ("PASS", "FAIL") else "UNEVALUABLE",
              "reason": result.get("status")}
@@ -43,40 +45,43 @@ def report(result, config, run_id):
 
 
 def run(config_path, head, run_id, cell="agy-acp", *, base=None, idle=None, ensure=instance.ensure, live=instance.live_run,
-        execute=scenario.execute, inherited=channel_lock.inherited):
+        execute=scenario.execute, inherited=channel_lock.inherited, budget_s=None, clock=time.monotonic):
     """One E-66 under the runner's inherited channel lease; nothing is sent without the cell input lock.
 
     The admitted instance must declare the profile named by the cell, so a headless instance never answers for ACP.
+    `budget_s` bounds the scenario from its first possible input: no new input is sent once it is spent.
     """
     try:
         inherited()
         config = instance.load_config(config_path)
     except (channel_lock.LeaseError, InstanceError, OSError, ValueError, KeyError):
         return {"schema_version": 2, "status": "UNEVALUABLE", "reason": "PRECONDITION", "transmissions": 0}
-    if not config["enabled"]:
-        return {"schema_version": 2, "status": "UNEVALUABLE", "reason": "CELL_DISABLED", "transmissions": 0}
-    if release_host.deploying(config["deploy_lock"]):
-        return {"schema_version": 2, "status": "DEFERRED_DEPLOY", "transmissions": 0}
     base = base or safe_absolute(Path.home() / ".adk/dev/instances")
     spec = scenario.load_spec(SPEC)
-    try:
-        with instance.input_authority(config["state_dir"], lambda: (idle or instance.pool_idle)(config)) as free:
-            if not free:
-                return {"schema_version": 2, "status": "DEFERRED_BUSY", "reason": "CELL_NOT_IDLE", "transmissions": 0}
-            try:
-                instance_id = ensure(config, head)
-                result = live(config, instance_id, head, lambda uuid: execute(base, uuid, spec, profiles=(cell,)))
-            except (InstanceError, OSError, ValueError, KeyError):
-                result = {"status": "INSTANCE_UNAVAILABLE", "transmissions": 0}
-            return report(result, config, run_id)
-    except instance.Busy:
-        return {"schema_version": 2, "status": "DEFERRED_BUSY", "transmissions": 0}
+
+    def scenario_run(uuid):
+        until = None if budget_s is None else clock() + budget_s
+        return execute(base, uuid, spec, profiles=(cell,), author=config.get("deliver_author"), budget_until=until)
+
+    def action():
+        try:
+            return live(config, ensure(config, head), head, scenario_run)
+        except (InstanceError, OSError, ValueError, KeyError):
+            return {"status": "INSTANCE_UNAVAILABLE", "transmissions": 0}
+
+    result = instance.guarded(config, action, idle)
+    if result["status"] == "DISABLED":
+        return {"schema_version": 2, "status": "UNEVALUABLE", "reason": "CELL_DISABLED", "transmissions": 0}
+    return report(result, config, run_id)
 
 
-def tick(config_path, now=None, run_request=None):
-    """Deploy E-65 first (it waits for a released deploy lock), then the scheduled E-66 runner tick."""
-    config = runner.load_config(config_path)
-    now = time.time() if now is None else now
+def tick(config_path, now=None, run_request=None, clock=None):
+    """Deploy E-65 first (it waits for a released deploy lock), then the scheduled E-66 runner tick.
+
+    The E-66 tick reads the clock again after the drain, so its reservation and due record when it really starts.
+    """
+    config, clock = runner.load_config(config_path), clock or time.time
+    now = clock() if now is None else now
     if config.get("enabled") is not True:
         return release_host.switched_off(config, now)
     cell = instance.load_config(config["agy_cell_config"])
@@ -88,14 +93,15 @@ def tick(config_path, now=None, run_request=None):
         except (InstanceError, OSError, ValueError, KeyError):
             return {"status": "INSTANCE_UNAVAILABLE", "transmissions": 0}
         return instance.live_run(cell, instance_id, request["deploy_sha"],
-                                 lambda uuid: scenario.execute(base, uuid, scenario.load_spec(), profiles=PROFILES))
+                                 lambda uuid: scenario.execute(base, uuid, scenario.load_spec(), profiles=PROFILES,
+                                                               author=cell.get("deliver_author")))
 
     deploy = instance.drain(cell, run_request or deploy_run, now=now)
     if deploy.get("request_id") and deploy.get("transmissions") != 0 and not deploy["status"].startswith("DEFERRED"):
         # Deploy attempts are tallied beside scheduled ones; only scheduled runs spend the rolling limit.
         state = runner.settings(config)["state_dir"]
         budget.tally(state, f"deploy:{deploy['request_id']}", "deploy", {"agy": {"requests": 1, "time_s": None}}, now)
-    scheduled = release_host.tick(config_path, now)
+    scheduled = release_host.tick(config_path, clock())
     return {"status": scheduled.get("status"), "deploy": deploy, "scheduled": scheduled}
 
 
@@ -114,7 +120,9 @@ def main(argv=None):
         elif args.scenario != "E-66" or args.cell not in PROFILES:
             result = {"schema_version": 2, "status": "UNEVALUABLE", "reason": "UNSUPPORTED_OCCURRENCE", "transmissions": 0}
         else:
-            result = run(args.config, args.deploy_sha, args.run_id, args.cell)
+            granted = json.loads(args.budget) if args.budget else {}
+            result = run(args.config, args.deploy_sha, args.run_id, args.cell,
+                         budget_s=granted.get("time_s") if type(granted.get("time_s")) in (int, float) else None)
     except channel_lock.LeaseBusy:
         result = {"status": "DEFERRED_LEASE"}
     except (channel_lock.LeaseError, InstanceError, ValueError, OSError, KeyError, TypeError) as error:

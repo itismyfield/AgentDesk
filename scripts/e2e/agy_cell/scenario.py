@@ -1,7 +1,10 @@
-"""E-65 on an admitted agy instance: announce inputs T1 → L → T2, observation, verdict.
+"""E-65/E-66 on an admitted agy instance: inputs T1 → L → T2, observation, verdict.
 
 Nothing is sent before Driver admission; a busy or unreadable lease at the start sends nothing.
+An agy-acp instance takes its inputs as authenticated human `/turn/deliver` requests, never as
+Test-Announce bot posts (which take the non-ACP path), and each turn needs its ACP spool as evidence.
 """
+import hashlib
 import json
 from pathlib import Path
 import time
@@ -46,6 +49,39 @@ def local_json(url, deadline):
         raise InstanceError("instance endpoint unavailable") from None
 
 
+def deliver(base, agent, text, author, guid, deadline):
+    """One loopback human input on the iMessage-origin `/turn/deliver` path that the ACP relay admits."""
+    if not base.startswith("http://127.0.0.1:"):
+        raise InstanceError("instance request must stay on loopback")
+    body = json.dumps({"text": text, "author_discord_user_id": author, "source": "imessage", "origin_id": guid})
+    request = urllib.request.Request(f"{base}/api/agents/{agent}/turn/deliver", data=body.encode(), method="POST",
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with identity._transport(deadline) as opener, opener.open(  # noqa: SLF001
+                request, timeout=max(0.1, min(5, deadline - time.monotonic()))) as response:
+            value = json.loads(response.read(65537))
+    except (urllib.error.URLError, OSError, ValueError):
+        raise InstanceError("turn deliver unavailable") from None
+    if not isinstance(value, dict) or value.get("ok") is not True or value.get("delivery") not in ("started", "queued"):
+        raise InstanceError("turn deliver refused")
+    return value
+
+
+def acp_records(root, channel, guid):
+    """The ACP spool records of the turn this origin opened; [] when no ACP child took the input."""
+    digest = hashlib.sha256(b"agentdesk:agy:imessage-http:v1\0" + guid.encode()).hexdigest()
+    path = Path(root) / "o_store" / str(channel) / "agy/v1" / f"imsg-{digest}" / "0000.jsonl"
+    try:
+        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    except (OSError, ValueError):
+        return []
+
+
+def snowflake_at(epoch_s):
+    """A Discord ID no older than this moment, so only later replies are listed after it."""
+    return str(max(0, int(epoch_s * 1000) - 1420070400000) << 22)
+
+
 def inflight_session(root, channel, input_id):
     """The provider session of the in-flight turn for this input, when its row is visible."""
     try:
@@ -57,7 +93,7 @@ def inflight_session(root, channel, input_id):
     return None
 
 
-def observe(turn, client, channel, bot, lease_url, root, *, last, deadline, local, clock, sleep, poll):
+def observe(turn, client, channel, bot, lease_url, root, *, last, deadline, local, clock, sleep, poll, seen=()):
     while True:
         now = clock()
         for row in client.channel_messages(channel, turn.input_id):
@@ -67,11 +103,17 @@ def observe(turn, client, channel, bot, lease_url, root, *, last, deadline, loca
             lease = local(lease_url, deadline)
         except InstanceError:
             lease = "unreadable"
-        if isinstance(lease, dict) and str(lease.get("user_message_id")) == turn.input_id:
+        if isinstance(lease, dict) and (turn.guid is not None and lease.get("turn_nonce") not in seen
+                                        or str(lease.get("user_message_id")) == turn.input_id):
             turn.lease_turn, turn.idle_at = lease, None
         elif lease is None and turn.lease_turn is not None and turn.idle_at is None:
             turn.idle_at = now
-        turn.session = turn.session or inflight_session(root, channel, turn.input_id)
+        if turn.guid is None:
+            turn.session = turn.session or inflight_session(root, channel, turn.input_id)
+        else:
+            turn.acp = acp_records(root, channel, turn.guid)
+            turn.session = next((row["data"].get("conversation_id") for row in turn.acp if row.get("kind") == "init"
+                                 and isinstance(row.get("data"), dict)), None)
         turn.observed_until = now
         if turn.terminal() and (not last or now >= turn.done_at + judge.LATE_WINDOW_S):
             return
@@ -81,7 +123,9 @@ def observe(turn, client, channel, bot, lease_url, root, *, last, deadline, loca
         sleep(min(poll, max(0, deadline - now)))
 
 
-def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, sleep=time.sleep, run_id=None):
+def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, sleep=time.sleep, run_id=None,
+            acp=None, budget_until=None, send=deliver, wall=time.time):
+    """`acp` ({"agent", "author"}) routes inputs through `/turn/deliver`; `budget_until` stops new inputs at that clock."""
     manifest = admitted.manifest
     channel, bot = manifest["profile"]["channels"][0], manifest["profile"]["bots"]["antigravity"]
     base, root = manifest["api"]["self_url"], manifest["root"]
@@ -100,15 +144,24 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
     for index, step in enumerate(spec["turns"]):
         if turns and not turns[-1][1].terminal():
             break
+        if budget_until is not None and clock() >= budget_until:
+            result.setdefault("reasons", {}).setdefault("scenario", []).append("budget_exhausted")
+            break
         expected = (judge.long_lines(run_id) if step["kind"] == "long"
                     else step["marker"].format(run=run_id))
-        input_id = client.send_announce(channel, step["prompt"].format(run=run_id))
+        text, guid = step["prompt"].format(run=run_id), None
+        if acp is None:
+            input_id = client.send_announce(channel, text)
+        else:
+            guid, input_id = f"agy-e2e-{run_id}-{step['name']}", snowflake_at(wall())
+            send(base, acp["agent"], text, acp["author"], guid, clock() + spec["preflight_s"])
         result["transmissions"] += 1
         result["inputs"][step["name"]] = input_id
-        turn = judge.Turn(step["kind"], expected, input_id, spec["footer_prefix"])
+        turn = judge.Turn(step["kind"], expected, input_id, spec["footer_prefix"], guid=guid)
         observe(turn, client, channel, bot, lease_url, root, last=index == len(spec["turns"]) - 1,
                 deadline=clock() + step["timeout_s"] + (judge.LATE_WINDOW_S if index == len(spec["turns"]) - 1 else 0),
-                local=local, clock=clock, sleep=sleep, poll=spec["poll_s"])
+                local=local, clock=clock, sleep=sleep, poll=spec["poll_s"],
+                seen={t.lease_turn.get("turn_nonce") for _, t in turns if t.lease_turn})
         turns.append((step["name"], turn))
         result.setdefault("bodies", {})[step["name"]] = sorted(turn.bodies, key=int)
     try:
@@ -116,13 +169,17 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
     except (InstanceError, KeyError, TypeError):
         after = None
     outcome = judge.verdict(turns, admitted.run["nonce"], after)
+    for name, items in (result.pop("reasons", None) or {}).items():
+        outcome["status"] = "FAIL"
+        outcome["reasons"].setdefault(name, []).extend(items)
     if len(turns) != len(spec["turns"]):
         outcome["status"] = "FAIL"
         outcome["reasons"].setdefault("scenario", []).append("sequence_stopped_before_" + spec["turns"][len(turns)]["name"])
     return {**result, **outcome}
 
 
-def execute(base, instance_id, spec, *, identity_request=None, rest_factory=None, profiles=("agy-headless",), **options):
+def execute(base, instance_id, spec, *, identity_request=None, rest_factory=None, profiles=("agy-headless",),
+            author=None, **options):
     """Admit the instance Driver first; any refusal before the first send is input 0."""
     deadline = time.monotonic() + spec["admission_s"] + sum(step["timeout_s"] for step in spec["turns"]) + spec["judge_s"]
     try:
@@ -131,6 +188,11 @@ def execute(base, instance_id, spec, *, identity_request=None, rest_factory=None
         return {"scenario": spec["id"], "status": "UNEVALUABLE(identity)", "transmissions": 0}
     if admitted.manifest["profile"]["name"] not in profiles:
         return {"scenario": spec["id"], "status": "UNEVALUABLE(identity)", "transmissions": 0}
+    if admitted.manifest["profile"]["name"] == "agy-acp":
+        if not author:
+            return {"scenario": spec["id"], "status": "UNEVALUABLE(precondition)", "transmissions": 0,
+                    "reasons": {"preflight": ["deliver_author_missing"]}}
+        options["acp"] = {"agent": "antigravity", "author": author}
     client = (rest_factory or discord_rest.Client)(admitted, deadline)
     try:
         return run_e65(admitted, client, spec, **options)

@@ -6,9 +6,12 @@ instead; its ledger survives processes, midnights and heads, and only scheduled 
 """
 
 import calendar
+from contextlib import contextmanager
+import fcntl
 import math
 import time
 
+from .channel_lock import private_dir
 from .store import read_json, write_json
 
 FIELDS = ("turns", "tokens", "time_s")
@@ -63,8 +66,21 @@ def window(state_dir, now):
                   key=lambda item: item[1]["at"])
 
 
+@contextmanager
+def _rolling_locked(state_dir):
+    """Serialise every read-modify-write of the rolling ledger across processes (agy tick, runner, release host)."""
+    with open(private_dir(state_dir / "budget") / "rolling.lock", "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def tally(state_dir, run_id, kind, amounts, now):
     """Record an attempt that a scheduled limit does not gate (deploy, HTTP acceptance) for the total count."""
+    with _rolling_locked(state_dir):
+        _tally(state_dir, run_id, kind, amounts, now)
+
+
+def _tally(state_dir, run_id, kind, amounts, now):
     rows = {key: row for key, row in read_json(_rolling_path(state_dir), {}).items()
             if not isinstance(row, dict) or type(row.get("at")) not in (int, float) or row["at"] > now - 2 * WINDOW_S}
     rows[run_id] = {"at": now, "kind": kind, **amounts}
@@ -76,14 +92,15 @@ def reserve(state_dir, limits, amounts, run_id, now):
     if refused := configured(limits, amounts):
         return refused
     spans = [provider for provider in amounts if rolling(limits.get(provider))]
-    for provider in sorted(spans):
-        recent = [row.get(provider, {}) for _, row in window(state_dir, now) if row.get("kind") == "scheduled"]
-        for field in ROLLING_FIELDS:
-            used, limit = sum(row.get(field) or 0 for row in recent), limits[provider][f"rolling_{field}"]
-            if used + amounts[provider][field] > limit:
-                return f"{provider} rolling 24h {field} budget exhausted ({used}+{amounts[provider][field]}>{limit})"
     if spans:
-        tally(state_dir, run_id, "scheduled", {provider: dict(amounts[provider]) for provider in spans}, now)
+        with _rolling_locked(state_dir):
+            for provider in sorted(spans):
+                recent = [row.get(provider, {}) for _, row in window(state_dir, now) if row.get("kind") == "scheduled"]
+                for field in ROLLING_FIELDS:
+                    used, limit = sum(row.get(field) or 0 for row in recent), limits[provider][f"rolling_{field}"]
+                    if used + amounts[provider][field] > limit:
+                        return f"{provider} rolling 24h {field} budget exhausted ({used}+{amounts[provider][field]}>{limit})"
+            _tally(state_dir, run_id, "scheduled", {provider: dict(amounts[provider]) for provider in spans}, now)
     amounts = {provider: need for provider, need in amounts.items() if provider not in spans}
     if not amounts:
         return None
@@ -110,17 +127,22 @@ def settle(state_dir, when, run_id, actual):
 
     Only a measured overrun pauses the provider, until the next ledger day; unknown usage does not.
     """
+    if run_id not in read_json(_path(state_dir, when), {}) and run_id in read_json(_rolling_path(state_dir), {}):
+        with _rolling_locked(state_dir):
+            ledger = read_json(_rolling_path(state_dir), {})
+            for provider, used in actual.items():
+                for field in ROLLING_FIELDS:
+                    if used.get(field) is not None and isinstance(ledger.get(run_id, {}).get(provider), dict):
+                        ledger[run_id][provider][field] = used[field]
+            write_json(_rolling_path(state_dir), ledger)
+        return
     path = _path(state_dir, when)
     ledger = read_json(path, {})
     row = ledger.get(run_id)
-    if row is None and run_id in read_json(_rolling_path(state_dir), {}):
-        path = _rolling_path(state_dir)
-        ledger = read_json(path, {})
-        row = ledger[run_id]
     if row is None:
         return
     for provider, used in actual.items():
-        for field in (*FIELDS, "requests", "tokens_basis"):
+        for field in (*FIELDS, "tokens_basis"):
             if used.get(field) is not None and provider in row:
                 row[provider][field] = used[field]
         if used.get("over_budget"):
