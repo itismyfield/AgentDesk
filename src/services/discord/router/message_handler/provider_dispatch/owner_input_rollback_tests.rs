@@ -475,6 +475,8 @@ async fn owner_injection_matrix_pg() {
     let case = case.to_str().unwrap();
     let (source, phase) = case.split_once(':').unwrap();
     let _root = crate::config::TestRuntimeRootGuard::new();
+    let _generation =
+        discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let rig = IntakeRig::prepare(
