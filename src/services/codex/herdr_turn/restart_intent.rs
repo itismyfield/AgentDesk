@@ -90,16 +90,14 @@ pub fn live_source(
     let cursors = store
         .peek_cursors(channel)
         .map_err(|error| format!("{error:?}"))?;
-    let current = cursors
-        .iter()
-        .any(|cursor| !cursor.retired && cursor.source == source);
-    if !current {
-        return Err("execution has no live cursor for its settled native source".into());
+    let mut exact = cursors.iter().filter(|cursor| cursor.source == source);
+    if !exact.next().is_some_and(|cursor| !cursor.retired) || exact.next().is_some() {
+        return Err("execution has no unique live cursor for its settled native source".into());
     }
     Ok((store, source))
 }
 
-/// The ended predecessor's one live O cursor names the source; its EOF is the boundary.
+/// The settled source's captured EOF is the ended predecessor's resume boundary.
 fn capture(turn: &CodexHerdrTurn<'_>, operation: String) -> Result<(String, ResumeStart), String> {
     let Some(HostedRecord::Known(retired)) = turn.row else {
         return Err("no retired predecessor of this owner".into());

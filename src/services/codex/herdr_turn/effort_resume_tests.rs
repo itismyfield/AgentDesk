@@ -20,9 +20,28 @@ fn nonce(row: &HostedRecord) -> String {
 }
 
 #[tokio::test]
+async fn effort_restart_resumes_the_ended_thread_while_an_older_cursor_drains() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let source = ended_source(true, true);
+    let row = retired();
+    let launch = launch_owing(&row, false, owed(&source.session_id, &nonce(&row), true))
+        .expect("the ended execution has its own captured cursor");
+    assert!(launch.resume);
+    assert_eq!(
+        launch.expected_native_session_id.as_deref(),
+        Some(source.session_id.as_str())
+    );
+    let start = launch.resume_start.unwrap();
+    assert_eq!(
+        (start.path, start.dev, start.ino),
+        (source.path, source.dev, source.ino)
+    );
+}
+
+#[tokio::test]
 async fn effort_restart_launch_refuses_another_thread_before_any_pane() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    ended_source(0);
+    ended_source(true, false);
     let row = retired();
     let other = uuid::Uuid::new_v4().to_string();
     for required in [false, true] {
@@ -37,7 +56,7 @@ async fn effort_restart_launch_refuses_another_thread_before_any_pane() {
 #[tokio::test]
 async fn effort_resume_is_spent_once_another_execution_retired() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let (source, _) = ended_source(0);
+    let source = ended_source(true, false);
     let row = retired();
     let stale = launch_owing(
         &row,
