@@ -31,11 +31,14 @@ pub enum ErrorClass {
 }
 
 /// -32002 names a lost session only for a method that addresses an existing session.
+pub fn names_session(method: &str) -> bool {
+    method.starts_with("session/") && method != "session/new"
+}
+
 pub fn classify_error(method: &str, code: i64) -> ErrorClass {
-    let session_method = method.starts_with("session/") && method != "session/new";
     match code {
         AUTH_REQUIRED => ErrorClass::AuthRequired,
-        RESOURCE_NOT_FOUND if session_method => ErrorClass::SessionNotFound,
+        RESOURCE_NOT_FOUND if names_session(method) => ErrorClass::SessionNotFound,
         INVALID_PARAMS => ErrorClass::InvalidParams,
         METHOD_NOT_FOUND => ErrorClass::MethodNotFound,
         _ => ErrorClass::Other,
@@ -268,34 +271,28 @@ fn first_text<'v>(sources: &[(&'v Value, &[&str])]) -> Option<&'v str> {
     })
 }
 
+const COMMAND_KEYS: [&str; 4] = ["CommandLine", "command_line", "commandLine", "command"];
+const CWD_KEYS: [&str; 5] = [
+    "Cwd",
+    "WorkingDirectory",
+    "working_dir",
+    "workingDir",
+    "cwd",
+];
+
 pub fn native_command(call: &ToolCall<'_>) -> NativeCommand {
     let (input, output) = (call.raw_input, call.raw_output);
     let command = first_text(&[
-        (
-            input,
-            &["CommandLine", "command_line", "commandLine", "command"],
-        ),
+        (input, &COMMAND_KEYS),
         (output, &["commandLine", "command_line"]),
     ])
     .map(str::trim)
     .filter(|command| !command.is_empty())
     .map(|command| bound_command_line(command, TOOL_TEXT_LIMIT));
-    let cwd = first_text(&[
-        (
-            input,
-            &[
-                "Cwd",
-                "WorkingDirectory",
-                "working_dir",
-                "workingDir",
-                "cwd",
-            ],
-        ),
-        (output, &["workingDir", "working_dir"]),
-    ])
-    .map(str::trim)
-    .filter(|cwd| !cwd.is_empty())
-    .map(|cwd| bound_text(cwd, TOOL_TEXT_LIMIT));
+    let cwd = first_text(&[(input, &CWD_KEYS), (output, &["workingDir", "working_dir"])])
+        .map(str::trim)
+        .filter(|cwd| !cwd.is_empty())
+        .map(|cwd| bound_text(cwd, TOOL_TEXT_LIMIT));
     let text = first_text(&[(output, &["combinedOutput", "combined_output"])]);
     let exit_code = ["exitCode", "exit_code"]
         .iter()
@@ -456,6 +453,12 @@ mod tests {
             Some("dev-build")
         ));
         assert!(!support::session_missing(prompt, -32603, Some("1.5.22")));
+        // `session/new` names no existing session, whatever the agy version.
+        assert!(!support::session_missing(
+            "session/new",
+            invalid.code,
+            Some("1.5.22")
+        ));
         assert_eq!(
             classify_error("initialize", -32000),
             ErrorClass::AuthRequired
@@ -494,6 +497,23 @@ mod tests {
             json!({"kind": "execute", "status": "completed", "rawOutput": {"exitCode": 0.0}});
         let native = native_command(&ToolCall::from_update(&clean_exit));
         assert_eq!(native.status.as_deref(), Some("completed"));
+
+        // agy names the kind on `tool_call` and reports the exit code on a bare update.
+        let mut executing = std::collections::HashSet::new();
+        let frame = |update: Value| json!({"sessionId": "s", "update": update});
+        let announce = frame(json!({"sessionUpdate": "tool_call", "toolCallId": "c1",
+            "kind": "execute", "title": "Run", "rawInput": {"CommandLine": "false"}}));
+        assert!(wire::parse_update(&announce, "s", &mut executing).is_some());
+        let settle = frame(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+            "status": "completed", "rawOutput": {"exitCode": 1.0}}),
+        );
+        let result = wire::parse_update(&settle, "s", &mut executing);
+        assert!(matches!(
+            result,
+            Some(wire::Update::ToolResult { is_error: true, .. })
+        ));
+        assert!(executing.is_empty());
     }
 
     #[test]

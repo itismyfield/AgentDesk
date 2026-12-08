@@ -377,13 +377,8 @@ fn read_steps<A>(
 ) -> rusqlite::Result<Option<A>> {
     let connection = open_read_only(path)?;
     let has_steps = connection
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'",
-            [],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some();
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'")?
+        .exists([])?;
     has_steps.then(|| read(&connection)).transpose()
 }
 
@@ -395,13 +390,8 @@ fn last_step_after(
     turn_start: i64,
 ) -> rusqlite::Result<Option<LastStep>> {
     let has_status = db
-        .query_row(
-            "SELECT 1 FROM pragma_table_info('steps') WHERE name = 'status'",
-            [],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some();
+        .prepare("SELECT 1 FROM pragma_table_info('steps') WHERE name = 'status'")?
+        .exists([])?;
     let status = if has_status { "status" } else { "NULL" };
     let sql = format!(
         "SELECT step_type, {status}, substr(step_payload, 1, ?1) FROM steps \
@@ -424,13 +414,8 @@ fn last_step_after(
         return Ok(None);
     };
     let reached_model = db
-        .query_row(
-            "SELECT 1 FROM steps WHERE idx > ?1 AND step_type = ?2 LIMIT 1",
-            (turn_start, PLANNER_RESPONSE_STEP_TYPE),
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some();
+        .prepare("SELECT 1 FROM steps WHERE idx > ?1 AND step_type = ?2 LIMIT 1")?
+        .exists((turn_start, PLANNER_RESPONSE_STEP_TYPE))?;
     Ok(Some(LastStep {
         step_type,
         status,
@@ -483,9 +468,12 @@ pub fn read_prompt_step(
     baseline: &PromptBaseline,
     turn_start: Option<&PromptBaseline>,
 ) -> Option<LastStep> {
-    let meta = std::fs::symlink_metadata(&baseline.path)
-        .ok()
-        .filter(Metadata::is_file)?;
+    // The whole managed path is proved again: a linked `conversations` is not this session's log.
+    let (profile, name) = (
+        baseline.path.ancestors().nth(3)?,
+        baseline.path.file_name()?.to_str()?,
+    );
+    let (_, meta) = managed_path(profile, &["antigravity-acp", "conversations", name], true)?;
     if baseline.identity.is_some() && identity(&meta) != baseline.identity {
         return None;
     }
@@ -647,6 +635,27 @@ mod tests {
         std::fs::rename(steps_log(elsewhere.path(), 0..=11), &path).unwrap();
         assert_eq!(read_prompt_step(&baseline, None), None);
         assert_eq!(prompt_baseline(profile.path(), "../s-1"), None);
+
+        #[cfg(unix)]
+        {
+            // No log at the start, then `conversations` swapped for a link to another profile's log.
+            let fresh = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(fresh.path().join("antigravity-acp/conversations")).unwrap();
+            let baseline = prompt_baseline(fresh.path(), "s-1").unwrap();
+            let foreign = tempfile::tempdir().unwrap();
+            let foreign_log = steps_log(foreign.path(), 0..=1);
+            Connection::open(&foreign_log)
+                .unwrap()
+                .execute(
+                    "INSERT INTO steps VALUES (2, ?1, NULL, x'00')",
+                    [ERROR_STEP_TYPE],
+                )
+                .unwrap();
+            let conversations = fresh.path().join("antigravity-acp/conversations");
+            std::fs::remove_dir(&conversations).unwrap();
+            std::os::unix::fs::symlink(foreign_log.parent().unwrap(), &conversations).unwrap();
+            assert_eq!(read_prompt_step(&baseline, None), None);
+        }
     }
 
     #[test]

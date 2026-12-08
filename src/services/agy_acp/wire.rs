@@ -1,6 +1,10 @@
 //! ACP v1 message shapes AgentDesk sends to and reads from `agy acp`.
 
+use std::collections::HashSet;
+
 use serde_json::{Value, json};
+
+use super::protocol::{ToolCall, native_command};
 
 pub(super) const PROTOCOL_VERSION: u64 = 1;
 
@@ -114,13 +118,22 @@ pub(super) enum Update {
 const TOOL_TEXT_BYTES: usize = 2000;
 
 /// Reads one `session/update` notification for `session`; another session's update is `None`.
-pub(super) fn parse_update(params: &Value, session: &str) -> Option<Update> {
+/// `executing` keeps the ids of calls announced as commands until they settle.
+pub(super) fn parse_update(
+    params: &Value,
+    session: &str,
+    executing: &mut HashSet<String>,
+) -> Option<Update> {
     if params.get("sessionId")?.as_str()? != session {
         return None;
     }
     let update = params.get("update")?;
     let field = |key: &str| update.get(key).unwrap_or(&Value::Null);
     let id = field("toolCallId").as_str().map(str::to_owned);
+    let call = ToolCall::from_update(update);
+    if call.kind == Some("execute") {
+        executing.insert(call.id.to_owned());
+    }
     Some(match field("sessionUpdate").as_str().unwrap_or("") {
         "agent_message_chunk" => Update::Text(flatten_content(field("content"))),
         "agent_thought_chunk" => Update::Thought,
@@ -134,11 +147,16 @@ pub(super) fn parse_update(params: &Value, session: &str) -> Option<Update> {
             }
         }
         "tool_call_update" => match field("status").as_str() {
-            Some(status @ ("completed" | "failed")) => Update::ToolResult {
-                id,
-                content: bounded(&flatten_content(field("content"))),
-                is_error: status == "failed",
-            },
+            Some("completed" | "failed") => {
+                // A command's exit code decides, even when only the first frame named the kind.
+                let kind = call.kind.or(executing.remove(call.id).then_some("execute"));
+                let status = native_command(&ToolCall { kind, ..call }).status;
+                Update::ToolResult {
+                    id,
+                    content: bounded(&flatten_content(field("content"))),
+                    is_error: status.as_deref() == Some("failed"),
+                }
+            }
             _ => Update::Other,
         },
         _ => Update::Other,

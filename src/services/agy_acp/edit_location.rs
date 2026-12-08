@@ -240,6 +240,7 @@ fn hunks_of(ops: &[(Op, &str)]) -> Vec<Hunk> {
                 (last + CONTEXT + 1).min(ops.len()),
             );
             let span = &ops[start..stop];
+            let (old_lines, new_lines) = (count(span, Op::Removed), count(span, Op::Added));
             let mut lines = Vec::new();
             let mut pending_added = Vec::new();
             for (op, line) in span {
@@ -254,10 +255,11 @@ fn hunks_of(ops: &[(Op, &str)]) -> Vec<Hunk> {
             }
             lines.append(&mut pending_added);
             Hunk {
-                old_start: count(&ops[..start], Op::Removed) + 1,
-                old_lines: count(span, Op::Removed),
-                new_start: count(&ops[..start], Op::Added) + 1,
-                new_lines: count(span, Op::Added),
+                // As jsdiff, an empty side starts at the line before it.
+                old_start: count(&ops[..start], Op::Removed) + usize::from(old_lines > 0),
+                old_lines,
+                new_start: count(&ops[..start], Op::Added) + usize::from(new_lines > 0),
+                new_lines,
                 lines,
             }
         })
@@ -448,6 +450,13 @@ mod tests {
             Some(EditPatch::Omitted)
         );
         assert_eq!(patch(json!({"path": "f.rs"}), Value::Null, file), None);
+        // A whole-line delete numbers its empty side from the line before, as jsdiff does.
+        assert_eq!(
+            patch(one("b\n", ""), Value::Null, file),
+            Some(EditPatch::Patch(
+                "--- f.rs\n+++ f.rs\n@@ -3,1 +2,0 @@\n-b\n".into()
+            ))
+        );
 
         // Two edits 600 unchanged lines apart are two small hunks, not one 1,204-line change.
         let same = "same\n".repeat(600);

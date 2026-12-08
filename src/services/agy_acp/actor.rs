@@ -1,7 +1,7 @@
 //! Per-destination actor: owns one `agy acp` child and its session, fences replies by
 //! incarnation, and enforces the inactivity and cancel deadlines.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -110,6 +110,7 @@ struct Resident {
     next_id: u64,
     session: Option<String>,
     system_hash: Option<u64>,
+    executing: HashSet<String>,
 }
 
 struct Open {
@@ -267,6 +268,7 @@ impl Actor {
                     next_id,
                     session,
                     system_hash,
+                    executing: HashSet::new(),
                 });
                 self.request(Step::Initialize, "initialize", wire::initialize_params());
             }
@@ -305,8 +307,9 @@ impl Actor {
                 }
             }
             Inbound::Notification { method, params } if method == "session/update" => {
-                let session = self.resident.as_ref().and_then(|r| r.session.as_deref());
-                let update = session.and_then(|session| wire::parse_update(&params, session));
+                let update = self.resident.as_mut().and_then(|r| {
+                    wire::parse_update(&params, r.session.as_deref()?, &mut r.executing)
+                });
                 match (&self.turn, update) {
                     (_, None | Some(Update::Other)) => {}
                     (Some(open), Some(update)) if open.prompts > 0 => {

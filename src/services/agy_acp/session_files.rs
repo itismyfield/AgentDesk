@@ -153,10 +153,16 @@ pub fn database_workspace_paths(session: &str, blob: &[u8]) -> Option<Vec<PathBu
         .map(|uri| {
             let url = url::Url::parse(uri)
                 .ok()
-                .filter(|url| url.scheme() == "file")?;
+                .filter(|url| url.scheme() == "file" && !encoded_separator(url.path()))?;
             url.to_file_path().ok()
         })
         .collect()
+}
+
+/// Like Node's `fileURLToPath`, an encoded path separator is refused rather than decoded.
+fn encoded_separator(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    path.contains("%2f") || (cfg!(windows) && path.contains("%5c"))
 }
 
 /// The workspaces named by the database's single small metadata row; any other shape proves nothing.
@@ -360,6 +366,13 @@ mod tests {
             None
         );
         assert_eq!(decode_trajectory_ownership(&ours[..ours.len() - 1]), None);
+        // An encoded separator is refused, not decoded into the cwd.
+        let (head, tail) = path.rsplit_once('/').unwrap();
+        let encoded = ownership_blob(&format!("file://{head}%2F{tail}"));
+        assert_eq!(database_workspace_paths(SESSION, &encoded), None);
+        let (profile, db) = profile_with(None, Some(&[encoded]));
+        assert!(!remove_session_files(profile.path(), Some(SESSION), cwd.path()).unwrap());
+        assert!(db.exists());
     }
 
     #[cfg(unix)]
