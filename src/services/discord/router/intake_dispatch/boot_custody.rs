@@ -197,10 +197,8 @@ mod retry {
                         || (snapshot.head_injection.iter())
                             .flat_map(|head| head.members())
                             .any(names)
-                        || snapshot
-                            .retained_inputs
-                            .iter()
-                            .any(|entry| entry.owed_to_owner() && entry.input.members().any(names)))
+                        || (snapshot.retained_inputs.iter())
+                            .any(|entry| entry.holds_custody(input.get())))
                 })
                 .await
                 .ok();

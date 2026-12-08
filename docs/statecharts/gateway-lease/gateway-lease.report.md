@@ -207,4 +207,9 @@ After the reacquire attempt is refused, the holder lookup opens its own connecti
 
 ### Post-deploy observation
 
-Watch the next three deploys that ship a release build together with the PostgreSQL tunnel phase. For each deploy, collect the inputs that the custody watch logged as `intake_hold` and that the owner later settled as delivered. The deploy passes only if none of those inputs still has a visible custody notice: every one needs an `intake_notice_cleared` log line or a `Cleared`/`DeleteUnavailable` journal entry. Also, none may have an `intake_notice_cleared` line logged before its settle. If any input fails this check, the boot-custody change is not done.
+Watch the next three deploys that ship a release build together with the PostgreSQL tunnel phase. For each deploy, list every custody notice the watch posted (`intake_notice_posted`, or a `Posted` journal entry). Each notice must meet one of these conditions:
+
+- If its input was delivered or cancelled, the notice is gone from Discord. Proof is a successful deletion (`intake_notice_cleared`, or a `Cleared` journal entry) plus a Discord history read showing the message is absent.
+- If its input is still held, the notice is still visible.
+
+`DeleteUnavailable` (for example, a 403) does not count as a pass. It means the notice may still be visible, so the Discord history read decides that case. Any delivered or cancelled input whose notice is still visible fails the deploy. So does any `intake_notice_cleared` logged before the owner settled or cleared that input. One failure means the boot-custody change is not done.

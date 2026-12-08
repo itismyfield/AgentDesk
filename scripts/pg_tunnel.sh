@@ -163,6 +163,28 @@ canonical_target_matches() {
     [ "$seen" = 1 ]
 }
 
+# Prints the SSH target of the running canonical forwards (Unix or TCP), or
+# nothing when none runs. A rollback restarts the previous tunnel against this
+# target even after the operator has already retargeted the config.
+canonical_forward_target() {
+    local pids pid command target found=""
+    pids=$(/usr/bin/pgrep -f "$TAKEOVER_PATTERN" 2>/dev/null || true)
+    # pgrep returns one numeric pid per line; intentional whitespace splitting.
+    # shellcheck disable=SC2086
+    for pid in $pids; do
+        case "$pid" in *[!0-9]*|"") continue ;; esac
+        command=$(/bin/ps -p "$pid" -o command= 2>/dev/null || true)
+        printf '%s\n' "$command" | /usr/bin/grep -Eq "$TAKEOVER_PATTERN" || continue
+        target=${command##*[[:space:]]}
+        case "$target" in
+            ""|-*|*[!A-Za-z0-9_.:@-]*) die "running canonical tunnel has an unsafe target" ;;
+        esac
+        [ -z "$found" ] || [ "$found" = "$target" ] || die "ambiguous canonical tunnel target"
+        found=$target
+    done
+    printf '%s\n' "$found"
+}
+
 restore_canonical_forward() {
     local kind=$1 endpoint
     case "$kind" in
@@ -189,6 +211,11 @@ case "${1:-}" in
     --canonical-kind)
         [ "$#" -eq 1 ] || die "usage: $0 --canonical-kind"
         canonical_forward_kind
+        exit 0
+        ;;
+    --canonical-target)
+        [ "$#" -eq 1 ] || die "usage: $0 --canonical-target"
+        canonical_forward_target
         exit 0
         ;;
     --canonical-target-matches)

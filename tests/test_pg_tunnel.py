@@ -604,6 +604,8 @@ class DeploymentWiringTests(unittest.TestCase):
         old_wrapper: str | None = None,
         old_plist: str | None = None,
         manual_kind: str = "none",
+        running_target: str = "mac-mini",
+        check_rollback_target: bool = False,
     ) -> tuple[subprocess.CompletedProcess, Path, Path]:
         fake_bin = home / "fake-bin"
         fake_bin.mkdir(parents=True, exist_ok=True)
@@ -690,6 +692,10 @@ case "${PGPORT:-}" in
       [ "${FAIL_CANONICAL:-0}" != 1 ] || exit 1
     else
       printf 'psql-state rollback\n' >> "$EVENT_LOG"
+      if [ "${CHECK_ROLLBACK_TARGET:-0}" = 1 ]; then
+        restored=$( . "$PG_TUNNEL_CONFIG_FILE"; printf '%s' "$PG_TUNNEL_SSH_TARGET" )
+        [ "$restored" = "$RUNNING_TARGET" ] || exit 1
+      fi
       [ "${FAIL_ROLLBACK_READINESS:-0}" != 1 ] || exit 1
       rollback_attempt=0
       if [ -f "$ROLLBACK_PSQL_COUNT" ]; then
@@ -738,6 +744,11 @@ case "$1" in
   --check-config) grep -q '^PG_TUNNEL_SSH_TARGET=[A-Za-z0-9_.:@][A-Za-z0-9_.:@-]*$' "$2" ;;
   --probe-remote) exec "$FAKE_BIN/probe" ;;
   --canonical-kind) [ "${FAIL_KIND_SNAPSHOT:-0}" != 1 ] || exit 1; printf '%s\\n' "${MANUAL_KIND:-none}" ;;
+  --canonical-target)
+    if [ "${JOB_LOADED:-0}" = 1 ] || [ "${MANUAL_KIND:-none}" != none ]; then
+      printf '%s\n' "${RUNNING_TARGET:-mac-mini}"
+    fi
+    ;;
   --canonical-target-matches) grep -qx "PG_TUNNEL_SSH_TARGET=${RUNNING_TARGET:-mac-mini}" "$2" ;;
   --take-over-canonical) printf 'takeover\\n' >> "$EVENT_LOG" ;;
   --restore-canonical)
@@ -791,6 +802,9 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
             f"ROLLBACK_READY_ATTEMPT={rollback_ready_attempt}\n"
             f"JOB_LOADED={int(job_loaded)}\n"
             f"MANUAL_KIND={shlex.quote(manual_kind)}\n"
+            f"RUNNING_TARGET={shlex.quote(running_target)}\n"
+            f"CHECK_ROLLBACK_TARGET={int(check_rollback_target)}\n"
+            f"PG_TUNNEL_CONFIG_FILE={shlex.quote(str(adk_rel / 'config/pg-tunnel.env'))}\n"
             f"PROBE_READY={shlex.quote(str(home / 'probe.ready'))}\n"
             f"ROLLBACK_STATE={shlex.quote(str(rollback_state))}\n"
             f"ROLLBACK_BOOTOUT={shlex.quote(str(home / 'rollback.bootout'))}\n"
@@ -798,7 +812,7 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
             f"ROLLBACK_LISTENER_COUNT={shlex.quote(str(home / 'rollback-listener.count'))}\n"
             f"ROLLBACK_PSQL_COUNT={shlex.quote(str(home / 'rollback-psql.count'))}\n"
             "DATABASE_URL=postgresql://agentdesk:s3cr3t@db.internal:5432/agentdesk?sslmode=require\n"
-            "export EVENT_LOG LAUNCHCTL_LOG FAIL_PROBE FAIL_CANONICAL FAIL_ROLLBACK_READINESS FAIL_BACKUP_COPY FAIL_KIND_SNAPSHOT FAIL_RESTORE_BOOTSTRAP FAIL_MANUAL_RESTORE FAIL_LISTENER_ABSENCE ROLLBACK_LISTENER_CHECKS ROLLBACK_READY_ATTEMPT JOB_LOADED MANUAL_KIND PROBE_READY ROLLBACK_BOOTOUT ROLLBACK_READY ROLLBACK_LISTENER_COUNT ROLLBACK_PSQL_COUNT DATABASE_URL\n"
+            "export EVENT_LOG LAUNCHCTL_LOG FAIL_PROBE FAIL_CANONICAL FAIL_ROLLBACK_READINESS FAIL_BACKUP_COPY FAIL_KIND_SNAPSHOT FAIL_RESTORE_BOOTSTRAP FAIL_MANUAL_RESTORE FAIL_LISTENER_ABSENCE ROLLBACK_LISTENER_CHECKS ROLLBACK_READY_ATTEMPT JOB_LOADED MANUAL_KIND RUNNING_TARGET CHECK_ROLLBACK_TARGET PG_TUNNEL_CONFIG_FILE PROBE_READY ROLLBACK_BOOTOUT ROLLBACK_READY ROLLBACK_LISTENER_COUNT ROLLBACK_PSQL_COUNT DATABASE_URL\n"
             f"FAKE_BIN={shlex.quote(str(fake_bin))}\n"
             f"PATH={shlex.quote(str(fake_bin))}:/usr/bin:/bin:/usr/sbin:/sbin\n"
             "export FAKE_BIN PATH\n"
@@ -1441,6 +1455,43 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
             )
             events = event_log.read_text(encoding="utf-8")
             self.assertGreaterEqual(events.count("launchctl bootstrap"), 2)
+            self.assertNotIn("release-stop", events)
+
+    def test_retarget_failure_restores_the_previous_target_and_its_sql(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            adk = Path(tmp) / "adk"
+            for sub in ("bin", "config", "logs"):
+                (adk / sub).mkdir(parents=True)
+            config = adk / "config/pg-tunnel.env"
+            config.write_text("PG_TUNNEL_SSH_TARGET=mac-studio\n", encoding="utf-8")
+            home = Path(tmp) / "home"
+            home.mkdir()
+            p, _, event_log = self._run_block(
+                adk,
+                home,
+                fail_canonical=True,
+                job_loaded=True,
+                old_wrapper="old-wrapper\n",
+                old_plist="old-plist\n",
+                running_target="mac-mini",
+                check_rollback_target=True,
+            )
+            events = event_log.read_text(encoding="utf-8")
+            output = p.stdout + p.stderr + events
+            self.assertNotEqual(p.returncode, 0, output)
+            self.assertIn("psql-state rollback", events, output)
+            self.assertIn("Previous PG tunnel state restored and verified", p.stderr, output)
+            restored = subprocess.run(
+                ["bash", "-c", '. "$1"; printf %s "$PG_TUNNEL_SSH_TARGET"', "_", str(config)],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+            self.assertEqual(restored, "mac-mini", output)
+            self.assertEqual(
+                Path(f"{config}.rejected").read_text(encoding="utf-8"),
+                "PG_TUNNEL_SSH_TARGET=mac-studio\n",
+            )
             self.assertNotIn("release-stop", events)
 
     def test_canonical_failure_restores_manual_tcp_tunnel_with_source_wrapper(self):

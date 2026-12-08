@@ -214,6 +214,7 @@ PG_TUNNEL_ROLLBACK_JOB_LOADED=0
 PG_TUNNEL_ROLLBACK_MANUAL_KIND="none"
 PG_TUNNEL_ROLLBACK_MANUAL_CONFIG=""
 PG_TUNNEL_ROLLBACK_WRAPPER_SOURCE=""
+PG_TUNNEL_ROLLBACK_RESTORE_CONFIG=0
 DEPLOY_ALL_NODES="${AGENTDESK_DEPLOY_ALL_NODES:-0}"
 DEPLOY_PEERS_OVERRIDE=()
 DEPLOY_PEERS_FILE="${AGENTDESK_DEPLOY_PEERS_FILE:-$ADK_REL/config/deploy-peers.txt}"
@@ -1388,6 +1389,17 @@ _reset_pg_tunnel_rollback_state() {
     PG_TUNNEL_ROLLBACK_MANUAL_KIND="none"
     PG_TUNNEL_ROLLBACK_MANUAL_CONFIG=""
     PG_TUNNEL_ROLLBACK_WRAPPER_SOURCE=""
+    PG_TUNNEL_ROLLBACK_RESTORE_CONFIG=0
+}
+
+# The SSH target a tunnel config names, as the wrapper resolves it.
+_pg_tunnel_config_target() {
+    (
+        # Operator-owned shell assignments; read in a subshell only.
+        # shellcheck disable=SC1090
+        . "$1" >/dev/null 2>&1 || exit 1
+        printf '%s\n' "${PG_TUNNEL_SSH_TARGET:-${PG_TUNNEL_HOST:-}}"
+    )
 }
 
 _pg_canonical_listener_absent() {
@@ -1448,6 +1460,18 @@ _rollback_pg_tunnel_migration() {
     elif ! rm -f "$plist" "$plist.tmp" 2>/dev/null; then
         echo "✗ Failed to remove newly installed PG tunnel launchd plist" >&2
         restore_ok=0
+    fi
+
+    # The previous tunnel reached the target it was started with; a config the
+    # operator retargeted for this deploy is set aside, not deleted.
+    if [ "$restore_ok" = 1 ] && [ "${PG_TUNNEL_ROLLBACK_RESTORE_CONFIG:-0}" = 1 ]; then
+        if ! mv -f "${PG_TUNNEL_CONFIG:-}" "${PG_TUNNEL_CONFIG:-}.rejected" 2>/dev/null \
+          || ! cp -p "$backup/config" "${PG_TUNNEL_CONFIG:-}" 2>/dev/null; then
+            echo "✗ Failed to restore the previous PG tunnel target config" >&2
+            restore_ok=0
+        else
+            echo "↩ PG tunnel config restored to the previous target; the new one is at ${PG_TUNNEL_CONFIG}.rejected" >&2
+        fi
     fi
 
     if [ "$restore_ok" = 1 ]; then
@@ -3088,6 +3112,7 @@ _pg_run_sql_probe() {
 
 _migrate_pg_tunnel_before_release_stop() {
     local probe_port canonical_kind wrapper_source="$REPO/scripts/pg_tunnel.sh"
+    local running_target config_target
     [ -f "$PG_TUNNEL_CONFIG" ] || {
         echo "▸ PG tunnel config absent: $PG_TUNNEL_CONFIG"
         echo "  Supervisor NOT armed on this node (machine-local node gate)."
@@ -3175,6 +3200,33 @@ _migrate_pg_tunnel_before_release_stop() {
                 return 1
                 ;;
         esac
+    fi
+    if ! running_target=$("$wrapper_source" --canonical-target 2>/dev/null) \
+      || ! config_target=$(_pg_tunnel_config_target "$PG_TUNNEL_CONFIG"); then
+        echo "✗ Failed to snapshot the running PG tunnel target"
+        rm -rf "$PG_TUNNEL_ROLLBACK_DIR" 2>/dev/null || true
+        _reset_pg_tunnel_rollback_state
+        return 1
+    fi
+    case "$running_target" in
+        -*|*[!A-Za-z0-9_.:@-]*)
+            echo "✗ Refusing an unsafe running PG tunnel target"
+            rm -rf "$PG_TUNNEL_ROLLBACK_DIR" 2>/dev/null || true
+            _reset_pg_tunnel_rollback_state
+            return 1
+            ;;
+    esac
+    # A retargeted config must not be what the rollback restarts the previous tunnel with.
+    if [ -n "$running_target" ] && [ "$running_target" != "$config_target" ]; then
+        if ! printf 'PG_TUNNEL_SSH_TARGET=%s\n' "$running_target" \
+            >> "$PG_TUNNEL_ROLLBACK_DIR/config"; then
+            echo "✗ Failed to record the running PG tunnel target"
+            rm -rf "$PG_TUNNEL_ROLLBACK_DIR" 2>/dev/null || true
+            _reset_pg_tunnel_rollback_state
+            return 1
+        fi
+        PG_TUNNEL_ROLLBACK_RESTORE_CONFIG=1
+        echo "▸ PG tunnel target changes from $running_target to $config_target"
     fi
     PG_TUNNEL_ROLLBACK_ARMED=1
     echo "▸ PG tunnel rollback armed; recovery material: $PG_TUNNEL_ROLLBACK_DIR"

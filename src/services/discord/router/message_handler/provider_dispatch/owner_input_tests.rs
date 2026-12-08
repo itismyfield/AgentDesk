@@ -749,15 +749,92 @@ fn owned_failure_after_a_key_keeps_the_created_session() {
     rig.kept(&owner);
 }
 
+/// A Discord mock, a prior process's posted custody notice `posted` for the rig's original, and
+/// the custody watch over it, on the rig's mailbox.
+struct CustodyWatch {
+    posts: crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::DiscordMockState,
+    server: tokio::task::AbortHandle,
+    _shared: Arc<crate::services::discord::SharedData>,
+}
+
+impl CustodyWatch {
+    fn start(rig: &Rig, posted: u64) -> Self {
+        use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+        use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared).unwrap().mailboxes = rig._registry.clone();
+        let posts = discord_mock::DiscordMockState::new();
+        posts.allow_channel(rig.channel);
+        let server = rig.runtime.block_on(async {
+            let (rest, gateway, server) = discord_mock::start(posts.clone()).await;
+            let ctx = discord_mock::serenity_context(rest, gateway).await;
+            assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+            server.abort_handle()
+        });
+        let channel = poise::serenity_prelude::ChannelId::new(rig.channel);
+        let input = rig.original.message_id;
+        let notices = pending_queue_file_path(&ProviderKind::Claude, &shared.token_hash, channel)
+            .unwrap()
+            .with_extension("custody-notices");
+        fs::create_dir_all(&notices).unwrap();
+        posts.seed_message(posted, "custody notice from prior process");
+        fs::write(
+            notices.join(format!("{input}.json")),
+            json!({"first_held_ms":0,"delivery":{"Posted":posted}}).to_string(),
+        )
+        .unwrap();
+        let http = shared.serenity_http_or_token_fallback().unwrap();
+        {
+            let _entered = rig.runtime.enter();
+            crate::services::discord::router::intake_dispatch::watch_notice_sources(
+                (&shared, &http),
+                &ProviderKind::Claude,
+                channel,
+                poise::serenity_prelude::MessageId::new(input),
+                [],
+            );
+        }
+        Self {
+            posts,
+            server,
+            _shared: shared,
+        }
+    }
+
+    /// The notice is still up after the watch has rechecked twice.
+    fn assert_kept(&self, posted: u64, why: &str) {
+        std::thread::sleep(Duration::from_secs(5));
+        assert!(!self.posts.deleted().contains(&posted), "{why}");
+    }
+
+    fn assert_deleted(&self, rig: &Rig, posted: u64, what: &str) {
+        rig.runtime
+            .block_on(crate::test_support::wait::poll_within(
+                async || {
+                    self.posts
+                        .deleted()
+                        .contains(&posted)
+                        .then_some(())
+                        .ok_or_else(|| "custody notice still visible".to_string())
+                },
+                Duration::from_secs(8),
+                what,
+            ))
+            .unwrap();
+    }
+}
+
+impl Drop for CustodyWatch {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
 /// An unconfirmed input the owner moved from its queue into retention keeps its custody notice;
 /// only the owner's delivered settle lets the watch delete it.
 #[test]
 fn retained_unconfirmed_input_keeps_its_custody_notice_until_settled() {
-    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
-    use crate::services::turn_orchestrator::queued_head::v2_types::AttemptRef;
-    use crate::test_support::wait::poll_within;
-
     let _root = crate::config::TestRuntimeRootGuard::new();
     let dialog = "Resume from summary\n❯ 1. Resume from summary\n  2. Resume full session\n\
         Enter to confirm · Esc to cancel\n";
@@ -777,82 +854,83 @@ fn retained_unconfirmed_input_keeps_its_custody_notice_until_settled() {
     let due = rig.snapshot()["head_injection"]["confirmation_deadline_ms"]
         .as_u64()
         .unwrap_or(0);
-    let key = rig
+    let retained = rig
         .runtime
         .block_on(rig.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("no owner")?;
             owner.tick(due)?;
-            let entry = owner
-                .snapshot
-                .retained_inputs
-                .first()
-                .ok_or("not retained")?;
-            assert!(entry.owed_to_owner());
-            AttemptRef::of(&entry.input).ok_or("no attempt".to_string())
+            owner.json()
         }))
         .unwrap();
-    assert_eq!(rig.snapshot()["items"], json!([]));
+    assert_eq!(retained["items"], json!([]), "{retained}");
+    let entry = &retained["retained_inputs"][0];
+    assert_eq!(entry["notice"]["enqueued"], false, "{retained}");
+    let key = json!({"identity": entry["input"]["identity"], "attempt": entry["input"]["attempt"]});
 
-    let mut shared = crate::services::discord::make_shared_data_for_tests();
-    Arc::get_mut(&mut shared).unwrap().mailboxes = rig._registry.clone();
-    let posts = discord_mock::DiscordMockState::new();
-    posts.allow_channel(rig.channel);
-    let server = rig.runtime.block_on(async {
-        let (rest, gateway, server) = discord_mock::start(posts.clone()).await;
-        let ctx = discord_mock::serenity_context(rest, gateway).await;
-        assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
-        server.abort_handle()
-    });
-    let channel = poise::serenity_prelude::ChannelId::new(rig.channel);
-    let input = rig.original.message_id;
-    let notices = pending_queue_file_path(&ProviderKind::Claude, &shared.token_hash, channel)
-        .unwrap()
-        .with_extension("custody-notices");
-    fs::create_dir_all(&notices).unwrap();
-    posts.seed_message(301, "custody notice from prior process");
-    fs::write(
-        notices.join(format!("{input}.json")),
-        json!({"first_held_ms":0,"delivery":{"Posted":301}}).to_string(),
-    )
-    .unwrap();
-    let http = shared.serenity_http_or_token_fallback().unwrap();
-    {
-        let _entered = rig.runtime.enter();
-        crate::services::discord::router::intake_dispatch::watch_notice_sources(
-            (&shared, &http),
-            &ProviderKind::Claude,
-            channel,
-            poise::serenity_prelude::MessageId::new(input),
-            [],
-        );
-    }
-    std::thread::sleep(Duration::from_secs(5));
-    assert!(
-        !posts.deleted().contains(&301),
-        "a retained, unsettled input keeps its custody notice"
+    let watch = CustodyWatch::start(&rig, 301);
+    watch.assert_kept(301, "a retained, unsettled input keeps its custody notice");
+    rig.runtime
+        .block_on(rig.mailbox.v2_request(move |slot| {
+            let key = serde_json::from_value(key).map_err(|e| e.to_string())?;
+            slot.as_mut().ok_or("no owner")?.settle(&key, true, due + 1)
+        }))
+        .unwrap();
+    watch.assert_deleted(&rig, 301, "the delivered settle clears the custody notice");
+}
+
+/// A proven-unsent input kept for a retry keeps its custody notice; once `/cancel-queued` clears
+/// it, nothing will deliver it and the watch deletes the notice.
+#[test]
+fn cancelled_known_not_sent_input_clears_its_custody_notice() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let rig = rig_with_id(
+        "rc-cancel",
+        7_272_598,
+        "normal",
+        view("", false),
+        IDLE,
+        1_500_000_000_000_000_598,
+    );
+    let retained = rig
+        .runtime
+        .block_on(rig.mailbox.v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let front = owner.front().ok_or("no front")?;
+            owner.grant_front(&front)?;
+            owner
+                .claim_turn(front.1.message_id, &front)
+                .ok_or("no claim")?;
+            let kind =
+                serde_json::from_value(json!("endpoint_not_local")).map_err(|e| e.to_string())?;
+            let number = owner.claim_number();
+            let members = std::slice::from_ref(&front.1);
+            owner.start_failed(&front, number, members, None, kind, "typed refusal")?;
+            owner.json()
+        }))
+        .unwrap();
+    assert_eq!(
+        retained["retained_inputs"][0]["disposition"], "known_not_sent",
+        "{retained}"
     );
 
-    rig.runtime
-        .block_on(
-            rig.mailbox.v2_request(move |slot| {
-                slot.as_mut().ok_or("no owner")?.settle(&key, true, due + 1)
-            }),
-        )
+    let watch = CustodyWatch::start(&rig, 302);
+    watch.assert_kept(
+        302,
+        "a retained retry-required input keeps its custody notice",
+    );
+    // The transition `/cancel-queued` without an ID commits.
+    let cleared = rig
+        .runtime
+        .block_on(rig.mailbox.v2_request(|slot| {
+            slot.as_mut().ok_or("no owner")?.clear_waiting()?;
+            slot.as_ref().ok_or("no owner")?.json()
+        }))
         .unwrap();
-    rig.runtime
-        .block_on(poll_within(
-            async || {
-                posts
-                    .deleted()
-                    .contains(&301)
-                    .then_some(())
-                    .ok_or_else(|| "settled input still shows its custody notice".to_string())
-            },
-            Duration::from_secs(8),
-            "the delivered settle clears the custody notice",
-        ))
-        .unwrap();
-    server.abort();
+    assert_eq!(
+        cleared["retained_inputs"][0]["notice"]["kind"], "cleared",
+        "{cleared}"
+    );
+    watch.assert_deleted(&rig, 302, "a cancelled input leaves no custody notice");
 }
 
 /// The turn's inflight row as the running turn records it: its pane and live transcript.
