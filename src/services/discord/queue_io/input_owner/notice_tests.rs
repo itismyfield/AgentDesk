@@ -314,6 +314,184 @@ fn delivering(mailbox: &ChannelMailboxHandle, handed: Arc<Mutex<Vec<u64>>>) -> A
     })
 }
 
+async fn expire_unattempted_start_wait(handle: &ChannelMailboxHandle) {
+    handle
+        .v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let front = owner.front().ok_or("no front")?;
+            assert!(owner.grant_front(&front)?);
+            owner.open_episode(&front, 1_000);
+            owner.keep_episode(&front, 1_000)?;
+            owner.tick(601_000)
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn expired_unattempted_input_leaves_boot_idle_and_the_next_input_delivers_once_pg() {
+    use crate::services::provider::ProviderKind;
+    use crate::services::turn_orchestrator::pending_queue_persistence::load_pending_queues_checked;
+    use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_channels, v2_queue};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _policy = crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(CHANNEL);
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = ChannelId::new(CHANNEL);
+    let provider = ProviderKind::Claude;
+    let token = "expired-start-wait";
+    let persistence = QueuePersistenceContext::new(&provider, token, None);
+    let queue = v2_queue(&persistence, channel).unwrap();
+    let registry = ChannelMailboxRegistry::default();
+    let handle = registry.handle(channel);
+    handle
+        .v2_adopt(queue.0.clone(), queue.1.clone())
+        .await
+        .unwrap();
+    admit(&handle, item(1, &[1], None), "expired-1").await;
+    expire_unattempted_start_wait(&handle).await;
+    assert_eq!(drain(&pool, &handle, "claude", CHANNEL).await, Ok(1));
+    drop((handle, registry));
+
+    let boot = load_pending_queues_checked(&provider, token);
+    assert!(
+        boot.quarantined.is_empty(),
+        "the terminal record must leave boot idle"
+    );
+    assert_eq!(boot.v2_idle, [channel]);
+    assert!(!v2_channels(&provider, token).contains(&channel));
+
+    let restart = ChannelMailboxRegistry::default();
+    let handle = restart.handle(channel);
+    let dir = tempfile::tempdir().unwrap();
+    let history = Registry::at(dir.path().join("history.json"));
+    assert_eq!(
+        super::super::recovery::recover(
+            &handle,
+            queue,
+            history,
+            Some(&pool),
+            ("claude", CHANNEL, 602_000)
+        )
+        .await,
+        Ok(0)
+    );
+    admit(&handle, item(2, &[2], None), "expired-2").await;
+    let handed = Arc::new(Mutex::new(Vec::new()));
+    let drive = delivering(&handle, handed.clone());
+    wake(drive.clone());
+    wake(drive);
+    crate::test_support::wait::poll_within(
+        async || {
+            let snapshot = handle
+                .v2_request(|slot| slot.as_ref().ok_or("no owner")?.json())
+                .await?;
+            let delivered = snapshot["terminal_identities"]
+                .as_array()
+                .is_some_and(|entries| {
+                    entries
+                        .iter()
+                        .any(|entry| entry["identity"]["primary"] == BASE + 2)
+                });
+            delivered.then_some(()).ok_or_else(|| snapshot.to_string())
+        },
+        std::time::Duration::from_secs(5),
+        "the next input settles after recovery",
+    )
+    .await
+    .unwrap();
+    assert_eq!(*handed.lock().unwrap(), [BASE + 2]);
+    assert_eq!(posts(&pool).await.len(), 1);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn expired_unattempted_wake_watch_keeps_its_failure_receipt_without_a_person_notice_pg() {
+    use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
+    use crate::services::turn_orchestrator::{Waiting, waiting_origin};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _policy = crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(CHANNEL);
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let path = crate::services::discord::runtime_store::discord_pending_queue_root()
+        .unwrap()
+        .join("claude/expired-origin")
+        .join(format!("{CHANNEL}.json"));
+    let registry = ChannelMailboxRegistry::default();
+    let handle = registry.handle(ChannelId::new(CHANNEL));
+    handle
+        .v2_adopt(path, "expired-origin".into())
+        .await
+        .unwrap();
+    let origin = "expiry-wake-watch";
+    let context = json!({"origin":"headless","source":"wake-watch",
+        "metadata":{"human_input":{"origin_id":origin}}});
+    let mut wake_watch = item(1, &[1], None);
+    wake_watch.author_is_bot = true;
+    handle
+        .v2_admit_ticket_with_context(wake_watch.clone(), "expiry-auto".into(), context.clone())
+        .await
+        .unwrap();
+    expire_unattempted_start_wait(&handle).await;
+    let owed = waiting_origin("claude", CHANNEL, origin).unwrap();
+    assert!(matches!(owed, Some(Waiting::Owed(ref receipt))
+        if receipt.message_id == wake_watch.message_id
+        && receipt.outcome == crate::db::turns::TerminalOutcome::Failed));
+    drain(&pool, &handle, "claude", CHANNEL).await.unwrap();
+    assert!(
+        posts(&pool).await.is_empty(),
+        "an HTTP start did not ask a person to resend"
+    );
+    assert_eq!(waiting_origin("claude", CHANNEL, origin).unwrap(), None);
+    let channels = [OriginChannel {
+        provider: "claude".into(),
+        channel_id: CHANNEL,
+    }];
+    let receipt = lookup(&pool, "expired-origin", origin, &channels)
+        .await
+        .unwrap();
+    assert!(matches!(receipt, Some(InputResult::Terminal(receipt))
+        if receipt.turn_id == format!("discord:{CHANNEL}:{}", wake_watch.message_id)
+        && receipt.terminal_outcome == "failed"));
+    assert_eq!(
+        handle
+            .v2_admission_context(wake_watch, "expiry-auto".into())
+            .await
+            .unwrap(),
+        Some(context)
+    );
+
+    admit(&handle, item(2, &[2], None), "expiry-person").await;
+    expire_unattempted_start_wait(&handle).await;
+    assert_eq!(drain(&pool, &handle, "claude", CHANNEL).await, Ok(1));
+    let posted = posts(&pool).await;
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert!(
+        posted[0]
+            .0
+            .contains("전달되지 않은 것을 확인해 원문을 보관했습니다")
+    );
+    let snapshot = handle
+        .v2_request(|slot| slot.as_ref().ok_or("no owner")?.json())
+        .await
+        .unwrap();
+    let retained = snapshot["retained_inputs"].as_array().unwrap();
+    assert_eq!(retained.len(), 2);
+    for (index, entry) in retained.iter().enumerate() {
+        assert_eq!(
+            entry["input"]["original"]["text"],
+            format!("input {}", index + 1)
+        );
+        assert!(entry["input"]["attempt"].is_null());
+        assert_eq!(entry["disposition"], "known_not_sent");
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
 /// Told retained inputs stay unchanged and unannounced through restarts, a day and another cancel;
 /// an untold one is requeued and handed on once at the boot's wake, owing no ask or correction.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
