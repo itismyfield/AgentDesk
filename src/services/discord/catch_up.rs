@@ -10,7 +10,7 @@ use std::time::Instant;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
-use crate::services::channel_roles::RegisteredChannelBinding;
+use crate::services::channel_roles::{RegisteredChannelBinding, channels_owned_by_other_providers};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
 
@@ -201,6 +201,7 @@ fn collect_catch_up_channel_candidates_with_bindings(
     bindings: Vec<RegisteredChannelBinding>,
 ) -> (BTreeMap<u64, CatchUpChannelCandidate>, usize) {
     let mut candidates = BTreeMap::new();
+    let excluded = channels_owned_by_other_providers(&bindings, provider.as_str());
 
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
@@ -212,13 +213,15 @@ fn collect_catch_up_channel_candidates_with_bindings(
                 .and_then(|name| name.parse::<u64>().ok())
                 .filter(|id| *id != 0)
             {
-                insert_configured_catch_up_candidate(
-                    &mut candidates,
-                    provider,
-                    provider,
-                    channel_id,
-                    None,
-                );
+                if !excluded.contains(&channel_id) {
+                    insert_configured_catch_up_candidate(
+                        &mut candidates,
+                        provider,
+                        provider,
+                        channel_id,
+                        None,
+                    );
+                }
                 continue;
             }
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
@@ -227,6 +230,9 @@ fn collect_catch_up_channel_candidates_with_bindings(
             let Ok(channel_id_raw) = stem.parse::<u64>() else {
                 continue;
             };
+            if excluded.contains(&channel_id_raw) {
+                continue;
+            }
             let Ok(last_id_str) = fs::read_to_string(&path) else {
                 continue;
             };
@@ -857,7 +863,10 @@ mod catch_up_recovery_tests {
             bindings.into(),
         );
         assert_eq!(candidates[&103].disk_checkpoint, Some(9001));
-        assert!(candidates.contains_key(&104), "unbound sweep thread is kept");
+        assert!(
+            candidates.contains_key(&104),
+            "unbound sweep thread is kept"
+        );
         assert_eq!(
             candidates.keys().copied().collect::<Vec<_>>(),
             [103, 104],
@@ -878,8 +887,14 @@ mod catch_up_recovery_tests {
             super::runtime_store::save_all_last_message_ids("claude", &ids);
 
             let dir = fixture.root().join("runtime/last_message/claude");
-            assert_eq!(std::fs::read_to_string(dir.join("102.txt")).unwrap(), "9002");
-            assert_eq!(std::fs::read_to_string(dir.join("103.txt")).unwrap(), "9003");
+            assert_eq!(
+                std::fs::read_to_string(dir.join("102.txt")).unwrap(),
+                "9002"
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join("103.txt")).unwrap(),
+                "9003"
+            );
             assert_eq!(
                 std::fs::read_to_string(dir.join("101.txt"))
                     .err()
