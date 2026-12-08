@@ -18,13 +18,16 @@ from scripts.dev_instance.manifest import read_json
 from . import judge
 
 SPEC = Path(__file__).with_name("E-65.yaml")
+# Both agy test-instance profiles share the Test-Antigravity identity and the T1 → L → T2 contract.
+AGY_PROFILES = ("agy-acp", "agy-headless")
 
 
 def load_spec(path=SPEC):
+    """E-65 or E-66: the spec id is its file name, and both drive the T1 → L → T2 turns."""
     spec = yaml.safe_load(Path(path).read_text())
-    if (not isinstance(spec, dict) or spec.get("id") != "E-65"
+    if (not isinstance(spec, dict) or spec.get("id") != Path(path).stem
             or [turn.get("name") for turn in spec.get("turns", [])] != ["T1", "L", "T2"]):
-        raise ValueError("E-65 spec must declare T1, L and T2")
+        raise ValueError(f"{Path(path).stem} spec must declare T1, L and T2")
     return spec
 
 
@@ -84,7 +87,7 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
     base, root = manifest["api"]["self_url"], manifest["root"]
     lease_url = f"{base}/api/turn-lease/antigravity/{channel}"
     run_id = run_id or uuid.uuid4().hex[:12]
-    result = {"scenario": "E-65", "run_id": run_id, "instance_id": manifest["instance_id"],
+    result = {"scenario": spec["id"], "run_id": run_id, "instance_id": manifest["instance_id"],
               "nonce": admitted.run["nonce"], "head": manifest["head"],
               "binary_sha256": admitted.run["binary_sha256"], "transmissions": 0, "inputs": {}}
     try:
@@ -119,18 +122,18 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
     return {**result, **outcome}
 
 
-def execute(base, instance_id, spec, *, identity_request=None, rest_factory=None, **options):
+def execute(base, instance_id, spec, *, identity_request=None, rest_factory=None, profiles=("agy-headless",), **options):
     """Admit the instance Driver first; any refusal before the first send is input 0."""
     deadline = time.monotonic() + spec["admission_s"] + sum(step["timeout_s"] for step in spec["turns"]) + spec["judge_s"]
     try:
         admitted = admit(base, instance_id, deadline, request=identity_request)
     except IdentityRefused:
-        return {"scenario": "E-65", "status": "UNEVALUABLE(identity)", "transmissions": 0}
-    if admitted.manifest["profile"]["name"] != "agy-headless":
-        return {"scenario": "E-65", "status": "UNEVALUABLE(identity)", "transmissions": 0}
+        return {"scenario": spec["id"], "status": "UNEVALUABLE(identity)", "transmissions": 0}
+    if admitted.manifest["profile"]["name"] not in profiles:
+        return {"scenario": spec["id"], "status": "UNEVALUABLE(identity)", "transmissions": 0}
     client = (rest_factory or discord_rest.Client)(admitted, deadline)
     try:
         return run_e65(admitted, client, spec, **options)
     except (InstanceError, OSError, ValueError, KeyError, TypeError):
-        return {"scenario": "E-65", "status": "FAIL", "reasons": {"scenario": ["observation_failed"]},
+        return {"scenario": spec["id"], "status": "FAIL", "reasons": {"scenario": ["observation_failed"]},
                 "instance_id": instance_id}

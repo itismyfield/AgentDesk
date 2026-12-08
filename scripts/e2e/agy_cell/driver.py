@@ -1,0 +1,127 @@
+"""Antigravity continuous cell: the launchd tick and the E-66 driver the runner spawns.
+
+`tick` drains the newest deploy E-65 request, then runs the supervised runner tick whose due, rolling
+budget and channel lease decide whether E-66 runs. `run` is that runner's driver: it sends only while it
+holds the cell input lock, and reports zero-input deferrals so the same due is evaluated again.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import sys
+import time
+
+from scripts.dev_instance.files import InstanceError, safe_absolute
+from scripts.e2e.continuous import budget, channel_lock, release_host, runner
+from scripts.e2e.continuous.store import write_json
+
+from . import instance, scenario
+
+SPEC = Path(__file__).with_name("E-66.yaml")
+PROFILES = scenario.AGY_PROFILES
+STEPS = ("T1", "L", "T2")
+
+
+def report(result, config, run_id):
+    """Schema-2 runner report: identity of the admitted instance, per-step assertions and the evidence file."""
+    sent = result.get("transmissions")
+    value = {"schema_version": 2, "scenario": "E-66", "transmissions": sent,
+             "status": result["status"] if result.get("status") in ("PASS", "FAIL") else "UNEVALUABLE",
+             "reason": result.get("status")}
+    if "instance_id" not in result or "nonce" not in result:
+        return value
+    reasons, inputs = result.get("reasons") or {}, result.get("inputs") or {}
+    evidence = config["state_dir"] / "results" / f"e66-{run_id}.json"
+    write_json(evidence, result)
+    value.update(instance_id=result["instance_id"], boot_id=result["nonce"], head=result.get("head"),
+                 binary_sha256=result.get("binary_sha256"),
+                 profile_hash=hashlib.sha256(config["profile"].read_bytes()).hexdigest(), evidence_paths=[str(evidence)],
+                 assertions=[{"key": f"E-66/{name}", "status": "FAIL" if name in reasons else "PASS",
+                              "complete": len(inputs) == len(STEPS) if name == "scenario" else name in inputs}
+                             for name in (*STEPS, "scenario")])
+    return value
+
+
+def run(config_path, head, run_id, cell="agy-acp", *, base=None, idle=None, ensure=instance.ensure, live=instance.live_run,
+        execute=scenario.execute, inherited=channel_lock.inherited):
+    """One E-66 under the runner's inherited channel lease; nothing is sent without the cell input lock.
+
+    The admitted instance must declare the profile named by the cell, so a headless instance never answers for ACP.
+    """
+    try:
+        inherited()
+        config = instance.load_config(config_path)
+    except (channel_lock.LeaseError, InstanceError, OSError, ValueError, KeyError):
+        return {"schema_version": 2, "status": "UNEVALUABLE", "reason": "PRECONDITION", "transmissions": 0}
+    if not config["enabled"]:
+        return {"schema_version": 2, "status": "UNEVALUABLE", "reason": "CELL_DISABLED", "transmissions": 0}
+    if release_host.deploying(config["deploy_lock"]):
+        return {"schema_version": 2, "status": "DEFERRED_DEPLOY", "transmissions": 0}
+    base = base or safe_absolute(Path.home() / ".adk/dev/instances")
+    spec = scenario.load_spec(SPEC)
+    try:
+        with instance.input_authority(config["state_dir"], lambda: (idle or instance.pool_idle)(config)) as free:
+            if not free:
+                return {"schema_version": 2, "status": "DEFERRED_BUSY", "reason": "CELL_NOT_IDLE", "transmissions": 0}
+            try:
+                instance_id = ensure(config, head)
+                result = live(config, instance_id, head, lambda uuid: execute(base, uuid, spec, profiles=(cell,)))
+            except (InstanceError, OSError, ValueError, KeyError):
+                result = {"status": "INSTANCE_UNAVAILABLE", "transmissions": 0}
+            return report(result, config, run_id)
+    except instance.Busy:
+        return {"schema_version": 2, "status": "DEFERRED_BUSY", "transmissions": 0}
+
+
+def tick(config_path, now=None, run_request=None):
+    """Deploy E-65 first (it waits for a released deploy lock), then the scheduled E-66 runner tick."""
+    config = runner.load_config(config_path)
+    now = time.time() if now is None else now
+    if config.get("enabled") is not True:
+        return release_host.switched_off(config, now)
+    cell = instance.load_config(config["agy_cell_config"])
+    base = safe_absolute(Path.home() / ".adk/dev/instances")
+
+    def deploy_run(request):
+        try:
+            instance_id = instance.ensure(cell, request["deploy_sha"])
+        except (InstanceError, OSError, ValueError, KeyError):
+            return {"status": "INSTANCE_UNAVAILABLE", "transmissions": 0}
+        return instance.live_run(cell, instance_id, request["deploy_sha"],
+                                 lambda uuid: scenario.execute(base, uuid, scenario.load_spec(), profiles=PROFILES))
+
+    deploy = instance.drain(cell, run_request or deploy_run, now=now)
+    if deploy.get("request_id") and deploy.get("transmissions") != 0 and not deploy["status"].startswith("DEFERRED"):
+        # Deploy attempts are tallied beside scheduled ones; only scheduled runs spend the rolling limit.
+        state = runner.settings(config)["state_dir"]
+        budget.tally(state, f"deploy:{deploy['request_id']}", "deploy", {"agy": {"requests": 1, "time_s": None}}, now)
+    scheduled = release_host.tick(config_path, now)
+    return {"status": scheduled.get("status"), "deploy": deploy, "scheduled": scheduled}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="python3 -m scripts.e2e.agy_cell.driver", description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("tick").add_argument("--config", required=True)
+    drive = commands.add_parser("run")
+    drive.add_argument("--config", required=True)
+    for name in ("--scenario", "--cell", "--run-id", "--profile", "--budget", "--deploy-sha"):
+        drive.add_argument(name, required=name in ("--scenario", "--run-id", "--deploy-sha"))
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "tick":
+            result = tick(args.config)
+        elif args.scenario != "E-66" or args.cell not in PROFILES:
+            result = {"schema_version": 2, "status": "UNEVALUABLE", "reason": "UNSUPPORTED_OCCURRENCE", "transmissions": 0}
+        else:
+            result = run(args.config, args.deploy_sha, args.run_id, args.cell)
+    except channel_lock.LeaseBusy:
+        result = {"status": "DEFERRED_LEASE"}
+    except (channel_lock.LeaseError, InstanceError, ValueError, OSError, KeyError, TypeError) as error:
+        result = {"status": "REJECTED", "reason": f"{type(error).__name__}: {error}"[:200]}
+    print(json.dumps(result, sort_keys=True, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

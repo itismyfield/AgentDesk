@@ -8,6 +8,7 @@ from urllib.parse import quote
 IDENTITY = ("instance_id", "boot_id", "head", "binary_sha256", "profile_hash")
 KEY_FIELDS = ("scenario", "provider", "host", "surface", "state", "origin", "busy_basis",
               "placement", "output_profile", "operation", "occurrence")
+AGY_WINDOW_S = 86400
 USAGE = ("native_turns", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
 
 
@@ -190,6 +191,30 @@ def evaluate(value, *, head=None, identity=None):
     return finish("PASS", "none")
 
 
+def agy_evidence(summaries, ledger, head, now):
+    """E-66 occurrences of the last 24 hours for one head: live count, functional verdicts, attempts by kind.
+
+    Zero live runs is reported as missing evidence; token usage is unmeasured, so this never yields usage PASS.
+    """
+    live, verdicts = 0, {}
+    for value in summaries:
+        completed = _stamp(value.get("completed_at")) if isinstance(value, dict) else None
+        if completed is None or not now - AGY_WINDOW_S < completed <= now or value.get("head") != head:
+            continue
+        for row in value.get("occurrences") or []:
+            if isinstance(row, dict) and row.get("scenario") == "E-66" and row.get("head") == head:
+                sent = row.get("transmissions")
+                live += type(sent) is int and sent > 0
+                verdict = row.get("functional_status") or row.get("status") or "UNKNOWN"
+                verdicts[verdict] = verdicts.get(verdict, 0) + 1
+    attempts = {}
+    for _, row in ledger:
+        if isinstance(row.get("agy"), dict) and row["agy"].get("requests") != 0:
+            attempts[row.get("kind", "unknown")] = attempts.get(row.get("kind", "unknown"), 0) + 1
+    return {"head": head, "live_24h": live, "functional_24h": verdicts, "attempts_24h": attempts,
+            "usage_complete": False, "reason": "none" if live else "NO_LIVE_E66_24H"}
+
+
 def consume(value, status, *, head, now):
     """One read-only decision shared by briefing and monitor consumers."""
     check = evaluate(value, head=head) if value is not None else {
@@ -208,6 +233,8 @@ def consume(value, status, *, head, now):
     def override(result, reason):
         check.update(result=result, reason=reason)
 
+    if isinstance(state.get("agy"), dict):
+        monitor["agy"] = state["agy"]
     if value is None and status is None:
         return {"check": check, "monitor": monitor}
     if state.get("unavailable") is True or source.get("unavailable") is True:
@@ -252,8 +279,13 @@ def _token(value):
 
 def format_lines(view):
     check, monitor = view["check"], view["monitor"]
+    agy = monitor.get("agy")
+    extra = () if not isinstance(agy, dict) else (
+        "E2E_AGY " + " ".join(f"{key}={_token(agy.get(key))}" for key in ("head", "live_24h", "reason"))
+        + " functional=" + (",".join(f"{k}:{v}" for k, v in sorted(agy.get("functional_24h", {}).items())) or "none")
+        + " attempts=" + (",".join(f"{k}:{v}" for k, v in sorted(agy.get("attempts_24h", {}).items())) or "none"),)
     return ("E2E_CHECK " + " ".join(f"{key}={_token(check[key])}" for key in ("suite", "head", "result"))
             + f" live={check['live']}/{check['expected']} assertions={check['assertions']}/{check['assertions_expected']}"
             + " " + " ".join(f"{key}={_token(check[key])}" for key in ("age_s", "stale", "reason")),
             "E2E_MONITOR " + " ".join(f"{key}={_token(monitor[key])}" for key in
-                                     ("enabled", "heartbeat_age_s", "last_run", "pending_alerts", "next_due")))
+                                     ("enabled", "heartbeat_age_s", "last_run", "pending_alerts", "next_due"))) + extra

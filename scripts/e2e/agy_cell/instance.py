@@ -2,7 +2,10 @@
 
 `enabled=false` in the config is the single off switch: nothing is queued, prepared or sent.
 Secrets flow only as a pipe from `agent-op read` into the credential writer's stdin.
+Deploy, scheduled and HTTP runs share one cell input lock; a holder that died leaves its owner mark,
+and the next holder sends nothing until the instance pool lease is confirmed free.
 """
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -12,7 +15,9 @@ import re
 import subprocess
 import time
 
-from scripts.dev_instance.files import AGY_CREDENTIAL_NAMES, AGY_PROVIDER_CREDENTIAL_NAMES, InstanceError, safe_absolute
+from scripts.dev_instance import lease as pool_lease
+from scripts.dev_instance.files import (AGY_CREDENTIAL_NAMES, AGY_PROVIDER_CREDENTIAL_NAMES, InstanceError, instance_root,
+                                        safe_absolute)
 from scripts.e2e.continuous import companion, inbox
 from scripts.e2e.continuous.release_host import deploying
 from scripts.e2e.continuous.store import read_json, write_json
@@ -52,34 +57,76 @@ def enqueue(config_path, request_id, head):
     return companion.submit(str(config["state_dir"]), request_id, head)
 
 
-def drain(config, run_request, now=None):
-    """Run only the newest pending request; older ones are superseded, stale ones have no result."""
-    if not config["enabled"]:
-        return {"status": "DISABLED"}
-    state = config["state_dir"]
+class Busy(Exception):
+    pass
+
+
+def pool_idle(config, base=None):
+    """Fail-closed: the recorded instance has no `up` still holding the pool lease; any doubt is not idle."""
+    current = read_json(config["state_dir"] / "instance.json", {})
+    if not current.get("instance_id"):
+        return True
+    try:
+        root = instance_root(base or Path.home() / ".adk/dev/instances", current["instance_id"])
+        pool_lease.acquire(root, current["instance_id"]).close()
+        return True
+    except (InstanceError, OSError):
+        return False
+
+
+@contextmanager
+def input_authority(state, idle):
+    """Hold the cell input lock or raise Busy; yield whether input may start after a dead holder's mark."""
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(state / "drain.lock", "a") as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            return {"status": "DEFERRED_BUSY"}
-        if deploying(config["deploy_lock"]):
-            return {"status": "DEFERRED_DEPLOY"}
-        newest, older, _ = inbox.pending(state)
-        if newest is None:
-            return {"status": "IDLE"}
-        now = time.time() if now is None else now
-        updates = {request: f"SUPERSEDED({newest['request_id']})" for request in older}
-        if now - newest["submitted_at"] > NO_RESULT_S:
-            result = {"status": "FAIL", "reasons": {"request": ["NO_RESULT"]}}
-        else:
-            result = run_request(newest)
-        status = "PASS" if result.get("status") == "PASS" else f"FAIL({result.get('status')})"
-        write_json(state / "results" / f"{newest['request_id']}.json",
-                   {**result, "request_id": newest["request_id"], "head": newest["deploy_sha"],
-                    "verdict": status, "completed_at": now})
-        inbox.record(state, {**updates, newest["request_id"]: status})
-        return {"status": status, "request_id": newest["request_id"], "superseded": sorted(updates)}
+            raise Busy() from None
+        mark = state / "input.owner"
+        if mark.exists() and not idle():
+            yield False
+            return
+        write_json(mark, {"pid": os.getpid(), "since": time.time()})
+        try:
+            yield True
+        finally:
+            mark.unlink(missing_ok=True)
+
+
+def drain(config, run_request, now=None, idle=None):
+    """Run only the newest pending request; older ones are superseded, stale ones have no result."""
+    if not config["enabled"]:
+        return {"status": "DISABLED"}
+    try:
+        with input_authority(config["state_dir"], lambda: (idle or pool_idle)(config)) as free:
+            return _drain(config, run_request, now, free)
+    except Busy:
+        return {"status": "DEFERRED_BUSY"}
+
+
+def _drain(config, run_request, now, free):
+    state = config["state_dir"]
+    if deploying(config["deploy_lock"]):
+        return {"status": "DEFERRED_DEPLOY"}
+    newest, older, _ = inbox.pending(state)
+    if newest is None:
+        return {"status": "IDLE"}
+    if not free:
+        return {"status": "DEFERRED_NOT_IDLE", "request_id": newest["request_id"], "transmissions": 0}
+    now = time.time() if now is None else now
+    updates = {request: f"SUPERSEDED({newest['request_id']})" for request in older}
+    if now - newest["submitted_at"] > NO_RESULT_S:
+        result = {"status": "FAIL", "reasons": {"request": ["NO_RESULT"]}, "transmissions": 0}
+    else:
+        result = run_request(newest)
+    status = "PASS" if result.get("status") == "PASS" else f"FAIL({result.get('status')})"
+    write_json(state / "results" / f"{newest['request_id']}.json",
+               {**result, "request_id": newest["request_id"], "head": newest["deploy_sha"],
+                "verdict": status, "completed_at": now})
+    inbox.record(state, {**updates, newest["request_id"]: status})
+    return {"status": status, "request_id": newest["request_id"], "superseded": sorted(updates),
+            "transmissions": result.get("transmissions")}
 
 
 def _execute(argv, timeout, env=None, cwd=None):

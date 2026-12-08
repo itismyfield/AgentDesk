@@ -1,5 +1,9 @@
-"""agy cell E-65 verdicts, input gating, deploy requests and the deploy hook branch (synthetic only)."""
+"""agy cell E-65 verdicts, input gating, deploy requests, the deploy hook branch and the E-66 rotation (synthetic only)."""
+import fcntl
+import hashlib
 import json
+import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -9,11 +13,12 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
-from scripts.dev_instance import discord_rest  # noqa: E402
+from scripts.dev_instance import discord_rest, lease as pool_lease  # noqa: E402
 from scripts.dev_instance.driver_admission import Admission, IdentityRefused  # noqa: E402
 from scripts.dev_instance.files import InstanceError  # noqa: E402
 from scripts.e2e.agy_cell import instance, judge, scenario  # noqa: E402
-from scripts.e2e.continuous.store import read_json  # noqa: E402
+from scripts.e2e.continuous import budget, channel_lock, publication, release_host, runner, summary  # noqa: E402
+from scripts.e2e.continuous.store import read_json, write_json  # noqa: E402
 
 BOT, ANNOUNCE, CHANNEL, HEAD = "1573471163663785994", "900006", "900004", "a" * 40
 FOOTER = "-# ⏱️ 3s"
@@ -148,7 +153,7 @@ class E65Verdict(unittest.TestCase):
         self.assertEqual([call[:2] for call in calls], [("announce", "POST")] * 2)
 
 
-class DeployRequests(unittest.TestCase):
+class CellFixture(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -165,6 +170,8 @@ class DeployRequests(unittest.TestCase):
             "credentials": {name: f"op://AgentDesk/Test/{name}" for name in
                             ("antigravity_bot_token", "announce_bot_token", "notify_bot_token", "gemini_api_key")}}))
 
+
+class DeployRequests(CellFixture):
     def test_switched_off_queues_and_runs_nothing(self):
         self.save(False)
         self.assertEqual(instance.enqueue(self.config, "deploy-1", HEAD), {"status": "DISABLED"})
@@ -241,6 +248,193 @@ class DeployRequests(unittest.TestCase):
         self.assertFalse((self.root / "state/inbox/deploy-s1.json").exists())
         done = self.hook(self.root / "missing.json")
         self.assertEqual((done.returncode, done.stdout), (0, ""))
+
+
+E66_KEYS = [f"E-66/{name}" for name in ("T1", "L", "T2", "scenario")]
+REPORT = {"schema_version": 2, "status": "PASS", "transmissions": 3, "instance_id": "i1", "boot_id": "n1", "head": HEAD,
+          "binary_sha256": "b" * 64, "profile_hash": "c" * 64, "evidence_paths": ["/evidence/e66.json"],
+          "assertions": [{"key": key, "complete": True, "status": "PASS"} for key in E66_KEYS]}
+FAKE_DRIVER = """import json, os, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+with open(root / "calls.jsonl", "a") as out:
+    out.write(json.dumps({"argv": sys.argv[2:], "lease": os.environ.get("AGENTDESK_E2E_CHANNEL_LEASE")}) + "\\n")
+print(json.dumps(json.loads((root / "reply.json").read_text())))
+"""
+
+
+class AgyRotation(CellFixture):
+    """The supervised E-66 tick on fake clocks, a scripted driver and a mocked release health detail."""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / "driver.py").write_text(FAKE_DRIVER)
+        self.reply(REPORT)
+        self.runner_path, self.state = self.root / "runner.json", self.root / "runner"
+        self.runner = {
+            "enabled": True, "state_dir": str(self.state), "cell": "agy-acp", "rotation_interval_s": 43200,
+            "core_interval_s": None, "tick_interval_s": 300, "max_run_s": 500,
+            "resource": {"guild": "1", "parents": [CHANNEL], "bot_set": [BOT], "scope": "single-parent"},
+            "driver": [sys.executable, str(self.root / "driver.py"), str(self.root)],
+            "budget": {"agy": {"rolling_requests": 1, "rolling_time_s": 480}},
+            "reservation": {"R1": {"agy": {"requests": 1, "time_s": 240}}},
+            "required_assertions": {"E-66": E66_KEYS},
+            "release_host": {"base_url": "http://127.0.0.1:9", "deploy_lock": str(self.root / "deploy.lock")},
+            "agy_cell_config": str(self.config)}
+        self.runner_path.write_text(json.dumps(self.runner))
+        self.head = HEAD
+        observed = mock.patch.object(release_host, "detail",
+                                     side_effect=lambda _url: {"release_source": {"deployed_repo_head": self.head}})
+        observed.start()
+        self.addCleanup(observed.stop)
+        self.deploys = mock.Mock(return_value={"status": "PASS", "transmissions": 3})
+
+    def reply(self, value):
+        (self.root / "reply.json").write_text(json.dumps(value))
+
+    def tick(self, now):
+        from scripts.e2e.agy_cell import driver
+        with mock.patch("time.time", return_value=now):
+            return driver.tick(self.runner_path, now, run_request=self.deploys)
+
+    def calls(self):
+        path = self.root / "calls.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def latest(self):
+        return read_json(self.state / "summary.json", {})
+
+    def test_due_rolling_budget_and_deploy_deadline_boundaries(self):
+        self.assertEqual(self.tick(100)["scheduled"]["status"], "UNEVALUABLE")
+        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(self.tick(100 + 43199)["scheduled"]["status"], "NOT_DUE")
+        # Due again at the 12h boundary, but the one rolling request stays spent across midnight and a new head.
+        self.head = "d" * 40
+        for now in (100 + 43200, 86499):
+            self.assertEqual(self.tick(now)["scheduled"]["status"], "DEFERRED_BUDGET", now)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(self.tick(86500)["scheduled"]["status"], "UNEVALUABLE")
+        self.assertEqual(self.calls()[-1]["argv"][-2:], ["--deploy-sha", "d" * 40])
+        # The deploy request deadline: exactly at the limit still runs, one second past it has no result.
+        for request, submitted in (("deploy-a", 0), ("deploy-b", 10)):
+            with mock.patch("time.time", return_value=submitted):
+                instance.enqueue(self.config, request, HEAD)
+            outcome = self.tick(submitted + instance.NO_RESULT_S + (request == "deploy-b"))["deploy"]
+            self.assertEqual(outcome["status"], "PASS" if request == "deploy-a" else "FAIL(FAIL)")
+        self.assertEqual(self.deploys.call_count, 1)
+        kinds = sorted(row["kind"] for _, row in budget.window(self.state, 86500 + 10))
+        self.assertEqual(kinds, ["deploy", "scheduled"])
+
+    def test_completion_at_the_time_limit_is_never_a_functional_pass(self):
+        real = runner.time.monotonic
+        for elapsed, functional in ((239.999, "PASS"), (240, "UNEVALUABLE")):
+            marks = [0.0, elapsed]
+            with self.subTest(elapsed=elapsed), mock.patch.object(
+                    runner.time, "monotonic", side_effect=lambda: marks.pop(0) if marks else real()):
+                self.tick(100 + 86400 * (elapsed == 240))
+                row = self.latest()["occurrences"][0]
+                self.assertEqual((row["functional_status"], row["timeout"]), (functional, elapsed == 240))
+
+    def test_acp_cell_runs_e66_alone_and_publishes_functional_evidence_apart_from_usage(self):
+        self.tick(100)
+        call = self.calls()[0]
+        self.assertEqual(call["argv"][:4], ["--scenario", "E-66", "--cell", "agy-acp"])
+        self.assertEqual(json.loads(call["lease"])["key"], channel_lock.resource_key(self.runner["resource"]))
+        value = self.latest()
+        row = value["occurrences"][0]
+        self.assertEqual((row["functional_status"], row["transmissions"], row["request_time"]["requests"]), ("PASS", 3, 1))
+        self.assertEqual((value["usage_complete"], value["result"], value["instance_id"]), (False, "UNEVALUABLE", "i1"))
+        agy = read_json(self.state / "status.json", {})["agy"]
+        self.assertEqual((agy["live_24h"], agy["functional_24h"], agy["attempts_24h"]), (1, {"PASS": 1}, {"scheduled": 1}))
+        lines = summary.format_lines(publication.view(self.runner | {"state_dir": self.state, "head": HEAD}, head=HEAD, now=200))
+        self.assertTrue(lines[-1].startswith("E2E_AGY head=" + HEAD + " live_24h=1 reason=none"))
+        # An empty 24h window for the head is surfaced, not passed.
+        self.assertEqual(summary.agy_evidence([value], [], HEAD, 100 + 86400)["reason"], "NO_LIVE_E66_24H")
+        # Zero input, another head or an incomplete assertion set never yields a functional PASS.
+        for index, bad in enumerate(({**REPORT, "transmissions": 0}, {**REPORT, "head": "e" * 40},
+                                     {**REPORT, "assertions": REPORT["assertions"][:3]})):
+            self.reply(bad)
+            self.runner["budget"]["agy"]["rolling_requests"] = 9
+            self.runner_path.write_text(json.dumps(self.runner))
+            self.tick(100 + 43200 * (index + 1))
+            self.assertEqual(self.latest()["occurrences"][0]["functional_status"], "UNEVALUABLE", index)
+
+    def test_single_input_holder_and_fail_closed_idle_after_a_holder_dies(self):
+        single = self.runner["resource"]
+        with channel_lock.acquire(self.state, single), self.assertRaises(channel_lock.LeaseBusy):
+            channel_lock.acquire(self.state, single)
+        with self.assertRaises(channel_lock.LeaseError):
+            channel_lock.resource_key({k: v for k, v in single.items() if k != "scope"})
+        from scripts.e2e.agy_cell import driver
+        ensure = mock.Mock(side_effect=InstanceError("stop here"))
+        run = lambda idle: driver.run(self.config, HEAD, "r1", "agy-acp", idle=idle, ensure=ensure,  # noqa: E731
+                                      inherited=lambda: None)
+        config = instance.load_config(self.config)
+        # While one run holds the cell input lock, deploy, scheduled and HTTP paths all send nothing.
+        with instance.input_authority(config["state_dir"], lambda: True):
+            self.assertEqual(run(lambda _config: True)["status"], "DEFERRED_BUSY")
+            instance.enqueue(self.config, "deploy-1", HEAD)
+            self.assertEqual(instance.drain(config, self.deploys)["status"], "DEFERRED_BUSY")
+        ensure.assert_not_called()
+        self.deploys.assert_not_called()
+        # A holder killed mid-run leaves its owner mark; the next holder sends nothing until idle is confirmed.
+        child = subprocess.Popen([sys.executable, "-c", (
+            "import sys, time; sys.path.insert(0, sys.argv[1]); from pathlib import Path;"
+            "from scripts.e2e.agy_cell import instance\n"
+            "with instance.input_authority(Path(sys.argv[2]), lambda: True):\n print('held', flush=True); time.sleep(60)"),
+            str(REPO), str(config["state_dir"])], stdout=subprocess.PIPE, text=True)
+        self.assertEqual(child.stdout.readline().strip(), "held")
+        os.kill(child.pid, signal.SIGKILL)
+        child.wait()
+        child.stdout.close()
+        self.assertEqual(run(lambda _config: False), {"schema_version": 2, "status": "DEFERRED_BUSY", "reason": "CELL_NOT_IDLE",
+                                              "transmissions": 0})
+        self.assertEqual(instance.drain(config, self.deploys, idle=lambda _config: False)["status"], "DEFERRED_NOT_IDLE")
+        ensure.assert_not_called()
+        self.assertEqual(run(lambda _config: True)["reason"], "INSTANCE_UNAVAILABLE")
+        ensure.assert_called_once()
+        self.assertFalse((config["state_dir"] / "input.owner").exists())
+        # The idle check itself is fail-closed on the instance pool lease a surviving `up` would still hold.
+        pool, uuid = self.root / "instances", "00000000-0000-4000-8000-000000000001"
+        pool.mkdir(mode=0o700)
+        write_json(config["state_dir"] / "instance.json", {"instance_id": uuid})
+        with pool_lease.acquire(pool / uuid, uuid):
+            self.assertFalse(instance.pool_idle(config, pool))
+        self.assertTrue(instance.pool_idle(config, pool))
+
+    def test_runner_keeps_the_due_and_frees_the_request_when_the_driver_sent_nothing(self):
+        self.reply({"schema_version": 2, "status": "DEFERRED_BUSY", "transmissions": 0})
+        self.assertEqual(self.tick(100)["scheduled"]["status"], "DEFERRED_BUSY")
+        self.reply(REPORT)
+        self.assertEqual(self.tick(400)["scheduled"]["status"], "UNEVALUABLE")
+        self.assertEqual(self.latest()["occurrences"][0]["functional_status"], "PASS")
+        # A held deploy lock: neither the deploy drain nor the independent E-66 sends.
+        self.runner["budget"]["agy"]["rolling_requests"] = 9
+        self.runner_path.write_text(json.dumps(self.runner))
+        instance.enqueue(self.config, "deploy-1", HEAD)
+        with open(self.root / "deploy.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            held = self.tick(400 + 43200)
+        self.assertEqual((held["deploy"]["status"], held["scheduled"]["status"]), ("DEFERRED_DEPLOY", "DEFERRED_DEPLOY"))
+        self.assertEqual((len(self.calls()), self.deploys.call_count), (2, 0))
+        self.assertEqual(self.tick(400 + 43200)["deploy"]["status"], "PASS")
+
+    def test_state_written_before_agy_cells_still_reads(self):
+        pair = {"guild": "1", "parents": ["30", "20"], "bot_set": ["4"]}
+        self.assertEqual(channel_lock.resource_key(pair),
+                         hashlib.sha256(json.dumps(["1", ["20", "30"], ["4"]]).encode()).hexdigest()[:32])
+        # A cursor, daily ledger and summary without agy keys keep their meaning beside the rolling ledger.
+        write_json(self.state / "cursor.json", {"index": 3, "last_scheduled_at": 100})
+        write_json(self.state / "budget" / f"{budget.day(100)}.json", {"old": {"claude": {"turns": 1, "tokens": 1, "time_s": 1}}})
+        self.assertEqual(self.tick(100 + 43199)["scheduled"]["status"], "NOT_DUE")
+        self.tick(100 + 43200)
+        self.assertEqual(runner.plan.cursor(self.state), {"index": 4, "last_scheduled_at": 100 + 43200})
+        limits = {"claude": {"daily_turns": 2, "daily_tokens": 2, "daily_time_s": 2}}
+        need = {"claude": {"turns": 1, "tokens": 1, "time_s": 1}}
+        self.assertIsNone(budget.reserve(self.state, limits, need, "new", 100))
+        self.assertIn("daily turns budget exhausted", budget.reserve(self.state, limits, need, "third", 100))
+        old = {"schema_version": 1, "enabled": True, "heartbeat_at": 100, "tick_interval_s": 60}
+        self.assertEqual(len(summary.format_lines(summary.consume(None, old, head=HEAD, now=100))), 2)
 
 
 if __name__ == "__main__":
