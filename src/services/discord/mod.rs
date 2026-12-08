@@ -6,6 +6,7 @@ pub(crate) mod admin_host_guard;
 pub(crate) mod agent_handoff;
 mod previous_provider_session;
 pub(crate) use adk_discord::services::discord::agentdesk_config;
+pub(crate) use adk_discord::services::discord::announce_audit;
 use adk_discord::services::discord::answer_flush_barrier;
 #[cfg(unix)]
 pub(crate) use adk_discord::services::discord::herdr_terminate;
@@ -142,6 +143,8 @@ pub(crate) use adk_runtime::services::discord::session_notice;
 pub(crate) mod session_notice_delivery;
 mod status_panel_transition_v2;
 use adk_discord::services::discord::task_notification_delivery;
+#[cfg(unix)]
+mod subagent_card;
 pub(in crate::services::discord) use adk_discord::services::discord::task_supervisor;
 use adk_engine::services::discord::synthetic_headless_message_id;
 mod terminal_coordinate;

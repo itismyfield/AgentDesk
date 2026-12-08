@@ -527,13 +527,25 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
     let noticed = super::classification::noticed_messages(messages, current_bot_user_id);
 
     for msg in messages {
-        if router::should_skip_human_slash_message(
-            msg.author.bot,
-            &msg.content,
+        let (rejection, deferred_human_rejection) = super::classification::catch_up_turn_rejection(
+            msg,
+            current_bot_user_id,
             shared.known_slash_commands.get(),
-        ) {
-            frontier.record_skipped(msg.id.get(), CatchUpClassification::NotAllowed, None);
-            stats.record(CatchUpClassification::NotAllowed);
+            evidence.allowed_bot_ids,
+            evidence.announce_resolution,
+            evidence.notify_resolution,
+        );
+        if let Some(reason) = rejection {
+            use router::TurnMessageRejection::{
+                HumanMention, RegisteredSlash, SelfAuthored, SystemKind,
+            };
+            let outcome = match reason {
+                SystemKind => CatchUpClassification::SystemKind,
+                SelfAuthored => CatchUpClassification::SelfAuthored,
+                HumanMention { .. } | RegisteredSlash => CatchUpClassification::NotAllowed,
+            };
+            frontier.record_skipped(msg.id.get(), outcome, None);
+            stats.record(outcome);
             continue;
         }
         let text = msg.content.trim().to_string();
@@ -557,13 +569,12 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             message_id: msg.id.get(),
             author_id: msg.author.id.get(),
             author_is_bot: msg.author.bot,
-            is_processable_kind: router::should_process_turn_message(msg.kind),
+            deferred_human_rejection,
             age_secs,
             trimmed_text: o_threads::classification_text(&intervention_text, msg),
         };
         let outcome = match classify_catch_up_message_with_utility_resolution(
             &view,
-            current_bot_user_id,
             evidence.existing_ids,
             evidence.settled_ids,
             max_age.as_secs() as i64,

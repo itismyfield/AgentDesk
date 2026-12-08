@@ -164,12 +164,14 @@ impl NativePrepared {
         shared: &Arc<SharedData>,
         history: &Registry,
     ) -> Result<Option<bool>, String> {
-        let ticket = self.bound_ticket(history)?;
-        let settlement = history.native_settlement(&self.namespace, &ticket)?;
-        let Some(value) = settlement.extra.get("control_intent") else {
+        let Some((settlement, intent)) =
+            history.try_native_control_settlement(&self.namespace, &self.ticket.key, |ticket| {
+                self.check_bound_ticket(ticket)
+            })?
+        else {
             return Ok(None);
         };
-        let intent: Intent = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+        let ticket = settlement.ticket;
         let outcome = settlement
             .outcome
             .as_ref()
@@ -243,8 +245,8 @@ impl NativePrepared {
             }
         }
         publish_hold_bound_notice(&intent.namespace, outcome)?;
-        history.ack_native_cleanup(&self.namespace, &ticket, outcome)?;
-        let record = history.native_boot_record(&self.namespace, &ticket)?;
+        history.try_ack_native_cleanup(&self.namespace, &ticket, outcome)?;
+        let record = history.try_native_boot_record(&self.namespace, &ticket)?;
         let root = crate::services::discord::runtime_store::runtime_root()
             .ok_or("native control root unavailable")?;
         crate::services::discord::inflight::persist_native_boot_record_off_worker(root, record)
@@ -286,6 +288,7 @@ pub async fn reconcile(entry: &mut LedgerEntry, shared: &Arc<SharedData>) {
         match input.settle_control(shared, &input.history).await {
             Ok(Some(allowed)) => wake &= allowed,
             Ok(None) => return,
+            Err(error) if Registry::is_native_control_busy(&error) => return,
             Err(error) => {
                 tracing::warn!(%error, "native control debt retained");
                 return;
