@@ -898,6 +898,65 @@ pub fn safe_tool_summary(name: &str, input: &str, cwd: Option<&str>) -> Option<S
     }
 }
 
+/// Executables whose bare name may prefix a described Bash card row.
+const CARD_EXECUTABLES: &[&str] = &[
+    "cargo", "curl", "gh", "git", "grep", "ls", "make", "npm", "python3", "rg", "sed", "wc",
+];
+
+/// Card-only extras: a validated skill name and a richer row detail. They stay apart from
+/// `safe_tool_summary` because card boundaries and keys are measured on that summary.
+pub fn tool_card_extras(
+    name: &str,
+    input: &str,
+    summary: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let value = tool_input_value(input);
+    if input.len() > 262_144 || !value.is_object() {
+        return (None, None);
+    }
+    let identifier = |raw: &str, extra: &[char]| {
+        (1..=48).contains(&raw.len())
+            && !raw.starts_with(['-', ':'])
+            && raw.chars().all(|ch| {
+                ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | ':') || extra.contains(&ch)
+            })
+            && redact_token_prefixes(raw) == raw
+            && !crate::utils::redact::contains_registered_secret(raw)
+    };
+    let key = tool_key(name);
+    if key == "skill" {
+        let skill = field(&value, &["skill"]).filter(|skill| identifier(skill, &[]));
+        return (skill.map(str::to_owned), None);
+    }
+    if key == "toolsearch" {
+        let count = field(&value, &["query"])
+            .and_then(|query| query.strip_prefix("select:"))
+            .filter(|names| names.split(',').all(|name| identifier(name, &['.'])))
+            .map(|names| format!("도구 {}개 선택", names.split(',').count()));
+        return (None, count);
+    }
+    let detail = summary.and_then(|summary| match class(name).as_str() {
+        // Only a description-backed summary gets a prefix; a rejected one stays absent.
+        "Bash" if field(&value, &["description"]).is_some() => {
+            let command = field(&value, &["command", "cmd"])?;
+            let first = command.split_whitespace().next()?;
+            let executable = CARD_EXECUTABLES.iter().find(|safe| **safe == first)?;
+            (!credential_command(command)).then(|| format!("{executable} · {summary}"))
+        }
+        "Read" => {
+            let line = |key| value.get(key).and_then(Value::as_u64).filter(|n| *n > 0);
+            let range = [
+                line("offset").map(|n| format!("{n}줄부터")),
+                line("limit").map(|n| format!("최대 {n}줄")),
+            ];
+            let range: Vec<_> = range.into_iter().flatten().collect();
+            (!range.is_empty()).then(|| format!("{summary} · {}", range.join(" ")))
+        }
+        _ => None,
+    });
+    (None, detail)
+}
+
 pub fn tool_input_value(input: &str) -> Value {
     match serde_json::from_str::<Value>(input).unwrap_or(Value::Null) {
         Value::String(raw) => serde_json::from_str::<Value>(&raw).unwrap_or(Value::String(raw)),

@@ -6,7 +6,9 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::pieces::{Derived, PieceWork, TOOL_CALL_CARD, TOOL_CALL_PANEL};
-use crate::domain::tool_summary::{class as tool_class, description_text, safe_tool_summary};
+use crate::domain::tool_summary::{
+    class as tool_class, description_text, safe_tool_summary, tool_card_extras,
+};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey};
 
 pub struct ToolCardInputs {
@@ -26,6 +28,8 @@ pub(super) struct ToolMeta {
     label: String,
     summary: Option<String>,
     repl_summary: Option<String>,
+    skill: Option<String>,
+    detail: Option<String>,
     claude_poll: bool,
 }
 
@@ -90,6 +94,8 @@ impl ToolCardRun {
                     Some(value) => value.to_string(),
                     None => String::new(),
                 };
+                let summary = safe_tool_summary(name, &input, self.cwd.as_deref());
+                let (skill, detail) = tool_card_extras(name, &input, summary.as_deref());
                 ToolMeta {
                     id: block
                         .get("call_id")
@@ -98,8 +104,10 @@ impl ToolCardRun {
                         .unwrap_or("")
                         .into(),
                     label: tool_class(name),
-                    summary: safe_tool_summary(name, &input, self.cwd.as_deref()),
+                    summary,
                     repl_summary,
+                    skill,
+                    detail,
                     claude_poll: claude && name == "Poll",
                 }
             })
@@ -166,9 +174,12 @@ impl ToolCardRun {
         };
         let mut unit_key = last.key.clone();
         unit_key.native_key.push_str("#card");
+        // Shed the card-only detail first; skill names and results stay until the count line.
         let mut payload = render(self.rows.iter(), Layout::Full);
-        if units(&payload) > 1800 {
-            payload = render(self.rows.iter(), Layout::Labels);
+        for layout in [Layout::Plain, Layout::Labels] {
+            if units(&payload) > 1800 {
+                payload = render(self.rows.iter(), layout);
+            }
         }
         if units(&payload) > 1800 {
             let visible = self.rows.iter().filter(|row| !row.hidden_poll()).count();
@@ -213,6 +224,7 @@ enum Layout {
     // Measure the original rows and summaries to preserve existing card identities.
     Boundary,
     Full,
+    Plain,
     Labels,
 }
 
@@ -224,12 +236,23 @@ impl Layout {
     fn summary(self, row: &Row) -> Option<&str> {
         match self {
             Self::Boundary => row.meta.summary.as_deref(),
-            Self::Full => row
-                .meta
-                .repl_summary
-                .as_deref()
-                .or(row.meta.summary.as_deref()),
+            Self::Full | Self::Plain => {
+                let detail = row
+                    .meta
+                    .detail
+                    .as_deref()
+                    .filter(|_| matches!(self, Self::Full));
+                let repl = row.meta.repl_summary.as_deref();
+                repl.or(detail).or(row.meta.summary.as_deref())
+            }
             Self::Labels => None,
+        }
+    }
+
+    fn label(self, row: &Row) -> String {
+        match (self, &row.meta.skill) {
+            (Self::Boundary, _) | (_, None) => row.meta.label.clone(),
+            (_, Some(skill)) => format!("{} {skill}", row.meta.label),
         }
     }
 }
@@ -249,7 +272,7 @@ fn render<'a>(rows: impl Iterator<Item = &'a Row>, layout: Layout) -> String {
             while rows.get(at + count).is_some_and(|next| {
                 layout.includes(next)
                     && next.status == row.status
-                    && next.meta.label == row.meta.label
+                    && layout.label(next) == layout.label(row)
                     && layout.summary(next) == summary
             }) {
                 count += 1;
@@ -266,7 +289,7 @@ fn render<'a>(rows: impl Iterator<Item = &'a Row>, layout: Layout) -> String {
             .unwrap_or_default();
         lines.push(format!(
             "-# ▸ {}{count_label}{summary}  {}",
-            row.meta.label.replace('_', "\\_"),
+            layout.label(row).replace('_', "\\_"),
             row.status
         ));
         at += count;

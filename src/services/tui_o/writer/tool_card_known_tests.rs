@@ -16,6 +16,8 @@ fn hidden_summaries_group_by_label_and_status() {
                 label: "Bash".into(),
                 summary: Some(summary.into()),
                 repl_summary: None,
+                skill: None,
+                detail: None,
                 claude_poll: false,
             },
             status,
