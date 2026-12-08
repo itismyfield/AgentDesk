@@ -1029,9 +1029,9 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     crate::db::discord_audit::publish_pending(&restarted, None)
         .await
         .unwrap();
-    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+    let mut rows: Vec<(String, String, String, String)> = sqlx::query_as(
         "SELECT entity_type, entity_id, actor, detail->>'outcome'
-         FROM audit_logs WHERE action = 'reset' ORDER BY entity_id",
+         FROM audit_logs WHERE action = 'reset' ORDER BY entity_id COLLATE \"C\"",
     )
     .fetch_all(&restarted)
     .await
@@ -1076,6 +1076,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         ),
     ];
     expected.sort_by(|a, b| a.1.cmp(&b.1));
+    rows.sort_by(|a, b| a.1.cmp(&b.1));
     assert_eq!(rows, expected);
 
     // Stale channel/partial spool entries must not overwrite session/partial in pending or audit_logs.
