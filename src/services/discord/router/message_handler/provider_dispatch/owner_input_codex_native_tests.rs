@@ -140,9 +140,13 @@ async fn http_start_joins_a_native_codex_turn_without_a_mailbox_turn_pg() {
     // No stale-resume reset, no second attempt and no empty-answer notice.
     assert_eq!(session().await, before, "{}", rig.trace.text());
     assert_eq!(events(&rig.renderer), ["paste", "Enter"]);
-    let written = rig.mock.written_texts();
+    // The answer is delivered once, directly or through the outbox, and never a second time.
+    let mut written = rig.mock.written_texts();
+    let queued = "SELECT content FROM message_outbox WHERE content LIKE '%' || $1 || '%'";
+    let outbox = sqlx::query_scalar::<_, String>(queued).bind(ANSWER);
+    written.extend(outbox.fetch_all(&pool).await.unwrap());
     let answers = written.iter().filter(|text| text.contains(ANSWER)).count();
-    assert_eq!(answers, 1, "{written:?}");
+    assert_eq!(answers, 1, "{written:?}: {}", rig.trace.text());
     assert!(
         !rig.trace
             .text()

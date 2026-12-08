@@ -83,8 +83,8 @@ fn write_history(root: &std::path::Path, channel: u64, history: &str) -> std::pa
     transcript
 }
 
-// Only a Claude turn headed for a gone pane or no live Herdr execution in a reserved thread, whose
-// stored session nothing verified, starts fresh; it then carries recent messages, unrefused.
+// Only a Claude turn headed for a gone pane in a reserved thread, whose stored session nothing
+// verified, starts fresh; it then carries recent messages and is no longer a refused resume.
 #[tokio::test]
 async fn unverified_thread_cold_resume_starts_fresh() {
     let cases = [
@@ -96,15 +96,14 @@ async fn unverified_thread_cold_resume_starts_fresh() {
         ("hook-verified session", Turn::History("verified")),
         ("session with a resume frontier", Turn::History("reserved")),
         ("unreadable binding history", Turn::History("unreadable")),
-        ("Herdr-hosted thread with no live execution", Turn::Herdr),
+        ("Herdr-hosted thread whose row cannot be read", Turn::Herdr),
         ("channel that is no reserved thread", Turn::NoThread),
     ];
     let root = crate::config::TestRuntimeRootGuard::new();
     p5::set_test_root(Some(root.path()));
     let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
     for (index, (name, turn)) in cases.into_iter().enumerate() {
-        // A Herdr-hosted thread with no live Herdr execution cold-resumes as a gone pane does.
-        let fresh = matches!(turn, Turn::Reply | Turn::Herdr);
+        let fresh = matches!(turn, Turn::Reply);
         let id = 8_372_200 + index as u64;
         let (mut provider, mut pane, mut history) = (Claude, Some(DeadOrAbsent), "");
         let (child, herdr) = (!matches!(turn, Turn::NoThread), matches!(turn, Turn::Herdr));
@@ -180,4 +179,61 @@ async fn unverified_thread_cold_resume_starts_fresh() {
             "one notice for the replaced session, none for {name}"
         );
     }
+}
+
+/// A session of its own, so the notice count of the table test above is not shared.
+const HERDR_NATIVE: &str = "8372bbbb-0000-4000-8000-000000000002";
+
+/// A Herdr-hosted reserved thread whose sessions row holds no live Herdr execution cold-resumes as a
+/// gone tmux pane does: the unverified stored session is dropped for a fresh one, told once.
+#[tokio::test]
+async fn unverified_herdr_thread_cold_resume_starts_fresh_pg() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    p5::set_test_root(Some(root.path()));
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let id = 8_372_300;
+    let channel = ChannelId::new(id);
+    let _policy = thread_child(id, PARENT);
+    let _hosts = crate::config::session_hosts::force_for_test(Some("node"), &[(id, "node")]);
+    let _pane = Pane::set(TMUX, DeadOrAbsent);
+    let transcript = write_history(root.path(), id, "");
+    crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, "t").await;
+    let stored = || Some(HERDR_NATIVE.to_string());
+    shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .get_mut(&channel)
+        .unwrap()
+        .session_id = stored();
+    let (mut session, mut memento, mut reason) = (stored(), true, "before");
+    let state = prep::Restore {
+        session_id: &mut session,
+        memento_context_loaded: &mut memento,
+        reason: &mut reason,
+        force_fresh: false,
+        cleared: false,
+        reset: false,
+        recreate: false,
+        session_key: Some("claude/herdr-thread-8372"),
+        tmux: Some(TMUX),
+    };
+    prep::restore(&shared, &Claude, channel, state).await;
+    assert_eq!((session.as_deref(), reason, memento), (None, REASON, false));
+    let cached = shared.core.lock().await.sessions[&channel]
+        .session_id
+        .clone();
+    assert_eq!(cached, None);
+    let cold = ResumePane::Cold;
+    crate::services::discord::terminal_delivery_custody::install_dl_ports_for_tests();
+    let refused = claude_thread::reserve_resume(id, TMUX, HERDR_NATIVE, &transcript, cold);
+    assert!(refused.unwrap_err().contains("has no verified binding"));
+    assert_eq!(fresh_notice::posted_for_tests(HERDR_NATIVE), 1);
+    drop(shared);
+    pool.close().await;
+    db.drop().await;
 }

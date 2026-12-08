@@ -433,8 +433,9 @@ mod person_origin {
         assert!(after["readiness_holds"].is_null(), "{after}");
         assert!(!held_watch::has_watch(id));
         assert_eq!(events(&rig.renderer), ["paste", "Enter"]);
+        // A closed drive (`Ok(None)`) or silence is fine; only another settlement is a second send.
         let again = tokio::time::timeout(Duration::from_secs(3), settled.recv()).await;
-        assert!(again.is_err(), "a second handoff: {again:?}");
+        assert!(!matches!(again, Ok(Some(_))), "a second handoff: {again:?}");
         drop(rig);
         pool.close().await;
         db.drop().await;
