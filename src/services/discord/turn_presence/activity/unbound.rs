@@ -155,6 +155,8 @@ pub enum Scope {
     LocalInventory,
     LocalNameless,
     HistoricalInventory,
+    /// A Herdr channel's disconnected Legacy history: only its own candidates can be its tmux.
+    HerdrHistorical,
     HerdrFirstCreate,
     HerdrRetired,
     Hold(&'static str),
@@ -398,6 +400,7 @@ pub enum Absence {
     LocalInventory,
     HerdrFirstCreate,
     HerdrRetired,
+    HerdrHistorical,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -430,11 +433,13 @@ pub fn decide_unbound(
             .current
             .as_ref()
             .is_some_and(|name| name != &scope.name)
-        || (matches!(scope.result, Scope::HistoricalInventory)
-            && !candidates
-                .names
-                .iter()
-                .any(|candidate| candidate.name == scope.name))
+        || (matches!(
+            scope.result,
+            Scope::HistoricalInventory | Scope::HerdrHistorical
+        ) && !candidates
+            .names
+            .iter()
+            .any(|candidate| candidate.name == scope.name))
     {
         return Verdict::Hold("scope_mismatch");
     }
@@ -456,6 +461,7 @@ pub fn decide_unbound(
         Scope::Hold(reason) => return Verdict::Hold(reason),
         Scope::HerdrFirstCreate => Some(Absence::HerdrFirstCreate),
         Scope::HerdrRetired => Some(Absence::HerdrRetired),
+        Scope::HerdrHistorical => Some(Absence::HerdrHistorical),
         Scope::LocalInventory | Scope::LocalNameless | Scope::HistoricalInventory => None,
     };
     let names = match inventory {
@@ -481,12 +487,9 @@ pub fn decide_unbound(
     if let Some(absence) = hosted {
         return Verdict::Absent(absence);
     }
-    // Only a name in AgentDesk's tmux namespace can be this channel's session under a name its
-    // own evidence lacks; a session it names or owns already held above.
-    let namespace = format!(
-        "{}-",
-        crate::domain::provider::naming::tmux_session_prefix()
-    );
+    // Only a name in this provider's tmux namespace can be this channel's session under a name
+    // its own evidence lacks; a session it names or owns already held above.
+    let namespace = scope.provider.build_tmux_session_name("");
     if names.iter().any(|name| {
         name.starts_with(&namespace)
             && !matches!(owners.get(name), Some(Some(owner)) if *owner != candidates.channel)

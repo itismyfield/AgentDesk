@@ -130,10 +130,10 @@ fn historical_absence_ignores_unrelated_orphan_tmux() {
     let codex = ProviderKind::Codex.build_tmux_session_name("orphan");
     let claude = ProviderKind::Claude.build_tmux_session_name("orphan");
     for orphan in [&codex, &claude] {
-        let got = decide(Scope::HistoricalInventory, orphan);
-        assert!(matches!(got, Verdict::Absent(_)), "herdr {orphan}: {got:?}");
+        let got = decide(Scope::HerdrHistorical, orphan);
+        assert_eq!(got, Verdict::Absent(Absence::HerdrHistorical), "{orphan}");
     }
-    let own = decide(Scope::HistoricalInventory, &name);
+    let own = decide(Scope::HerdrHistorical, &name);
     assert_eq!(own, Verdict::Hold("watcher_unbound"));
     let local = |orphan| decide(Scope::HistoricalInventory, orphan);
     assert_eq!(local(&codex), Verdict::Absent(Absence::LocalInventory));
