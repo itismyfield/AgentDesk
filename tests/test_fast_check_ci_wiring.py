@@ -1638,10 +1638,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "step after protected pair": workflow.replace(
                 scripts,
                 scripts.replace(
-                    "      - name: Hotfile LOC ratchet (always, #3565)\n",
+                    "      - name: Contract symbol-ref sync gate (always, #4268)\n",
                     "      - name: Harmless post-protection setup\n"
                     "        run: true\n\n"
-                    "      - name: Hotfile LOC ratchet (always, #3565)\n",
+                    "      - name: Contract symbol-ref sync gate (always, #4268)\n",
                     1,
                 ),
                 1,
