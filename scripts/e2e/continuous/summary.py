@@ -220,8 +220,8 @@ def agy_window(evidence, now, head=None):
 
     stale = head is not None and evidence.get("head") != head
     runs, attempts = ([], []) if stale else (recent(evidence.get("runs")), recent(evidence.get("attempts")))
-    tally = lambda items, key: {value: [item[key] for item in items].count(value)  # noqa: E731
-                                for value in sorted({item[key] for item in items})}
+    tally = lambda items, key: {value: [str(item.get(key)) for item in items].count(value)  # noqa: E731
+                                for value in sorted({str(item.get(key)) for item in items})}
     live = sum(1 for run in runs if run.get("live") is True)
     return {**evidence, "runs": runs, "attempts": attempts, "live_24h": live,
             "functional_24h": tally(runs, "functional"), "attempts_24h": tally(attempts, "kind"),

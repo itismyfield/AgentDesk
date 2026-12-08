@@ -373,6 +373,22 @@ class AcpCell(unittest.TestCase):
         self.assertEqual((refused["status"], refused["transmissions"]), ("UNEVALUABLE(precondition)", 0))
         factory.assert_not_called()
 
+    def test_the_instance_config_admits_the_profile_human_as_a_deliver_author(self):
+        from scripts.dev_instance.config import build_config
+        profile = {"schema_version": 1, "name": "agy-acp", "human_user": "900042", "channels": [CHANNEL],
+                   "bots": {"antigravity": BOT, "driver": "900003"},
+                   "features": {"env": {"ADK_BUSY_INJECT": "off", "ADK_BUSY_INJECT_DISCORD_CHANNELS": [],
+                                        "ADK_BUSY_INJECT_STASH_CHANNELS": [], "ADK_QUEUED_HEAD_INJECT": "0",
+                                        "ADK_TURN_PRESENCE_TAIL": "0", "ADK_INTAKE_ROUTING_MODE": "disabled",
+                                        "ADK_IMSG_OBLIGATIONS": "0"},
+                                "tui_writer": True, "tui_turn": False, "capacity_aware": True, "preferred_node": "local"}}
+        config = build_config(Path(self.root), profile, 18791, 15432, "00000000-0000-4000-8000-000000000001")
+        auth = config["discord"]["bots"]["antigravity"]["auth"]
+        # The server admits remote human input only with an explicit owner, and the author must be it or allowed.
+        owner = config["discord"].get("owner_id")
+        self.assertEqual((owner, auth["allowed_user_ids"], auth["allow_all_users"]), (900042, [900042], False))
+        self.assertEqual(str(owner), profile["human_user"])
+
     def test_no_input_is_posted_once_the_granted_time_is_spent(self):
         for name in ("T1", "L", "T2"):
             acp_spool(self.root, "r1", name)
