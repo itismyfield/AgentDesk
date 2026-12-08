@@ -3,6 +3,10 @@
 mod agent_executor_execution_pg;
 #[path = "services/routines/agent_executor/owner_input_tests.rs"]
 mod agent_executor_owner_input;
+macro_rules! provider_choice_tests {
+    (root $($test:item)*) => { $($test)* };
+    (engine $($test:item)*) => {};
+}
 #[path = "services/routines/agent_executor/provider_choice_tests.rs"]
 mod agent_executor_provider_choice;
 #[cfg(unix)]
