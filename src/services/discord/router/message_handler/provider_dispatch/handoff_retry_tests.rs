@@ -462,7 +462,7 @@ mod person_origin {
         use crate::services::discord::queue_io::input_owner::{drive, held_watch};
         use crate::services::discord::turn_presence::activity::{
             Activity, activity_now,
-            tests::{BindingRoot, bind_turn_mode_transcript, end, prompt, summary, write},
+            tests::{BindingRoot, bind_turn_mode_transcript, end, prompt, settled_reason, write},
         };
         use crate::test_support::wait::{WAIT_CAP, await_within};
 
@@ -482,12 +482,19 @@ mod person_origin {
         )
         .await;
         let _policy = force_pre_key_hold_for_test(id);
-        let source = rig.renderer.join("transcript");
-        write(&source, &[summary()]);
+        use std::io::Write;
+
+        let source = &rig.transcript;
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        write(source, &[prompt("previous"), end()]);
         let binding = tempfile::tempdir().unwrap();
         let _binding = BindingRoot::enter(binding.path());
         let pane = provider.build_tmux_session_name(&format!("a1-rollback-{id}"));
-        let _mode = bind_turn_mode_transcript(&rig.shared, &provider, id, &pane, &source);
+        let _mode = bind_turn_mode_transcript(&rig.shared, &provider, id, &pane, source);
+        assert_eq!(settled_reason(&rig.shared, &provider, id).await, "closed");
+        let record = prompt("completed").to_string();
+        let mut transcript = fs::OpenOptions::new().append(true).open(source).unwrap();
+        transcript.write_all(&record.as_bytes()[..10]).unwrap();
         assert_eq!(
             activity_now(&rig.shared, &provider, rig.channel)
                 .await
@@ -512,7 +519,9 @@ mod person_origin {
         assert!(!held_watch::has_watch(id));
         assert!(events(&rig.renderer).is_empty());
 
-        write(&source, &[prompt("completed"), end()]);
+        transcript.write_all(&record.as_bytes()[10..]).unwrap();
+        transcript.write_all(b"\n").unwrap();
+        write(source, &[end()]);
         let cap = Duration::from_secs(10);
         await_within(
             async {
