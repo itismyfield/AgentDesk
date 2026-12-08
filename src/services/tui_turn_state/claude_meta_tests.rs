@@ -217,6 +217,34 @@ fn a_finished_reply_stays_idle_past_its_recap_but_not_past_a_scheduled_task() {
     }
 }
 
+#[test]
+fn a_closed_reply_survives_route_and_data_flow_metadata() {
+    use TuiTurnState::{Idle, Unknown};
+    let hook = r#"{"type":"attachment","attachment":{"type":"hook_success","hookEvent":"Stop"}}"#;
+    let owner = r#"{"type":"session-owner","sessionId":"s1"}"#;
+    let route = r#"{"type":"api-request-route","sessionId":"s1"}"#;
+    let flow = r#"{"type":"data-flow-records","sessionId":"s1"}"#;
+    let incomplete = r#"{"type":"data-flow-incomplete","sessionId":"s1"}"#;
+    let recap = r#"{"type":"system","subtype":"away_summary"}"#;
+    for (extra, expected) in [
+        (&[][..], Idle),
+        (&[incomplete][..], Idle),
+        (&[r#"{"type":"unlisted-test-metadata"}"#][..], Unknown),
+        (&[r#"{"type":"api-request"}"#][..], Unknown),
+    ] {
+        let tail = [META[4], route, flow, recap];
+        let rows = [
+            &[END_TURN, hook, STOP_HOOK, TURN_DURATION],
+            &META[..4],
+            &[owner],
+            extra,
+            &tail,
+        ]
+        .concat();
+        assert_eq!(read_both(&rows), (expected, expected), "{extra:?}");
+    }
+}
+
 // A busy writer reads a prompt or tool result past the markers as running; no other record is.
 #[test]
 fn a_busy_writer_reads_only_an_owed_reply_past_session_metadata() {

@@ -46,7 +46,7 @@ enum Fault {
     ExternalMeta,
     Publish(usize),
     Boundary(Trap),
-    StopRefused,
+    ActiveMarker(&'static str),
 }
 
 impl Fault {
@@ -56,13 +56,14 @@ impl Fault {
             Self::Boundary(Trap::First) => Some(LANDED),
             Self::MarkerRemoval { .. } | Self::Publish(_) | Self::Boundary(_) => Some(FAILED),
             Self::UnreadableSnapshot => Some(FAILED),
-            Self::StopRefused => Some(STOP),
+            Self::ActiveMarker("unknown") => Some(STOP),
+            Self::ActiveMarker(_) => None,
             Self::Clean | Self::CorruptMarker | Self::CorruptSnapshot | Self::ExternalMeta => None,
         }
     }
 }
 
-const FAULTS: [Fault; 13] = [
+const FAULTS: [Fault; 15] = [
     Fault::Clean,
     Fault::CorruptMarker,
     Fault::MarkerRemoval {
@@ -84,7 +85,9 @@ const FAULTS: [Fault; 13] = [
     Fault::Publish(2),
     Fault::Boundary(Trap::First),
     Fault::Boundary(Trap::Every),
-    Fault::StopRefused,
+    Fault::ActiveMarker("unknown"),
+    Fault::ActiveMarker("tmux"),
+    Fault::ActiveMarker("herdr"),
 ];
 
 /// An Antigravity runtime on PostgreSQL whose Discord REST calls land in a recorder.
@@ -184,13 +187,12 @@ impl Rig {
             assert!(mailbox.enqueue(input, self.persistence()).await.enqueued);
         }
         let mut token = None;
-        if matches!(fault, Fault::StopRefused) {
+        if let Fault::ActiveMarker(kind) = fault {
             let active = Arc::new(CancelToken::new());
-            // A tmux name whose host marker says Herdr: the stop's host is refused.
-            let name = format!("adk-clear-entry-herdr-{n}");
+            let name = format!("adk-clear-entry-{kind}-{n}");
             let marker = crate::services::tmux_common::session_temp_path(&name, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-            std::fs::write(marker, "herdr").unwrap();
+            std::fs::write(marker, kind).unwrap();
             active.bind_unmanaged_session_name(&name);
             let owner = UserId::new(OWNER);
             let start = crate::services::discord::mailbox_try_start_turn;
@@ -222,7 +224,7 @@ impl Rig {
             }
             Fault::Publish(times) => fail_queue_saves(channel, times),
             Fault::Boundary(trap) => trap_boundary_writes(&self.pool, trap).await,
-            Fault::Clean | Fault::StopRefused => {}
+            Fault::Clean | Fault::ActiveMarker(_) => {}
         }
         (channel, token)
     }
@@ -321,7 +323,7 @@ async fn run_matrix(entry: Entry) {
         // The queued input waits; the dequeued one is starting and an active turn's is running.
         let count = match fault {
             Fault::CorruptMarker => "대기 메시지 수를 확인하지 못했어요.".to_string(),
-            Fault::StopRefused => "대기 메시지 2건을 비웠어요.".to_string(),
+            Fault::ActiveMarker(_) => "대기 메시지 2건을 비웠어요.".to_string(),
             _ => "대기 메시지 1건을 비웠어요.".to_string(),
         };
         let notice = format!("{SESSION_CLEARED_RESPONSE}\n{count}");
