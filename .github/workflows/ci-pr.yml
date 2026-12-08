@@ -1296,7 +1296,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py e5c8d05d30694ea63401a60914212bbb32632f5f427bf50f8a790764cb11cb1f
-          pin scripts/check-ci-runner-hardening.sh 6b4674f6c0ea814a817d426d2b424ba46ca84c2d4e61cdfc732b5ce7e3255cca
+          pin scripts/check-ci-runner-hardening.sh 5ecb497e1e4306ed1c33c5e55115ccd16d61bbeeb7214d421d190bf9d8933c57
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1797,7 +1797,6 @@ jobs:
         run: |
           python3 scripts/check_writer_gate_ci_wiring.py
           python3 -m unittest tests.test_writer_gate_ci_wiring
-          scripts/check-ci-runner-hardening.sh
       - name: Run script checks
         shell: bash
         run: ./scripts/ci-script-checks.sh

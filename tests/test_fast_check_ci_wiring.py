@@ -1762,7 +1762,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "        run: |\n"
             "          python3 scripts/check_writer_gate_ci_wiring.py\n"
             "          python3 -m unittest tests.test_writer_gate_ci_wiring\n"
-            "          scripts/check-ci-runner-hardening.sh\n"
         )
         self.assertEqual(workflow.count(step), 1)
 
@@ -2359,7 +2358,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (scripts, writer, None, "", "must retain exactly one writer gate aggregate wiring step"),
             (scripts, writer, "        shell: bash\n", "        shell: bash\n        if: false\n", "writer gate aggregate wiring step must not define if"),
             (scripts, writer, "        shell: bash\n", "        shell: bash\n        continue-on-error: true\n", "writer gate aggregate wiring step must not continue on error"),
-            (scripts, writer, "          scripts/check-ci-runner-hardening.sh\n", "", "writer gate aggregate wiring step must retain the exact external protection command list"),
+            (scripts, writer, "          python3 -m unittest tests.test_writer_gate_ci_wiring\n", "", "writer gate aggregate wiring step must retain the exact external protection command list"),
             (scripts, writer, "      - name: Protect", "      - run: true\n      - name: Protect", "Script checks protected step inventory changed"),
             (scripts, aggregate, "        shell: bash\n", "        shell: sh\n", "Script checks aggregate effective execution changed"),
             (scripts, cap, "        shell: bash\n", "        shell: bash\n        if: false\n", "production PR cap must retain its unconditional exact post-aggregate execution"),
