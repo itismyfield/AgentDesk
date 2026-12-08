@@ -96,7 +96,11 @@ impl Case {
     }
 
     fn open(&self) -> Host {
-        let mut actor = host(&self.o, self.port.clone(), Alarms::default(), u64::MAX);
+        self.open_with(Alarms::default())
+    }
+
+    fn open_with(&self, alarms: Alarms) -> Host {
+        let mut actor = host(&self.o, self.port.clone(), alarms, u64::MAX);
         if actor
             .writer_mut_for_test()
             .store()

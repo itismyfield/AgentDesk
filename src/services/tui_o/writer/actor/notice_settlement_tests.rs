@@ -107,7 +107,7 @@ async fn body_after_pending_notice_posts_once_when_native_analysis_stops_advanci
     let tick = std::time::Duration::from_secs(5);
     let mut elapsed = std::time::Duration::ZERO;
     while elapsed <= WAIT_LIMIT_FOR_TEST + tick {
-        resettle();
+        resettle(0);
         c.run(&mut actor).await;
         actor.observe_waiting_for_test(true);
         if elapsed < std::time::Duration::from_secs(5) {
@@ -142,7 +142,7 @@ async fn body_first_attempted_after_analysis_went_stale_posts_on_first_attempt()
     let through = std::fs::metadata(&c.path).unwrap().len();
     let resettle = actor.stalled_native_anchors_for_test(&c.source, through);
     tokio::time::advance(std::time::Duration::from_secs(11)).await;
-    resettle();
+    resettle(0);
     append(&c.path, &body("body-late", "late answer"));
     c.run(&mut actor).await;
     actor.observe_waiting_for_test(true);
@@ -152,6 +152,75 @@ async fn body_first_attempted_after_analysis_went_stale_posts_on_first_attempt()
         assert_eq!(answers, 1, "{posts:?}");
     }
     assert!(actor.waiting_incident_for_test().is_none());
+    assert_eq!(
+        actor.transition_queue_debt_for_test(),
+        0,
+        "no OutputOwed(Queue)"
+    );
+}
+
+/// A body held while the analysis creeps short of it raises `WaitingTooLong`; once the analysis
+/// stops advancing the body posts once without a reference and the operator alarm clears.
+#[tokio::test(start_paused = true)]
+async fn waiting_alarm_from_a_held_body_clears_when_the_stalled_body_posts() {
+    use crate::services::tui_o::alarm::{AlarmHealth, AlarmRouter};
+    let c = Case::new("stale-alarm");
+    let health = Arc::new(AlarmHealth::default());
+    let router = Arc::new(AlarmRouter::new(None, None, health.clone()));
+    let alarms = Alarms(Default::default(), Some(router));
+    let mut actor = c.open_with(alarms.clone());
+    let frame = c.frame();
+    let key = registration(&c.path, &c.logical, "foreign", 8914, false);
+    history::v2::Registry::runtime()
+        .unwrap()
+        .prepare(NAMESPACE, &registered_input(&key, &frame))
+        .unwrap();
+    append(&c.path, &row("pending-alarm", &frame));
+    let through = std::fs::metadata(&c.path).unwrap().len();
+    let settle = actor.stalled_native_anchors_for_test(&c.source, through);
+    append(&c.path, &body("body-alarm", "held answer"));
+    let answers = |c: &Case| {
+        let posts = c.port.posts.lock().unwrap();
+        posts.iter().filter(|p| p.contains("held answer")).count()
+    };
+    let reason = format!("tui_o:waiting_too_long:{CHANNEL}");
+    let tick = std::time::Duration::from_secs(5);
+    let mut by = 0;
+    let mut elapsed = std::time::Duration::ZERO;
+    while elapsed <= WAIT_LIMIT_FOR_TEST + tick {
+        by += 1;
+        settle(by);
+        c.run(&mut actor).await;
+        actor.observe_waiting_for_test(true);
+        tokio::time::advance(tick).await;
+        elapsed += tick;
+    }
+    assert_eq!(answers(&c), 0, "an advancing view holds the body");
+    assert!(actor.waiting_incident_for_test().is_some());
+    assert!(
+        health
+            .current_at(std::time::Instant::now())
+            .contains(&reason)
+    );
+    assert!(
+        alarms
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|alarm| matches!(alarm, WriterAlarm::WaitingTooLong { .. }))
+    );
+    tokio::time::advance(std::time::Duration::from_secs(11)).await;
+    settle(by);
+    c.run(&mut actor).await;
+    actor.observe_waiting_for_test(true);
+    assert_eq!(answers(&c), 1, "{:?}", c.port.posts.lock().unwrap());
+    assert!(actor.waiting_incident_for_test().is_none());
+    assert!(
+        !health
+            .current_at(std::time::Instant::now())
+            .contains(&reason)
+    );
     assert_eq!(
         actor.transition_queue_debt_for_test(),
         0,
