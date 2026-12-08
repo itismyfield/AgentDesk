@@ -34,7 +34,7 @@ CONSTANTS Lifetime,    \* "resident" | "per_turn"
           ForceMode,   \* "promote": a forced stop follows a sent cancel | "first_only" | "off"
           RecordMode,  \* "owner": an exit removes only its own record | "waiter" | "off"
           ForceOrder,  \* "intent_first": intent before the cancel | "cancel_first"
-          PathPick     \* "boot": the switch is read at boot | "turn": at every input | "off"
+          PathPick     \* "boot" | "turn" | "off" | "model": check writes before first prompts
 
 Inputs == 1..2
 NoGen == 0
@@ -77,13 +77,16 @@ VARIABLES running,     \* AgentDesk process is up
           pathAcp,     \* the path fixed at this boot is ACP
           reloadLeft,  \* budget for one config reload that turns the switch off
           switched,    \* an input went to `agy --print` while the ACP child was up
-          crashLeft, dieLeft, stopLeft, clearLeft, refuseLeft, steerFailLeft, forceLeft
+          crashLeft, dieLeft, stopLeft, clearLeft, refuseLeft, steerFailLeft, forceLeft,
+          modelPhase,  \* per input: "none" | "pending" | "confirmed" | "ended"
+          lateModel    \* response classes discarded at the model write boundary
 
 vars == <<running, proc, attached, stored, nextGen, clearedGen, loading, st, sentCount, turnOf,
           open, done, outcome, posts, refusedIn, cancelReq, cancelSent, zombie, wrongDone,
           badSend, served, steerFailed, noticed, orphan, clearedSent, settlerView, receiptHas,
           merged, forceReq, forceAsked, intentDue, recorded, curExit, oldExits, crashLeft, dieLeft, stopLeft, clearLeft,
-          refuseLeft, steerFailLeft, forceLeft, cfgOn, pathAcp, reloadLeft, switched>>
+          refuseLeft, steerFailLeft, forceLeft, cfgOn, pathAcp, reloadLeft, switched,
+          modelPhase, lateModel>>
 
 Queued == {i \in Inputs : st[i] = "queued"}
 Min(S) == CHOOSE x \in S : \A y \in S : x <= y
@@ -122,6 +125,7 @@ Init ==
     /\ forceReq = FALSE /\ forceAsked = FALSE /\ intentDue = FALSE /\ recorded = FALSE /\ curExit = FALSE /\ oldExits = 0 /\ forceLeft = 1
     /\ cfgOn = TRUE /\ pathAcp = TRUE /\ switched = FALSE
     /\ reloadLeft = IF PathPick = "off" THEN 0 ELSE 1
+    /\ modelPhase = [i \in Inputs |-> "none"] /\ lateModel = {}
 
 \* A person posts in Discord (or an authenticated iMessage arrives); the mailbox keeps it.
 Arrive(i) ==
@@ -189,7 +193,8 @@ SendPrompt ==
     /\ LET i == Min(Queued)
            target == JoinTarget \ {refusedIn[i]}
            steer == target # {} /\ (SteerMode = "after_close" \/ open # {})
-       IN /\ IF steer
+       IN /\ (PathPick # "model" \/ steer \/ modelPhase[i] = "confirmed")
+          /\ IF steer
                THEN /\ \E L \in target : turnOf' = [turnOf EXCEPT ![i] = L]
                     /\ done' = done
                ELSE /\ open = {}
@@ -203,7 +208,7 @@ SendPrompt ==
     /\ served' = TRUE
     /\ UNCHANGED <<running, proc, sessionVars, outcome, posts, refusedIn, cancelReq, cancelSent,
                    zombie, wrongDone, budgetVars, steerFailed, noticed, orphan, clearedSent,
-                   receiptHas, merged, childVars, pathVars>>
+                   receiptHas, merged, childVars, pathVars, modelPhase, lateModel>>
 
 \* The bridge's stream tick reads the durable row and learns a steered origin. Not fair: a
 \* stop, /clear or restart may come before it.
@@ -478,13 +483,15 @@ PrintTurn ==
 AllSettled == \A i \in Inputs : st[i] = "done"
 Rest == AllSettled /\ UNCHANGED vars
 
-Next ==
+CoreNext ==
     \/ \E i \in Inputs : Arrive(i) \/ ReplayOld(i) \/ Settle(i) \/ StreamTick(i)
     \/ Spawn \/ NewSession \/ Reattach \/ ReattachRefused \/ LoadAnswered
-    \/ SendPrompt \/ AgyResponds \/ SteerErrored \/ AgyDies \/ WatchdogKill \/ ZombieResponse
+    \/ AgyResponds \/ SteerErrored \/ AgyDies \/ WatchdogKill \/ ZombieResponse
     \/ UserStop \/ SendCancel \/ Clear \/ CloseAfterTurn \/ Crash \/ SweepOrphan \/ Boot \/ Rest
     \/ ForceStop \/ ForceIntent \/ SendTerminate \/ \E latest \in BOOLEAN : ExitReported(latest)
     \/ Reload \/ PrintTurn
+
+Next == SendPrompt \/ (CoreNext /\ UNCHANGED <<modelPhase, lateModel>>)
 
 \* agy itself is not assumed to answer (no fairness on AgyResponds or SteerErrored): only
 \* AgentDesk's own steps, the watchdog included, are fair.
@@ -497,6 +504,81 @@ Fairness ==
     /\ \A i \in Inputs : WF_vars(Settle(i))
 
 Spec == Init /\ [][Next]_vars /\ Fairness
+
+\* First prompts with an explicit selection requiring a write. Two inputs model both a
+\* fresh session and the next turn on its resident child. An input stands for its unique
+\* write request ID in this run; the reply also carries its child incarnation.
+\*
+\* Entry points                                                          | Code
+\* Human ACP dispatch and request model                                 | src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:202,218,254,260
+\* Actor request starts the turn                                        | src/services/agy_acp/mod.rs:93,97,112 and src/services/agy_acp/actor.rs:194
+\* Fresh session uses setup options, resident session uses cached ones  | src/services/agy_acp/actor.rs:373,250
+\* Live config update refreshes the cache without releasing the prompt  | src/services/agy_acp/actor.rs:311,319
+\* Implicit/default model or valid current value goes directly to prompt | src/services/agy_acp/model.rs:27,60 and src/services/agy_acp/actor.rs:431
+\* RequestModel sends a validated explicit value                        | src/services/agy_acp/actor.rs:281,426,430 and src/services/agy_acp/model.rs:22
+\* ConfirmModel accepts a matching successful response                  | src/services/agy_acp/actor.rs:206,307,386
+\* SendPrompt writes the input                                         | src/services/agy_acp/actor.rs:459
+\* EndModel on unavailable model or rejected/malformed response          | src/services/agy_acp/actor.rs:432,394,398,414 and src/services/agy_acp/turn.rs:159
+\* EndModel on cancel or forced stop                                    | src/services/agy_acp/actor.rs:195,196,481,495
+\* DiscardModelReply checks incarnation and removes the pending ID once  | src/services/agy_acp/actor.rs:206,307,496
+\* Automatic and switch-off paths bypass the actor                      | src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:220,226,233,238,243
+ModelInput(i) ==
+    /\ proc = "up" /\ attached # NoGen /\ open = {} /\ Queued # {}
+    /\ i = Min(Queued)
+
+RequestModel(i) ==
+    /\ ModelInput(i) /\ modelPhase[i] = "none"
+    /\ modelPhase' = [modelPhase EXCEPT ![i] = "pending"]
+    /\ UNCHANGED <<running, proc, sessionVars, st, sentCount, turnOf, open, done, outcome,
+                   posts, refusedIn, cancelReq, cancelSent, zombie, wrongDone, badSend, served,
+                   budgetVars, extraVars, lateModel>>
+
+ModelReplyMatches(i, j, liveIncarnation) == i = j /\ liveIncarnation
+
+ConfirmModel(i, j, liveIncarnation) ==
+    /\ ModelInput(i) /\ modelPhase[i] = "pending"
+    /\ ModelReplyMatches(i, j, liveIncarnation)
+    /\ modelPhase' = [modelPhase EXCEPT ![i] = "confirmed"]
+    /\ UNCHANGED <<running, proc, sessionVars, st, sentCount, turnOf, open, done, outcome,
+                   posts, refusedIn, cancelReq, cancelSent, zombie, wrongDone, badSend, served,
+                   budgetVars, extraVars, lateModel>>
+
+EndModel(i, reason) ==
+    /\ ModelInput(i)
+    /\ IF reason = "unavailable" THEN modelPhase[i] = "none" ELSE modelPhase[i] = "pending"
+    /\ modelPhase' = [modelPhase EXCEPT ![i] = "ended"]
+    /\ proc' = "dead" /\ attached' = NoGen /\ stored' = NoGen /\ curExit' = TRUE
+    /\ st' = [st EXCEPT ![i] = "sent"] /\ turnOf' = [turnOf EXCEPT ![i] = i]
+    /\ done' = [done EXCEPT ![i] = TRUE] /\ settlerView' = [settlerView EXCEPT ![i] = TRUE]
+    /\ outcome' = [outcome EXCEPT ![i] = IF reason = "cancelled" THEN reason ELSE "failure"]
+    /\ UNCHANGED <<running, nextGen, clearedGen, loading, sentCount, open, posts, refusedIn,
+                   cancelReq, cancelSent, zombie, wrongDone, badSend, served, budgetVars,
+                   steerFailed, noticed, orphan, clearedSent, receiptHas, merged, forceReq,
+                   forceAsked, intentDue, recorded, oldExits, pathVars, lateModel>>
+
+DiscardModelReply(i, j, liveIncarnation) ==
+    /\ ModelInput(i) /\ modelPhase[i] = "pending"
+    /\ ~ModelReplyMatches(i, j, liveIncarnation)
+    /\ \/ ~liveIncarnation
+       \/ j # i /\ modelPhase[j] \in {"ended", "confirmed"}
+    /\ lateModel' = lateModel \cup {IF liveIncarnation THEN "request" ELSE "incarnation"}
+    /\ UNCHANGED <<running, proc, sessionVars, st, sentCount, turnOf, open, done, outcome,
+                   posts, refusedIn, cancelReq, cancelSent, zombie, wrongDone, badSend, served,
+                   budgetVars, extraVars, modelPhase>>
+
+ModelNext ==
+    \/ (Spawn \/ NewSession \/ AgyResponds \/ (\E i \in Inputs : Arrive(i) \/ Settle(i)))
+       /\ UNCHANGED <<modelPhase, lateModel>>
+    \/ open = {} /\ SendPrompt
+    \/ \E i \in Inputs :
+           \/ RequestModel(i)
+           \/ \E reason \in {"unavailable", "rejected", "cancelled"} : EndModel(i, reason)
+           \/ \E j \in Inputs, liveIncarnation \in BOOLEAN :
+                  ConfirmModel(i, j, liveIncarnation) \/ DiscardModelReply(i, j, liveIncarnation)
+
+ModelSpec == Init /\ [][ModelNext]_vars
+ModelConfirmedBeforePrompt ==
+    \A i \in Inputs : sentCount[i] > 0 => modelPhase[i] = "confirmed"
 
 \* Rules
 AtMostOnePost == \A i \in Inputs : posts[i] <= 1

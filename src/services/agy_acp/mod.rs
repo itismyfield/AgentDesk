@@ -3,6 +3,7 @@
 
 mod actor;
 mod child;
+mod model;
 pub mod plan;
 #[cfg(unix)]
 pub mod relay;
@@ -93,6 +94,7 @@ pub fn run_turn(turn: AcpTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), 
         turn: NEXT_TURN.fetch_add(1, Ordering::Relaxed),
         launch,
         text: request.prompt.clone(),
+        model: request.model,
         system: request
             .system_prompt
             .clone()

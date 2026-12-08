@@ -1,0 +1,69 @@
+//! Model selection adapted from T3 Code (MIT), AntigravityAcpSupport.ts.
+
+use serde_json::{Value, json};
+
+const MODEL_CONFIG: &str = "model";
+const DEFAULT_MODEL: &str = "antigravity-default";
+
+#[derive(Default)]
+pub(super) struct ModelOptions(Vec<Value>);
+
+impl ModelOptions {
+    /// Setup, config updates and successful writes can each replace the advertised options.
+    pub(super) fn update(&mut self, payload: &Value) -> bool {
+        let Some(options) = payload.get("configOptions").and_then(Value::as_array) else {
+            return false;
+        };
+        self.0.clone_from(options);
+        true
+    }
+
+    /// Returns a config write only when an explicit, available model needs applying.
+    pub(super) fn selection(
+        &self,
+        session: &str,
+        model: Option<&str>,
+    ) -> Result<Option<Value>, String> {
+        let Some(model) = model.filter(|model| !model.is_empty() && *model != DEFAULT_MODEL) else {
+            return Ok(None);
+        };
+        let config = self
+            .0
+            .iter()
+            .find(|option| option["id"] == MODEL_CONFIG)
+            .filter(|option| option["type"] == "select");
+        let mut values = config
+            .and_then(|config| config["options"].as_array())
+            .into_iter()
+            .flatten()
+            .flat_map(|entry| {
+                if entry.get("value").is_some() {
+                    std::slice::from_ref(entry)
+                } else {
+                    entry["options"].as_array().map_or(&[], Vec::as_slice)
+                }
+            })
+            .filter_map(|option| option["value"].as_str());
+        // The agent still accepts legacy IDs with the thinking level appended to a listed family.
+        let available = values.any(|value| {
+            value == model
+                || model
+                    .strip_prefix(value)
+                    .is_some_and(|suffix| suffix.starts_with('-'))
+        });
+        if !available {
+            return Err(format!(
+                "Antigravity model '{model}' is unavailable for this Google account. Select an available model."
+            ));
+        }
+        // An advertised current value already confirms the selection.
+        if config.is_some_and(|config| config["currentValue"] == model) {
+            return Ok(None);
+        }
+        Ok(Some(json!({
+            "sessionId": session,
+            "configId": MODEL_CONFIG,
+            "value": model,
+        })))
+    }
+}
