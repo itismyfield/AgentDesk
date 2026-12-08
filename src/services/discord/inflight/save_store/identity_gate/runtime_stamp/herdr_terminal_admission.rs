@@ -157,9 +157,14 @@ impl HerdrFrame {
             // The settlement is kept before the abort it explains, so no restart finds the abort
             // without it; an abort the save did not keep withdraws it again.
             use crate::services::claude::herdr_unanswered_stop as unanswered_stop;
-            let settled = stopped.map(|prompt| {
-                unanswered_stop::record_settled(&source.path, self.file, self.end, prompt)
-            });
+            let settled = stopped
+                .map(|prompt| {
+                    unanswered_stop::record_settled(&source.path, self.file, self.end, prompt)
+                })
+                .transpose()
+                .map_err(|_| {
+                    self.refuse("settlement", Some(&replayed), GuardedSaveOutcome::IoError)
+                })?;
             let withdraw = || {
                 if let Some(settled) = &settled {
                     unanswered_stop::forget_settled(&source.path, settled);

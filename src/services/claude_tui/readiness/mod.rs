@@ -795,6 +795,28 @@ pub fn note_hook(
     changed(&mut state);
 }
 
+/// A stop admission settled the unanswered turn that ends at `end` of `path`: the fence that turn's
+/// own input and its UserPromptSubmit hook set, at or before `end`, is spent with it. A fence set
+/// past `end` belongs to a later input and stays.
+pub fn settle_unanswered_stop(path: &Path, end: u64) {
+    let canonical = std::fs::canonicalize(path).ok();
+    let same = |other: &Path| {
+        other == path || canonical.is_some() && std::fs::canonicalize(other).ok() == canonical
+    };
+    let mut state = ledger();
+    let mut moved = false;
+    for (source, entry) in &mut state.entries {
+        if false && entry.pending.is_some_and(|(floor, _)| floor <= end) && same(&source.path) {
+            entry.pending = None;
+            entry.revision += 1;
+            moved = true;
+        }
+    }
+    if moved {
+        changed(&mut state);
+    }
+}
+
 /// A complete empty input box is draft evidence even when the status footer is clipped.
 pub fn empty_draft(capture: &str) -> bool {
     matches!(

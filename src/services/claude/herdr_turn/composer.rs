@@ -157,7 +157,10 @@ pub fn run_ready(
     cancel: Option<&CancelToken>,
 ) -> InputRun {
     use crate::services::claude::herdr_stop_restored;
-    let _ = herdr_stop_restored::clear_settled(path, &herdr_stop_restored::pane(target));
+    // A cancelled input reads and sends nothing, this cleanup included.
+    if !cancel_requested(cancel) {
+        let _ = herdr_stop_restored::clear_settled(path, &herdr_stop_restored::pane(target));
+    }
     when_idle(
         session,
         path,

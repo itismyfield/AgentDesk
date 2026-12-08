@@ -173,7 +173,7 @@ fn record_file(key: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// Writes the settlement, or with `None` a record that no settlement stands.
-fn store(key: &std::path::Path, settled: Option<&Settlement>) {
+fn store(key: &std::path::Path, settled: Option<&Settlement>) -> Result<(), String> {
     let body = match settled {
         Some(settled) => serde_json::json!({"path": key, "dev": settled.file.0,
             "ino": settled.file.1, "end": settled.end, "prompt": settled.prompt}),
@@ -182,9 +182,10 @@ fn store(key: &std::path::Path, settled: Option<&Settlement>) {
     let record = record_file(key);
     let written = crate::domain::atomic_write::prepare(&record, &body.to_string())
         .and_then(|prepared| prepared.publish());
-    if let Err(failure) = written {
+    written.map(|_| ()).map_err(|failure| {
         tracing::warn!(path = %record.display(), error = %failure.error, "unanswered stop settlement not kept on disk");
-    }
+        failure.error.to_string()
+    })
 }
 
 fn load(key: &std::path::Path) -> Option<Settlement> {
@@ -217,7 +218,8 @@ fn forget(key: &std::path::Path, expected: &Settlement) {
         return;
     }
     map.remove(key);
-    store(key, None);
+    // A cleared record that did not land leaves the old one, which its own turn ends again.
+    let _ = store(key, None);
 }
 
 /// Withdraws a settlement whose abort admission did not keep.
@@ -227,18 +229,23 @@ pub fn forget_settled(path: &std::path::Path, expected: &Settlement) {
 }
 
 /// Admission took a stop that met its turn unanswered: that turn ended at `end` of file `file`.
+/// Kept on disk first, so a restart never finds the abort without it; a failed write keeps nothing
+/// and the caller refuses the abort. Readiness then spends that turn's own input fence.
 pub fn record_settled(
     path: &std::path::Path,
     file: (u64, u64),
     end: u64,
     prompt: Option<String>,
-) -> Settlement {
+) -> Result<Settlement, String> {
     let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let settled = Settlement { file, end, prompt };
-    let mut map = settled_map();
-    store(&key, Some(&settled));
-    map.insert(key, settled.clone());
-    settled
+    {
+        let mut map = settled_map();
+        store(&key, Some(&settled))?;
+        map.insert(key, settled.clone());
+    }
+    crate::services::claude_tui::readiness::settle_unanswered_stop(path, end);
+    Ok(settled)
 }
 
 /// What the transcript holds after a settled stop's end.
@@ -456,7 +463,7 @@ mod tests {
 
         use std::os::unix::fs::MetadataExt;
         let meta = std::fs::metadata(&path).unwrap();
-        record_settled(&path, (meta.dev(), meta.ino()), meta.len(), None);
+        record_settled(&path, (meta.dev(), meta.ino()), meta.len(), None).unwrap();
         // A daemon restart loses what it held in memory; the settlement still stands.
         settled_map().clear();
         assert_eq!(observe_claude_jsonl_turn_state(&path), TuiTurnState::Idle);
@@ -497,9 +504,9 @@ mod tests {
         let _root = crate::config::set_agentdesk_root_for_test(root.path());
         let path = root.path().join("torn-after-stop.jsonl");
         let prompt = serde_json::json!({"type":"user","message":{"role":"user","content":"멈춰"}});
-        append(&path, &[prompt.clone()]);
+        append(&path, std::slice::from_ref(&prompt));
         let meta = std::fs::metadata(&path).unwrap();
-        record_settled(&path, (meta.dev(), meta.ino()), meta.len(), None);
+        record_settled(&path, (meta.dev(), meta.ino()), meta.len(), None).unwrap();
         let write = |text: &str| {
             let mut file = std::fs::OpenOptions::new()
                 .append(true)
@@ -537,10 +544,10 @@ mod tests {
         append(&path, &[prompt("[User: a] 하나")]);
         let meta = std::fs::metadata(&path).unwrap();
         let file = (meta.dev(), meta.ino());
-        let a = record_settled(&path, file, meta.len(), Some("[User: a] 하나".into()));
+        let a = record_settled(&path, file, meta.len(), Some("[User: a] 하나".into())).unwrap();
         append(&path, &[prompt("[User: a] 둘")]);
         let end = std::fs::metadata(&path).unwrap().len();
-        let b = record_settled(&path, file, end, Some("[User: a] 둘".into()));
+        let b = record_settled(&path, file, end, Some("[User: a] 둘".into())).unwrap();
 
         let key = std::fs::canonicalize(&path).unwrap();
         forget(&key, &a);
@@ -620,12 +627,44 @@ mod tests {
             (meta.dev(), meta.ino()),
             meta.len(),
             Some(sent.into()),
-        );
+        )
+        .unwrap();
         settled_map().clear();
 
-        rig.answer("pane.read", screen(sent));
-        rig.answer_after_send("pane.read", screen(""));
+        // An unreadable pane sends no key, from the input or from a held input's watch.
         let sends = rig.sends().len();
+        rig.answer("pane.read", json!({"type":"ok"}));
+        use crate::services::claude::herdr_stop_restored::{self as restored, Restored};
+        assert_eq!(
+            restored::clear_settled(&path, &restored::pane(&target)),
+            Some(Restored::Unread)
+        );
+        assert_ne!(
+            run_ready(logical, &path, &target, &plan, None),
+            InputRun::Applied
+        );
+        assert_eq!(rig.sends().len(), sends, "no Backspace on an unread pane");
+        // A cancelled input neither reads the pane nor clears it.
+        rig.answer("pane.read", screen(sent));
+        let cancel = crate::services::provider::CancelToken::new();
+        cancel
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let reads = |rig: &HerdrRig| {
+            let requests = rig.requests();
+            requests
+                .iter()
+                .filter(|request| request["method"] == "pane.read")
+                .count()
+        };
+        let before = reads(&rig);
+        assert!(matches!(
+            run_ready(logical, &path, &target, &plan, Some(&cancel)),
+            InputRun::Cancelled { .. }
+        ));
+        assert_eq!((reads(&rig), rig.sends().len()), (before, sends));
+
+        rig.answer_after_send("pane.read", screen(""));
         assert_eq!(
             run_ready(logical, &path, &target, &plan, None),
             InputRun::Applied
@@ -636,5 +675,143 @@ mod tests {
             "the left prompt is cleared, then the input goes in"
         );
         wait.with(|budget| budget.set(None));
+    }
+
+    /// In the order a live session runs: the input goes in, Claude records its prompt, the
+    /// UserPromptSubmit hook raises the input fence to that end, and a stop settles the turn
+    /// unanswered. The next two inputs go in without waiting on that spent fence.
+    #[test]
+    fn a_settled_stop_spends_the_fence_its_own_submit_hook_raised() {
+        use crate::services::claude_tui::{hook_server::HookEventKind, readiness};
+        use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding, binding_context};
+        use serde_json::json;
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::set_agentdesk_root_for_test(root.path());
+        readiness::initialize();
+        let rig = HerdrRig::start();
+        let _registry = rig.registry_on_this_thread();
+        let logical = format!("unanswered-stop-hook-{}", uuid::Uuid::new_v4().simple());
+        let native = uuid::Uuid::new_v4().to_string();
+        let projects = root.path().join("projects");
+        let path = projects.join("workspace").join(format!("{native}.jsonl"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let rows = |rows: &[serde_json::Value]| {
+            let rows: Vec<_> = rows
+                .iter()
+                .map(|row| {
+                    let mut row = row.clone();
+                    row["sessionId"] = json!(native);
+                    row
+                })
+                .collect();
+            append(&path, &rows);
+        };
+        let reply = json!({"type":"assistant","message":{"role":"assistant",
+            "content":[{"type":"text","text":"done"}]}});
+        let end = json!({"type":"system","subtype":"turn_duration"});
+        rows(&[reply.clone(), end.clone()]);
+        let context: binding_context::BindingContext = serde_json::from_value(json!({
+            "schema":1,"provider":"claude","created_at":chrono::Utc::now(),"execution_nonce":NONCE,
+            "tmux_session":logical,"channel_id":1,"owner_runtime_root":"test","host":null,
+            "expected_native_session_id":native,"launch_mode":"resume","provider_root":projects
+        }))
+        .unwrap();
+        let launch = binding_context::PreparedIncarnation::create(context.clone()).unwrap();
+        rig.run_provider(&launch.path, false);
+        for (marker, value) in [("host_kind", "herdr"), ("spawn_nonce", NONCE)] {
+            let marker = crate::services::tmux_common::session_temp_path(&logical, marker);
+            std::fs::write(marker, value).unwrap();
+        }
+        let target = bound_target(&rig, &logical);
+        let _admission = crate::services::herdr_admission::force_for_test(
+            crate::services::herdr_admission::Admission::new(
+                true,
+                Some(root.path().join("no-stop")),
+            ),
+        );
+        let hook = |kind: HookEventKind, payload: serde_json::Value| {
+            readiness::note_hook(
+                "claude",
+                &kind,
+                &logical,
+                &payload,
+                Some(&context),
+                Some(chrono::Utc::now()),
+                false,
+            );
+        };
+        hook(
+            HookEventKind::SessionStart,
+            json!({"session_id":native,"transcript_path":path,"source":"resume"}),
+        );
+        tui_prompt_dedupe::register_tmux_runtime_binding(
+            &logical,
+            TuiRuntimeBinding {
+                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+                output_path: path.display().to_string(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: Some(native.clone()),
+                last_offset: 0,
+                relay_last_offset: None,
+            },
+        );
+        let wait = &crate::services::claude::herdr_turn::composer::READY_WAIT_FOR_TESTS;
+        wait.with(|budget| budget.set(Some(Duration::from_millis(500))));
+        let border = "─".repeat(52);
+        let empty = format!(
+            "\n\n{border}\n❯ \n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+        );
+        rig.answer(
+            "pane.read",
+            json!({"type":"pane_read", "read":{"pane_id":PANE, "source":"recent_unwrapped",
+                "text":empty, "revision":1, "truncated":false}}),
+        );
+        let plan = [
+            TuiInputAction::PasteBuffer("input".into()),
+            TuiInputAction::Enter,
+        ];
+        assert_eq!(
+            run_ready(&logical, &path, &target, &plan, None),
+            InputRun::Applied
+        );
+        let prompt = json!({"type":"user","message":{"role":"user","content":"[User: a] 멈춰"}});
+        rows(&[prompt.clone()]);
+        hook(
+            HookEventKind::UserPromptSubmit,
+            json!({"session_id":native,"transcript_path":path}),
+        );
+        // The stop met the turn with its prompt as the last record: the fence is at the end.
+        let meta = std::fs::metadata(&path).unwrap();
+        record_settled(
+            &path,
+            (meta.dev(), meta.ino()),
+            meta.len(),
+            Some("[User: a] 멈춰".into()),
+        )
+        .unwrap();
+
+        let sends = rig.sends().len();
+        assert_eq!(
+            run_ready(&logical, &path, &target, &plan, None),
+            InputRun::Applied,
+            "the first input after the stop"
+        );
+        assert_eq!(rig.sends().len(), sends + 2);
+        rows(&[prompt]);
+        hook(
+            HookEventKind::UserPromptSubmit,
+            json!({"session_id":native,"transcript_path":path}),
+        );
+        rows(&[reply, end]);
+        assert_eq!(
+            run_ready(&logical, &path, &target, &plan, None),
+            InputRun::Applied,
+            "the second input after the stop"
+        );
+        assert_eq!(rig.sends().len(), sends + 4);
+        wait.with(|budget| budget.set(None));
+        tui_prompt_dedupe::clear_tmux_runtime_binding(&logical);
     }
 }
