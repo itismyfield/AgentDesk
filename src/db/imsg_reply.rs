@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use sqlx::{FromRow, PgPool, Row};
+use sqlx::{FromRow, PgExecutor, PgPool, Row};
 use uuid::Uuid;
 
 #[derive(Debug, FromRow)]
@@ -190,7 +190,7 @@ pub async fn settle_admission(
              closed_at = CASE
                  WHEN $2 = 'refused' AND resolution = 'open' THEN NOW()
                  ELSE closed_at END
-         WHERE origin_id = $1 AND admission = 'admitting'",
+         WHERE origin_id = $1 AND admission = 'admitting' AND admission_result IS NULL",
     )
     .bind(origin_id)
     .bind(settlement.admission)
@@ -201,6 +201,110 @@ pub async fn settle_admission(
     .execute(pool)
     .await?;
     Ok(changed.rows_affected() == 1)
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct DeliveryAuditEntry {
+    pub entity_type: String,
+    pub entity_id: String,
+    pub actor: String,
+    pub detail: Value,
+}
+
+impl DeliveryAuditEntry {
+    pub async fn insert<'e>(&self, executor: impl PgExecutor<'e>) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO audit_logs (entity_type, entity_id, action, actor, detail)
+             VALUES ($1, $2, 'inject', $3, $4) RETURNING id",
+        )
+        .bind(&self.entity_type)
+        .bind(&self.entity_id)
+        .bind(&self.actor)
+        .bind(&self.detail)
+        .fetch_one(executor)
+        .await?;
+        Ok(())
+    }
+
+    /// A deferred originless audit can be flushed by several requests or after a lost commit reply.
+    pub async fn insert_once(&self, pool: &PgPool, id: Uuid) -> Result<(), sqlx::Error> {
+        let mut tx = lock_audit_id(pool, id).await?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM audit_logs
+             WHERE entity_type = $1 AND entity_id = $2 AND action = 'inject'
+               AND detail->>'audit_id' = $3::uuid::text)",
+        )
+        .bind(&self.entity_type)
+        .bind(&self.entity_id)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !exists {
+            self.insert(&mut *tx).await?;
+        }
+        tx.commit().await
+    }
+}
+
+/// Serialize immediate attempts and receipt replays for the same audit.
+pub async fn lock_audit_id(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 8646))")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
+/// Persist the completed backend result before attempting its audit. The origin remains reserved.
+pub async fn stage_audited_admission(
+    pool: &PgPool,
+    origin_id: &str,
+    pending: &Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE imsg_reply_obligations SET admission_result = $2
+         WHERE origin_id = $1 AND admission = 'admitting'
+           AND (admission_result IS NULL OR admission_result = $2)
+         RETURNING origin_id",
+    )
+    .bind(origin_id)
+    .bind(pending)
+    .fetch_one(pool)
+    .await?;
+    Ok(())
+}
+
+/// Only the transaction that changes the reserved row can insert its audit entry.
+pub async fn settle_audited_admission(
+    pool: &PgPool,
+    origin_id: &str,
+    pending: &Value,
+) -> Result<bool, sqlx::Error> {
+    let audit: DeliveryAuditEntry = serde_json::from_value(pending["pending_audit"].clone())
+        .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
+    let mut tx = pool.begin().await?;
+    let changed = sqlx::query(
+        "UPDATE imsg_reply_obligations SET admission = 'admitted',
+             admission_result = $2::jsonb->'response', admission_kind = $2::jsonb->>'kind',
+             delivery_confirmed = TRUE,
+             admitted_turn_id = COALESCE($2::jsonb->>'turn_id', admitted_turn_id)
+         WHERE origin_id = $1 AND admission = 'admitting'
+           AND (admission_result IS NULL OR admission_result = $2)",
+    )
+    .bind(origin_id)
+    .bind(pending)
+    .execute(&mut *tx)
+    .await?;
+    if changed.rows_affected() == 0 {
+        return Ok(false);
+    }
+    audit.insert(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Before a start or busy paste: the delivering admission names its episode candidate, once.
