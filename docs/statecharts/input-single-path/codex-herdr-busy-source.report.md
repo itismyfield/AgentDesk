@@ -21,7 +21,7 @@ clear 뒤 바쁜 턴에 들어온 사람 입력은 다음 둘 중 하나로 끝�
 | `Prove`: binding=Current, Herdr bound | `tui_prompt_relay/herdr_source.rs:211-224`, `runtime_binding/codex_hook.rs:303-` | 새 hook이 원천을 발행한다. attach는 live binding이 새 Source와 같을 때만 admit하고 Bound로 만든다. |
 | `HerdrGate` (not Bound → refused) | `owner_input.rs:82-140`(`read_as`, `:94`), `queue_io/input_owner/claude_handoff.rs:549-566`(`bound_herdr`), `owner_input.rs:442-444` | Pending 행은 Absent → `busy_turn_unobserved`. |
 | `Request` | `owner_input/busy_source.rs`(`live_source`, `bound_codex_herdr`) | Now = 행 경로. FixHerdr(D1) = Herdr+Bound+CodexTui binding(경로·native)이면 binding, 아니면 행. FixAnyHost = 브리프 원안(호스트 무관 binding 먼저). |
-| `Submit` | `owner_input.rs:1696-1703`(CodexBusy\|CodexHerdrBusy `read_turn`) | 빈 경로는 `NotSent("busy_turn: transcript unavailable")`다. |
+| `Submit` | `owner_input.rs`(`run`, CodexBusy\|CodexHerdrBusy `read_turn`) | 빈 경로는 `NotSent("busy_turn: transcript unavailable")`다. |
 | `knownBusy` | `owner_input.rs:250-288`(`has_active_turn` → `hand_busy`) | running turn이 없으면 바쁜 경로에 오지 않는다. |
 
 입력은 clear 창(`window`, 새 pane 생존 + 옛 binding 잔존) 안에서도, proof 뒤(`proven`)에도 올 수 있다. Select는 그 시점의 상태를 읽는다. 모든 local 행동에 weak fairness를 둔다. native 턴은 끝나지 않으므로, 진행성 GREEN은 턴 종료를 기다리지 않는 경로가 있다는 뜻이다.

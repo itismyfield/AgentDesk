@@ -45,7 +45,7 @@
 | `leases`, `Acquire`, `Overwrites` | `migrations/postgres/0126_execution_capacity.sql:2-8`(PK instance·provider·channel), `src/services/cluster/execution_capacity/store.rs:3-49`(일반 INSERT, nonce로 renew), `src/services/cluster/execution_capacity.rs:123-202`(renew 실패 → provider 취소), `owner_input.rs:1493-1515`(Idle 경로만 획득, busy는 "이미 잡은 턴에 씀") | 채널 실행 lease |
 | `RequireTranscriptBeforePaste` | `src/services/claude_tui/busy_inject.rs:571-581`(transcript metadata를 못 읽으면 `TranscriptUnavailable`), `owner_input.rs:114-137,1275-1280`(V2 `pre_source`) | 새 세션에는 transcript가 없다 |
 | `AcceptedStillExpires` | `src/services/turn_orchestrator/queued_head/v2/attempt.rs:107,161`(`confirmation_deadline_ms` 30초) | 수락 뒤 기한 |
-| `blocker` | `queue_io/input_owner/ingress.rs:99-115,192-198`, `claude_tui/composer_lock.rs:116`, `codex_tui/busy_inject/screen.rs:75-99`, `claude_tui/input/preparation_hold.rs:112`, `owner_input.rs:1752` | 초안·모달(Tab 뜻 미확인 화면 포함)·세션 없음·첨부·composer 미준비·복구 전 |
+| `blocker` | `queue_io/input_owner/ingress.rs:99-115,192-198`, `claude_tui/composer_lock.rs:116`, `codex_tui/busy_inject/screen.rs:75-99`, `claude_tui/input/preparation_hold.rs:112`, `owner_input.rs`(`draft_notice`) | 초안·모달(Tab 뜻 미확인 화면 포함)·세션 없음·첨부·composer 미준비·복구 전 |
 
 변수:
 - B의 상태: `a`, `screen`, `token`, `b`, `keys`, `aReplies`/`bReplies`, `wake`, `blocker`
