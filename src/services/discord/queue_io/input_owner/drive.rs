@@ -175,7 +175,6 @@ async fn run(lane: Arc<Lane>) {
         let drive = lane.request().as_ref().unwrap().drive.clone();
         run_actor(&lane, drive.clone()).await;
         lane.passing.store(false, Ordering::Relaxed);
-        super::held_watch::discard_inactive(&drive);
         hold_once::record(drive.channel, None);
         let mut slot = lane.request();
         let request = slot.as_ref().unwrap();
@@ -258,7 +257,7 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             })
         };
         let Some((latest, wake, arm)) = request else {
-            super::held_watch::discard_except(&drive, None);
+            super::held_watch::discard(&drive, super::held_watch::Verdict::End);
             if let Some(work) = pass {
                 work.await;
             }
@@ -277,6 +276,18 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
         let notices = staged(&drive) && drive.notice.is_some();
         let mut state = super::recovery::drive_state(&drive.mailbox, notices).await;
         let source = state.as_ref().map(|state| state.source);
+        if pass.is_none() && source.is_none() {
+            use super::held_watch::{self, Verdict};
+            let expired = if let Some((message, generation)) = recheck.source {
+                held_watch::readiness_refused(&drive, message, Some(generation)).await
+            } else {
+                false
+            };
+            held_watch::discard(&drive, if expired { Verdict::Wake } else { Verdict::End });
+            if expired {
+                next_pass = next_pass.max(Some(Pass::Due));
+            }
+        }
         if pass.is_none() && recheck.source != source {
             let current_hold = held
                 .as_ref()

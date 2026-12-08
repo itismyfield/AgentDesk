@@ -680,9 +680,17 @@ impl Owner {
         self.front_grant.is_some() || self.front_claim.is_some()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     pub fn last_grant_number_for_test(&self) -> u64 {
         self.grant_number
+    }
+
+    #[cfg(unix)]
+    pub fn readiness_refused(&self, message: u64, generation: Option<u64>) -> bool {
+        self.snapshot.refused_fronts.iter().any(|refused| {
+            let id = &refused.input.identity;
+            id.primary == message && generation.is_none_or(|queued| queued == id.queued_generation)
+        })
     }
 
     /// Withdraws that right; only taking or replacing the queue front itself does.

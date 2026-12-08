@@ -114,8 +114,24 @@ pub fn watch_observed(
     message: u64,
 ) -> (u64, tokio::sync::oneshot::Receiver<Observation>) {
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    watches().entry(drive.channel).or_default().completion = Some(sender);
-    let generation = start(drive, message, None, false);
+    let mut all = watches();
+    let watch = all.entry(drive.channel).or_default();
+    watch.completion = Some(sender);
+    let generation = start_watch(drive.clone(), watch, message, None, false);
+    if generation == 0 {
+        tokio::spawn(async move {
+            if readiness_refused(&drive, message, None).await {
+                let mut all = watches();
+                if all
+                    .get(&drive.channel)
+                    .is_some_and(|watch| watch.generation == 0 && watch.armed.is_none())
+                    && let Some(mut watch) = all.remove(&drive.channel)
+                {
+                    watch.complete(message, None, Verdict::Wake);
+                }
+            }
+        });
+    }
     (generation, receiver)
 }
 
@@ -191,49 +207,71 @@ fn next_generation() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-// A live watch still gets its final observation when the front has left.
-pub(super) fn discard_inactive(drive: &Drive) {
-    let mut all = watches();
-    if all.get(&drive.channel).is_some_and(|watch| {
-        watch.runner.is_none()
-            && watch
-                .actor
+pub(super) async fn readiness_refused(
+    drive: &Drive,
+    message: u64,
+    generation: Option<u64>,
+) -> bool {
+    drive
+        .mailbox
+        .v2_request(move |slot| {
+            Ok(slot
                 .as_ref()
-                .is_none_or(|actor| actor.same_actor(&drive.mailbox))
-    }) {
-        all.remove(&drive.channel);
-    }
+                .is_some_and(|owner| owner.readiness_refused(message, generation)))
+        })
+        .await
+        .unwrap_or(false)
 }
 
-pub(super) fn discard_except(drive: &Drive, message: Option<u64>) {
+fn take_watch(drive: &Drive) -> Option<Watch> {
     let mut all = watches();
     if all.get(&drive.channel).is_some_and(|watch| {
         watch
             .actor
             .as_ref()
-            .map_or(message.is_none(), |actor| actor.same_actor(&drive.mailbox))
-            && Some(watch.message) != message
+            .is_none_or(|actor| actor.same_actor(&drive.mailbox))
     }) && let Some(mut watch) = all.remove(&drive.channel)
     {
-        watch.finish_stats(drive.channel, "front_left");
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(completion) = watch.completion.take() {
-            let _ = completion.send(Observation {
-                generation: watch.generation,
-                message: watch.message,
-                read: None,
-                verdict: Verdict::End,
-            });
-        }
         if let Some((_, task)) = watch.runner.take() {
             task.abort();
+        }
+        return Some(watch);
+    }
+    None
+}
+
+pub(super) fn discard(drive: &Drive, verdict: Verdict) {
+    if let Some(mut watch) = take_watch(drive) {
+        watch.finish_stats(
+            drive.channel,
+            if verdict == Verdict::Wake {
+                "wake"
+            } else {
+                "front_left"
+            },
+        );
+        #[cfg(any(test, feature = "test-support"))]
+        watch.complete(watch.message, None, verdict);
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Watch {
+    fn complete(&mut self, message: u64, read: Option<Screen>, verdict: Verdict) {
+        if let Some(completion) = self.completion.take() {
+            let _ = completion.send(Observation {
+                generation: self.generation,
+                message,
+                read,
+                verdict,
+            });
         }
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn discard_for_test(drive: &Drive) {
-    discard_except(drive, None);
+    discard(drive, Verdict::End);
 }
 
 /// Watches the pane that held `message` until its screen would submit, then wakes the drive once.
@@ -255,6 +293,16 @@ fn start(drive: Arc<Drive>, message: u64, queued_generation: Option<u64>, same_h
     let Some(watch) = all.get_mut(&drive.channel) else {
         return 0;
     };
+    start_watch(drive, watch, message, queued_generation, same_hold)
+}
+
+fn start_watch(
+    drive: Arc<Drive>,
+    watch: &mut Watch,
+    message: u64,
+    queued_generation: Option<u64>,
+    same_hold: bool,
+) -> u64 {
     if drive.mailbox.is_closed() || drive.mailbox.recovery_done().is_retired() {
         return 0;
     }
@@ -304,11 +352,11 @@ fn start(drive: Arc<Drive>, message: u64, queued_generation: Option<u64>, same_h
 async fn run_watch(drive: Arc<Drive>, runner: u64) {
     let channel = drive.channel;
     let mut last = None;
-    loop {
+    let drive_owned = loop {
         tokio::select! {
             _ = tokio::time::sleep(LOOK) => {}
             _ = drive.mailbox.recovery_done().wait_for_retirement() => {
-                discard_except(&drive, None);
+                discard(&drive, Verdict::End);
                 return;
             }
         }
@@ -379,19 +427,36 @@ async fn run_watch(drive: Arc<Drive>, runner: u64) {
             }
             Verdict::End | Verdict::Wake => {
                 let waking = look == Verdict::Wake;
+                let drive_owned = watch.queued_generation.is_some();
                 watch.spare = None;
                 watch.finish_stats(channel, if waking { "wake" } else { "end" });
                 watch.runner = None;
                 if watch.armed.is_none() {
                     all.remove(&channel);
                 }
-                drop(all);
                 if waking {
-                    wake(drive);
+                    break drive_owned;
                 }
                 return;
             }
         }
+    };
+    if drive_owned {
+        let mailbox = drive.mailbox.clone();
+        let _ = mailbox
+            .v2_request(move |slot| {
+                if slot
+                    .as_ref()
+                    .and_then(|owner| owner.drive_state(false))
+                    .is_some()
+                {
+                    wake(drive);
+                }
+                Ok(())
+            })
+            .await;
+    } else {
+        wake(drive);
     }
 }
 
