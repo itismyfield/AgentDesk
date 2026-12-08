@@ -629,15 +629,15 @@ mod tests {
                 .unwrap()
                 .reached_model
         );
-
-        // A log replaced after the baseline is not this prompt's.
-        let elsewhere = tempfile::tempdir_in(profile.path()).unwrap();
-        std::fs::rename(steps_log(elsewhere.path(), 0..=11), &path).unwrap();
-        assert_eq!(read_prompt_step(&baseline, None), None);
         assert_eq!(prompt_baseline(profile.path(), "../s-1"), None);
 
         #[cfg(unix)]
         {
+            // A log replaced after the baseline is not this prompt's; only unix has its inode.
+            let elsewhere = tempfile::tempdir_in(profile.path()).unwrap();
+            std::fs::rename(steps_log(elsewhere.path(), 0..=11), &path).unwrap();
+            assert_eq!(read_prompt_step(&baseline, None), None);
+
             // No log at the start, then `conversations` swapped for a link to another profile's log.
             let fresh = tempfile::tempdir().unwrap();
             std::fs::create_dir_all(fresh.path().join("antigravity-acp/conversations")).unwrap();

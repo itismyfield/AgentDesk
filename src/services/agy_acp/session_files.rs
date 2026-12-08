@@ -342,7 +342,11 @@ mod tests {
         let uri = url::Url::from_file_path(cwd.path()).unwrap().to_string();
         let ours = ownership_blob(&uri);
         // An empty database, an empty table or two rows prove nothing.
-        for rows in [None, Some(&[][..]), Some(&[ours.clone(), ours.clone()][..])] {
+        let large = vec![0; MAX_METADATA_BLOB_BYTES + 1];
+        for rows in [None, Some(&[][..]), Some(&[ours.clone(), ours.clone()][..])]
+            .into_iter()
+            .chain([Some(&[ours.clone(), large][..])])
+        {
             let (profile, db) = profile_with(None, rows);
             assert!(!remove_session_files(profile.path(), Some(SESSION), cwd.path()).unwrap());
             assert!(db.exists());
@@ -367,8 +371,9 @@ mod tests {
         );
         assert_eq!(decode_trajectory_ownership(&ours[..ours.len() - 1]), None);
         // An encoded separator is refused, not decoded into the cwd.
-        let (head, tail) = path.rsplit_once('/').unwrap();
-        let encoded = ownership_blob(&format!("file://{head}%2F{tail}"));
+        let (head, tail) = uri.rsplit_once('/').unwrap();
+        let separator = if cfg!(windows) { "%5C" } else { "%2F" };
+        let encoded = ownership_blob(&format!("{head}{separator}{tail}"));
         assert_eq!(database_workspace_paths(SESSION, &encoded), None);
         let (profile, db) = profile_with(None, Some(&[encoded]));
         assert!(!remove_session_files(profile.path(), Some(SESSION), cwd.path()).unwrap());
@@ -388,5 +393,28 @@ mod tests {
         assert!(remove_session_files(&profile, Some(SESSION), cwd.path()).unwrap());
         assert!(!db.exists());
         assert!(!db.with_extension("db-wal").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_profile_directories_are_never_followed() {
+        let cwd = tempfile::tempdir().unwrap();
+        let owned = Some(cwd.path().to_str().unwrap());
+        let outside = tempfile::tempdir().unwrap();
+        let db = profile_at(outside.path(), owned, None);
+        let foreign = outside.path().join("antigravity-acp");
+        let (profile, _) = profile_with(owned, None);
+        let acp = profile.path().join("antigravity-acp");
+        let link = |dir: &str| {
+            std::fs::remove_dir_all(acp.join(dir)).unwrap();
+            std::os::unix::fs::symlink(foreign.join(dir), acp.join(dir)).unwrap();
+        };
+        link("brain");
+        link("annotations");
+        assert!(remove_session_files(profile.path(), Some(SESSION), cwd.path()).unwrap());
+        link("conversations");
+        assert!(!remove_session_files(profile.path(), Some(SESSION), cwd.path()).unwrap());
+        assert!(db.exists() && foreign.join("brain").join(SESSION).exists());
+        assert!(foreign.join("annotations").join(format!("{SESSION}.pbtxt")).exists());
     }
 }
