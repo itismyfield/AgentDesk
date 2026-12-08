@@ -260,7 +260,7 @@ impl BusyObservation {
         Box::new(move || {
             if context
                 .as_ref()
-                .is_some_and(|context| context.bound_source().is_some() || context.cleared())
+                .is_some_and(|context| context.cleared() || context.bound_source().is_some())
             {
                 Screen::Ready
             } else {

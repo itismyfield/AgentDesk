@@ -561,6 +561,7 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
             )
             .await;
         inflight::save_inflight_state(&row).unwrap();
+        std::fs::rename(started.path.with_extension("unavailable"), &started.path).unwrap();
         assert_eq!(intake.mailbox.has_active_turn().await, Ok(true));
         assert!(
             inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL)
@@ -607,6 +608,15 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
             CHANNEL
         ));
         // The same watch, without another queue wake, now admits the exact front.
+        let (_, observed) = crate::services::discord::queue_io::input_owner::held_watch::watch_observed(
+            drive.clone(), original.message_id,
+        );
+        let read = crate::test_support::wait::await_within(observed, LIMIT).await.unwrap();
+        assert_eq!(
+            read.verdict,
+            crate::services::discord::queue_io::input_owner::held_watch::Verdict::Wake,
+            "the first read after unwind must wake the front: {:?}", read.read
+        );
         retried
             .recv_timeout(LIMIT)
             .expect("own unwind releases the pending source wake");
