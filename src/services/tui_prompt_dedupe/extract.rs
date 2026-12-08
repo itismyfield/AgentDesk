@@ -1,6 +1,5 @@
 use super::observation::PromptObservationEffect;
 use super::*;
-use crate::services::discord::response_sanitizer::starts_with_xmlish_tag;
 use crate::services::tui_input::human_frame;
 
 pub fn extract_prompt_from_hook_payload(payload: &Value) -> Option<String> {
@@ -381,6 +380,16 @@ fn strip_leading_user_author_prefix(text: &str) -> Option<&str> {
     let rest = text.strip_prefix("[User: ")?;
     let close = rest.find(']')?;
     Some(rest[close + 1..].trim_start())
+}
+
+pub(in crate::services) fn starts_with_xmlish_tag(text: &str, tag: &str) -> bool {
+    let Some(rest) = text.strip_prefix('<') else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix(tag) else {
+        return false;
+    };
+    rest.starts_with('>') || rest.chars().next().is_some_and(char::is_whitespace)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

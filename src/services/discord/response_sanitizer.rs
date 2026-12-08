@@ -3,15 +3,7 @@
 #[path = "subagent_notification_card.rs"]
 pub mod subagent_notification_card;
 
-pub(in crate::services) fn starts_with_xmlish_tag(text: &str, tag: &str) -> bool {
-    let Some(rest) = text.strip_prefix('<') else {
-        return false;
-    };
-    let Some(rest) = rest.strip_prefix(tag) else {
-        return false;
-    };
-    rest.starts_with('>') || rest.chars().next().is_some_and(char::is_whitespace)
-}
+pub(in crate::services) use crate::services::tui_prompt_dedupe::starts_with_xmlish_tag;
 
 const TUI_IDLE_RESPONSE_CHROME_PREFIXES: &[&str] = &[
     "No response requested.",
