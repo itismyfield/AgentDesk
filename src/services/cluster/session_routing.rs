@@ -40,7 +40,10 @@ pub(crate) fn cluster_capabilities_with_worker_api(config: &ClusterConfig) -> Va
 }
 
 pub(crate) fn node_capabilities(config: &crate::config::Config) -> Value {
-    cluster_capabilities_with_worker_api(&config.cluster)
+    let mut capabilities = cluster_capabilities_with_worker_api(&config.cluster);
+    capabilities["cluster_heartbeat_interval_secs"] =
+        config.cluster.heartbeat_interval_secs.max(1).into();
+    capabilities
 }
 
 pub(crate) fn worker_api_base_url_from_capabilities(capabilities: &Value) -> Option<String> {

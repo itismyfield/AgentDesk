@@ -302,8 +302,7 @@ pub(crate) async fn run(
         None
     };
     if let Some(pool) = pg_pool.as_ref() {
-        // Lets cancel-tombstone helpers with no pool argument still persist tombstones
-        // across dcserver restarts.
+        // Persist cancel tombstones across restarts even for callers without a pool.
         crate::db::cancel_tombstones::set_global_pool(pool.clone());
     }
     crate::services::observability::init_observability(pg_pool.clone());
@@ -324,6 +323,7 @@ pub(crate) async fn run(
         &config,
         pg_pool.clone(),
         crate::services::dispatches::cluster_hooks::HOOKS,
+        worker_registry::wait_for_leader_workers,
     )
     .await;
     let cluster_instance_id = cluster_runtime.instance_id().to_string();
