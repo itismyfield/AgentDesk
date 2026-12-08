@@ -41,6 +41,7 @@ class Turn:
     timed_out: bool = False
     guid: str = None
     acp: list = None
+    after: str = None
 
     def observe(self, row, now):
         """Fold one provider-authored row; an edit of the same ID replaces its body."""

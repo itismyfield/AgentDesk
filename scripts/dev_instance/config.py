@@ -222,7 +222,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "auth": {
                 "allowed_channel_ids": ids,
                 "allowed_bot_ids": [int(profile["bots"]["driver"])],
-                "allowed_user_ids": [],
+                "allowed_user_ids": [int(profile["human_user"])] if "human_user" in profile else [],
                 "allow_all_users": False,
             },
         }

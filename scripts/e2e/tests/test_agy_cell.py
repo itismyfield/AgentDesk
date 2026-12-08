@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import plistlib
 import signal
 import threading
 from pathlib import Path
@@ -294,46 +295,80 @@ def acp_spool(root, run, name, ingress="imessage_http"):
         {"kind": "done", "data": {}})) + "\n")
 
 
+def imessage_message_id(channel, guid):
+    """The input message id the server assigns an iMessage-origin deliver (`input_owner/origin.rs`)."""
+    digest = hashlib.sha256(b"imessage-input:" + int(channel).to_bytes(8, "big") + guid.encode()).digest()
+    return str(int.from_bytes(digest[:8], "big") | (1 << 63))
+
+
+# `/api/health/detail` rows as `writer_readiness.rs` publishes them today: Claude and Codex writers only.
+TODAY_DETAIL = {"tui_o_writer_readiness": [{"provider": "claude", "channel_id": "900001", "accepts": True}]}
+READY_DETAIL = {"tui_o_writer_readiness": [{"provider": "antigravity", "channel_id": CHANNEL, "accepts": True}]}
+
+
+class AcpServer(Cell):
+    """The instance side of an agy-acp run: health detail, deliver replies and leases keyed by the server's ids."""
+
+    def __init__(self, detail, replies=good):
+        super().__init__(replies)
+        self.detail, self.delivered = detail, []
+        self.send_announce = mock.Mock(side_effect=AssertionError("no bot input on the ACP cell"))
+
+    def deliver(self, base, agent, text, author, guid, deadline):
+        self.delivered.append((agent, author, guid))
+        message = imessage_message_id(CHANNEL, guid)
+        self.inputs.append((message, self.now, text))
+        return {"ok": True, "delivery": "started", "turn_id": f"discord:{CHANNEL}:{message}", "channel_id": CHANNEL}
+
+    def channel_messages(self, channel, after):
+        # Listing starts at the pre-send anchor; the replies belong to the latest input.
+        index, (input_id, sent, prompt) = len(self.inputs) - 1, self.inputs[-1]
+        return [{"id": str(int(after) + offset), "channel_id": channel, "author": {"id": BOT}, "content": content}
+                for delay, offset, content in self.replies(index, prompt) if self.now >= sent + delay]
+
+    def local(self, url, deadline):
+        return self.detail if url.endswith("/api/health/detail") else super().local(url, deadline)
+
+
 class AcpCell(unittest.TestCase):
-    """agy-acp inputs: human `/turn/deliver` only, judged on the ACP spool, bounded by the granted time."""
+    """agy-acp inputs: readiness-gated human `/turn/deliver` only, judged on the ACP spool, bounded by the granted time."""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = temporary.name
-        manifest = {**MANIFEST, "root": self.root, "profile": {**MANIFEST["profile"], "name": "agy-acp"}}
-        self.admitted = Admission(manifest, ADMITTED.run, ADMITTED.observed)
-        self.cell, self.delivered = Cell(good), []
-        self.cell.send_announce = mock.Mock(side_effect=AssertionError("no bot input on the ACP cell"))
+        profile = {**MANIFEST["profile"], "name": "agy-acp", "human_user": "42"}
+        self.admitted = Admission({**MANIFEST, "root": self.root, "profile": profile}, ADMITTED.run, ADMITTED.observed)
 
-    def run_acp(self, **options):
-        cell = self.cell
+    def run_acp(self, server, **options):
+        return scenario.run_e65(self.admitted, server, scenario.load_spec(), local=server.local, clock=server.clock,
+                                sleep=server.sleep, run_id="r1", acp={"agent": "antigravity", "author": "42"},
+                                send=server.deliver, **options)
 
-        def send(base, agent, text, author, guid, deadline):
-            self.delivered.append((agent, author, guid))
-            cell.inputs.append((str(1000 * (len(cell.inputs) + 1)), cell.now, text))
-
-        with mock.patch.object(scenario, "snowflake_at", lambda _now: str(1000 * (len(cell.inputs) + 1))):
-            return scenario.run_e65(self.admitted, cell, scenario.load_spec(), local=cell.local, clock=cell.clock,
-                                    sleep=cell.sleep, run_id="r1", acp={"agent": "antigravity", "author": "42"},
-                                    send=send, **options)
-
-    def test_acp_inputs_use_turn_deliver_and_pass_only_with_the_acp_spool(self):
-        missing = self.run_acp()
-        self.assertEqual((missing["status"], self.cell.send_announce.call_count), ("FAIL", 0))
+    def test_acp_inputs_wait_for_a_ready_writer_use_server_turn_ids_and_need_the_acp_spool(self):
+        today = AcpServer(TODAY_DETAIL)
+        unready = self.run_acp(today)
+        self.assertEqual((unready["status"], unready["transmissions"], today.delivered),
+                         ("UNEVALUABLE(precondition)", 0, []))
+        self.assertEqual(unready["reasons"], {"preflight": ["acp_writer_unready"]})
+        missing = self.run_acp(server := AcpServer(READY_DETAIL))
         self.assertIn("acp_evidence_missing", missing["reasons"]["T1"])
-        self.assertEqual(self.delivered[0], ("antigravity", "42", "agy-e2e-r1-T1"))
+        self.assertNotIn("turn_identity_unobserved", missing["reasons"]["T1"])
+        self.assertEqual(server.delivered[0], ("antigravity", "42", "agy-e2e-r1-T1"))
         for name in ("T1", "L", "T2"):
             acp_spool(self.root, "r1", name, ingress="discord_foreground")
-        self.cell, self.delivered = Cell(good), []
-        self.assertIn("acp_evidence_missing", self.run_acp()["reasons"]["T1"])
+        self.assertIn("acp_evidence_missing", self.run_acp(AcpServer(READY_DETAIL))["reasons"]["T1"])
         for name in ("T1", "L", "T2"):
             acp_spool(self.root, "r1", name)
-        self.cell = Cell(good)
-        passed = self.run_acp()
+        passed = self.run_acp(server := AcpServer(READY_DETAIL))
         self.assertEqual((passed["status"], passed["output_path"], passed["transmissions"]), ("PASS", "acp", 3))
+        self.assertEqual(passed["inputs"]["T1"], imessage_message_id(CHANNEL, "agy-e2e-r1-T1"))
+        self.assertEqual(server.send_announce.call_count, 0)
+        # The author is the profile's human user; a profile without one sends nothing.
         factory = mock.Mock()
-        with mock.patch.object(scenario, "admit", return_value=self.admitted):
+        nameless = Admission({**self.admitted.manifest, "profile": {**self.admitted.manifest["profile"], "human_user": None}},
+                             ADMITTED.run, ADMITTED.observed)
+        with mock.patch.object(scenario, "admit", return_value=nameless):
             refused = scenario.execute(Path("/b"), "inst", scenario.load_spec(), profiles=("agy-acp",), rest_factory=factory)
         self.assertEqual((refused["status"], refused["transmissions"]), ("UNEVALUABLE(precondition)", 0))
         factory.assert_not_called()
@@ -341,8 +376,8 @@ class AcpCell(unittest.TestCase):
     def test_no_input_is_posted_once_the_granted_time_is_spent(self):
         for name in ("T1", "L", "T2"):
             acp_spool(self.root, "r1", name)
-        result = self.run_acp(budget_until=3.0)
-        self.assertEqual((result["status"], result["transmissions"], len(self.delivered)), ("FAIL", 1, 1))
+        result = self.run_acp(server := AcpServer(READY_DETAIL), budget_until=3.0)
+        self.assertEqual((result["status"], result["transmissions"], len(server.delivered)), ("FAIL", 1, 1))
         self.assertIn("budget_exhausted", result["reasons"]["scenario"])
 
 
@@ -512,19 +547,42 @@ class AgyRotation(CellFixture):
         self.assertIn('"status": "SUBMITTED"', done.stdout)
         plist = (self.root / "Library/LaunchAgents/com.agentdesk.e2e-continuous-agy.plist").read_text()
         self.assertIn(f"<string>{self.config}</string>", plist)
+        # `ensure` builds with cargo from this PATH, and launchd gives no login shell to find it.
+        self.assertEqual(plistlib.loads(plist.encode())["EnvironmentVariables"]["PATH"].split(":")[0],
+                         f"{self.root}/.cargo/bin")
         self.assertIn("bootstrap", (self.root / "launchctl.log").read_text())
         ticked = driver.tick(self.config, 100, run_request=self.deploys, clock=lambda: 100)
         self.assertEqual((ticked["deploy"]["status"], ticked["scheduled"]["status"]), ("PASS", "UNEVALUABLE"))
         self.assertEqual(self.calls()[0]["argv"][:4], ["--scenario", "E-66", "--cell", "agy-acp"])
         self.assertTrue((self.root / "state/runner/summary.json").is_file())
 
-    def test_driver_hands_the_granted_time_to_the_scenario_from_its_first_input(self):
+    def test_preparation_and_start_up_spend_the_granted_time_before_any_input(self):
         (self.root / "profile").write_text('{"name": "agy-acp"}')
-        execute = mock.Mock(return_value={"status": "PASS", "transmissions": 0})
-        driver.run(self.config, HEAD, "r1", "agy-acp", idle=lambda _c: True, ensure=lambda *_a: "u1",
-                   live=lambda _c, uuid, _h, scenario_run: scenario_run(uuid), execute=execute,
-                   inherited=lambda: None, budget_s=240, clock=lambda: 1000.0)
-        self.assertEqual(execute.call_args.kwargs["budget_until"], 1240.0)
+        clock, granted = [1000.0], {}
+
+        def ensure(*_args):
+            clock[0] += 200  # Building or checking the instance for this head.
+            return "u1"
+
+        def live(_config, uuid, _head, scenario_run):
+            clock[0] += 100  # `up` until the verified run is live.
+            return scenario_run(uuid)
+
+        def execute(_base, _uuid, _spec, profiles, budget_until, **_older):
+            granted["until"] = budget_until
+            server = AcpServer(READY_DETAIL)
+            server.now = clock[0]
+            admitted = Admission({**MANIFEST, "root": str(self.root), "profile": {**MANIFEST["profile"], "name": "agy-acp"}},
+                                 ADMITTED.run, ADMITTED.observed)
+            result = scenario.run_e65(admitted, server, scenario.load_spec(), local=server.local, clock=server.clock,
+                                      sleep=server.sleep, run_id="r1", acp={"agent": "antigravity", "author": "42"},
+                                      send=server.deliver, budget_until=budget_until)
+            granted["delivered"] = server.delivered
+            return result
+
+        result = driver.run(self.config, HEAD, "r1", "agy-acp", idle=lambda _c: True, ensure=ensure, live=live,
+                            execute=execute, inherited=lambda: None, budget_s=240, clock=lambda: clock[0])
+        self.assertEqual((granted["until"], granted["delivered"], result["transmissions"]), (1240.0, [], 0))
 
     def test_e66_reserves_and_schedules_from_its_own_start_after_a_slow_deploy_drain(self):
         self.runner["budget"]["agy"]["rolling_requests"] = 2
@@ -610,6 +668,28 @@ class AgyRotation(CellFixture):
         self.deploys.assert_not_called()
         self.assertEqual(read_json(self.root / "state/requests.json", {}), {"deploy-1": "FAIL(FAIL)"})
 
+    def test_a_live_record_left_by_an_earlier_run_is_not_this_runs_start(self):
+        binary = self.root / "worktree/target/debug/agentdesk"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"bin")
+        (self.root / "admission").write_text('{"kind": "admission"}')
+        record = self.root / ".adk/dev/instances/u1/runtime/instance-run.json"
+        # What `up` leaves after a clean stop: verified, no longer live, the old nonce.
+        write_json(record, {"verified": True, "live_ready": False, "nonce": "old", "pid": 4242})
+        child = ("import json, sys, time; sys.stdin.readline(); mode, path = sys.argv[1], sys.argv[2]\n"
+                 "if mode == 'busy':\n print(json.dumps({'status': 'DEFERRED_BUSY'})); sys.exit(5)\n"
+                 "open(path, 'w').write(json.dumps({'verified': True, 'live_ready': True, 'nonce': 'new', 'pid': 7}))\n"
+                 "time.sleep(30)")
+        config = instance.load_config(self.config)
+        for mode, expected in (("busy", {"status": "DEFERRED_BUSY", "transmissions": 0}), ("live", {"status": "PASS"})):
+            scenario_run = mock.Mock(return_value={"status": "PASS"})
+            with self.subTest(mode=mode), mock.patch.object(Path, "home", return_value=self.root):
+                result = instance.live_run(config, "u1", HEAD, scenario_run, sleep=lambda _s: threading.Event().wait(0.05),
+                                           popen=lambda _argv, **kw: subprocess.Popen(
+                                               [sys.executable, "-c", child, mode, str(record)], **kw))
+                self.assertEqual(result, expected)
+                self.assertEqual(scenario_run.call_count, mode == "live")
+
     def test_a_profile_switch_on_the_same_head_prepares_a_new_instance(self):
         replies = {"rev-parse": HEAD + "\n", "status": "", "prepare": '{"instance_id": "u1"}',
                    "validate": '{"status": "DECLARATION_VALID"}'}
@@ -635,8 +715,18 @@ class AgyRotation(CellFixture):
                 continuous_cli.main(["--config", str(self.runner_path), "inspect", "--head", HEAD])
             return out.getvalue().splitlines()[-1]
 
-        self.assertIn("live_24h=1 reason=none", inspect(200))
-        self.assertIn("live_24h=0 reason=NO_LIVE_E66_24H", inspect(100 + 86401))
+        self.assertIn("live_24h=1 reason=none functional=PASS:1 attempts=scheduled:1", inspect(200))
+        self.assertIn("live_24h=0 reason=NO_LIVE_E66_24H functional=none attempts=none", inspect(100 + 86401))
+        with mock.patch.object(sys, "argv", sys.argv):
+            out = io.StringIO()
+            with mock.patch("time.time", return_value=200), contextlib.redirect_stdout(out):
+                continuous_cli.main(["--config", str(self.runner_path), "inspect", "--head", "e" * 40])
+        self.assertIn("live_24h=0 reason=STALE_HEAD functional=none attempts=none", out.getvalue())
+        # A heartbeat while a deploy holds its lock has no observed head; it keeps the last result's head.
+        with open(self.root / "deploy.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.tick(300)
+        self.assertEqual(read_json(self.state / "status.json", {})["agy"]["head"], HEAD)
 
     def test_state_written_before_agy_cells_still_reads(self):
         pair = {"guild": "1", "parents": ["30", "20"], "bot_set": ["4"]}

@@ -52,7 +52,7 @@ def main(argv=None):
             # A manual run takes the same deploy-lock and input-lock gates as deploy and scheduled runs.
             config = instance.load_config(args.config)
             result = instance.guarded(config, lambda: scenario.execute(
-                base, args.instance, spec, profiles=scenario.AGY_PROFILES, author=config.get("deliver_author")))
+                base, args.instance, spec, profiles=scenario.AGY_PROFILES))
         else:
             config = instance.load_config(args.config)
             if args.command == "ensure":
@@ -64,8 +64,7 @@ def main(argv=None):
                     except (InstanceError, OSError, ValueError, KeyError):
                         return {"status": "INSTANCE_UNAVAILABLE", "transmissions": 0}
                     return instance.live_run(config, instance_id, request["deploy_sha"],
-                                             lambda uuid: scenario.execute(base, uuid, spec, profiles=scenario.AGY_PROFILES,
-                                                                           author=config.get("deliver_author")))
+                                             lambda uuid: scenario.execute(base, uuid, spec, profiles=scenario.AGY_PROFILES))
                 result = instance.drain(config, run_request)
     except (InstanceError, OSError, ValueError) as error:
         result = {"status": "REJECTED", "reason": type(error).__name__}

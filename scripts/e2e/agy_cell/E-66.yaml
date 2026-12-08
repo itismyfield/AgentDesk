@@ -6,7 +6,8 @@ cells: [agy-acp, agy-headless]
 isolation: required
 notes: |
   scripts/e2e/agy_cell 전용 명세다. 상시 runner가 12시간 due로 시험 instance(기본 agy-acp, agy-headless 호환)에서 돌린다.
-  Test-Announce 평문 입력, Test-Antigravity 본문 귀속. 판정은 scripts/e2e/agy_cell/judge.py.
+  agy-headless는 Test-Announce 평문 입력, agy-acp는 프로필 human_user 명의의 /turn/deliver 사람 입력(Antigravity writer 준비 확인 뒤)이며
+  본문은 Test-Antigravity 귀속, agy-acp는 턴마다 ACP spool을 증거로 요구한다. 판정은 scripts/e2e/agy_cell/judge.py.
   단언 키는 E-66/T1·E-66/L·E-66/T2·E-66/scenario이며, runner config의 required_assertions가 모두 요구한다.
   pending 항목은 아직 판정이 없어 단언 키를 내지 않는다(그 항목의 PASS를 만들지 않는다).
 pending: [stop_command, input_while_busy, restart_resume]

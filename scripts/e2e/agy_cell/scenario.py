@@ -1,14 +1,16 @@
 """E-65/E-66 on an admitted agy instance: inputs T1 → L → T2, observation, verdict.
 
 Nothing is sent before Driver admission; a busy or unreadable lease at the start sends nothing.
-An agy-acp instance takes its inputs as authenticated human `/turn/deliver` requests, never as
-Test-Announce bot posts (which take the non-ACP path), and each turn needs its ACP spool as evidence.
+An agy-acp instance takes its inputs as authenticated human `/turn/deliver` requests from the profile's
+`human_user`, never as Test-Announce bot posts (which take the non-ACP path). It sends nothing until the
+instance publishes a ready Antigravity writer for the test channel, and each turn needs its ACP spool.
 """
 import hashlib
 import json
 from pathlib import Path
 import time
 import urllib.error
+import urllib.request
 import uuid
 
 import yaml
@@ -67,6 +69,22 @@ def deliver(base, agent, text, author, guid, deadline):
     return value
 
 
+def acp_writer_ready(detail, channel):
+    """The instance's health detail lists an accepting Antigravity writer for this channel."""
+    rows = detail.get("tui_o_writer_readiness") if isinstance(detail, dict) else None
+    return isinstance(rows, list) and any(
+        isinstance(row, dict) and row.get("provider") == "antigravity" and row.get("channel_id") == str(channel)
+        and row.get("accepts") is True for row in rows)
+
+
+def turn_message(reply, channel):
+    """The server-issued input message id from a deliver reply's `discord:<channel>:<message>` turn id."""
+    parts = str(reply.get("turn_id") or "").split(":")
+    if len(parts) != 3 or parts[0] != "discord" or parts[1] != str(channel) or not parts[2].isdigit():
+        raise InstanceError("turn deliver reply has no turn identity for this channel")
+    return parts[2]
+
+
 def acp_records(root, channel, guid):
     """The ACP spool records of the turn this origin opened; [] when no ACP child took the input."""
     digest = hashlib.sha256(b"agentdesk:agy:imessage-http:v1\0" + guid.encode()).hexdigest()
@@ -93,18 +111,17 @@ def inflight_session(root, channel, input_id):
     return None
 
 
-def observe(turn, client, channel, bot, lease_url, root, *, last, deadline, local, clock, sleep, poll, seen=()):
+def observe(turn, client, channel, bot, lease_url, root, *, last, deadline, local, clock, sleep, poll):
     while True:
         now = clock()
-        for row in client.channel_messages(channel, turn.input_id):
+        for row in client.channel_messages(channel, turn.after or turn.input_id):
             if str(row.get("author", {}).get("id")) == bot:
                 turn.observe(row, now)
         try:
             lease = local(lease_url, deadline)
         except InstanceError:
             lease = "unreadable"
-        if isinstance(lease, dict) and (turn.guid is not None and lease.get("turn_nonce") not in seen
-                                        or str(lease.get("user_message_id")) == turn.input_id):
+        if isinstance(lease, dict) and str(lease.get("user_message_id")) == turn.input_id:
             turn.lease_turn, turn.idle_at = lease, None
         elif lease is None and turn.lease_turn is not None and turn.idle_at is None:
             turn.idle_at = now
@@ -140,6 +157,13 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
         return {**result, "status": "UNEVALUABLE(precondition)", "reasons": {"preflight": ["lease_unreadable"]}}
     if busy is not None:
         return {**result, "status": "UNEVALUABLE(precondition)", "reasons": {"preflight": ["channel_busy"]}}
+    if acp is not None:
+        try:
+            ready = acp_writer_ready(local(base + "/api/health/detail", clock() + spec["preflight_s"]), channel)
+        except InstanceError:
+            ready = False
+        if not ready:
+            return {**result, "status": "UNEVALUABLE(precondition)", "reasons": {"preflight": ["acp_writer_unready"]}}
     turns = []
     for index, step in enumerate(spec["turns"]):
         if turns and not turns[-1][1].terminal():
@@ -149,19 +173,19 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
             break
         expected = (judge.long_lines(run_id) if step["kind"] == "long"
                     else step["marker"].format(run=run_id))
-        text, guid = step["prompt"].format(run=run_id), None
+        text, guid, after_id = step["prompt"].format(run=run_id), None, None
+        result["transmissions"] += 1  # Counted before sending: a refused or unread reply may still have started a turn.
         if acp is None:
             input_id = client.send_announce(channel, text)
         else:
-            guid, input_id = f"agy-e2e-{run_id}-{step['name']}", snowflake_at(wall())
-            send(base, acp["agent"], text, acp["author"], guid, clock() + spec["preflight_s"])
-        result["transmissions"] += 1
+            guid, after_id = f"agy-e2e-{run_id}-{step['name']}", snowflake_at(wall())
+            input_id = turn_message(send(base, acp["agent"], text, acp["author"], guid, clock() + spec["preflight_s"]),
+                                    channel)
         result["inputs"][step["name"]] = input_id
-        turn = judge.Turn(step["kind"], expected, input_id, spec["footer_prefix"], guid=guid)
+        turn = judge.Turn(step["kind"], expected, input_id, spec["footer_prefix"], guid=guid, after=after_id)
         observe(turn, client, channel, bot, lease_url, root, last=index == len(spec["turns"]) - 1,
                 deadline=clock() + step["timeout_s"] + (judge.LATE_WINDOW_S if index == len(spec["turns"]) - 1 else 0),
-                local=local, clock=clock, sleep=sleep, poll=spec["poll_s"],
-                seen={t.lease_turn.get("turn_nonce") for _, t in turns if t.lease_turn})
+                local=local, clock=clock, sleep=sleep, poll=spec["poll_s"])
         turns.append((step["name"], turn))
         result.setdefault("bodies", {})[step["name"]] = sorted(turn.bodies, key=int)
     try:
@@ -179,7 +203,7 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
 
 
 def execute(base, instance_id, spec, *, identity_request=None, rest_factory=None, profiles=("agy-headless",),
-            author=None, **options):
+            **options):
     """Admit the instance Driver first; any refusal before the first send is input 0."""
     deadline = time.monotonic() + spec["admission_s"] + sum(step["timeout_s"] for step in spec["turns"]) + spec["judge_s"]
     try:
@@ -189,9 +213,11 @@ def execute(base, instance_id, spec, *, identity_request=None, rest_factory=None
     if admitted.manifest["profile"]["name"] not in profiles:
         return {"scenario": spec["id"], "status": "UNEVALUABLE(identity)", "transmissions": 0}
     if admitted.manifest["profile"]["name"] == "agy-acp":
+        # The instance allows this user as a human author; without one, nothing can be delivered.
+        author = admitted.manifest["profile"].get("human_user")
         if not author:
             return {"scenario": spec["id"], "status": "UNEVALUABLE(precondition)", "transmissions": 0,
-                    "reasons": {"preflight": ["deliver_author_missing"]}}
+                    "reasons": {"preflight": ["human_user_missing"]}}
         options["acp"] = {"agent": "antigravity", "author": author}
     client = (rest_factory or discord_rest.Client)(admitted, deadline)
     try:

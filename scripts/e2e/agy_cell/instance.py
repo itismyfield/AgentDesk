@@ -25,9 +25,8 @@ from scripts.e2e.continuous.store import read_json, write_json
 
 KEYS = {"schema_version", "enabled", "state_dir", "worktree", "profile", "admission", "resources",
         "deploy_lock", "credentials"}
-# One file serves the deploy hook and the launchd tick: `runner` holds the E-66 rotation settings and
-# `deliver_author` the Discord user named on agy-acp human inputs.
-OPTIONAL = {"runner", "deliver_author"}
+# One file serves the deploy hook and the launchd tick: `runner` holds the E-66 rotation settings.
+OPTIONAL = {"runner"}
 SHA = re.compile(r"[0-9a-f]{40}")
 NO_RESULT_S = 2900
 WALL_TIMEOUT_S, STOP_GRACE_S, LIVE_WAIT_S = 500, 20, 150
@@ -210,6 +209,11 @@ def ensure(config, head, *, execute=_execute, pipe=_pipe):
     return instance_id
 
 
+def _started(run, previous):
+    return (run.get("verified") is True and run.get("live_ready") is True and type(run.get("pid")) is int
+            and isinstance(run.get("nonce"), str) and run["nonce"] != previous)
+
+
 def up_status(output):
     """The status of the last JSON line `up` printed, or None."""
     output.seek(0)
@@ -226,12 +230,14 @@ def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clo
     """Run `up` with the admission frame on stdin, wait for its verified run, then stop it.
 
     An `up` that exits first reports why on stdout; a busy instance pool stays a zero-input DEFERRED_BUSY.
+    A record left by an earlier run (another nonce, or no longer live) never counts as this run's start.
     """
     worktree = config["worktree"]
     binary = worktree / "target/debug/agentdesk"
     digest = hashlib.sha256(binary.read_bytes()).hexdigest()
     frame = json.dumps(json.loads(config["admission"].read_text()), separators=(",", ":")) + "\n"
     record = Path.home() / ".adk/dev/instances" / instance_id / "runtime/instance-run.json"
+    previous = read_json(record, {}).get("nonce")
     child = popen([str(worktree / "scripts/dev-instance.sh"), "up", "--instance", instance_id, "--head", head,
                    "--binary-sha256", digest, "--wall-timeout", str(WALL_TIMEOUT_S), "--stop-grace", str(STOP_GRACE_S),
                    "--resources", str(config["resources"])],
@@ -241,7 +247,7 @@ def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clo
         child.stdin.write(frame)
         child.stdin.flush()
         deadline = clock() + LIVE_WAIT_S
-        while read_json(record, {}).get("verified") is not True:
+        while not _started(read_json(record, {}), previous):
             if child.poll() is not None and up_status(output) == "DEFERRED_BUSY":
                 return {"status": "DEFERRED_BUSY", "transmissions": 0}
             if child.poll() is not None or clock() >= deadline:

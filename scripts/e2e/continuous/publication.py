@@ -25,9 +25,11 @@ def status(state, config, now, running=None):
 
 def agy(state, config, now):
     """Rolling 24h E-66 evidence for the observed head; reads summaries of that window only."""
-    since = now - budget.WINDOW_S
-    values = [read_json(path, {}) for path in (state / "summaries").glob("*.json") if path.stat().st_mtime > since]
-    return summary.agy_evidence(values, budget.window(state, now), config.get("head"), now)
+    values = [read_json(path, {}) for path in (state / "summaries").glob("*.json")
+              if path.stat().st_mtime > now - budget.WINDOW_S]
+    # A heartbeat without an observed head (deploy in progress) keeps the head of the last result.
+    head = config.get("head") or read_json(state / "summary.json", {}).get("head")
+    return summary.agy_evidence(values, budget.window(state, now), head, now)
 
 
 def heartbeat(state, config, now, running=None):

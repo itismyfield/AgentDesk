@@ -15,7 +15,7 @@ from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance.manifest import (
     API_PORTS, PG_PORTS, allocate_port, child_environment, prepare, read_json, validate,
 )
-from scripts.dev_instance.profile import Unevaluable, require_preconditions
+from scripts.dev_instance.profile import Unevaluable, require_preconditions, validate_profile
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -129,7 +129,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         legacy = self.prepare(headless, agy_login=login)
         selected = copy.deepcopy(headless)
         channel = "900006"
-        selected.update(name="agy-acp", channels=[channel])
+        selected.update(name="agy-acp", channels=[channel], human_user="900042")
         selected["features"]["tui_writer"] = True
         selected["features"]["env"]["ADK_BUSY_INJECT_DISCORD_CHANNELS"] = [channel]
         api_port = allocate_port(None, [port for port in API_PORTS if port != legacy["api"]["port"]])
@@ -159,6 +159,8 @@ class InstanceDeclarationTests(unittest.TestCase):
             self.assertEqual(agent["channels"]["antigravity"]["id"], declared)
             self.assertEqual(list(org["channels"]["by_id"]), [declared])
             self.assertEqual(config["discord"]["bots"]["antigravity"]["auth"]["allowed_channel_ids"], [int(declared)])
+            # Only the ACP cell's declared human may deliver HTTP inputs (otherwise 403 author_not_allowed).
+            self.assertEqual(config["discord"]["bots"]["antigravity"]["auth"]["allowed_user_ids"], [900042] if enabled else [])
             self.assertEqual(config.get("agy_acp", {}).get("enabled", False), enabled)
             self.assertEqual(config["tui_o"]["writer"]["channels"], [int(declared)] if enabled else [])
             self.assertFalse(config["tui_o"]["writer"]["all_tui"])
@@ -168,6 +170,9 @@ class InstanceDeclarationTests(unittest.TestCase):
                              ("127.0.0.1", manifest["postgres"]["port"]))
             self.assertFalse(manifest["postgres"]["cluster_started"])
         self.assertNotEqual(*spool_paths)
+        for refused in ({**headless, "human_user": "900042"}, {**selected, "human_user": channel}):
+            with self.assertRaises(InstanceError):
+                validate_profile(refused)
 
     def test_agy_declaration_refuses_foreign_app_or_login_and_an_mcp_login_home(self):
         from scripts.dev_instance.config import BlockedAgyLogin

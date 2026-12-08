@@ -49,19 +49,19 @@ def run(config_path, head, run_id, cell="agy-acp", *, base=None, idle=None, ensu
     """One E-66 under the runner's inherited channel lease; nothing is sent without the cell input lock.
 
     The admitted instance must declare the profile named by the cell, so a headless instance never answers for ACP.
-    `budget_s` bounds the scenario from its first possible input: no new input is sent once it is spent.
+    `budget_s` counts from this call, as the runner does, so instance preparation and start-up spend it too.
     """
     try:
         inherited()
         config = instance.load_config(config_path)
     except (channel_lock.LeaseError, InstanceError, OSError, ValueError, KeyError):
         return {"schema_version": 2, "status": "UNEVALUABLE", "reason": "PRECONDITION", "transmissions": 0}
+    until = None if budget_s is None else clock() + budget_s
     base = base or safe_absolute(Path.home() / ".adk/dev/instances")
     spec = scenario.load_spec(SPEC)
 
     def scenario_run(uuid):
-        until = None if budget_s is None else clock() + budget_s
-        return execute(base, uuid, spec, profiles=(cell,), author=config.get("deliver_author"), budget_until=until)
+        return execute(base, uuid, spec, profiles=(cell,), budget_until=until)
 
     def action():
         try:
@@ -93,8 +93,7 @@ def tick(config_path, now=None, run_request=None, clock=None):
         except (InstanceError, OSError, ValueError, KeyError):
             return {"status": "INSTANCE_UNAVAILABLE", "transmissions": 0}
         return instance.live_run(cell, instance_id, request["deploy_sha"],
-                                 lambda uuid: scenario.execute(base, uuid, scenario.load_spec(), profiles=PROFILES,
-                                                               author=cell.get("deliver_author")))
+                                 lambda uuid: scenario.execute(base, uuid, scenario.load_spec(), profiles=PROFILES))
 
     deploy = instance.drain(cell, run_request or deploy_run, now=now)
     if deploy.get("request_id") and deploy.get("transmissions") != 0 and not deploy["status"].startswith("DEFERRED"):
