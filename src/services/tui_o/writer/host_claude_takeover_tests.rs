@@ -957,7 +957,7 @@ async fn a_prelaunch_init_waits_while_legacy_owes_a_bound_sessions_answer() {
 }
 
 /// A gateway epoch that changed while the prelaunch fence was read voids its blocker: nothing is
-/// released to Legacy on it, and the next fenced read under the new epoch commits the init.
+/// released to Legacy on it until a fenced read under one epoch finds the blocker again.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_prelaunch_blocker_read_across_a_gateway_epoch_change_releases_nothing() {
@@ -971,21 +971,18 @@ async fn a_prelaunch_blocker_read_across_a_gateway_epoch_change_releases_nothing
                 node_override: Some("stale-node".into()),
                 ..ActivationFacts::default()
             });
-            let (first, gate) = (io.clone(), gate.clone());
+            let gate = gate.clone();
             *io.on_facts.lock().unwrap() = Some(Box::new(move || {
                 gate.uncertain();
                 gate.reacquired();
-                let next = first.clone();
-                *first.on_facts.lock().unwrap() = Some(Box::new(move || {
-                    *next.facts.lock().unwrap() = Ok(ActivationFacts::default());
-                }));
             }));
         },
     )
     .await;
+    assert_eq!(reserved_adoption(CH), Adoption::Deferred);
+    assert_eq!(f.harness.store.read_init(CH).unwrap(), None);
     tokio::time::sleep(std::time::Duration::from_secs(6)).await;
-    polls(3).await;
-    assert_prelaunch_init(&f, 0, &[]);
+    assert_eq!(reserved_adoption(CH), Adoption::Released);
 }
 
 /// A bind naming as old a source the log never bound is not a settled prelaunch predecessor:
