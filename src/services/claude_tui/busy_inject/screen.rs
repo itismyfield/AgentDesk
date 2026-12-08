@@ -193,6 +193,19 @@ pub(super) fn read(capture: &str) -> Screen {
     }
 }
 
+/// An empty box with no stash row above it, whatever footer or status line is drawn below.
+pub(super) fn empty_without_stash(capture: &str) -> bool {
+    let rows: Vec<Row> = capture.lines().map(row).collect();
+    let Some((prompt, bottom)) = box_bounds(&rows) else {
+        return false;
+    };
+    let width = rows[prompt - 1].plain.trim_end().chars().count();
+    let unstashed = prompt
+        .checked_sub(2)
+        .is_none_or(|status| stash(&rows[status].plain, width) == Stash::AbsentInRecognizedLayout);
+    unstashed && composer(&rows[prompt..bottom]) == Composer::Empty
+}
+
 /// The composer's text as the owner check reads it, only when no row can be part of a wrapped
 /// longer line: only a lossless body can match a recorded frame.
 pub(super) fn typed_body(capture: &str) -> Option<String> {
@@ -206,11 +219,13 @@ pub(super) fn typed_body(capture: &str) -> Option<String> {
     let rows: Vec<Row> = capture.lines().map(row).collect();
     let (prompt, _) = box_bounds(&rows)?;
     let width = rows[prompt - 1].plain.trim_end().chars().count();
-    let short = |line: &String| {
-        line.as_str() == line.trim_end()
-            && unicode_width::UnicodeWidthStr::width(line.as_str()) + 4 < width
-    };
-    lines.iter().all(short).then(|| lines.join("\n"))
+    // A row as wide as the box may wrap; trailing blanks never show, so the body drops them.
+    let short = |line: &String| unicode_width::UnicodeWidthStr::width(line.as_str()) + 4 < width;
+    let body = lines.iter().map(|line| line.trim_end()).collect::<Vec<_>>();
+    lines
+        .iter()
+        .all(short)
+        .then(|| body.join("\n").trim_end().to_owned())
 }
 
 pub(super) fn modal(capture: &str) -> bool {

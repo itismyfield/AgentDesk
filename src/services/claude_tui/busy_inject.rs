@@ -402,6 +402,11 @@ pub fn modal(capture: &str) -> bool {
     screen::modal(capture)
 }
 
+/// An empty composer with no stash, read without the footer.
+pub fn empty_without_stash(capture: &str) -> bool {
+    screen::empty_without_stash(capture)
+}
+
 /// The composer's whole text when it reads without loss, for matching a recorded frame.
 pub fn typed_body(capture: &str) -> Option<String> {
     screen::typed_body(capture)

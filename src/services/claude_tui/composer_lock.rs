@@ -184,6 +184,11 @@ pub fn composer_admission(
         return ComposerAdmission::Any;
     };
     let sighting = super::busy_inject::draft_sighting_in_session(tmux_session_name, &capture);
+    // An unrecognized footer leaves the sighting unsettled; an empty, unstashed box still ends it.
+    if sighting == DraftSighting::Unsettled && super::busy_inject::empty_without_stash(&capture) {
+        draft_guards().remove(&key);
+        return ComposerAdmission::Any;
+    }
     if sighting == DraftSighting::Unsettled
         && super::busy_inject::composer_owner_in_session(tmux_session_name, &capture)
             == super::busy_inject::ComposerOwner::Unread
@@ -258,5 +263,19 @@ mod claude_tui_composer_lock_tests {
         });
         assert_eq!(try_with_composer_mutation_lock(&session, || 7), None);
         assert_eq!(with_composer_mutation_lock(&session, || 7), 7);
+    }
+
+    /// A guarded pane whose footer reads unrecognized is released by an empty, unstashed box.
+    #[test]
+    fn empty_box_under_an_unread_footer_releases_the_draft_guard() {
+        let session = format!("composer-footer-{}", uuid::Uuid::new_v4());
+        let border = "─".repeat(52);
+        let empty = format!("{border}\n❯ \n{border}\n  🤖 Opus(H) │ 7% │ update available");
+        guard_draft(&session, DraftGuard::DraftRestored);
+        assert_eq!(
+            composer_admission(&session, || Some(empty)),
+            ComposerAdmission::Any
+        );
+        assert!(!draft_guarded(&session));
     }
 }

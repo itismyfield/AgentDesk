@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 const RECEIPT: Duration = Duration::from_secs(15);
 const SELF_RETRY: Duration = Duration::from_secs(30);
 const IN_FLIGHT_WARN_AFTER: Duration = Duration::from_secs(60);
+const CLEAR_LIMIT: Duration = Duration::from_secs(60);
 
 /// What a resolver pass may touch: execution identity, the gated pane and this hold's notice row.
 pub(crate) trait Ports {
@@ -140,11 +141,21 @@ pub(crate) fn judge(
     if delivered(&record) {
         return release(record, Disposition::Delivered);
     }
-    if !receipt_elapsed(&record)
-        || !secure_notice(&mut record, ports)?
-        || !own_frame_gone(&mut record, ports)?
-    {
+    if !receipt_elapsed(&record) || !secure_notice(&mut record, ports)? {
         return Ok(Verdict::Kept);
+    }
+    if !own_frame_gone(&mut record, ports)? {
+        // Clearing is retried for a bounded time after the notice; then the hold ends anyway.
+        let spent =
+            (record.notice_enqueued_at.as_deref()).is_some_and(|at| since(at) >= CLEAR_LIMIT);
+        if !spent {
+            return Ok(Verdict::Kept);
+        }
+        tracing::warn!(
+            logical,
+            nonce,
+            "herdr turn: held frame left uncleared at its limit"
+        );
     }
     release(record, Disposition::Undelivered)
 }
@@ -196,43 +207,45 @@ fn warn_scanned(scanned: &HoldRecord) {
 const CLEAR_BATCH: usize = 32;
 
 /// Clears our expired frame by batches, each after a capture of exactly the text it shortens;
-/// only our own text still shown keeps the hold, and prefix digests let a later pass resume.
+/// only our own text still shown keeps the hold, and the part applied keys left is recorded.
 fn own_frame_gone(record: &mut HoldRecord, ports: &dyn Ports) -> Result<bool, String> {
     use crate::services::claude_tui::busy_inject::typed_body;
     if !record.screen_exact {
         return Ok(true);
     }
-    let ours = |body: &str, record: &HoldRecord| {
-        let digest = hold_record::sha256_hex(body.as_bytes());
-        digest == record.frame_sha256 || record.residue_sha256.contains(&digest)
+    // The screen drops trailing blanks, so a prefix is compared and recorded without them.
+    let digest = |text: &str| hold_record::sha256_hex(text.trim_end().as_bytes());
+    let ours = |seen: &str, record: &HoldRecord| {
+        let seen = digest(seen);
+        (seen == record.frame_sha256).then(|| None).or_else(|| {
+            (record.residue.as_ref())
+                .filter(|(left, _)| *left == seen)
+                .map(|(_, chars)| Some(*chars))
+        })
     };
     let read = || ports.capture().as_deref().and_then(typed_body);
-    let Some(mut body) = read().filter(|body| ours(body, record)) else {
+    let Some(seen) = read() else {
         return Ok(true);
     };
-    if record.residue_sha256.is_empty() {
-        let chars: Vec<char> = body.chars().collect();
-        record.residue_sha256 = (1..chars.len().div_ceil(CLEAR_BATCH))
-            .map(|batches| {
-                let prefix: String = chars[..chars.len() - batches * CLEAR_BATCH]
-                    .iter()
-                    .collect();
-                hold_record::sha256_hex(prefix.as_bytes())
-            })
-            .collect();
-        hold_record::write(record)?;
-    }
+    let Some(left) = ours(&seen, record) else {
+        return Ok(true);
+    };
+    // Blanks the screen cannot show stand in for what applied keys left past the visible text.
+    let shown = seen.chars().count();
+    let mut text = seen + &" ".repeat(left.unwrap_or(shown).saturating_sub(shown));
     loop {
-        let count = body.chars().count();
+        let count = text.chars().count();
         let batch = count.min(CLEAR_BATCH);
         if !ports.clear(batch) {
             tracing::warn!(nonce = %record.execution_nonce, "herdr turn: held frame not cleared yet");
             return Ok(false);
         }
-        body = body.chars().take(count - batch).collect();
+        text = text.chars().take(count - batch).collect();
+        record.residue = Some((digest(&text), count - batch));
+        hold_record::write(record)?;
         match read() {
-            Some(seen) if !body.is_empty() && seen == body => {}
-            seen => return Ok(!seen.is_some_and(|seen| ours(&seen, record))),
+            Some(seen) if !text.trim_end().is_empty() && seen.trim_end() == text.trim_end() => {}
+            seen => return Ok(!seen.is_some_and(|seen| ours(&seen, record).is_some())),
         }
     }
 }

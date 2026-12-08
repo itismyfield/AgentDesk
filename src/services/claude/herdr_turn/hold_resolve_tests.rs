@@ -69,7 +69,7 @@ fn hold(nonce: &str, outcome: SendOutcome, transcript: &std::path::Path) -> Hold
         unclear_passes: 0,
         notice_intent_at: None,
         notice_enqueued_at: None,
-        residue_sha256: Vec::new(),
+        residue: None,
     }
 }
 
@@ -227,8 +227,8 @@ fn screen(composer: &str) -> Option<String> {
     ))
 }
 
-/// Expiry clears only our own frame by batches; a refused batch resumes on the next pass, and an
-/// unread capture after the keys or text no longer ours releases without more keys.
+/// Expiry clears only our own frame by batches, resuming only from a part applied keys left;
+/// an unread or foreign read ends it without more keys, and a stuck clear ends at its limit.
 #[test]
 fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
     let root = tempfile::tempdir().unwrap();
@@ -273,6 +273,26 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
     assert_eq!(resolve("hold-session", "partial", &fake), undelivered);
     assert_eq!(*fake.cleared.borrow(), [32, 8, 8]);
 
+    // The first batch leaves a prefix ending in a blank.
+    let blank = format!("[User: a] keep {}", "x".repeat(32));
+    let kept = "[User: a] keep ";
+    let fake = start(
+        "blank",
+        &blank,
+        vec![screen(&blank), screen(kept), screen("")],
+        vec![],
+    );
+    assert_eq!(resolve("hold-session", "blank", &fake), undelivered);
+    assert_eq!(*fake.cleared.borrow(), [32, kept.chars().count()]);
+
+    // A refused first batch applied nothing: a person's new `[` is no prefix of ours.
+    let short = format!("[User: a] {}", "y".repeat(23));
+    let fake = start("refused", &short, vec![screen(&short)], vec![true]);
+    assert_eq!(resolve("hold-session", "refused", &fake), Ok(Verdict::Kept));
+    fake.screens.borrow_mut().push_back(screen("["));
+    assert_eq!(resolve("hold-session", "refused", &fake), undelivered);
+    assert_eq!(*fake.cleared.borrow(), [32]);
+
     let fake = start("unread", FRAME, vec![screen(FRAME), unread], vec![]);
     assert_eq!(resolve("hold-session", "unread", &fake), undelivered);
     assert_eq!(*fake.cleared.borrow(), [FRAME.chars().count()]);
@@ -285,6 +305,16 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
         vec![],
     );
     assert_eq!(resolve("hold-session", "appended", &fake), undelivered);
+    assert_eq!(*fake.cleared.borrow(), [32]);
+
+    let fake = start("stuck", LONG, vec![screen(LONG)], vec![true]);
+    let Ok(Some(Held::V2(mut stuck))) = read("stuck") else {
+        panic!("no stuck hold")
+    };
+    let ago = chrono::Utc::now() - chrono::Duration::hours(1);
+    stuck.notice_enqueued_at = Some(ago.to_rfc3339());
+    write(&stuck).unwrap();
+    assert_eq!(resolve("hold-session", "stuck", &fake), undelivered);
     assert_eq!(*fake.cleared.borrow(), [32]);
 }
 

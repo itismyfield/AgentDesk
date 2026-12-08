@@ -76,9 +76,10 @@ pub struct HoldRecord {
     pub(crate) unclear_passes: u32,
     pub(crate) notice_intent_at: Option<String>,
     pub(crate) notice_enqueued_at: Option<String>,
-    /// Digests of the prefixes our frame clearing may leave between batches; never the text.
+    /// What applied clearing keys left of our frame: its digest without trailing blanks and its
+    /// length in characters, never the text.
     #[serde(default)]
-    pub(crate) residue_sha256: Vec<String>,
+    pub(crate) residue: Option<(String, usize)>,
 }
 
 /// A hold as read: a pre-deploy v1 file holds only a time.

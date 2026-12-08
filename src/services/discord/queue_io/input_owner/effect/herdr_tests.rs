@@ -408,29 +408,21 @@ fn owner_herdr_parks_a_visible_draft_before_the_payload_starts() {
     assert!(snapshot["head_injection"].is_null(), "{snapshot}");
 }
 
-/// A failed pane read may hide a person's draft, so nothing is sent and the watch stays unready
-/// until a read succeeds.
+/// A failed pane read is no veto while the transcript proves the busy turn: one paste and one
+/// Enter go without a stash, and no watch is left to hold the front.
 #[test]
-fn owner_herdr_failed_pane_read_sends_nothing_until_a_read_succeeds() {
-    use crate::services::claude_tui::busy_inject::Screen;
+fn owner_herdr_failed_pane_read_still_submits_once() {
     use crate::services::discord::queue_io::input_owner::held_watch;
     let channel = 7_272_535;
-    let (rig, completion, snapshot, _, _) = attempt(channel, true, None, json!({"type": "ok"}));
-    assert_eq!(
-        completion,
-        Completion::NotSent("PaneUnavailable".into()),
-        "{snapshot}"
-    );
-    assert!(rig.sends().is_empty(), "{:?}", rig.sends());
-    let mut probe = held_watch::take_armed(channel).expect("the refusal leaves a watch");
-    assert_eq!(probe(), Screen::Unknown);
-    rig.answer("pane.read", draft_screen("half typed"));
-    assert_eq!(probe(), Screen::Ready);
-    assert_eq!(
-        snapshot["items"].as_array().map(Vec::len),
-        Some(1),
-        "{snapshot}"
-    );
+    let (rig, completion, snapshot, nonce, _) = attempt(channel, true, None, json!({"type": "ok"}));
+    assert_eq!(completion, Completion::Submitted, "{snapshot}");
+    let sends = rig.sends();
+    assert_eq!(sends.len(), 2, "{sends:?}");
+    let frame = busy_inject::frame("discord", "7", "tester", &nonce, PROMPT);
+    assert_eq!(sends[0]["text"], format!("\u{1b}[200~{frame}\u{1b}[201~"));
+    assert_eq!(sends[1]["keys"], json!(["enter"]));
+    assert!(!held_watch::has_watch(channel));
+    assert!(snapshot["head_injection"].is_null(), "{snapshot}");
 }
 
 #[path = "herdr_safety_tests.rs"]
