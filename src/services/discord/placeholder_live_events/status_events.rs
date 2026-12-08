@@ -334,7 +334,7 @@ fn keyed_subagent_or_other(event: &StatusEvent) -> bool {
     )
 }
 
-pub(in crate::services::discord) fn status_events_from_json(value: &Value) -> Vec<StatusEvent> {
+pub fn status_events_from_json(value: &Value) -> Vec<StatusEvent> {
     status_events_from_json_for_footer_mode(value, background_bash_task_slots_enabled())
 }
 

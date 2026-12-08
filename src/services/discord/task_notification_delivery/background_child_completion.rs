@@ -249,6 +249,25 @@ pub fn forget_completion_cursors_for_tests() {
 /// Reads complete JSONL records from `start` and returns their terminal child
 /// completions plus the offset just past the last complete record.
 fn read_child_completions(path: &Path, start: u64) -> std::io::Result<(Vec<ChildCompletion>, u64)> {
+    let mut completions = Vec::new();
+    let end = read_complete_lines(path, start, u64::MAX, |offset, line| {
+        if let Some((tool_use_id, status)) = child_completion_from_record(line) {
+            completions.push(ChildCompletion {
+                line_start: offset,
+                tool_use_id,
+                status,
+            });
+        }
+    })?;
+    Ok((completions, end))
+}
+
+pub fn read_complete_lines(
+    path: &Path,
+    start: u64,
+    limit: u64,
+    mut record: impl FnMut(u64, &str),
+) -> std::io::Result<u64> {
     let mut reader = std::io::BufReader::new(std::fs::File::open(path)?);
     let mut offset = start.saturating_sub(1);
     reader.seek(SeekFrom::Start(offset))?;
@@ -258,30 +277,22 @@ fn read_child_completions(path: &Path, start: u64) -> std::io::Result<(Vec<Child
         // (an EOF taken mid-write) and that partial record is skipped.
         let read = reader.read_until(b'\n', &mut line)?;
         if line.last() != Some(&b'\n') {
-            return Ok((Vec::new(), start));
+            return Ok(start);
         }
         offset += read as u64;
     }
-    let mut completions = Vec::new();
-    loop {
+    while offset < limit {
         line.clear();
         let read = reader.read_until(b'\n', &mut line)?;
         if line.last() != Some(&b'\n') {
             break;
         }
-        if let Some((tool_use_id, status)) = std::str::from_utf8(&line)
-            .ok()
-            .and_then(child_completion_from_record)
-        {
-            completions.push(ChildCompletion {
-                line_start: offset,
-                tool_use_id,
-                status,
-            });
+        if let Ok(line) = std::str::from_utf8(&line) {
+            record(offset, line);
         }
         offset += read as u64;
     }
-    Ok((completions, offset))
+    Ok(offset)
 }
 
 /// A terminal `<task-notification>` naming its launching tool call, delivered
