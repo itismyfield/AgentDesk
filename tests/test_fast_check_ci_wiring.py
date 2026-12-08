@@ -1646,10 +1646,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "step after protected pair": workflow.replace(
                 scripts,
                 scripts.replace(
-                    "      - name: Hotfile LOC ratchet (always, #3565)\n",
+                    "      - name: Contract symbol-ref sync gate (always, #4268)\n",
                     "      - name: Harmless post-protection setup\n"
                     "        run: true\n\n"
-                    "      - name: Hotfile LOC ratchet (always, #3565)\n",
+                    "      - name: Contract symbol-ref sync gate (always, #4268)\n",
                     1,
                 ),
                 1,
@@ -2948,6 +2948,7 @@ class StatechartsMatrixWorkflowTests(unittest.TestCase):
         strategy = self.tlc["strategy"]
         self.assertEqual(strategy, {"fail-fast": False, "matrix": {"shard": [0, 1, 2, 3, 4, 5, 6, 7]}})
         self.assertEqual(self.tlc["timeout-minutes"], 45)
+        self.assertEqual(self.step(self.tlc, "Checker self-tests").get("if"), "${{ matrix.shard == 0 }}")
         check = self.step(self.tlc, "Check models against expected.tsv")
         self.assertEqual(check["env"]["SHARD_INDEX"], "${{ matrix.shard }}")
         self.assertIn('--shard-index "$SHARD_INDEX" --shard-count 8', check["run"])

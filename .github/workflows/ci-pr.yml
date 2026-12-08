@@ -1297,7 +1297,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py e5c8d05d30694ea63401a60914212bbb32632f5f427bf50f8a790764cb11cb1f
-          pin scripts/check-ci-runner-hardening.sh 2767044808cc4f85b6f5f0e06dcb247e2dbfad14048cb06c09cb367cbd6a9072
+          pin scripts/check-ci-runner-hardening.sh d76ce2e5be37303fde7e9982516023f02a5693eb31e1ec501400fa6eea28992c
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1854,6 +1854,7 @@ jobs:
             --worktree "$worktree" --artifact-dir target/landing-regen
       - name: Upload landing regeneration diff
         if: always()
+        continue-on-error: true
         timeout-minutes: 10
         uses: actions/upload-artifact@v4
         with:
@@ -1863,26 +1864,19 @@ jobs:
           retention-days: 14
       - name: Upload giant-file progress evidence
         if: always()
+        continue-on-error: true
         timeout-minutes: 10
         uses: actions/upload-artifact@v4
         with:
           path: target/giant-file-progress/evidence.json
-      # Keep high-value relay ratchets as explicit named steps as well as in the
-      # aggregate script suite so their failure surface is immediately visible.
-      - name: Hotfile LOC ratchet (always, #3565)
-        run: python3 scripts/check_hotfile_ratchet.py
-
-      - name: Inflight blind-save ratchet (always, #4259)
-        run: python3 scripts/check_inflight_blind_save_ratchet.py
-
       # Verify documented contract anchors against compiled symbol references.
       - name: Contract symbol-ref sync gate (always, #4268)
         run: |
           python3 scripts/check_contract_symbol_refs.py
-          python3 -m unittest tests.test_contract_symbol_refs
 
       - name: Upload maintainability audit artifact
         if: always()
+        continue-on-error: true
         timeout-minutes: 10
         uses: actions/upload-artifact@v4
         with:

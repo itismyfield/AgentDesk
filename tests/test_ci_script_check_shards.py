@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -76,6 +77,38 @@ def listed(result: subprocess.CompletedProcess[str]) -> list[tuple[str, str]]:
 
 
 class ScriptCheckShardOwnership(unittest.TestCase):
+    def test_relay_ratchets_run_once_per_pr_in_guards(self) -> None:
+        # Every mention counts, and only a real Python argv (not `: ...`) in the owning block passes.
+        hotfile, inflight = "Hotfile LOC ratchet guard (#3565)", "Inflight blind-save ratchet guard (#4259)"
+        blocks = {"check_hotfile_ratchet.py": hotfile, "test_ratchet_admission": hotfile,
+                  "check_inflight_blind_save_ratchet.py": inflight, "test_inflight_blind_save_ratchet": inflight}
+        pattern = re.compile(r"\b(" + "|".join(map(re.escape, blocks)) + r")\b")
+
+        def runs(args: list[str], name: str) -> bool:
+            if args[:1] not in (["$PYTHON"], ["python3"], ["python"]) or {"|", "||", "&", "&&"} & set(args):
+                return False
+            if name.endswith(".py"):
+                return args[1:2] != [] and (args[1] == name or args[1].endswith("/" + name))
+            modules = [arg for prev, arg in zip(args[2:], args[3:]) if prev != "-k"]
+            return args[1:3] == ["-m", "unittest"] and any(mod == name or mod.endswith("." + name) for mod in modules)
+
+        owner, calls = None, []
+        for line in SCRIPT.read_text(encoding="utf-8").splitlines():
+            owner = (m := re.match(r'\s*if run_check (\S+) "(.*)"; then', line)) and m.groups() or owner
+            names = pattern.findall(re.sub(r"(^|\s)#.*", "", line))
+            args, target = [], False
+            # Drop redirections; a bare operator such as `>` also consumes its target token.
+            for tok in shlex.split(line, comments=True) if names else []:
+                op = re.fullmatch(r"(?:\d*|&)[<>]{1,2}(&\d+|&-)?(\S*)", tok)
+                if not (op or target):
+                    args.append(tok)
+                target = bool(op) and not any(op.groups())
+            calls += [(name, owner, runs(args, name)) for name in names]
+        for job_id, job in load_jobs().items():
+            calls += [(name, ("workflow", job_id), False) for step in job.get("steps", [])
+                      for name in pattern.findall(str(step.get("run", "")))]
+        self.assertEqual(sorted(calls), sorted((name, ("guards", title), True) for name, title in blocks.items()))
+
     def test_every_check_is_owned_by_a_shard_that_a_pr_job_runs(self) -> None:
         self.assert_shards_cover_every_check_once(PR_WORKFLOW)
 
@@ -136,6 +169,21 @@ class ScriptCheckShardOwnership(unittest.TestCase):
         self.assertEqual({owner for owner, _ in listed(census)}, {"census"})
         self.assertEqual({title for _, title in listed(census)}, CENSUS_CHECKS)
         self.assertTrue(CENSUS_CHECKS.isdisjoint(title for _, title in listed(guards)))
+
+    def test_main_census_job_skips_shell_tool_setup(self) -> None:
+        # #8464: census checks use only Python and Git; shellcheck runs in guards.
+        jobs = load_jobs(MAIN_WORKFLOW)
+
+        def shell_installs(job_id: str) -> list[str]:
+            return [str(step.get("run", "")) for step in jobs[job_id].get("steps", [])
+                    if re.search(r"apt-get install\b.*\b(shellcheck|zsh)\b", str(step.get("run", "")))]
+
+        self.assertEqual(shell_installs("scripts_census"), [])
+        self.assertTrue(any("shellcheck" in run for run in shell_installs("scripts_guards")))
+        self.assertEqual(workflow_shards(jobs)["scripts_census"], "census")
+        census = list_checks(SCRIPT, "census")
+        self.assertEqual(census.returncode, 0, census.stderr)
+        self.assertEqual({title for _, title in listed(census)}, CENSUS_CHECKS)
 
     def test_sharded_run_rejects_a_check_without_a_shard(self) -> None:
         source = SCRIPT.read_text(encoding="utf-8")

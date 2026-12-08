@@ -804,7 +804,6 @@
 "src/services/discord/catch_up.rs" = 644
 "src/services/discord/health/snapshot.rs" = 1183
 "src/services/discord/outbound/delivery_record.rs" = 842
-"src/services/discord/standby_relay.rs" = 1012
 "src/services/discord/tmux_watcher/turn_stream_collector.rs" = 846
 "src/services/discord/tui_prompt_relay/synthetic_start.rs" = 843
 "src/services/discord/turn_bridge/stream_tick.rs" = 758 # 2026-10-18 giant1031-c1: 1109 -> 758, behavior-preserving decompose to stream_tick/{runtime,output}.rs
