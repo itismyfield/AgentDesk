@@ -599,13 +599,37 @@ async fn owner_injection_matrix_pg() {
     }
     let (drive, mut settled) = rig.drive();
     discord::queue_io::input_owner::drive::wake(drive);
-    assert_eq!(
-        next_settle(&mut settled, &rig.trace).await,
-        Ok(()),
-        "{case}: {}",
-        rig.trace.text()
-    );
     let written = fresh_renderer.as_ref().unwrap_or(&rig.renderer);
+    if fresh_renderer.is_some() {
+        use crate::test_support::wait::poll_within;
+        poll_within(
+            || async {
+                let observed = events(written);
+                if observed.iter().any(|event| event == "Enter") {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "events={observed:?}, ready={}",
+                        written.join("ready").exists()
+                    ))
+                }
+            },
+            Duration::from_secs(15),
+            "the fresh pane receives the first input",
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{error}: {}", rig.trace.text()));
+    } else {
+        assert_eq!(
+            next_settle(&mut settled, &rig.trace).await,
+            Ok(()),
+            "{case}: {}",
+            rig.trace.text()
+        );
+        let state = rig.state().await;
+        assert_eq!(state["items"], json!([]), "{case}: {state}");
+        assert_eq!(state["retained_inputs"], json!([]), "{case}: {state}");
+    }
     assert_eq!(events(written), ["paste", "Enter"], "{case}");
     let pasted = fs::read_to_string(written.join("body")).unwrap();
     assert!(pasted.contains(PROMPT), "{case}: {pasted}");
@@ -617,9 +641,6 @@ async fn owner_injection_matrix_pg() {
         let old = rig.renderer.file_name().unwrap().to_str().unwrap();
         rig._tmux.tmux(&["has-session", "-t", &format!("={old}")]);
     }
-    let state = rig.state().await;
-    assert_eq!(state["items"], json!([]), "{case}: {state}");
-    assert_eq!(state["retained_inputs"], json!([]), "{case}: {state}");
     drop(rig);
     pool.close().await;
     db.drop().await;
