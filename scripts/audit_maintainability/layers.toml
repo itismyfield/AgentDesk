@@ -205,6 +205,7 @@ rules = [
   { prefix = "utils::env_flag", root = "src/adk_runtime_lib.rs", layer = "foundation", reason = "환경 flag의 값 변환을 구현한다.", evidence = ["src/utils/env_flag.rs:1"] },
   { prefix = "utils::format", root = "src/adk_base_lib.rs", layer = "foundation", reason = "UTF-8 문자열 경계와 표시 형식을 계산한다.", evidence = ["src/utils/format.rs:1"] },
   { prefix = "utils::github_links", root = "src/adk_base_lib.rs", layer = "foundation", reason = "GitHub 저장소 식별자·링크를 정규화한다.", evidence = ["src/utils/github_links.rs:1"] },
+  { prefix = "utils::http_status", root = "src/adk_runtime_lib.rs", layer = "foundation", reason = "health 응답 상태 문자열을 HTTP 상태 코드로 순수 변환한다.", evidence = ["src/utils/http_status.rs:4"] },
   { prefix = "utils::input_validation", root = "src/adk_runtime_lib.rs", layer = "foundation", reason = "입력 식별자·경로의 로컬 유효성을 검증한다.", evidence = ["src/utils/input_validation.rs:3"] },
   { prefix = "utils::loopback_url", root = "src/adk_runtime_lib.rs", layer = "foundation", reason = "URL 값의 loopback 여부를 순수 판정한다.", evidence = ["src/utils/loopback_url.rs:5"] },
   { prefix = "utils::parsed_bytes", root = "src/adk_runtime_lib.rs", layer = "foundation", reason = "읽은 파일 bytes의 parsing 재사용과 캐시를 구현한다.", evidence = ["src/utils/parsed_bytes.rs:1"] },
