@@ -10,9 +10,9 @@ use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCo
 pub mod cluster_hooks;
 pub mod command_bot_launch;
 pub mod discord_delivery;
-pub mod http_outbound;
 pub(crate) mod notify_recovery;
 pub mod thread_reuse;
+pub use adk_runtime::services::discord_http as http_outbound;
 
 // #1730: Claim-owner capability matching and routing diagnostics semantics
 // live in the service layer; DB modules only select/mark/persist.

@@ -1,4 +1,4 @@
-//! Engine producers' reqwest delivery to the Discord API, through the adapter the Discord layer installs.
+//! Reqwest delivery to the Discord API through the adapter the Discord layer installs.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -6,6 +6,24 @@ use std::sync::OnceLock;
 
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 use crate::domain::outbound::{DeliveryResult, OutboundDelivery, OutboundIntent};
+
+const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
+
+pub fn discord_api_base_url() -> String {
+    std::env::var("AGENTDESK_DISCORD_API_BASE_URL")
+        .ok()
+        .map(|value| value.trim().trim_end_matches('/').to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| DISCORD_API_BASE.to_string())
+}
+
+pub fn discord_api_url(base_url: &str, path: &str) -> String {
+    format!(
+        "{}/{}",
+        base_url.trim_end_matches('/'),
+        path.trim_start_matches('/')
+    )
+}
 
 /// One bot token's connection to the Discord API.
 #[derive(Clone)]
@@ -57,7 +75,7 @@ impl HttpOutbound {
     }
 
     /// `summary` is the compact body the policy may fall back to.
-    pub(crate) async fn deliver_with_summary(
+    pub async fn deliver_with_summary(
         &self,
         intent: OutboundIntent,
         summary: Option<String>,
