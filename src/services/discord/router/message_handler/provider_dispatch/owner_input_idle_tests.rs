@@ -1147,13 +1147,31 @@ fn idle_turn(
     (front, settled): (Front, Settled),
     driver: impl FnOnce(&Sender<StreamMessage>) -> Option<ClaudeLegacyProbe>,
 ) -> (Result<(), String>, Vec<StreamMessage>) {
+    start_tmux_turn(
+        rig,
+        (session, dir),
+        cancel,
+        (front, settled),
+        InputOrigin::Discord,
+        driver,
+    )
+}
+
+fn start_tmux_turn(
+    rig: &Rig,
+    (session, dir): (&str, &Path),
+    cancel: Arc<CancelToken>,
+    (front, settled): (Front, Settled),
+    origin: InputOrigin,
+    driver: impl FnOnce(&Sender<StreamMessage>) -> Option<ClaudeLegacyProbe>,
+) -> (Result<(), String>, Vec<StreamMessage>) {
     let claim = rig.claim(&front).expect("granted front");
     let owner = OwnerTurn {
         mailbox: rig.mailbox.clone(),
         runtime: None,
         claim,
         settled,
-        origin: InputOrigin::Discord,
+        origin,
         late: Default::default(),
         recovery: Default::default(),
         refusal: Default::default(),
@@ -1274,7 +1292,7 @@ fn tmux_owned_start_delivers_after_permission_mode() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let session = uuid::Uuid::new_v4().to_string();
     let transcript = format!(
-        "{}\n",
+        "{IDLE}{}\n",
         json!({"type":"permission-mode","permissionMode":"bypassPermissions","sessionId":session})
     );
     let rig = rig(
@@ -1291,11 +1309,18 @@ fn tmux_owned_start_delivers_after_permission_mode() {
     let front = crate::test_support::wait::recv_within(&inbox, WAIT_CAP);
     let mut answering = answers(&rig);
     let at = (session.as_str(), elsewhere.path());
-    let (result, sent) = idle_turn(&rig, at, answering.token(), front, |_| None);
+    let (result, sent) = start_tmux_turn(
+        &rig,
+        at,
+        answering.token(),
+        front,
+        InputOrigin::HttpStart,
+        |_| None,
+    );
     answering.finish();
     crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&rig.name);
 
-    assert_eq!(result, Ok(()));
+    assert_eq!(result, Ok(()), "{:?}", rig.events());
     assert_eq!(enters(&rig.renderer), 1);
     assert!(sent.iter().any(|message| matches!(message,
         StreamMessage::Text { content } if content.contains("answer 1"))));
