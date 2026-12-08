@@ -52,19 +52,6 @@ export function getCachedSkillRanking(
   );
 }
 
-export interface SkillTrendPoint {
-  day: string;
-  count: number;
-}
-
-export async function getSkillTrend(days = 30, opts?: RequestOptions): Promise<SkillTrendPoint[]> {
-  const data = await request<{ trend: SkillTrendPoint[] }>(
-    `/api/skills-trend?days=${days}`,
-    opts,
-  );
-  return data.trend;
-}
-
 // ── GitHub Issues ──
 
 export interface GitHubIssue {

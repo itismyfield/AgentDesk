@@ -36,7 +36,7 @@ pub struct LeaseIdentity {
     pub runtime: String,
     pub user_message_id: u64,
     pub turn_nonce: String,
-    started_at: DateTime<Utc>,
+    pub started_at: DateTime<Utc>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -69,7 +69,9 @@ impl From<&str> for LeaseError {
 #[derive(Clone)]
 pub struct OperatorRelease {
     pub request: ReleaseRequest,
+    pub mailbox: Option<ChannelMailboxHandle>,
     pub observed_before: Instant,
+    pub hold_bound_receipt: Option<(std::path::PathBuf, uuid::Uuid)>,
     pub clear_outcome: Arc<OnceLock<inflight::GuardedClearOutcome>>,
 }
 
@@ -87,18 +89,39 @@ struct ActiveLease {
     mailbox: ChannelMailboxHandle,
 }
 
+fn is_current_actor(
+    shared: &SharedData,
+    channel: ChannelId,
+    mailbox: &ChannelMailboxHandle,
+) -> bool {
+    shared
+        .mailbox_peek(channel)
+        .is_some_and(|current| mailbox.same_actor(&current))
+}
+
 async fn active_lease(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
+    expected_actor: Option<&ChannelMailboxHandle>,
 ) -> Result<Option<ActiveLease>, LeaseError> {
-    let mailbox = shared
-        .mailbox_peek(channel)
-        .ok_or(LeaseError::Unobservable("mailbox is not registered"))?;
-    let snapshot = mailbox
-        .try_snapshot()
-        .await
-        .map_err(|_| LeaseError::Unobservable("mailbox actor did not answer"))?;
+    let mailbox = match expected_actor {
+        Some(mailbox) if is_current_actor(shared, channel, mailbox) => mailbox.clone(),
+        Some(_) => return Err("mailbox incarnation changed".into()),
+        None => shared
+            .mailbox_peek(channel)
+            .ok_or(LeaseError::Unobservable("mailbox is not registered"))?,
+    };
+    let snapshot = mailbox.try_snapshot().await.map_err(|_| {
+        LeaseError::Unobservable(if expected_actor.is_some() {
+            "mailbox observation unavailable"
+        } else {
+            "mailbox actor did not answer"
+        })
+    })?;
+    if expected_actor.is_some() && !is_current_actor(shared, channel, &mailbox) {
+        return Err("mailbox incarnation changed".into());
+    }
     let Some(token) = snapshot.cancel_token else {
         return Ok(None);
     };
@@ -142,9 +165,36 @@ pub async fn identity(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Result<Option<LeaseIdentity>, LeaseError> {
-    Ok(active_lease(shared, provider, channel)
+    Ok(active_lease(shared, provider, channel, None)
         .await?
         .map(|observed| observed.identity))
+}
+
+fn read_inflight(
+    provider: &ProviderKind,
+    channel: u64,
+    strict: bool,
+) -> Result<Option<inflight::InflightTurnState>, String> {
+    if strict {
+        return inflight::load_inflight_state_read_only_result(provider, channel)
+            .map_err(|error| format!("inflight observation unavailable: {error}"));
+    }
+    Ok(inflight::load_inflight_state_read_only(provider, channel))
+}
+
+pub fn matching_inflight(
+    provider: &ProviderKind,
+    expected: &LeaseIdentity,
+) -> Result<Option<inflight::InflightTurnState>, String> {
+    matching_inflight_for_actor(provider, expected, false)
+}
+
+#[cfg(unix)]
+pub fn matching_inflight_for_hold_bound(
+    provider: &ProviderKind,
+    expected: &LeaseIdentity,
+) -> Result<Option<inflight::InflightTurnState>, String> {
+    matching_inflight_for_actor(provider, expected, true)
 }
 
 /// #5951 RG1 — the row is a projection, not the authority, so its ABSENCE is
@@ -154,14 +204,15 @@ pub async fn identity(
 /// `restart_mode` copy) keeps pinning authority — those stay refusals, reported
 /// apart from a plain identity mismatch so an operator can tell the two states
 /// apart.
-pub fn matching_inflight(
+fn matching_inflight_for_actor(
     provider: &ProviderKind,
     expected: &LeaseIdentity,
+    strict: bool,
 ) -> Result<Option<inflight::InflightTurnState>, String> {
     // #5951 P2-1 — read-only: the plain loader rewrites the sidecar under a
     // lock whenever it backfills `finalizer_turn_id`, and inspect is advertised
     // as a non-mutating probe.
-    let Some(row) = inflight::load_inflight_state_read_only(provider, expected.channel_id) else {
+    let Some(row) = read_inflight(provider, expected.channel_id, strict)? else {
         return Ok(None);
     };
     // #5951 P1-2 — an episode that bound no user message (id 0) has NO id axis
@@ -188,6 +239,65 @@ pub async fn release_on(
     channel: ChannelId,
     request: ReleaseRequest,
 ) -> Result<serde_json::Value, LeaseError> {
+    release_on_actor(shared, provider, channel, request, None, None).await
+}
+
+#[cfg(unix)]
+pub async fn identity_for_hold_bound(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    mailbox: &ChannelMailboxHandle,
+) -> Result<Option<LeaseIdentity>, String> {
+    let lease = active_lease(shared, provider, channel, Some(mailbox))
+        .await
+        .map_err(|error| error.to_string())?
+        .map(|observed| observed.identity);
+    if let Some(expected) = lease.as_ref() {
+        let _ = matching_inflight_for_hold_bound(provider, expected)?;
+    }
+    Ok(lease)
+}
+
+#[cfg(unix)]
+pub async fn release_for_hold_bound(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    mailbox: &ChannelMailboxHandle,
+    expected: LeaseIdentity,
+    receipt: std::path::PathBuf,
+) -> Result<bool, String> {
+    let notice_id = receipt
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.parse().ok())
+        .ok_or("invalid hold-bound notice identity")?;
+    let request = ReleaseRequest {
+        expected,
+        reason: "input_hold_bound".into(),
+    };
+    let response = release_on_actor(
+        shared,
+        provider,
+        channel,
+        request,
+        Some(mailbox),
+        Some((receipt, notice_id)),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(response["released"].as_bool() == Some(true))
+}
+
+async fn release_on_actor(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    request: ReleaseRequest,
+    mailbox: Option<&ChannelMailboxHandle>,
+    hold_bound_receipt: Option<(std::path::PathBuf, uuid::Uuid)>,
+) -> Result<serde_json::Value, LeaseError> {
     if request.reason.trim().is_empty() {
         return Err("operator reason is required".into());
     }
@@ -201,14 +311,14 @@ pub async fn release_on(
         identity: current,
         token,
         ..
-    }) = active_lease(shared, provider, channel).await?
+    }) = active_lease(shared, provider, channel, mailbox).await?
     else {
         return Ok(serde_json::json!({"released": false, "status": "already_released"}));
     };
     if current != request.expected {
         return Err("lease changed; inspect again".into());
     }
-    let _ = matching_inflight(provider, &current)?;
+    let _ = matching_inflight_for_actor(provider, &current, mailbox.is_some())?;
     let provider_preserved = token.turn_nonce() == Some(current.turn_nonce.as_str())
         && (token.herdr_interrupt_state().is_some()
             || token.tmux_session_name().is_some_and(|name| {
@@ -237,6 +347,8 @@ pub async fn release_on(
     let clear_outcome = Arc::new(OnceLock::new());
     let event = TerminalEvent::OperatorRelease(Box::new(OperatorRelease {
         request,
+        mailbox: mailbox.cloned(),
+        hold_bound_receipt,
         observed_before: Instant::now(),
         clear_outcome: clear_outcome.clone(),
     }));
@@ -281,7 +393,10 @@ pub async fn release_on(
                 ),
             }))
         }
-        _ if identity(shared, provider, channel).await?.is_none() => {
+        _ if active_lease(shared, provider, channel, mailbox)
+            .await?
+            .is_none() =>
+        {
             Ok(serde_json::json!({"released": false, "status": "already_released"}))
         }
         _ => Err("lease changed before release committed; inspect again".into()),
@@ -295,9 +410,10 @@ impl OperatorRelease {
         provider: &ProviderKind,
         channel_id: ChannelId,
         turn_nonce: &str,
+        strict: bool,
     ) -> inflight::GuardedClearOutcome {
-        match inflight::load_inflight_state_read_only(provider, channel_id.get()) {
-            Some(row) if row.turn_nonce.as_deref() == Some(turn_nonce) => {
+        match read_inflight(provider, channel_id.get(), strict) {
+            Ok(Some(row)) if row.turn_nonce.as_deref() == Some(turn_nonce) => {
                 inflight::clear_inflight_state_for_captured_episode(
                     provider,
                     channel_id.get(),
@@ -305,7 +421,8 @@ impl OperatorRelease {
                     Some(turn_nonce),
                 )
             }
-            _ => inflight::GuardedClearOutcome::Missing,
+            Ok(_) => inflight::GuardedClearOutcome::Missing,
+            Err(_) => inflight::GuardedClearOutcome::IoError,
         }
     }
 
@@ -316,14 +433,15 @@ impl OperatorRelease {
         provider: &ProviderKind,
         key: TurnKey,
     ) -> Option<FinishTurnResult> {
-        let observed = active_lease(shared, provider, key.channel_id)
+        let observed = active_lease(shared, provider, key.channel_id, self.mailbox.as_ref())
             .await
             .ok()
             .flatten()?;
         if observed.identity != self.request.expected {
             return None;
         }
-        let row = matching_inflight(provider, &self.request.expected).ok()?;
+        let strict = self.mailbox.is_some();
+        let row = matching_inflight_for_actor(provider, &self.request.expected, strict).ok()?;
         // `MessageId::new(0)` panics and an unbound episode carries no CAS key.
         // `release_on` already refuses id 0 before building the `TurnKey`, so
         // this is unreachable from the HTTP lane; it is the guard for a direct
@@ -333,6 +451,10 @@ impl OperatorRelease {
             return None;
         }
         let handle = observed.mailbox;
+        if strict && !is_current_actor(shared, key.channel_id, &handle) {
+            return None;
+        }
+        let commit = self.hold_bound_commit(provider, key, row.as_ref());
         let result = handle
             .release_turn_lease_if_matches(
                 MessageId::new(key.user_msg_id),
@@ -343,11 +465,38 @@ impl OperatorRelease {
                     provider,
                     key.channel_id,
                 ),
+                commit,
             )
             .await;
+        if let Some(error) = &result.persistence_error {
+            tracing::warn!(channel_id = key.channel_id.get(), %error, "operator lease release refused");
+        }
         result.removed_token.as_ref()?;
         handle.recovery_done().mark_done();
-        let cleared = match row.as_ref() {
+        let cleared = if let Some(outcome) = self.clear_outcome.get() {
+            *outcome
+        } else {
+            self.clear_projection(provider, key, row.as_ref(), strict)
+        };
+        let _ = self.clear_outcome.set(cleared);
+        #[cfg(any(test, feature = "test-support"))]
+        pause_operator_claim().await;
+        tracing::warn!(channel_id = key.channel_id.get(), turn_id = key.user_msg_id,
+            turn_nonce = %self.request.expected.turn_nonce, generation = key.generation,
+            reason = %self.request.reason, inflight_clear = ?cleared,
+            settlement = "operator_released", provider_terminal_confirmed = false,
+            "operator_turn_lease_released");
+        Some(result)
+    }
+
+    fn clear_projection(
+        &self,
+        provider: &ProviderKind,
+        key: TurnKey,
+        row: Option<&inflight::InflightTurnState>,
+        strict: bool,
+    ) -> inflight::GuardedClearOutcome {
+        match row {
             Some(row) => inflight::clear_inflight_state_for_captured_episode(
                 provider,
                 key.channel_id.get(),
@@ -363,17 +512,50 @@ impl OperatorRelease {
                 provider,
                 key.channel_id,
                 &self.request.expected.turn_nonce,
+                strict,
             ),
-        };
-        let _ = self.clear_outcome.set(cleared);
-        #[cfg(any(test, feature = "test-support"))]
-        pause_operator_claim().await;
-        tracing::warn!(channel_id = key.channel_id.get(), turn_id = key.user_msg_id,
-            turn_nonce = %self.request.expected.turn_nonce, generation = key.generation,
-            reason = %self.request.reason, inflight_clear = ?cleared,
-            settlement = "operator_released", provider_terminal_confirmed = false,
-            "operator_turn_lease_released");
-        Some(result)
+        }
+    }
+
+    fn hold_bound_commit(
+        &self,
+        provider: &ProviderKind,
+        key: TurnKey,
+        row: Option<&inflight::InflightTurnState>,
+    ) -> Option<crate::services::turn_orchestrator::ReleaseCommit> {
+        #[cfg(unix)]
+        {
+            let (receipt, notice_id) = self.hold_bound_receipt.clone()?;
+            let provider = provider.clone();
+            let nonce = self.request.expected.turn_nonce.clone();
+            let outcome = self.clear_outcome.clone();
+            let expected = row.map(inflight::InflightTurnIdentity::from_state);
+            Some(crate::services::turn_orchestrator::ReleaseCommit {
+                notice_id,
+                apply: Box::new(move || {
+                    #[cfg(any(test, feature = "test-support"))]
+                    if HOLD_BOUND_COMMIT_INTERRUPT.with(|slot| slot.take())
+                        == Some(key.channel_id.get())
+                    {
+                        return Err("hold-bound commit interrupted after control admission".into());
+                    }
+                    let cleared = inflight::clear_store::identity::commit_hold_bound_release(
+                        &provider,
+                        key.channel_id.get(),
+                        (key.user_msg_id, &nonce),
+                        expected.as_ref(),
+                        &receipt,
+                    )?;
+                    let _ = outcome.set(cleared);
+                    Ok(())
+                }),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (provider, key, row);
+            None
+        }
     }
 }
 
@@ -383,6 +565,7 @@ pub type ClaimPause = Arc<(tokio::sync::Notify, tokio::sync::Notify)>;
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     pub static OPERATOR_CLAIM_PAUSE: std::cell::RefCell<Option<ClaimPause>> = const { std::cell::RefCell::new(None) };
+    pub static HOLD_BOUND_COMMIT_INTERRUPT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(any(test, feature = "test-support"))]

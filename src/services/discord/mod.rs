@@ -227,6 +227,12 @@ use adk_discord::services::discord::turn_finalizer;
 pub(crate) use adk_runtime::services::discord::replay_policy;
 #[cfg(all(test, unix))]
 pub(crate) use tui_prompt_relay::run_codex_rehydrate_pass_for_tests;
+#[cfg(unix)]
+#[path = "queue_io/input_owner/hold_bound.rs"]
+mod hold_bound;
+#[cfg(all(test, unix))]
+#[path = "queue_io/input_owner/admission_tests.rs"]
+mod input_owner_admission_tests;
 pub(crate) mod turn_lease;
 use adk_discord::services::discord::turn_view_reconciler;
 #[cfg(test)]
