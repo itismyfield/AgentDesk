@@ -25,7 +25,6 @@ function makeSession(patch: Partial<DispatchedSession> = {}): DispatchedSession 
     id: "sess-1",
     session_key: "claude/discord/adk-cc",
     name: "adk-cc",
-    department_id: null,
     linked_agent_id: null,
     provider: "claude",
     model: "claude-sonnet-4-5",
@@ -58,7 +57,6 @@ describe("SessionInfoCard", () => {
         <SessionInfoCard
           id="info-1"
           session={makeSession({ tokens: 50_000, model: "claude-sonnet-4-5" })}
-          departments={[]}
           locale="en"
           tr={tr}
           isKo={false}
@@ -80,7 +78,6 @@ describe("SessionInfoCard", () => {
         <SessionInfoCard
           id="info-1"
           session={makeSession({ tokens: 0 })}
-          departments={[]}
           locale="en"
           tr={tr}
           isKo={false}
