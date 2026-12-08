@@ -4,13 +4,13 @@ use serde_json::{Value, json};
 
 use super::action::{RoutineAction, without_engine_state};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 tokio::task_local! {
-    pub(crate) static CHECK_NOW: DateTime<Utc>;
+    pub static CHECK_NOW: DateTime<Utc>;
 }
 
 pub(super) fn clock_override() -> Option<DateTime<Utc>> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Ok(now) = CHECK_NOW.try_with(|now| *now) {
         return Some(now);
     }

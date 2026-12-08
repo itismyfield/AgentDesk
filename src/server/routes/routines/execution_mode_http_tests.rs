@@ -560,7 +560,7 @@ async fn conditional_routine_quiet_until_pg() {
         owner_hook_tests::{OWNER, ReservedStart, STARTS},
         test_access::bind_observer,
     };
-    use crate::services::routines::{check_window::CHECK_NOW, poll_agent_turns};
+    use crate::services::routines::{CHECK_NOW, poll_agent_turns};
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     use poise::serenity_prelude::ChannelId;
     use std::{cell::RefCell, os::unix::fs::PermissionsExt};
