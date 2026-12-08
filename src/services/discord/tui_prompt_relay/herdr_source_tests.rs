@@ -762,9 +762,12 @@ fn an_idle_poll_reads_only_the_admitted_herdr_source_as_no_drift_pg() {
 }
 
 // A Codex pane whose launch published its source and the real attach admitted it is read the same
-// way by the Codex idle source phase.
+// way by the Codex idle source phase, while the O writer posts its new answer once.
 #[test]
 fn a_codex_idle_poll_reads_the_admitted_herdr_source_as_no_drift_pg() {
+    use crate::services::tui_o::shadow::ShadowProvider;
+    use crate::services::tui_o::writer::actor::POLL_INTERVAL;
+    use crate::services::tui_o::writer::host::{HostParts, Readiness, start};
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -772,7 +775,8 @@ fn a_codex_idle_poll_reads_the_admitted_herdr_source_as_no_drift_pg() {
     let herdr = &mut Herdr::with_provider("idle-poll-codex", rt, &ProviderKind::Codex);
     let session = uuid();
     let nonce = herdr.launch(&session);
-    let rollout = herdr.ingress.transcript(&session);
+    let rollout = herdr.ingress.path(&session);
+    std::fs::write(&rollout, b"").unwrap();
     let (channel, logical) = (herdr.channel, herdr.logical().to_owned());
     dedupe::register_tmux_channel(&logical, channel);
     register_tmux_runtime_binding(
@@ -804,6 +808,66 @@ fn a_codex_idle_poll_reads_the_admitted_herdr_source_as_no_drift_pg() {
         matches!(attached, HerdrSourceAttach::Published { bound: true, .. }),
         "{attached:?}"
     );
+
+    let _selected = crate::services::tui_o::cutover::test_override::force_candidates(&[(
+        channel,
+        RuntimeHandoffKind::CodexTui,
+    )]);
+    let gate = Arc::new(crate::services::tui_o::ownership::OwnershipGate::default());
+    gate.acquired();
+    let io = Arc::new(LaunchedLog {
+        posts: Default::default(),
+        alarms: Default::default(),
+    });
+    let writer = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    let polls = |count: u32| {
+        writer.block_on(async { tokio::time::sleep(POLL_INTERVAL * count).await });
+    };
+    let parts = || HostParts {
+        io: Arc::clone(&io),
+        runtime_root: crate::config::runtime_root(),
+        gate: Arc::clone(&gate),
+        readiness: Arc::new(Readiness::default()),
+    };
+    let tasks = writer.block_on(async { start(ShadowProvider::Codex, true, parts) });
     let shared = crate::services::discord::make_shared_data_for_tests();
     idle_polls_leave_the_herdr_source(herdr, &shared);
+    polls(3);
+    let at = chrono::Utc::now().to_rfc3339();
+    let turn = [
+        json!({"type": "event_msg", "timestamp": at,
+            "payload": {"type": "task_started", "turn_id": "t1"}}),
+        json!({"type": "response_item", "timestamp": at, "payload": {"type": "message",
+            "role": "assistant", "id": "m1",
+            "content": [{"type": "output_text", "text": "codex answer"}]}}),
+        json!({"type": "event_msg", "timestamp": at,
+            "payload": {"type": "task_complete", "turn_id": "t1"}}),
+    ];
+    let rows: String = turn.iter().map(|row| format!("{row}\n")).collect();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&rollout)
+        .unwrap();
+    std::io::Write::write_all(&mut file, rows.as_bytes()).unwrap();
+    for _ in 0..2 {
+        idle_polls_leave_the_herdr_source(herdr, &shared);
+        polls(3);
+    }
+    let alarms = io.alarms.0.lock().unwrap().clone();
+    let halted = alarms.iter().filter(|(_, alarm)| {
+        matches!(
+            alarm,
+            crate::services::tui_o::writer::WriterAlarm::Halted { .. }
+        )
+    });
+    assert_eq!(halted.count(), 0, "{alarms:?}");
+    let posted = io.posts.to(channel);
+    assert_eq!(posted.len(), 1, "the answer is posted once: {posted:?}");
+    assert!(posted[0].contains("codex answer"), "{posted:?}");
+    tasks.iter().for_each(tokio::task::JoinHandle::abort);
+    polls(2);
 }
