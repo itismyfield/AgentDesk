@@ -79,6 +79,7 @@ pub const FIELDS: &[FieldReload] = &[
     row("cluster.enabled", Restart, "`src/services/cluster/node_registry.rs` bootstrap"),
     row("cluster.instance_id", Restart, "`src/services/cluster/node_registry.rs` bootstrap (SELF_INSTANCE_ID OnceLock via resolve_instance_id)"),
     row("cluster.role", Restart, "`src/services/cluster/node_registry.rs` bootstrap (configured_role, leader lease)"),
+    row("cluster.preferred_leader", Restart, "`src/services/cluster/node_registry.rs` bootstrap (preferred cluster leader instance ID)"),
     row("cluster.runtime_profile", Restart, "`src/server/mod.rs` run (runtime_profile.modules())"),
     row("cluster.execution_slots", Restart, "`src/services/cluster/execution_capacity.rs` LOCAL (OnceLock get_or_init in publish/acquire)"),
     row("cluster.heartbeat_interval_secs", Restart, "`src/services/cluster/node_registry.rs` spawn_heartbeat_loop"),

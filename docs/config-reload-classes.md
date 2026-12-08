@@ -94,6 +94,7 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.enabled` | restart | `src/services/cluster/node_registry.rs` bootstrap |
 | `cluster.instance_id` | restart | `src/services/cluster/node_registry.rs` bootstrap (SELF_INSTANCE_ID OnceLock via resolve_instance_id) |
 | `cluster.role` | restart | `src/services/cluster/node_registry.rs` bootstrap (configured_role, leader lease) |
+| `cluster.preferred_leader` | restart | `src/services/cluster/node_registry.rs` bootstrap (preferred cluster leader instance ID) |
 | `cluster.runtime_profile` | restart | `src/server/mod.rs` run (runtime_profile.modules()) |
 | `cluster.execution_slots` | restart | `src/services/cluster/execution_capacity.rs` LOCAL (OnceLock get_or_init in publish/acquire) |
 | `cluster.heartbeat_interval_secs` | restart | `src/services/cluster/node_registry.rs` spawn_heartbeat_loop |

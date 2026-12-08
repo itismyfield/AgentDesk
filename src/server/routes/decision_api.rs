@@ -71,5 +71,9 @@ pub(super) async fn decide(
 }
 
 #[cfg(test)]
-#[path = "decision_api_tests.rs"]
-mod tests;
+mod tests {
+    #[test]
+    fn decision_http_contract() {
+        super::super::agent_input_tests::run_decision_http_contract();
+    }
+}

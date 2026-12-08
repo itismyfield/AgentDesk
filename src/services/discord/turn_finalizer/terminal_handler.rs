@@ -462,6 +462,14 @@ impl NativePrepared {
         history: &crate::services::tui_input::human_frame::history::v2::Registry,
     ) -> Result<crate::services::tui_input::human_frame::history::v2::native::Ticket, String> {
         let current = history.native_ticket(&self.namespace, &self.ticket.key)?;
+        self.check_bound_ticket(&current)?;
+        Ok(current)
+    }
+
+    fn check_bound_ticket(
+        &self,
+        current: &crate::services::tui_input::human_frame::history::v2::native::Ticket,
+    ) -> Result<(), String> {
         if current.channel_id != self.ticket.channel_id
             || current.owning_episode != self.ticket.owning_episode
             || current.extra != self.ticket.extra
@@ -469,7 +477,7 @@ impl NativePrepared {
         {
             return Err("native prepared ticket changed".into());
         }
-        Ok(current)
+        Ok(())
     }
 
     pub fn any_key(

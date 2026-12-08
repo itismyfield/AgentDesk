@@ -28,7 +28,9 @@ use self::status::{
     LeaderOnlyWorkerEpoch, record_worker_local_terminal_signal, wait_until_leader_or_shutdown,
     wait_until_shutdown,
 };
-pub(crate) use self::status::{leader_only_worker_status_json, rate_limit_sync_active};
+pub(crate) use self::status::{
+    leader_only_worker_status_json, rate_limit_sync_active, wait_for_leader_workers,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BootStepId {
@@ -792,17 +794,25 @@ mod leader_takeover_tests {
         let shutdown = Arc::new(AtomicBool::new(false));
         let runtime = ClusterRuntime::for_test_with_leader(leader_active.clone());
         let spawn_count = Arc::new(AtomicUsize::new(0));
+        let tick = Arc::new(tokio::sync::Notify::new());
+        let tick_count = Arc::new(AtomicUsize::new(0));
         let spec = leader_only_spec_for_test();
 
         let supervisor_count = spawn_count.clone();
+        let worker_tick = tick.clone();
+        let worker_tick_count = tick_count.clone();
         let supervisor = tokio::spawn(SupervisedWorkerRegistry::supervise_leader_tokio_worker(
             spec,
             runtime,
             shutdown.clone(),
             move || {
                 let counter = supervisor_count.clone();
+                let tick = worker_tick.clone();
+                let tick_count = worker_tick_count.clone();
                 async move {
                     counter.fetch_add(1, Ordering::Release);
+                    tick.notified().await;
+                    tick_count.fetch_add(1, Ordering::Release);
                     // Park so the supervisor only re-spawns on a leader flip,
                     // not because the worker future returned on its own.
                     std::future::pending::<()>().await;
@@ -829,6 +839,13 @@ mod leader_takeover_tests {
 
         // Lose leadership → supervisor self-fences the worker.
         leader_active.store(false, Ordering::Release);
+        tick.notify_one();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            tick_count.load(Ordering::Acquire),
+            0,
+            "a worker woken after fencing cannot start a tick before the supervisor sees the loss"
+        );
         tokio::time::advance(Duration::from_secs(2)).await;
         tokio::task::yield_now().await;
         assert_eq!(LEADER_ONLY_WORKER_ACTIVE_COUNT.load(Ordering::Acquire), 0);

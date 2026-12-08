@@ -534,10 +534,19 @@ impl SupervisedWorkerRegistry {
                 break;
             }
             let _epoch = LeaderOnlyWorkerEpoch::start(spec);
-            let future = make_future();
-            tokio::pin!(future);
             tokio::select! {
-                _ = &mut future => {
+                _ = async {
+                    let future = async { make_future().await };
+                    tokio::pin!(future);
+                    // A worker can wake before the leadership-loss poll does.
+                    std::future::poll_fn(|cx| {
+                        if cluster_runtime.is_leader() {
+                            future.as_mut().poll(cx)
+                        } else {
+                            std::task::Poll::Pending
+                        }
+                    }).await;
+                } => {
                     tracing::warn!(
                         worker = spec.name,
                         target = spec.target,

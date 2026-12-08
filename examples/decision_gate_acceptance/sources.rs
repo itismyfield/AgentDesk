@@ -81,8 +81,15 @@ pub mod services {
                         .build()
                         .ok();
                 }
-                // Keep boot symbols linked without invoking key lookup or installation.
-                let _ = (installed, install, usage, key::load, key::capture_initial_keys);
+                // Keep server symbols linked without invoking key lookup or installation.
+                let _ = (
+                    Feature::Api,
+                    installed,
+                    install,
+                    usage,
+                    key::load,
+                    key::capture_initial_keys,
+                );
                 let _ = (
                     crate::utils::redact::register_common_env_secrets,
                     crate::utils::redact::register_secret_or_dsn,
@@ -106,7 +113,7 @@ pub mod services {
             }
         }
         pub(crate) use types::{
-            DecisionRequest, DecisionResult, Feature, NoAnswerReason, OffReason, Question, Scope,
+            DecisionRequest, DecisionResult, Feature, OffReason, Question, Scope,
         };
 
         pub(crate) struct Observed {
