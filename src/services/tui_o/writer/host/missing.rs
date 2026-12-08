@@ -88,9 +88,8 @@ impl Observation {
                 break;
             }
             let next = if require_successor {
-                // Presence cannot release a verified hold. An activity read here can also
-                // supersede the queued start's absence observation on the same channel.
-                // starting() reads the producer again once there is evidence for a retry.
+                // Skip producer reads while parked to avoid superseding queued start observations.
+                // starting() checks the producer once source evidence permits a retry.
                 Self {
                     binding: binding(host),
                     ..Self::default()
