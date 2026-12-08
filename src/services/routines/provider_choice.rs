@@ -72,9 +72,8 @@ impl AgentProviderChannels {
         self.bindings.resolved_primary_provider_kind()
     }
 
-    /// Resolve the actual Discord parent against this agent's provider registrations.
-    /// Conflicting provider bindings cannot prove an owner, except that a `preferred` provider
-    /// whose own channel column holds the parent owns it.
+    /// Resolve the Discord parent against this agent's provider registrations. Conflicting
+    /// bindings prove no owner unless `preferred`'s own channel column holds the parent.
     pub fn registered_parent(
         &self,
         parent: u64,
