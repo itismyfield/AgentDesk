@@ -13,6 +13,7 @@ use super::actor::{self, Event};
 use super::actor::{Deadlines, Handle, TurnRequest};
 #[cfg(test)]
 use super::rpc::Inbound;
+#[cfg(test)]
 use super::*;
 use crate::services::process::ProcessGroupProbe;
 #[cfg(test)]
@@ -100,6 +101,134 @@ fn acp_model_selection_precedes_prompt() {
         "{transcript}"
     );
     actor_for(destination).send(actor::Event::Shutdown);
+}
+
+#[test]
+fn a_model_reply_that_did_not_apply_the_model_sends_no_prompt() {
+    use super::fake_agent::acp_turn_with_model;
+
+    for mode in ["model_keep", "model_empty"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let destination = rand::random();
+        let turn = acp_turn_with_model(
+            destination,
+            tmp.path(),
+            mode,
+            None,
+            Some("gemini-3.8-flash"),
+        );
+        let (result, messages) = join_within(turn, WAIT_CAP);
+        let error = result.unwrap_err();
+        assert!(error.contains("did not apply"), "{mode}: {error}");
+        assert!(messages.is_empty(), "{mode}: {messages:?}");
+        let transcript = log(tmp.path(), mode);
+        assert!(
+            transcript.contains("session/set_config_option"),
+            "{mode}: {transcript}"
+        );
+        assert!(
+            !transcript.contains("session/prompt"),
+            "{mode}: {transcript}"
+        );
+        actor_for(destination).send(actor::Event::Shutdown);
+    }
+}
+
+#[test]
+fn a_refused_model_keeps_the_resident_session_for_the_next_turn() {
+    use super::fake_agent::acp_turn_with_model;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let destination = rand::random();
+    let first = acp_turn_with_model(destination, dir, "model", None, None);
+    assert_eq!(join_within(first, WAIT_CAP).0, Ok(()));
+    let pid = pid_file(dir, "model.log.pid");
+
+    let refused = acp_turn_with_model(destination, dir, "model", None, Some("missing-model"));
+    let error = join_within(refused, WAIT_CAP).0.unwrap_err();
+    assert!(error.contains("'missing-model' is unavailable"), "{error}");
+
+    std::fs::write(dir.join("model.log.approve"), []).unwrap();
+    let next = acp_turn_with_model(destination, dir, "model", None, Some("gemini-3.8-flash"));
+    let (result, messages) = join_within(next, WAIT_CAP);
+    assert_eq!(result, Ok(()), "{messages:?}");
+    let transcript = log(dir, "model");
+    assert_eq!(
+        transcript.matches("\"method\":\"initialize\"").count(),
+        1,
+        "{transcript}"
+    );
+    assert_eq!(transcript.matches("session/new").count(), 1, "{transcript}");
+    assert_eq!(
+        transcript.matches("session/prompt").count(),
+        2,
+        "{transcript}"
+    );
+    assert!(alive(pid));
+    actor_for(destination).send(actor::Event::Shutdown);
+}
+
+#[test]
+fn an_earlier_childs_model_reply_never_answers_the_next_childs_write() {
+    use super::actor::TurnEvent;
+    use super::rpc::RpcError;
+
+    let handle = actor::spawn(None, QUICK);
+    let start = |turn: u64, dir: &Path| {
+        let (events, rx) = channel();
+        let request = TurnRequest {
+            turn,
+            launch: fake_launch(dir, "model"),
+            text: "hi".into(),
+            model: Some("gemini-3.8-flash".into()),
+            system: None,
+            uuid_session: false,
+            events,
+        };
+        assert!(handle.send(Event::Turn(Box::new(request))));
+        rx
+    };
+    let finished = |rx: &std::sync::mpsc::Receiver<TurnEvent>| loop {
+        match recv_within(rx, WAIT_CAP) {
+            TurnEvent::Finished(result) => return result,
+            _ => continue,
+        }
+    };
+
+    // The first child's write (id 3: initialize, session/new, set_config_option) is cancelled.
+    let first = tempfile::tempdir().unwrap();
+    let rx = start(1, first.path());
+    let ready = first.path().join("model.log.ready");
+    assert!(eventually(WAIT_CAP, || ready.exists()));
+    assert!(handle.send(Event::Cancel { turn: 1 }));
+    assert_eq!(finished(&rx), Err(actor::Failure::Cancelled));
+
+    // The next child numbers its write 3 too; the first child's late error must not end it.
+    let second = tempfile::tempdir().unwrap();
+    let rx = start(2, second.path());
+    let ready = second.path().join("model.log.ready");
+    assert!(eventually(WAIT_CAP, || ready.exists()));
+    let stale = Event::Line {
+        incarnation: 1,
+        inbound: Inbound::Response {
+            id: 3,
+            outcome: Err(RpcError {
+                code: -32000,
+                message: "stale".into(),
+            }),
+        },
+    };
+    assert!(handle.send(stale));
+    std::fs::write(second.path().join("model.log.approve"), []).unwrap();
+    assert_eq!(finished(&rx), Ok(super::wire::StopReason::EndTurn));
+    let transcript = log(second.path(), "model");
+    assert_eq!(
+        transcript.matches("session/prompt").count(),
+        1,
+        "{transcript}"
+    );
+    assert!(handle.send(Event::Shutdown));
 }
 
 pub fn log(dir: &Path, mode: &str) -> String {

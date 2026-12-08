@@ -27,11 +27,7 @@ impl ModelOptions {
         let Some(model) = model.filter(|model| !model.is_empty() && *model != DEFAULT_MODEL) else {
             return Ok(None);
         };
-        let config = self
-            .0
-            .iter()
-            .find(|option| option["id"] == MODEL_CONFIG)
-            .filter(|option| option["type"] == "select");
+        let config = self.config();
         let mut values = config
             .and_then(|config| config["options"].as_array())
             .into_iter()
@@ -47,13 +43,7 @@ impl ModelOptions {
                 }
             })
             .filter_map(|option| option["value"].as_str());
-        // The agent still accepts legacy IDs with the thinking level appended to a listed family.
-        let available = values.any(|value| {
-            value == model
-                || model
-                    .strip_prefix(value)
-                    .is_some_and(|suffix| suffix.starts_with('-'))
-        });
+        let available = values.any(|value| names(value, model));
         if !available {
             return Err(format!(
                 "Antigravity model '{model}' is unavailable for this Google account. Select an available model."
@@ -69,4 +59,26 @@ impl ModelOptions {
             "value": model,
         })))
     }
+
+    /// Whether the advertised current value is the requested model or the family it names.
+    pub(super) fn applied(&self, model: &str) -> bool {
+        self.config()
+            .and_then(|config| config["currentValue"].as_str())
+            .is_some_and(|current| names(current, model))
+    }
+
+    fn config(&self) -> Option<&Value> {
+        self.0
+            .iter()
+            .find(|option| option["id"] == MODEL_CONFIG)
+            .filter(|option| option["type"] == "select")
+    }
+}
+
+/// The agent still accepts legacy IDs with the thinking level appended to a listed family.
+fn names(value: &str, model: &str) -> bool {
+    value == model
+        || model
+            .strip_prefix(value)
+            .is_some_and(|suffix| suffix.starts_with('-'))
 }

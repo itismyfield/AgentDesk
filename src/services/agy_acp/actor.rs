@@ -104,7 +104,10 @@ pub(super) fn spawn(record_dir: Option<PathBuf>, deadlines: Deadlines) -> Handle
 enum Step {
     Initialize,
     NewSession,
-    SetModel,
+    /// A model write for this turn; its reply is acted on only while the turn still owns it.
+    SetModel {
+        turn: u64,
+    },
     Prompt,
 }
 
@@ -383,19 +386,28 @@ impl Actor {
             (Step::Initialize | Step::NewSession, Err(error)) => {
                 self.fail_start(rpc::rpc_message(&error, "handshake"))
             }
-            (Step::SetModel, Ok(result)) => {
-                if self
-                    .resident
-                    .as_mut()
-                    .is_some_and(|r| r.model_options.update(&result))
-                {
+            (Step::SetModel { turn }, _) if !self.owns(turn) => {}
+            (Step::SetModel { .. }, Ok(result)) => {
+                let model = self
+                    .turn
+                    .as_ref()
+                    .and_then(|open| open.request.model.clone())
+                    .unwrap_or_default();
+                let Some(resident) = &mut self.resident else {
+                    return;
+                };
+                if !resident.model_options.update(&result) {
+                    self.reject("agy acp model selection returned no configOptions".into());
+                } else if resident.model_options.applied(&model) {
                     self.prompt();
                 } else {
-                    self.fail_start("agy acp model selection returned no configOptions".into());
+                    self.reject(format!(
+                        "agy acp model selection did not apply model '{model}'"
+                    ));
                 }
             }
-            (Step::SetModel, Err(error)) => {
-                self.fail_start(rpc::rpc_message(&error, "model selection"))
+            (Step::SetModel { .. }, Err(error)) => {
+                self.reject(rpc::rpc_message(&error, "model selection"))
             }
             (Step::Prompt, outcome) => {
                 let Some(open) = &mut self.turn else { return };
@@ -416,6 +428,11 @@ impl Actor {
         self.finish(Err(Failure::Start(error)));
     }
 
+    /// A refused model ends only this turn; the resident session stays for the next one.
+    fn reject(&mut self, error: String) {
+        self.finish(Err(Failure::Start(error)));
+    }
+
     fn select_model(&mut self) {
         let (Some(open), Some(resident)) = (&self.turn, &self.resident) else {
             return;
@@ -427,9 +444,12 @@ impl Actor {
             .model_options
             .selection(session, open.request.model.as_deref())
         {
-            Ok(Some(params)) => self.request(Step::SetModel, "session/set_config_option", params),
+            Ok(Some(params)) => {
+                let turn = open.request.turn;
+                self.request(Step::SetModel { turn }, "session/set_config_option", params)
+            }
             Ok(None) => self.prompt(),
-            Err(error) => self.fail_start(error),
+            Err(error) => self.reject(error),
         }
     }
 
@@ -483,7 +503,7 @@ impl Actor {
                 if self
                     .pending
                     .values()
-                    .any(|step| matches!(step, Step::SetModel))
+                    .any(|step| matches!(step, Step::SetModel { .. }))
                 {
                     self.stop_child();
                 }

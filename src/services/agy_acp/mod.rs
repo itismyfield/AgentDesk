@@ -189,9 +189,13 @@ while IFS= read -r line; do
     [ "$mode" = append ] && cap='{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}'
     send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":$v,\"agentCapabilities\":$cap}}" ;;
   *'"method":"session/new"'*) options=
-    [ "$mode" = model ] && options=",\"configOptions\":$(model_options default)"
+    case "$mode" in model*) options=",\"configOptions\":$(model_options default)" ;; esac
     send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"$sid\"$options}}" ;;
   *'"method":"session/set_config_option"'*) held=$id
+    case "$mode" in
+    model_keep) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"configOptions\":$(model_options default)}}"; continue ;;
+    model_empty) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"configOptions\":[]}}"; continue ;;
+    esac
     send '{"jsonrpc":"2.0","id":"model-barrier","method":"session/request_permission","params":{"sessionId":"sess-1","options":[]}}' ;;
   *'"id":"model-barrier"'*) : > "$log.ready"
     (
