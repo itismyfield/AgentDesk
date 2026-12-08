@@ -91,7 +91,7 @@ pub(crate) async fn send_agent_handoff(
         },
     )
     .await;
-    let status = crate::utils::api::parse_health_status_code(status);
+    let status = crate::utils::http_status::parse_health_status_code(status);
     let response_json: Value = serde_json::from_str(&response_body)
         .unwrap_or_else(|_| json!({"error": response_body.clone()}));
 

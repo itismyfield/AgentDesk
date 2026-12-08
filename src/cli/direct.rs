@@ -316,7 +316,7 @@ pub(crate) async fn cmd_send(
         let response = response.to_string();
         let value: Value =
             serde_json::from_str(&response).unwrap_or_else(|_| json!({"error": response}));
-        let status = crate::utils::api::parse_health_status_code(status);
+        let status = crate::utils::http_status::parse_health_status_code(status);
         if status.is_success() {
             Ok(value)
         } else {
