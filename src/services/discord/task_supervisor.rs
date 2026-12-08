@@ -193,7 +193,7 @@ mod tests {
         );
     }
 
-    /// #8705 — the finalizer's `contain_panic` must summarize panics exactly
+    /// The finalizer's `contain_panic` must summarize panics exactly
     /// like the shared observer (`&str`, `String`, non-string payloads).
     #[tokio::test]
     async fn panic_payload_summary_matches_finalizer_contain_panic() {
