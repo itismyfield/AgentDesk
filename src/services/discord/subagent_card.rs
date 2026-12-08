@@ -80,7 +80,6 @@ enum Event {
         tool: Option<String>,
         agent: Option<String>,
         notice_uuid: Option<String>,
-        native_notice: bool,
         at: DateTime<Utc>,
         success: bool,
         summary: Option<SubagentSummary>,
@@ -143,7 +142,6 @@ fn record_events(row: &Value, at: DateTime<Utc>, events: &mut Vec<Event>) {
                     tool: Some(tool),
                     agent,
                     notice_uuid: None,
-                    native_notice: false,
                     at,
                     success,
                     summary,
@@ -215,7 +213,6 @@ fn record_events(row: &Value, at: DateTime<Utc>, events: &mut Vec<Event>) {
                 .as_str()
                 .filter(|id| !id.is_empty())
                 .map(str::to_owned),
-            native_notice,
             at,
             success: !notification_is_error(&status),
             summary: Some(SubagentSummary {
@@ -343,7 +340,6 @@ impl Tail {
                 tool,
                 agent,
                 notice_uuid,
-                native_notice,
                 at,
                 success,
                 summary,
@@ -360,11 +356,10 @@ impl Tail {
                 let Some(run) = &child.running else {
                     return Ok(());
                 };
-                // Native notices can omit the tool ID, including after a resume.
-                // Legacy notices still need an exact tool ID after a resume.
+                // An agent-only notice can arrive late from a previous run.
+                // A resumed run needs its own tool ID or child rollout evidence.
                 let exact = tool.as_ref() == Some(&run.tool);
-                let by_agent =
-                    tool.is_none() && notice_uuid.is_some() && (!run.resumed || native_notice);
+                let by_agent = !run.resumed && tool.is_none() && notice_uuid.is_some();
                 if at < run.started
                     || !(exact || by_agent)
                     || notice_uuid
