@@ -479,12 +479,10 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
             json!({"type":"assistant","uuid":uuid(),"sessionId":session,"isSidechain":true,"agentId":"child",
                 "message":{"role":"assistant","content":[{"type":"tool_use","id":"child-read","name":"Read"}]}}),
         ]);
-        let follower = PendingQueueItem {
-            message_id: MESSAGE + 1,
-            source_message_ids: vec![MESSAGE + 1],
-            text: "follow up after the held front".into(),
-            ..original.clone()
-        };
+        let mut follower = original.clone();
+        follower.message_id = MESSAGE + 1;
+        follower.source_message_ids = vec![MESSAGE + 1];
+        follower.text = "follow up after the held front".into();
         assert!(matches!(
             admit(&intake.mailbox, &follower, AdmissionTicket::new()).await,
             OwnerAdmission::Accepted(_)
