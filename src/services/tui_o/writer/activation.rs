@@ -85,9 +85,8 @@ pub fn activate_with(
     )
 }
 
-/// A Herdr Claude root's first init before its first launch: Legacy's settled sources at their
-/// delivered ends, above the binding prefix `settled` reads under the adoption lock. Queued bodies
-/// refuse.
+/// A Herdr Claude root's first init before its first launch: Legacy's settled sources and binding
+/// prefix as `settled` reads them under the adoption lock. Queued bodies refuse.
 pub(crate) fn activate_prelaunch(
     store: &OStore,
     channel: u64,
