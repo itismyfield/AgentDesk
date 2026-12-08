@@ -111,8 +111,8 @@ async fn unplaced_pending_or_foreign_owner_or_inflight_still_holds_pg() {
     db.drop().await;
 }
 
-/// A live binding to `name` for this channel.
-fn bound(name: &str) -> BindingEvent {
+/// A live binding to `name` for this channel at `seq`.
+fn bound(name: &str, seq: u64) -> BindingEvent {
     use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
     let source = SourceId {
         session_id: "s0u".into(),
@@ -121,7 +121,7 @@ fn bound(name: &str) -> BindingEvent {
         ino: 1,
     };
     BindingEvent {
-        seq: 1,
+        seq,
         channel_id: CHANNEL,
         provider: ShadowProvider::Claude,
         tmux_session: name.into(),
@@ -140,7 +140,7 @@ fn bound(name: &str) -> BindingEvent {
 fn historical_absence_ignores_unrelated_orphan_tmux() {
     let name = ProviderKind::Claude.build_tmux_session_name("s0u-host");
     let named = candidates(Some("s0u-host"), &[], vec![], None);
-    let binding = candidates(Some("s0u-host"), &[], vec![bound(&name)], None);
+    let binding = candidates(Some("s0u-host"), &[], vec![bound(&name, 1)], None);
     let decide = |names: &Result<Candidates, String>, result: Scope, inventory: Inventory| {
         let host = HostScope {
             channel: CHANNEL,
@@ -168,4 +168,27 @@ fn historical_absence_ignores_unrelated_orphan_tmux() {
         Verdict::Absent(Absence::LocalInventory)
     );
     assert_eq!(local(live(&claude)), Verdict::Hold("owner_unresolved"));
+}
+
+// A Herdr Legacy history still holds while a tmux an earlier binding of its channel named runs.
+#[test]
+fn historical_absence_holds_on_earlier_binding_tmux() {
+    let old = ProviderKind::Claude.build_tmux_session_name("s0u-old");
+    let name = ProviderKind::Claude.build_tmux_session_name("s0u-host");
+    let orphan = ProviderKind::Claude.build_tmux_session_name("orphan");
+    let events = vec![bound(&old, 1), bound(&name, 2)];
+    let decide = |live: Vec<String>| {
+        let host = HostScope {
+            channel: CHANNEL,
+            provider: ProviderKind::Claude,
+            name: name.clone(),
+            result: Scope::HerdrHistorical,
+        };
+        let names = candidates(Some("s0u-host"), &[], events.clone(), None);
+        decide_unbound(names, host, &Inventory::Sessions(live), &BTreeMap::new())
+    };
+    let held = decide(vec![orphan.clone(), old.clone()]);
+    assert_eq!(held, Verdict::Hold("owner_unresolved"));
+    let absent = Verdict::Absent(Absence::HerdrHistorical);
+    assert_eq!(decide(vec![orphan]), absent);
 }
