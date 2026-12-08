@@ -130,3 +130,87 @@ async fn owner_bootstrap_pg_snapshot_precedes_restore_for_all_runtime_roles() {
         "PG read failure must close restoration"
     );
 }
+
+/// #8468: idle refresh ticks share one authority read instead of a transaction per channel,
+/// and a channel admitted while idle is still observed on the very next tick.
+#[tokio::test]
+async fn i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg() {
+    use tracing::Instrument as _;
+    use tracing::instrument::WithSubscriber as _;
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg"
+    )) {
+        return;
+    }
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = await_within(TestPostgresDb::create(), WAIT_CAP).await;
+    let migrated = await_within(db.connect_and_migrate(), WAIT_CAP).await;
+    let pool = pg_census::test_access::census_pool(&db.database_url, 4).await;
+    let (local, remote, fresh) = (73_368_201u64, 73_368_202u64, 73_368_203u64);
+    await_within(
+        execution::tests::admission(&pool, "claude", local, "mac-a"),
+        WAIT_CAP,
+    )
+    .await;
+    await_within(
+        execution::tests::admission(&pool, "claude", remote, "mac-b"),
+        WAIT_CAP,
+    )
+    .await;
+    let agent = |id: &str, channel: u64| serde_json::json!({"id": id, "name": id, "channels": {"claude": {"id": channel.to_string(), "runtime": "tui"}}});
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "cluster": {"enabled": true, "instance_id": "mac-a", "gateway_preferred_instance_id": "mac-b"},
+        "agents": [agent("owner-a", local), agent("owner-b", remote), agent("owner-c", fresh)],
+        "tui_o": {"writer": {"channels": [local, remote, fresh]}}
+    }))
+    .unwrap();
+    let channels = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+    let provider = ProviderKind::Claude;
+    let view = |channel| cutover::boot_snapshot().unwrap().execution(channel);
+    let (census, acquires) = pg_census::test_access::acquire_census();
+    let tick = || {
+        refresh(&provider, Some(&pool))
+            .instrument(pg_census::path("owner_cleanup.execution_refresh"))
+            .with_subscriber(census.clone())
+    };
+    await_within(tick(), WAIT_CAP).await;
+    assert!(view(local).unwrap().permit.is_ok(), "local owner admitted");
+
+    let before = acquires("owner_cleanup.execution_refresh");
+    for _ in 0..10 {
+        await_within(tick(), WAIT_CAP).await;
+    }
+    let idle = acquires("owner_cleanup.execution_refresh") - before;
+    assert!(
+        idle <= 10,
+        "10 idle ticks over 3 channels borrowed {idle} connections"
+    );
+    assert!(view(local).unwrap().permit.is_ok());
+    assert_eq!(
+        view(remote).unwrap().permit.err().as_deref(),
+        Some("channel execution owner is mac-b")
+    );
+    assert!(view(fresh).is_none(), "unmanaged channel stays unrouted");
+
+    await_within(
+        execution::tests::admission(&pool, "claude", fresh, "mac-a"),
+        WAIT_CAP,
+    )
+    .await;
+    await_within(tick(), WAIT_CAP).await;
+    let admitted = view(fresh).map(|view| view.permit);
+
+    drop(channels);
+    await_within(pool.close(), WAIT_CAP).await;
+    await_within(migrated.close(), WAIT_CAP).await;
+    await_within(db.drop(), WAIT_CAP).await;
+    assert_eq!(
+        admitted
+            .expect("next tick observes the new admission")
+            .expect("new admission is local")
+            .executor,
+        "mac-a"
+    );
+}
