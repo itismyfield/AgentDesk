@@ -103,15 +103,6 @@ pub mod reconcile;
 pub mod supervisor;
 pub mod ui;
 
-#[cfg(test)]
-macro_rules! provider_choice_tests {
-    (root $($test:item)*) => {};
-    (engine $($test:item)*) => { $($test)* };
-}
-#[cfg(test)]
-#[path = "services/routines/agent_executor/provider_choice_tests.rs"]
-mod routine_provider_choice_tests;
-
 // The scoped `dead_code` allows below moved here from the parent's `mod` lines unchanged.
 pub mod services {
     pub(crate) use adk_runtime::services::agent_protocol;
@@ -294,6 +285,12 @@ pub mod services {
 mod ke_engine_test_host {
     #[path = "engine/ops/exec_ops/exec_allowlist_tests.rs"]
     mod exec_allowlist_tests;
+    macro_rules! provider_choice_tests {
+        (root $($test:item)*) => {};
+        (engine $($test:item)*) => { $($test)* };
+    }
+    #[path = "services/routines/agent_executor/provider_choice_tests.rs"]
+    mod routine_provider_choice_tests;
 }
 
 #[cfg(all(test, unix))]
