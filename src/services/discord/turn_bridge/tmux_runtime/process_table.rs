@@ -30,6 +30,29 @@ pub(super) fn take_sigint_test_events() -> Vec<u32> {
     std::mem::take(&mut *events)
 }
 
+#[cfg(test)]
+#[cfg(unix)]
+pub(super) mod pid_fixture {
+    use super::PROCESS_BACKEND_PROVIDER_PID_TEST_OVERRIDES;
+
+    pub(in super::super) fn set_process_backend_provider_pid_for_test(
+        wrapper_pid: u32,
+        provider_pid: u32,
+    ) {
+        PROCESS_BACKEND_PROVIDER_PID_TEST_OVERRIDES
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(wrapper_pid, provider_pid);
+    }
+
+    pub(in super::super) fn clear_process_backend_provider_pid_for_test(wrapper_pid: u32) {
+        PROCESS_BACKEND_PROVIDER_PID_TEST_OVERRIDES
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&wrapper_pid);
+    }
+}
+
 #[cfg(unix)]
 #[derive(Debug, Clone, Eq, PartialEq)]
 struct ProcessRow {

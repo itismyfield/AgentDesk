@@ -258,3 +258,73 @@ fn issue_3169_process_backend_anonymous_teardown_is_noop() {
         }
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn issue_4112_process_backend_stop_hard_stops_sigint_ignoring_provider() {
+    let _guard = SIGINT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    super::stop_host::tests::run(async {
+        let _ = process_table::take_sigint_test_events();
+        let session_name = format!("pipe-hard-stop-{}", uuid::Uuid::new_v4());
+        let pid_path =
+            std::env::temp_dir().join(format!("agentdesk-provider-pid-{}", uuid::Uuid::new_v4()));
+        let pid_path_arg = crate::services::process::shell_escape(&pid_path.display().to_string());
+        let wrapper_script = format!(
+            "bash -c 'trap \"\" INT; while :; do read -t 1 _ || true; done' & echo $! > {pid_path_arg}; wait $!"
+        );
+        let mut child = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(wrapper_script)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn process-backend wrapper fixture");
+        let wrapper_pid = child.id();
+        let child_stdin = child.stdin.take().expect("capture wrapper stdin");
+
+        let mut provider_pid = None;
+        for _ in 0..50 {
+            if let Ok(raw) = std::fs::read_to_string(&pid_path)
+                && let Ok(pid) = raw.trim().parse::<u32>()
+            {
+                provider_pid = Some(pid);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let provider_pid = provider_pid.expect("provider fixture pid should be visible");
+        process_table::pid_fixture::set_process_backend_provider_pid_for_test(
+            wrapper_pid,
+            provider_pid,
+        );
+
+        crate::services::session_backend::insert_process_session(
+            session_name.clone(),
+            crate::services::session_backend::SessionHandle::Process {
+                child_stdin: std::sync::Arc::new(std::sync::Mutex::new(Some(child_stdin))),
+                child: std::sync::Arc::new(std::sync::Mutex::new(Some(child))),
+                pid: wrapper_pid,
+                output: std::sync::Arc::new(std::sync::Mutex::new(tempfile::tempfile().unwrap())),
+            },
+        );
+        let token = std::sync::Arc::new(CancelToken::new());
+        token.store_child_pid(wrapper_pid);
+
+        let termination_recorded = stop_active_turn(
+            &ProviderKind::Claude,
+            &token,
+            TmuxCleanupPolicy::PreserveSession,
+            "explicit_stop",
+        )
+        .await;
+
+        assert!(!termination_recorded);
+        assert_eq!(process_table::take_sigint_test_events(), vec![provider_pid]);
+        assert!(crate::services::session_backend::process_session_was_stopped(&session_name));
+        assert!(wait_for_pid_exit(provider_pid, Duration::from_secs(2)).await);
+        assert!(wait_for_pid_exit(wrapper_pid, Duration::from_secs(2)).await);
+        process_table::pid_fixture::clear_process_backend_provider_pid_for_test(wrapper_pid);
+        let _ = std::fs::remove_file(pid_path);
+    });
+}
