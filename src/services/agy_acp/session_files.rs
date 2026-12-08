@@ -3,7 +3,6 @@
 //! Removes a closed session's files from agy's profile, only when the session's recorded
 //! workspace proves it was ours.
 
-use std::ffi::OsString;
 use std::fs::Metadata;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -171,7 +170,9 @@ fn database_workspaces(profile: &Path, session: &str) -> Option<Vec<PathBuf>> {
     let (path, _) = managed_path(profile, &["antigravity-acp", "conversations", &name], true)?;
     let connection = open_read_only(&path).ok()?;
     let mut rows = connection
-        .prepare("SELECT data FROM trajectory_metadata_blob WHERE length(data) <= ?1 LIMIT 2")
+        .prepare(
+            "SELECT CASE WHEN length(data) <= ?1 THEN data END FROM trajectory_metadata_blob LIMIT 2",
+        )
         .ok()?;
     let blobs = rows
         .query_map([MAX_METADATA_BLOB_BYTES as i64], |row| {
@@ -223,15 +224,12 @@ pub fn remove_session_files(profile: &Path, session: Option<&str>, cwd: &Path) -
     let Some(session) = session.filter(|id| is_native_session_id(id)) else {
         return Ok(false);
     };
-    let acp = profile.join("antigravity-acp");
-    let base = acp.join("conversations").join(session);
-    let with = |suffix: &str| {
-        let mut name = OsString::from(base.as_os_str());
-        name.push(suffix);
-        PathBuf::from(name)
+    // Every directory on the way must be real: a link could lead outside the profile.
+    let managed = |dir: &str, name: &str, file: bool| {
+        managed_path(profile, &["antigravity-acp", dir, name], file).map(|(path, _)| path)
     };
-    let meta = with(".meta");
-    if meta.exists() {
+    let file = |suffix: &str| managed("conversations", &format!("{session}{suffix}"), true);
+    if let Some(meta) = file(".meta") {
         let recorded: Value = serde_json::from_str(&std::fs::read_to_string(&meta)?)?;
         let recorded = recorded.get("cwd").and_then(Value::as_str).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "session metadata has no cwd")
@@ -250,14 +248,15 @@ pub fn remove_session_files(profile: &Path, session: Option<&str>, cwd: &Path) -
             return Ok(false);
         }
     }
-    for suffix in DATABASE_SUFFIXES {
-        remove(&with(suffix), false)?;
+    for path in DATABASE_SUFFIXES.into_iter().filter_map(file) {
+        remove(&path, false)?;
     }
-    remove(&acp.join("brain").join(session), true)?;
-    remove(
-        &acp.join("annotations").join(format!("{session}.pbtxt")),
-        false,
-    )?;
+    if let Some(brain) = managed("brain", session, false) {
+        remove(&brain, true)?;
+    }
+    if let Some(annotation) = managed("annotations", &format!("{session}.pbtxt"), true) {
+        remove(&annotation, false)?;
+    }
     Ok(true)
 }
 
@@ -414,7 +413,7 @@ mod tests {
         assert!(remove_session_files(profile.path(), Some(SESSION), cwd.path()).unwrap());
         link("conversations");
         assert!(!remove_session_files(profile.path(), Some(SESSION), cwd.path()).unwrap());
-        assert!(db.exists() && foreign.join("brain").join(SESSION).exists());
-        assert!(foreign.join("annotations").join(format!("{SESSION}.pbtxt")).exists());
+        let annotation = foreign.join(format!("annotations/{SESSION}.pbtxt"));
+        assert!(db.exists() && foreign.join("brain").join(SESSION).exists() && annotation.exists());
     }
 }
