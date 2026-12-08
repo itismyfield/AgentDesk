@@ -5,17 +5,16 @@ set -euo pipefail
 # Supports both dev and release environments
 
 ENV="${1:-release}"
-INSTALL_ROOT="$HOME/.adk"
 case "$ENV" in
   dev)
     LABEL="com.agentdesk.dev"
     PORT="${AGENTDESK_DEV_PORT:-8799}"
-    RUNTIME_ROOT="$INSTALL_ROOT/dev"
+    RUNTIME_ROOT="$HOME/.adk/dev"
     ;;
   release)
     LABEL="com.agentdesk.release"
     PORT="${AGENTDESK_REL_PORT:-8791}"
-    RUNTIME_ROOT="$INSTALL_ROOT/release"
+    RUNTIME_ROOT="$HOME/.adk/release"
     ;;
   preview)
     LABEL="${AGENTDESK_PREVIEW_LAUNCHD_LABEL:-}"
@@ -34,7 +33,7 @@ LIVE_TURN_WAIT_SECONDS="${AGENTDESK_RESTART_LIVE_TURN_WAIT:-120}"
 BOOTOUT_WAIT_SECONDS="${AGENTDESK_RESTART_BOOTOUT_WAIT:-30}"
 BOOTSTRAP_ATTEMPTS="${AGENTDESK_RESTART_BOOTSTRAP_ATTEMPTS:-5}"
 BOOTSTRAP_RETRY_DELAY="${AGENTDESK_RESTART_BOOTSTRAP_RETRY_DELAY:-2}"
-REPO_DIR="${AGENTDESK_REPO_DIR:-$INSTALL_ROOT/release/workspaces/agentdesk}"
+REPO_DIR="${AGENTDESK_REPO_DIR:-$HOME/.adk/release/workspaces/agentdesk}"
 DEFAULTS_SH="$REPO_DIR/scripts/_defaults.sh"
 MARKER_ARMED=0
 

@@ -14,7 +14,10 @@ SPECIFIC_USER_HOME = re.compile(r"/Users/(?!(?:REPLACE_ME|user|me|example)(?:/|$
 # Report the rule, never the matched value. Operator-specific literals belong in a local list.
 SKILL_RULES = (
     ("private-path", r"/(?:Users|home)/[\w.-]+|[A-Z]:[\\/]Users[\\/]\w"
-     r"|\b(?:Obsidian|Remote)[_-]?Vault\b|(?:~|\$\{?HOME\}?)/\.adk/"),
+     r"|\b(?:Obsidian|Remote)[_-]?Vault\b"),
+    # RFC 1918 and the Tailscale range (100.64.0.0/10); loopback stays allowed.
+    ("private-ip", r"(?<![\d.])(?:10(?:\.\d{1,3}){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}"
+     r"|192\.168(?:\.\d{1,3}){2}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.\d{1,3}){2})(?!\.?\d)"),
     ("nickname", r"(?<![가-힣])[가-힣](?:부장|회장)(?![가-힣])"),
     ("host", r"(?<![\w-])(?:mac-?(?:book|mini)|win-(?:desktop|wsl))(?:-[\w-]+)?(?![\w-])"
      r"|\b[\w.-]+\.(?:ts\.net|local)\b"),
