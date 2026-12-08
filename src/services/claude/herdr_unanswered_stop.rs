@@ -348,6 +348,8 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         let meta = std::fs::metadata(&path).unwrap();
         record_settled(&path, (meta.dev(), meta.ino()), meta.len());
+        // A daemon restart loses what it held in memory; the settlement still stands.
+        settled_map().clear();
         assert_eq!(observe_claude_jsonl_turn_state(&path), TuiTurnState::Idle);
         assert_eq!(
             observe_claude_jsonl_running_turn_state(&path),
@@ -375,5 +377,42 @@ mod tests {
         );
         assert_eq!(rig.sends().len(), sends + 4, "the second input goes in");
         wait.with(|budget| budget.set(None));
+    }
+
+    /// A housekeeping record still being written after a settled stop leaves the settlement in
+    /// place; only a completed record that starts a turn ends it, on disk as well.
+    #[test]
+    fn a_torn_record_after_a_settled_stop_never_ends_the_settlement() {
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::set_agentdesk_root_for_test(root.path());
+        let path = root.path().join("torn-after-stop.jsonl");
+        let prompt = serde_json::json!({"type":"user","message":{"role":"user","content":"멈춰"}});
+        append(&path, &[prompt.clone()]);
+        let meta = std::fs::metadata(&path).unwrap();
+        record_settled(&path, (meta.dev(), meta.ino()), meta.len());
+        let write = |text: &str| {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            file.write_all(text.as_bytes()).unwrap();
+        };
+
+        write(r#"{"type":"permission-mode","permissionMode":"#);
+        assert_eq!(settled_end(&path), None, "a torn record is not read yet");
+        write("\"bypassPermissions\"}\n");
+        assert_eq!(settled_end(&path), Some(meta.len()));
+        settled_map().clear();
+        assert_eq!(
+            settled_end(&path),
+            Some(meta.len()),
+            "the disk record holds it"
+        );
+
+        append(&path, &[prompt]);
+        assert_eq!(settled_end(&path), None);
+        settled_map().clear();
+        assert_eq!(settled_end(&path), None, "the disk record went with it");
     }
 }
