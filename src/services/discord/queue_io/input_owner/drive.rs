@@ -325,6 +325,9 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             deadline_retry = None;
         }
 
+        let custody_retry = held.as_ref().is_some_and(|(front, reason)| {
+            Some(*front) == source && reason.waits_for_custody_retry()
+        });
         if pass.is_none()
             && let Some(kind) = next_pass.take()
         {
@@ -332,7 +335,7 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             let covered = state
                 .as_ref()
                 .is_some_and(|state| super::held_watch::covers(&drive, state.source));
-            if kind != Pass::Recheck || !covered {
+            if kind != Pass::Recheck || !(covered || custody_retry) {
                 lane.passing.store(true, Ordering::Relaxed);
                 pass = Some(Box::pin(run_pass(drive.clone(), kind)));
             }
@@ -342,7 +345,7 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
                 if bound_check.is_none() {
                     return;
                 }
-            } else {
+            } else if !custody_retry {
                 recheck.at.get_or_insert_with(|| {
                     Instant::now() + Duration::from_secs(RECHECK_SECONDS[recheck.step])
                 });

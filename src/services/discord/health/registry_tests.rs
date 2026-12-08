@@ -391,12 +391,19 @@ async fn background_subagent_card_completes_and_resume_reuses_its_thread() {
 
     let calls = mock.successful_requests_for(MAIN);
     assert_eq!(calls.len(), 5, "{calls:?}");
-    assert!(calls[0].starts_with("POST /api/v10/channels/871401/messages "));
-    assert!(calls[0].contains("진행 중") && calls[0].contains("스레드 연결"));
+    for request in [&calls[0], &calls[3]] {
+        let payload: serde_json::Value = serde_json::from_str(
+            request
+                .strip_prefix("POST /api/v10/channels/871401/messages ")
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(payload["content"].as_str().unwrap().contains("진행 중"));
+        assert_eq!(payload["components"], json!([]));
+    }
     assert!(calls[1].starts_with("PATCH /api/v10/channels/871401/messages/871411 "));
     assert!(calls[1].contains("완료") && calls[1].contains("Done (3 tools · 4s)"));
     assert!(calls[2].starts_with("POST /api/v10/channels/871401/messages/871411/threads "));
-    assert!(calls[3].starts_with("POST /api/v10/channels/871401/messages "));
     assert!(calls[4].starts_with("PATCH /api/v10/channels/871401/messages/871412 "));
     assert!(calls[4].contains("실패"));
     assert!(mock.successful_requests_for(SOURCE).is_empty());
@@ -486,6 +493,75 @@ mod subagent_card_regressions {
         .is_ok()
     }
 
+    fn task_notification(at: &str, uuid: &str, origin: Value, body: &str) -> Value {
+        json!({
+            "timestamp": at, "type": "user", "uuid": uuid, "origin": origin,
+            "message": {"content": format!("<task-notification><task-id>child</task-id>{body}</task-notification>")}
+        })
+    }
+
+    #[tokio::test]
+    async fn subagent_card_finishes_on_native_notice_after_waiting() {
+        let channel = 871_490;
+        let mock = discord(channel, None).await;
+        let mut parent = tempfile::NamedTempFile::new().unwrap();
+        let mut tail = Tail::default();
+        launch(&mut parent);
+        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+        let running = mock.requests_for(channel);
+        assert_eq!(running.len(), 1, "{running:?}");
+        assert!(running[0].starts_with("POST") && running[0].contains("진행 중"));
+
+        let origin = json!({"kind": "task-notification", "producer": "session-task"});
+        let waiting = task_notification(
+            "2026-12-05T14:08:01Z",
+            "waiting",
+            origin.clone(),
+            "<tool-use-id>first</tool-use-id><status>completed</status><summary>Agent \"Scout\" is waiting on its own background work</summary>",
+        );
+        writeln!(parent, "{waiting}").unwrap();
+        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+        assert_eq!(
+            mock.requests_for(channel),
+            running,
+            "waiting edited the card"
+        );
+
+        let finished = task_notification(
+            "2026-12-05T14:08:02Z",
+            "finished",
+            origin,
+            "<status>completed</status><summary>Agent \"Scout\" finished</summary>",
+        );
+        writeln!(parent, "{finished}").unwrap();
+        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+        let calls = mock.requests_for(channel);
+        assert_eq!(calls.len(), 2, "finished should edit once: {calls:?}");
+        assert!(calls[1].starts_with("PATCH") && calls[1].contains("/messages/871491"));
+        assert!(calls[1].contains("완료"));
+    }
+
+    #[tokio::test]
+    async fn subagent_card_ignores_human_task_notification_text() {
+        let channel = 871_493;
+        let mock = discord(channel, None).await;
+        let mut parent = tempfile::NamedTempFile::new().unwrap();
+        let mut tail = Tail::default();
+        launch(&mut parent);
+        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+        let spoof = task_notification(
+            "2026-12-05T14:08:01Z",
+            "human",
+            json!({"kind": "human"}),
+            "<tool-use-id>first</tool-use-id><status>completed</status><summary>Agent \"Scout\" finished</summary>",
+        );
+        writeln!(parent, "{spoof}").unwrap();
+        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+        let calls = mock.requests_for(channel);
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].starts_with("POST") && calls[0].contains("진행 중"));
+    }
+
     #[tokio::test]
     async fn subagent_card_finishes_from_child_rollout_before_parent_notice_and_reopens() {
         let channel = 871_481;
@@ -523,6 +599,21 @@ mod subagent_card_regressions {
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(calls[1].contains("/messages/871491") && calls[1].contains("완료"));
         assert!(calls[2].starts_with("POST") && calls[2].contains("진행 중"));
+        let running = mock.requests_for(channel);
+        let late = task_notification(
+            "2026-12-05T14:08:03.500Z",
+            "late-native",
+            json!({"kind": "task-notification", "producer": "session-task"}),
+            "<status>completed</status><summary>Agent \"Scout\" finished</summary>",
+        );
+        writeln!(parent, "{late}").unwrap();
+        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+        assert_eq!(
+            mock.requests_for(channel),
+            running,
+            "late native notice edited the resumed card"
+        );
+
         notice(
             &mut parent,
             "second-completion",
@@ -531,9 +622,11 @@ mod subagent_card_regressions {
             "failed",
         );
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.successful_requests_for(channel);
-        assert_eq!(calls.len(), 4, "{calls:?}");
-        assert!(calls[3].contains("/messages/871492") && calls[3].contains("실패"));
+        let calls = mock.requests_for(channel);
+        assert_eq!(calls.len(), running.len() + 1, "{calls:?}");
+        let edit = calls.last().unwrap();
+        assert!(edit.starts_with("PATCH") && edit.contains("/messages/871492"));
+        assert!(edit.contains("실패"));
     }
 
     fn notice(file: &mut tempfile::NamedTempFile, uuid: &str, tool: &str, at: &str, status: &str) {
