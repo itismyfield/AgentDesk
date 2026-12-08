@@ -9,10 +9,8 @@ use crate::services::discord::{self as discord, SharedData, turn_completion_even
 use poise::serenity_prelude::ChannelId;
 #[path = "owner_input_owned_stop_tests.rs"]
 mod owned_stop;
-#[path = "owner_input_person_origin_tests.rs"]
-mod person_origin;
 #[derive(Clone, Default)]
-struct Trace(Arc<std::sync::Mutex<Vec<u8>>>);
+pub(in super::super::super) struct Trace(Arc<std::sync::Mutex<Vec<u8>>>);
 
 impl std::io::Write for Trace {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -35,24 +33,24 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Trace {
 }
 
 impl Trace {
-    fn text(&self) -> String {
+    pub(in super::super::super) fn text(&self) -> String {
         String::from_utf8_lossy(&self.0.lock().unwrap_or_else(|p| p.into_inner())).into_owned()
     }
 }
 
-struct IntakeRig {
-    shared: Arc<SharedData>,
-    mailbox: ChannelMailboxHandle,
-    channel: ChannelId,
+pub(in super::super::super) struct IntakeRig {
+    pub(in super::super::super) shared: Arc<SharedData>,
+    pub(in super::super::super) mailbox: ChannelMailboxHandle,
+    pub(in super::super::super) channel: ChannelId,
     mock: discord_mock::DiscordMockState,
     server: tokio::task::JoinHandle<()>,
     _env: Vec<crate::config::TestEnvVarGuard>,
     _hook: crate::services::claude_tui::hook_server::HookEndpointGuard,
     _tmux: Fixture,
     _api: discord::admin_host_guard::tests::Recorder,
-    trace: Trace,
-    renderer: std::path::PathBuf,
-    transcript: std::path::PathBuf,
+    pub(in super::super::super) trace: Trace,
+    pub(in super::super::super) renderer: std::path::PathBuf,
+    pub(in super::super::super) transcript: std::path::PathBuf,
 }
 
 impl Drop for IntakeRig {
@@ -97,7 +95,7 @@ impl IntakeRig {
         .await
     }
 
-    async fn build(
+    pub(in super::super::super) async fn build(
         id: u64,
         busy: bool,
         bot: ProviderKind,
@@ -318,7 +316,7 @@ impl IntakeRig {
         }
     }
 
-    fn drive(
+    pub(in super::super::super) fn drive(
         &self,
     ) -> (
         Arc<crate::services::discord::queue_io::input_owner::drive::Drive>,
@@ -348,7 +346,7 @@ impl IntakeRig {
         (drive, receiver)
     }
 
-    async fn state(&self) -> Value {
+    pub(in super::super::super) async fn state(&self) -> Value {
         self.mailbox
             .v2_request(|slot| slot.as_ref().unwrap().json())
             .await
