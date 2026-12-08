@@ -1059,6 +1059,14 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         ),
         (220, &["column:routines.execution_node"]),
         (221, &["index:idx_routine_runs_owned_tmux_session"]),
+        (
+            222,
+            &[
+                "column:audit_logs.detail",
+                "column:audit_logs.discord_event_key",
+                "constraint:audit_logs_discord_event_key_key",
+            ],
+        ),
     ];
     assert_eq!(
         expected

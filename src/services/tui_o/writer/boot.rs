@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::ReplaySummary;
+use super::pieces::UnitDeriver;
 use crate::services::tui_o::shadow::ShadowProvider;
+use crate::services::tui_o::store::ledger::{LedgerBytes, LedgerState};
 
 #[derive(Clone)]
 pub(super) struct Trace(Arc<Run>);
@@ -24,7 +26,7 @@ struct Run {
 
 // Writer-private; test builds also name it, as the field type of the captured `Event` below.
 mod details {
-    use super::{Duration, ReplaySummary};
+    use super::{Duration, LedgerBytes, ReplaySummary};
 
     #[derive(Clone, Debug, Default)]
     pub struct ResumeReplayCosts {
@@ -45,6 +47,8 @@ mod details {
         pub epoch: u64,
         pub replay: ReplaySummary,
         pub resume_replay: Option<ResumeReplayCosts>,
+        pub(in crate::services::tui_o) ledger_bytes: Option<LedgerBytes>,
+        pub(in crate::services::tui_o) sealed_bytes: Option<usize>,
     }
 }
 #[cfg(not(any(test, feature = "test-support")))]
@@ -150,12 +154,7 @@ impl Trace {
         }
     }
 
-    pub(super) fn posted(
-        &self,
-        ledger: &crate::services::tui_o::store::ledger::LedgerState,
-        serial: u64,
-        msg_id: u64,
-    ) {
+    pub(super) fn posted(&self, ledger: &LedgerState, serial: u64, msg_id: u64) {
         let epoch = ledger.piece(serial).map_or(0, |piece| piece.epoch);
         self.first_posted(serial, msg_id, epoch);
     }
@@ -221,6 +220,7 @@ impl Trace {
     fn emit(&self, stage: &'static str, status: &'static str, elapsed_ms: u64, details: Details) {
         let run = &self.0;
         let costs = details.resume_replay.as_ref();
+        let ledger_bytes = details.ledger_bytes.as_ref();
         let provider = match run.provider {
             Some(ShadowProvider::Claude) => "claude",
             Some(ShadowProvider::Codex) => "codex",
@@ -252,6 +252,12 @@ impl Trace {
             excluded_skip = details.replay.excluded,
             kept = details.replay.kept,
             deferred = details.replay.deferred,
+            pieces_bytes_estimate = ledger_bytes.map(|bytes| bytes.pieces),
+            latest_bytes_estimate = ledger_bytes.map(|bytes| bytes.latest),
+            excluded_bytes_estimate = ledger_bytes.map(|bytes| bytes.excluded),
+            gc_bytes_estimate = ledger_bytes.map(|bytes| bytes.gc),
+            resolved_bytes_estimate = ledger_bytes.map(|bytes| bytes.resolved),
+            sealed_bytes_estimate = details.sealed_bytes,
             "[tui_o] writer boot stage"
         );
         #[cfg(any(test, feature = "test-support"))]
@@ -279,6 +285,22 @@ pub(super) struct Phase {
 impl Phase {
     pub(super) fn finish(self, status: &'static str) {
         self.finish_with(status, Details::default());
+    }
+
+    pub(super) fn finish_resume(
+        self,
+        status: &'static str,
+        ledger: &LedgerState,
+        deriver: &UnitDeriver,
+    ) {
+        self.finish_with(
+            status,
+            Details {
+                ledger_bytes: Some(ledger.estimated_bytes()),
+                sealed_bytes: Some(deriver.sealed_bytes()),
+                ..Details::default()
+            },
+        );
     }
 
     pub(super) fn finish_with(mut self, status: &'static str, details: Details) {

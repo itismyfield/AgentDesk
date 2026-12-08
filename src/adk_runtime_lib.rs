@@ -171,6 +171,7 @@ pub mod services {
         pub mod ownership;
         pub mod repost;
         pub mod shadow;
+        mod size_estimate;
         pub mod store;
         pub mod topology;
         pub mod turn_mode;
