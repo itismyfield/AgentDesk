@@ -71,7 +71,6 @@ describe("dashboard bootstrap", () => {
   it("mounts the shell as soon as core bootstrap resolves while stats and sessions are still in flight", async () => {
     fetchDashboardBootstrap.mockResolvedValue({
       agents: [],
-      departments: [],
       settings: DEFAULT_SETTINGS,
     });
     // Never resolve sessions or stats during initial assertion
