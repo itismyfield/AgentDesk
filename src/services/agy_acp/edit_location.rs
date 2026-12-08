@@ -298,13 +298,16 @@ fn section(path: &str, hunks: &[Hunk], label: &str) -> String {
     out.join("\n") + "\n"
 }
 
+/// Reads the pre-edit file at a path; `None` leaves the edit unlocated.
+pub type PreEditReader<'a> = &'a dyn Fn(&str) -> Option<String>;
+
 /// `StartLine` only starts the runtime's search range. Pass `read_pre_edit` only while the
 /// edit is pending, when the file still holds the old text.
 pub fn edit_patch(
     path: &str,
     raw_input: &Value,
     locations: &Value,
-    read_pre_edit: Option<&dyn Fn(&str) -> Option<String>>,
+    read_pre_edit: Option<PreEditReader<'_>>,
 ) -> Option<EditPatch> {
     let mut chunks = chunks_of(raw_input)?;
     let announced = locations
