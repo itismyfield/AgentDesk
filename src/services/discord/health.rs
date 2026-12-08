@@ -127,8 +127,7 @@ use crate::services::discord::outbound::send_gate::dm_default_agent_authorizes_u
 #[allow(unused_imports)]
 pub use crate::services::discord::outbound::send_gate::is_allowed_send_source_for;
 pub(crate) use crate::services::discord::outbound::send_gate::{
-    ManualOutboundOptions, send_message_with_backends,
-    send_message_with_backends_and_delivery_options,
+    ManualOutboundOptions, send_message_with_backends_and_delivery_options,
 };
 #[allow(unused_imports)]
 pub use headless_turn::HeadlessAgentTurnReservation;
@@ -146,9 +145,7 @@ pub(in crate::services::discord) use turn_deliver::CodexLedger;
 pub(crate) use turn_deliver::decision_target;
 #[cfg(test)]
 #[cfg(unix)]
-pub(crate) use turn_deliver::inject::{
-    first_input::v2_cold_bootstrap, queued_owner::v2_effect, queued_reconcile::v2_settle_exact,
-};
+pub(crate) use turn_deliver::inject::first_input::v2_cold_bootstrap;
 #[cfg(all(test, unix))]
 pub(crate) use turn_deliver::inject_tests::{
     InjectPane, claim_kinded, end_turn, inject_hook, queue_texts, register_inject_runtime,

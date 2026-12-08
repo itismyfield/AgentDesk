@@ -3,7 +3,8 @@ use std::sync::OnceLock;
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::PgPool;
+
+pub use crate::services::runtime_registry::OwnerInputRuntimePort;
 
 use crate::services::turn_orchestrator::queued_head::v2::source_admission::ExactTurn;
 use crate::services::turn_orchestrator::{
@@ -50,22 +51,6 @@ impl OwnerInput {
 
 pub fn new_owner_input_ticket() -> String {
     uuid::Uuid::new_v4().simple().to_string()
-}
-
-pub trait OwnerInputRuntimePort: Send + Sync {
-    fn owner_mailbox<'a>(
-        &'a self,
-        provider: &'a str,
-        channel: u64,
-    ) -> BoxFuture<'a, Result<ChannelMailboxHandle, String>>;
-
-    fn owner_runtime_pool<'a>(
-        &'a self,
-        provider: &'a str,
-        channel: u64,
-    ) -> BoxFuture<'a, Result<PgPool, String>>;
-
-    fn wake_owner<'a>(&'a self, provider: &'a str, channel: u64) -> BoxFuture<'a, ()>;
 }
 
 pub trait OwnerInputActor: Sync {

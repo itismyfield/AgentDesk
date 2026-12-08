@@ -27,7 +27,7 @@ pub struct CatchUpRetryState {
     // A value beyond the retry limit retains the exhausted arm for periodic sweeps.
     pub deferred_rearms: u8,
     pub armed_at: Instant,
-    /// The inclusive range seen by phase 2 before its shared delivery lookup failed.
+    /// The inclusive phase 2 range that keeps its age cutoff on retry.
     pub phase2_range: Option<(u64, u64)>,
 }
 

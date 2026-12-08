@@ -117,6 +117,7 @@ impl MaintenanceJobRegistry {
             Arc::new(StorageHangDumpCleanupJob),
             Arc::new(StorageDbRetentionJob),
             Arc::new(MemoryMementoConsolidationJob),
+            Arc::new(DiscordAuditRecoveryJob),
         ])
     }
 
@@ -133,6 +134,30 @@ impl MaintenanceJobRegistry {
             .iter()
             .enumerate()
             .filter(move |(_, job)| job.scope() == scope)
+    }
+}
+
+struct DiscordAuditRecoveryJob;
+
+impl MaintenanceJob for DiscordAuditRecoveryJob {
+    fn name(&self) -> &'static str {
+        "discord.audit_recovery"
+    }
+
+    fn schedule(&self) -> MaintenanceSchedule {
+        MaintenanceSchedule::every(Duration::from_secs(15), Duration::ZERO)
+    }
+
+    fn scope(&self) -> WorkerExecutionScope {
+        WorkerExecutionScope::WorkerLocal
+    }
+
+    fn run<'a>(&'a self, pool: &'a PgPool) -> MaintenanceFuture<'a> {
+        Box::pin(async move {
+            crate::db::discord_audit::publish_pending(pool, None)
+                .await
+                .map_err(Into::into)
+        })
     }
 }
 
@@ -874,7 +899,8 @@ mod registry_membership_tests {
             [
                 "storage.target_sweep",
                 "storage.tmp_pipeline_sweep",
-                "storage.hang_dump_cleanup"
+                "storage.hang_dump_cleanup",
+                "discord.audit_recovery",
             ]
         );
     }

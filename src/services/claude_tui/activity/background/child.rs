@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::{
     fs::{self, File},
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::SystemTime,
 };
 
@@ -20,14 +20,17 @@ pub(super) struct Cursor {
     terminal: Option<bool>,
 }
 pub(super) fn path(source: &Source, id: &str) -> Option<PathBuf> {
+    rollout_path(&source.path, id)
+}
+
+fn rollout_path(parent: &Path, id: &str) -> Option<PathBuf> {
     (!id.is_empty()
         && id.len() <= 128
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)))
     .then(|| {
-        source
-            .path
+        parent
             .with_extension("")
             .join("subagents")
             .join(format!("agent-{id}.jsonl"))
@@ -39,10 +42,20 @@ pub(super) fn read(
     at: DateTime<Utc>,
     previous: &mut Option<Cursor>,
 ) -> Result<Option<bool>, ()> {
-    let path = path(source, id).ok_or(())?;
+    read_rollout(&source.path, &source.native, id, at, previous)
+}
+
+fn read_rollout(
+    parent_path: &Path,
+    native: &str,
+    id: &str,
+    at: DateTime<Utc>,
+    previous: &mut Option<Cursor>,
+) -> Result<Option<bool>, ()> {
+    let path = rollout_path(parent_path, id).ok_or(())?;
     // Resolve accepted source-parent aliases without allowing links to redirect
     // the exact child subtree or transcript.
-    let parent = source.path.parent().ok_or(())?;
+    let parent = parent_path.parent().ok_or(())?;
     let expected = fs::canonicalize(parent)
         .map_err(|_| ())?
         .join(path.strip_prefix(parent).map_err(|_| ())?);
@@ -96,11 +109,11 @@ pub(super) fn read(
         }
         let row: Value = serde_json::from_slice(&line).map_err(|_| ())?;
         line.clear();
-        let native = row["sessionId"]
+        let row_native = row["sessionId"]
             .as_str()
             .or_else(|| row["session_id"].as_str());
-        if (first && native != Some(&source.native))
-            || native.is_some_and(|s| s != source.native)
+        if (first && row_native != Some(native))
+            || row_native.is_some_and(|s| s != native)
             || row["agentId"]
                 .as_str()
                 .or_else(|| row["agent_id"].as_str())
@@ -141,6 +154,30 @@ pub(super) fn read(
     };
     *previous = Some(cursor);
     Ok(result)
+}
+
+/// Incremental child completion evidence for consumers of a verified parent transcript.
+#[derive(Default)]
+pub struct ChildCompletion {
+    cursor: Option<Cursor>,
+    terminal: Option<bool>,
+}
+
+impl ChildCompletion {
+    pub fn refresh(
+        &mut self,
+        parent: &Path,
+        native: &str,
+        agent: &str,
+        launched: DateTime<Utc>,
+    ) -> Option<bool> {
+        if self.terminal.is_none() {
+            self.terminal = read_rollout(parent, native, agent, launched, &mut self.cursor)
+                .ok()
+                .flatten();
+        }
+        self.terminal
+    }
 }
 
 #[cfg(all(test, unix))]

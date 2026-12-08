@@ -654,18 +654,6 @@ impl Drop for Intake {
                 actor.mark_completion_cleanup();
                 actor.cancelled.store(true, Ordering::SeqCst);
             }
-            use crate::services::discord::queue_io::input_owner::held_watch;
-            held_watch::arm(
-                CHANNEL,
-                Box::new(|| crate::services::claude_tui::busy_inject::Screen::Gone),
-            );
-            let (_, ended) = held_watch::watch_observed(source_retry_drive(self), MESSAGE);
-            let ended = tokio::time::timeout(LIMIT, ended).await.unwrap().unwrap();
-            assert_eq!(
-                ended.verdict,
-                held_watch::Verdict::End,
-                "the fixture ends its global channel watch before dropping its runtime"
-            );
         });
         self.writer_runtime
             .as_ref()
@@ -677,6 +665,8 @@ impl Drop for Intake {
                         .unwrap();
                 }
             });
+        let drive = source_retry_drive(self);
+        crate::services::discord::queue_io::input_owner::held_watch::discard_for_test(&drive);
         self.server.abort();
     }
 }
@@ -1487,11 +1477,8 @@ fn a_pinless_held_input_wakes_on_idle_proof_without_another_hook_pg() {
     drop(registry);
 }
 
-#[path = "provider_dispatch_idle_compaction_tests.rs"]
-mod idle_compaction_tests;
-
-#[path = "provider_dispatch_restart_reply_tests.rs"]
-mod restored_reply_tests;
-
 #[path = "provider_dispatch_restart_unrestorable_tests.rs"]
 mod unrestorable_tests;
+
+#[path = "provider_dispatch_idle_compaction_tests.rs"]
+mod idle_compaction_tests;

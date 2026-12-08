@@ -580,6 +580,7 @@ fn write_launch_script(
         "#!/bin/bash\n\
          cd {cwd}\n\
          export CLAUDE_CODE_RESUME_PROMPT=\"_\"\n\
+         export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1\n\
          {env_exports}\
          {provider}{admission}exec {claude_bin} {args}\n",
         cwd = shell_escape(&config.working_dir.display().to_string()),

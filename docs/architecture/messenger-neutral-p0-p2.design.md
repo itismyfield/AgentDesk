@@ -338,7 +338,7 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 - `src/services/discord/gateway/headless.rs`
 - `src/services/discord/gateway/headless_exact.rs`
 
-**C-set (34파일, 시험 포함)**
+**C-set (31파일, 시험 포함)**
 
 - `src/services/discord/outbound/confirmation.rs`
 - `src/services/discord/outbound/confirmation/terminal_notice_tests.rs`
@@ -350,11 +350,8 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 - `src/services/discord/turn_bridge/bridge_entry_persist.rs`
 - `src/services/discord/turn_bridge/context.rs`
 - `src/services/discord/turn_bridge/current_message_anchor.rs`
-- `src/services/discord/turn_bridge/entry_abort_cold_error_tests.rs`
-- `src/services/discord/turn_bridge/entry_abort_cold_error_tests/provider_failure_tests.rs`
 - `src/services/discord/turn_bridge/entry_abort_mailbox_tests.rs`
 - `src/services/discord/turn_bridge/finalize_epilogue.rs`
-- `src/services/discord/turn_bridge/footer_retirement_tests.rs`
 - `src/services/discord/turn_bridge/mod.rs`
 - `src/services/discord/turn_bridge/panel_lifecycle.rs`
 - `src/services/discord/turn_bridge/post_loop_finalize.rs`
@@ -375,10 +372,9 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 - `src/services/discord/turn_bridge/two_message_panel.rs`
 - `src/services/discord/turn_bridge/watcher_orphan_cleanup.rs`
 
-**D-set (30파일, 시험 포함)**
+**D-set (27파일, 시험 포함)**
 
 - `src/services/discord/turn_bridge/before_start_stop.rs`
-- `src/services/discord/turn_bridge/before_start_stop_retry_tests.rs`
 - `src/services/discord/turn_bridge/completion_postlude/contracts.rs`
 - `src/services/discord/turn_bridge/completion_postlude/legacy_summary.rs`
 - `src/services/discord/turn_bridge/completion_postlude/legacy_summary_tests.rs`
@@ -399,8 +395,6 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 - `src/services/discord/turn_bridge/terminal_outcome_delivery/contracts.rs`
 - `src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests.rs`
 - `src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/recovery_retry_guard_tests.rs`
-- `src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/recovery_retry_guard_tests/replay_turn_tests.rs`
-- `src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/recovery_retry_guard_tests/turn_mode_retry_tests.rs`
 - `src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/turn_mode_anchor_tests.rs`
 - `src/services/discord/turn_bridge/terminal_outcome_delivery/empty_response_recovery/handler.rs`
 - `src/services/discord/turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs`
@@ -441,9 +435,9 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 - `src/services/discord/placeholder_controller.rs`
 - `src/services/discord/router/intake_dispatch/queued/transition_busy_tests.rs`
 - `src/services/discord/router/message_handler/headless_turn/process_mailbox/bridge_tests.rs`
-- `src/services/discord/router/message_handler/headless_turn/process_mailbox/routine_presentation_tests.rs`
+- `src/services/discord/router/message_handler/headless_turn/process_mailbox/routine_presentation_tests.rs` (removed)
 - `src/services/discord/router/message_handler/headless_turn/replay_start.rs`
-- `src/services/discord/router/message_handler/intake_turn/first_key_gate_paths_tests.rs`
+- `src/services/discord/router/message_handler/intake_turn/first_key_gate_paths_tests.rs` (removed)
 - `src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs`
 - `src/services/discord/turn_end_summary.rs`
 - `src/services/discord/turn_end_summary_tests.rs`

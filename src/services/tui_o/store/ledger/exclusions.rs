@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::LedgerState;
 use super::exclusion_reason::{ExclusionReason, TOOL_CALL_CARD};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKeyRef, UnitKind};
+use crate::services::tui_o::size_estimate::map_bytes;
 
 type Prefix = (u64, ShadowProvider, UnitKind);
 type NativeExclusions = BTreeMap<String, ExclusionReason>;
@@ -15,6 +16,14 @@ pub(super) struct Exclusions {
 }
 
 impl Exclusions {
+    pub(super) fn estimated_bytes(&self) -> usize {
+        map_bytes(self.groups.iter(), |(_, entries)| {
+            map_bytes(entries.iter(), |(key, reason)| {
+                key.len() + reason.owned_bytes()
+            })
+        })
+    }
+
     pub(super) fn record(&mut self, key: UnitKey, reason: ExclusionReason) {
         self.groups
             .entry((key.channel_id, key.provider, key.kind))

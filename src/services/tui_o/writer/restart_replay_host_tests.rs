@@ -94,6 +94,35 @@ fn fixture_records(settled: usize, open: Option<bool>) -> (Harness, SourceId, Pi
         .append_spool(&batch, &hex::encode(Sha256::digest(&raw)))
         .unwrap();
     drop(channel);
+    // Recover history for a retired transcript alongside the active spool.
+    let retired_path = harness._runtime.path().join("retired.jsonl");
+    let retired_row = row("retired", "excluded before the operator boundary");
+    std::fs::write(&retired_path, &retired_row).unwrap();
+    let retired =
+        crate::services::tui_o::shadow::binding_reader::source_id_for("retired", &retired_path)
+            .unwrap();
+    let through = retired_row.len() as u64;
+    let mut excluded = fresh_piece.as_ref().unwrap().unit_key.clone();
+    excluded.native_key = "retired".to_owned();
+    entries.extend([
+        LedgerEntry::Excluded {
+            unit_key: excluded,
+            reason: "retired transcript history".into(),
+        },
+        LedgerEntry::BoundaryResolved {
+            source: retired.clone(),
+            from: through,
+            excluded_range: 0..through,
+            operator: "fixture operator".into(),
+            at,
+            evidence: None,
+        },
+        LedgerEntry::SpoolGc {
+            source: retired,
+            segment_start: 0,
+            through,
+        },
+    ]);
     let ledger = harness.port.ledger.lock().unwrap().clone().unwrap();
     let mut output = BufWriter::new(std::fs::File::create(ledger).unwrap());
     #[derive(serde::Serialize)]
@@ -138,6 +167,13 @@ async fn observe_host(settled: usize) -> (Duration, usize) {
     }));
     RESTART_POLICY_CALLS.with(|calls| calls.set(Some((CHANNEL, 0))));
     boot::capture();
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    let _subscriber = tracing::subscriber::set_default(subscriber);
     let mut handles = managed(&harness, &io, &ready);
     assert_eq!(handles.len(), 1, "actual managed host must be selected");
     let timeout = tokio::time::timeout(Duration::from_secs(30), async {
@@ -174,6 +210,26 @@ async fn observe_host(settled: usize) -> (Duration, usize) {
                 && event.status == "ok"),
             "missing stage {stage}: {events:?}"
         );
+    }
+    let output = std::fs::read_to_string(log.path()).unwrap();
+    let channel_field = format!("channel={CHANNEL}");
+    let resume = output
+        .lines()
+        .filter(|line| line.contains("[tui_o] writer boot stage"))
+        .find(|line| {
+            let fields: Vec<_> = line.split_ascii_whitespace().collect();
+            fields.contains(&channel_field.as_str())
+                && fields.contains(&"stage=\"resume\"")
+                && fields.contains(&"status=\"ok\"")
+        })
+        .expect("expected a successful writer resume log");
+    for field in ["pieces", "latest", "excluded", "gc", "resolved", "sealed"] {
+        let key = format!("{field}_bytes_estimate=");
+        let bytes = resume
+            .split_ascii_whitespace()
+            .find_map(|part| part.strip_prefix(&key))
+            .and_then(|value| value.parse::<usize>().ok());
+        assert!(bytes.is_some_and(|bytes| bytes > 0), "{key} in {resume}");
     }
     let mut replay_events = events
         .iter()

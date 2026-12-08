@@ -30,7 +30,7 @@ const QUEUE_HEADERS: &[&str] = &[
 const MAX_COMPOSER_ROWS: usize = 40;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Composer {
+pub enum Composer {
     /// Only the dimmed placeholder, or nothing, after the prompt mark.
     Empty,
     /// The composer's text, rows joined by newlines.
@@ -39,7 +39,7 @@ pub(crate) enum Composer {
     Unread,
 }
 
-pub(crate) struct Screen {
+pub struct Screen {
     /// A Codex modal or a screen that hides the composer.
     pub modal: bool,
     pub queued: bool,
@@ -48,7 +48,7 @@ pub(crate) struct Screen {
     pub attachments: bool,
 }
 
-pub(crate) fn read(capture: &str) -> Screen {
+pub fn read(capture: &str) -> Screen {
     let raw: Vec<&str> = capture.lines().collect();
     let plain: Vec<String> = raw
         .iter()

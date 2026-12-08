@@ -1065,6 +1065,11 @@
       "path": "migrations/postgres/0221_routine_runs_owned_tmux_session_index.sql",
       "sha256": "69441b00d0dca0eeb770c08a0eef987f37312462907362c30ff1dd86dea2e8af",
       "version": 221
+    },
+    {
+      "path": "migrations/postgres/0222_audit_logs_detail.sql",
+      "sha256": "7e5371cdfa442dae49c799220ec6bf6cd7bd67a93eaaeec4ed3a535b479c4fee",
+      "version": 222
     }
   ],
   "version": 1

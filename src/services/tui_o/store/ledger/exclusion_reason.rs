@@ -46,4 +46,11 @@ impl ExclusionReason {
     pub(super) fn as_str(&self) -> &str {
         self.0.as_ref()
     }
+
+    pub(super) fn owned_bytes(&self) -> usize {
+        match &self.0 {
+            Cow::Owned(reason) => reason.len(),
+            Cow::Borrowed(_) => 0,
+        }
+    }
 }

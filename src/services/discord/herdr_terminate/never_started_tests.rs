@@ -256,7 +256,19 @@ fn placed_unproven_pending_recovery_pg() {
         .on_thread_start(rig.thread_installer())
         .build()
         .unwrap();
-    for (clear, live) in [(false, false), (true, false), (false, true)] {
+    enum Name {
+        Legacy,
+        Current,
+        Foreign,
+    }
+    for (name, clear, live) in [
+        (Name::Current, false, false),
+        (Name::Current, true, false),
+        (Name::Foreign, true, false),
+        (Name::Legacy, false, false),
+        (Name::Legacy, true, false),
+        (Name::Legacy, false, true),
+    ] {
         let root = crate::config::TestRuntimeRootGuard::new();
         let bin = root.path().join("claude");
         std::fs::write(&bin, "#!/bin/bash\necho '2.1.0 (Claude Code)'\n").unwrap();
@@ -294,7 +306,13 @@ fn placed_unproven_pending_recovery_pg() {
                 "{refused}"
             );
             let cause = cause.unwrap();
-            rig.show_placed(&owner.logical_key, &nonce, live);
+            let token = match name {
+                Name::Legacy => None,
+                Name::Current => Some(nonce.as_str()),
+                Name::Foreign => Some("00000000000000000000000000000000"),
+            };
+            let foreign = matches!(name, Name::Foreign);
+            rig.show_placed(&owner.logical_key, &nonce, token, live);
             queue_original(&node).await;
             consume_wait(&node, cause.clone(), 30_000).await;
 
@@ -326,8 +344,14 @@ fn placed_unproven_pending_recovery_pg() {
                     )
                     .await
                     .unwrap();
-                    assert_eq!(report.warning(), None);
-                    assert_eq!(node.row().await, Some((Retired, nonce.clone())));
+                    assert_eq!(
+                        report.warning().is_some(),
+                        foreign,
+                        "{:?}",
+                        report.warning()
+                    );
+                    let expected = if foreign { Pending } else { Retired };
+                    assert_eq!(node.row().await, Some((expected, nonce.clone())));
                 } else {
                     let (pool, successor, key, predecessor) = (
                         node.pool.clone(),
@@ -360,7 +384,7 @@ fn placed_unproven_pending_recovery_pg() {
                     );
                 }
             }
-            assert_eq!(closes(&rig) - before, usize::from(!live));
+            assert_eq!(closes(&rig) - before, usize::from(!live && !foreign));
             assert_eq!(
                 launcher.0.load(Ordering::SeqCst),
                 1 + usize::from(!clear && !live)

@@ -6,8 +6,8 @@ use crate::services::turn_orchestrator::{
 };
 use poise::serenity_prelude::{ChannelId, Message, MessageId};
 
+use super::super::MailboxEnqueueOutcome;
 use super::super::recovery_known_ids::RecoveryKnownIdArm;
-use super::super::{MailboxEnqueueOutcome, router};
 use super::classification::{CatchUpClassification, is_restart_gap_notice};
 use super::frontier_evidence::FrontierEvidence;
 use super::settled_frontier::{RetainedBarrier, clamp_retry_cursor, safe_durable_candidate};
@@ -24,16 +24,10 @@ pub(super) enum Phase2PreGate {
 
 pub(super) fn phase2_pre_gate(
     message: &Message,
-    current_bot_user_id: Option<u64>,
     existing_ids: &HashSet<u64>,
     checkpoint: Option<u64>,
     age_reference: chrono::DateTime<chrono::Utc>,
 ) -> Phase2PreGate {
-    if !router::should_process_turn_message(message.kind)
-        || Some(message.author.id.get()) == current_bot_user_id
-    {
-        return Phase2PreGate::Skip;
-    }
     let text = message.content.trim();
     if (text.is_empty() && (message.author.bot || !super::o_threads::has_attachments(message)))
         || is_restart_gap_notice(message.author.bot, text)

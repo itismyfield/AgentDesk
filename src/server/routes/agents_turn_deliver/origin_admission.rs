@@ -1,25 +1,25 @@
 //! Configured Herdr input prepares before admission; other hosts retain lazy delivery.
+use super::audit::DeliveryAudit;
 use super::{
-    HealthRegistry, HumanInputRequest, RouteResponse, ThreadTurnRuntime, delivery_response,
-    observed_delivery, observed_execution, preflight_human_input,
+    HumanInputRequest, RouteResponse, delivery_response, observed_delivery, observed_execution,
+    preflight_human_input,
 };
 use crate::services::imsg_reply::{AdmissionInput, ReplyObligation, admission};
-use sqlx::PgPool;
 
 pub(super) async fn deliver(
-    pool: &PgPool,
-    (registry, thread): (&HealthRegistry, Option<&ThreadTurnRuntime>),
+    audit: &DeliveryAudit<'_>,
     input: &AdmissionInput<'_>,
     request: HumanInputRequest,
     line: Option<&str>,
     reply: ReplyObligation,
 ) -> RouteResponse {
+    let (pool, registry, thread) = (audit.pool, audit.registry, audit.target.thread.as_ref());
     let channel = request.channel_id;
     if thread.is_none()
         && (!crate::config::session_hosts::has_herdr_endpoint(channel.get())
             || !crate::services::discord::owner_takes_start(&request.provider, channel.get()))
     {
-        return existing_delivery(pool, registry, input, request, line, reply).await;
+        return existing_delivery(audit, input, request, line, reply).await;
     }
     let admission_source = "imessage";
     let identity = format!("guid:{}", input.origin_id);
@@ -58,14 +58,9 @@ pub(super) async fn deliver(
     let ran = &mut executed;
     let deliver = || async {
         *ran = true;
-        super::super::imessage_input_notice::delivered(
-            pool,
-            channel.get(),
-            &identity,
-            line,
-            observed_execution(prepared).await,
-        )
-        .await
+        audit
+            .delivered(&identity, line, observed_execution(prepared).await)
+            .await
     };
     let authorize = || async { Ok(()) };
     let serialize = |result| delivery_response(channel.get(), result);
@@ -83,13 +78,13 @@ pub(super) async fn deliver(
 }
 
 async fn existing_delivery(
-    pool: &PgPool,
-    registry: &HealthRegistry,
+    audit: &DeliveryAudit<'_>,
     input: &AdmissionInput<'_>,
     request: HumanInputRequest,
     line: Option<&str>,
     reply: ReplyObligation,
 ) -> RouteResponse {
+    let (pool, registry) = (audit.pool, audit.registry);
     let channel = request.channel_id;
     let provider = request.provider.clone();
     let identity = format!("guid:{}", input.origin_id);
@@ -101,14 +96,13 @@ async fn existing_delivery(
         || preflight_human_input(registry, channel, &provider, input.author_id),
         || async {
             *ran = true;
-            super::super::imessage_input_notice::delivered(
-                pool,
-                channel.get(),
-                &identity,
-                line,
-                observed_delivery(registry, request, Some(reply)).await,
-            )
-            .await
+            audit
+                .delivered(
+                    &identity,
+                    line,
+                    observed_delivery(registry, request, Some(reply)).await,
+                )
+                .await
         },
         |result| delivery_response(channel.get(), result),
     )

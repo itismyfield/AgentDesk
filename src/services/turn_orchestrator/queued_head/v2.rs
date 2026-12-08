@@ -77,6 +77,27 @@ pub struct Owner {
     /// Whether the open commit candidate settles a delivered input: its landing, here or in a
     /// later recovery, warms the session.
     warming: bool,
+    #[cfg(unix)]
+    drive_changes: tokio::sync::watch::Sender<()>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum DriveBlock {
+    HeadInjection,
+    StartClosing,
+    EffortRestart,
+    #[cfg(unix)]
+    OutstandingClaim,
+    #[cfg(unix)]
+    RetryWait,
+}
+
+#[cfg(unix)]
+pub struct DriveState {
+    pub source: (u64, u64),
+    pub blocked: Option<DriveBlock>,
+    pub due: Option<u64>,
+    pub changes: tokio::sync::watch::Receiver<()>,
 }
 
 /// The owner's unattempted front as the drive hands it on: its slot's ticket and the original.
@@ -251,6 +272,8 @@ impl Owner {
             starts: start_failure::Starts::default(),
             warm,
             warming: false,
+            #[cfg(unix)]
+            drive_changes: tokio::sync::watch::channel(()).0,
         };
         // A restored bootstrap is possibly sent; missing deadline never proves NotSent.
         let mut restored = owner.snapshot.clone();
@@ -450,14 +473,57 @@ impl Owner {
     /// The unattempted queue front, named by the ticket bound to its slot; a migrated or partly
     /// admitted front has none and still runs, without settling any ticket.
     pub fn front(&self) -> Option<Front> {
-        if self.snapshot.head_injection.is_some() || self.starts.closing.is_some() {
-            return None;
+        let original = self.snapshot.items.first()?;
+        self.front_block(original)
+            .is_none()
+            .then(|| (self.snapshot.front_ticket(), original.clone()))
+    }
+
+    fn front_block(&self, original: &PendingQueueItem) -> Option<DriveBlock> {
+        if self.snapshot.head_injection.is_some() {
+            Some(DriveBlock::HeadInjection)
+        } else if self.starts.closing.is_some() {
+            Some(DriveBlock::StartClosing)
+        } else if self.effort_blocks(Some(original)) {
+            Some(DriveBlock::EffortRestart)
+        } else {
+            None
         }
-        let original = self.snapshot.items.first()?.clone();
-        if self.effort_blocks(Some(&original)) {
-            return None;
+    }
+
+    /// Reads the exact source, due and change signal in one mailbox turn.
+    #[cfg(unix)]
+    pub fn drive_state(&self, notices: bool) -> Option<DriveState> {
+        let original = self
+            .snapshot
+            .head_injection
+            .as_ref()
+            .map(|head| &head.original)
+            .or_else(|| self.snapshot.items.first())?;
+        let blocked = self.front_block(original).or_else(|| {
+            if self.front_outstanding() {
+                Some(DriveBlock::OutstandingClaim)
+            } else {
+                self.front()
+                    .filter(|front| self.retry_waiting_for_recheck(front))
+                    .map(|_| DriveBlock::RetryWait)
+            }
+        });
+        Some(DriveState {
+            source: (original.message_id, original.queued_generation),
+            blocked,
+            due: self.drive_due(notices),
+            changes: self.drive_changes.subscribe(),
+        })
+    }
+
+    #[cfg(unix)]
+    pub fn drive_due(&self, notices: bool) -> Option<u64> {
+        if notices {
+            self.settle_due()
+        } else {
+            self.deadline_due()
         }
-        Some((self.snapshot.front_ticket(), original))
     }
 
     /// The queued originals behind the front that join its one prompt, merged as the legacy queue
@@ -585,18 +651,41 @@ impl Owner {
     }
 
     /// Holds the granted front unclaimed, as a refusal before any key does, so a read of its cause
-    /// wakes the drive; the grant is withdrawn.
+    /// wakes the drive; any pre-key grant or claim is withdrawn.
     pub fn hold_front(&mut self, front: &Front) -> Result<(), String> {
         if !self.front().is_some_and(|now| is_front(&now, front)) {
             return Err("not the owner's unattempted front".into());
         }
-        self.front_grant = None;
+        self.revoke_front();
         self.held = Some(front.1.message_id);
+        Ok(())
+    }
+
+    /// Records the event wait of an unused grant while leaving an in-flight claim alone.
+    #[cfg(unix)]
+    pub fn hold_unclaimed_front(&mut self, front: &Front, grant: u64) -> Result<(), String> {
+        if self.grant_number_of(front) == Some(grant) {
+            self.keep_pre_reserve_episode(front)?;
+            self.hold_front(front)?;
+        }
         Ok(())
     }
 
     pub fn front_outstanding(&self) -> bool {
         self.front_grant.is_some() || self.front_claim.is_some()
+    }
+
+    #[cfg(all(unix, any(test, feature = "test-support")))]
+    pub fn last_grant_number_for_test(&self) -> u64 {
+        self.grant_number
+    }
+
+    #[cfg(unix)]
+    pub fn readiness_refused(&self, message: u64, generation: Option<u64>) -> bool {
+        self.snapshot.refused_fronts.iter().any(|refused| {
+            let id = &refused.input.identity;
+            id.primary == message && generation.is_none_or(|queued| queued == id.queued_generation)
+        })
     }
 
     /// Withdraws that right; only taking or replacing the queue front itself does.

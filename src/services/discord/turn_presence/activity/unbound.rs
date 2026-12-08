@@ -478,6 +478,9 @@ pub fn decide_unbound(
     }) {
         return Verdict::Hold("watcher_unbound");
     }
+    if let Some(absence) = hosted {
+        return Verdict::Absent(absence);
+    }
     // Only a name in AgentDesk's tmux namespace can be this channel's session under a name its
     // own evidence lacks; a session it names or owns already held above.
     let namespace = format!(
@@ -489,9 +492,6 @@ pub fn decide_unbound(
             && !matches!(owners.get(name), Some(Some(owner)) if *owner != candidates.channel)
     }) {
         return Verdict::Hold("owner_unresolved");
-    }
-    if let Some(absence) = hosted {
-        return Verdict::Absent(absence);
     }
     if candidates.current.is_none()
         && !matches!(scope.result, Scope::HistoricalInventory)

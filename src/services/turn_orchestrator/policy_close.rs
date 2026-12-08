@@ -33,6 +33,10 @@ pub trait ControlCustody: Send + Sync {
         nonce: Option<&str>,
     ) -> bool;
     fn admit(&self, operator: bool) -> Result<(), String>;
+
+    fn admit_hold_bound(&self, _notice_id: uuid::Uuid) -> Result<(), String> {
+        Err("native custody cannot bind a hold-bound notice".into())
+    }
 }
 
 pub(super) struct InstallCustody {
@@ -74,6 +78,15 @@ pub(super) fn admit_control(
     channel: ChannelId,
     operator: bool,
 ) -> Result<(), String> {
+    admit_control_with_notice(state, channel, operator, None)
+}
+
+pub(super) fn admit_control_with_notice(
+    state: &ChannelMailboxState,
+    channel: ChannelId,
+    operator: bool,
+    notice_id: Option<uuid::Uuid>,
+) -> Result<(), String> {
     if let Some(custody) = &state.control_custody {
         if !custody.owns(
             channel,
@@ -83,7 +96,10 @@ pub(super) fn admit_control(
         ) {
             return Err("native control custody superseded".into());
         }
-        custody.admit(operator)?;
+        return match notice_id {
+            Some(id) => custody.admit_hold_bound(id),
+            None => custody.admit(operator),
+        };
     }
     Ok(())
 }

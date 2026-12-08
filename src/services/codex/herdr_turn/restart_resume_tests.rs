@@ -100,31 +100,40 @@ mod greeting {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedExecution, HostedOwner, HostedRecord, HostedState, SourceRef,
     };
+    use crate::services::claude_tui::hook_server::{
+        adoption_retry::DurableKind, observation_ingress::IngressOutcome,
+    };
     use crate::services::codex::herdr_turn::*;
     use crate::services::herdr_launch::{HerdrLaunch, HerdrLaunchEndpoint};
-    use crate::services::tui_o::store::spool::Cursor;
-    use crate::services::tui_prompt_dedupe::binding_events::{
-        self, BindingCause, BindingEvent, BindingEvidence, BindingTarget, SourceId,
+    use crate::services::tui_o::shadow::{CaptureBatch, CapturedRecord};
+    use crate::services::tui_o::store::{Initialized, OStore, StoreConfig};
+    use crate::services::tui_prompt_dedupe as dedupe;
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        BindingContext, CapturedContext, HookBindingEnvelope, PreparedIncarnation,
     };
+    use crate::services::tui_prompt_dedupe::binding_events::{self, HookSignal, SourceId};
     use sha2::{Digest, Sha256};
-    use std::io::Write;
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
     use std::path::PathBuf;
 
     const CHANNEL: u64 = 8_128_002;
+    const ENDED_NONCE: &str = "00112233445566778899aabbccddeeff";
 
-    fn with_binding_log<T>(run: impl FnOnce() -> T) -> T {
-        struct Restore(Option<PathBuf>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                binding_events::set_test_root(self.0.as_deref());
-            }
+    struct BindingRoot(Option<PathBuf>);
+
+    impl BindingRoot {
+        fn enter(root: &Path) -> Self {
+            let restore = Self(binding_events::test_root());
+            binding_events::set_test_root(Some(root));
+            restore
         }
-        let _restore = Restore(binding_events::test_root());
-        let runtime = crate::config::runtime_root().unwrap();
-        binding_events::set_test_root(Some(&runtime));
-        run()
+    }
+
+    impl Drop for BindingRoot {
+        fn drop(&mut self) {
+            binding_events::set_test_root(self.0.as_deref());
+        }
     }
 
     pub(super) fn owner() -> HostedOwner {
@@ -145,7 +154,7 @@ mod greeting {
             channel: owner.channel_id.clone(),
             provider: owner.provider.clone(),
             logical_key: owner.logical_key.clone(),
-            execution_nonce: "00112233445566778899aabbccddeeff".into(),
+            execution_nonce: ENDED_NONCE.into(),
             initial_source: None,
             baseline_event_seq: None,
         };
@@ -155,139 +164,146 @@ mod greeting {
         HostedRecord::Known(record)
     }
 
-    /// The ended rollout and the O cursor at `behind` bytes before its EOF.
-    pub(super) fn ended_source(behind: u64) -> (SourceId, PathBuf) {
-        ended_source_with(behind, |source| {
-            with_binding_log(|| record_fixture_source(source));
-        })
+    /// Starts the ended rollout and, optionally, a predecessor whose output is still draining.
+    pub(super) fn ended_source(captured: bool, older_draining: bool) -> SourceId {
+        ended_source_with(captured, older_draining, |_| None)
     }
 
-    fn ended_source_with(behind: u64, bind: impl FnOnce(&SourceId)) -> (SourceId, PathBuf) {
+    fn ended_source_with(
+        captured: bool,
+        older_draining: bool,
+        pending_path: impl FnOnce(&SourceId) -> Option<PathBuf>,
+    ) -> SourceId {
         let runtime = crate::config::runtime_root().unwrap();
+        let _bindings = BindingRoot::enter(&runtime);
+        let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, &runtime)
+            .unwrap()
+            .unwrap();
+        store
+            .begin_fixture_era(&[CHANNEL], chrono::Utc::now(), |channel| {
+                Ok(Initialized {
+                    channel,
+                    sources: Vec::new(),
+                    initial_anchor: 0,
+                    build_digest: "restart".into(),
+                    at: chrono::Utc::now(),
+                    policy_parent: None,
+                })
+            })
+            .unwrap();
+        let mut channel = store
+            .open_channel(&store.read_era().unwrap().unwrap(), CHANNEL)
+            .unwrap()
+            .unwrap();
+        if older_draining {
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            let (old, _) = record_source(&runtime, &nonce, |_| None);
+            channel.attach_source(&old).unwrap();
+        }
+        let (source, line) = record_source(&runtime, ENDED_NONCE, pending_path);
+        channel.attach_source(&source).unwrap();
+        if captured {
+            let end = line.len() as u64 + 1;
+            let hash = hex::encode(Sha256::digest([line.as_slice(), b"\n"].concat()));
+            channel
+                .append_spool(
+                    &CaptureBatch {
+                        source: source.clone(),
+                        records: vec![CapturedRecord {
+                            start: 0,
+                            end,
+                            line,
+                        }],
+                        captured_through: end,
+                    },
+                    &hash,
+                )
+                .unwrap();
+        }
+        source
+    }
+
+    fn record_source(
+        runtime: &Path,
+        nonce: &str,
+        pending_path: impl FnOnce(&SourceId) -> Option<PathBuf>,
+    ) -> (SourceId, Vec<u8>) {
         let native = uuid::Uuid::new_v4().to_string();
         let root = runtime.join("codex/sessions");
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join(format!("rollout-{native}.jsonl"));
-        let line = serde_json::json!({"type":"session_meta","payload":{
-            "id":native,"source":"cli","cwd":"/tmp","originator":"codex_cli_rs"}});
-        let bytes = format!("{line}\n").into_bytes();
-        std::fs::write(&path, &bytes).unwrap();
+        let now = chrono::Utc::now();
+        let line = serde_json::to_vec(&serde_json::json!({
+            "type":"session_meta","timestamp":now,"payload":{
+                "id":native,"timestamp":now,"source":"cli","cwd":"/tmp","originator":"codex_cli_rs"
+            }
+        }))
+        .unwrap();
+        std::fs::write(&path, [line.as_slice(), b"\n"].concat()).unwrap();
         let path = path.canonicalize().unwrap();
         let meta = std::fs::metadata(&path).unwrap();
+        let context = BindingContext {
+            schema: 1,
+            provider: "codex".into(),
+            created_at: now,
+            execution_nonce: nonce.into(),
+            tmux_session: owner().logical_key,
+            channel_id: Some(CHANNEL),
+            owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+            host: None,
+            launch_mode: "fresh".into(),
+            expected_native_session_id: None,
+            provider_root: Some(root),
+            first_prompt_digest: None,
+            source_policy: None,
+            resume_start: None,
+        };
+        let prepared = PreparedIncarnation::create(context.clone()).unwrap();
+        let logical = context.tmux_session.clone();
+        crate::services::tmux_common::spawn_markers::stamp_spawn_markers(&logical, Some(&prepared))
+            .unwrap();
+        dedupe::install_herdr_execution(&logical, nonce);
+        dedupe::register_codex_herdr_placeholder(&logical, CHANNEL);
+        let envelope = HookBindingEnvelope {
+            context: CapturedContext::Captured(context.into()),
+            observed: Default::default(),
+        };
+        let hook = HookSignal {
+            event: "session_start".into(),
+            source: Some("startup".into()),
+            transcript_path: Some(path.display().to_string()),
+            received_at: now,
+            published_at: None,
+        };
         let source = SourceId {
             session_id: native,
             path,
             dev: meta.dev(),
             ino: meta.ino(),
         };
-        let dir = runtime
-            .join("o_store")
-            .join(CHANNEL.to_string())
-            .join("cursor");
-        std::fs::create_dir_all(&dir).unwrap();
-        let cursor = Cursor {
-            source: source.clone(),
-            captured_through: meta.len() - behind,
-            prefix_hash: hex::encode(Sha256::digest(&bytes)),
-            retired: false,
-            transition_cleanup: None,
+        let observe = |hook: &HookSignal| {
+            dedupe::observe_codex_herdr_hook(&source.session_id, hook, Some(&envelope))
         };
-        let file = dir.join(format!("{}.json", source.session_id));
-        std::fs::write(&file, serde_json::to_vec(&cursor).unwrap()).unwrap();
-        bind(&source);
-        (source, file)
-    }
-
-    fn record_fixture_source(source: &SourceId) {
-        let path = binding_events::log_path(CHANNEL).unwrap().unwrap();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let prior = binding_events::binding_events_since(CHANNEL, 0).unwrap();
-        let now = chrono::Utc::now();
-        let event = BindingEvent {
-            seq: prior.last().map_or(1, |last| last.seq + 1),
-            channel_id: CHANNEL,
-            provider: "codex".into(),
-            tmux_session: owner().logical_key,
-            execution_nonce: Some("00112233445566778899aabbccddeeff".into()),
-            old: prior.last().and_then(|last| match &last.new {
-                BindingTarget::Source(source) => Some(source.clone()),
-                _ => None,
-            }),
-            new: BindingTarget::Source(source.clone()),
-            cause: BindingCause::Startup,
-            parent_hint: None,
-            evidence: BindingEvidence {
-                hook_event: Some("SessionStart".into()),
-                received_at: now,
-            },
-            committed_at: now,
-        };
-        let mut log = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .unwrap();
-        writeln!(log, "{}", serde_json::to_string(&event).unwrap()).unwrap();
-    }
-
-    fn bind_through_herdr_hook(source: &SourceId, pending_path: &Path) {
-        use crate::services::claude_tui::hook_server::{
-            adoption_retry::DurableKind, observation_ingress::IngressOutcome,
-        };
-        use crate::services::tui_prompt_dedupe::{
-            self as dedupe,
-            binding_context::{BindingContext, CapturedContext, HookBindingEnvelope},
-            binding_events::HookSignal,
-        };
-        let HostedRecord::Known(row) = retired() else {
-            unreachable!()
-        };
-        let context: BindingContext = serde_json::from_value(serde_json::json!({
-            "schema": 1, "provider": "codex", "created_at": chrono::Utc::now(),
-            "execution_nonce": row.execution_nonce, "tmux_session": row.owner.logical_key,
-            "channel_id": CHANNEL,
-            "owner_runtime_root": crate::services::tmux_common::current_tmux_owner_marker(),
-            "launch_mode": "fresh", "provider_root": source.path.parent().unwrap(),
-        }))
-        .unwrap();
-        let logical = &context.tmux_session;
-        let nonce = &context.execution_nonce;
-        let marker = crate::services::tmux_common::session_temp_path(logical, "spawn_nonce");
-        std::fs::write(&marker, nonce).unwrap();
-        dedupe::install_herdr_execution(logical, nonce);
-        dedupe::register_codex_herdr_placeholder(logical, CHANNEL);
-        let envelope = HookBindingEnvelope {
-            context: CapturedContext::Captured(context.clone().into()),
-            observed: Default::default(),
-        };
-        let hook = HookSignal {
-            event: "session_start".into(),
-            source: Some("startup".into()),
-            transcript_path: Some(source.path.display().to_string()),
-            received_at: chrono::Utc::now(),
-            published_at: None,
-        };
-        let pending = HookSignal {
-            transcript_path: Some(pending_path.display().to_string()),
-            ..hook.clone()
-        };
-        let observe =
-            |hook| dedupe::observe_codex_herdr_hook(&source.session_id, hook, Some(&envelope));
-        let waiting = source.path.with_extension("waiting");
-        with_binding_log(|| {
+        if let Some(pending_path) = pending_path(&source) {
+            let pending = HookSignal {
+                transcript_path: Some(pending_path.display().to_string()),
+                ..hook.clone()
+            };
+            let waiting = source.path.with_extension("waiting");
             std::fs::rename(&source.path, &waiting).unwrap();
             assert_eq!(
                 observe(&pending),
                 Some(IngressOutcome::Durable(DurableKind::Pending))
             );
             std::fs::rename(waiting, &source.path).unwrap();
-            assert_eq!(
-                observe(&hook),
-                Some(IngressOutcome::Durable(DurableKind::Adopted))
-            );
-        });
-        dedupe::release_herdr_execution(logical, nonce);
-        dedupe::clear_tmux_runtime_binding(logical);
+        }
+        assert_eq!(
+            observe(&hook),
+            Some(IngressOutcome::Durable(DurableKind::Adopted))
+        );
+        dedupe::release_herdr_execution(&logical, nonce);
+        let _ = dedupe::clear_tmux_runtime_binding(&logical);
+        (source, line)
     }
 
     fn launch(row: &HostedRecord, greeting: bool) -> HerdrLaunch {
@@ -299,6 +315,7 @@ mod greeting {
         greeting: bool,
         effort: Option<restart_intent::EffortResume>,
     ) -> Result<HerdrLaunch, String> {
+        let _bindings = BindingRoot::enter(&crate::config::runtime_root().unwrap());
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://unused@127.0.0.1/unused")
             .unwrap();
@@ -327,23 +344,20 @@ mod greeting {
         };
         let operation = greeting.then(|| "restart-operation".to_string());
         let ports = super::Owed(effort);
-        with_binding_log(|| {
-            restart_intent::scope(operation, || {
-                launch_of_for_test(
-                    &turn,
-                    Some(Path::new("/test")),
-                    &ports,
-                    crate::services::discord::HERDR_OWNER_PORT,
-                )
-            })
+        restart_intent::scope(operation, || {
+            launch_of_for_test(
+                &turn,
+                Some(Path::new("/test")),
+                &ports,
+                crate::services::discord::HERDR_OWNER_PORT,
+            )
         })
     }
 
     #[tokio::test]
     async fn only_a_restart_greeting_resumes_the_ended_native_session_at_its_o_boundary() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let (source, _) =
-            ended_source_with(0, |source| bind_through_herdr_hook(source, &source.path));
+        let source = ended_source_with(true, false, |source| Some(source.path.clone()));
         let row = retired();
         let ordinary = launch(&row, false);
         assert!(
@@ -374,14 +388,14 @@ mod greeting {
     #[tokio::test]
     async fn restart_refuses_a_resolution_to_another_rollout_path() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        ended_source_with(0, |source| {
-            let other = source
-                .path
-                .with_file_name(format!("rollout-other-{}.jsonl", source.session_id));
-            bind_through_herdr_hook(source, &other);
+        ended_source_with(true, false, |source| {
+            Some(
+                source
+                    .path
+                    .with_file_name(format!("rollout-other-{}.jsonl", source.session_id)),
+            )
         });
-        let row = retired();
-        assert!(!launch(&row, true).resume);
+        assert!(!launch(&retired(), true).resume);
     }
 
     #[tokio::test]
@@ -394,14 +408,12 @@ mod greeting {
             "no O cursor names an ended session"
         );
         assert!(bare.expected_native_session_id.is_none());
-        let (_, cursor) = ended_source(1);
+        ended_source(false, false);
         let behind = launch(&row, true);
         assert!(
             !behind.resume && behind.resume_start.is_none(),
             "a cursor behind the ended EOF is never resumed from"
         );
-        std::fs::remove_file(cursor).unwrap();
-        ended_source(0);
         let mut live = retired();
         if let HostedRecord::Known(record) = &mut live {
             record.state = HostedState::Bound;

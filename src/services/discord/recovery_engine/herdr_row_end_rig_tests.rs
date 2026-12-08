@@ -819,7 +819,21 @@ fn r2_restarted_codex_turn_ends_with_the_recovery_notice_pg() {
             .await;
             append(&run.source, &terminal(&ProviderKind::Codex, &run.row));
             let rollout = std::fs::read(&run.source).unwrap();
-            run.relay.set(|pane| pane.screen = Some(CODEX_READY.into()));
+            let history = "earlier transcript\n".repeat(63);
+            let status = "  GPT-6.2-Sol xhigh · weekly 73% left · Stan…\n  ← for agents     ⚠ 2 warnings · f2 to view";
+            let screen = format!("{history}\n› \x1b[2mAsk Codex to do anything\x1b[0m\n{status}");
+            use crate::services::codex_tui::input::{self as codex, ComposerContent};
+            assert_eq!(
+                codex::active_composer_content_in_pane(CODEX_READY),
+                ComposerContent::Empty
+            );
+            assert_eq!(
+                codex::active_composer_content_in_pane(&codex::strip_ansi_escape_sequences(
+                    &screen
+                )),
+                ComposerContent::Draft
+            );
+            run.relay.set(|pane| pane.screen = Some(screen));
             let (taken, _reset) = run.sentinel().await;
             run.boot().await;
             let notice = "이전 요청의 완료 여부는 확인하지 못했습니다";

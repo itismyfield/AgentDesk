@@ -466,6 +466,16 @@ async fn legacy_http_process_restart_preserves_saved_and_unsettled_origins_pg() 
     .unwrap();
     assert_eq!(pending, "admitting");
     run_child(&f, &pane, "legacy-restart-unsettled", 202, 0).await;
+    sqlx::query("DROP TRIGGER legacy_fail_settlement ON imsg_reply_obligations")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    run_child(&f, &pane, "legacy-restart-unsettled", 200, 0).await;
+    let audits: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_logs WHERE action = 'inject'")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(audits, 2, "one audit per confirmed origin after recovery");
     assert_eq!(
         pane.records().len(),
         2,
