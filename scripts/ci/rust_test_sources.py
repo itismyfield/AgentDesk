@@ -987,9 +987,9 @@ def wait_allowlist(repo_root):
 
 
 def parse_wait_allowlist(contents):
-    """(rows in order, problems) of the legacy list text alone; the list merge driver reads it this way."""
-    entries, problems = _wait_allow_entries().parse([(WAIT_ALLOWLIST, contents, False)])
-    return list(entries), problems
+    """(every row in order, duplicates kept, and problems) of the legacy list text; the list merge driver pairs
+    the rows with its data lines and reports the duplicate problem itself."""
+    return _wait_allow_entries().parse_list(contents)
 
 
 def _wait_allow_entries():

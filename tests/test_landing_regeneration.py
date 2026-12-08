@@ -289,7 +289,9 @@ p.write_text(json.dumps(data)+'\\n')
         self.write(entry, "src/a.rs\n")
         self.git("add", entry)
         self.git("commit", "--amend", "-m", "merge that keeps the dropped row")
-        self.assertEqual(self.run_regen(expected=1, check=True)["status"], "DRIFT")
+        # Each check deletes the file from the worktree; HEAD still has it, so later checks must keep failing.
+        for pr_head in (False, False, True):
+            self.assertEqual(self.run_regen(expected=1, check=True, pr_head=pr_head)["status"], "DRIFT")
 
     def test_landing_preserves_reviewed_pins_after_protected_body_changes(self) -> None:
         from scripts import check_legacy_supervision_census as census

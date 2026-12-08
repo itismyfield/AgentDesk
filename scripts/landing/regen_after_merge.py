@@ -191,7 +191,7 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
                 raise ValueError(f"manual conflict markers: {name}")
         outside = outside_hashes(root, outputs)
         for name, data in resolved.items():
-            (root / name).unlink() if data is None else (root / name).write_bytes(data)
+            (root / name).unlink(missing_ok=True) if data is None else (root / name).write_bytes(data)
         with (artifact / "generator.log").open("w", encoding="utf-8") as log:
             for command in commands:
                 log.write(f"$ {sys.executable} {' '.join(command)}\n")

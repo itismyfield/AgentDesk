@@ -38,13 +38,23 @@ def parse(sources):
     return entries, problems
 
 
+def parse_list(contents):
+    """(every row of the legacy list in order, duplicates kept, problems)."""
+    rows = [row for line in contents.splitlines() if (row := line.strip()) and not row.startswith("#")]
+    return rows, parse([(LIST, contents, False)])[1]
+
+
 def read_tree(repo_root):
     """Rows of a checkout; an absent list or directory has none. Only regular files count, as in a git tree."""
     sources, problems = [], []
-    if (repo_root / LIST).is_file():
+    if _linked(repo_root, LIST):
+        problems.append(f"{LIST} must be a regular file")
+    elif (repo_root / LIST).is_file():
         sources.append((LIST, (repo_root / LIST).read_text("utf-8"), False))
     folder = repo_root / ENTRY_DIR
-    for path in sorted(folder.iterdir()) if folder.is_dir() else ():
+    if _linked(repo_root, ENTRY_DIR):
+        problems.append(f"{ENTRY_DIR} must be a regular directory")
+    for path in sorted(folder.iterdir()) if folder.is_dir() and not _linked(repo_root, ENTRY_DIR) else ():
         label = f"{ENTRY_DIR}/{path.name}"
         if path.is_symlink() or not path.is_file():
             problems.append(f"{label} must be a regular file")
@@ -52,6 +62,12 @@ def read_tree(repo_root):
         sources.append((label, path.read_text("utf-8"), True))
     entries, found = parse(sources)
     return entries, problems + found
+
+
+def _linked(repo_root, rel):
+    """Whether `rel` or a directory on the way to it is a symlink; git stores those as links, never followed."""
+    parts = rel.split("/")
+    return any((repo_root.joinpath(*parts[:n])).is_symlink() for n in range(1, len(parts) + 1))
 
 
 def read_rev(repo_root, rev):
@@ -94,5 +110,8 @@ def dropped_entry_files(repo_root, parents):
         return []
     had = read_rev(repo_root, bases[0]) or set()
     kept = set.intersection(*((read_rev(repo_root, ref) or set()) for ref in parents))
-    return [f"{ENTRY_DIR}/{entry_name(row)}" for row in sorted(had - kept)
-            if (repo_root / ENTRY_DIR / entry_name(row)).is_file()]
+    # A file already removed from the worktree but still in HEAD stays listed, so --check sees the drift.
+    in_head = subprocess.run(["git", "-C", str(repo_root), "ls-tree", "--name-only", "HEAD", f"{ENTRY_DIR}/"],
+                             capture_output=True, text=True, check=False).stdout.split()
+    return [path for path in (f"{ENTRY_DIR}/{entry_name(row)}" for row in sorted(had - kept))
+            if (repo_root / path).is_file() or path in in_head]

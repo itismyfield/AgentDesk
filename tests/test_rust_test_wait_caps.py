@@ -305,6 +305,17 @@ class UnboundedWaitCheckTest(unittest.TestCase):
         self.assertEqual(set(rows), rts.base_allowlist(self.repo, "HEAD"))
         self.assertEqual(set(rows), {"tests/smoke.rs"})
         self.assertIn("scripts/ci/test_wait_allowlist.d/src__lib.rs.txt must be a regular file", problems)
+        # A symlinked entry directory counts for neither reader.
+        (entries / "src__lib.rs.txt").unlink()
+        entries.rmdir()
+        (self.repo / "linked").mkdir()
+        (self.repo / "linked/src__lib.rs.txt").write_text("src/lib.rs\n", encoding="utf-8")
+        entries.symlink_to("../../linked")
+        git(self.repo, "add", "-A")
+        git(self.repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "symlinked directory")
+        rows, problems = rts.wait_allowlist(self.repo)
+        self.assertEqual((set(rows), rts.base_allowlist(self.repo, "HEAD")), ({"tests/smoke.rs"}, {"tests/smoke.rs"}))
+        self.assertIn("scripts/ci/test_wait_allowlist.d must be a regular directory", problems)
 
     def test_the_tree_passes_against_its_allowlist(self):
         try:
