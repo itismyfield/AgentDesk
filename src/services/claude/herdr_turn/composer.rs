@@ -162,15 +162,16 @@ pub(crate) fn when_idle(
     let mut watched = readiness::watched(session, Some(path)).settling_lost_source();
     let mut budget = composer_ready_wait();
     // A budget that ends on a transcript that only moved runs the same wait in short windows.
-    let proof = loop {
-        let stop = wait_for(cancel, budget, || {
+    let reservation = loop {
+        match wait_for(cancel, budget, || {
             match readiness::observe_restored(session, Some(path)).and_then(readiness::reserve) {
                 Some(reservation) => ControlFlow::Break(reservation),
                 None => ControlFlow::Continue(()),
             }
-        });
-        if !matches!(stop, Err(WaitStop::TimedOut)) {
-            break stop;
+        }) {
+            Ok(reservation) => break reservation,
+            Err(WaitStop::Cancelled) => return InputRun::Cancelled { confirmed: 0 },
+            Err(WaitStop::TimedOut) => (),
         }
         match watched.expired(&mut capture) {
             Expiry::Requiet => budget = budget.min(readiness::WINDOW),
@@ -189,40 +190,35 @@ pub(crate) fn when_idle(
             }
         }
     };
-    match proof {
-        Ok(reservation) => {
-            if let Some(pane) = capture() {
-                if dialog_open(&pane)
-                    || crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(&pane)
-                {
-                    reservation.not_sent();
-                    return InputRun::Refused(InputRefusal::Waits(readiness::WaitCause::Modal));
-                }
-                if matches!(
-                    composer_owner(&pane),
-                    ComposerOwner::Person | ComposerOwner::AgentDesk
-                ) {
-                    reservation.not_sent();
-                    return InputRun::Refused(InputRefusal::Unknown);
-                }
-            }
-            if !reservation.current() {
-                reservation.not_sent();
-                return InputRun::Refused(InputRefusal::Unknown);
-            }
-            let result = send();
-            match &result {
-                InputRun::Applied => reservation.sent(),
-                InputRun::Refused(_) | InputRun::Cancelled { confirmed: 0 } => {
-                    reservation.not_sent()
-                }
-                // A touched composer keeps its reservation for the hold that resolves it.
-                _ => TOUCHED.with(|slot| *slot.borrow_mut() = Some(reservation)),
-            }
-            result
+    if let Some(pane) = capture() {
+        if dialog_open(&pane)
+            || crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(
+                &pane,
+            )
+        {
+            reservation.not_sent();
+            return InputRun::Refused(InputRefusal::Waits(readiness::WaitCause::Modal));
         }
-        Err(WaitStop::Cancelled) => InputRun::Cancelled { confirmed: 0 },
+        if matches!(
+            composer_owner(&pane),
+            ComposerOwner::Person | ComposerOwner::AgentDesk
+        ) {
+            reservation.not_sent();
+            return InputRun::Refused(InputRefusal::Unknown);
+        }
     }
+    if !reservation.current() {
+        reservation.not_sent();
+        return InputRun::Refused(InputRefusal::Unknown);
+    }
+    let result = send();
+    match &result {
+        InputRun::Applied => reservation.sent(),
+        InputRun::Refused(_) | InputRun::Cancelled { confirmed: 0 } => reservation.not_sent(),
+        // A touched composer keeps its reservation for the hold that resolves it.
+        _ => TOUCHED.with(|slot| *slot.borrow_mut() = Some(reservation)),
+    }
+    result
 }
 
 /// Whether an unproven wait saw the session's own turn: its transcript moved, or its screen shows a
