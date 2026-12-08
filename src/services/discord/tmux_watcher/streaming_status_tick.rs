@@ -120,9 +120,11 @@ pub(super) async fn update_streaming_status_tick(
                 channel_id,
                 &tmux_session_name,
                 &output_path,
-                data_start_offset,
+                data_start_offset..current_offset,
                 turn_identity_for_panel.as_ref(),
                 ctx.host,
+                ctx.source_authority,
+                false,
             )
         {
             cleanup_orphan_external_input_status_panel(

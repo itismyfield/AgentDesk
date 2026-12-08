@@ -394,38 +394,215 @@ async fn a_herdr_sessions_row_keeps_every_watcher_exit_off_tmux_pg() {
     db.drop().await;
 }
 
-// The abandonment check shared by the status tick and terminal preflight re-reads the host: a
-// marked Herdr pane is not captured, and only the turn's own stop tombstone abandons it.
+// A rowless watcher keeps its delivery handles until the turn supplying the activity ends.
 #[tokio::test]
-async fn a_marked_herdr_pane_is_abandoned_only_by_its_stop_tombstone() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = crate::services::discord::host_defer_gate::tests::ScriptedTmux::install();
-    let channel = ChannelId::new(6_284_190);
-    let name = CLAUDE.build_tmux_session_name("p8-abandon");
-    let host = HostSnapshot::new(WatchHost::Legacy);
-    let abandoned = || {
-        watcher_external_input_turn_abandoned(&CLAUDE, channel, &name, "/absent", 0, None, &host)
-    };
-    let calls = || {
-        let calls = tmux.take_calls().into_iter();
-        calls.filter(|call| call.contains(&name)).count()
-    };
-    assert!(
-        abandoned(),
-        "a Legacy pane that cannot be captured reads idle"
-    );
-    assert!(calls() > 0, "Legacy captures the pane");
-    let marker = session_temp_path(&name, "host_kind");
-    std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-    std::fs::write(marker, "herdr").unwrap();
-    assert!(!abandoned(), "an unknown pane is no abandonment evidence");
-    std::fs::write(session_temp_path(&name, "generation"), "p8").unwrap();
-    crate::services::discord::tmux::tmux_kill_policy::record_recent_turn_stop(
-        channel,
-        Some(&name),
-        "p8 test stop",
-    )
-    .await;
-    assert!(abandoned(), "the turn's own stop tombstone abandons it");
-    assert_eq!(calls(), 0, "no capture once the marker says Herdr");
+async fn claude_orphan_requires_same_turn_evidence() {
+    use crate::services::claude_tui::{activity, hook_server::HookEventKind};
+    use crate::services::cluster::stream_relay::SourceFileIdentity;
+    use crate::services::tui_prompt_dedupe::binding_context as binding;
+    use serde_json::json;
+    use std::sync::atomic::AtomicBool;
+
+    // Use transcript-mode channels so the separate reacquire owner leaves the row absent.
+    let channels = r#"[[6284190,"claude_tui"],[6284191,"claude_tui"]]"#;
+    if !isolated_in(
+        "post_stream_exit_host_tests",
+        "claude_orphan_requires_same_turn_evidence",
+        &[(
+            crate::services::tui_o::cutover::test_override::CHANNELS_ENV,
+            channels,
+        )],
+    ) {
+        return;
+    }
+    for (case, herdr) in [(90, false), (91, true)] {
+        let mut h = Harness::new(case, "").await;
+        if herdr {
+            std::fs::write(session_temp_path(&h.tmux, "host_kind"), "herdr").unwrap();
+        }
+        let floor = h.bind_claude_transcript();
+        let nonce = std::fs::read_to_string(session_temp_path(&h.tmux, "spawn_nonce")).unwrap();
+        let ctx = binding::execution_context("claude", &nonce).unwrap();
+        let prompt = json!({"type":"user","uuid":"tool-turn","timestamp":chrono::Utc::now(),
+            "message":{"role":"user","content":"work"}});
+        let tool = json!({"type":"assistant","message":{"role":"assistant","content":
+            [{"type":"tool_use","id":"tool-a","name":"Bash","input":{}}]}});
+        h.append(format!("{prompt}\n{tool}\n").as_bytes());
+        let mut headers = axum::http::HeaderMap::new();
+        let envelope = binding::HookBindingEnvelope {
+            context: binding::CapturedContext::Captured(ctx.clone().into()),
+            observed: binding::ObservedHookProcess::default(),
+        };
+        headers.insert(
+            binding::BINDING_HEADER,
+            envelope.encode().unwrap().parse().unwrap(),
+        );
+        headers.insert(
+            "x-agentdesk-relay-published-at",
+            chrono::Utc::now().to_rfc3339().parse().unwrap(),
+        );
+        activity::note_hook(
+            true,
+            &headers,
+            "claude",
+            &HookEventKind::PreToolUse,
+            &json!({"session_id":ctx.expected_native_session_id,"transcript_path":h.path,
+                "tool_use_id":"tool-a","prompt_id":"tool-turn"}),
+            false,
+        );
+        assert_eq!(
+            activity::observe(&h.tmux).foreground,
+            activity::Foreground::Tool
+        );
+        h.pane("unanswered");
+        h.take_tmux_calls();
+        let panel = h.channel.say(&h.http, "Working").await.unwrap().id;
+        let placeholder = h.channel.say(&h.http, "⠋ Processing...").await.unwrap().id;
+        let host = HostSnapshot::new(WatchHost::Legacy);
+        let authority = WatcherSourceAuthority {
+            source_file: SourceFileIdentity::from_open_file(&std::fs::File::open(&h.path).unwrap()),
+            generation_mtime_ns: read_generation_file_mtime_ns(&h.tmux),
+            reset_incarnation: 0,
+            source_stamp: None,
+            claude_read: ClaudeWatcherRead::capture(&CLAUDE, &h.tmux, h.channel),
+        };
+
+        let observe = async |end, terminal| {
+            let mut panel_id = Some(panel);
+            let mut placeholder_id = Some(placeholder);
+            if terminal {
+                run_terminal_preflight_prepare(
+                    &TerminalPreflightContext {
+                        http: &h.http,
+                        shared: &h.shared,
+                        channel_id: h.channel,
+                        watcher_provider: &CLAUDE,
+                        tmux_session_name: &h.tmux,
+                        output_path: &h.path,
+                        host: &host,
+                    },
+                    TerminalPreflightLocals {
+                        source_authority: authority,
+                        current_offset: end,
+                        single_message_panel_footer_mode: false,
+                        all_data: &String::new(),
+                        terminal_kind: Some(WatcherTerminalKind::SoftStopHookSummary),
+                        fresh_assistant_text_seen: false,
+                        tool_state: &WatcherToolState::new(),
+                        turn_is_external_input_for_session: true,
+                        task_notification_kind: None,
+                        data_start_offset: floor,
+                        turn_identity_for_panel: &None,
+                    },
+                    &mut TerminalPreflightState {
+                        watcher_streaming_rollover_frozen_msg_ids: &mut Vec::new(),
+                        placeholder_msg_id: &mut placeholder_id,
+                        placeholder_from_restored_inflight: &mut false,
+                        status_panel_msg_id: &mut panel_id,
+                        full_response: &mut String::new(),
+                        response_sent_offset: &mut 0,
+                        last_edit_text: &mut "⠋ Processing...".to_owned(),
+                        restored_response_seed: &mut RestoredResponseSeed::default(),
+                    },
+                )
+                .await;
+                return (panel_id, placeholder_id);
+            }
+            update_streaming_status_tick(
+                &StreamingStatusTickContext {
+                    http: &h.http,
+                    shared: &h.shared,
+                    channel_id: h.channel,
+                    watcher_provider: &CLAUDE,
+                    tmux_session_name: &h.tmux,
+                    output_path: &h.path,
+                    source_authority: authority,
+                    turn_identity: None,
+                    turn_nonce: None,
+                    turn_delivered: &Arc::new(AtomicBool::new(false)),
+                    host: &host,
+                },
+                StreamingStatusTickTurn {
+                    data_start_offset: floor,
+                    current_offset: end,
+                    full_response: &String::new(),
+                    tool_state: &WatcherToolState::new(),
+                    task_notification_kind: None,
+                    status_panel_started_at: 0,
+                    single_message_panel_footer_mode: false,
+                    restored_injected_prompt_message_id: None,
+                },
+                &mut StreamingRenderState {
+                    last_status_update: &mut (tokio::time::Instant::now()
+                        - crate::services::discord::status_update_interval()
+                        - std::time::Duration::from_secs(1)),
+                    spin_idx: &mut 0,
+                    placeholder_msg_id: &mut placeholder_id,
+                    placeholder_from_restored_inflight: &mut false,
+                    last_edit_text: &mut "⠋ Processing...".to_owned(),
+                    response_sent_offset: &mut 0,
+                    watcher_streaming_rollover_frozen_msg_ids: &mut Vec::new(),
+                },
+                &mut StatusPanelState {
+                    status_panel_msg_id: &mut panel_id,
+                    last_status_panel_text: &mut String::new(),
+                },
+                &mut StreamingSuppressState {
+                    turn_is_external_input_for_session: &mut true,
+                    turn_identity_for_panel: &mut None,
+                    streaming_suppressed_by_recent_stop: &mut false,
+                    streaming_suppressed_by_missing_inflight: &mut false,
+                    active_stream_inflight_reacquire_logged: &mut false,
+                },
+            )
+            .await;
+            (panel_id, placeholder_id)
+        };
+        assert!(h.row().is_none());
+        if herdr {
+            h.append(stop().as_bytes());
+        }
+        let kept = (Some(panel), Some(placeholder));
+        assert_eq!(
+            observe(h.transcript_len(), herdr).await,
+            kept,
+            "a live turn keeps both handles"
+        );
+        {
+            let discord = h.discord.lock().unwrap();
+            assert!(discord.visible.contains_key(&panel.get()));
+            assert!(discord.visible.contains_key(&placeholder.get()));
+        }
+        assert!(
+            !h.take_tmux_calls()
+                .iter()
+                .any(|call| call.starts_with("capture-pane")),
+            "the orphan decision did not read a screen"
+        );
+        assert!(h.row().is_none());
+        if herdr {
+            let end = h.transcript_len();
+            h.append(b"{");
+            assert_eq!(
+                observe(end, true).await,
+                kept,
+                "a partial transcript yields Unknown"
+            );
+            crate::services::discord::tmux::tmux_kill_policy::record_recent_turn_stop(
+                h.channel,
+                Some(&h.tmux),
+                "same-turn regression stop",
+            )
+            .await;
+        } else {
+            h.append(b"{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n");
+        }
+        assert_eq!(observe(h.transcript_len(), true).await, (None, None));
+        assert!(h.discord.lock().unwrap().visible.is_empty());
+        assert!(
+            !h.take_tmux_calls()
+                .iter()
+                .any(|call| call.starts_with("capture-pane"))
+        );
+    }
 }

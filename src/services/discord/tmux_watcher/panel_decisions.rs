@@ -1,6 +1,7 @@
 //! #3038 S1 tmux watcher status-panel and finalize decisions.
 
 use super::*;
+use crate::services::claude_tui::activity::{self, Foreground};
 
 /// #3016 S3 fresh-idle finalize decision, extracted for unit-testing. `Done`
 /// finalizes even empty; `PausedLive` defers; non-JSONL `Unknown` uses the
@@ -164,46 +165,64 @@ pub(super) fn watcher_inflight_is_non_managed_tui_mirror_for_session(
         })
 }
 
-/// #3003: has the in-flight TUI-direct turn been abandoned, so a
-/// watcher-created v2 panel can never reach terminal completion? True when the
-/// inflight row is gone, replaced by a different turn on the same channel, or
-/// a recent turn-stop tombstone covers this turn's byte range. Checked before
-/// every early-return guard so none can bypass the reclaim.
+/// Shared orphan decision for a watcher-owned external-input panel and placeholder.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn watcher_external_input_turn_abandoned(
     provider: &ProviderKind,
     channel_id: ChannelId,
     tmux_session_name: &str,
     output_path: &str,
-    data_start_offset: u64,
+    range: std::ops::Range<u64>,
     expected_identity: Option<&crate::services::discord::inflight::InflightTurnIdentity>,
     host: &HostSnapshot,
+    source: WatcherSourceAuthority,
+    terminal_without_response: bool,
 ) -> bool {
+    if terminal_without_response && *provider != ProviderKind::Claude {
+        return true;
+    }
     #[cfg(any(test, feature = "test-support"))]
     pause_before_abandon_check();
+    let recent_stop =
+        || recent_turn_stop_for_watcher_range(channel_id, tmux_session_name, range.start);
     match crate::services::discord::inflight::load_inflight_state(provider, channel_id.get()) {
-        // #3107: absence alone isn't abandonment — a live turn can momentarily
-        // lose its inflight row while the pane keeps producing. Probe the pane
-        // lazily (only here) to tell a live turn from a real orphan.
+        None if *provider == ProviderKind::Claude => {
+            let evidence = source.claude_read.map_or(Foreground::Unknown, |read| {
+                let snapshot = activity::observe(tmux_session_name);
+                let evidence = snapshot.watcher_turn_evidence(
+                    channel_id.get(),
+                    output_path.as_ref(),
+                    source.source_file,
+                    &range,
+                );
+                if evidence != Foreground::Unknown
+                    && snapshot.try_current_for_watcher(|authority| {
+                        read.matches_authority(authority, channel_id)
+                    })
+                {
+                    evidence
+                } else {
+                    Foreground::Unknown
+                }
+            });
+            match evidence {
+                Foreground::Submitted | Foreground::Generating | Foreground::Tool => false,
+                Foreground::Idle => true,
+                Foreground::Unknown => recent_stop().is_some_and(|stop| {
+                    stop.stop_generation_mtime_ns == Some(source.generation_mtime_ns)
+                }),
+            }
+        }
         None => match watcher_pane_live_turn_in_progress(tmux_session_name, output_path, host) {
             Some(live) => watcher_inflight_absence_is_abandonment(live),
-            // An unknown pane is abandoned only by the turn's own stop tombstone.
-            None => {
-                recent_turn_stop_for_watcher_range(channel_id, tmux_session_name, data_start_offset)
-                    .is_some()
-            }
+            None => recent_stop().is_some(),
         },
         Some(state) => {
             let replaced = expected_identity.is_some_and(|expected| {
                 *expected
                     != crate::services::discord::inflight::InflightTurnIdentity::from_state(&state)
             });
-            replaced
-                || recent_turn_stop_for_watcher_range(
-                    channel_id,
-                    tmux_session_name,
-                    data_start_offset,
-                )
-                .is_some()
+            terminal_without_response || replaced || recent_stop().is_some()
         }
     }
 }
