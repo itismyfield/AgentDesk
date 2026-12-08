@@ -29,9 +29,6 @@
 
 시간 근거는 `scripts/deploy-release.sh:4007–4022`, 위 E-50/51 YAML의 대기 단계, `scripts/e2e/run_tui_relay.py:357–362`, `scripts/e2e/run_tui_relay.py:5464–5471`, `docs/e2e-continuous/release-host.md:24–53`이다.
 
-
-<!-- doc-path-refs: proposed scripts/e2e/agy_cell/driver.py -->
-
 ## 격리 경계 (리뷰 P1-1)
 
 전용 워크스페이스와 채널만으로는 격리가 되지 않는다. 봇 토큰은 워크스페이스가 아니라 runtime root를 따라 읽히고(`src/credential.rs:46–57`, `src/runtime_layout/paths.rs:11–21`), 선언이 없으면 root는 `~/.adk/release`다(`src/config/runtime_root_guard.rs:3–34`). 운영 Memento 자동 주입도 시험 instance 선언이 있을 때만 빠진다(`src/config.rs`). 그래서 agy 셀은 `docs/test-infra.design.md:38–50`·`docs/dev-instance.md:13–18`의 시험 instance 경계 안으로 들어간다. 새 격리 장치를 만들지 않고 기존 경계를 agy 단일셀 프로필로 넓힌다.
