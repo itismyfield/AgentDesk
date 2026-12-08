@@ -194,6 +194,7 @@ async fn end_herdr(
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
     };
+    use crate::services::codex_tui::execution_end::herdr as codex_end;
     let (Some(pool), Some(key)) = (shared.pg_pool.as_ref(), session_key) else {
         tracing::warn!("herdr clear has no pool or session key to end its execution with");
         report.end_unconfirmed = true;
@@ -206,7 +207,9 @@ async fn end_herdr(
                 Some((id, record.execution_nonce))
             }
             (id, HostedRecord::Known(record)) => {
-                crate::services::codex_tui::execution_end::herdr::forget_ticket(channel, &record);
+                if let Err(reason) = codex_end::clear_retired(channel, &record) {
+                    report.fail("codex_retirement_capture", &reason);
+                }
                 drop(transition.take());
                 let cleared = clear_retired_selector_pg(pool, id, &record).await;
                 note_retired_selector(cleared, report);
@@ -237,10 +240,12 @@ async fn end_herdr(
     }
     .after_retire(move |exclusion| async move {
         if let Some(record) = exclusion.execution() {
-            let end = crate::services::codex_tui::execution_end::herdr::record_clear(
-                exclusion.channel().get(),
-                record,
-            );
+            let channel = exclusion.channel().get();
+            let end = if record.state == HostedState::Retired {
+                codex_end::clear_retired(channel, record)
+            } else {
+                codex_end::record_clear(channel, record)
+            };
             let cleared = clear_retired_selector_pg(&selector_pool, session_id, record).await;
             let _ = answer.send((cleared, end));
         }
