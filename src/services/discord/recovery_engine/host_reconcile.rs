@@ -137,11 +137,14 @@ pub(in crate::services::discord) async fn earlier_execution(
             },
             HostedRecord::Known(stored) if stored.execution_nonce != nonce => {}
             HostedRecord::Known(stored) if stored.owner.logical_key == owner => {
-                match (stored_ended(stored).await, stored.state) {
+                let ended = stored_ended(stored).await;
+                // The same execution still runs but sits between turns: the earlier turn is over.
+                if !ended && stored.state == HostedState::Bound && stored_idle(stored).await {
+                    return Ended;
+                }
+                match (ended, stored.state) {
                     (true, HostedState::Retired) => return Ended,
                     (true, _) => {}
-                    // The same execution still runs but sits between turns: the earlier turn is over.
-                    (false, HostedState::Bound) if stored_idle(stored).await => return Ended,
                     (false, _) => return Held,
                 }
             }
