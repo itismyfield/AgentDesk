@@ -168,7 +168,9 @@ async fn waiting_alarm_from_a_held_body_clears_when_the_stalled_body_posts() {
     let health = Arc::new(AlarmHealth::default());
     let router = Arc::new(AlarmRouter::new(None, None, health.clone()));
     let alarms = Alarms(Default::default(), Some(router));
-    let mut actor = c.open_with(alarms.clone());
+    let mut actor = host(&c.o, c.port.clone(), alarms.clone(), u64::MAX);
+    start_migration(&mut actor);
+    resume(&mut actor);
     let frame = c.frame();
     let key = registration(&c.path, &c.logical, "foreign", 8914, false);
     history::v2::Registry::runtime()

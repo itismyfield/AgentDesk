@@ -40,9 +40,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         &mut self.writer
     }
 
-    /// Shares a native anchor view of `source` analysed through `through`; the returned call
-    /// settles it again `by` bytes further, and under that same key when `by` repeats, as a native
-    /// reader whose analysis stopped does.
+    /// Shares a native anchor view of `source` analysed through `through`; the returned call settles
+    /// it `by` bytes further, under the same key when `by` repeats as a stopped native reader does.
     pub fn stalled_native_anchors_for_test(
         &mut self,
         source: &SourceId,
