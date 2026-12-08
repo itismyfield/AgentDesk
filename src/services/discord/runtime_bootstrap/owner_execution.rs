@@ -273,6 +273,38 @@ async fn read_authority(
     Some(rows.collect())
 }
 
+type Installed = (
+    std::sync::Weak<execution::OwnerPermit>,
+    Option<serde_json::Value>,
+);
+// The permit a full read left installed, with the binding it was read against.
+static INSTALLED: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<(String, u64), Installed>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn remember_installed(
+    snapshot: &crate::services::tui_o::channel_policy::BootChannels,
+    provider: &ProviderKind,
+    channel: u64,
+    authority: Option<&Authority>,
+) {
+    let permit = snapshot
+        .execution(channel)
+        .and_then(|view| view.permit.ok());
+    let mut installed = INSTALLED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = (provider.as_str().to_owned(), channel);
+    match (permit, authority) {
+        (Some(permit), Some(authority)) => {
+            installed.insert(key, (Arc::downgrade(&permit), authority.binding.clone()));
+        }
+        _ => {
+            installed.remove(&key);
+        }
+    }
+}
+
 /// #8468: true when a full read would reproduce the installed view, so idle ticks skip its tx.
 fn settled(
     snapshot: &crate::services::tui_o::channel_policy::BootChannels,
@@ -282,7 +314,6 @@ fn settled(
     shadow: ShadowProvider,
     authority: &Authority,
 ) -> bool {
-    use execution::SessionRef;
     let view = snapshot.execution(channel);
     let (true, Some((executor, generation))) = (authority.managed, &authority.owner) else {
         return !authority.managed && view.is_none();
@@ -291,22 +322,27 @@ fn settled(
         return false;
     };
     if executor != local {
-        return !view.temporary
-            && view.remote_owner.as_deref() == Some(executor.as_str())
-            && view.permit.as_ref().err()
-                == Some(&format!("channel execution owner is {executor}"));
+        // Only the remote-owner read yields this reason (never temporary, owner recorded).
+        let remote = format!("channel execution owner is {executor}");
+        return !executor.trim().is_empty() && view.permit.as_ref().err() == Some(&remote);
     }
     let Ok(permit) = &view.permit else {
         return false;
     };
-    let local_intact = match (&permit.session_ref, &authority.binding) {
-        (SessionRef::Bound(held), Some(binding)) => {
-            held == binding
-                && execution::validate_local(provider.as_str(), channel, local, binding).is_ok()
-        }
-        (SessionRef::Fresh, None) => legacy_present(provider, channel, shadow) == Ok(false),
-        _ => false,
-    };
+    let installed = INSTALLED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&(provider.as_str().into(), channel))
+        .is_some_and(|(held, binding)| {
+            std::sync::Weak::ptr_eq(held, &Arc::downgrade(permit)) && *binding == authority.binding
+        });
+    let local_intact = installed
+        && match &authority.binding {
+            Some(binding) => {
+                execution::validate_local(provider.as_str(), channel, local, binding).is_ok()
+            }
+            None => legacy_present(provider, channel, shadow) == Ok(false),
+        };
     local_intact
         && permit.executor == local
         && permit.generation == *generation
@@ -388,7 +424,9 @@ pub(super) async fn refresh(provider: &ProviderKind, pool: Option<&sqlx::PgPool>
             }
             Ok(permit) => permit,
         };
+        let read = authority.as_ref().and_then(|all| all.get(&channel));
         if snapshot.resume_execution(channel, permit.as_ref()) {
+            remember_installed(&snapshot, provider, channel, read);
             record_readmission(provider.as_str(), channel);
             continue;
         }
@@ -425,6 +463,7 @@ pub(super) async fn refresh(provider: &ProviderKind, pool: Option<&sqlx::PgPool>
             }
         }
         snapshot.install_execution(channel, permit.map(Ok));
+        remember_installed(&snapshot, provider, channel, read);
         record_readmission(provider.as_str(), channel);
     }
 }
