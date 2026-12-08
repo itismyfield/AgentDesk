@@ -2,6 +2,7 @@
 //! a notice only when nothing named its end, and with new idle starts held until the clear.
 use super::*;
 use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
+use crate::services::discord::recovery_engine::completion_delivery::RECOVERY_NEUTRAL_NOTICE as NEUTRAL_NOTICE;
 use crate::test_support::wait::WAIT_CAP;
 
 /// Says neither that the turn finished nor that it was cut off.
@@ -323,8 +324,7 @@ fn an_o_owned_aborted_turn_clears_its_spinner_silently_pg() {
 
 const UNTIMED: u64 = 1_479_671_399_000_125;
 
-/// A row whose input time does not parse cannot name the input's turn: the neutral notice, after
-/// the saved partial, never the interrupt message.
+/// A row whose input time does not parse settles with just the neutral notice.
 #[test]
 fn a_row_without_its_input_time_ends_with_the_neutral_notice_pg() {
     let path = concat!(
@@ -353,18 +353,14 @@ fn a_row_without_its_input_time_ends_with_the_neutral_notice_pg() {
                 run.channel.get(),
             );
             let mut json: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(json["full_response"], PARTIAL, "the row saved a partial");
             json["started_at"] = "not a time".into();
             std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
             run.relay.set(|pane| pane.screen = Some(READY.into()));
             let (taken, _reset) = run.sentinel().await;
             run.pass().await;
-            assert_ended(&run, NEUTRAL, &taken).await;
-            let texts = run.texts();
-            assert!(
-                !texts.iter().any(|t| t.contains(&run.interrupted())),
-                "{texts:?}"
-            );
-            assert!(!texts.iter().any(|t| t.contains(ANSWER)), "{texts:?}");
+            assert_ended(&run, NEUTRAL_NOTICE, &taken).await;
+            assert_eq!(run.texts(), [NEUTRAL_NOTICE], "only the neutral notice");
             run.close().await;
         },
     );
