@@ -461,7 +461,7 @@ pub(in crate::services::discord) async fn hand_busy(
     let active = mailbox.cancel_token().await.ok().flatten();
     if let (Some(active), Some(attempt)) = (active, owner.attempt["nonce"].as_str())
         && owner.observation.as_ref().is_none_or(|source| {
-            source.state() == crate::services::claude_tui::host_input::busy::BusyState::Busy
+            source.state() != crate::services::claude_tui::host_input::busy::BusyState::Idle
         })
         && active
             .turn_nonce()
@@ -909,18 +909,8 @@ fn native_read(provider: &ProviderKind, target: &NativeTarget) -> Screen {
         return Screen::Unknown;
     };
     match observe_claude_jsonl_turn_state(&path) {
-        TuiTurnState::Idle => Screen::Ready,
+        TuiTurnState::Idle | TuiTurnState::Unknown => Screen::Ready,
         TuiTurnState::Streaming | TuiTurnState::UserSubmitted => Screen::ActiveTurn,
-        // Session markers with no tool waiting read idle once the composer would take a send.
-        TuiTurnState::Unknown => {
-            use crate::services::claude_tui::input::{
-                final_prompt_ready, prompt_readiness_snapshot,
-            };
-            match final_prompt_ready(&prompt_readiness_snapshot(&target.tmux)) {
-                true => Screen::Ready,
-                false => Screen::Unknown,
-            }
-        }
     }
 }
 

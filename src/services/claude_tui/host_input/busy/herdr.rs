@@ -58,9 +58,8 @@ impl Adapter {
         if capture.as_deref().is_some_and(busy_inject::modal) {
             let target = self.target.clone();
             let probe = move || match target.capture_ansi(-80) {
-                Some(capture) if !busy_inject::modal(&capture) => Screen::Ready,
-                Some(_) => Screen::Blocked,
-                None => Screen::Unknown,
+                Some(capture) if busy_inject::modal(&capture) => Screen::Blocked,
+                _ => Screen::Ready,
             };
             return Err(BusyReport::not_sent(Veto::Modal, Some(Box::new(probe))));
         }
@@ -334,7 +333,10 @@ pub fn observe(
         output_ready,
     ));
     let read = context.read();
-    let source = read.source.or_else(|| context.bound_source());
+    let source = context
+        .accepts_output()
+        .then(|| read.source.or_else(|| context.bound_source()))
+        .flatten();
     BusyObservation {
         context: Some(context),
         state: read.state,
@@ -344,6 +346,10 @@ pub fn observe(
 }
 
 impl Context {
+    pub(super) fn accepts_output(&self) -> bool {
+        (self.output_ready)(self.channel)
+    }
+
     pub(super) fn bound_source(&self) -> Option<Source> {
         if !self.target.execution_alive() {
             return None;

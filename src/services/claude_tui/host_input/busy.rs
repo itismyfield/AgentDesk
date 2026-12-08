@@ -173,8 +173,6 @@ enum_labels!(
         HostUnavailable => "host_unavailable",
         ExecutionDead => "execution_dead",
         OutputNotReady => "output_not_ready",
-        CaptureUnreadable => "capture_unreadable",
-        Modal => "modal",
         SourceAuthorityBusy => "source_authority_busy",
         SourceMissing => "source_missing",
         SourceChanged => "source_changed",
@@ -258,10 +256,9 @@ impl BusyObservation {
     pub fn probe(&self) -> BusyProbe {
         let context = self.context.clone();
         Box::new(move || {
-            if context
-                .as_ref()
-                .is_some_and(|context| context.cleared() || context.bound_source().is_some())
-            {
+            if context.as_ref().is_some_and(|context| {
+                context.cleared() || (context.accepts_output() && context.bound_source().is_some())
+            }) {
                 Screen::Ready
             } else {
                 Screen::Unknown
@@ -309,7 +306,7 @@ impl BusyObservation {
         let Some(context) = self.context.as_ref() else {
             return false;
         };
-        if request.session != context.logical {
+        if request.session != context.logical || !context.accepts_output() {
             return false;
         }
         context

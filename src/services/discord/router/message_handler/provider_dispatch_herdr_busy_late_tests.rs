@@ -399,88 +399,174 @@ fn a_pending_clear_without_a_transcript_waits_for_queue_eligible_completion_pg()
 }
 
 #[test]
+fn unavailable_herdr_output_keeps_owned_input_in_custody_pg() {
+    use crate::services::claude_tui::host_input::busy::BusyState;
+
+    let fx = Fixture::new("busy-output-unavailable", None);
+    let (_, started) = reconnect::launch(&fx, &Arc::new(Launcher::default()));
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let intake = Intake::with_parked_writer(&fx, &started);
+    intake.runtime.block_on(async {
+        http_start::native_busy(&started);
+        intake.install_holder(&fx, &started).await;
+        let front = intake.front().await;
+        let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).unwrap();
+        let host = crate::services::turn_host::for_turn(
+            Some(&fx.pool),
+            &ProviderKind::Claude,
+            CHANNEL,
+            row.session_key.as_deref(),
+        )
+        .await;
+        let read = || {
+            claude_handoff::observe_busy(CHANNEL, fx.logical(), &host, &intake.shared.token_hash)
+        };
+        assert_eq!(read().transcript(), Some(started.path.as_path()));
+        let before = fx.rig.sends().len();
+        let _unselected = test_override::force_channels(&[]);
+        let observed = read();
+        assert_eq!(observed.state(), BusyState::Held);
+        assert_eq!(observed.held_reason(), Some("output_not_ready"));
+        let result = dispatch::hand_busy(
+            (intake.mailbox.clone(), Some(fx.pool.clone())),
+            ProviderKind::Claude,
+            (CHANNEL, front.clone()),
+            Some(intake.shared.clone()),
+        )
+        .await;
+        assert!(
+            result.is_err(),
+            "an input with no output reader must stay unsent"
+        );
+        assert_eq!(state(&intake).await["items"], json!([front.1]));
+        assert_eq!(fx.rig.sends().len(), before);
+    });
+}
+
+#[test]
 fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
-    use discord::turn_finalizer::{FinalizeContext, FinalizeOutcome, TerminalEvent, TurnKey};
+    use crate::services::tui_input::human_frame::history::v2::{Registry, native::Disposition};
+    use crate::test_support::wait::poll_within;
 
     let fx = Fixture::new("background-task-queue", None);
     let (_, started) = reconnect::launch(&fx, &Arc::new(Launcher::default()));
     let _registry = fx.rig.registry_on_this_thread();
     let _admission = open_admission();
     let intake = Intake::with_parked_writer(&fx, &started);
-    let channel = ChannelId::new(CHANNEL);
+    let primary_id = MESSAGE - 1;
+    let before = fx.rig.sends().len();
+    let heads = http_start::answer_on_enter(&fx, &intake, &started, true);
     intake.runtime.block_on(async {
-        intake.install_holder(&fx, &started).await;
+        let admit_input = |message, text: &str| {
+            serde_json::from_value::<PendingQueueItem>(json!({
+                "author_id":7, "message_id":message, "channel_id":CHANNEL,
+                "source_message_ids":[message], "queued_generation":1, "text":text
+            })).unwrap()
+        };
+        let primary = admit_input(primary_id, "start the background agent");
+        assert!(matches!(admit(&intake.mailbox, &primary, AdmissionTicket::new()).await,
+            OwnerAdmission::Accepted(_)));
+        let (drive, _, _passes) = actual_drive(&intake);
+        wake(drive.clone());
+        poll_within(async || {
+            if heads.lock().unwrap().len() == 2
+                && state(&intake).await["head_injection"].is_null()
+                && intake.mailbox.snapshot().await.active_user_message_id == Some(MessageId::new(primary_id))
+            {
+                Ok(())
+            } else {
+                Err("the initial native input has not reached its own active turn".into())
+            }
+        }, LIMIT, "native primary is active").await.unwrap();
+        let user_hook = |paste: &Value| {
+            let prompt = paste["text"].as_str().unwrap()
+                .trim_start_matches("\u{1b}[200~").trim_end_matches("\u{1b}[201~");
+            assert_eq!(started.hook(&fx, "UserPromptSubmit", &json!({
+                "session_id":started.session,"transcript_path":started.path,"prompt":prompt
+            })), 202);
+        };
+        let stop = || assert_eq!(started.hook(&fx, "Stop", &json!({
+            "session_id":started.session,"transcript_path":started.path
+        })), 202);
+        user_hook(&fx.rig.sends()[before]);
         let session = &started.session;
         append(&started.path, &[
-            json!({"type":"user","uuid":uuid(),"sessionId":session,"message":{"role":"user","content":"launch an agent"}}),
             json!({"type":"assistant","uuid":uuid(),"sessionId":session,"apiBlockIndex":0,"message":{
-                "id":"launch","role":"assistant","stop_reason":"tool_use","content":[
+                "id":uuid(),"role":"assistant","stop_reason":"tool_use","content":[
                     {"type":"tool_use","id":"task","name":"Task","input":{"run_in_background":true}}
                 ]}}),
             json!({"type":"user","uuid":uuid(),"sessionId":session,"message":{"role":"user","content":[
                 {"type":"tool_result","tool_use_id":"task","content":"launched"}
             ]},"toolUseResult":{"status":"async_launched","isAsync":true,"agentId":"child"}}),
-            json!({"type":"assistant","uuid":uuid(),"sessionId":session,"apiBlockIndex":0,"message":{
-                "id":"answer","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}),
-            json!({"type":"system","subtype":"turn_duration","durationMs":1,"sessionId":session}),
         ]);
-        append(&started.path, &[
-            json!({"type":"assistant","uuid":uuid(),"sessionId":session,"isSidechain":true,"agentId":"child",
-                "message":{"role":"assistant","content":[{"type":"tool_use","id":"child-read","name":"Read"}]}}),
-        ]);
-        let before = fx.rig.sends().len();
-        let heads = write_on_enter(&fx, &intake, session, &started.path, false);
-        let original = queued(&intake).await;
-        let mut follower = original.clone();
-        follower.message_id = MESSAGE + 1;
-        follower.source_message_ids = vec![MESSAGE + 1];
-        follower.text = "follow up after the held front".into();
-        assert!(matches!(
-            admit(&intake.mailbox, &follower, AdmissionTicket::new()).await,
-            OwnerAdmission::Accepted(_)
-        ));
-        let queued = state(&intake).await;
-        assert_eq!(queued["items"][0]["message_id"], MESSAGE);
-        assert_eq!(queued["items"][1]["message_id"], follower.message_id);
-        let (drive, _, _passes) = actual_drive(&intake);
-        wake(drive);
-        crate::test_support::wait::poll_within(
-            async || {
-                if fx.rig.sends().len() == before + 4 && state(&intake).await["items"] == json!([]) {
-                    Ok(())
-                } else {
-                    Err("both queued originals must reach the pane while the previous lease exists".into())
-                }
-            },
-            LIMIT,
-            "the stale lease does not block queued originals",
-        ).await.unwrap();
-        let sent = fx.rig.sends();
-        let [paste, enter, next_paste, next_enter] = &sent[before..] else {
-            panic!("expected two ordered paste/Enter pairs: {sent:?}");
-        };
-        assert!(paste["text"].as_str().unwrap().contains(INPUT));
-        assert!(next_paste["text"].as_str().unwrap().contains(follower.text.as_str()));
-        assert_eq!(enter["keys"], json!(["enter"]));
-        assert_eq!(next_enter["keys"], json!(["enter"]));
-        assert_eq!(heads.lock().unwrap()[0]["original"]["message_id"], MESSAGE);
-        assert_eq!(heads.lock().unwrap()[2]["original"]["message_id"], follower.message_id);
+        http_start::finish_answer(&started.path, session, 1);
+        append(&started.path, &[json!({"type":"progress","sessionId":session,"isSidechain":true,
+            "agentId":"child","data":{"type":"agent_progress"}})]);
+        stop();
 
-        let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).unwrap();
-        let key = TurnKey::new(channel, row.user_msg_id, row.born_generation)
-            .with_episode_nonce(row.turn_nonce.as_deref());
-        let result = intake.shared.turn_finalizer.submit_terminal(
-            key,
-            ProviderKind::Claude,
-            TerminalEvent::Complete,
-            FinalizeContext { clear_inflight: true, ..FinalizeContext::bridge() },
-            intake.shared.clone(),
-        ).await;
-        assert!(
-            matches!(result, FinalizeOutcome::Finalized { removed_token: Some(_), .. }),
-            "the finalizer must release the previous turn"
+        // Process identity still answers, but there is no usable screen capture.
+        fx.rig.answer("pane.read", json!({"type":"ok"}));
+        assert_eq!(
+            dispatch::OwnerTurn::start_wait_screen_for_test(
+                &intake.shared, ChannelId::new(CHANNEL), &json!({"source":"api"}),
+            ).await,
+            Some(crate::services::claude_tui::busy_inject::Screen::Ready),
+            "an exact host and source can admit a start with no usable capture"
         );
-        assert_eq!(intake.mailbox.has_active_turn().await, Ok(false));
+        let follower = "follow up after the held front";
+        for (message, text) in [(MESSAGE, INPUT), (MESSAGE + 1, follower)] {
+            assert!(matches!(admit(&intake.mailbox, &admit_input(message, text), AdmissionTicket::new()).await,
+                OwnerAdmission::Accepted(_)));
+        }
+        wake(drive);
+        poll_within(async || {
+            if fx.rig.sends().len() == before + 6 && state(&intake).await["items"] == json!([]) {
+                Ok(())
+            } else {
+                Err("both queued originals must reach the pane while the previous lease exists".into())
+            }
+        }, LIMIT, "the stale lease does not block queued originals").await.unwrap();
+        let sent = fx.rig.sends();
+        for (index, (message, text)) in [(MESSAGE, INPUT), (MESSAGE + 1, follower)].into_iter().enumerate() {
+            let offset = 2 + index * 2;
+            let paste = &sent[before + offset];
+            assert!(paste["text"].as_str().unwrap().contains(text));
+            assert_eq!(sent[before + offset + 1]["keys"], json!(["enter"]));
+            assert_eq!(heads.lock().unwrap()[offset]["original"]["message_id"], message);
+            user_hook(paste);
+            stop();
+        }
+        assert_eq!(intake.mailbox.snapshot().await.active_user_message_id, Some(MessageId::new(primary_id)));
+
+        let history = Registry::runtime().unwrap();
+        let settlements = tokio::task::block_in_place(|| intake.writer_runtime.as_ref().unwrap().block_on(
+            poll_within(async || {
+                let registrations = history.native_classification_registrations().unwrap();
+                let ranges = [primary_id, MESSAGE, MESSAGE + 1].map(|message| {
+                    let saved = registrations.iter().find(|entry|
+                        entry.ticket.channel_id == CHANNEL && entry.ticket.key["identity"]["primary"] == message)?;
+                    let settlement = history.native_settlement(&saved.namespace, &saved.ticket).ok()?;
+                    let outcome = settlement.outcome?;
+                    (settlement.cleanup_complete && outcome.disposition == Disposition::Executed
+                        && !saved.receipts.is_empty()).then_some(outcome.range).flatten()
+                });
+                if let [Some(first), Some(second), Some(third)] = ranges
+                    && intake.mailbox.has_active_turn().await == Ok(false)
+                    && inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).is_none()
+                {
+                    Ok([first, second, third])
+                } else {
+                    Err(format!("waiting for all three native receipts and cleanup: {ranges:?}"))
+                }
+            }, LIMIT, "the writer settles all inputs and releases the old lease")
+        )).unwrap();
+        assert!(settlements.windows(2).all(|pair| pair[0][1] <= pair[1][0]));
+        for n in 1..=3 {
+            let body = format!("HTTP session answered {n}");
+            assert_eq!(intake.posts.to(CHANNEL).iter().filter(|post| post.contains(&body)).count(), 1);
+        }
+        assert_eq!(fx.rig.sends().len(), before + 6);
     });
 }
 

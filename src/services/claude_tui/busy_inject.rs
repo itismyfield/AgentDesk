@@ -434,7 +434,9 @@ pub fn held_read(capture: &str) -> HeldRead {
         return read;
     }
     let mut original: Vec<_> = capture.lines().collect();
-    original[footer] = "";
+    if let Some(slot) = original.get_mut(footer) {
+        *slot = "";
+    }
     screen::held_read(&original.join("\n"))
 }
 

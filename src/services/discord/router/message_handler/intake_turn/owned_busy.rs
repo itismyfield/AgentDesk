@@ -36,7 +36,7 @@ pub(super) async fn running(
         host,
         shared.map_or("", |shared| shared.token_hash.as_str()),
     );
-    if let Ok(registered) = prepare(
+    let error = match prepare(
         mailbox.clone(),
         provider,
         origin,
@@ -45,13 +45,16 @@ pub(super) async fn running(
         front,
         observation.clone(),
     ) {
-        finish_identity_hold(mailbox, front)
-            .await
-            .map_err(effect::unsent)?;
-        return Ok(Some(registered));
-    }
+        Ok(registered) => {
+            finish_identity_hold(mailbox, front)
+                .await
+                .map_err(effect::unsent)?;
+            return Ok(Some(registered));
+        }
+        Err(error) => error,
+    };
     let channel = ChannelId::new(channel);
-    decided(channel, "hold", SOURCE_HELD, &observation);
+    decided(channel, "hold", &error, &observation);
     if let Some(shared) = shared {
         hold(
             (shared, HoldKind::Readiness),
@@ -76,7 +79,7 @@ pub(super) async fn running(
             );
         }
     }
-    Err(effect::unsent(SOURCE_HELD.into()))
+    Err(error)
 }
 
 impl OwnerTurn {
@@ -138,7 +141,9 @@ impl OwnerTurn {
         let registered = match registered {
             Ok(registered) => registered,
             Err(error) => {
-                if owner.mailbox.has_active_turn().await == Ok(false) {
+                if observation.held_reason() != Some("output_not_ready")
+                    && owner.mailbox.has_active_turn().await == Ok(false)
+                {
                     return owner
                         .recover_or_discard(
                             shared,
@@ -385,6 +390,9 @@ fn prepare(
     observation: BusyObservation,
 ) -> Result<Registration, String> {
     let unavailable = || effect::unsent(SOURCE_HELD.into());
+    if observation.held_reason() == Some("output_not_ready") {
+        return Err(effect::unsent("output_not_ready".into()));
+    }
     let transcript = observation
         .transcript()
         .and_then(|path| path.to_str())
