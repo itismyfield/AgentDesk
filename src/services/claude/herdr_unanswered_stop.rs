@@ -204,12 +204,26 @@ fn load(key: &std::path::Path) -> Option<Settlement> {
     })
 }
 
-/// Ends the settlement `expected`, read before its turn was seen to move on.
+/// Ends the settlement `expected`, read before its turn was seen to move on. A newer settlement
+/// recorded meanwhile is the current one and stays, in memory and on disk.
 fn forget(key: &std::path::Path, expected: &Settlement) {
-    let _ = expected;
     let mut map = settled_map();
+    let on_disk = || load(key);
+    let current = match map.get(key) {
+        Some(settled) => Some(settled.clone()),
+        None => on_disk(),
+    };
+    if current.as_ref() != Some(expected) {
+        return;
+    }
     map.remove(key);
     store(key, None);
+}
+
+/// Withdraws a settlement whose abort admission did not keep.
+pub fn forget_settled(path: &std::path::Path, expected: &Settlement) {
+    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    forget(&key, expected);
 }
 
 /// Admission took a stop that met its turn unanswered: that turn ended at `end` of file `file`.

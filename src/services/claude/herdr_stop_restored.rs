@@ -74,6 +74,27 @@ impl Composer for Pane<'_> {
     }
 }
 
+/// The composer of `target`, for a caller that already holds the composer lock.
+pub(crate) fn pane(target: &HerdrTarget) -> impl Composer + '_ {
+    Pane(target)
+}
+
+/// The input a settled stop left in the composer, as when its cleanup could not read the pane:
+/// cleared only while the composer shows exactly that turn's prompt. The caller holds the lock.
+pub fn clear_settled(transcript: &std::path::Path, composer: &dyn Composer) -> Option<Restored> {
+    let prompt = herdr_unanswered_stop::settled(transcript)?.prompt?;
+    let outcome = clear_if_sent(&prompt, composer);
+    if outcome != Restored::Empty {
+        tracing::info!(
+            event = "herdr_stop_restored_input",
+            phase = "next_input",
+            ?outcome,
+            "herdr stop restored input looked at before the next input"
+        );
+    }
+    Some(outcome)
+}
+
 /// The stopped turn's input while its transcript shows nothing answered it.
 fn sent_input(transcript: &str, submitted_at: chrono::DateTime<chrono::Utc>) -> Option<String> {
     let mut file = std::fs::File::open(transcript).ok()?;

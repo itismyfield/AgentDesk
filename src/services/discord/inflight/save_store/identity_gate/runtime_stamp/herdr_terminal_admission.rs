@@ -154,14 +154,31 @@ impl HerdrFrame {
                 ProviderKind::Codex => Some(RuntimeHandoffKind::CodexTui),
                 _ => None,
             });
+            // The settlement is kept before the abort it explains, so no restart finds the abort
+            // without it; an abort the save did not keep withdraws it again.
+            use crate::services::claude::herdr_unanswered_stop as unanswered_stop;
+            let settled = stopped.map(|prompt| {
+                unanswered_stop::record_settled(&source.path, self.file, self.end, prompt)
+            });
+            let withdraw = || {
+                if let Some(settled) = &settled {
+                    unanswered_stop::forget_settled(&source.path, settled);
+                }
+            };
             let persisted = persist_under_lock_with_snapshot(
                 &root,
                 &path,
                 &fresh,
                 "inflight::runtime_stamp::admit_herdr_terminal",
             )
-            .map_err(|_| self.refuse("authority", Some(&replayed), GuardedSaveOutcome::IoError))?
-            .ok_or_else(|| self.refuse("authority", Some(&replayed), refused))?;
+            .map_err(|_| {
+                withdraw();
+                self.refuse("authority", Some(&replayed), GuardedSaveOutcome::IoError)
+            })?
+            .ok_or_else(|| {
+                withdraw();
+                self.refuse("authority", Some(&replayed), refused)
+            })?;
             #[cfg(all(any(test, feature = "test-support"), unix))]
             {
                 use crate::services::discord::recovery_engine::herdr_admitted_restart::test_hooks;
@@ -171,14 +188,6 @@ impl HerdrFrame {
             local.tui_terminal_kind = persisted.tui_terminal_kind;
             local.runtime_kind = persisted.runtime_kind;
             local.save_generation = persisted.save_generation;
-            if let Some(prompt) = stopped {
-                crate::services::claude::herdr_unanswered_stop::record_settled(
-                    &source.path,
-                    self.file,
-                    self.end,
-                    prompt,
-                );
-            }
             Ok(self.kind)
         })
     }

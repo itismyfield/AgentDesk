@@ -147,7 +147,8 @@ pub fn dialog_open(pane: &str) -> bool {
         && !(lines[footer + 1..].iter()).any(|line| line.starts_with('\u{276f}'))
 }
 
-/// The capture precedes the gated paste; it never clears a draft or confirms a dialog.
+/// The capture precedes the gated paste; it never clears a draft or confirms a dialog. Only the
+/// input a settled stop's own turn left behind, which is no draft, is cleared first.
 pub fn run_ready(
     session: &str,
     path: &std::path::Path,
@@ -155,6 +156,8 @@ pub fn run_ready(
     plan: &[TuiInputAction],
     cancel: Option<&CancelToken>,
 ) -> InputRun {
+    use crate::services::claude::herdr_stop_restored;
+    let _ = herdr_stop_restored::clear_settled(path, &herdr_stop_restored::pane(target));
     when_idle(
         session,
         path,

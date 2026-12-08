@@ -386,6 +386,15 @@ fn write(
             crate::services::claude_tui::owner_input::record_preparation_watch(Box::new(
                 move || {
                     use crate::services::claude_tui::busy_inject::Screen;
+                    // A settled stop's own input left in the composer would hold this input.
+                    let _ =
+                        crate::services::claude_tui::composer_lock::try_with_composer_mutation_lock(
+                            &watched_session,
+                            || {
+                                use crate::services::claude::herdr_stop_restored as restored;
+                                restored::clear_settled(&clear_path, &restored::pane(&pane))
+                            },
+                        );
                     // The same restart-aware proof the composer admits, with its screen check.
                     let restart = (!clearing).then(|| {
                         crate::services::claude_tui::readiness::observe_restored(
