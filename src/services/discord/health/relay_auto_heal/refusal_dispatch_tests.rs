@@ -33,19 +33,32 @@ async fn probe_does_not_reattach_retired_body_watcher() {
     );
     let registry = HealthRegistry::new();
     let mut dispositions = Vec::new();
-    for (provider, runtime_kind, channel_id) in [
+    // The last row has no runtime kind or FIFO; only the tmux marker says Codex TUI.
+    for (provider, runtime_kind, marker, channel_id) in [
         (
             ProviderKind::Claude,
-            RuntimeHandoffKind::ClaudeTui,
+            Some(RuntimeHandoffKind::ClaudeTui),
+            None,
             7_651_220,
         ),
-        (ProviderKind::Codex, RuntimeHandoffKind::CodexTui, 7_651_230),
+        (
+            ProviderKind::Codex,
+            Some(RuntimeHandoffKind::CodexTui),
+            None,
+            7_651_230,
+        ),
+        (
+            ProviderKind::Codex,
+            None,
+            Some(RuntimeHandoffKind::CodexTui),
+            7_651_240,
+        ),
     ] {
         let channel = ChannelId::new(channel_id);
         let anchor = MessageId::new(channel_id + 1);
         let next = MessageId::new(channel_id + 2);
         let session = format!(
-            "AgentDesk-{}-7651-d22-{}",
+            "AgentDesk-{}-{channel_id}-{}",
             provider.as_str(),
             std::process::id()
         );
@@ -55,6 +68,10 @@ async fn probe_does_not_reattach_retired_body_watcher() {
                 .status
                 .success()
         );
+        if let Some(marker) = marker {
+            crate::services::tmux_common::write_tmux_runtime_kind_marker(&session, marker)
+                .expect("runtime kind marker");
+        }
         let output = tmp.path().join(format!("{channel_id}.jsonl"));
         std::fs::write(&output, [b'x'; 128]).expect("unread capture");
         let output = output.to_string_lossy();
@@ -107,7 +124,7 @@ async fn probe_does_not_reattach_retired_body_watcher() {
             .to_string();
         row.updated_at = row.started_at.clone();
         row.turn_nonce = token.turn_nonce().map(str::to_string);
-        row.runtime_kind = Some(runtime_kind);
+        row.runtime_kind = runtime_kind;
         row.set_relay_owner_kind(discord::inflight::RelayOwnerKind::Watcher);
         discord::inflight::save_inflight_state(&row).expect("persist legacy body row");
 
@@ -161,6 +178,7 @@ async fn probe_does_not_reattach_retired_body_watcher() {
         dispositions,
         [
             (ProviderKind::Claude, false, Some(1)),
+            (ProviderKind::Codex, false, Some(1)),
             (ProviderKind::Codex, false, Some(1))
         ],
         "a refused nudge must leave the first attempt available without requesting automatic reattach"

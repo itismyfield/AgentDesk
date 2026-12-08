@@ -148,4 +148,4 @@
 | 공유 sweep 삭제 과거 반례 (`I7651RestartNoSweep`) | GREEN | GREEN | GREEN. 원본은 대기에 남는다. | **RED** | GREEN | 검사 안 함 |
 | 확인 없이 대기 원본 폐기 (`I7651RestartDropInput`) | GREEN | GREEN | **RED** | **RED** | GREEN | 검사 안 함 |
 
-TLC 1.7.4, 8 cfg의 기대 일치를 `scripts/ci/statecharts_tlc.py`로 확인한다. 종료를 위한 native idle, 공유 회수, 큐 drive와 원격 확인 시도(`Resolve` 또는 `GiveUp`)가 공정하게 수행되는 범위의 검사다. 모델의 `Resolve`는 확정 효과/미수락을 아는 포트다. Discord history가 언제 완전해지는지, 실제 capture가 모든 중단을 증명하는지, PG·파일 오류 후 복구를 TLC가 대신 검증하지 않는다. Rust 구현의 관련 실측과 삭제 조각의 gate는 DoD 3–5에서 확인한다.
+TLC 1.7.4, 9 cfg의 기대 일치를 `scripts/ci/statecharts_tlc.py`로 확인한다. 종료를 위한 native idle, 공유 회수, 큐 drive와 원격 확인 시도(`Resolve` 또는 `GiveUp`)가 공정하게 수행되는 범위의 검사다. 모델의 `Resolve`는 확정 효과/미수락을 아는 포트다. Discord history가 언제 완전해지는지, 실제 capture가 모든 중단을 증명하는지, PG·파일 오류 후 복구를 TLC가 대신 검증하지 않는다. Rust 구현의 관련 실측과 삭제 조각의 gate는 DoD 3–5에서 확인한다.

@@ -136,17 +136,19 @@ impl HealthRegistry {
             RedriveNudge::NotEnqueued => {
                 if redrive_should_yield_to_live_relay(&shared, channel_id, &snapshot)
                     || !shared.relay_frontier_token_is_current(channel_id, token)
-                    || !retired_body_reattach::probe_may_reattach(provider, channel_id)
+                    || !retired_body_reattach::probe_may_reattach(
+                        provider,
+                        channel_id,
+                        snapshot.tmux_session.as_deref(),
+                    )
                 {
                     return Ok(false);
                 }
-                let response = relay_recovery::auto_apply_relay_recovery_for_shared(
+                let response = retired_body_reattach::request_probe_reattach(
                     self,
                     shared.clone(),
                     provider,
-                    channel_id.get(),
-                    RelayRecoveryActionKind::ReattachWatcher,
-                    RelayRecoveryApplySource::ProbeAutoHeal,
+                    channel_id,
                 )
                 .await?;
                 (
