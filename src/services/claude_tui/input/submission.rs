@@ -177,7 +177,13 @@ fn run(
         if request.control.is_some()
             && !super::super::host_input::observe_draft(session)
                 .as_deref()
-                .is_some_and(super::super::readiness::empty_draft)
+                .is_none_or(|capture| {
+                    !matches!(
+                        super::super::busy_inject::composer_owner(capture),
+                        super::super::busy_inject::ComposerOwner::Person
+                            | super::super::busy_inject::ComposerOwner::AgentDesk
+                    )
+                })
         {
             return refused(Refusal::NotReady);
         }

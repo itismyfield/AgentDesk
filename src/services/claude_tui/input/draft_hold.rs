@@ -41,25 +41,22 @@ fn held_error(session: &str, readiness: PromptReadinessKind, reason: &'static st
 /// person's draft also protects the pane until a later capture sees it gone.
 pub(crate) fn composer_refusal(session_name: &str, capture: Option<&str>) -> Option<&'static str> {
     match capture.map(|capture| composer_owner_in_session(session_name, capture)) {
-        Some(ComposerOwner::Empty) => None,
+        Some(ComposerOwner::Empty | ComposerOwner::Unread) | None => None,
         Some(ComposerOwner::Person) => {
             guard_draft(session_name, DraftGuard::DraftRestored);
             Some("draft_recovery_hold")
         }
         Some(ComposerOwner::AgentDesk) => Some("agentdesk_prompt_in_composer"),
-        Some(ComposerOwner::Unread) | None => Some("composer_unread"),
     }
 }
 
 /// The requeued refusal for the composer `capture` shows, logged.
-fn held(session_name: &str, readiness: PromptReadinessKind, capture: Option<&str>) -> String {
-    let reason = composer_refusal(session_name, capture).unwrap_or("composer_unread");
+fn held(session_name: &str, readiness: PromptReadinessKind, reason: &'static str) -> String {
     tracing::info!(
         tmux_session_name = session_name,
         readiness = readiness.label(),
         reason,
-        capture_available = capture.is_some(),
-        "claude_tui follow-up held: the composer is not empty or could not be read"
+        "claude_tui follow-up held: the composer contains a draft"
     );
     held_error(session_name, readiness, reason)
 }
@@ -75,9 +72,12 @@ pub(crate) fn stranded_draft_is_ours(
         .as_deref()
         .map(|capture| super::super::busy_inject::composer_owner_in_session(session_name, capture))
     {
-        Some(ComposerOwner::Empty) => Ok(false),
+        Some(ComposerOwner::Empty | ComposerOwner::Unread) | None => Ok(false),
         Some(ComposerOwner::AgentDesk) => Ok(true),
-        _ => Err(held(session_name, readiness, capture.as_deref())),
+        Some(ComposerOwner::Person) => {
+            guard_draft(session_name, DraftGuard::DraftRestored);
+            Err(held(session_name, readiness, "draft_recovery_hold"))
+        }
     }
 }
 

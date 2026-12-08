@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 /// A8, A9: a hold left before its first key keeps the owner's front Held and watched, then
-/// releases unconfirmed after its notice row; the next input submits once.
+/// releases after receipt expiry and its notice row; the next input submits once.
 #[test]
 fn hold_resolve_crash_after_hold_before_first_key_holds_front_then_releases_and_submits_once() {
     use crate::services::discord::{
@@ -101,6 +101,8 @@ fn hold_resolve_crash_after_hold_before_first_key_holds_front_then_releases_and_
         seen.lock().unwrap().push(hold.to_owned());
         Ok(7)
     });
+    // The same execution's next capture can fail while the transcript still proves readiness.
+    rig.answer("pane.read", serde_json::json!({"type":"ok"}));
     let (_, attached) = regression_attached(&rig, logical, &transcript);
     let submitted = runtime.block_on(effect::run(
         &mailbox,

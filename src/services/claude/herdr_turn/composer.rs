@@ -101,21 +101,6 @@ fn observation(capture: Option<&str>, exit: bool) -> ControlFlow<bool> {
     }
 }
 
-/// S1, a restart proof's screen: the prompt marker, an empty composer, no modal and no live turn.
-/// A stale MCP auth banner is no veto: the pane already finished a turn on this source.
-pub fn restored_screen_idle(pane: &str) -> bool {
-    let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(pane);
-    let plain =
-        crate::services::claude_tui::prompt_readiness::normalize_prompt_readiness_panel_in_capture(
-            &plain,
-        );
-    use crate::services::tmux_common as screen;
-    composer_owner(pane) == ComposerOwner::Empty
-        && !screen::tmux_capture_indicates_claude_tui_interactive_modal(&plain)
-        && screen::tmux_capture_indicates_claude_tui_ready_for_input(&plain)
-        && !screen::tmux_capture_indicates_claude_tui_busy(&plain)
-}
-
 /// A dialog open at the bottom of the pane, a permission prompt among them: a question, at least
 /// two numbered choices from `1.`, then its `Esc to cancel` footer with no composer below it.
 pub fn dialog_open(pane: &str) -> bool {
@@ -176,56 +161,16 @@ pub(crate) fn when_idle(
     let pre_key_hold = crate::services::claude_tui::owner_input::scope_pre_key_hold_enabled();
     let mut watched = readiness::watched(session, Some(path)).settling_lost_source();
     let mut budget = composer_ready_wait();
-    let (dialog, mut first) = (std::cell::Cell::new(false), true);
     // A budget that ends on a transcript that only moved runs the same wait in short windows.
     let proof = loop {
         let stop = wait_for(cancel, budget, || {
-            let proof = readiness::observe_restored(session, Some(path));
-            // Without a proof only the first look reads the screen, for a dialog already open.
-            if proof.is_none() && !std::mem::take(&mut first) {
-                return ControlFlow::Continue(());
-            }
-            let Some(pane) = capture() else {
-                return ControlFlow::Continue(());
-            };
-            first = false;
-            // A covered composer reads Unread and would wait out the budget.
-            if dialog_open(&pane) {
-                dialog.set(true);
-                return ControlFlow::Break(None);
-            }
-            let Some(proof) = proof else {
-                return ControlFlow::Continue(());
-            };
-            if !readiness::empty_draft(&pane) {
-                match composer_owner(&pane) {
-                    ComposerOwner::Person | ComposerOwner::AgentDesk => {
-                        return ControlFlow::Break(None);
-                    }
-                    ComposerOwner::Unread => return ControlFlow::Continue(()),
-                    ComposerOwner::Empty => (),
-                }
-            }
-            if crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(
-                &pane,
-            ) {
-                return ControlFlow::Break(None);
-            }
-            if proof.restart() && !restored_screen_idle(&pane) {
-                return ControlFlow::Continue(());
-            }
-            match readiness::reserve(proof) {
-                Some(reservation) => ControlFlow::Break(Some(reservation)),
+            match readiness::observe_restored(session, Some(path)).and_then(readiness::reserve) {
+                Some(reservation) => ControlFlow::Break(reservation),
                 None => ControlFlow::Continue(()),
             }
         });
         if !matches!(stop, Err(WaitStop::TimedOut)) {
             break stop;
-        }
-        // A dialog opened during the wait holds before any settlement.
-        if capture().is_some_and(|pane| dialog_open(&pane)) {
-            dialog.set(true);
-            break Ok(None);
         }
         match watched.expired(&mut capture) {
             Expiry::Requiet => budget = budget.min(readiness::WINDOW),
@@ -245,7 +190,22 @@ pub(crate) fn when_idle(
         }
     };
     match proof {
-        Ok(Some(reservation)) => {
+        Ok(reservation) => {
+            if let Some(pane) = capture() {
+                if dialog_open(&pane)
+                    || crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(&pane)
+                {
+                    reservation.not_sent();
+                    return InputRun::Refused(InputRefusal::Waits(readiness::WaitCause::Modal));
+                }
+                if matches!(
+                    composer_owner(&pane),
+                    ComposerOwner::Person | ComposerOwner::AgentDesk
+                ) {
+                    reservation.not_sent();
+                    return InputRun::Refused(InputRefusal::Unknown);
+                }
+            }
             if !reservation.current() {
                 reservation.not_sent();
                 return InputRun::Refused(InputRefusal::Unknown);
@@ -262,12 +222,6 @@ pub(crate) fn when_idle(
             result
         }
         Err(WaitStop::Cancelled) => InputRun::Cancelled { confirmed: 0 },
-        Ok(None) if dialog.get() => {
-            let cause = readiness::WaitCause::Modal;
-            tracing::info!(session, ?cause, "herdr composer held under a dialog");
-            InputRun::Refused(InputRefusal::Waits(cause))
-        }
-        _ => InputRun::Refused(InputRefusal::Unknown),
     }
 }
 

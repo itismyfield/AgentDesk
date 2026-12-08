@@ -180,9 +180,16 @@ pub fn composer_admission(
     if !draft_guards().contains_key(&key) {
         return ComposerAdmission::Any;
     }
-    let sighting = capture().map_or(DraftSighting::Unsettled, |capture| {
-        super::busy_inject::draft_sighting_in_session(tmux_session_name, &capture)
-    });
+    let Some(capture) = capture() else {
+        return ComposerAdmission::Any;
+    };
+    let sighting = super::busy_inject::draft_sighting_in_session(tmux_session_name, &capture);
+    if sighting == DraftSighting::Unsettled
+        && super::busy_inject::composer_owner_in_session(tmux_session_name, &capture)
+            == super::busy_inject::ComposerOwner::Unread
+    {
+        return ComposerAdmission::Any;
+    }
     match sighting {
         DraftSighting::Settled => {
             draft_guards().remove(&key);

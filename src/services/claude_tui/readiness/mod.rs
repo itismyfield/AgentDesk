@@ -852,11 +852,14 @@ fn watch(
             if let Some(proof) = observe(&session, path)
                 && super::host_input::observe_draft(&session)
                     .as_deref()
-                    .is_some_and(|capture| {
+                    .is_none_or(|capture| {
+                        use super::busy_inject::{ComposerOwner, composer_owner_in_session};
                         !idle::focus_modal(capture)
-                            && (empty_draft(capture)
-                                || (!draft_required
-                                    && super::busy_inject::screen::parkable(capture)))
+                            && (!draft_required
+                                || matches!(
+                                    composer_owner_in_session(&session, capture),
+                                    ComposerOwner::Empty | ComposerOwner::Unread
+                                ))
                     })
                 && turn
                     .as_ref()

@@ -1,20 +1,13 @@
-//! Positive idle evidence from a readable pane and its own transcript.
+//! Positive idle evidence from the bound execution and its own transcript.
 use std::path::Path;
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::claude::herdr_turn::composer;
 use crate::services::claude_tui::{
     activity::processes::{self, Descendants},
-    busy_inject::{self as claude_screen_read, HeldRead, Pane},
-    input::{final_prompt_ready, prompt_readiness_snapshot_from_capture},
     readiness as claude_readiness,
 };
-use crate::services::codex_tui::{
-    busy_inject::screen::{self, Composer},
-    input::strip_ansi_escape_sequences,
-    readiness as codex_readiness,
-};
+use crate::services::codex_tui::readiness as codex_readiness;
 use crate::services::discord::{
     SharedData, host_liveness,
     inflight::InflightTurnState,
@@ -23,7 +16,6 @@ use crate::services::discord::{
 use crate::services::platform::tmux::PaneLiveness;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{HerdrTarget, TmuxHost, herdr_endpoints};
-use crate::services::tmux_common;
 use crate::services::tui_prompt_dedupe::{TuiRuntimeBinding, runtime_binding_for_tmux_session};
 use crate::services::tui_turn_state::{self, ToolCalls, TuiTurnState};
 use crate::services::turn_host::{self, TurnHost};
@@ -60,73 +52,11 @@ enum End {
     Unknown,
 }
 
-fn panes_and_transcript(
-    host: Host,
-    provider: &ProviderKind,
-    capture: Option<&str>,
-    end: impl FnOnce() -> End,
-) -> Observation {
-    let Some(capture) = capture.filter(|capture| !capture.trim().is_empty()) else {
-        return Unknown("capture_failed");
-    };
-    let veto = match provider {
-        ProviderKind::Claude => claude_screen(host, capture),
-        ProviderKind::Codex => codex_screen(capture),
-        _ => return Unknown("provider_unsupported"),
-    };
-    if let Some(veto) = veto {
-        return veto;
-    }
-    match end() {
+fn transcript(host: Host, end: End) -> Observation {
+    match end {
         End::Proven => Idle(host.label()),
         End::Open => NotIdle("running"),
         End::Unknown => Unknown("transcript_unread"),
-    }
-}
-
-fn codex_screen(capture: &str) -> Option<Observation> {
-    let shown = screen::read(capture);
-    if screen::delivery_veto(capture).is_some() || shown.modal {
-        return Some(NotIdle("modal"));
-    }
-    if shown.queued {
-        return Some(NotIdle("running"));
-    }
-    if shown.attachments {
-        return Some(NotIdle("draft"));
-    }
-    match shown.composer {
-        Composer::Empty => None,
-        Composer::Text(_) => Some(NotIdle("draft")),
-        Composer::Unread => Some(Unknown("composer_unread")),
-    }
-}
-
-fn claude_screen(host: Host, capture: &str) -> Option<Observation> {
-    let plain = strip_ansi_escape_sequences(capture);
-    if claude_screen_read::modal(capture) || composer::dialog_open(capture) {
-        return Some(NotIdle("modal"));
-    }
-    if tmux_common::tmux_capture_indicates_claude_tui_busy(&plain) {
-        return Some(NotIdle("running"));
-    }
-    if tmux_common::tmux_capture_indicates_claude_tui_prompt_draft(&plain) {
-        return Some(NotIdle("draft"));
-    }
-    match claude_screen_read::held_read(capture) {
-        HeldRead::Busy => Some(NotIdle("running")),
-        HeldRead::Text(_) => Some(NotIdle("draft")),
-        HeldRead::Unread => Some(Unknown("composer_unread")),
-        HeldRead::Empty => {
-            let ready = match host {
-                Host::Herdr => composer::restored_screen_idle(capture),
-                Host::Tmux => {
-                    let snapshot = prompt_readiness_snapshot_from_capture(Some(&plain), true);
-                    final_prompt_ready(&snapshot)
-                }
-            };
-            (!ready).then_some(Unknown("prompt_unready"))
-        }
     }
 }
 
@@ -145,21 +75,22 @@ pub(super) async fn observe(
         super::super::input_owner_admission_tests::observation(channel)
     {
         use super::super::input_owner_admission_tests::Transcript;
+        let _capture = sample.capture;
         let host = if sample.host == "herdr" {
             Host::Herdr
         } else {
             Host::Tmux
         };
-        return panes_and_transcript(host, provider, sample.capture, || {
-            if let Some(source) = claude_source {
-                return claude_end(&source.session, &source.path);
-            }
+        let end = if let Some(source) = claude_source {
+            claude_end(&source.session, &source.path)
+        } else {
             match sample.transcript {
                 Transcript::Ended => End::Proven,
                 Transcript::Open => End::Open,
                 Transcript::Unknown => End::Unknown,
             }
-        });
+        };
+        return transcript(host, end);
     }
 
     let Ok(row) = matching_inflight_for_hold_bound(provider, expected) else {
@@ -294,22 +225,16 @@ fn read_tmux(
     let Some(binding) = source(provider, session, row) else {
         return Unknown("binding_unavailable");
     };
-    let Ok(pane) = Pane::with_program(session, "tmux".into()) else {
-        return Unknown("pane_unavailable");
-    };
-    let capture = pane.capture_visible();
-    let observed = panes_and_transcript(Host::Tmux, provider, capture.as_deref(), || {
-        match processes::observe(session) {
-            Descendants::Present => return End::Open,
-            Descendants::Unknown => return End::Unknown,
-            Descendants::NoneObserved => (),
-        }
-        match provider {
+    let end = match processes::observe(session) {
+        Descendants::Present => End::Open,
+        Descendants::Unknown => End::Unknown,
+        Descendants::NoneObserved => match provider {
             ProviderKind::Claude => claude_end(session, Path::new(&binding.output_path)),
             ProviderKind::Codex => codex_end(codex_readiness::judge_in(session, None)),
             _ => End::Unknown,
-        }
-    });
+        },
+    };
+    let observed = transcript(Host::Tmux, end);
     binding_unchanged(session, &binding, observed)
 }
 
@@ -322,12 +247,12 @@ fn read_herdr(
     let Some(binding) = source(provider, session, row) else {
         return Unknown("binding_unavailable");
     };
-    let capture = match pane.hold_bound_capture() {
-        Ok(Some(capture)) => capture,
-        Ok(None) => return NotIdle("running"),
-        Err(()) => return Unknown("capture_failed"),
-    };
-    let observed = panes_and_transcript(Host::Herdr, provider, Some(&capture), || match provider {
+    match pane.hold_bound_foreground_idle() {
+        Ok(true) => (),
+        Ok(false) => return NotIdle("running"),
+        Err(()) => return Unknown("pane_unavailable"),
+    }
+    let end = match provider {
         ProviderKind::Claude => claude_end(session, Path::new(&binding.output_path)),
         ProviderKind::Codex => {
             let nonce = pane.execution_nonce();
@@ -348,8 +273,8 @@ fn read_herdr(
             codex_end(codex_readiness::decide(pane, chrono::Utc::now()))
         }
         _ => End::Unknown,
-    });
-    binding_unchanged(session, &binding, observed)
+    };
+    binding_unchanged(session, &binding, transcript(Host::Herdr, end))
 }
 
 fn claude_end(session: &str, path: &Path) -> End {

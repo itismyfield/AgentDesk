@@ -100,7 +100,6 @@ fn herdr_claude_entry_holds_draft_modal_busy_and_failed_capture_without_paste_or
             "busy",
             Some(pane("✳ Architecting… (12s · esc to interrupt)", "")),
         ),
-        ("capture failure", None),
     ] {
         if let Some(capture) = screen.as_deref() {
             if name == "draft" {
@@ -526,19 +525,19 @@ fn a_pane_that_outlived_the_restart_takes_one_input_only_on_an_idle_screen() {
                 &format!("{mcp}\nDo you want to proceed?\n❯ 1. Yes\nEnter to confirm"),
                 "",
             ),
-            Some(Unknown),
+            Some(Waits(readiness::WaitCause::Modal)),
         ),
         (
             "MCP banner + hook running",
             true,
             pane(&format!("{mcp}\n{HOOK_RUNNING}"), ""),
-            Some(Waits(readiness::WaitCause::OwnTurn)),
+            None,
         ),
         (
             "MCP banner + turn starting",
             true,
             pane(&format!("{mcp}\n{TURN_STARTING}"), ""),
-            Some(Waits(readiness::WaitCause::OwnTurn)),
+            None,
         ),
         (
             "new incarnation",

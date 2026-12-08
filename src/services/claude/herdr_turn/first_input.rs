@@ -359,9 +359,8 @@ fn write(
         return Ok(None);
     };
     if kept.get() {
-        let target = attached.target.clone();
         let (nonce, seen) = (attached.nonce.clone(), seen.into_inner());
-        let probe = hold_resolve::watch(nonce, seen, move || target.capture_ansi(-80));
+        let probe = hold_resolve::watch(nonce, seen);
         crate::services::claude_tui::owner_input::record_preparation_watch(probe);
         return Err(before_payload(logical, "herdr_input_hold_pending", None));
     }
@@ -402,12 +401,15 @@ fn write(
                         ),
                         Some(proof) => proof.is_some(),
                     };
-                    if ready
-                        && pane.capture_ansi(-80).as_deref().is_some_and(|capture|
-                            crate::services::claude_tui::readiness::empty_draft(capture)
-                            && !crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(capture)
+                    if ready && pane.capture_ansi(-80).as_deref().is_none_or(|capture| {
+                        !crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(capture)
                             && !composer::dialog_open(capture)
-                            && (restart != Some(Some(true)) || composer::restored_screen_idle(capture))) {
+                            && !matches!(
+                                crate::services::claude_tui::busy_inject::composer_owner(capture),
+                                crate::services::claude_tui::busy_inject::ComposerOwner::Person
+                                    | crate::services::claude_tui::busy_inject::ComposerOwner::AgentDesk
+                            )
+                    }) {
                         Screen::Ready
                     } else { Screen::Unknown }
                 },

@@ -81,7 +81,10 @@ pub struct HoldRecord {
 /// A hold as read: a pre-deploy v1 file holds only a time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Held {
-    V1 { hold_id: String },
+    V1 {
+        hold_id: String,
+        recorded_at: String,
+    },
     V2(Box<HoldRecord>),
 }
 
@@ -113,6 +116,12 @@ pub fn read(nonce: &str) -> Result<Option<Held>, String> {
         Err(_) if text.first() == Some(&b'{') => Err("herdr turn: input hold malformed".into()),
         Err(_) => Ok(Some(Held::V1 {
             hold_id: sha256_hex(&[nonce.as_bytes(), b"\0", &text].concat()),
+            recorded_at: std::str::from_utf8(&text)
+                .ok()
+                .map(str::trim)
+                .filter(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok())
+                .unwrap_or_default()
+                .to_owned(),
         })),
     }
 }

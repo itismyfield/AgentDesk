@@ -353,13 +353,11 @@ stateDiagram-v2
 
 시험 범주 ⑥ TLC. 기존 `HerdrInputHoldRestartInFlightSend` 설정에 이전 부팅의 전달 증거를 추가했다.
 
-## 판독 불가 보류의 해제
+## Transcript 기반 보류 정산
 
-`bounded` 정책에서 판독이 불명확한 v2 보류는 두 번째 판정부터 자기 안내 행을 확보한다. receipt 창 15초가 닫히고 안내 확보가 기록되면 `Bump → Settle("unconfirmed") → Unlink`로 예약을 정산하고 보류를 해제한다. 다음 입력은 별도로 입력창을 확인한다.
+`transcript` 정책의 보류 정산은 화면을 읽지 않는다. 기록된 오프셋 뒤에서 정확한 프레임을 찾으면 전달로 정산한다. receipt 창 15초가 지나도 증거가 없으면 원문 보관 안내 행을 먼저 확보한 뒤 미전달로 보류를 해제한다. 시간 초과 판정은 늦은 기록이 절대 생기지 않는다는 증거를 제공하지 않으므로 기존 전달 증명 규칙과 별도로 모델링했다.
 
-TLC에서 `Unreadable`, `RestartUnreadable`, `EnqueueFail`의 `HoldEventuallyReleased`, `UnconfirmedNoticed`, `NoticeAtMostOnce`, `NoPasteOverResidue`가 통과했다. 계속 판독할 수 없는 입력창에서는 `LaterInputStarts`의 반례가 남는다. `Fixed`의 기존 규칙도 모두 통과했다.
-
-시험 범주 ⑥ TLC. 기존 세 설정에서 판독 불가, 재시작, 첫 안내 등록 실패 후의 해제 전이를 확인했다.
+`Unreadable`, `RestartUnreadable`, `EnqueueFail`에서 `ReceiptExpiryNoticed`와 `HoldEventuallyReleased`를 확인한다. 후속 `Paste` 상태는 이 모델의 기존 입력창 가정을 사용하므로 `LaterInputStarts` 반례가 남는다. 이 설정은 보류 정산을 검증한다.
 
 ## 한계 (설계 6장 A1~A16로 넘김)
 
