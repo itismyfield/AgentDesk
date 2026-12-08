@@ -77,14 +77,19 @@ def listed(result: subprocess.CompletedProcess[str]) -> list[tuple[str, str]]:
 
 class ScriptCheckShardOwnership(unittest.TestCase):
     def test_relay_ratchets_run_once_per_pr_in_guards(self) -> None:
-        lines = SCRIPT.read_text(encoding="utf-8").splitlines()
-        steps = [str(s.get("run", "")) for job in load_jobs().values() for s in job.get("steps", [])]
-        for name in ("check_hotfile_ratchet.py", "check_inflight_blind_save_ratchet.py"):
-            with self.subTest(ratchet=name):
-                hits = [i for i, line in enumerate(lines) if line == f'"$PYTHON" scripts/{name}']
-                owners = [next(re.match(r'if run_check (\S+) ', lines[j]).group(1) for j in range(i, -1, -1)
-                               if lines[j].startswith("if run_check ")) for i in hits]
-                self.assertEqual(owners + [run for run in steps if f"scripts/{name}" in run], ["guards"])
+        # Token counts on comment-stripped lines, so whitespace or interpreter variants still count.
+        hotfile, inflight = "Hotfile LOC ratchet guard (#3565)", "Inflight blind-save ratchet guard (#4259)"
+        blocks = {"check_hotfile_ratchet.py": hotfile, "test_ratchet_admission": hotfile,
+                  "check_inflight_blind_save_ratchet.py": inflight, "test_inflight_blind_save_ratchet": inflight}
+        pattern = re.compile(r"\b(" + "|".join(map(re.escape, blocks)) + r")\b")
+        owner, calls = None, []
+        for line in SCRIPT.read_text(encoding="utf-8").splitlines():
+            owner = (m := re.match(r'\s*if run_check (\S+) "(.*)"; then', line)) and m.groups() or owner
+            calls += [(name, owner) for name in pattern.findall(re.sub(r"(^|\s)#.*", "", line))]
+        for job_id, job in load_jobs().items():
+            calls += [(name, ("workflow", job_id)) for step in job.get("steps", [])
+                      for name in pattern.findall(str(step.get("run", "")))]
+        self.assertEqual(sorted(calls), sorted((name, ("guards", title)) for name, title in blocks.items()))
 
     def test_every_check_is_owned_by_a_shard_that_a_pr_job_runs(self) -> None:
         self.assert_shards_cover_every_check_once(PR_WORKFLOW)
