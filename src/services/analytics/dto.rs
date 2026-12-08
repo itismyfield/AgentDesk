@@ -44,11 +44,6 @@ pub struct AuditLogDailyCount {
 }
 
 #[derive(Debug, Serialize)]
-pub struct SkillsTrendResponse {
-    pub trend: Vec<Value>,
-}
-
-#[derive(Debug, Serialize)]
 pub struct RateLimitsResponse {
     pub providers: Vec<Value>,
 }

@@ -8,7 +8,6 @@ use poise::serenity_prelude as serenity;
 use tokio::sync::OwnedMutexGuard;
 
 use super::super::super::SharedData;
-use super::super::super::turn_bridge::stop_active_turn_with_outcome;
 use super::{ClearReport, ManagedSessionClearBehavior, managed_session_clear_behavior};
 use crate::db::session_transcripts::{
     PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
@@ -194,6 +193,7 @@ async fn end_herdr(
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
     };
+    use crate::services::codex_tui::execution_end::herdr as codex_end;
     let (Some(pool), Some(key)) = (shared.pg_pool.as_ref(), session_key) else {
         tracing::warn!("herdr clear has no pool or session key to end its execution with");
         report.end_unconfirmed = true;
@@ -206,7 +206,9 @@ async fn end_herdr(
                 Some((id, record.execution_nonce))
             }
             (id, HostedRecord::Known(record)) => {
-                crate::services::codex_tui::execution_end::herdr::forget_ticket(channel, &record);
+                if let Err(reason) = codex_end::clear_retired(channel, &record) {
+                    report.fail("codex_retirement_capture", &reason);
+                }
                 drop(transition.take());
                 let cleared = clear_retired_selector_pg(pool, id, &record).await;
                 note_retired_selector(cleared, report);
@@ -237,10 +239,12 @@ async fn end_herdr(
     }
     .after_retire(move |exclusion| async move {
         if let Some(record) = exclusion.execution() {
-            let end = crate::services::codex_tui::execution_end::herdr::record_clear(
-                exclusion.channel().get(),
-                record,
-            );
+            let channel = exclusion.channel().get();
+            let end = if record.state == HostedState::Retired {
+                codex_end::clear_retired(channel, record)
+            } else {
+                codex_end::record_clear(channel, record)
+            };
             let cleared = clear_retired_selector_pg(&selector_pool, session_id, record).await;
             let _ = answer.send((cleared, end));
         }
@@ -284,17 +288,23 @@ pub(super) fn note_retired_selector(
     false
 }
 
-/// Uses the canonical stop ordering; a host refusal leaves the released turn unconfirmed.
+/// Stops a released turn. Herdr execution cleanup is reported by the clear's session teardown.
 pub(super) async fn stop_released_turn(
     provider: &ProviderKind,
     token: Option<Arc<CancelToken>>,
     clear_source: &str,
 ) -> bool {
+    use super::super::super::turn_bridge::tmux_runtime::{
+        herdr_marked, stop_active_turn_on,
+        stop_host::{StopRefusal, StopTarget},
+    };
     let Some(token) = token else {
         return true;
     };
+    let target = StopTarget::for_token(&token);
+    let herdr = matches!(&target, StopTarget::Refused { name, refusal: StopRefusal::Marker }
+        if herdr_marked(name));
     let policy = crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession;
-    let stop = stop_active_turn_with_outcome(provider, &token, policy, clear_source).await;
-    // Only a legacy settlement says the stop reached the turn's host.
-    stop.may_clear_inflight()
+    let stop = stop_active_turn_on(&target, provider, &token, policy, clear_source).await;
+    herdr || stop.may_clear_inflight()
 }

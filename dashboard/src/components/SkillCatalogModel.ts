@@ -1,4 +1,4 @@
-import type { SkillRankingByAgentRow, SkillRankingOverallRow, SkillTrendPoint } from "../api/analytics";
+import type { SkillRankingByAgentRow, SkillRankingOverallRow } from "../api/analytics";
 import type { SkillCatalogEntry } from "../types";
 
 export const SKILL_CATEGORIES = {
@@ -58,24 +58,6 @@ export function formatDateShort(ts: number | null, isKo: boolean, now = Date.now
   if (days === 1) return isKo ? "어제" : "Yesterday";
   if (days < 7) return isKo ? `${days}일 전` : `${days}d ago`;
   return new Date(ts).toLocaleDateString(isKo ? "ko-KR" : "en-US", { month: "short", day: "numeric" });
-}
-
-const DAY_MS = 86_400_000;
-
-/** Every UTC date from `days` back to today (the server buckets by UTC date and skips empty days), zero where it sent none. */
-export function fillSkillTrend(points: SkillTrendPoint[], days: number, now = Date.now()): SkillTrendPoint[] {
-  const counts = new Map(points.map((point) => [point.day, point.count]));
-  return Array.from({ length: days + 1 }, (_, index) => {
-    const day = new Date(now - (days - index) * DAY_MS).toISOString().slice(0, 10);
-    return { day, count: counts.get(day) ?? 0 };
-  });
-}
-
-/** `2026-11-23` as an axis label (`11/23`) or a reading label (`11월 23일`, `Nov 23`). */
-export function trendDayLabel(day: string, isKo: boolean, long = false): string {
-  const [, month, date] = day.split("-").map(Number);
-  if (!long) return `${month}/${date}`;
-  return isKo ? `${month}월 ${date}일` : new Date(Date.UTC(2000, month - 1, date)).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 }
 
 /** Breakdown rows: the most called skills, with how many skills were called at all. */

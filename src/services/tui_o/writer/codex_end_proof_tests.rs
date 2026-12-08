@@ -206,6 +206,27 @@ fn codex_hop(
 
 #[tokio::test(start_paused = true)]
 async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
+    exercise_herdr_codex_clear(None, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn herdr_codex_clear_retries_exact_evidence_and_drains_only_its_old_cursor() {
+    use crate::services::tui_o::store::fault::Step;
+
+    for step in [Step::Write, Step::ReplaceDirSync] {
+        exercise_herdr_codex_clear(Some(step), false).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_herdr_codex_clear_revokes_its_predecessors_unused_ticket() {
+    exercise_herdr_codex_clear(None, true).await;
+}
+
+async fn exercise_herdr_codex_clear(
+    fault_step: Option<crate::services::tui_o::store::fault::Step>,
+    revoke: bool,
+) {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedExecution, HostedLocation, HostedOwner, HostedRecord, HostedState, SourceRef,
     };
@@ -215,6 +236,7 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
     use crate::services::codex::herdr_turn::restart_intent::live_source;
     use crate::services::codex_tui::execution_end::{attempt, herdr};
     use crate::services::herdr_launch::HerdrLaunchEndpoint;
+    use crate::services::tui_o::store::fault::{self, Step};
     use crate::services::tui_o::writer::binding::BindingLog;
     use crate::services::tui_prompt_dedupe::binding_context::{
         CapturedContext, HookBindingEnvelope,
@@ -234,6 +256,16 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
     );
     let fixture = Fixture::with_harness(harness, None);
     let root = crate::config::runtime_root().unwrap();
+    let dir = root.join(codex_end::DIR_NAME);
+    let fail = || {
+        fault_step.map(|step| fault::plant(&dir, step, std::io::ErrorKind::StorageFull, Some(1)))
+    };
+    let pressure_registry = || {
+        for channel in 10_000..10_128 {
+            let logical = format!("unrelated-{channel}");
+            let _attempt = attempt::begin(Some(channel), Some(&logical));
+        }
+    };
     struct RestoreBindingRoot(Option<PathBuf>);
     impl Drop for RestoreBindingRoot {
         fn drop(&mut self) {
@@ -365,7 +397,9 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
         .unwrap();
     let streaming = attempt::begin(Some(CHANNEL), Some(&owner.logical_key));
     streaming.finish_spawn();
-    herdr::record_clear(CHANNEL, &execution).unwrap();
+    let fault = fail();
+    let clear = herdr::record_clear(CHANNEL, &execution);
+    drop(fault);
     drop(streaming);
     let mut successor = execution.clone();
     successor
@@ -376,19 +410,59 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
         .execution_nonce
         .clone_from(&successor.execution_nonce);
     execution.state = HostedState::Retired;
+    if fault_step.is_some() {
+        assert!(clear.is_err());
+        let before_retry = codex_end::read(&root, CHANNEL).unwrap();
+        pressure_registry();
+        wrong_execution.state = HostedState::Retired;
+        herdr::clear_retired(CHANNEL, &wrong_execution).unwrap();
+        assert_eq!(codex_end::read(&root, CHANNEL).unwrap(), before_retry);
+        herdr::clear_retired(CHANNEL, &execution).unwrap();
+        if let Some(previous) = before_retry.first() {
+            assert_eq!(
+                codex_end::read(&root, CHANNEL).unwrap()[0].end_id,
+                previous.end_id
+            );
+        }
+    } else {
+        clear.unwrap();
+    }
+    if revoke {
+        herdr::clear_retired(CHANNEL, &execution).unwrap();
+    }
     let _attempt = attempt::begin(Some(CHANNEL), Some(&owner.logical_key));
-    let claim = herdr::Claim::take(
+    let successor_hook = prepare_hook(&fixture.new_context);
+    resolve(&successor_hook, &fixture.new);
+    let fault = fail();
+    herdr::observe_successor(
         CHANNEL,
         &owner,
         &endpoint,
         Some(&HostedRecord::Known(execution)),
-    )
-    .expect("the first attempt claims the exact clear");
-    let successor_hook = prepare_hook(&fixture.new_context);
-    resolve(&successor_hook, &fixture.new);
-    claim.seal(&fixture.new_context, &fixture.new);
+        &fixture.new_context,
+        &fixture.new,
+    );
+    drop(fault);
+    if fault_step.is_some() {
+        pressure_registry();
+        if fault_step == Some(Step::Write) {
+            herdr::retry_successor(CHANNEL, &owner, &old.execution_nonce);
+            assert!(
+                codex_end::read(&root, CHANNEL).unwrap()[0]
+                    .successor
+                    .is_none()
+            );
+        }
+        herdr::retry_successor(CHANNEL, &owner, &successor.execution_nonce);
+    }
     let ends = codex_end::read_durable(&root, CHANNEL).unwrap();
     assert_eq!(ends.len(), 1);
+    if revoke {
+        assert!(ends[0].successor.is_none());
+        release_herdr_execution(&successor.owner.logical_key, &successor.execution_nonce);
+        let _ = crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&owner.logical_key);
+        return;
+    }
     assert_eq!(ends[0].successor.as_ref().unwrap().source, fixture.new);
     sources.follow(&mut writer).unwrap();
     sources

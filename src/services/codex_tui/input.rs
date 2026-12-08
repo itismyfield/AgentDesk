@@ -119,8 +119,8 @@ mod composer_status;
 mod herdr_cancel;
 pub use herdr_cancel::herdr_turn_in_progress;
 mod inline_banner;
+pub use composer_content::ComposerContent;
 use composer_content::boxed_composer_body;
-pub use composer_content::{ComposerContent, active_composer_content_in_pane};
 #[allow(unused_imports)]
 pub use composer_lock::try_with_composer_mutation_lock;
 use composer_lock::with_composer_mutation_lock;
@@ -1119,6 +1119,17 @@ const CODEX_INTERACTIVE_MODAL_MARKERS: &[&str] = &[
     CODEX_STARTUP_UPDATE_MODAL_MARKERS[2],
 ];
 
+/// Reads the compact composer only after ruling out a running turn and a modal.
+pub fn active_composer_content_in_pane(pane: &str) -> ComposerContent {
+    let plain = strip_ansi_escape_sequences(pane);
+    if pane_has_codex_active_turn_in_pane(&plain)
+        || pane_has_codex_interactive_modal_in_pane(&plain)
+    {
+        return ComposerContent::Unread;
+    }
+    composer_content::compact_content(pane, &plain)
+}
+
 fn pane_has_codex_interactive_modal_in_pane(pane: &str) -> bool {
     composer_status::pane_has_interactive_modal(pane)
 }
@@ -1550,14 +1561,12 @@ fn line_is_codex_active_turn_marker(line: &str) -> bool {
 }
 
 fn recent_has_codex_compact_prompt(recent: &[&str]) -> bool {
-    recent_has_codex_compact_composer(recent)
-        && recent
-            .get(1)
-            .is_some_and(|line| line_is_legacy_codex_prompt(line))
+    composer_status::compact_composer_prompt(recent)
+        .is_some_and(|prompt| line_is_legacy_codex_prompt(recent[prompt]))
 }
 
 fn recent_has_codex_compact_composer(recent: &[&str]) -> bool {
-    composer_status::recent_has_compact_composer(recent)
+    composer_status::compact_composer_prompt(recent).is_some()
 }
 
 fn pane_has_codex_prompt_draft(pane: &str) -> bool {

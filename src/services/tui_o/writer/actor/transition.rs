@@ -634,7 +634,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
 
     /// Answers the job with the judgment of the actor's state now and the projection after it.
     fn finish(&mut self, job: Job) {
-        super::automatic::log(&job);
+        let automatic = job.automatic.is_some();
         let operation = Some(job.kind());
         let Job {
             request,
@@ -670,6 +670,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     (hops, None, Some(Err(detail)), None, accepted)
                 }
             };
+        if automatic {
+            super::automatic::log(&request, &hops);
+        }
         let stopped = self.writer.is_stopped();
         let _ = reply.send(Reply {
             job_id: request.job_id,

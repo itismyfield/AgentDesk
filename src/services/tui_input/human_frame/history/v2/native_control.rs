@@ -17,6 +17,8 @@ pub struct Intent {
     pub ticket: Ticket,
     pub disposition: Disposition,
     pub row: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_bound_notice: Option<uuid::Uuid>,
 }
 
 impl Intent {
@@ -61,6 +63,8 @@ impl Intent {
                 self.disposition,
                 Disposition::Cancelled | Disposition::OperatorReleased
             )
+            && (self.hold_bound_notice.is_none()
+                || self.disposition == Disposition::OperatorReleased)
             && outcome.disposition == self.disposition
             && outcome.range.is_none()
             && outcome.extra.get("control_proof") == serde_json::to_value(self).ok().as_ref()
@@ -92,16 +96,7 @@ impl Registry {
         namespace: &str,
         ticket: &Ticket,
     ) -> Result<Settlement, String> {
-        self.try_with_transaction_cache(|cache, _| {
-            let snapshot = cache.state().ok_or("history cache unavailable")?;
-            let (registration, _) = snapshot
-                .locate(namespace, &ticket.key)
-                .ok_or("native registration missing")?;
-            let current = registration
-                .native_settlement
-                .as_ref()
-                .ok_or("native ticket missing")?;
-            current.validate(registration)?;
+        self.try_inspect_native_settlement(namespace, &ticket.key, |current| {
             if current.ticket != *ticket {
                 return Err("native settlement ticket mismatch".into());
             }
@@ -110,6 +105,43 @@ impl Registry {
             Ok(current.clone())
         })
     }
+
+    pub fn try_native_control_settlement(
+        &self,
+        namespace: &str,
+        key: &Value,
+        check: impl FnOnce(&Ticket) -> Result<(), String>,
+    ) -> Result<Option<(Settlement, Intent)>, String> {
+        self.try_inspect_native_settlement(namespace, key, |current| {
+            check(&current.ticket)?;
+            let Some(value) = current.extra.get("control_intent") else {
+                return Ok(None);
+            };
+            let intent = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            Ok(Some((current.clone(), intent)))
+        })
+    }
+
+    fn try_inspect_native_settlement<T>(
+        &self,
+        namespace: &str,
+        key: &Value,
+        inspect: impl FnOnce(&Settlement) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.try_with_transaction_cache(|cache, _| {
+            let snapshot = cache.state().ok_or("history cache unavailable")?;
+            let (registration, _) = snapshot
+                .locate(namespace, key)
+                .ok_or("native registration missing")?;
+            let current = registration
+                .native_settlement
+                .as_ref()
+                .ok_or("native ticket missing")?;
+            current.validate(registration)?;
+            inspect(current)
+        })
+    }
+
     pub fn try_ack_native_cleanup(
         &self,
         namespace: &str,
@@ -224,6 +256,20 @@ impl Registry {
         disposition: Disposition,
         row: Option<Value>,
     ) -> Result<(), String> {
+        self.try_native_control_with_notice(namespace, ticket, disposition, row, None)
+    }
+
+    pub fn try_native_control_with_notice(
+        &self,
+        namespace: &str,
+        ticket: &Ticket,
+        disposition: Disposition,
+        row: Option<Value>,
+        hold_bound_notice: Option<uuid::Uuid>,
+    ) -> Result<(), String> {
+        if hold_bound_notice.is_some() && disposition != Disposition::OperatorReleased {
+            return Err("hold-bound notice requires operator release".into());
+        }
         if !matches!(
             disposition,
             Disposition::Cancelled | Disposition::OperatorReleased
@@ -258,6 +304,7 @@ impl Registry {
                     ticket: expected,
                     disposition,
                     row,
+                    hold_bound_notice,
                 };
                 merge_source(&intent.ticket.key, None, intent.ticket.source.as_ref())?;
                 let control_intent = if let Some(saved) = current.extra.get("control_intent") {
@@ -269,8 +316,22 @@ impl Registry {
                     {
                         return Err("native control intent changed".into());
                     }
+                    if hold_bound_notice.is_some()
+                        && (saved.hold_bound_notice != hold_bound_notice
+                            || !current.outcome.as_ref().is_some_and(|outcome| {
+                                saved.validates(namespace, &intent.ticket, outcome)
+                            }))
+                    {
+                        return Err("native hold-bound control proof changed".into());
+                    }
                     None
                 } else {
+                    if hold_bound_notice.is_some() && current.outcome.is_some() {
+                        return Err(
+                            "native outcome already committed without this hold-bound notice"
+                                .into(),
+                        );
+                    }
                     if intent.row.as_ref().is_some_and(|row| !intent.owns_row(row)) {
                         return Err("native control row belongs to another execution".into());
                     }

@@ -55,13 +55,20 @@ class AfterClearCaptureTests(unittest.TestCase):
                              clear_fresh_session.AFTER_CLEAR_CAPTURE_INTERVAL_S)
         self.assertNotIn("after_clear", self.record["clear_provider_sessions"])
 
-    def test_old_id_immediately_fails_as_resume(self):
-        read = Mock(side_effect=[self.evidence(OLD), self.evidence(NEW)])
-        self.capture(read)
-        with self.assertRaisesRegex(assertions.AssertionError, "resumed the pre-clear"):
-            self.assert_changed()
-        self.assertEqual(read.call_count, 1)
-        self.assertEqual(self.elapsed, 0)
+    def test_old_id_then_new_id_passes(self):
+        read = Mock(side_effect=[self.evidence(OLD), self.evidence(OLD), self.evidence(NEW)])
+        self.assertEqual(self.capture(read)["session_id"], NEW)
+        self.assert_changed()
+        self.assertEqual(read.call_count, 3)
+        self.assertEqual(self.elapsed, 2 * clear_fresh_session.AFTER_CLEAR_CAPTURE_INTERVAL_S)
+
+    def test_old_id_until_deadline_fails(self):
+        read = Mock(return_value=self.evidence(OLD))
+        with self.assertRaisesRegex(assertions.AssertionError, "pre-clear native provider session at deadline"):
+            self.capture(read)
+        self.assertGreater(read.call_count, 1)
+        self.assertEqual(self.elapsed, clear_fresh_session.AFTER_CLEAR_CAPTURE_TIMEOUT_S)
+        self.assertNotIn("after_clear", self.record["clear_provider_sessions"])
 
     def test_new_id_read_after_deadline_is_not_fresh(self):
         read = Mock()

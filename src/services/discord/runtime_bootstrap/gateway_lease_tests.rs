@@ -426,6 +426,7 @@ mod gateway_admission {
                     &config,
                     Some(pool),
                     crate::services::dispatches::cluster_hooks::HOOKS,
+                    || Box::pin(async {}),
                 ));
                 assert_eq!(node.instance_id(), "book");
                 runtime.shutdown_background();

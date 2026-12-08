@@ -7,7 +7,7 @@ import * as providers from "../../api/providers";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Agent, Department, DispatchedSession } from "../../types";
+import type { Agent, DispatchedSession } from "../../types";
 import AgentsTab from "./AgentsTab";
 import AgentFormModal from "./AgentFormModal";
 import AgentSetupWizard from "./AgentSetupWizard";
@@ -48,7 +48,7 @@ vi.mock("../../api/agentExecutionNode", () => ({
 vi.mock("../../api/clusterNodes", () => ({ getClusterNodes: vi.fn(async () => ({ cluster: { enabled: false }, nodes: [] })) }));
 
 const base = {
-  name_ja: null, name_zh: null, department_id: null, avatar_emoji: "🤖", personality: null,
+  name_ja: null, name_zh: null, avatar_emoji: "🤖", personality: null,
   stats_tasks_done: 0, stats_tokens: 0, created_at: 0,
 } as const;
 const AGENTS: Agent[] = [
@@ -56,10 +56,10 @@ const AGENTS: Agent[] = [
   { ...base, id: "agent-luna", name: "Luna Ops", name_ko: "루나", status: "idle", cli_provider: "claude" },
   { ...base, id: "agent-nova", name: "Nova Watch", name_ko: "노바", status: "idle", cli_provider: "claude", visual_status_code: "stuck-suspect" } as Agent,
 ];
-// Unlinked sessions remain separate from the agent roster even if legacy department_id is set.
+// Unlinked sessions remain separate from the agent roster.
 const SESSIONS = [
   { id: "s1", linked_agent_id: "agent-luna", status: "idle", last_seen_at: 0 },
-  { id: "s9", session_key: "s9", name: "adk-cc", department_id: "dev", linked_agent_id: null, status: "idle", last_seen_at: 0 },
+  { id: "s9", session_key: "s9", name: "adk-cc", linked_agent_id: null, status: "idle", last_seen_at: 0 },
 ] as DispatchedSession[];
 const tr = (_ko: string, en: string) => en;
 
@@ -379,14 +379,14 @@ describe("provider summary, attention header, and active provider resolution", (
     ).toBe("claude");
   });
 
-  it("hides retired department controls in AgentsTab/detail and formats raw Discord channel snowflakes cleanly", async () => {
+  it("hides retired grouping controls and formats raw Discord channel snowflakes", async () => {
     setViewport(false);
     const ko = (k: string) => k;
     vi.mocked(api.getDiscordBindings).mockResolvedValueOnce([
       { agentId: "agent-ada", channelId: "1490145076658307999", counterModelChannelId: "1490145076658307888", source: "primary" },
     ]);
     vi.mocked(api.getDiscordChannelInfo).mockResolvedValue(null as never);
-    const entries = classifyRoster([{ ...AGENTS[0], department_id: "dept-infra" }, AGENTS[1]], SESSIONS, false);
+    const entries = classifyRoster(AGENTS, SESSIONS, false);
     act(() => {
       root.render(
         <MemoryRouter>
@@ -419,20 +419,15 @@ describe("provider summary, attention header, and active provider resolution", (
     expect(counterSpan?.textContent).toBe("#채널 · ...307888");
   });
 
-  it("suppresses premature Step 1/2 errors and hides retired department field in AgentSetupWizard", async () => {
+  it("suppresses premature Step 1/2 errors and hides retired grouping in AgentSetupWizard", async () => {
     setViewport(false);
     const ko = (k: string) => k;
-    const dept: Department = {
-      id: "dept-infra", name: "Infra", name_ko: "인프라팀", icon: "🛠️", color: "#38bdf8",
-      description: null, prompt: null, sort_order: 0, created_at: 0,
-    };
     act(() => {
       root.render(
         <MemoryRouter>
           <AgentSetupWizard
             open
             mode="create"
-            departments={[dept]}
             locale="ko"
             tr={ko}
             onClose={vi.fn()}
@@ -496,7 +491,7 @@ describe("provider summary, attention header, and active provider resolution", (
             isKo locale="ko" tr={ko} isEdit={false} saving={false}
             onSave={vi.fn()} onClose={vi.fn()}
             form={{
-              name: "", name_ko: "", name_ja: "", name_zh: "", department_id: "",
+              name: "", name_ko: "", name_ja: "", name_zh: "",
               cli_provider: "claude", avatar_emoji: "🤖", personality: "", prompt_content: "", auto_commit: false,
             }}
           />
@@ -514,7 +509,7 @@ describe("provider summary, attention header, and active provider resolution", (
     expect(document.body.querySelector("#agent-personality")).toBeNull();
   });
 
-  it("removes department copy and collapses idle toolu_* subagent sessions in AgentsUnlinkedSessions modal", async () => {
+  it("collapses idle toolu_* subagent sessions in AgentsUnlinkedSessions modal", async () => {
     setViewport(false);
     const ko = (k: string) => k;
     const baseKey = "claude/discord_1/mac-mini:AgentDesk-claude-adk-cc-t9000000000000008476";

@@ -25,11 +25,21 @@ fn holds(wait: &RetryWait, front: &Front) -> bool {
 
 impl Owner {
     /// Whether `front` sits in an armed wait, which its grant waits out.
-    pub(crate) fn retry_waiting(&self, front: &Front) -> bool {
+    pub fn retry_waiting(&self, front: &Front) -> bool {
         let wait = self.snapshot.retry.wait.as_ref();
         wait.is_some_and(|wait| {
             wait.armed && wait.cause != RetryCause::IdleUnobserved && holds(wait, front)
         })
+    }
+
+    /// Timer rechecks also wait out an idle-observer deadline. Explicit wakes can see an observer.
+    #[cfg(unix)]
+    pub fn retry_waiting_for_recheck(&self, front: &Front) -> bool {
+        self.snapshot
+            .retry
+            .wait
+            .as_ref()
+            .is_some_and(|wait| wait.armed && holds(wait, front))
     }
 
     /// Retry a missing observer even without an attachment wake. Under the staged policy the

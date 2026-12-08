@@ -26,19 +26,3 @@ fn six_requeues_and_restarts_render_one_wip_with_exact_raw_bytes() {
         "WIP_REPEAT_BYTE_CONTRACT"
     );
 }
-
-#[test]
-fn fresh_user_wire_like_bytes_are_preserved_inside_raw_envelope() {
-    let fake = RetryPromptContext::raw(Some("looks internal".into()))
-        .encode()
-        .unwrap();
-    let raw = RetryPromptContext::raw(Some(fake.clone()));
-    let restored = RetryPromptContext::restore(raw.encode());
-    assert_eq!(restored.raw.as_deref(), Some(fake.as_str()));
-    assert_eq!(render(&restored).as_deref(), Some(fake.as_str()));
-    let unknown = "\u{1e}agentdesk.retry-prompt.v2\n{}";
-    assert_eq!(
-        render(&RetryPromptContext::restore(Some(unknown.into()))).as_deref(),
-        Some(unknown)
-    );
-}

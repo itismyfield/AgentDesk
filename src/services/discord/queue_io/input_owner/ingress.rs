@@ -105,6 +105,8 @@ pub enum Hold {
     Dialog,
 }
 
+pub const TRANSIENT_HELD: &str = "NotSent(\"intake_transient_held\")";
+
 const QUEUE_NOTICE: &str = "큐에 들어갔습니다";
 const DIALOG_NOTICE: &str = "큐에 들어갔습니다 · 승인 창 응답 대기";
 

@@ -46,7 +46,7 @@ enum Fault {
     ExternalMeta,
     Publish(usize),
     Boundary(Trap),
-    StopRefused,
+    ActiveMarker(&'static str),
 }
 
 impl Fault {
@@ -56,13 +56,14 @@ impl Fault {
             Self::Boundary(Trap::First) => Some(LANDED),
             Self::MarkerRemoval { .. } | Self::Publish(_) | Self::Boundary(_) => Some(FAILED),
             Self::UnreadableSnapshot => Some(FAILED),
-            Self::StopRefused => Some(STOP),
+            Self::ActiveMarker("unknown") => Some(STOP),
+            Self::ActiveMarker(_) => None,
             Self::Clean | Self::CorruptMarker | Self::CorruptSnapshot | Self::ExternalMeta => None,
         }
     }
 }
 
-const FAULTS: [Fault; 13] = [
+const FAULTS: [Fault; 15] = [
     Fault::Clean,
     Fault::CorruptMarker,
     Fault::MarkerRemoval {
@@ -84,7 +85,9 @@ const FAULTS: [Fault; 13] = [
     Fault::Publish(2),
     Fault::Boundary(Trap::First),
     Fault::Boundary(Trap::Every),
-    Fault::StopRefused,
+    Fault::ActiveMarker("unknown"),
+    Fault::ActiveMarker("tmux"),
+    Fault::ActiveMarker("herdr"),
 ];
 
 /// An Antigravity runtime on PostgreSQL whose Discord REST calls land in a recorder.
@@ -184,13 +187,12 @@ impl Rig {
             assert!(mailbox.enqueue(input, self.persistence()).await.enqueued);
         }
         let mut token = None;
-        if matches!(fault, Fault::StopRefused) {
+        if let Fault::ActiveMarker(kind) = fault {
             let active = Arc::new(CancelToken::new());
-            // A tmux name whose host marker says Herdr: the stop's host is refused.
-            let name = format!("adk-clear-entry-herdr-{n}");
+            let name = format!("adk-clear-entry-{kind}-{n}");
             let marker = crate::services::tmux_common::session_temp_path(&name, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-            std::fs::write(marker, "herdr").unwrap();
+            std::fs::write(marker, kind).unwrap();
             active.bind_unmanaged_session_name(&name);
             let owner = UserId::new(OWNER);
             let start = crate::services::discord::mailbox_try_start_turn;
@@ -222,7 +224,7 @@ impl Rig {
             }
             Fault::Publish(times) => fail_queue_saves(channel, times),
             Fault::Boundary(trap) => trap_boundary_writes(&self.pool, trap).await,
-            Fault::Clean | Fault::StopRefused => {}
+            Fault::Clean | Fault::ActiveMarker(_) => {}
         }
         (channel, token)
     }
@@ -321,7 +323,7 @@ async fn run_matrix(entry: Entry) {
         // The queued input waits; the dequeued one is starting and an active turn's is running.
         let count = match fault {
             Fault::CorruptMarker => "대기 메시지 수를 확인하지 못했어요.".to_string(),
-            Fault::StopRefused => "대기 메시지 2건을 비웠어요.".to_string(),
+            Fault::ActiveMarker(_) => "대기 메시지 2건을 비웠어요.".to_string(),
             _ => "대기 메시지 1건을 비웠어요.".to_string(),
         };
         let notice = format!("{SESSION_CLEARED_RESPONSE}\n{count}");
@@ -1029,9 +1031,9 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     crate::db::discord_audit::publish_pending(&restarted, None)
         .await
         .unwrap();
-    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+    let mut rows: Vec<(String, String, String, String)> = sqlx::query_as(
         "SELECT entity_type, entity_id, actor, detail->>'outcome'
-         FROM audit_logs WHERE action = 'reset' ORDER BY entity_id",
+         FROM audit_logs WHERE action = 'reset' ORDER BY entity_id COLLATE \"C\"",
     )
     .fetch_all(&restarted)
     .await
@@ -1076,6 +1078,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         ),
     ];
     expected.sort_by(|a, b| a.1.cmp(&b.1));
+    rows.sort_by(|a, b| a.1.cmp(&b.1));
     assert_eq!(rows, expected);
 
     // Stale channel/partial spool entries must not overwrite session/partial in pending or audit_logs.
@@ -1681,6 +1684,82 @@ async fn discord_audit_spool_recovers_with_implicit_and_explicit_database_pg() {
             .unwrap();
             admin.close().await;
             db.drop().await;
+        },
+        WAIT_CAP,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn discord_clear_recovers_audit_after_two_insert_failures_pg() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    await_within(
+        async {
+            let rig = Rig::start().await;
+            let (channel, _) = rig.channel(60, Fault::Clean).await;
+            let session_key = rig.key(channel).await;
+            sqlx::raw_sql(
+                "CREATE SEQUENCE reset_audit_attempt;
+                 CREATE FUNCTION reject_reset_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+                 BEGIN
+                     IF NEW.action = 'reset' THEN
+                         PERFORM nextval('reset_audit_attempt');
+                         RAISE EXCEPTION 'transient audit insert failure' USING ERRCODE = '40001';
+                     END IF;
+                     RETURN NEW;
+                 END; $$;
+                 CREATE TRIGGER reject_reset_audit BEFORE INSERT ON audit_logs
+                 FOR EACH ROW EXECUTE FUNCTION reject_reset_audit();",
+            )
+            .execute(&rig.pool)
+            .await
+            .unwrap();
+
+            let rows = async || {
+                sqlx::query_as::<_, (String, String, Value, String)>(
+                    "SELECT entity_id, actor, detail, discord_event_key FROM audit_logs
+                     WHERE action = 'reset' AND detail->>'channel_id' = $1",
+                )
+                .bind(channel.get().to_string())
+                .fetch_all(&rig.pool)
+                .await
+                .unwrap()
+            };
+            assert_eq!(
+                rig.clear(Entry::Slash, channel).await,
+                [format!(
+                    "{SESSION_CLEARED_RESPONSE}\n대기 메시지 1건을 비웠어요."
+                )],
+            );
+            assert_eq!(rig.stored_selector(channel).await, None);
+            assert!(rows().await.is_empty());
+            let attempts: i64 = sqlx::query_scalar("SELECT last_value FROM reset_audit_attempt")
+                .fetch_one(&rig.pool)
+                .await
+                .unwrap();
+            assert!(attempts >= 2, "both INSERT attempts must fail");
+            sqlx::query("DROP TRIGGER reject_reset_audit ON audit_logs")
+                .execute(&rig.pool)
+                .await
+                .unwrap();
+
+            let replay = || crate::db::discord_audit::publish_pending(&rig.pool, None);
+            replay().await.unwrap();
+            let recovered = rows().await;
+            let [(entity_id, actor, detail, event_key)] = recovered.as_slice() else {
+                panic!("expected one recovered audit, got {recovered:?}");
+            };
+            assert_eq!(entity_id, &session_key);
+            assert_eq!(actor, &OWNER.to_string());
+            assert_eq!(detail["channel_id"], channel.to_string());
+            assert_eq!(detail["command"], "/clear");
+            assert_eq!(detail["outcome"], "cleared");
+            assert!(uuid::Uuid::parse_str(event_key.strip_prefix("reset:").unwrap()).is_ok());
+
+            replay().await.unwrap();
+            assert_eq!(rows().await, recovered);
+            rig.finish().await;
         },
         WAIT_CAP,
     )
