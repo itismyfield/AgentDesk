@@ -240,6 +240,8 @@ pub struct LedgerState {
         BTreeMap<u64, crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     reply_tos: BTreeMap<u64, u64>,
     latest: HashMap<(UnitKey, u32), u64>,
+    /// `latest` by key fingerprint, so a hot-path lookup copies no `UnitKey` (#8385).
+    latest_probe: HashMap<u64, u64>,
     excluded: Exclusions,
     gc: HashMap<SourceId, Vec<(u64, u64)>>,
     resolved: HashMap<SourceId, (u64, Option<Box<BoundaryEvidence>>)>,
@@ -313,6 +315,16 @@ impl LedgerState {
         unit_key: &UnitKey,
         piece_index: u32,
     ) -> Option<(u64, &PieceRecord)> {
+        let serial = *self
+            .latest_probe
+            .get(&latest_fingerprint(unit_key, piece_index))?;
+        if let Some(piece) = self.pieces.get(&serial)
+            && piece.piece_index == piece_index
+            && piece.unit_key == *unit_key
+        {
+            return Some((serial, piece));
+        }
+        // A fingerprint collision: the exact map still answers.
         #[cfg(test)]
         LATEST_KEY_CLONES.with(|clones| clones.set(clones.get() + 1));
         let serial = *self.latest.get(&(unit_key.clone(), piece_index))?;
@@ -555,6 +567,8 @@ impl LedgerState {
                         approval.consumed_serial = Some(serial);
                     }
                 }
+                self.latest_probe
+                    .insert(latest_fingerprint(&unit_key, piece_index), serial);
                 self.latest.insert((unit_key.clone(), piece_index), serial);
                 let piece = PieceRecord {
                     unit_key,
@@ -645,6 +659,14 @@ impl LedgerState {
     }
 }
 
+/// Fixed-key hash of one piece's identity; the newest Prepared under it wins its slot.
+fn latest_fingerprint(unit_key: &UnitKey, piece_index: u32) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    (unit_key, piece_index).hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Creates the empty ledger before `init`; an existing one must still be empty then.
 pub(super) fn create_empty(path: &Path) -> Result<(), StoreError> {
     match OpenOptions::new().write(true).create_new(true).open(path) {
@@ -673,8 +695,13 @@ pub(super) fn append_to(
 }
 
 fn line(at: DateTime<Utc>, entry: &LedgerEntry) -> Result<Vec<u8>, StoreError> {
-    let entry = entry.clone();
-    let mut line = serde_json::to_vec(&LedgerLine { at, entry })?;
+    // Same JSON as `LedgerLine`, serialized by reference instead of cloning the entry.
+    #[derive(Serialize)]
+    struct LineRef<'a> {
+        at: DateTime<Utc>,
+        entry: &'a LedgerEntry,
+    }
+    let mut line = serde_json::to_vec(&LineRef { at, entry })?;
     line.push(b'\n');
     Ok(line)
 }
@@ -1026,7 +1053,9 @@ mod tests {
         }
         let at = Utc::now();
         let mut state = LedgerState::starting_at(10);
-        entries.iter().for_each(|entry| state.apply(at, entry.clone()));
+        entries
+            .iter()
+            .for_each(|entry| state.apply(at, entry.clone()));
         assert_eq!(state.violation(), None);
 
         LATEST_KEY_CLONES.with(|clones| clones.set(0));
@@ -1047,7 +1076,11 @@ mod tests {
         let path = dir.path().join("ledger");
         let bytes: Vec<u8> = entries.iter().flat_map(|e| line(at, e).unwrap()).collect();
         std::fs::write(&path, bytes).unwrap();
-        assert_eq!(recover(&path, 10).unwrap(), state, "restart replay is unchanged");
+        assert_eq!(
+            recover(&path, 10).unwrap(),
+            state,
+            "restart replay is unchanged"
+        );
     }
 
     /// A ledger file holding `entries`, and its length then.
