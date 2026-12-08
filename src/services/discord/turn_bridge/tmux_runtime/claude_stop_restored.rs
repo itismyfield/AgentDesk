@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use crate::services::claude::herdr_unanswered_stop;
+use crate::services::claude::herdr_unanswered_stop::{self, normalized};
 use crate::services::claude_tui::busy_inject::{HeldRead, held_read};
 use crate::services::session_host::HerdrTarget;
 
@@ -32,12 +32,19 @@ pub enum Restored {
 }
 
 /// Clears the composer only while it shows exactly `sent`, the stopped turn's own input.
-pub fn clear_if_sent(_sent: &str, composer: &dyn Composer) -> Restored {
+pub fn clear_if_sent(sent: &str, composer: &dyn Composer) -> Restored {
     let Some(capture) = composer.capture() else {
         return Restored::Unread;
     };
     match held_read(&capture) {
         HeldRead::Empty => Restored::Empty,
+        HeldRead::Text(Some(body)) if normalized(&body) == normalized(sent) => {
+            let empty = || composer.capture().map(|c| held_read(&c)) == Some(HeldRead::Empty);
+            match composer.clear(body.chars().count()) && empty() {
+                true => Restored::Cleared,
+                false => Restored::Uncleared,
+            }
+        }
         HeldRead::Text(Some(_)) => Restored::Draft,
         HeldRead::Busy | HeldRead::Unread | HeldRead::Text(None) => Restored::Unread,
     }

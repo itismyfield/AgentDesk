@@ -114,7 +114,8 @@ impl HerdrFrame {
             {
                 return Err(self.refuse("file_identity", None, refused));
             }
-            let replayed = replay(&self.provider, &mut file, &start, meta.len(), actor);
+            let replayed = replay(&self.provider, &mut file, &start, meta.len(), actor)
+                .or_else(|| self.unanswered(&state, &mut file, &start, meta.len()));
             let replayed = replayed.ok_or_else(|| self.refuse("replay_missing", None, refused))?;
             if replayed.start != self.source_start {
                 return Err(self.refuse("source_start", Some(&replayed), refused));
@@ -165,6 +166,46 @@ impl HerdrFrame {
             local.save_generation = persisted.save_generation;
             Ok(self.kind)
         })
+    }
+}
+
+impl HerdrFrame {
+    /// A Claude abort the reader ended as stopped before any reply: only the range it recorded,
+    /// re-read now as still holding the turn's own unanswered records.
+    #[cfg(unix)]
+    fn unanswered(
+        &self,
+        state: &crate::services::provider::cancel_token_claude_interrupt::HerdrInterruptState,
+        file: &mut std::fs::File,
+        start: &crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart,
+        len: u64,
+    ) -> Option<Replayed> {
+        use crate::services::claude::herdr_unanswered_stop::read;
+        let range = *state.unanswered_stop.get()?;
+        if self.provider != ProviderKind::Claude
+            || self.kind != NativeTerminalKind::Aborted
+            || range != (self.source_start, self.end)
+            || self.end > len
+        {
+            return None;
+        }
+        let turn = read(file, start.submitted_at?, len)?;
+        (turn.start == self.source_start).then_some(Replayed {
+            kind: NativeTerminalKind::Aborted,
+            start: turn.start,
+            end: self.end,
+        })
+    }
+
+    #[cfg(not(unix))]
+    fn unanswered(
+        &self,
+        _: &crate::services::provider::cancel_token_claude_interrupt::HerdrInterruptState,
+        _: &mut std::fs::File,
+        _: &crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart,
+        _: u64,
+    ) -> Option<Replayed> {
+        None
     }
 }
 
