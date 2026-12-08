@@ -457,6 +457,9 @@ async fn maybe_recover_completed_stale_leak(
     let ledger_identity = LeakRecoveryLedgerIdentity::new(provider, &state, start, end, &chunks);
     let mut confirmed_chunks =
         leak_recovery_confirmed_prefix_from_ledger(&ledger_identity).unwrap_or(0);
+    if leak_recovery_ledger::leak_recovery_tui_resend_cut(&state, confirmed_chunks < chunks.len()) {
+        return false;
+    }
 
     let Some(http) = owning_runtime_http_for_channel(registry, provider, channel_id).await else {
         return false;
@@ -4017,7 +4020,7 @@ mod post_cancel_drain_tests {
     }
 }
 
-/// Stale-leak recovery on a channel whose TUI body O posts: detection stays, nothing is resent.
+/// Stale-leak recovery of a typed TUI row: detection stays, nothing is resent (#7651 D20).
 #[cfg(test)]
 mod o_stale_leak_cut_tests {
     use super::super::HealthRegistry;
@@ -4117,8 +4120,6 @@ mod o_stale_leak_cut_tests {
         if case == "pending-resend" {
             state.full_response = "leaked answer line\n".repeat(200);
         }
-        // A silent turn resends nothing, so it must leave a pending adoption as it found it.
-        state.silent_turn = case == "pending-silent";
         crate::services::discord::inflight::save_inflight_state(&state).unwrap();
         let shared = crate::services::discord::make_shared_data_for_tests();
         // A prior pass delivered every chunk (or only the first) but stopped before the offset.
@@ -4134,15 +4135,11 @@ mod o_stale_leak_cut_tests {
             .unwrap();
         let registry = HealthRegistry::new();
         registry.register("claude".into(), shared.clone()).await;
-        let owned = match case {
-            "o" => vec![(CHANNEL, RuntimeHandoffKind::ClaudeTui)],
-            _ => Vec::new(),
-        };
         let pending = case.starts_with("pending");
         let _owned = if pending {
             test_override::force_candidates(&[(CHANNEL, RuntimeHandoffKind::ClaudeTui)])
         } else {
-            test_override::force_channels(&owned)
+            test_override::force_channels(&[])
         };
         let check = pending.then(|| BodyCheck::watch(CHANNEL, "leaked answer"));
         let channel = ChannelId::new(CHANNEL);
@@ -4153,11 +4150,6 @@ mod o_stale_leak_cut_tests {
         let Some(check) = check else {
             return;
         };
-        if case == "pending-resend" {
-            // Its continuation POST reached only the parent's counting proxy, no content sink.
-            assert_eq!(check.adoption(), Adoption::Released);
-            return;
-        }
         check.assert_settled();
         assert_eq!(check.adoption(), Adoption::Pending, "{case}");
         // A confirm-only pass settles the turn as a delivery would; the others leave the row alone.
@@ -4172,25 +4164,11 @@ mod o_stale_leak_cut_tests {
         if let Ok(case) = std::env::var(CASE) {
             return recover(&case).await;
         }
-        assert_eq!(discord_connections("o"), 0, "O owns the channel's body");
-        assert!(
-            discord_connections("legacy") > 0,
-            "an unselected channel still tries its Legacy resend"
-        );
-        assert_eq!(discord_connections("pending-silent"), 0);
-        assert!(
-            discord_connections("pending") > 0,
-            "a failed live-message read resends nothing and keeps the adoption pending"
-        );
-        assert_eq!(
-            discord_connections("pending-confirmed"),
-            0,
-            "confirm-only pass"
-        );
-        assert!(
-            discord_connections("pending-resend") > 0,
-            "a pending adoption ends before Legacy tries its continuation resend"
-        );
+        // #7651 D20: an unsent typed TUI row gets no EDIT or POST, outside the selection or with
+        // its adoption pending; only the confirm-only pass settles it, from the chunk ledger alone.
+        for case in ["legacy", "pending", "pending-resend", "pending-confirmed"] {
+            assert_eq!(discord_connections(case), 0, "{case}");
+        }
     }
 }
 

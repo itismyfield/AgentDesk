@@ -53,6 +53,17 @@ A restart keeps the turn: a running turn's bridge is restored and judges again (
 
 Main's violations are code paths on the baseline. Legacy posts the Deferred turn (the 11-08 trace: Deferred seed, a bound rollout with output skipped, warm input, Legacy W14/W10). Without a runtime root, or with an execution view and no store, the gate answers owned (`adoption.rs:419-421`, `channel_gate.rs:461-471`), so the bridge commits and the watcher settles with nothing posted. GateOnly holds the body but the warm channel never commits, or commits at end of file and skips the held turn.
 
+## W33 stale-leak watchdog without a Legacy body (#7651 D20)
+
+`RecoveryBody` takes only an `owned` answer; a `legacy` one posts nothing. The nine stage-1 configs keep their `expected.tsv` rows.
+
+| Transition or entry | Code |
+|---|---|
+| `RecoveryBody` owned / typed TUI / settle | `health/recovery.rs:452` peek and `:613` claim; `:460` → `recovery/leak_recovery_ledger.rs:41` returns before any Discord call; a fully confirmed ledger settles at `:836` |
+| `HeadlessTerminal` | non-TUI or untyped rows keep the W33 EDIT `:634` and POST `:666` |
+| Watchdog, wake | `runtime_bootstrap/framework_setup.rs:166` → `recovery/stall_watchdog_task.rs:12` → `recovery/watchdog_pass.rs:674`; woken by `stream_loop/provider_recovery.rs:85`, `message_handler/foreign_row.rs:93` |
+| Boot, manual | restart-mode and rebind-origin rows return at `health/recovery.rs:396`; W33 has no manual caller |
+
 ## Left out, and how it relates
 
 - Codex turn-mode confirmation (`cutover.rs:81-91`) waits for input after a commit; it does not change adoption.

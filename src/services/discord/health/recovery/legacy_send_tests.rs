@@ -1,5 +1,5 @@
-//! Stale-leak recovery keeps the Legacy send it claimed counted through its edit and every
-//! continuation post, and lets it go only when the pass returns.
+//! Stale-leak recovery still delivers a non-TUI (ProcessBackend) row: its edit and every
+//! continuation post carry the W33 census. Typed TUI rows are cut (#7651 D20).
 
 use std::sync::{Arc, Mutex};
 
@@ -9,7 +9,6 @@ use poise::serenity_prelude::{self as serenity, ChannelId};
 use super::super::HealthRegistry;
 use super::maybe_recover_completed_stale_leak;
 use crate::config::TestEnvVarGuard;
-use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::shared_state::test_rest;
 use crate::services::provider::ProviderKind;
@@ -18,8 +17,8 @@ use crate::services::tui_o::cutover::test_override;
 const CHANNEL: u64 = 6_737_101;
 const PLACEHOLDER: u64 = 6_737_102;
 
-/// Each write the pass makes, with the channel's Legacy sends as it reached Discord.
-type Writes = Arc<Mutex<Vec<(Method, (u64, u64))>>>;
+/// Each write the pass makes, as it reached Discord.
+type Writes = Arc<Mutex<Vec<Method>>>;
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_stale_leak_resend_stays_counted_through_its_edit_and_continuations() {
@@ -38,13 +37,11 @@ async fn a_stale_leak_resend_stays_counted_through_its_edit_and_continuations() 
     let root = tempfile::tempdir().unwrap();
     let _root =
         TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", root.path());
-    let _candidates = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
-    let candidate = test_override::with_channels(|boot| boot?.candidate(CHANNEL).cloned());
-    let candidate = candidate.unwrap();
+    let _channels = test_override::force_channels(&[]);
     let writes = Writes::default();
-    let (seen, adoption) = (writes.clone(), candidate.clone());
+    let seen = writes.clone();
     let app = Router::new().fallback(any(move |method: Method, uri: Uri| {
-        let (seen, adoption) = (seen.clone(), adoption.clone());
+        let seen = seen.clone();
         async move {
             let author = serde_json::json!({"id": "1", "username": "bot", "discriminator": "0001", "avatar": null, "bot": true});
             if uri.path().ends_with("/users/@me") {
@@ -52,7 +49,7 @@ async fn a_stale_leak_resend_stays_counted_through_its_edit_and_continuations() 
             }
             let mut seen = seen.lock().unwrap();
             if method != Method::GET {
-                seen.push((method.clone(), adoption.sends()));
+                seen.push(method.clone());
             }
             let id = match method {
                 Method::POST => PLACEHOLDER + seen.len() as u64,
@@ -82,7 +79,7 @@ async fn a_stale_leak_resend_stays_counted_through_its_edit_and_continuations() 
         "tmux_session_name": "AgentDesk-claude-adk-cc", "output_path": "/tmp/o-leak.jsonl",
         "input_fifo_path": null, "last_offset": 0,
         "full_response": "leaked answer line\n".repeat(200),
-        "response_sent_offset": 0, "relay_owner_kind": "watcher", "runtime_kind": "claude_tui",
+        "response_sent_offset": 0, "relay_owner_kind": "watcher", "runtime_kind": "process_backend",
         "started_at": "2026-01-01 00:00:00", "updated_at": "2026-01-01 00:00:00"
     }))
     .unwrap();
@@ -101,19 +98,11 @@ async fn a_stale_leak_resend_stays_counted_through_its_edit_and_continuations() 
     server.abort();
     let writes = writes.lock().unwrap().clone();
     assert!(recovered, "the pass delivered the answer: {writes:?}");
-    assert_eq!(
-        writes.first().map(|(method, _)| method),
-        Some(&Method::PATCH)
-    );
+    assert_eq!(writes.first(), Some(&Method::PATCH));
     assert!(
         writes.len() > 1,
         "an edit and its continuations: {writes:?}"
     );
-    assert!(
-        writes.iter().all(|(_, sends)| *sends == (1, 0)),
-        "one Legacy send counted at every write: {writes:?}"
-    );
-    assert_eq!(candidate.sends(), (1, 1), "done once the pass returns");
     observation::flushed().await;
     let recorded: Vec<serde_json::Value> = std::fs::read_to_string(journal)
         .unwrap()
@@ -124,7 +113,7 @@ async fn a_stale_leak_resend_stays_counted_through_its_edit_and_continuations() 
     assert_eq!(recorded.len(), writes.len() * 2);
     for event in recorded {
         assert_eq!(event["census"]["site"], "W33");
-        assert_eq!(event["census"]["reason"], "PENDING_RELEASED");
-        assert_eq!(event["census"]["binding_mode"], "TUI");
+        assert_eq!(event["census"]["reason"], "EMPTY_SELECTION");
+        assert_eq!(event["census"]["binding_mode"], "NON_TUI");
     }
 }
