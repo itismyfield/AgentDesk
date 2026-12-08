@@ -217,6 +217,16 @@ impl DiscordMockState {
         self.deleted.lock().expect("deleted").clone()
     }
 
+    pub(in crate::services::discord) fn visible_delivery_count(&self, text: &str) -> usize {
+        let deleted = self.deleted();
+        self.messages
+            .lock()
+            .expect("messages")
+            .iter()
+            .filter(|(id, (_, content))| content == text && !deleted.contains(id))
+            .count()
+    }
+
     pub(in crate::services::discord) fn allow_channel(&self, channel_id: u64) {
         self.extra_channels
             .lock()
