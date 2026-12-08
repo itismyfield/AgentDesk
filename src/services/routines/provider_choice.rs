@@ -68,6 +68,46 @@ impl AgentProviderChannels {
         })
     }
 
+    pub(super) fn primary_provider(&self) -> Option<ProviderKind> {
+        self.bindings.resolved_primary_provider_kind()
+    }
+
+    /// Resolve the actual Discord parent against this agent's provider registrations.
+    /// Conflicting provider bindings cannot prove an owner.
+    pub fn registered_parent(&self, parent: u64) -> Option<(ProviderKind, String)> {
+        let matches = |channel: &str| channel_snowflake(channel) == Some(parent);
+        let mut owned = None;
+        for (name, value) in self
+            .configured
+            .as_ref()
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            if let (Ok(provider), Some(channel)) =
+                (parse_provider(name), value.as_str().filter(|c| matches(c)))
+            {
+                if owned.as_ref().is_some_and(|(prior, _)| prior != &provider) {
+                    return None;
+                }
+                owned = Some((provider, channel.trim().to_owned()));
+            }
+        }
+        if let Some(channel) = self
+            .bindings
+            .all_channels()
+            .into_iter()
+            .find(|c| matches(c))
+        {
+            let provider = self.bindings.provider_for_channel(matches)?;
+            if owned.as_ref().is_some_and(|(prior, _)| prior != &provider) {
+                return None;
+            }
+            return owned.or(Some((provider, channel)));
+        }
+        owned
+    }
+
     /// No choice keeps the primary provider and channel; a chosen provider without a channel of
     /// its own fails instead of running on another provider.
     pub fn route(&self, agent_id: &str, choice: &ProviderChoice) -> Result<ProviderRoute> {
@@ -102,6 +142,35 @@ impl AgentProviderChannels {
             channel,
             model: choice.model.clone(),
         })
+    }
+}
+
+pub(super) fn channel_snowflake(channel: &str) -> Option<u64> {
+    let channel = channel.trim();
+    crate::config::resolve_channel_alias(channel)
+        .or_else(|| channel.parse().ok())
+        .filter(|id| *id != 0)
+}
+
+/// Read Discord's parent relation. A failed lookup remains distinct from a non-thread.
+pub async fn read_thread_parent(
+    http: &poise::serenity_prelude::Http,
+    thread: poise::serenity_prelude::ChannelId,
+) -> Result<Option<poise::serenity_prelude::ChannelId>, poise::serenity_prelude::Error> {
+    use poise::serenity_prelude::{Channel, ChannelType};
+    match thread.to_channel(http).await? {
+        Channel::Guild(channel)
+            if channel.id == thread
+                && matches!(
+                    channel.kind,
+                    ChannelType::PublicThread
+                        | ChannelType::PrivateThread
+                        | ChannelType::NewsThread
+                ) =>
+        {
+            Ok(channel.parent_id.filter(|parent| *parent != thread))
+        }
+        _ => Ok(None),
     }
 }
 

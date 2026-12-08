@@ -82,6 +82,8 @@ pub(crate) const ROUTINE_DELIVERY_DEADLINE_FIELD: &str = "routine_delivery_deadl
 pub(crate) struct RoutineWithdrawal {
     pub(crate) context_digest: String,
     pub(crate) unconfirmed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rejection: Option<String>,
 }
 
 /// A removed input's terminal receipt not yet in the database; acked once it is.

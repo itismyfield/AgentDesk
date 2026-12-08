@@ -5,6 +5,67 @@ use super::{
 };
 use crate::services::routines::run_diagnostics::{AgentObservation, observe_agent_start};
 
+pub(super) async fn checked_context(
+    shared: &Shared,
+    (channel, http): (ChannelId, &poise::serenity_prelude::Http),
+    mailbox: &ChannelMailboxHandle,
+    front: &Front,
+) -> Result<Option<Value>, String> {
+    let Some(ticket) = front.0.clone() else {
+        return Ok(None);
+    };
+    let kept = mailbox
+        .v2_admission_context(front.1.clone(), ticket)
+        .await
+        .map_err(super::effect::unsent)?;
+    if let Some(context) = kept.as_ref()
+        && let Some(reason) = routine_provider_mismatch(shared, channel, http, context).await
+    {
+        let claim = super::claim_turn(mailbox, front.1.message_id, front)
+            .await?
+            .ok_or("NotSent(\"front_not_granted\")")?;
+        mailbox
+            .reject_queued_routine(
+                (claim.front().clone(), claim.number()),
+                context.clone(),
+                reason,
+            )
+            .await
+            .map_err(super::effect::unsent)?;
+        return Err("NotSent(\"routine_provider_mismatch\")".into());
+    }
+    Ok(kept)
+}
+
+async fn routine_provider_mismatch(
+    shared: &Shared,
+    channel: ChannelId,
+    http: &poise::serenity_prelude::Http,
+    context: &Value,
+) -> Option<String> {
+    use crate::services::routines::provider_choice::{AgentProviderChannels, read_thread_parent};
+    if context["origin"] != "routine"
+        || context["source"] != "routine"
+        || context["discord_thread_id"].as_str()?.parse::<u64>().ok()? != channel.get()
+    {
+        return None;
+    }
+    let pool = shared.pg_pool.as_ref()?;
+    let agent = context["agent_id"].as_str()?;
+    let parent = read_thread_parent(http, channel).await.ok()??;
+    let (provider, _) = AgentProviderChannels::load(pool, agent)
+        .await
+        .ok()?
+        .registered_parent(parent.get())?;
+    (provider != shared.provider).then(|| {
+        format!(
+            "routine thread {channel} provider mismatch: mailbox={} parent={}",
+            shared.provider.as_str(),
+            provider.as_str(),
+        )
+    })
+}
+
 pub(super) enum Observed {
     Legacy,
     Refused,

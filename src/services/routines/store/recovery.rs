@@ -240,7 +240,8 @@ impl RoutineStore {
                 FOR UPDATE OF rr, r
              ), closed AS (
                 UPDATE routine_runs rr
-                SET status = 'interrupted', error = $5, finished_at = NOW(),
+                SET status = CASE WHEN $4::text = 'failed_to_start' THEN 'failed' ELSE 'interrupted' END,
+                    error = $5, finished_at = NOW(),
                     updated_at = NOW(), lease_expires_at = NULL,
                     result_json = (rr.result_json - 'owner_recovering')
                         || jsonb_build_object('status', $4::text, 'error', $5::text)
