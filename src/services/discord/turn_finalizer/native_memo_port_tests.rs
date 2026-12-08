@@ -275,6 +275,9 @@ impl Captured {
 async fn executed_native_cleanup_retries_without_a_new_stamp() {
     use crate::services::discord::inflight;
     use crate::services::discord::turn_finalizer::terminal_handler::native_supply;
+    use crate::services::tui_input::human_frame::history::v2::Registry;
+    use crate::services::tui_o::shadow::capture::Fingerprint;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
 
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::at(runtime.path().join("runtime/retry.json"), 83850033, true);
@@ -282,41 +285,85 @@ async fn executed_native_cleanup_retries_without_a_new_stamp() {
     let shared = b2b_shared(None);
     let (key, actor) = b2b_active(&fixture, &shared).await;
     b2b_row(&fixture);
-    supply_register(&fixture, &shared, key, Some(actor)).await;
+    supply_register(&fixture, &shared, key, Some(actor.clone())).await;
     let channel = key.channel_id;
+    let mailbox = shared.mailbox(channel);
     let row = inflight::inflight_state_path(
         &inflight::inflight_runtime_root().unwrap(),
         &ProviderKind::Claude,
         channel.get(),
     );
-    let lock = row.with_extension("json.lock");
-    std::fs::remove_file(&lock).unwrap();
-    std::fs::create_dir(&lock).unwrap();
+
+    // A separate control registry lets the drive read its result while the mailbox's
+    // exact release contends on a real registry lock.
+    let control_path = runtime.path().join("runtime/retry-control.json");
+    let control = Registry::at(control_path.clone());
+    let prepared = NativePrepared::capture(
+        &fixture.history,
+        "native-fixture",
+        fixture.ticket.clone(),
+        key,
+        Some(actor.clone()),
+        &shared,
+    )
+    .await
+    .unwrap();
+    prepared.install_control(&control, &shared).await.unwrap();
+    let lock = std::fs::File::create(control_path.with_extension("lock")).unwrap();
+    lock.try_lock().unwrap();
+
     let mut events = completions(&shared);
+    let mut capture = SupplyCapture::new(&fixture, &runtime.path().join("retry-store"), true);
+    await_within(capture.poll(&shared), WAIT_CAP).await;
     let saved = || {
         fixture
             .history
-            .native_settlement("native-fixture", &fixture.ticket)
+            .native_boot_record("native-fixture", &fixture.ticket)
             .unwrap()
     };
-    let mut capture = SupplyCapture::new(&fixture, &runtime.path().join("retry-store"), true);
-    capture.poll(&shared).await;
-    assert_eq!(saved().outcome.unwrap().disposition, Disposition::Executed);
-    assert_eq!(shared.mailbox(channel).has_active_turn().await, Ok(false));
-    let port = native_supply::port(channel.get(), shared, capture.bindings.clone());
-    let (logs, _logs) = Captured::subscribe(tracing::Level::INFO);
-    for _ in 0..3 {
-        port.inner.retry().await;
-    }
-    assert!(!saved().cleanup_complete && events.try_recv().is_err());
+    assert_eq!(
+        saved().settlement.outcome.unwrap().disposition,
+        Disposition::Executed
+    );
+    assert_eq!(mailbox.has_active_turn().await, Ok(true));
+    lock.unlock().unwrap();
+    control.adopt_native_records(&[saved()]).unwrap();
+    lock.try_lock().unwrap();
 
-    // Repair only the lock path. The registry, receipt, mailbox and inflight row stay put.
-    std::fs::remove_dir(&lock).unwrap();
+    let (logs, _logs) = Captured::subscribe(tracing::Level::INFO);
+    let port = || native_supply::port(channel.get(), shared.clone(), capture.bindings.clone());
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(1)).await;
-    tokio::time::resume();
-    port.inner.retry().await;
-    assert!(saved().cleanup_complete);
+    // A reopened port retries immediately. The same deferral should produce only one INFO.
+    await_within(port().inner.retry(), WAIT_CAP).await;
+    let kept = port();
+    let attempted_at = Instant::now();
+    await_within(kept.inner.retry(), WAIT_CAP).await;
+    assert_eq!(mailbox.has_active_turn().await, Ok(true));
+    assert!(!saved().settlement.cleanup_complete && events.try_recv().is_err());
+
+    let stamp = || {
+        (
+            fixture.history.native_classification_revision().unwrap(),
+            Fingerprint::of(&std::fs::metadata(&row).unwrap()).unwrap(),
+        )
+    };
+    let held_stamp = stamp();
+    lock.unlock().unwrap();
+    assert_eq!(stamp(), held_stamp);
+    assert!(Arc::ptr_eq(
+        &mailbox.cancel_token().await.unwrap().unwrap(),
+        &actor
+    ));
+
+    tokio::time::advance(Duration::from_millis(750)).await;
+    await_within(kept.inner.retry(), WAIT_CAP).await;
+    assert_eq!(
+        mailbox.has_active_turn().await,
+        Ok(false),
+        "the exact mailbox lease must release at the 750ms retry",
+    );
+    assert!(attempted_at.elapsed() < Duration::from_secs(1));
+    assert!(saved().settlement.cleanup_complete);
     assert!(events.try_recv().unwrap().queue_is_eligible());
     assert!(!row.exists());
     let logs = logs.text();
