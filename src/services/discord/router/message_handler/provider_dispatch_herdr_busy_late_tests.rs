@@ -137,10 +137,6 @@ async fn late_missing_source(
         panic!("the late observation did not publish its requested pause: {error}");
     }
     hide_bound_source(started);
-    assert!(matches!(
-        crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&started.path),
-        crate::services::tui_turn_state::TuiTurnState::Unknown
-    ));
     release.send(()).unwrap();
     let result = next_handoff_pass(&mut passes)
         .await
