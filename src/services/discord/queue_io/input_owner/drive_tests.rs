@@ -152,6 +152,98 @@ async fn one_drive_per_channel_hands_each_front_on_once_in_order() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn cancelling_the_last_held_front_stops_its_watch_until_new_input() {
+    use crate::services::claude_tui::busy_inject::Screen;
+    use crate::services::discord::queue_io::input_owner::held_watch;
+    use crate::services::provider::ProviderKind;
+    use crate::services::turn_orchestrator::QueuePersistenceContext;
+    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+    use poise::serenity_prelude::MessageId;
+
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = 7_272_798;
+    let mailbox = await_within(owner(&registry, channel, 1), WAIT_CAP).await;
+    let probes = Arc::new(AtomicUsize::new(0));
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let submissions = Arc::new(Mutex::new(Vec::new()));
+    let (reads, handed, sent) = (probes.clone(), attempts.clone(), submissions.clone());
+    let answer = move |frame: &str| {
+        handed.lock().unwrap().push(frame.to_owned());
+        if frame == "input 0" {
+            let reads = reads.clone();
+            held_watch::arm(
+                channel,
+                Box::new(move || {
+                    reads.fetch_add(1, Ordering::Relaxed);
+                    Screen::Blocked
+                }),
+            );
+            return Completion::Held(MODAL.into());
+        }
+        sent.lock().unwrap().push(frame.to_owned());
+        Completion::Submitted
+    };
+    let (settled, mut passes) = tokio::sync::mpsc::unbounded_channel();
+    let drive = Arc::new(Drive {
+        mailbox: mailbox.clone(),
+        channel,
+        handoff: handoff(mailbox.clone(), channel, |_| Box::pin(async {}), answer),
+        settled: Some(Arc::new(move || {
+            let _ = settled.send(());
+            Box::pin(async {})
+        })),
+        notice: None,
+    });
+    wake(drive.clone());
+    assert_eq!(await_within(passes.recv(), WAIT_CAP).await, Some(()));
+    assert!(held_watch::has_watch(channel));
+
+    let ctx = QueuePersistenceContext::new(&ProviderKind::Claude, "drive", None);
+    let cancelled =
+        mailbox.cancel_queued_primary_message(MessageId::new(original(channel, 0).message_id), ctx);
+    assert!(await_within(cancelled, WAIT_CAP).await.removed.is_some());
+    poll_within(
+        async || {
+            lane(channel)
+                .request()
+                .is_none()
+                .then_some(())
+                .ok_or_else(|| "drive still running".into())
+        },
+        WAIT_CAP,
+        "empty drive exits",
+    )
+    .await
+    .unwrap();
+    assert!(
+        !held_watch::has_watch(channel),
+        "the empty queue still has a watch"
+    );
+    let before = probes.load(Ordering::Relaxed);
+    tokio::time::advance(Duration::from_secs(12)).await;
+    let empty = await_within(snapshot(&mailbox), WAIT_CAP).await;
+    assert_eq!(empty["items"], json!([]));
+    assert_eq!(before, probes.load(Ordering::Relaxed));
+    assert_eq!(*attempts.lock().unwrap(), ["input 0"]);
+    assert!(passes.try_recv().is_err());
+
+    let admitted = admit(&mailbox, &original(channel, 1), AdmissionTicket::new()).await;
+    assert!(matches!(
+        admitted,
+        super::super::admission::Admission::Accepted(_)
+    ));
+    wake(drive);
+    assert_eq!(await_within(passes.recv(), WAIT_CAP).await, Some(()));
+    assert_eq!(await_within(passes.recv(), WAIT_CAP).await, None);
+    assert_eq!(*submissions.lock().unwrap(), ["input 1"]);
+    assert_eq!(
+        await_within(snapshot(&mailbox), WAIT_CAP).await["items"],
+        json!([])
+    );
+}
+
 /// A hold armed while the cancelled front's watch is mid-read outlives that watch's end: the pane's
 /// recovery alone hands the new front again, and it is submitted once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
