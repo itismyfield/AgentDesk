@@ -1,4 +1,5 @@
 // Ported from pingdotgg/t3code (MIT): apps/server/src/provider/acp/AntigravityAcpSupport.ts
+
 //! Version and capability gates for `agy acp`. Auth and usage stay with AgentDesk's own `agy`
 //! login and usage tracking; modes, models and attachments go with the adapter port.
 
@@ -46,12 +47,15 @@ pub fn steers_with_prompt(version: Option<&str>) -> bool {
     at_least(version, PROMPT_STEERING_RELEASE)
 }
 
-/// Whether a failed `session/resume` or `session/prompt` means the session is gone, so a new
-/// one must be created and the input was never delivered. Before 1.5.23 agy said -32602.
-pub fn session_missing(code: i64, agent_version: Option<&str>) -> bool {
-    match classify_error(code) {
+/// Whether a failed session request means the session is gone and the input was not delivered.
+/// -32602 counts only from an agy that reported a version before 1.5.23.
+pub fn session_missing(method: &str, code: i64, agent_version: Option<&str>) -> bool {
+    match classify_error(method, code) {
         ErrorClass::SessionNotFound => true,
-        ErrorClass::InvalidParams => !at_least(agent_version, RESOURCE_NOT_FOUND_RELEASE),
+        ErrorClass::InvalidParams => {
+            method.starts_with("session/")
+                && parse_version(agent_version).is_some_and(|v| v < RESOURCE_NOT_FOUND_RELEASE)
+        }
         _ => false,
     }
 }

@@ -1,7 +1,7 @@
 // Ported from pingdotgg/t3code (MIT): apps/server/src/provider/acp/AntigravityProtocol.ts
-//! How agy's native tool calls read: commands and schedules that outlive a prompt, native
-//! questions and run_command exit codes. Subagent, swarm and `update_steps` plan mapping go with
-//! the child-work port; T3's UI presentation and payload sanitizing are not ported.
+
+//! ACP request/reply codecs and how agy's native tool calls, questions and exit codes read.
+//! Subagent, swarm and plan mapping go with the child-work port; T3's UI shaping is not ported.
 
 use serde_json::{Value, json};
 
@@ -30,10 +30,12 @@ pub enum ErrorClass {
     Other,
 }
 
-pub fn classify_error(code: i64) -> ErrorClass {
+/// -32002 names a lost session only for a method that addresses an existing session.
+pub fn classify_error(method: &str, code: i64) -> ErrorClass {
+    let session_method = method.starts_with("session/") && method != "session/new";
     match code {
         AUTH_REQUIRED => ErrorClass::AuthRequired,
-        RESOURCE_NOT_FOUND => ErrorClass::SessionNotFound,
+        RESOURCE_NOT_FOUND if session_method => ErrorClass::SessionNotFound,
         INVALID_PARAMS => ErrorClass::InvalidParams,
         METHOD_NOT_FOUND => ErrorClass::MethodNotFound,
         _ => ErrorClass::Other,
@@ -45,6 +47,16 @@ pub fn resume_session_params(session: &str, cwd: &str, system_append: Option<&st
     let mut params = wire::new_session_params(cwd, system_append);
     params["sessionId"] = json!(session);
     params
+}
+
+/// The `session/resume` reply carries no fields AgentDesk needs, but it must be an object.
+pub fn parse_resume(result: &Value) -> Result<(), String> {
+    match result {
+        Value::Object(_) => Ok(()),
+        other => Err(format!(
+            "agy acp session/resume returned a non-object result: {other}"
+        )),
+    }
 }
 
 /// One `tool_call` / `tool_call_update` as merged so far.
@@ -96,6 +108,110 @@ pub fn is_user_input_request(params: &Value) -> bool {
         .pointer("/toolCall/toolCallId")
         .and_then(Value::as_str)
         .is_some_and(|id| id.starts_with("interaction_"))
+}
+
+/// JSON has one number type, so an integral `1.0` is the integer 1.
+fn json_int(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| {
+        let number = value.as_f64()?;
+        let integral =
+            number.fract() == 0.0 && (i64::MIN as f64..i64::MAX as f64).contains(&number);
+        integral.then_some(number as i64)
+    })
+}
+
+const QUESTION_LABEL_LIMIT: usize = 512;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuestionOption {
+    pub value: String,
+    pub label: String,
+}
+
+/// A native single-choice question; its choices answer with their option ids.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserInputQuestion {
+    pub id: String,
+    pub question: String,
+    pub options: Vec<QuestionOption>,
+}
+
+fn bound_question_text(text: &str, limit: usize) -> String {
+    if char_len(text) <= limit {
+        return text.to_owned();
+    }
+    let prefix: String = text.chars().take(limit - 3).collect();
+    format!("{prefix}...")
+}
+
+fn question_label(option: &Value) -> String {
+    let id = option.get("optionId").and_then(Value::as_str).unwrap_or("");
+    let name = option
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    bound_question_text(
+        if name.is_empty() { id } else { name },
+        QUESTION_LABEL_LIMIT,
+    )
+}
+
+/// The question a native `interaction_*` permission request asks; `None` for other requests
+/// or when its option ids are blank or repeated.
+pub fn user_input_question(params: &Value) -> Option<UserInputQuestion> {
+    let options = params.get("options")?.as_array()?;
+    if !is_user_input_request(params) || options.is_empty() {
+        return None;
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut choices = Vec::new();
+    for option in options {
+        let id = option.get("optionId").and_then(Value::as_str)?;
+        if id.trim().is_empty() || !ids.insert(id) {
+            return None;
+        }
+        let label = question_label(option);
+        choices.push(QuestionOption {
+            value: id.to_owned(),
+            label,
+        });
+    }
+    let title = params
+        .pointer("/toolCall/title")
+        .and_then(Value::as_str)
+        .map(str::trim);
+    let question = title
+        .filter(|t| !t.is_empty())
+        .unwrap_or("Choose an option.");
+    Some(UserInputQuestion {
+        id: params.pointer("/toolCall/toolCallId")?.as_str()?.to_owned(),
+        question: bound_question_text(question, TOOL_TEXT_LIMIT),
+        options: choices,
+    })
+}
+
+/// Answers a native question with the chosen option id, or a label naming exactly one option.
+/// `answers` maps question ids to a string or a one-element string array.
+pub fn user_input_response(params: &Value, answers: &Value) -> Option<Value> {
+    let question = user_input_question(params)?;
+    let answer = answers.get(&question.id)?;
+    let value = match answer {
+        Value::String(value) => value.as_str(),
+        Value::Array(items) if items.len() == 1 => items[0].as_str()?,
+        _ => return None,
+    };
+    let exact = question.options.iter().find(|option| option.value == value);
+    let mut labelled = question
+        .options
+        .iter()
+        .filter(|option| option.label == value);
+    let only_label = match (labelled.next(), labelled.next()) {
+        (Some(option), None) => Some(option),
+        _ => None,
+    };
+    let option = exact.or(only_label)?;
+    Some(json!({"outcome": {"outcome": "selected", "optionId": option.value}}))
 }
 
 fn char_len(text: &str) -> usize {
@@ -183,7 +299,7 @@ pub fn native_command(call: &ToolCall<'_>) -> NativeCommand {
     let text = first_text(&[(output, &["combinedOutput", "combined_output"])]);
     let exit_code = ["exitCode", "exit_code"]
         .iter()
-        .find_map(|key| output.get(*key).and_then(Value::as_i64));
+        .find_map(|key| output.get(*key).and_then(json_int));
     let kind = call
         .kind
         .map(str::to_owned)
@@ -273,7 +389,11 @@ mod tests {
         let new = reply(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-1"}}"#).unwrap();
         assert_eq!(wire::parse_session_id(&new).unwrap(), "s-1");
         let resumed = reply(r#"{"jsonrpc":"2.0","id":3,"result":{}}"#).unwrap();
+        assert_eq!(parse_resume(&resumed), Ok(()));
         assert!(!support::advertises_resume(&resumed));
+        let malformed = reply(r#"{"jsonrpc":"2.0","id":3,"result":[]}"#).unwrap();
+        assert!(parse_resume(&malformed).is_err());
+        assert!(parse_resume(&Value::Null).is_err());
         let stopped = reply(r#"{"jsonrpc":"2.0","id":4,"result":{"stopReason":"cancelled"}}"#);
         assert_eq!(
             wire::parse_stop_reason(&stopped.unwrap()),
@@ -290,20 +410,56 @@ mod tests {
             .unwrap_err()
         };
         let new_agy = missing(-32002);
-        assert_eq!(classify_error(new_agy.code), ErrorClass::SessionNotFound);
-        assert!(support::session_missing(new_agy.code, Some("1.5.23")));
-        assert!(support::session_missing(new_agy.code, None));
-        assert!(rpc::rpc_message(&new_agy, "prompt").contains("not delivered"));
+        let prompt = "session/prompt";
+        assert_eq!(
+            classify_error(prompt, new_agy.code),
+            ErrorClass::SessionNotFound
+        );
+        assert!(support::session_missing(
+            prompt,
+            new_agy.code,
+            Some("1.5.23")
+        ));
+        assert!(support::session_missing(
+            "session/resume",
+            new_agy.code,
+            None
+        ));
+        assert!(rpc::rpc_message(&new_agy, prompt).contains("not delivered"));
+        // -32002 to a request that names no existing session is not a lost session.
+        assert_eq!(
+            classify_error("initialize", new_agy.code),
+            ErrorClass::Other
+        );
+        assert!(!support::session_missing("initialize", new_agy.code, None));
+        assert!(!rpc::rpc_message(&new_agy, "initialize").contains("session not found"));
         let invalid = missing(-32602);
-        assert_eq!(classify_error(invalid.code), ErrorClass::InvalidParams);
-        // From 1.5.23, -32602 is a malformed request, not a lost session.
+        assert_eq!(
+            classify_error(prompt, invalid.code),
+            ErrorClass::InvalidParams
+        );
+        assert!(support::session_missing(
+            prompt,
+            invalid.code,
+            Some("v1.5.22")
+        ));
+        // From 1.5.23, or from an agy that reported no version, -32602 is a malformed request.
         assert!(!support::session_missing(
+            prompt,
             invalid.code,
             Some("agy_acp_server_1.5.23")
         ));
-        assert!(support::session_missing(invalid.code, Some("v1.5.22")));
-        assert!(!support::session_missing(-32603, Some("1.5.22")));
-        assert_eq!(classify_error(-32000), ErrorClass::AuthRequired);
+        assert!(!support::session_missing(prompt, invalid.code, None));
+        assert!(!support::session_missing(
+            prompt,
+            invalid.code,
+            Some("dev-build")
+        ));
+        assert!(!support::session_missing(prompt, -32603, Some("1.5.22")));
+        assert_eq!(
+            classify_error("initialize", -32000),
+            ErrorClass::AuthRequired
+        );
     }
 
     #[test]
@@ -327,11 +483,53 @@ mod tests {
         let schedule = ToolCall::from_update(&schedule);
         assert!(tool_outlives_prompt(&schedule) && !command_outlives_prompt(&schedule));
 
-        assert!(is_user_input_request(
-            &json!({"toolCall": {"toolCallId": "interaction_1"}})
-        ));
-        assert!(!is_user_input_request(
-            &json!({"toolCall": {"toolCallId": "call_1"}})
-        ));
+        let float_exit = json!({"kind": "execute", "status": "completed",
+            "rawOutput": {"exitCode": 1.0}});
+        let native = native_command(&ToolCall::from_update(&float_exit));
+        assert_eq!(
+            (native.exit_code, native.status.as_deref()),
+            (Some(1), Some("failed"))
+        );
+        let clean_exit =
+            json!({"kind": "execute", "status": "completed", "rawOutput": {"exitCode": 0.0}});
+        let native = native_command(&ToolCall::from_update(&clean_exit));
+        assert_eq!(native.status.as_deref(), Some("completed"));
+    }
+
+    #[test]
+    fn native_questions_read_their_choices_and_answer_with_an_option_id() {
+        let ask = json!({"sessionId": "s", "toolCall": {"toolCallId": "interaction_7", "title": " Which? "},
+            "options": [{"optionId": "a", "name": "Apples", "kind": "allow_once"},
+                        {"optionId": "b", "name": " ", "kind": "allow_once"}]});
+        let question = user_input_question(&ask).unwrap();
+        assert_eq!(
+            (question.id.as_str(), question.question.as_str()),
+            ("interaction_7", "Which?")
+        );
+        let labels: Vec<_> = question
+            .options
+            .iter()
+            .map(|o| (o.value.as_str(), o.label.as_str()))
+            .collect();
+        assert_eq!(labels, [("a", "Apples"), ("b", "b")]);
+        let selected = |answer: Value| user_input_response(&ask, &json!({"interaction_7": answer}));
+        let chose = |id: &str| Some(json!({"outcome": {"outcome": "selected", "optionId": id}}));
+        assert_eq!(selected(json!("b")), chose("b"));
+        assert_eq!(selected(json!(["Apples"])), chose("a"));
+        assert_eq!(selected(json!("Pears")), None);
+        assert_eq!(selected(json!(["a", "b"])), None);
+
+        let approval =
+            json!({"toolCall": {"toolCallId": "call_1"}, "options": [{"optionId": "a"}]});
+        assert_eq!(user_input_question(&approval), None);
+        let repeated = json!({"toolCall": {"toolCallId": "interaction_8"},
+            "options": [{"optionId": "a"}, {"optionId": "a"}]});
+        assert_eq!(user_input_question(&repeated), None);
+        let untitled =
+            json!({"toolCall": {"toolCallId": "interaction_9"}, "options": [{"optionId": "x"}]});
+        assert_eq!(
+            user_input_question(&untitled).unwrap().question,
+            "Choose an option."
+        );
     }
 }

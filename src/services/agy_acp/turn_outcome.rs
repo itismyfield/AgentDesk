@@ -1,9 +1,16 @@
 // Ported from pingdotgg/t3code (MIT): apps/server/src/provider/acp/AntigravityTurnOutcome.ts
-//! agy reports an upstream API failure as a chat message and `end_turn`; its session log ends
-//! that turn with an error step. This classifies the turn from the stop reason and that step.
-//! Reading the step out of the session database is left to the caller.
 
+//! agy reports an upstream API failure as a chat message and `end_turn`; its session log ends
+//! that turn with an error step, read here only from the steps the current prompt added.
+
+use std::fs::Metadata;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OptionalExtension};
+
+use super::session_files::{managed_path, open_read_only};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use regex::Regex;
@@ -342,6 +349,158 @@ pub fn prompt_outcome(
     failure.map(Outcome::Failed)
 }
 
+/// Where the current prompt's steps start in this session's own log, read before the prompt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptBaseline {
+    path: PathBuf,
+    session: String,
+    /// `(dev, ino)` of the log before the prompt; `None` when the prompt will create it.
+    identity: Option<(u64, u64)>,
+    start_index: i64,
+}
+
+#[cfg(unix)]
+fn identity(meta: &Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn identity(_: &Metadata) -> Option<(u64, u64)> {
+    None
+}
+
+/// `Ok(None)` when the database has no `steps` table yet.
+fn read_steps<A>(
+    path: &Path,
+    read: impl FnOnce(&Connection) -> rusqlite::Result<A>,
+) -> rusqlite::Result<Option<A>> {
+    let connection = open_read_only(path)?;
+    let has_steps = connection
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'",
+            [],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    has_steps.then(|| read(&connection)).transpose()
+}
+
+/// The final step after `index` is the current prompt's own; whether the model answered spans
+/// the whole turn from `turn_start`.
+fn last_step_after(
+    db: &Connection,
+    index: i64,
+    turn_start: i64,
+) -> rusqlite::Result<Option<LastStep>> {
+    let has_status = db
+        .query_row(
+            "SELECT 1 FROM pragma_table_info('steps') WHERE name = 'status'",
+            [],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    let status = if has_status { "status" } else { "NULL" };
+    let sql = format!(
+        "SELECT step_type, {status}, substr(step_payload, 1, ?1) FROM steps \
+         WHERE idx > ?2 ORDER BY idx DESC LIMIT 1"
+    );
+    let row = db
+        .query_row(&sql, (MAX_ERROR_PAYLOAD_BYTES as i64, index), |row| {
+            let int = |at: usize| match row.get_ref(at) {
+                Ok(ValueRef::Integer(value)) => Some(value),
+                _ => None,
+            };
+            let payload = match row.get_ref(2)? {
+                ValueRef::Blob(bytes) => bytes.to_vec(),
+                _ => Vec::new(),
+            };
+            Ok((int(0), int(1), payload))
+        })
+        .optional()?;
+    let Some((Some(step_type), status, payload)) = row else {
+        return Ok(None);
+    };
+    let reached_model = db
+        .query_row(
+            "SELECT 1 FROM steps WHERE idx > ?1 AND step_type = ?2 LIMIT 1",
+            (turn_start, PLANNER_RESPONSE_STEP_TYPE),
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    Ok(Some(LastStep {
+        step_type,
+        status,
+        payload,
+        reached_model,
+    }))
+}
+
+/// `None` leaves only the typed stop reason: the log is unreadable, or is a link or other entry
+/// that is not this session's own file.
+pub fn prompt_baseline(profile: &Path, session: &str) -> Option<PromptBaseline> {
+    let native = !session.is_empty()
+        && session
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if !native {
+        return None;
+    }
+    let (conversations, _) = managed_path(profile, &["antigravity-acp", "conversations"], false)?;
+    let path = conversations.join(format!("{session}.db"));
+    let session = session.to_owned();
+    match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(PromptBaseline {
+            path,
+            session,
+            identity: None,
+            start_index: -1,
+        }),
+        Ok(meta) if meta.is_file() => {
+            let last = |db: &Connection| {
+                db.query_row("SELECT max(idx) FROM steps", [], |row| {
+                    row.get::<_, Option<i64>>(0)
+                })
+            };
+            let start_index = read_steps(&path, last).ok()?.flatten().unwrap_or(-1);
+            Some(PromptBaseline {
+                identity: identity(&meta),
+                path,
+                session,
+                start_index,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The last step this prompt added, from the same file as before the prompt or one it created.
+/// `turn_start` is the first prompt's baseline when a prompt-steer continues the turn.
+pub fn read_prompt_step(
+    baseline: &PromptBaseline,
+    turn_start: Option<&PromptBaseline>,
+) -> Option<LastStep> {
+    let meta = std::fs::symlink_metadata(&baseline.path)
+        .ok()
+        .filter(Metadata::is_file)?;
+    if baseline.identity.is_some() && identity(&meta) != baseline.identity {
+        return None;
+    }
+    let turn_start_index = turn_start
+        .filter(|turn| {
+            turn.path == baseline.path
+                && turn.session == baseline.session
+                && turn.start_index <= baseline.start_index
+                && (turn.identity.is_none() || turn.identity == baseline.identity)
+        })
+        .map_or(baseline.start_index, |turn| turn.start_index);
+    let read = |db: &Connection| last_step_after(db, baseline.start_index, turn_start_index);
+    read_steps(&baseline.path, read).ok().flatten().flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,6 +585,68 @@ mod tests {
         let opaque = turn_failure("end_turn", Some(&error_step("panic: x", true)), now()).unwrap();
         assert_eq!(opaque.class, FailureClass::ProviderError);
         assert!(!opaque.retryable);
+    }
+
+    fn steps_log(profile: &Path, rows: std::ops::RangeInclusive<i64>) -> PathBuf {
+        let dir = profile.join("antigravity-acp").join("conversations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s-1.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS steps (idx INTEGER, step_type INTEGER, status INTEGER, step_payload BLOB)",
+            [],
+        )
+        .unwrap();
+        for idx in rows {
+            let row = (
+                idx,
+                PLANNER_RESPONSE_STEP_TYPE,
+                DONE_STEP_STATUS,
+                b"ok".to_vec(),
+            );
+            db.execute("INSERT INTO steps VALUES (?1, ?2, ?3, ?4)", row)
+                .unwrap();
+        }
+        path
+    }
+
+    #[test]
+    fn an_error_step_the_prompt_added_fails_an_end_turn() {
+        let profile = tempfile::tempdir().unwrap();
+        let path = steps_log(profile.path(), 0..=10);
+        let baseline = prompt_baseline(profile.path(), "s-1").unwrap();
+        assert_eq!(read_prompt_step(&baseline, None), None);
+        let text = b"Error 429, Message: slow down, Status: RESOURCE_EXHAUSTED".to_vec();
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO steps VALUES (11, ?1, NULL, ?2)",
+                (ERROR_STEP_TYPE, text),
+            )
+            .unwrap();
+        let step = read_prompt_step(&baseline, None).unwrap();
+        assert_eq!(
+            (step.step_type, step.reached_model),
+            (ERROR_STEP_TYPE, false)
+        );
+        let failure = turn_failure("end_turn", Some(&step), now()).unwrap();
+        assert_eq!(failure.class, FailureClass::UsageLimit);
+        // A steer's baseline still sees the planner reply the turn's first prompt got.
+        let first = PromptBaseline {
+            start_index: 5,
+            ..baseline.clone()
+        };
+        assert!(
+            read_prompt_step(&baseline, Some(&first))
+                .unwrap()
+                .reached_model
+        );
+
+        // A log replaced after the baseline is not this prompt's.
+        let elsewhere = tempfile::tempdir_in(profile.path()).unwrap();
+        std::fs::rename(steps_log(elsewhere.path(), 0..=11), &path).unwrap();
+        assert_eq!(read_prompt_step(&baseline, None), None);
+        assert_eq!(prompt_baseline(profile.path(), "../s-1"), None);
     }
 
     #[test]

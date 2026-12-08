@@ -1,7 +1,7 @@
 // Ported from pingdotgg/t3code (MIT): apps/server/src/provider/acp/AntigravityEditLocation.ts
+
 //! agy reports replacements as bare old/new snippets. Each chunk is placed at its unique match
 //! in the pre-edit file; chunks that cannot all be placed are labeled as snippets.
-//! Hunks come from a common-prefix/suffix line diff in place of jsdiff's Myers diff.
 
 use std::path::Path;
 
@@ -146,6 +146,124 @@ struct Hunk {
     lines: Vec<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Op {
+    Same,
+    Removed,
+    Added,
+}
+
+/// Myers' line diff in forward order, or `None` once it needs more than `max_edits` edits.
+fn diff_lines<'t>(a: &[&'t str], b: &[&'t str], max_edits: usize) -> Option<Vec<(Op, &'t str)>> {
+    let (n, m) = (a.len() as isize, b.len() as isize);
+    let offset = (n + m + 1) as usize;
+    let mut v = vec![0isize; 2 * offset + 1];
+    // trace[d] holds V for diagonals -d..=d as it stood when step d began.
+    let mut trace: Vec<Vec<isize>> = Vec::new();
+    let at = |k: isize| (k + offset as isize) as usize;
+    let mut end = None;
+    'search: for d in 0..=(n + m).min(max_edits as isize) {
+        trace.push(v[at(-d)..=at(d)].to_vec());
+        for k in (-d..=d).step_by(2) {
+            let mut x = if k == -d || (k != d && v[at(k - 1)] < v[at(k + 1)]) {
+                v[at(k + 1)]
+            } else {
+                v[at(k - 1)] + 1
+            };
+            let mut y = x - k;
+            while x < n && y < m && a[x as usize] == b[y as usize] {
+                x += 1;
+                y += 1;
+            }
+            v[at(k)] = x;
+            if x >= n && y >= m {
+                end = Some(d);
+                break 'search;
+            }
+        }
+    }
+    let mut ops = Vec::new();
+    let (mut x, mut y) = (n, m);
+    for d in (0..=end?).rev() {
+        let snap = &trace[d as usize];
+        let old = |k: isize| snap[(k + d) as usize];
+        let k = x - y;
+        let (prev_x, prev_y) = if d == 0 {
+            (0, 0)
+        } else {
+            let prev_k = if k == -d || (k != d && old(k - 1) < old(k + 1)) {
+                k + 1
+            } else {
+                k - 1
+            };
+            (old(prev_k), old(prev_k) - prev_k)
+        };
+        while x > prev_x && y > prev_y {
+            x -= 1;
+            y -= 1;
+            ops.push((Op::Same, a[x as usize]));
+        }
+        if d > 0 && x == prev_x {
+            y -= 1;
+            ops.push((Op::Added, b[y as usize]));
+        } else if d > 0 {
+            x -= 1;
+            ops.push((Op::Removed, a[x as usize]));
+        }
+    }
+    ops.reverse();
+    Some(ops)
+}
+
+/// Unified-diff hunks with `CONTEXT` lines around each change; nearer changes share a hunk,
+/// and each change lists its removed lines before its added ones.
+fn hunks_of(ops: &[(Op, &str)]) -> Vec<Hunk> {
+    let changes: Vec<usize> = (0..ops.len()).filter(|&i| ops[i].0 != Op::Same).collect();
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    for &i in &changes {
+        match groups.last_mut() {
+            Some((_, last)) if i - *last <= 2 * CONTEXT + 1 => *last = i,
+            _ => groups.push((i, i)),
+        }
+    }
+    let count = |range: &[(Op, &str)], side: Op| {
+        range
+            .iter()
+            .filter(|(op, _)| *op == Op::Same || *op == side)
+            .count()
+    };
+    groups
+        .into_iter()
+        .map(|(first, last)| {
+            let (start, stop) = (
+                first.saturating_sub(CONTEXT),
+                (last + CONTEXT + 1).min(ops.len()),
+            );
+            let span = &ops[start..stop];
+            let mut lines = Vec::new();
+            let mut pending_added = Vec::new();
+            for (op, line) in span {
+                match op {
+                    Op::Same => {
+                        lines.append(&mut pending_added);
+                        lines.push(format!(" {line}"));
+                    }
+                    Op::Removed => lines.push(format!("-{line}")),
+                    Op::Added => pending_added.push(format!("+{line}")),
+                }
+            }
+            lines.append(&mut pending_added);
+            Hunk {
+                old_start: count(&ops[..start], Op::Removed) + 1,
+                old_lines: count(span, Op::Removed),
+                new_start: count(&ops[..start], Op::Added) + 1,
+                new_lines: count(span, Op::Added),
+                lines,
+            }
+        })
+        .collect()
+}
+
 /// A target without its newline keeps the line's own newline, on both sides.
 fn snippet_hunks(old: &str, new: &str, budget: usize) -> Option<Vec<Hunk>> {
     let before = old.replace("\r\n", "\n");
@@ -154,31 +272,7 @@ fn snippet_hunks(old: &str, new: &str, budget: usize) -> Option<Vec<Hunk>> {
     let (a, b) = (format!("{before}{eol}"), format!("{after}{eol}"));
     let a: Vec<&str> = a.split_terminator('\n').collect();
     let b: Vec<&str> = b.split_terminator('\n').collect();
-    if a == b {
-        return Some(Vec::new());
-    }
-    let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let limit = a.len().min(b.len()) - prefix;
-    let suffix = (0..limit)
-        .take_while(|i| a[a.len() - 1 - i] == b[b.len() - 1 - i])
-        .count();
-    let (removed, added) = (&a[prefix..a.len() - suffix], &b[prefix..b.len() - suffix]);
-    if removed.len() + added.len() > budget {
-        return None;
-    }
-    let (lead, trail) = (prefix.min(CONTEXT), suffix.min(CONTEXT));
-    let context = |lines: &[&str]| lines.iter().map(|l| format!(" {l}")).collect::<Vec<_>>();
-    let mut lines = context(&a[prefix - lead..prefix]);
-    lines.extend(removed.iter().map(|l| format!("-{l}")));
-    lines.extend(added.iter().map(|l| format!("+{l}")));
-    lines.extend(context(&a[a.len() - suffix..a.len() - suffix + trail]));
-    Some(vec![Hunk {
-        old_start: prefix - lead + 1,
-        old_lines: lead + removed.len() + trail,
-        new_start: prefix - lead + 1,
-        new_lines: lead + added.len() + trail,
-        lines,
-    }])
+    Some(hunks_of(&diff_lines(&a, &b, budget)?))
 }
 
 fn changed_lines(hunks: &[Hunk]) -> usize {
@@ -277,13 +371,16 @@ pub fn edit_patch(
     let mut shift: isize = 0;
     let mut placed_hunks = Vec::new();
     for (start, hunks) in placed {
+        let growth: isize = hunks
+            .iter()
+            .map(|h| h.new_lines as isize - h.old_lines as isize)
+            .sum();
         for mut hunk in hunks {
-            let growth = hunk.new_lines as isize - hunk.old_lines as isize;
             hunk.old_start += start - 1;
             hunk.new_start = (hunk.new_start as isize + start as isize - 1 + shift) as usize;
-            shift += growth;
             placed_hunks.push(hunk);
         }
+        shift += growth;
     }
     let patch = [
         section(path, &placed_hunks, ""),
@@ -348,5 +445,28 @@ mod tests {
             Some(EditPatch::Omitted)
         );
         assert_eq!(patch(json!({"path": "f.rs"}), Value::Null, file), None);
+
+        // Two edits 600 unchanged lines apart are two small hunks, not one 1,204-line change.
+        let same = "same\n".repeat(600);
+        let far = one(
+            &format!("first\n{same}last\n"),
+            &format!("FIRST\n{same}LAST\n"),
+        );
+        let EditPatch::Patch(text) = patch(far, Value::Null, None).unwrap() else {
+            panic!("two small edits fit the budget")
+        };
+        let headers: Vec<_> = text.lines().filter(|line| line.starts_with("@@")).collect();
+        let label = " snippet, line unknown";
+        assert_eq!(
+            headers,
+            [
+                format!("@@ -1,5 +1,5 @@{label}"),
+                format!("@@ -598,5 +598,5 @@{label}")
+            ]
+        );
+        let changed = text
+            .lines()
+            .filter(|l| !l.starts_with("---") && !l.starts_with("+++"));
+        assert_eq!(changed.filter(|l| l.starts_with(['-', '+'])).count(), 4);
     }
 }

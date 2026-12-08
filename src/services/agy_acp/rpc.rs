@@ -4,6 +4,8 @@ use std::io::{BufRead, Write};
 
 use serde_json::{Value, json};
 
+use super::protocol::{ErrorClass, classify_error};
+
 /// Longer lines are dropped whole rather than buffered without bound.
 pub(super) const MAX_LINE: usize = 16 << 20;
 
@@ -72,16 +74,17 @@ pub(super) fn parse(line: &[u8]) -> Option<Inbound> {
 }
 
 /// An auth refusal names the fix and never relays a login URL.
-pub(super) fn rpc_message(error: &RpcError, during: &str) -> String {
+/// `method` is the JSON-RPC method the error answered.
+pub(super) fn rpc_message(error: &RpcError, method: &str) -> String {
     if error.code == AUTH_REQUIRED {
         return "agy 인증이 필요합니다. 이 컴퓨터에서 agy에 직접 로그인한 뒤 다시 보내 주세요."
             .into();
     }
-    if error.code == RESOURCE_NOT_FOUND {
-        return format!("agy acp {during}: session not found; the message was not delivered");
+    if classify_error(method, error.code) == ErrorClass::SessionNotFound {
+        return format!("agy acp {method}: session not found; the message was not delivered");
     }
     format!(
-        "agy acp {during} failed ({}): {}",
+        "agy acp {method} failed ({}): {}",
         error.code, error.message
     )
 }

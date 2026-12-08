@@ -366,8 +366,12 @@ impl Actor {
                 }
                 Err(error) => self.fail_start(error),
             },
-            (Step::Initialize | Step::NewSession, Err(error)) => {
-                self.fail_start(rpc::rpc_message(&error, "handshake"))
+            (step @ (Step::Initialize | Step::NewSession), Err(error)) => {
+                let method = match step {
+                    Step::Initialize => "initialize",
+                    _ => "session/new",
+                };
+                self.fail_start(rpc::rpc_message(&error, method))
             }
             (Step::Prompt, outcome) => {
                 let Some(open) = &mut self.turn else { return };

@@ -1,9 +1,16 @@
 // Ported from pingdotgg/t3code (MIT): apps/server/src/provider/acp/AntigravitySessionFiles.ts
-//! Removes a closed session's files from agy's profile, only when the session's recorded
-//! workspace proves it was ours. The session database query is left to the caller.
 
+//! Removes a closed session's files from agy's profile, only when the session's recorded
+//! workspace proves it was ours.
+
+use std::ffi::OsString;
+use std::fs::Metadata;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OpenFlags};
 
 use serde_json::Value;
 use uuid::Uuid;
@@ -17,6 +24,35 @@ const TRAJECTORY_WORKSPACE_URIS: u64 = 7;
 pub const MAX_METADATA_BLOB_BYTES: usize = 1024 * 1024;
 
 const DATABASE_SUFFIXES: [&str; 5] = [".db", ".db-wal", ".db-shm", ".db-journal", ".meta"];
+
+/// Opens agy's session database without writing to it or waiting long on its lock.
+pub(super) fn open_read_only(path: &Path) -> rusqlite::Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let connection = Connection::open_with_flags(path, flags)?;
+    connection.busy_timeout(Duration::from_millis(100))?;
+    Ok(connection)
+}
+
+/// `root/segments…` when every segment is a real directory and the last a real file (or
+/// directory); a link or other foreign entry anywhere on the way is refused.
+pub(super) fn managed_path(
+    root: &Path,
+    segments: &[&str],
+    file: bool,
+) -> Option<(PathBuf, Metadata)> {
+    let mut path = root.to_path_buf();
+    for (index, segment) in segments.iter().enumerate() {
+        path.push(segment);
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        if index + 1 == segments.len() {
+            return (if file { meta.is_file() } else { meta.is_dir() }).then_some((path, meta));
+        }
+        if !meta.is_dir() {
+            return None;
+        }
+    }
+    None
+}
 
 /// The length-delimited fields of one protobuf message; `None` for a malformed message.
 pub fn proto_fields(bytes: &[u8]) -> Option<Vec<(u64, &[u8])>> {
@@ -114,8 +150,37 @@ pub fn database_workspace_paths(session: &str, blob: &[u8]) -> Option<Vec<PathBu
     ownership
         .workspace_uris
         .iter()
-        .map(|uri| url::Url::parse(uri).ok()?.to_file_path().ok())
+        .map(|uri| {
+            let url = url::Url::parse(uri)
+                .ok()
+                .filter(|url| url.scheme() == "file")?;
+            url.to_file_path().ok()
+        })
         .collect()
+}
+
+/// The workspaces named by the database's single small metadata row; any other shape proves nothing.
+fn database_workspaces(profile: &Path, session: &str) -> Option<Vec<PathBuf>> {
+    let name = format!("{session}.db");
+    let (path, _) = managed_path(profile, &["antigravity-acp", "conversations", &name], true)?;
+    let connection = open_read_only(&path).ok()?;
+    let mut rows = connection
+        .prepare("SELECT data FROM trajectory_metadata_blob WHERE length(data) <= ?1 LIMIT 2")
+        .ok()?;
+    let blobs = rows
+        .query_map([MAX_METADATA_BLOB_BYTES as i64], |row| {
+            Ok(match row.get_ref(0)? {
+                ValueRef::Blob(blob) => Some(blob.to_vec()),
+                _ => None,
+            })
+        })
+        .ok()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .ok()?;
+    match blobs.as_slice() {
+        [Some(blob)] => database_workspace_paths(session, blob),
+        _ => None,
+    }
 }
 
 pub fn is_native_session_id(id: &str) -> bool {
@@ -147,31 +212,31 @@ fn remove(path: &Path, directory: bool) -> io::Result<()> {
 }
 
 /// Call after the process closes; the session's unique cwd proves which session we own.
-/// `workspaces` reads the database metadata when agy 1.5+ wrote no `.meta` sidecar.
 /// Returns whether the files were removed.
-pub fn remove_session_files(
-    profile: &Path,
-    session: Option<&str>,
-    cwd: &Path,
-    workspaces: impl FnOnce(&str) -> Option<Vec<PathBuf>>,
-) -> io::Result<bool> {
+pub fn remove_session_files(profile: &Path, session: Option<&str>, cwd: &Path) -> io::Result<bool> {
     let Some(session) = session.filter(|id| is_native_session_id(id)) else {
         return Ok(false);
     };
     let acp = profile.join("antigravity-acp");
     let base = acp.join("conversations").join(session);
-    let with = |suffix: &str| PathBuf::from(format!("{}{suffix}", base.display()));
+    let with = |suffix: &str| {
+        let mut name = OsString::from(base.as_os_str());
+        name.push(suffix);
+        PathBuf::from(name)
+    };
     let meta = with(".meta");
     if meta.exists() {
         let recorded: Value = serde_json::from_str(&std::fs::read_to_string(&meta)?)?;
         let recorded = recorded.get("cwd").and_then(Value::as_str).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "session metadata has no cwd")
         })?;
-        if recorded != cwd.to_string_lossy() {
+        if cwd.to_str() != Some(recorded) {
             return Ok(false);
         }
     } else {
-        let Some(paths) = workspaces(session).filter(|paths| !paths.is_empty()) else {
+        // agy 1.5+ writes no `.meta` sidecar; the workspace URIs live in the session database.
+        let Some(paths) = database_workspaces(profile, session).filter(|paths| !paths.is_empty())
+        else {
             return Ok(false);
         };
         let own = path_key(cwd);
@@ -202,39 +267,60 @@ mod tests {
         out
     }
 
-    fn profile_with_session(meta_cwd: Option<&str>) -> (tempfile::TempDir, PathBuf) {
-        let profile = tempfile::tempdir().unwrap();
-        let acp = profile.path().join("antigravity-acp");
+    fn ownership_blob(uri: &str) -> Vec<u8> {
+        let mut blob = field(6, SESSION.as_bytes());
+        blob.extend(field(1, &field(1, uri.as_bytes())));
+        blob
+    }
+
+    /// `meta` writes a `.meta` sidecar; `rows` makes the `.db` a real database with those rows.
+    fn profile_at(profile: &Path, meta: Option<&str>, rows: Option<&[Vec<u8>]>) -> PathBuf {
+        let acp = profile.join("antigravity-acp");
         let conversations = acp.join("conversations");
         std::fs::create_dir_all(&conversations).unwrap();
         std::fs::create_dir_all(acp.join("brain").join(SESSION)).unwrap();
         std::fs::create_dir_all(acp.join("annotations")).unwrap();
         std::fs::write(acp.join("annotations").join(format!("{SESSION}.pbtxt")), "").unwrap();
-        for suffix in [".db", ".db-wal"] {
-            std::fs::write(conversations.join(format!("{SESSION}{suffix}")), "").unwrap();
+        let db = conversations.join(format!("{SESSION}.db"));
+        std::fs::write(conversations.join(format!("{SESSION}.db-wal")), "").unwrap();
+        match rows {
+            Some(rows) => {
+                let connection = Connection::open(&db).unwrap();
+                connection
+                    .execute("CREATE TABLE trajectory_metadata_blob (data BLOB)", [])
+                    .unwrap();
+                for row in rows {
+                    connection
+                        .execute("INSERT INTO trajectory_metadata_blob VALUES (?1)", [row])
+                        .unwrap();
+                }
+            }
+            None => std::fs::write(&db, "").unwrap(),
         }
-        if let Some(cwd) = meta_cwd {
+        if let Some(cwd) = meta {
             let meta = serde_json::json!({ "cwd": cwd }).to_string();
             std::fs::write(conversations.join(format!("{SESSION}.meta")), meta).unwrap();
         }
-        let db = conversations.join(format!("{SESSION}.db"));
+        db
+    }
+
+    fn profile_with(meta: Option<&str>, rows: Option<&[Vec<u8>]>) -> (tempfile::TempDir, PathBuf) {
+        let profile = tempfile::tempdir().unwrap();
+        let db = profile_at(profile.path(), meta, rows);
         (profile, db)
     }
 
     #[test]
-    fn session_files_are_removed_only_when_the_workspace_proves_ownership() {
+    fn a_meta_sidecar_decides_ownership_by_its_exact_cwd() {
         let cwd = tempfile::tempdir().unwrap();
-        let cwd_text = cwd.path().to_str().unwrap();
-        let none = |_: &str| -> Option<Vec<PathBuf>> { panic!("a .meta sidecar decides alone") };
-
-        let (other, db) = profile_with_session(Some("/someone/else"));
-        assert!(!remove_session_files(other.path(), Some(SESSION), cwd.path(), none).unwrap());
+        let (other, db) = profile_with(Some("/someone/else"), None);
+        assert!(!remove_session_files(other.path(), Some(SESSION), cwd.path()).unwrap());
         assert!(db.exists());
-        assert!(!remove_session_files(other.path(), Some("not-a-uuid"), cwd.path(), none).unwrap());
-        assert!(!remove_session_files(other.path(), None, cwd.path(), none).unwrap());
+        assert!(!remove_session_files(other.path(), Some("not-a-uuid"), cwd.path()).unwrap());
+        assert!(!remove_session_files(other.path(), None, cwd.path()).unwrap());
 
-        let (ours, db) = profile_with_session(Some(cwd_text));
-        assert!(remove_session_files(ours.path(), Some(SESSION), cwd.path(), none).unwrap());
+        let (ours, db) = profile_with(Some(cwd.path().to_str().unwrap()), None);
+        assert!(remove_session_files(ours.path(), Some(SESSION), cwd.path()).unwrap());
         let acp = ours.path().join("antigravity-acp");
         assert!(!db.exists() && !acp.join("brain").join(SESSION).exists());
         assert!(
@@ -242,26 +328,52 @@ mod tests {
                 .join(format!("{SESSION}.pbtxt"))
                 .exists()
         );
+    }
 
-        // agy 1.5+ writes no `.meta`; the trajectory metadata names the workspace.
+    #[test]
+    fn without_a_sidecar_only_one_metadata_row_naming_the_cwd_proves_ownership() {
+        let cwd = tempfile::tempdir().unwrap();
         let uri = url::Url::from_file_path(cwd.path()).unwrap().to_string();
-        let mut blob = field(6, SESSION.as_bytes());
-        blob.extend(field(1, &field(1, uri.as_bytes())));
-        let paths = database_workspace_paths(SESSION, &blob).unwrap();
-        assert_eq!(paths, vec![cwd.path().to_path_buf()]);
+        let ours = ownership_blob(&uri);
+        // An empty database, an empty table or two rows prove nothing.
+        for rows in [None, Some(&[][..]), Some(&[ours.clone(), ours.clone()][..])] {
+            let (profile, db) = profile_with(None, rows);
+            assert!(!remove_session_files(profile.path(), Some(SESSION), cwd.path()).unwrap());
+            assert!(db.exists());
+        }
+        let (profile, db) = profile_with(None, Some(&[ours.clone()]));
+        assert!(remove_session_files(profile.path(), Some(SESSION), cwd.path()).unwrap());
+        assert!(!db.exists());
+
+        let path = cwd.path().to_str().unwrap();
         assert_eq!(
-            database_workspace_paths("1f8fad5b-d9cb-469f-a165-70867728950e", &blob),
+            database_workspace_paths(SESSION, &ours),
+            Some(vec![cwd.path().to_path_buf()])
+        );
+        let web = ownership_blob(&format!("https://localhost{path}"));
+        assert_eq!(database_workspace_paths(SESSION, &web), None);
+        let (profile, db) = profile_with(None, Some(&[web]));
+        assert!(!remove_session_files(profile.path(), Some(SESSION), cwd.path()).unwrap());
+        assert!(db.exists());
+        assert_eq!(
+            database_workspace_paths("1f8fad5b-d9cb-469f-a165-70867728950e", &ours),
             None
         );
-        assert_eq!(decode_trajectory_ownership(&blob[..blob.len() - 1]), None);
-        let (blobbed, db) = profile_with_session(None);
-        let read = |_: &str| database_workspace_paths(SESSION, &blob);
-        assert!(remove_session_files(blobbed.path(), Some(SESSION), cwd.path(), read).unwrap());
+        assert_eq!(decode_trajectory_ownership(&ours[..ours.len() - 1]), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_profile_path_removes_the_files_it_names() {
+        use std::os::unix::ffi::OsStrExt;
+        let cwd = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let profile = root
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"profile-\xff"));
+        let db = profile_at(&profile, Some(cwd.path().to_str().unwrap()), None);
+        assert!(remove_session_files(&profile, Some(SESSION), cwd.path()).unwrap());
         assert!(!db.exists());
-        let (unproven, db) = profile_with_session(None);
-        assert!(
-            !remove_session_files(unproven.path(), Some(SESSION), cwd.path(), |_| None).unwrap()
-        );
-        assert!(db.exists());
+        assert!(!db.with_extension("db-wal").exists());
     }
 }
