@@ -314,7 +314,6 @@ struct QuietOffer {
     capture: Fingerprint,
     devices: Vec<u64>,
     registry_revisions: Vec<u64>,
-    anchors_settled: bool,
 }
 
 #[derive(Default)]
@@ -737,14 +736,8 @@ impl<B: BindingEvents> Sources<B> {
             };
             let mut snapshot = match port.inner.snapshot_since(origin.clone(), known).await {
                 Ok(Some(snapshot)) => snapshot,
-                Ok(None) => {
-                    if quiet.is_some_and(|offer| offer.anchors_settled)
-                        && let Some(native) = self.native.as_ref()
-                    {
-                        native.anchors.refresh_settled(&source, through);
-                    }
-                    continue;
-                }
+                // An unchanged snapshot does not advance the anchors' view, so its pieces can go stale.
+                Ok(None) => continue,
                 Err(_) => {
                     if let Some(seed) = self
                         .native
@@ -774,7 +767,7 @@ impl<B: BindingEvents> Sources<B> {
                 && let Some(capture) = capture
                 && binding_tail != u64::MAX
             {
-                let anchors_settled = native.settle_anchors(scope, &source, kept);
+                native.settle_anchors(scope, &source, kept);
                 let Some(seed) = self
                     .native
                     .as_mut()
@@ -788,7 +781,6 @@ impl<B: BindingEvents> Sources<B> {
                     capture,
                     devices,
                     registry_revisions,
-                    anchors_settled,
                 });
                 continue;
             }
