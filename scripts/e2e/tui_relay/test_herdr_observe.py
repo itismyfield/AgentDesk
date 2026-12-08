@@ -570,6 +570,13 @@ class HerdrProviderHold(unittest.TestCase):
 class HerdrTextClear(unittest.TestCase):
     """E-50's text !clear: a server refusal fails at once; silence keeps the acknowledgement timeout."""
 
+    UNCONFIRMED_CLEAR = (
+        f"{CLEARED}\n대기 메시지 수를 확인하지 못했어요.\n"
+        "⚠️ 일부 저장을 한 번 재시도했지만 완료하지 못했어요. "
+        "재시작 후 버린 메시지나 이전 세션이 복원될 수 있어요. "
+        "이전 세션 프로세스의 종료를 확인하지 못했어요."
+    )
+
     def setUp(self):
         self.args = arguments()
         self.enterContext(patch("urllib.request.urlopen", side_effect=AssertionError("offline only")))
@@ -627,6 +634,28 @@ class HerdrTextClear(unittest.TestCase):
                 else:
                     self.assertIn(f"acknowledgement missing: {CLEARED}", result["reason"])
                 self.assertEqual(self.client.send.call_count, 1)
+
+    def test_unconfirmed_clear_fails_before_sending_followup(self):
+        result = self.run_clear([bot(102, self.UNCONFIRMED_CLEAR, message_reference={"message_id": "101"})])
+        self.assertEqual((result["status"], self.client.send.call_count), ("fail", 1))
+        self.assertIn(f"text !clear refused by the server: {self.UNCONFIRMED_CLEAR}", result["reason"])
+        self.assertEqual(self.client.fetch_messages.call_count, 1)
+        self.sleep.assert_not_called()
+
+    def test_unconfirmed_clear_for_another_command_does_not_refuse_current_clear(self):
+        result = self.run_clear([
+            bot(102, self.UNCONFIRMED_CLEAR, message_reference={"message_id": "100"}),
+            bot(103, CLEARED, message_reference={"message_id": "101"}),
+        ])
+        self.assertEqual(result["status"], "pass", result)
+        self.assertEqual(self.client.send.call_args.args[1], "Reply with [E2E:AFTER]")
+
+    def test_clear_with_successful_save_retry_sends_followup(self):
+        reply = (f"{CLEARED}\n대기 메시지 0건을 비웠어요.\n"
+                 "⚠️ 일부 저장이 처음에 실패했지만 재시도로 완료했어요.")
+        result = self.run_clear([bot(102, reply, message_reference={"message_id": "101"})])
+        self.assertEqual(result["status"], "pass", result)
+        self.assertEqual(self.client.send.call_args.args[1], "Reply with [E2E:AFTER]")
 
     def test_silence_or_unrelated_refusal_text_keeps_the_timeout(self):
         stale = [bot(150, "READY"), bot(140, REFUSED)]

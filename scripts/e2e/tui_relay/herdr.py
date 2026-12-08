@@ -21,10 +21,18 @@ TMUX_STEPS = {
 # Server reasons name a channel only as its raw Discord id; provider and counter aggregates never do.
 AGGREGATE_REASON_PREFIXES = ("provider:", "global_active_counter_", "no_providers_registered")
 CHANNEL_ID = re.compile(r"\d{17,}")
-# Text !clear refusals as worded in commands/control/native.rs and control.rs, which share this prefix.
-# A wording change only loses the fail-fast: the acknowledgement wait then times out as before.
+# Legacy text !clear refusal prefix.
 CLEAR_REFUSAL_PREFIXES = ("세션을 초기화하지 못했어요:",)
 PARTIAL_CLEAR_PREFIX = "대기 메시지 수를 확인하지 못했어요.\n"
+# Incomplete outcomes from clear_report.rs can appear together on one warning line.
+CLEAR_INCOMPLETE_WARNINGS = (
+    "이전 세션 프로세스의 종료를 확인하지 못했어요.",
+    "실행 중이던 턴의 종료를 확인하지 못했어요.",
+    "일부 정리를 완료하지 못했어요.",
+    "일부 저장을 한 번 재시도했지만 완료하지 못했어요.",
+    "진행 중인 세션 작업의 완료를 확인하지 못했어요.",
+    "입력 보관 파일은 읽기 전용이라 비우지 않았어요.",
+)
 HERDR_BIN = "/opt/homebrew/bin/herdr"
 # tmux key names a scenario may use, as Herdr names them (session_host/herdr_gate.rs herdr_key).
 HERDR_KEYS = {"C-m": "enter", "Enter": "enter", "Escape": "esc", "Esc": "esc", "Space": "space", "C-c": "ctrl+c", "C-u": "ctrl+u",
@@ -290,23 +298,29 @@ def observe(driver, args, *, reconnected=False, cold=False, waivable=True):
         raise
 
 
-def clear_reply(row, prefixes, *, after, channel):
-    """A bot message in this channel, after the !clear message `after`, starting with one of `prefixes`."""
-    content = row.get("content") or ""
+def _clear_reply_candidate(row, *, after, channel):
+    """A bot message in this channel after the !clear message `after`."""
     return bool((row.get("author") or {}).get("bot") and str(row.get("id", "")).isdigit() and int(row["id"]) > after
-                and str(row.get("channel_id", channel)) == str(channel) and content.startswith(prefixes))
+                and str(row.get("channel_id", channel)) == str(channel))
+
+
+def clear_reply(row, prefixes, *, after, channel):
+    return _clear_reply_candidate(row, after=after, channel=channel) and (row.get("content") or "").startswith(prefixes)
 
 
 def clear_refusal(rows, *, after, channel):
     """The bot reply refusing the pending text !clear; refusal and completion share one boundary."""
     for row in rows:
-        if clear_reply(row, CLEAR_REFUSAL_PREFIXES, after=after, channel=channel):
-            return row["content"]
+        if not _clear_reply_candidate(row, after=after, channel=channel):
+            continue
+        content = row.get("content") or ""
+        if content.startswith(CLEAR_REFUSAL_PREFIXES):
+            return content
         reference = row.get("message_reference") or {}
-        if str(reference.get("message_id")) == str(after) and clear_reply(
-            row, PARTIAL_CLEAR_PREFIX, after=after, channel=channel
+        if str(reference.get("message_id")) == str(after) and (
+            content.startswith(PARTIAL_CLEAR_PREFIX) or any(warning in content for warning in CLEAR_INCOMPLETE_WARNINGS)
         ):
-            return row["content"]
+            return content
     return None
 
 
