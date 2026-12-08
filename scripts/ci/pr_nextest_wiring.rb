@@ -63,7 +63,7 @@ module PrNextestWiring
       "rust_build" => {
         "label" => "nextest build and plan job", "name" => "Rust tests build and plan",
         "needs" => "changes", "if" => BUILD_GATE, "runs_on" => runner,
-        "job_timeout_minutes" => 100, "job_sha256" => "259fb7d848866d4b8dfb8288e1c75bfa9b7af90c200f5ab0fefb04964d915e98",
+        "job_timeout_minutes" => 100, "job_sha256" => "26f35446ab92cf1744171fd8df2b1d79e1ba360c780665b953fe43a885c6f5b2",
         "cargo_steps" => {
           "Disable remote compiler cache" => {
             "commands" => [%q{printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"}], "timeout_minutes" => nil,
