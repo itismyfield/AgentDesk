@@ -54,16 +54,8 @@ impl Adapter {
         if let Err(reason) = owner_input::bind_writer(writer) {
             return Err(BusyReport::refused(reason));
         }
-        let Some(capture) = self.target.capture_ansi(-80) else {
-            return Err(BusyReport::not_sent(
-                Veto::PaneUnavailable,
-                self.observation.as_ref().map(BusyObservation::probe),
-            ));
-        };
-        if busy_inject::modal(&capture) {
-            if let Some(observation) = self.observation.as_ref() {
-                return Err(BusyReport::not_sent(Veto::Modal, Some(observation.probe())));
-            }
+        let capture = self.target.capture_ansi(-80);
+        if capture.as_deref().is_some_and(busy_inject::modal) {
             let target = self.target.clone();
             let probe = move || match target.capture_ansi(-80) {
                 Some(capture) if !busy_inject::modal(&capture) => Screen::Ready,
@@ -92,13 +84,15 @@ impl Adapter {
         if owner_input::ready_payload().is_err() {
             return Err(withdrawn(request));
         }
-        let park = busy_inject::draft_sighting(&capture) == DraftSighting::PersonDraft;
+        let park = capture.as_deref().is_some_and(|capture| {
+            busy_inject::draft_sighting(capture) == DraftSighting::PersonDraft
+        });
         if let Some(observation) = self.observation.as_ref()
             && !observation.admits(request)
         {
             history::withdraw(request.nonce, request.transcript);
-            owner_input::first_key_held("busy_source_unavailable");
-            return Err(observation.held());
+            owner_input::first_key_held(super::TARGET_CHANGED);
+            return Err(observation.target_changed());
         }
         Ok(Prepared {
             frame,
@@ -141,8 +135,8 @@ impl Adapter {
                 return BusyReport::outcome(BusyOutcome::Uncertain("source_changed"));
             }
             history::withdraw(request.nonce, request.transcript);
-            owner_input::first_key_held("busy_source_unavailable");
-            return observation.held();
+            owner_input::first_key_held(super::TARGET_CHANGED);
+            return observation.target_changed();
         }
         owner_input::keyed();
         let plan = [
@@ -340,15 +334,26 @@ pub fn observe(
         output_ready,
     ));
     let read = context.read();
+    let source = read.source.or_else(|| context.bound_source());
     BusyObservation {
         context: Some(context),
         state: read.state,
         held_reason: read.held_reason,
-        source: read.source,
+        source,
     }
 }
 
 impl Context {
+    pub(super) fn bound_source(&self) -> Option<Source> {
+        if !self.target.execution_alive() {
+            return None;
+        }
+        crate::services::tmux_common::try_with_tmux_source_authority(&self.logical, |authority| {
+            self.current_source(authority)
+        })
+        .flatten()
+    }
+
     fn new(
         (channel, logical, nonce): (u64, &str, &str),
         (target, writer, attempt_target): (HerdrTarget, String, serde_json::Value),

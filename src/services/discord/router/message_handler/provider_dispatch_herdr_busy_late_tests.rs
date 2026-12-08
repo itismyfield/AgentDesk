@@ -55,14 +55,9 @@ fn actual_drive(intake: &Intake) -> (Arc<Drive>, mpsc::UnboundedSender<Pass>, Pa
 }
 
 async fn queued(intake: &Intake) -> PendingQueueItem {
-    queue_person(intake, false).await
-}
-
-async fn queue_person(intake: &Intake, merge_consecutive: bool) -> PendingQueueItem {
     let original = serde_json::from_value(json!({
         "author_id":7, "message_id":MESSAGE, "channel_id":CHANNEL,
-        "source_message_ids":[MESSAGE], "queued_generation":1, "text":INPUT,
-        "merge_consecutive":merge_consecutive
+        "source_message_ids":[MESSAGE], "queued_generation":1, "text":INPUT
     }))
     .unwrap();
     assert!(matches!(
@@ -101,39 +96,12 @@ async fn next_handoff_pass(passes: &mut Passes) -> Option<Result<(), String>> {
     }
 }
 
-fn unknown_source(started: &Started) {
-    use std::os::unix::fs::MetadataExt;
-    let before = std::fs::read(&started.path).unwrap();
-    let identity = std::fs::metadata(&started.path).unwrap();
-    append(
-        &started.path,
-        &[
-            // The new marker has no completed assistant reply of its own.
-            json!({"type":"result","sessionId":started.session}),
-            json!({"type":"permission-mode",
-            "permissionMode":"bypassPermissions","sessionId":started.session}),
-        ],
-    );
-    let current = std::fs::metadata(&started.path).unwrap();
-    assert_eq!(
-        (current.dev(), current.ino()),
-        (identity.dev(), identity.ino())
-    );
-    assert!(
-        std::fs::read(&started.path).unwrap().starts_with(&before),
-        "the O reader's old bytes stay intact"
-    );
-    assert!(matches!(
-        crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&started.path),
-        crate::services::tui_turn_state::TuiTurnState::Unknown
-    ));
-    assert!(
-        host::channel_accepts(CHANNEL),
-        "the real O actor is still owned and resumed"
-    );
+fn hide_bound_source(started: &Started) {
+    std::fs::rename(&started.path, started.path.with_extension("unavailable")).unwrap();
+    assert!(host::channel_accepts(CHANNEL));
 }
 
-async fn late_unknown(
+async fn late_missing_source(
     fx: &Fixture,
     intake: &Intake,
     started: &Started,
@@ -168,7 +136,7 @@ async fn late_unknown(
         );
         panic!("the late observation did not publish its requested pause: {error}");
     }
-    unknown_source(started);
+    hide_bound_source(started);
     assert!(matches!(
         crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&started.path),
         crate::services::tui_turn_state::TuiTurnState::Unknown
@@ -249,11 +217,12 @@ pub(super) fn write_on_enter(
                 assert!(!path.exists(), "no JSONL existed before the actual Enter");
             }
             let now = chrono::Utc::now().to_rfc3339();
+            let answer_id = uuid();
             append(&path, &[
-                json!({"type":"user","uuid":"p2-clear-user","sessionId":session,
+                json!({"type":"user","uuid":uuid(),"sessionId":session,
                     "timestamp":now,"message":{"role":"user","content":body.lock().unwrap().clone()}}),
-                json!({"type":"assistant","uuid":"p2-clear-answer","sessionId":session,
-                    "apiBlockIndex":0,"timestamp":now,"message":{"id":"p2-clear-answer","role":"assistant",
+                json!({"type":"assistant","uuid":answer_id,"sessionId":session,
+                    "apiBlockIndex":0,"timestamp":now,"message":{"id":answer_id,"role":"assistant",
                         "content":[{"type":"text","text":"the cleared session answered"}],"stop_reason":"end_turn"}}),
                 json!({"type":"system","subtype":"turn_duration","sessionId":session,"timestamp":now}),
             ]);
@@ -332,7 +301,7 @@ fn a_clear_discarded_late_held_original_never_returns_on_verified_clear_pg() {
     let _admission = open_admission();
     let intake = Intake::new(&fx, &started);
     intake.runtime.block_on(async {
-        let (drive, mut passes, original) = late_unknown(&fx, &intake, &started).await;
+        let (drive, mut passes, original) = late_missing_source(&fx, &intake, &started).await;
         let persistence = discord::queue_persistence_context(
             &intake.shared,
             &ProviderKind::Claude,
@@ -368,10 +337,8 @@ fn a_clear_discarded_late_held_original_never_returns_on_verified_clear_pg() {
 struct WatchPassObserver;
 
 #[test]
-fn an_idle_herdr_front_waits_for_queue_eligible_turn_completion_pg() {
-    use crate::services::discord::queue_io::{
-        self, cancel_backstop_test_support, input_owner::held_watch,
-    };
+fn a_pending_clear_without_a_transcript_waits_for_queue_eligible_completion_pg() {
+    use crate::services::discord::queue_io::{self, cancel_backstop_test_support};
 
     let fx = Fixture::new("busy-idle-active-release", None);
     let launcher = Arc::new(Launcher::default());
@@ -395,11 +362,9 @@ fn an_idle_herdr_front_waits_for_queue_eligible_turn_completion_pg() {
         let (drive, _, mut passes) = actual_drive(&intake);
         wake(drive.clone());
         let held = next_handoff_pass(&mut passes).await;
-        assert_eq!(held, Some(Err("turn_completion_pending".into())));
-        assert!(
-            !held_watch::has_watch(CHANNEL),
-            "a verified Idle source needs no screen watch"
-        );
+        assert!(held.is_some_and(|result| {
+            result.is_err_and(|error| error.contains("busy_target_identity_unavailable"))
+        }));
         assert_eq!(state(&intake).await["items"], json!([original]));
         assert!(heads.lock().unwrap().is_empty());
 
@@ -439,7 +404,6 @@ fn an_idle_herdr_front_waits_for_queue_eligible_turn_completion_pg() {
 
 #[test]
 fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
-    use discord::queue_io::{self, cancel_backstop_test_support};
     use discord::turn_finalizer::{FinalizeContext, FinalizeOutcome, TerminalEvent, TurnKey};
 
     let fx = Fixture::new("background-task-queue", None);
@@ -449,12 +413,6 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
     let intake = Intake::with_parked_writer(&fx, &started);
     let channel = ChannelId::new(CHANNEL);
     intake.runtime.block_on(async {
-        let observed = cancel_backstop_test_support::KickoffCompletion::install(channel);
-        queue_io::spawn_turn_completion_idle_queue_listener(
-            intake.shared.clone(),
-            ProviderKind::Claude,
-        );
-        observed.listener_ready(LIMIT).await;
         intake.install_holder(&fx, &started).await;
         let session = &started.session;
         append(&started.path, &[
@@ -470,20 +428,13 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
                 "id":"answer","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}),
             json!({"type":"system","subtype":"turn_duration","durationMs":1,"sessionId":session}),
         ]);
-        let before = fx.rig.sends().len();
-        let heads = write_on_enter(&fx, &intake, session, &started.path, false);
-        let original = queue_person(&intake, true).await;
-        let (drive, _, mut passes) = actual_drive(&intake);
-        wake(drive.clone());
-        assert_eq!(
-            next_handoff_pass(&mut passes).await,
-            Some(Err("turn_completion_pending".into()))
-        );
-
         append(&started.path, &[
             json!({"type":"assistant","uuid":uuid(),"sessionId":session,"isSidechain":true,"agentId":"child",
                 "message":{"role":"assistant","content":[{"type":"tool_use","id":"child-read","name":"Read"}]}}),
         ]);
+        let before = fx.rig.sends().len();
+        let heads = write_on_enter(&fx, &intake, session, &started.path, false);
+        let original = queued(&intake).await;
         let mut follower = original.clone();
         follower.message_id = MESSAGE + 1;
         follower.source_message_ids = vec![MESSAGE + 1];
@@ -492,20 +443,33 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
             admit(&intake.mailbox, &follower, AdmissionTicket::new()).await,
             OwnerAdmission::Accepted(_)
         ));
-        wake(drive.clone());
-        assert_eq!(
-            next_handoff_pass(&mut passes).await,
-            Some(Err("turn_completion_pending".into()))
-        );
         let queued = state(&intake).await;
         assert_eq!(queued["items"][0]["message_id"], MESSAGE);
         assert_eq!(queued["items"][1]["message_id"], follower.message_id);
-        assert!(heads.lock().unwrap().is_empty());
+        let (drive, _, _passes) = actual_drive(&intake);
+        wake(drive);
+        crate::test_support::wait::poll_within(
+            async || {
+                if fx.rig.sends().len() == before + 4 && state(&intake).await["items"] == json!([]) {
+                    Ok(())
+                } else {
+                    Err("both queued originals must reach the pane while the previous lease exists".into())
+                }
+            },
+            LIMIT,
+            "the stale lease does not block queued originals",
+        ).await.unwrap();
+        let sent = fx.rig.sends();
+        let [paste, enter, next_paste, next_enter] = &sent[before..] else {
+            panic!("expected two ordered paste/Enter pairs: {sent:?}");
+        };
+        assert!(paste["text"].as_str().unwrap().contains(INPUT));
+        assert!(next_paste["text"].as_str().unwrap().contains(follower.text.as_str()));
+        assert_eq!(enter["keys"], json!(["enter"]));
+        assert_eq!(next_enter["keys"], json!(["enter"]));
+        assert_eq!(heads.lock().unwrap()[0]["original"]["message_id"], MESSAGE);
+        assert_eq!(heads.lock().unwrap()[2]["original"]["message_id"], follower.message_id);
 
-        let previous = cancel_backstop_test_support::set_owner_wake_for_tests(
-            channel,
-            Some(Arc::new(move || wake(drive.clone()))),
-        );
         let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).unwrap();
         let key = TurnKey::new(channel, row.user_msg_id, row.born_generation)
             .with_episode_nonce(row.turn_nonce.as_deref());
@@ -520,19 +484,7 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
             matches!(result, FinalizeOutcome::Finalized { removed_token: Some(_), .. }),
             "the finalizer must release the previous turn"
         );
-        observed.processed(1, LIMIT).await;
-        cancel_backstop_test_support::set_owner_wake_for_tests(channel, previous);
-
-        source_input_settled(&intake, &original, &heads).await;
-        let sends = fx.rig.sends();
-        let [paste, enter] = &sends[before..] else {
-            panic!("expected one paste and Enter for the two queued originals: {sends:?}");
-        };
-        let text = paste["text"].as_str().unwrap();
-        let first = text.find(INPUT).expect("the held input was pasted");
-        let second = text.find(follower.text.as_str()).expect("the follower was pasted");
-        assert!(first < second);
-        assert_eq!(enter["keys"], json!(["enter"]));
+        assert_eq!(intake.mailbox.has_active_turn().await, Ok(false));
     });
 }
 
@@ -569,7 +521,7 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
             .expect("this attempt's actual inflight row");
         assert_eq!(row.user_msg_id, original.message_id);
         assert_eq!(row.turn_nonce.as_deref(), token.turn_nonce());
-        unknown_source(&started);
+        hide_bound_source(&started);
         release.send(()).unwrap();
         let held = next_handoff_pass(&mut passes)
             .await

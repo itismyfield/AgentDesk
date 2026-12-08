@@ -125,7 +125,7 @@ impl Context {
         valid
     }
 
-    fn cleared(&self) -> bool {
+    pub(in crate::services::claude_tui::host_input::busy) fn cleared(&self) -> bool {
         crate::services::claude::herdr_turn::awaited_clear(self.channel, &self.logical, &self.nonce)
             .is_some()
     }

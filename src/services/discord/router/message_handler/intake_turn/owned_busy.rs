@@ -9,20 +9,11 @@ pub(super) use missing_watch::guard as watch_guard;
 #[path = "owned_busy/dead_bound.rs"]
 pub(in crate::services::discord) mod dead_bound;
 
-const SOURCE_HELD: &str = "busy_source_unavailable";
+const SOURCE_HELD: &str = "busy_target_identity_unavailable";
 
 enum HoldKind {
-    Observe,
     Readiness,
     Identity,
-}
-
-fn source_hold(state: BusyState) -> HoldKind {
-    if state == BusyState::Held {
-        HoldKind::Readiness
-    } else {
-        HoldKind::Observe
-    }
 }
 
 /// A managed running turn keeps its inflight cursor while hooks move the verified native source.
@@ -45,26 +36,15 @@ pub(super) async fn running(
         host,
         shared.map_or("", |shared| shared.token_hash.as_str()),
     );
-    let state = observation.state();
-    if state == BusyState::Idle && matches!(host, TurnHost::Herdr(_)) {
-        let channel = ChannelId::new(channel);
-        let reason = "turn_completion_pending";
-        decided(channel, "wait", reason, &observation);
-        // The queue-eligible completion event wakes the held front through the owner drive.
-        hold_start(mailbox, channel, front).await;
-        return Err(reason.into());
-    }
-    if state == BusyState::Busy
-        && let Ok(registered) = prepare(
-            mailbox.clone(),
-            provider,
-            origin,
-            host,
-            session,
-            front,
-            observation.clone(),
-        )
-    {
+    if let Ok(registered) = prepare(
+        mailbox.clone(),
+        provider,
+        origin,
+        host,
+        session,
+        front,
+        observation.clone(),
+    ) {
         finish_identity_hold(mailbox, front)
             .await
             .map_err(effect::unsent)?;
@@ -74,7 +54,7 @@ pub(super) async fn running(
     decided(channel, "hold", SOURCE_HELD, &observation);
     if let Some(shared) = shared {
         hold(
-            (shared, source_hold(state)),
+            (shared, HoldKind::Readiness),
             mailbox,
             channel,
             front,
@@ -146,27 +126,19 @@ impl OwnerTurn {
             BusyState::Idle => return Ok((Some(owner), false)),
             _ => {}
         }
-        let registered = if state == BusyState::Held {
-            Err(SOURCE_HELD.into())
-        } else {
-            prepare(
-                owner.mailbox.clone(),
-                provider,
-                owner.origin,
-                &host,
-                session,
-                owner.front(),
-                observation.clone(),
-            )
-        };
+        let registered = prepare(
+            owner.mailbox.clone(),
+            provider,
+            owner.origin,
+            &host,
+            session,
+            owner.front(),
+            observation.clone(),
+        );
         let registered = match registered {
             Ok(registered) => registered,
             Err(error) => {
-                // An unknown turn on a verified source already has a live execution.
-                // Its readiness watch can settle the front without attempting retirement.
-                if observation.held_reason() != Some("jsonl_unknown")
-                    && owner.mailbox.has_active_turn().await == Ok(false)
-                {
+                if owner.mailbox.has_active_turn().await == Ok(false) {
                     return owner
                         .recover_or_discard(
                             shared,
@@ -178,7 +150,7 @@ impl OwnerTurn {
                 }
                 decided(channel, "hold", &error, &observation);
                 hold(
-                    (shared, source_hold(state)),
+                    (shared, HoldKind::Readiness),
                     &owner.mailbox,
                     channel,
                     owner.front(),
@@ -354,7 +326,7 @@ pub(super) fn late(
     );
     match observation.state() {
         BusyState::Legacy | BusyState::Idle => legacy(),
-        BusyState::Busy => {
+        BusyState::Busy | BusyState::Held => {
             let registered = prepare(
                 mailbox.clone(),
                 turn.provider,
@@ -368,10 +340,6 @@ pub(super) fn late(
                 hold_late(turn, mailbox, front, &observation);
             }
             registered
-        }
-        BusyState::Held => {
-            hold_late(turn, mailbox, front, &observation);
-            Err(effect::unsent(SOURCE_HELD.into()))
         }
     }
 }
@@ -390,10 +358,15 @@ fn hold_late(
     let probe = recoverable_probe(turn.host, observation, turn.pool, mailbox, Some(front))
         .map(|probe| unwound(turn.provider.clone(), probe, mailbox.clone(), at));
     let handle = tokio::runtime::Handle::current();
-    let kind = source_hold(observation.state());
     decided(channel, "hold", SOURCE_HELD, observation);
     if let Some(shared) = turn.shared {
-        handle.block_on(hold((shared, kind), mailbox, channel, front, probe));
+        handle.block_on(hold(
+            (shared, HoldKind::Readiness),
+            mailbox,
+            channel,
+            front,
+            probe,
+        ));
     } else {
         handle.block_on(hold_start(mailbox, channel, front));
         if let Some(probe) = probe {

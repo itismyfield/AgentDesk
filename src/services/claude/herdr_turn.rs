@@ -844,7 +844,14 @@ impl HerdrTurnLines {
     }
 
     pub(crate) fn process(&mut self, line: &str, sender: &Sender<StreamMessage>) -> bool {
-        if is_turn_prompt(line) {
+        let json = serde_json::from_str::<serde_json::Value>(line).ok();
+        if json
+            .as_ref()
+            .is_some_and(crate::services::tui_turn_state::claude_sidechain_record)
+        {
+            return false;
+        }
+        if json.as_ref().is_some_and(is_root_prompt) {
             if self.prompt_seen {
                 self.mixed |= self.terminal().is_none();
             } else {
@@ -854,7 +861,7 @@ impl HerdrTurnLines {
                 self.stream.final_result = None;
             }
         } else if !self.prompt_seen {
-            self.mixed |= is_turn_output(line);
+            self.mixed |= json.as_ref().is_some_and(is_root_output);
         }
         process_claude_transcript_line(line, sender, &mut self.stream)
     }
@@ -895,23 +902,28 @@ pub fn herdr_terminal_frame(
 
 /// An assistant or result record: a turn's own output, never metadata.
 fn is_turn_output(line: &str) -> bool {
-    let json = serde_json::from_str::<serde_json::Value>(line).ok();
-    let kind = json.as_ref().and_then(|json| json.get("type")?.as_str());
-    matches!(kind, Some("assistant" | "result"))
+    serde_json::from_str(line).is_ok_and(|json| is_root_output(&json))
+}
+
+fn is_root_output(json: &serde_json::Value) -> bool {
+    !crate::services::tui_turn_state::claude_sidechain_record(json)
+        && matches!(json["type"].as_str(), Some("assistant" | "result"))
 }
 
 /// A user record that is a prompt: text, not a tool result, a meta note, a compact summary or an
 /// interrupt marker.
 fn is_turn_prompt(line: &str) -> bool {
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(line) else {
-        return false;
-    };
-    if json.get("type").and_then(|kind| kind.as_str()) != Some("user")
+    serde_json::from_str(line).is_ok_and(|json| is_root_prompt(&json))
+}
+
+fn is_root_prompt(json: &serde_json::Value) -> bool {
+    if crate::services::tui_turn_state::claude_sidechain_record(json)
+        || json.get("type").and_then(|kind| kind.as_str()) != Some("user")
         || json.get("isMeta").and_then(|meta| meta.as_bool()) == Some(true)
-        || crate::services::tui_prompt_dedupe::is_claude_compact_summary(&json)
+        || crate::services::tui_prompt_dedupe::is_claude_compact_summary(json)
         || crate::services::tui_turn_state::envelope_is_turn_end_terminator(
             &ProviderKind::Claude,
-            &json,
+            json,
         )
     {
         return false;

@@ -449,7 +449,7 @@ pub(in crate::services::discord) async fn hand_busy(
             if effect::surely_unsent(&error) {
                 error
             } else {
-                effect::unsent(format!("busy_source_unavailable: {error}"))
+                effect::unsent(format!("busy_target_identity_unavailable: {error}"))
             }
         })?;
     if owner.phase != target::Phase::Busy {
@@ -460,6 +460,9 @@ pub(in crate::services::discord) async fn hand_busy(
     // The running turn's token learns the attempt before its paste can land a row.
     let active = mailbox.cancel_token().await.ok().flatten();
     if let (Some(active), Some(attempt)) = (active, owner.attempt["nonce"].as_str())
+        && owner.observation.as_ref().is_none_or(|source| {
+            source.state() == crate::services::claude_tui::host_input::busy::BusyState::Busy
+        })
         && active
             .turn_nonce()
             .is_some_and(|nonce| row.turn_nonce.as_deref() == Some(nonce))
@@ -1327,14 +1330,15 @@ fn late_probe(
     owned_busy::unwound(kind, read, mailbox, (channel, nonce))
 }
 
-/// The transcript of a Claude tmux pane whose turn is running now, resolved by the pane's identity.
+/// The bound Claude tmux transcript when the next prompt cannot start on proven idle.
 fn running_transcript(turn: &StreamingTurn<'_>, session: &str) -> Option<String> {
     (*turn.provider == ProviderKind::Claude).then_some(())?;
     let dir = Some(turn.working_dir).filter(|dir| !dir.is_empty());
     let resolve = super::super::tui_followup::claude_followup_transcript;
     let path = resolve(dir, turn.session_id, Some(session))?;
     let state = crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&path);
-    state.is_busy().then(|| path.display().to_string())
+    (state != crate::services::tui_turn_state::TuiTurnState::Idle)
+        .then(|| path.display().to_string())
 }
 
 /// The reader of a busy paste's answer, from the row its attempt takes to that turn's end.

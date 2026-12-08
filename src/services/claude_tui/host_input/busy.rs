@@ -15,6 +15,7 @@ use crate::services::provider::CancelToken;
 use crate::services::session_host::HerdrTarget;
 
 pub type BusyProbe = Box<dyn FnMut() -> Screen + Send>;
+const TARGET_CHANGED: &str = "busy_target_identity_changed";
 
 #[derive(Clone, Copy)]
 pub enum BusyWait {
@@ -256,12 +257,16 @@ impl BusyObservation {
 
     pub fn probe(&self) -> BusyProbe {
         let context = self.context.clone();
-        Box::new(
-            move || match context.as_ref().map(|context| context.read()) {
-                Some(read) if read.state == BusyState::Busy || read.idle_verified => Screen::Ready,
-                _ => Screen::Unknown,
-            },
-        )
+        Box::new(move || {
+            if context
+                .as_ref()
+                .is_some_and(|context| context.bound_source().is_some() || context.cleared())
+            {
+                Screen::Ready
+            } else {
+                Screen::Unknown
+            }
+        })
     }
 
     pub fn prepare_busy(
@@ -307,14 +312,14 @@ impl BusyObservation {
         if request.session != context.logical {
             return false;
         }
-        let read = context.read();
-        matches!(read.state, BusyState::Busy | BusyState::Idle)
-            && read.source.is_some_and(|source| source.id == expected.id)
+        context
+            .bound_source()
+            .is_some_and(|source| source.id == expected.id)
     }
 
-    fn held(&self) -> BusyReport {
+    fn target_changed(&self) -> BusyReport {
         BusyReport::outcome(BusyOutcome::NotSent {
-            reason: "busy_source_unavailable".into(),
+            reason: TARGET_CHANGED.into(),
             wait: BusyWait::Unproven,
             probe: Some(self.probe()),
         })
