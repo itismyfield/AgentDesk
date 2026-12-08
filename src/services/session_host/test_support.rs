@@ -1,7 +1,7 @@
 //! Test-only injected host observations keyed by host kind and session name.
 //! Real probes are time-bounded and flip under load, so a test states the answer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use super::model::{HostKind, HostLiveness, HostPresence, HostSessionRef};
@@ -9,8 +9,8 @@ use super::model::{HostKind, HostLiveness, HostPresence, HostSessionRef};
 type Injected = HashMap<(HostKind, String), HostLiveness>;
 
 static INJECTED_LIVENESS: LazyLock<Mutex<Injected>> = LazyLock::new(Mutex::default);
-static INJECTED_PRESENCE: LazyLock<Mutex<HashMap<(HostKind, String), HostPresence>>> =
-    LazyLock::new(Mutex::default);
+type InjectedPresence = HashMap<(HostKind, String), VecDeque<HostPresence>>;
+static INJECTED_PRESENCE: LazyLock<Mutex<InjectedPresence>> = LazyLock::new(Mutex::default);
 
 fn injected() -> MutexGuard<'static, Injected> {
     INJECTED_LIVENESS
@@ -63,12 +63,15 @@ impl Drop for InjectedLivenessGuard {
 
 /// The injected presence answer for exactly this host kind and name.
 pub(crate) fn injected_presence(session: HostSessionRef<'_>) -> Option<HostPresence> {
-    let injected = INJECTED_PRESENCE
+    let mut injected = INJECTED_PRESENCE
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
-    injected
-        .get(&(session.kind, session.name.to_string()))
-        .copied()
+    let observations = injected.get_mut(&(session.kind, session.name.to_string()))?;
+    if observations.len() > 1 {
+        observations.pop_front()
+    } else {
+        observations.front().copied()
+    }
 }
 
 /// Forces the presence answer for one hosted session until dropped, including on unwind.
@@ -79,11 +82,19 @@ pub struct InjectedPresenceGuard {
 
 impl InjectedPresenceGuard {
     pub fn set(session: HostSessionRef<'_>, presence: HostPresence) -> Self {
+        Self::sequence(session, [presence])
+    }
+
+    /// Returns each answer once, then repeats the last answer until dropped.
+    pub fn sequence(
+        session: HostSessionRef<'_>,
+        presence: impl IntoIterator<Item = HostPresence>,
+    ) -> Self {
         let key = (session.kind, session.name.to_string());
         let mut injected = INJECTED_PRESENCE
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        injected.insert(key.clone(), presence);
+        injected.insert(key.clone(), presence.into_iter().collect());
         Self { key }
     }
 }
