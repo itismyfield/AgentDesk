@@ -421,7 +421,7 @@ fn an_idle_herdr_front_waits_for_queue_eligible_turn_completion_pg() {
                 if heads.lock().unwrap().len() == 2 && path.exists() {
                     Ok(())
                 } else {
-                    Err("the first drain has not pasted and pressed Enter")
+                    Err("the first drain has not pasted and pressed Enter".into())
                 }
             },
             LIMIT,
