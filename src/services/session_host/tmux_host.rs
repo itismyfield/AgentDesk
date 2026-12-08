@@ -112,7 +112,7 @@ impl TmuxHost {
         tmux::has_live_pane(name)
     }
 
-    pub(crate) fn pane_liveness(&self, name: &str) -> tmux::PaneLiveness {
+    pub fn pane_liveness(&self, name: &str) -> tmux::PaneLiveness {
         tmux::pane_liveness(name)
     }
 

@@ -3,7 +3,7 @@ use super::*;
 use crate::services::discord::inflight::GuardedClearOutcome;
 use crate::services::tui_input::human_frame::history::v2::{
     Registry,
-    native::{Disposition, Ticket, control::Intent},
+    native::{Disposition, Outcome, Ticket, control::Intent},
 };
 use crate::services::turn_orchestrator::policy_close::ControlCustody;
 
@@ -39,11 +39,21 @@ impl ControlCustody for Custody {
     }
 
     fn admit(&self, operator: bool) -> Result<(), String> {
+        self.admit_release(operator, None)
+    }
+
+    fn admit_hold_bound(&self, notice_id: uuid::Uuid) -> Result<(), String> {
+        self.admit_release(true, Some(notice_id))
+    }
+}
+
+impl Custody {
+    fn admit_release(&self, operator: bool, notice_id: Option<uuid::Uuid>) -> Result<(), String> {
         let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
             &ProviderKind::Claude,
             self.key.channel_id.get(),
         )?;
-        self.history.try_native_control(
+        self.history.try_native_control_with_notice(
             &self.namespace,
             &self.ticket,
             if operator {
@@ -54,6 +64,7 @@ impl ControlCustody for Custody {
             row.map(serde_json::to_value)
                 .transpose()
                 .map_err(|e| e.to_string())?,
+            notice_id,
         )
     }
 }
@@ -173,11 +184,12 @@ impl NativePrepared {
         {
             return Err("native control proof invalid".into());
         }
-        history.try_native_control(
+        history.try_native_control_with_notice(
             &self.namespace,
             &ticket,
             intent.disposition.clone(),
             intent.row.clone(),
+            intent.hold_bound_notice,
         )?;
         let slot = shared.mailbox(self.key.channel_id).snapshot().await;
         if slot
@@ -232,6 +244,7 @@ impl NativePrepared {
                 wake = false;
             }
         }
+        publish_hold_bound_notice(&intent.namespace, outcome)?;
         history.try_ack_native_cleanup(&self.namespace, &ticket, outcome)?;
         let record = history.try_native_boot_record(&self.namespace, &ticket)?;
         let root = crate::services::discord::runtime_store::runtime_root()
@@ -240,6 +253,30 @@ impl NativePrepared {
             .await?;
         Ok(Some(wake))
     }
+}
+
+pub(in crate::services::discord::turn_finalizer) fn publish_hold_bound_notice(
+    namespace: &str,
+    outcome: &Outcome,
+) -> Result<(), String> {
+    if outcome.disposition == Disposition::OperatorReleased
+        && let Some(id) = outcome
+            .extra
+            .get("control_proof")
+            .and_then(|proof| proof.get("hold_bound_notice"))
+    {
+        let id = serde_json::from_value(id.clone()).map_err(|error| error.to_string())?;
+        let token_hash = namespace
+            .strip_prefix("claude/")
+            .filter(|token| {
+                std::path::Path::new(token).file_name() == Some(std::ffi::OsStr::new(token))
+            })
+            .ok_or("invalid native hold-bound notice namespace")?;
+        crate::services::discord::queue_io::retained_notice::confirm_native_hold_bound(
+            token_hash, id,
+        )?;
+    }
+    Ok(())
 }
 
 pub async fn reconcile(entry: &mut LedgerEntry, shared: &Arc<SharedData>) {

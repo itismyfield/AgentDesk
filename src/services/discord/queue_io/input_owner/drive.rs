@@ -86,6 +86,19 @@ pub(super) fn wall_ms(channel: u64) -> u64 {
     chrono::Utc::now().timestamp_millis().max(0) as u64
 }
 
+/// The runtime's hold check, connected by the intake owner.
+pub struct HoldBoundHooks {
+    pub sync_front: fn(u64, &ChannelMailboxHandle, Option<&Front>),
+    pub due: fn(&Drive) -> Option<Instant>,
+    pub check: fn(Arc<Drive>) -> Pin<Box<dyn Future<Output = ()> + Send>>,
+}
+
+static HOLD_BOUND: OnceLock<HoldBoundHooks> = OnceLock::new();
+
+pub fn install_hold_bound(hooks: HoldBoundHooks) {
+    HOLD_BOUND.get_or_init(|| hooks);
+}
+
 #[derive(Default)]
 struct Lane {
     request: Mutex<Option<Request>>,
@@ -240,6 +253,7 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
     let mut next_pass = None;
     let mut deadline_retry: Option<(u64, Instant)> = None;
     let mut armed_during_pass = false;
+    let mut bound_check = None;
 
     loop {
         let request = {
@@ -261,6 +275,9 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             if let Some(work) = pass {
                 work.await;
             }
+            if let Some(check) = bound_check {
+                check.await;
+            }
             return;
         };
         if pass.is_none() {
@@ -276,7 +293,11 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
         let notices = staged(&drive) && drive.notice.is_some();
         let mut state = super::recovery::drive_state(&drive.mailbox, notices).await;
         let source = state.as_ref().map(|state| state.source);
+        let hooks = HOLD_BOUND.get();
         if source.is_none() {
+            if let Some(hooks) = hooks {
+                (hooks.sync_front)(drive.channel, &drive.mailbox, None);
+            }
             use super::held_watch::{self, Verdict};
             let expired = if let Some((message, generation)) = recheck.source {
                 held_watch::readiness_refused(&drive, message, Some(generation)).await
@@ -318,11 +339,14 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
         }
         if pass.is_none() {
             if source.is_none() {
-                return;
+                if bound_check.is_none() {
+                    return;
+                }
+            } else {
+                recheck.at.get_or_insert_with(|| {
+                    Instant::now() + Duration::from_secs(RECHECK_SECONDS[recheck.step])
+                });
             }
-            recheck.at.get_or_insert_with(|| {
-                Instant::now() + Duration::from_secs(RECHECK_SECONDS[recheck.step])
-            });
         }
 
         let warn = state.as_ref().and_then(|state| {
@@ -352,7 +376,13 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
                 .filter(|(previous, _)| *previous == ms)
                 .map_or(at, |(_, retry)| at.max(retry))
         });
-        let next_timer = [due, recheck.at, warn].into_iter().flatten().min();
+        let bound_due = hooks
+            .filter(|_| source.is_some() && bound_check.is_none())
+            .and_then(|hooks| (hooks.due)(&drive));
+        let next_timer = [due, recheck.at, warn, bound_due]
+            .into_iter()
+            .flatten()
+            .min();
         tokio::select! {
             biased;
             _ = drive.mailbox.recovery_done().wait_for_retirement() => {}
@@ -368,6 +398,14 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
                 lane.passing.store(false, Ordering::Relaxed);
             }
             _ = async {
+                match bound_check.as_mut() {
+                    Some(check) => check.await,
+                    None => pending().await,
+                }
+            } => {
+                bound_check = None;
+            }
+            _ = async {
                 match next_timer {
                     Some(at) => sleep_until(at).await,
                     None => pending().await,
@@ -379,6 +417,8 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
                     if deadline_retry.is_none() {
                         next_pass = next_pass.max(Some(Pass::Due));
                     }
+                } else if let Some(hooks) = hooks.filter(|_| bound_due == next_timer) {
+                    bound_check = Some((hooks.check)(drive.clone()));
                 } else if recheck.at == next_timer {
                     recheck.step = (recheck.step + 1).min(RECHECK_SECONDS.len() - 1);
                     next_pass = next_pass.max(Some(Pass::Recheck));
@@ -533,14 +573,18 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
     // The staged pre-key hold policy times a front's wait from its grant; off, no clock is read.
     let episode = staged(drive).then(|| wall_ms(drive.channel));
     let recheck = pass == Pass::Recheck;
+    let (channel, mailbox) = (drive.channel, drive.mailbox.clone());
     let granted = drive
         .mailbox
         .v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
+            let front = owner.front();
+            if let Some(hooks) = HOLD_BOUND.get() {
+                (hooks.sync_front)(channel, &mailbox, front.as_ref());
+            }
             if (stalled || recheck) && owner.front_outstanding() {
                 return Ok(None);
             }
-            let front = owner.front();
             // A front in an armed retry wait waits for its due or a read of its cause.
             if let Some(front) = &front
                 && ((recheck && owner.retry_waiting_for_recheck(front))
