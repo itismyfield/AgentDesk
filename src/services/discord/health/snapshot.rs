@@ -5,8 +5,6 @@ use serde::Serialize;
 // file — a registered `shrink` giant (#5447) — does not grow to carry it. The
 // gate here replaces the per-item `#[cfg(unix)]` the four moved items carried.
 #[cfg(unix)]
-mod idle_relay_votes;
-#[cfg(unix)]
 mod relay_probe;
 // The per-channel assembly lives in a child so this registered giant does not grow.
 pub(super) mod health_observation;
@@ -21,7 +19,7 @@ use super::reachability::composite::{
 #[cfg(unix)]
 use super::reachability::verdict::ReachabilityVerdict;
 use super::redaction;
-use super::session_enrichment::{HealthSnapshotOptions, SessionEnrichment};
+use super::session_enrichment::SessionEnrichment;
 use super::transcript_binding_stall::{self, resolve_bound_selector};
 use super::unpaired_active_token::{self, RelayHealthBuildInput, build_relay_health_snapshot};
 use super::{BotTokenReloadScopes, HealthRegistry, bot_token_reload_scopes};
@@ -229,9 +227,6 @@ pub struct DiscordHealthSnapshot {
     expired_relay_ledgers: Vec<String>,
     /// Quiescent channels whose relay verdict is still never observed.
     idle_unobserved_relays: Vec<String>,
-    #[cfg(unix)]
-    #[serde(skip)]
-    pending_idle_relay_votes: Vec<idle_relay_votes::PendingIdleRelayVote>,
     /// Providers whose latest restart-marking pass left rows unmarked; beside `degraded_reasons`,
     /// never inside it, because marking runs during every deploy.
     restart_marking_short_passes: Vec<discord::inflight::ShortPass>,
@@ -246,28 +241,6 @@ pub struct DiscordHealthSnapshot {
 impl DiscordHealthSnapshot {
     pub fn status(&self) -> HealthStatus {
         self.status
-    }
-
-    #[cfg(unix)]
-    fn withdraw_idle_relay_vote(&mut self, provider: &str, channel: ChannelId) -> bool {
-        let vote = format!("relay_verdict_unknown_{provider}_{channel}");
-        let Some(index) = self
-            .degraded_reasons
-            .iter()
-            .position(|reason| *reason == vote)
-        else {
-            return false;
-        };
-        self.idle_unobserved_relays
-            .push(self.degraded_reasons.remove(index));
-        if let Some(entry) = self
-            .mailboxes
-            .iter_mut()
-            .find(|entry| entry.provider == provider && entry.channel_id == channel.get())
-        {
-            entry.reachability.health_polarity_abstained = true;
-        }
-        true
     }
 }
 
@@ -761,23 +734,19 @@ fn thread_pair(shared: &SharedData, channel_id: ChannelId) -> (Option<u64>, Opti
 
 /// Build the detailed health check snapshot for authenticated/local diagnostics.
 pub async fn build_health_snapshot(registry: &HealthRegistry) -> DiscordHealthSnapshot {
-    build_health_snapshot_with_options(registry, HealthSnapshotOptions::new(true)).await
+    build_health_snapshot_inner(registry, true).await
 }
 
 /// Build the public health check snapshot without the detail-only payload.
 pub async fn build_public_health_snapshot(registry: &HealthRegistry) -> DiscordHealthSnapshot {
-    build_health_snapshot_with_options(registry, HealthSnapshotOptions::new(false)).await
+    build_health_snapshot_inner(registry, false).await
 }
 
-pub(super) async fn build_health_snapshot_with_options(
+async fn build_health_snapshot_inner(
     registry: &HealthRegistry,
-    options: HealthSnapshotOptions,
+    include_mailbox_details: bool,
 ) -> DiscordHealthSnapshot {
     let deadline = health_observation::snapshot_deadline();
-    let HealthSnapshotOptions {
-        include_mailbox_details,
-        mut tmux,
-    } = options;
     let uptime_secs = registry.started_at.elapsed().as_secs();
     let version = env!("CARGO_PKG_VERSION");
 
@@ -791,8 +760,6 @@ pub(super) async fn build_health_snapshot_with_options(
     // operator needs to see the set growing.
     #[cfg_attr(not(unix), allow(unused_mut))]
     let (mut expired_relay_ledgers, mut idle_unobserved_relays) = (Vec::new(), Vec::new());
-    #[cfg(unix)]
-    let mut pending_idle_relay_votes = Vec::new();
     let mut status = HealthStatus::Healthy;
     let mut fully_recovered = !providers.is_empty();
     let mut deferred_hooks = 0usize;
@@ -850,7 +817,6 @@ pub(super) async fn build_health_snapshot_with_options(
                 deadline,
             },
             observed_mailboxes,
-            &mut tmux,
             health_observation::Sinks {
                 #[cfg(unix)]
                 e2e_cells: &mut e2e_cells,
@@ -859,7 +825,6 @@ pub(super) async fn build_health_snapshot_with_options(
                     degraded_reasons: &mut degraded_reasons,
                     expired_relay_ledgers: &mut expired_relay_ledgers,
                     idle_unobserved_relays: &mut idle_unobserved_relays,
-                    pending_idle_relay_votes: &mut pending_idle_relay_votes,
                     status: &mut status,
                 },
                 mailbox_entries: &mut mailbox_entries,
@@ -936,11 +901,9 @@ pub(super) async fn build_health_snapshot_with_options(
         e2e_cells,
         expired_relay_ledgers,
         idle_unobserved_relays,
-        #[cfg(unix)]
-        pending_idle_relay_votes,
         restart_marking_short_passes: discord::inflight::short_passes(),
         providers: provider_entries,
-        mailboxes: tmux.with_process_presence(mailbox_entries).await,
+        mailboxes: mailbox_entries,
         mailbox_observation_failures: read_failures,
     }
 }
@@ -1062,7 +1025,7 @@ mod tests {
     // tree, so they are gated with the seam they exercise. `HealthStatus` rides
     // the same gate because those tests are its only readers here.
     #[cfg(unix)]
-    use super::{HealthStatus, detail_executor_witness};
+    use super::HealthStatus;
     #[cfg(unix)]
     use crate::config::RelayVerdictSource;
     use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -1080,8 +1043,6 @@ mod tests {
     use crate::services::discord::health::reachability::verdict::{
         ReachabilityUnknownReason, ReachabilityVerdict,
     };
-    #[cfg(unix)]
-    use crate::services::discord::health::session_enrichment::ExecutorWitness;
     use crate::services::discord::inflight::InflightTurnState;
     use crate::services::discord::relay_health::RelayActiveTurn;
     use crate::services::provider::{CancelToken, ProviderKind};
@@ -1188,112 +1149,6 @@ mod tests {
         });
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn owner_only_channels_keep_voting_until_absence_and_idleness_are_confirmed() {
-        use std::time::Duration;
-
-        use super::super::session_enrichment::TmuxObservationBudget;
-        use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
-        use crate::services::platform::tmux::SessionPresence::{Missing, Present, ProbeFailed};
-        use tokio::time::Instant;
-
-        #[derive(Debug, PartialEq, Eq)]
-        enum Recheck {
-            Unchanged,
-            NewTurn,
-            NewOwner,
-            HerdrOwner,
-            DeadlineElapsed,
-        }
-        use Recheck::*;
-
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let _source = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime")
-            .block_on(async {
-                for (presence, recheck, abstains) in [
-                    (Missing, Unchanged, true),
-                    (Present, Unchanged, false),
-                    (ProbeFailed, Unchanged, false),
-                    (Missing, NewTurn, false),
-                    (Missing, NewOwner, false),
-                    (Missing, HerdrOwner, false),
-                    (Missing, DeadlineElapsed, false),
-                ] {
-                    let registry = HealthRegistry::new();
-                    let shared = crate::services::discord::make_shared_data_for_tests();
-                    registry.register("claude".into(), shared.clone()).await;
-                    let channel =
-                        ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
-                    let owner = format!("AgentDesk-claude-owner-only-{channel}");
-                    shared.mailboxes.handle(channel);
-                    assert!(
-                        shared
-                            .tmux_watchers
-                            .retain_owner_during_session_rebind(&owner, channel)
-                    );
-                    if recheck == HerdrOwner {
-                        let marker: std::path::PathBuf =
-                            crate::services::tmux_common::session_temp_path(&owner, "host_kind")
-                                .into();
-                        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
-                        std::fs::write(marker, "herdr").unwrap();
-                    }
-
-                    let options = super::HealthSnapshotOptions {
-                        include_mailbox_details: true,
-                        tmux: TmuxObservationBudget::answering(presence),
-                    };
-                    let mut snapshot =
-                        super::build_health_snapshot_with_options(&registry, options).await;
-                    let vote = format!("relay_verdict_unknown_claude_{channel}");
-                    assert!(snapshot.degraded_reasons.contains(&vote));
-                    let mut deadline = Instant::now() + Duration::from_secs(2);
-                    match recheck {
-                        NewTurn => drop(nameless_turn(&shared, channel).await),
-                        NewOwner => {
-                            assert!(shared.tmux_watchers.retain_owner_during_session_rebind(
-                                &format!("{owner}-new"),
-                                channel,
-                            ))
-                        }
-                        DeadlineElapsed => deadline = Instant::now(),
-                        Unchanged | HerdrOwner => {}
-                    }
-                    snapshot.settle_idle_relay_votes(deadline).await;
-                    let detail = serde_json::to_value(snapshot).unwrap();
-                    let reason = serde_json::json!(vote);
-                    assert_eq!(
-                        detail["degraded_reasons"]
-                            .as_array()
-                            .unwrap()
-                            .contains(&reason),
-                        !abstains,
-                        "{presence:?} {recheck:?}"
-                    );
-                    assert_eq!(
-                        detail["idle_unobserved_relays"]
-                            .as_array()
-                            .unwrap()
-                            .contains(&reason),
-                        abstains,
-                        "{detail}"
-                    );
-                    assert_eq!(
-                        detail["mailboxes"][0]["reachability"]["health_polarity_abstained"],
-                        abstains,
-                        "{detail}"
-                    );
-                }
-            });
-    }
-
-    /// O posts an owned channel's body, so no Legacy receipt covers it: the composed verdict stays
-    /// published there but must not degrade health. A channel released to Legacy keeps it.
     #[cfg(unix)]
     #[test]
     fn an_o_owned_channel_keeps_the_legacy_relay_verdict_off_health() {
@@ -1535,115 +1390,6 @@ mod tests {
         assert_eq!(shadow_status, HealthStatus::Healthy);
     }
 
-    /// #5942 r2 (P1-4) / r4 (P2-2): the two health paths' probe contract, both
-    /// halves, with the divergences ENUMERATED rather than promised.
-    ///
-    /// The AGREEMENT half is the one the TTL depends on — neither path may
-    /// manufacture an `Absent` out of a probe that did not answer, because
-    /// `Absent` is the only value that expires a ledger. That agreement holds
-    /// INSIDE the probe, which is what the name says.
-    ///
-    /// r3's version of this doc claimed "if someone adds a THIRD divergence it
-    /// fails too". That was false, and r4's review found the third divergence
-    /// already present: a BLANK session name. `tmux::session_presence` rejects
-    /// it as `ProbeFailed` (`platform/tmux.rs`'s `is_blank_session_name` guard)
-    /// and so the aggregate reads `Unwitnessed`, while `tmux::pane_liveness`
-    /// rejects the same name as `DeadOrAbsent`, which reaches
-    /// `detail_executor_witness` as `Some(false)` and reads `Absent`. It is
-    /// asserted below instead of denied, and a FOURTH divergence still would
-    /// not fail this test — no enumeration of examples can prove exhaustion, so
-    /// the doc no longer claims it does.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn the_two_health_paths_agree_inside_the_probe_and_diverge_on_the_wedge_the_budget_and_the_blank_name()
-     {
-        use crate::services::discord::health::session_enrichment::TmuxObservationBudget;
-        use crate::services::discord::health::session_enrichment::witness_tmux_session_within;
-        use crate::services::platform::tmux::SessionPresence;
-
-        // Agreement: a probe that could not answer withholds the witness on
-        // both paths, so neither can expire a ledger on a broken tmux.
-        let mut budget = TmuxObservationBudget::answering(SessionPresence::ProbeFailed);
-        assert_eq!(
-            witness_tmux_session_within(Some("wedged"), &mut budget).await,
-            ExecutorWitness::Unwitnessed,
-            "aggregate path must withhold on a probe fault"
-        );
-        assert_eq!(
-            // `PaneLiveness::ProbeError` reaches this function as `None` with a
-            // session name present.
-            detail_executor_witness(None, Some("wedged")),
-            ExecutorWitness::Unwitnessed,
-            "detail path must withhold on a probe fault"
-        );
-
-        // Agreement: a clean negative is a positive absence on both.
-        let mut budget = TmuxObservationBudget::answering(SessionPresence::Missing);
-        assert_eq!(
-            witness_tmux_session_within(Some("gone"), &mut budget).await,
-            ExecutorWitness::Absent
-        );
-        assert_eq!(
-            detail_executor_witness(Some(false), Some("gone")),
-            ExecutorWitness::Absent
-        );
-
-        // Agreement: no tmux binding at all is an absence, not a fault.
-        assert_eq!(detail_executor_witness(None, None), ExecutorWitness::Absent);
-
-        // Divergence 1: the dead-pane wedge. `session_presence` says the session
-        // is there; `pane_liveness` says nothing is running in it.
-        let mut budget = TmuxObservationBudget::answering(SessionPresence::Present);
-        assert_eq!(
-            witness_tmux_session_within(Some("wedge"), &mut budget).await,
-            ExecutorWitness::Present,
-            "the aggregate path asks whether the SESSION exists"
-        );
-        assert_eq!(
-            detail_executor_witness(Some(false), Some("wedge")),
-            ExecutorWitness::Absent,
-            "the detail path asks whether a PANE is live"
-        );
-
-        // Divergence 2 (r3, P2-7): the shared probe budget. Only the aggregate
-        // path is charged against it (#5736 keeps detail-only work off it), so
-        // an exhausted budget withholds the aggregate witness while the detail
-        // one answers normally. The r2 test name promised agreement on "probe
-        // faults" and this case is why that promise had to be narrowed to what
-        // the assertions above actually cover: they agree on faults INSIDE the
-        // probe, not on the budget that decides whether a probe runs.
-        let mut budget = TmuxObservationBudget::exhausted();
-        assert_eq!(
-            witness_tmux_session_within(Some("named"), &mut budget).await,
-            ExecutorWitness::Unwitnessed
-        );
-        assert_eq!(
-            detail_executor_witness(Some(true), Some("named")),
-            ExecutorWitness::Present,
-            "the detail path is not charged against the shared budget"
-        );
-
-        // Divergence 3 (r4, P2-2): a BLANK session name. Both probes reject it
-        // before they reach tmux, and they disagree about what the rejection
-        // MEANS: `session_presence` calls it a probe fault, `pane_liveness`
-        // calls it a clean negative. The aggregate therefore refuses to expire
-        // and the detail would. It costs nothing today — the detail path
-        // publishes no expiry, only the warrant abstention — but r3's doc
-        // asserted this case could not exist, so it is asserted here instead.
-        let mut budget = TmuxObservationBudget::answering(SessionPresence::ProbeFailed);
-        assert_eq!(
-            witness_tmux_session_within(Some("   "), &mut budget).await,
-            ExecutorWitness::Unwitnessed,
-            "the aggregate path reads a blank name as a probe fault"
-        );
-        assert_eq!(
-            // `PaneLiveness::DeadOrAbsent` reaches this function as `Some(false)`.
-            detail_executor_witness(Some(false), Some("   ")),
-            ExecutorWitness::Absent,
-            "the detail path reads the same blank name as a clean negative"
-        );
-    }
-
     /// #5942 r4 (P1-2): the SERIALIZER keeps the key on both snapshot builds.
     ///
     /// r2 titled this "actually on the wire" and said an external monitor
@@ -1770,207 +1516,6 @@ mod tests {
             relay_active_turn_from_inflight(true, Some(&state)),
             RelayActiveTurn::None,
             "restart recovery can resurrect a cancel token for the stale row, but not the lost bridge tail"
-        );
-    }
-
-    /// #5071 relay-tail S2 (r4 review): the tail term's polarity as the LIVE
-    /// health path answers it, read off the surface that path publishes.
-    ///
-    /// The r3 review measured the r2 version of this test evaluating a COPY of
-    /// the call site's conjunction, so reverting the call site alone to the
-    /// pre-S2 `unread_bytes.unwrap_or(0) == 0` fold left it green. This one
-    /// calls `build_health_snapshot` and reads `reachability` off the mailbox
-    /// entry, which is where `pane_idle_confirmed` becomes observable from
-    /// outside the per-channel loop: it is `observe_relay_verdict`'s third alive
-    /// witness, and with a bootstrapped ledger holding no obligation and a
-    /// transcript no longer than that ledger's `last_observed_len`,
-    /// `transcript_liveness`'s `alive` IS that term — so `reachable` versus
-    /// `incarnation_not_alive_no_obligations` on the published surface reports
-    /// the conjunction rather than restating it.
-    ///
-    /// Both channels build the shape the S2 split is about and that a rowless
-    /// fixture cannot: a row IS present, so `bridge_inflight_present` is set,
-    /// while `active_turn` still reads `None` (#3631 rebind-origin without a
-    /// cancel token). They differ in whether that row carries an `output_path`
-    /// for the tail measurement to land on — the first entry of the
-    /// `seed_runtime` absence enumerated on `idle_witness_tail_is_not_waiting`.
-    /// That also moves the descriptive divergence operand (`SameFile` versus
-    /// `NoRowCoordinate`), and neither of those two produces an unknown reason,
-    /// so the verdict this reads apart is still the alive question alone.
-    #[cfg(unix)]
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn call_site_withholds_the_pane_idle_witness_for_an_unmeasured_tail() {
-        use crate::services::discord::health::reachability::discovery::TranscriptFileId;
-        use crate::services::discord::health::reachability::ledger::{
-            LedgerIncarnation, bootstrap_ledger_at, ledger_path,
-        };
-
-        fn live_watcher_handle(
-            tmux_session_name: &str,
-            output_path: &str,
-        ) -> crate::services::discord::TmuxWatcherHandle {
-            crate::services::discord::TmuxWatcherHandle {
-                tmux_session_name: tmux_session_name.to_string(),
-                output_path: output_path.to_string(),
-                paused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                resume_offset: Arc::new(std::sync::Mutex::new(None)),
-                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                pause_epoch: Arc::new(AtomicU64::new(0)),
-                turn_delivered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                last_heartbeat_ts_ms: Arc::new(std::sync::atomic::AtomicI64::new(
-                    crate::services::discord::tmux_watcher_now_ms(),
-                )),
-            }
-        }
-
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-        let tmp = tempfile::tempdir().expect("temp runtime root");
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-        if !crate::services::platform::tmux::is_available() {
-            eprintln!("skipping #5071 S2 call-site witness: tmux unavailable");
-            return;
-        }
-
-        let provider = ProviderKind::Codex;
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let registry = HealthRegistry::new();
-        registry
-            .register(provider.as_str().to_string(), shared.clone())
-            .await;
-
-        let mut fixtures = Vec::new();
-        for (label, row_carries_output_path) in
-            [("measured drained tail", true), ("unmeasured tail", false)]
-        {
-            let channel =
-                ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
-            // The witness's FIRST conjunct is a real live pane, so this fixture
-            // owns one instead of granting the term.
-            let tmux_session = format!(
-                "AgentDesk-codex-s2r4-{}-{}",
-                std::process::id(),
-                channel.get()
-            );
-            let _ = crate::services::platform::tmux::kill_session(
-                &tmux_session,
-                "#5071 S2 call-site fixture reset",
-            );
-            assert!(
-                crate::services::platform::tmux::create_session(&tmux_session, None, "sleep 60")
-                    .expect("start tmux fixture")
-                    .status
-                    .success(),
-                "{label}: the pane-idle witness needs a live pane to be about"
-            );
-
-            // The transcript the live watcher tails, which is the one
-            // `transcript_liveness` stats. Empty, so its EOF cannot exceed the
-            // ledger's `last_observed_len` and the growth half of the alive
-            // question answers `false` — leaving `pane_idle_confirmed` as the
-            // only thing that can still make the incarnation read alive.
-            let transcript = tmp.path().join(format!("s2-r4-{}.jsonl", channel.get()));
-            std::fs::write(&transcript, b"").expect("write transcript fixture");
-            let transcript = transcript.to_str().expect("utf8 path").to_string();
-            shared
-                .tmux_watchers
-                .insert(channel, live_watcher_handle(&tmux_session, &transcript));
-
-            let mut row = InflightTurnState::new(
-                provider.clone(),
-                channel.get(),
-                None,
-                5_071_000_000_002_000,
-                5_071_000_000_002_001,
-                5_071_000_000_002_002,
-                "s2 call-site fixture".to_string(),
-                None,
-                Some(tmux_session.clone()),
-                row_carries_output_path.then(|| transcript.clone()),
-                None,
-                0,
-            );
-            // #3631: a rebind-origin row with no cancel token is idle. That is
-            // how `active_turn` is `None` while a row is present here.
-            row.rebind_origin = true;
-            crate::services::discord::inflight::save_inflight_state(&row)
-                .expect("persist row fixture");
-
-            // A mailbox with no cancel token: what puts the channel into
-            // `provider_probe`'s snapshots, so the per-channel loop runs for it,
-            // without giving the row an active turn.
-            shared.mailboxes.handle(channel);
-
-            // No obligation and `last_observed_len == 0`: the sweep holds
-            // nothing, so `classify_reachability` decides on `alive` alone.
-            bootstrap_ledger_at(
-                &ledger_path(&provider, channel.get()).expect("ledger path"),
-                LedgerIncarnation::new(
-                    tmux_session.clone(),
-                    0,
-                    None,
-                    TranscriptFileId { dev: 0, ino: 0 },
-                ),
-                0,
-            )
-            .expect("bootstrap ledger fixture");
-
-            fixtures.push((label, channel, tmux_session, row_carries_output_path));
-        }
-
-        let health = build_health_snapshot(&registry).await;
-
-        let mut published = Vec::new();
-        for (label, channel, _, row_carries_output_path) in &fixtures {
-            let entry = health
-                .mailboxes
-                .iter()
-                .find(|entry| entry.channel_id == channel.get())
-                .unwrap_or_else(|| panic!("{label}: the fixture channel must reach the snapshot"));
-            assert!(
-                entry.tmux_present && entry.relay_health.tmux_alive == Some(true),
-                "{label}: the fixture pane must be the one the snapshot probed"
-            );
-            assert!(
-                entry.relay_health.bridge_inflight_present,
-                "{label}: the fixture row must be the one the snapshot observed"
-            );
-            assert_eq!(
-                entry.relay_health.active_turn,
-                RelayActiveTurn::None,
-                "{label}: a rebind-origin row without a cancel token must read idle"
-            );
-            assert_eq!(
-                entry.relay_health.unread_bytes,
-                row_carries_output_path.then_some(0),
-                "{label}: enrichment must derive the tail reading this case is about"
-            );
-            published.push((
-                *label,
-                entry.reachability.verdict,
-                entry.reachability.reason,
-            ));
-        }
-
-        for (_, _, tmux_session, _) in &fixtures {
-            let _ = crate::services::platform::tmux::kill_session(
-                tmux_session,
-                "#5071 S2 call-site fixture teardown",
-            );
-        }
-
-        assert_eq!(
-            published,
-            vec![
-                ("measured drained tail", "reachable", None),
-                (
-                    "unmeasured tail",
-                    "unknown",
-                    Some("incarnation_not_alive_no_obligations")
-                ),
-            ],
-            "the live path's witness must survive a measured-empty tail and be withheld for an unmeasured one"
         );
     }
 

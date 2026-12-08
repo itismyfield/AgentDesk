@@ -20,7 +20,6 @@ use crate::services::agents::turn_active_sessions::active_sessions_json;
 use crate::services::session_activity::SessionActivityResolver;
 use crate::utils::api::clamp_api_limit;
 
-const TURN_CAPTURE_SCROLLBACK_LINES: i32 = -80;
 const TURN_CAPTURE_TAIL_LINES: usize = 60;
 const TURN_OUTPUT_MAX_CHARS: usize = 4000;
 
@@ -360,7 +359,7 @@ pub async fn load_agent_turn_status_pg(
     let session_resolve = classify_started.elapsed().saturating_sub(host_check);
     let response_started = Instant::now();
     let session = sessions.get(selected.unwrap_or(0)).cloned();
-    let mut status = build_agent_turn_status(agent_id, session).await;
+    let mut status = build_agent_turn_status(agent_id, session);
     status["active_sessions"] = active_sessions_json(&sessions);
     tracing::debug!(
         agent_id,
@@ -377,10 +376,7 @@ pub async fn load_agent_turn_status_pg(
     Ok((status, bindings))
 }
 
-async fn build_agent_turn_status(
-    agent_id: &str,
-    session: Option<AgentTurnSession>,
-) -> serde_json::Value {
+fn build_agent_turn_status(agent_id: &str, session: Option<AgentTurnSession>) -> serde_json::Value {
     let Some(session) = session else {
         return json!({
             "agent_id": agent_id,
@@ -433,23 +429,12 @@ async fn build_agent_turn_status(
         .as_ref()
         .and_then(|snapshot| snapshot.started_at.clone())
         .or(session.created_at.clone());
-    // A session the host check refuses is never captured by its tmux name.
     let host_unsupported = session.host_unsupported.clone();
-    let captured_name = tmux_name.as_ref().filter(|_| host_unsupported.is_none());
-    let (recent_output, recent_output_source) = if let Some(tmux_name) = captured_name {
-        let tmux_name = tmux_name.clone();
-        match tokio::task::spawn_blocking(move || capture_recent_tmux_output(&tmux_name)).await {
-            Ok(Some(output)) => (Some(output), "tmux"),
-            _ => match inflight.as_ref().and_then(inflight_recent_output) {
-                Some(output) => (Some(output), "inflight"),
-                None => (None, "none"),
-            },
-        }
+    let recent_output = inflight.as_ref().and_then(inflight_recent_output);
+    let recent_output_source = if recent_output.is_some() {
+        "inflight"
     } else {
-        match inflight.as_ref().and_then(inflight_recent_output) {
-            Some(output) => (Some(output), "inflight"),
-            None => (None, "none"),
-        }
+        "none"
     };
     let tool_events = collect_turn_tool_events(recent_output.as_deref(), inflight.as_ref());
     let tool_count = tool_events
@@ -676,12 +661,6 @@ pub fn sanitize_status_line(text: &str) -> Option<String> {
     let sanitized = sanitize_sensitive_text(stripped.trim());
     let normalized = sanitized.trim();
     (!normalized.is_empty()).then(|| normalized.to_string())
-}
-
-pub fn capture_recent_tmux_output(tmux_name: &str) -> Option<String> {
-    let capture =
-        crate::services::platform::tmux::capture_pane(tmux_name, TURN_CAPTURE_SCROLLBACK_LINES)?;
-    normalize_recent_output(&capture)
 }
 
 pub fn load_inflight_snapshot(
