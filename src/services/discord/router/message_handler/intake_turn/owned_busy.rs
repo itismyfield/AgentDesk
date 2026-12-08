@@ -16,6 +16,15 @@ enum HoldKind {
     Identity,
 }
 
+fn held_source(observation: &BusyObservation) -> String {
+    let reason = match observation.held_reason() {
+        Some("output_not_ready") => "output_not_ready".into(),
+        Some(reason) => format!("{SOURCE_HELD}: {reason}"),
+        None => SOURCE_HELD.into(),
+    };
+    effect::unsent(reason)
+}
+
 /// A managed running turn keeps its inflight cursor while hooks move the verified native source.
 pub(super) async fn running(
     shared: Option<&Shared>,
@@ -55,7 +64,7 @@ pub(super) async fn running(
             Err(error) => error,
         }
     } else {
-        effect::unsent(observation.held_reason().unwrap_or(SOURCE_HELD).into())
+        held_source(&observation)
     };
     let channel = ChannelId::new(channel);
     decided(channel, "hold", &error, &observation);
@@ -134,9 +143,7 @@ impl OwnerTurn {
             _ => {}
         }
         let registered = if state == BusyState::Held {
-            Err(effect::unsent(
-                observation.held_reason().unwrap_or(SOURCE_HELD).into(),
-            ))
+            Err(held_source(&observation))
         } else {
             prepare(
                 owner.mailbox.clone(),
@@ -344,7 +351,7 @@ pub(super) fn late(
     match observation.state() {
         BusyState::Legacy | BusyState::Idle => legacy(),
         BusyState::Held => {
-            let reason = effect::unsent(observation.held_reason().unwrap_or(SOURCE_HELD).into());
+            let reason = held_source(&observation);
             hold_late(turn, mailbox, front, &observation, &reason);
             Err(reason)
         }

@@ -57,7 +57,9 @@ impl Adapter {
         let capture = self.target.capture_ansi(-80);
         if capture.is_none()
             && !self.observation.as_ref().is_some_and(|read| {
-                read.state() == BusyState::Idle && self.target.execution_alive()
+                read.state() == BusyState::Idle
+                    && self.target.present()
+                    && self.target.execution_alive()
             })
         {
             return Err(BusyReport::not_sent(

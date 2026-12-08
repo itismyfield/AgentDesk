@@ -2,7 +2,8 @@ use super::*;
 
 impl Context {
     pub(in crate::services::claude_tui::host_input::busy) fn read(&self) -> Reading {
-        if !self.target.execution_alive() {
+        // The recorded process can still be alive after Herdr drops its pane.
+        if !self.target.present() || !self.target.execution_alive() {
             return Reading::held(HeldReason::ExecutionDead);
         }
         if self.cleared() || self.idle_ready() {
