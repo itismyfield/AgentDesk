@@ -432,6 +432,99 @@ fn an_idle_herdr_front_waits_for_queue_eligible_turn_completion_pg() {
     });
 }
 
+#[test]
+fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
+    use discord::queue_io::{self, cancel_backstop_test_support};
+    use discord::turn_finalizer::{FinalizeContext, FinalizeOutcome, TerminalEvent, TurnKey};
+
+    let fx = Fixture::new("background-task-queue", None);
+    let (_, started) = reconnect::launch(&fx, &Arc::new(Launcher::default()));
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let intake = Intake::with_parked_writer(&fx, &started);
+    let channel = ChannelId::new(CHANNEL);
+    intake.runtime.block_on(async {
+        let observed = cancel_backstop_test_support::KickoffCompletion::install(channel);
+        queue_io::spawn_turn_completion_idle_queue_listener(
+            intake.shared.clone(),
+            ProviderKind::Claude,
+        );
+        observed.listener_ready(LIMIT).await;
+        intake.install_holder(&fx, &started).await;
+        let session = &started.session;
+        append(&started.path, &[
+            json!({"type":"user","uuid":uuid(),"sessionId":session,"message":{"role":"user","content":"launch an agent"}}),
+            json!({"type":"assistant","uuid":uuid(),"sessionId":session,"apiBlockIndex":0,"message":{
+                "id":"launch","role":"assistant","stop_reason":"tool_use","content":[
+                    {"type":"tool_use","id":"task","name":"Task","input":{"run_in_background":true}}
+                ]}}),
+            json!({"type":"user","uuid":uuid(),"sessionId":session,"message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"task","content":"launched"}
+            ]},"toolUseResult":{"status":"async_launched","isAsync":true,"agentId":"child"}}),
+            json!({"type":"assistant","uuid":uuid(),"sessionId":session,"apiBlockIndex":0,"message":{
+                "id":"answer","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}),
+            json!({"type":"system","subtype":"turn_duration","durationMs":1,"sessionId":session}),
+        ]);
+        let before = fx.rig.sends().len();
+        let heads = write_on_enter(&fx, &intake, session, &started.path, false);
+        let original = queued(&intake).await;
+        let (drive, _, mut passes) = actual_drive(&intake);
+        wake(drive.clone());
+        assert_eq!(
+            next_handoff_pass(&mut passes).await,
+            Some(Err("turn_completion_pending".into()))
+        );
+
+        append(&started.path, &[
+            json!({"type":"assistant","uuid":uuid(),"sessionId":session,"isSidechain":true,"agentId":"child",
+                "message":{"role":"assistant","content":[{"type":"tool_use","id":"child-read","name":"Read"}]}}),
+        ]);
+        let follower = PendingQueueItem {
+            message_id: MESSAGE + 1,
+            source_message_ids: vec![MESSAGE + 1],
+            text: "follow up after the held front".into(),
+            ..original.clone()
+        };
+        assert!(matches!(
+            admit(&intake.mailbox, &follower, AdmissionTicket::new()).await,
+            OwnerAdmission::Accepted(_)
+        ));
+        let queued = state(&intake).await;
+        assert_eq!(queued["items"][0]["message_id"], MESSAGE);
+        assert_eq!(queued["items"][1]["message_id"], follower.message_id);
+        assert!(heads.lock().unwrap().is_empty());
+
+        let previous = cancel_backstop_test_support::set_owner_wake_for_tests(
+            channel,
+            Some(Arc::new(move || wake(drive.clone()))),
+        );
+        let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).unwrap();
+        let key = TurnKey::new(channel, row.user_msg_id, row.born_generation)
+            .with_episode_nonce(row.turn_nonce.as_deref());
+        let result = intake.shared.turn_finalizer.submit_terminal(
+            key,
+            ProviderKind::Claude,
+            TerminalEvent::Complete,
+            FinalizeContext { clear_inflight: true, ..FinalizeContext::bridge() },
+            intake.shared.clone(),
+        ).await;
+        assert!(matches!(result, FinalizeOutcome::Finalized { removed_token: Some(_), .. }), "{result:?}");
+        observed.processed(1, LIMIT).await;
+        cancel_backstop_test_support::set_owner_wake_for_tests(channel, previous);
+
+        source_input_settled(&intake, &original, &heads).await;
+        let sends = fx.rig.sends();
+        let [paste, enter] = &sends[before..] else {
+            panic!("expected one paste and Enter for the two queued originals: {sends:?}");
+        };
+        let text = paste["text"].as_str().unwrap();
+        let first = text.find(INPUT).expect("the held input was pasted");
+        let second = text.find(follower.text.as_str()).expect("the follower was pasted");
+        assert!(first < second);
+        assert_eq!(enter["keys"], json!(["enter"]));
+    });
+}
+
 impl Drop for WatchPassObserver {
     fn drop(&mut self) {
         dispatch::OwnerTurn::set_drive_pass_observer(CHANNEL, None);
