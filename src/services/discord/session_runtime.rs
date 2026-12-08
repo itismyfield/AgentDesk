@@ -16,7 +16,8 @@ pub(in crate::services::discord) use self::channel_routing::resolve_rebind_threa
 pub use self::channel_routing::{
     RuntimeChannelBindingStatus, checked_thread_parent, known_thread_parent,
     provider_handles_channel, resolve_channel_category, resolve_channel_name,
-    resolve_is_dm_channel, resolve_runtime_channel_binding_status, resolve_thread_parent,
+    resolve_is_dm_channel, resolve_queued_channel_binding_status,
+    resolve_runtime_channel_binding_status, resolve_thread_parent,
     resolve_thread_parent_and_record, synthetic_thread_channel_name, validate_live_channel_routing,
     validate_live_channel_routing_with_dm_hint, validate_rest_channel_routing,
     validate_rest_channel_routing_with_parent,

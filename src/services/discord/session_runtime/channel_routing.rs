@@ -216,6 +216,24 @@ pub async fn resolve_runtime_channel_binding_status(
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> RuntimeChannelBindingStatus {
+    resolve_channel_binding_status(http, provider, channel_id, true).await
+}
+
+/// An explicit binding can restore queued work before Discord is reachable.
+pub async fn resolve_queued_channel_binding_status(
+    http: &Arc<serenity::Http>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+) -> RuntimeChannelBindingStatus {
+    resolve_channel_binding_status(http, provider, channel_id, false).await
+}
+
+async fn resolve_channel_binding_status(
+    http: &Arc<serenity::Http>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    check_registered_thread_parent: bool,
+) -> RuntimeChannelBindingStatus {
     use RuntimeChannelBindingStatus::{Owned, Unknown, Unowned};
 
     let bindings = settings::list_registered_channel_bindings();
@@ -245,6 +263,11 @@ pub async fn resolve_runtime_channel_binding_status(
         return configured(ChannelId::new(parent));
     }
 
+    let direct = configured(channel_id);
+    if direct == Owned && !check_registered_thread_parent {
+        return Owned;
+    }
+
     match channel_id.to_channel(http).await {
         Ok(serenity::Channel::Private(_)) => Owned,
         Ok(serenity::Channel::Guild(channel)) if is_actual_thread_kind(channel.kind) => {
@@ -253,9 +276,9 @@ pub async fn resolve_runtime_channel_binding_status(
                 configured(parent)
             })
         }
-        Ok(serenity::Channel::Guild(_)) => configured(channel_id),
+        Ok(serenity::Channel::Guild(_)) => direct,
         Ok(_) => Unowned,
-        Err(_) if configured(channel_id) == Owned => Owned,
+        Err(_) if direct == Owned => Owned,
         Err(_) => Unknown,
     }
 }
