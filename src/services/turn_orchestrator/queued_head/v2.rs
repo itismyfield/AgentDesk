@@ -680,6 +680,11 @@ impl Owner {
         self.front_grant.is_some() || self.front_claim.is_some()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn last_grant_number_for_test(&self) -> u64 {
+        self.grant_number
+    }
+
     /// Withdraws that right; only taking or replacing the queue front itself does.
     fn revoke_front(&mut self) {
         (self.front_grant, self.front_claim) = (None, None);

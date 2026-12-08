@@ -1852,7 +1852,12 @@ async fn a_boot_recovery_hands_the_kept_front_to_the_owner_drive() {
     recover(&shared, channel).await;
     assert!(wakes(channel) > before, "recovery did not wake the drive");
     let mailbox = shared.mailbox(channel);
-    let granted = || mailbox.v2_request(|s| Ok(s.as_ref().is_some_and(|o| o.front_outstanding())));
+    let granted = || {
+        mailbox.v2_request(|s| {
+            Ok(s.as_ref()
+                .is_some_and(|o| o.last_grant_number_for_test() != 0))
+        })
+    };
     let sample = async || {
         let handed = granted().await.unwrap();
         handed.then_some(()).ok_or_else(|| "front pending".into())

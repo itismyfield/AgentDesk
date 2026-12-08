@@ -152,6 +152,8 @@ fn request(drive: Arc<Drive>, wake: bool) {
             }
             active.drive = drive;
             active.arm = false;
+        } else if wake && !lane.passing.load(Ordering::Relaxed) {
+            active.drive = drive;
         }
         active.wake |= wake;
         active.arm |= !wake;
@@ -173,7 +175,7 @@ async fn run(lane: Arc<Lane>) {
         let drive = lane.request().as_ref().unwrap().drive.clone();
         run_actor(&lane, drive.clone()).await;
         lane.passing.store(false, Ordering::Relaxed);
-        super::held_watch::discard_except(&drive, None);
+        super::held_watch::discard_inactive(&drive);
         hold_once::record(drive.channel, None);
         let mut slot = lane.request();
         let request = slot.as_ref().unwrap();
@@ -232,7 +234,7 @@ impl Recheck {
     }
 }
 
-async fn run_actor(lane: &Lane, drive: Arc<Drive>) {
+async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
     let mut recheck = Recheck::default();
     let mut held: Option<Held> = None;
     let mut pass: Option<RunningPass> = None;
@@ -249,18 +251,22 @@ async fn run_actor(lane: &Lane, drive: Arc<Drive>) {
             .then(|| {
                 request.changed = false;
                 (
+                    request.drive.clone(),
                     std::mem::take(&mut request.wake),
                     std::mem::take(&mut request.arm),
                 )
             })
         };
-        let Some((wake, arm)) = request else {
+        let Some((latest, wake, arm)) = request else {
             super::held_watch::discard_except(&drive, None);
             if let Some(work) = pass {
                 work.await;
             }
             return;
         };
+        if pass.is_none() {
+            drive = latest;
+        }
         armed_during_pass |= arm;
         if wake {
             recheck.step = 0;

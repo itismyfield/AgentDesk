@@ -254,10 +254,25 @@ async fn a_schedule_coalesced_while_the_owner_check_answers_wakes_the_owner_once
         1,
         "the owner check answered once unowned"
     );
-    assert!(
-        granted(&shared.mailbox(channel)).await,
-        "the coalesced schedule woke the owner"
-    );
+    let mailbox = shared.mailbox(channel);
+    crate::test_support::wait::poll_within(
+        async || {
+            let granted = mailbox
+                .v2_request(|slot| {
+                    Ok(slot
+                        .as_ref()
+                        .is_some_and(|owner| owner.last_grant_number_for_test() != 0))
+                })
+                .await?;
+            granted
+                .then_some(())
+                .ok_or_else(|| "no grant issued".into())
+        },
+        std::time::Duration::from_secs(5),
+        "the coalesced schedule woke the owner",
+    )
+    .await
+    .unwrap();
     let wakes = cancel_backstop_test_support::owner_wakes(channel);
     assert_eq!(wakes, 1, "one schedule is one actual owner wake");
     assert!(

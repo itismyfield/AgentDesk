@@ -191,6 +191,20 @@ fn next_generation() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+// A live watch still gets its final observation when the front has left.
+pub(super) fn discard_inactive(drive: &Drive) {
+    let mut all = watches();
+    if all.get(&drive.channel).is_some_and(|watch| {
+        watch.runner.is_none()
+            && watch
+                .actor
+                .as_ref()
+                .is_none_or(|actor| actor.same_actor(&drive.mailbox))
+    }) {
+        all.remove(&drive.channel);
+    }
+}
+
 pub(super) fn discard_except(drive: &Drive, message: Option<u64>) {
     let mut all = watches();
     if all.get(&drive.channel).is_some_and(|watch| {
