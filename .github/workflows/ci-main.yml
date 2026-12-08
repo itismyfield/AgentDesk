@@ -708,12 +708,14 @@ jobs:
         run: bash scripts/ci/runner-memory.sh end
       - name: Upload giant-file progress evidence
         if: always()
+        timeout-minutes: 10
         uses: actions/upload-artifact@v4
         with:
           path: target/giant-file-progress/evidence.json
 
       - name: Upload maintainability audit artifact
         if: always()
+        timeout-minutes: 10
         uses: actions/upload-artifact@v4
         with:
           name: maintainability-audit-main
