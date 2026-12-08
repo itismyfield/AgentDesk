@@ -2,6 +2,7 @@ import { Component, type ErrorInfo, type ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
 import { Desc, KitCard, Well } from "../components/common/KitPrimitives";
 import { Button } from "../kit/free/button-clean";
+import { cancelRouteRetry, enterRouteBoundary, leaveRouteBoundary, retryFailedRoutes } from "./staleChunkReload";
 
 interface RouteErrorBoundaryProps {
   resetKey: string;
@@ -16,15 +17,26 @@ interface RouteErrorBoundaryState {
 
 export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, RouteErrorBoundaryState> {
   state: RouteErrorBoundaryState = { error: null };
+  private endRetry: (() => void) | null = null;
 
   static getDerivedStateFromError(error: unknown): RouteErrorBoundaryState {
     return { error: error instanceof Error ? error : new Error(String(error)) };
   }
 
   componentDidUpdate(prevProps: RouteErrorBoundaryProps) {
-    if (this.state.error && prevProps.resetKey !== this.props.resetKey) {
-      this.setState({ error: null });
-    }
+    this.endRetry?.();
+    this.endRetry = null;
+    if (prevProps.resetKey === this.props.resetKey) return;
+    cancelRouteRetry();
+    if (this.state.error) this.setState({ error: null });
+  }
+
+  componentDidMount() {
+    enterRouteBoundary();
+  }
+
+  componentWillUnmount() {
+    leaveRouteBoundary();
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
@@ -32,6 +44,7 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
   }
 
   private handleRetry = () => {
+    this.endRetry = retryFailedRoutes();
     this.setState({ error: null });
   };
 
