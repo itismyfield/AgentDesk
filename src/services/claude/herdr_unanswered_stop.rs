@@ -205,7 +205,7 @@ fn starts_turn(line: &str) -> bool {
 }
 
 /// A Claude transcript's turn state, read as idle while a settled stop is its last turn.
-pub fn turn_state_or(
+pub fn or_idle(
     path: &std::path::Path,
     read: fn(&std::path::Path) -> crate::services::tui_turn_state::TuiTurnState,
 ) -> crate::services::tui_turn_state::TuiTurnState {
