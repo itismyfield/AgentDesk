@@ -154,6 +154,15 @@ async fn one_drive_per_channel_hands_each_front_on_once_in_order() {
 
 #[tokio::test(start_paused = true)]
 async fn cancelling_the_last_held_front_stops_its_watch_until_new_input() {
+    check_cancelled_hold_watch(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_the_last_held_front_stops_its_watch_during_settlement() {
+    check_cancelled_hold_watch(true).await;
+}
+
+async fn check_cancelled_hold_watch(block_settlement: bool) {
     use crate::services::claude_tui::busy_inject::Screen;
     use crate::services::discord::queue_io::input_owner::held_watch;
     use crate::services::provider::ProviderKind;
@@ -163,7 +172,11 @@ async fn cancelling_the_last_held_front_stops_its_watch_until_new_input() {
 
     let _root = TestRuntimeRootGuard::with_isolated_config();
     let registry = ChannelMailboxRegistry::default();
-    let channel = 7_272_798;
+    let channel = if block_settlement {
+        7_272_788
+    } else {
+        7_272_798
+    };
     let mailbox = await_within(owner(&registry, channel, 1), WAIT_CAP).await;
     let probes = Arc::new(AtomicUsize::new(0));
     let attempts = Arc::new(Mutex::new(Vec::new()));
@@ -186,13 +199,20 @@ async fn cancelling_the_last_held_front_stops_its_watch_until_new_input() {
         Completion::Submitted
     };
     let (settled, mut passes) = tokio::sync::mpsc::unbounded_channel();
+    let barrier = Arc::new(tokio::sync::Notify::new());
+    let first_barrier = Mutex::new(block_settlement.then(|| barrier.clone()));
     let drive = Arc::new(Drive {
         mailbox: mailbox.clone(),
         channel,
         handoff: handoff(mailbox.clone(), channel, |_| Box::pin(async {}), answer),
         settled: Some(Arc::new(move || {
+            let barrier = first_barrier.lock().unwrap().take();
             let _ = settled.send(());
-            Box::pin(async {})
+            Box::pin(async move {
+                if let Some(barrier) = barrier {
+                    await_within(barrier.notified(), Duration::from_secs(30)).await;
+                }
+            })
         })),
         notice: None,
     });
@@ -204,6 +224,30 @@ async fn cancelling_the_last_held_front_stops_its_watch_until_new_input() {
     let cancelled =
         mailbox.cancel_queued_primary_message(MessageId::new(original(channel, 0).message_id), ctx);
     assert!(await_within(cancelled, WAIT_CAP).await.removed.is_some());
+    let before = probes.load(Ordering::Relaxed);
+    if block_settlement {
+        await_within(
+            async {
+                while held_watch::has_watch(channel) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            },
+            Duration::from_secs(1),
+        )
+        .await;
+        assert!(
+            lane(channel).passing.load(Ordering::Relaxed),
+            "settlement is still blocked"
+        );
+        tokio::time::advance(Duration::from_secs(12)).await;
+        assert!(!held_watch::has_watch(channel));
+        assert_eq!(before, probes.load(Ordering::Relaxed));
+        assert!(
+            lane(channel).passing.load(Ordering::Relaxed),
+            "settlement is still blocked"
+        );
+        barrier.notify_one();
+    }
     poll_within(
         async || {
             lane(channel)
