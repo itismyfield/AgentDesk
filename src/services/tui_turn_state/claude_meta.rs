@@ -60,7 +60,7 @@ fn window(
                 .iter()
                 .find(|row| {
                     boundary(row)
-                        || row["type"] == "user"
+                        || (row["type"] == "user" && !claude_sidechain_record(row))
                         || claude_envelope_turn_state(row)
                             .is_some_and(|state| state != TuiTurnState::Unknown)
                 })
@@ -147,6 +147,9 @@ fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool>
         let Ok(record) = serde_json::from_str::<Value>(line) else {
             return Some(false);
         };
+        if claude_sidechain_record(&record) {
+            continue;
+        }
         if let Some(id) = record["sessionId"]
             .as_str()
             .or_else(|| record["session_id"].as_str())
@@ -273,7 +276,9 @@ pub(crate) enum IdleCompaction {
 }
 
 fn boundary(record: &Value) -> bool {
-    record["type"] == "system" && record["subtype"] == "compact_boundary"
+    !claude_sidechain_record(record)
+        && record["type"] == "system"
+        && record["subtype"] == "compact_boundary"
 }
 
 fn user_text(record: &Value) -> &str {
@@ -317,6 +322,9 @@ impl IdleCompaction {
 
     pub(crate) fn step(&mut self, record: &Value) -> CompactionStep {
         use CompactionStep as Step;
+        if claude_sidechain_record(record) {
+            return Step::Outside;
+        }
         let text = user_text(record);
         match self {
             Self::Outside | Self::Quiet { .. } if boundary(record) => {
@@ -378,6 +386,9 @@ impl IdleCompaction {
 }
 
 fn opens_turn(record: &Value) -> bool {
+    if claude_sidechain_record(record) {
+        return false;
+    }
     match record["type"].as_str() {
         Some(
             "assistant" | "progress" | "result" | "permission-mode" | "api-request"

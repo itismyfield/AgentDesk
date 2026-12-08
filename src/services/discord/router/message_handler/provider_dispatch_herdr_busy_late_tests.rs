@@ -55,9 +55,14 @@ fn actual_drive(intake: &Intake) -> (Arc<Drive>, mpsc::UnboundedSender<Pass>, Pa
 }
 
 async fn queued(intake: &Intake) -> PendingQueueItem {
+    queue_person(intake, false).await
+}
+
+async fn queue_person(intake: &Intake, merge_consecutive: bool) -> PendingQueueItem {
     let original = serde_json::from_value(json!({
         "author_id":7, "message_id":MESSAGE, "channel_id":CHANNEL,
-        "source_message_ids":[MESSAGE], "queued_generation":1, "text":INPUT
+        "source_message_ids":[MESSAGE], "queued_generation":1, "text":INPUT,
+        "merge_consecutive":merge_consecutive
     }))
     .unwrap();
     assert!(matches!(
@@ -467,7 +472,7 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
         ]);
         let before = fx.rig.sends().len();
         let heads = write_on_enter(&fx, &intake, session, &started.path, false);
-        let original = queued(&intake).await;
+        let original = queue_person(&intake, true).await;
         let (drive, _, mut passes) = actual_drive(&intake);
         wake(drive.clone());
         assert_eq!(
@@ -487,6 +492,11 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
             admit(&intake.mailbox, &follower, AdmissionTicket::new()).await,
             OwnerAdmission::Accepted(_)
         ));
+        wake(drive.clone());
+        assert_eq!(
+            next_handoff_pass(&mut passes).await,
+            Some(Err("turn_completion_pending".into()))
+        );
         let queued = state(&intake).await;
         assert_eq!(queued["items"][0]["message_id"], MESSAGE);
         assert_eq!(queued["items"][1]["message_id"], follower.message_id);

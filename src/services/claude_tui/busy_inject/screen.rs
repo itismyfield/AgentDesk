@@ -176,10 +176,23 @@ pub(super) fn read(capture: &str) -> Screen {
     let measured = footer(rows[foot].plain.trim_end());
     // A stash marker under the box is in no measured layout, so the row above cannot rule it out.
     let marked = |row: &Row| row.plain.contains('\u{203a}') || row.plain.contains("stash");
+    // The detached-agent footer can occupy the stash row immediately above the composer.
+    let background_footer =
+        crate::services::claude_tui::prompt_readiness::is_claude_tui_background_agent_footer(
+            rows[status].plain.trim_end(),
+        );
+    let stash_above_footer = status
+        .checked_sub(1)
+        .is_some_and(|previous| marked(&rows[previous]));
     Screen {
         composer: composer(&rows[prompt..bottom]),
-        stash: if !measured || statusline.iter().chain(below).any(marked) {
+        stash: if !measured
+            || statusline.iter().chain(below).any(marked)
+            || (background_footer && stash_above_footer)
+        {
             Stash::Unknown
+        } else if background_footer {
+            Stash::AbsentInRecognizedLayout
         } else {
             stash(&rows[status].plain, width)
         },
