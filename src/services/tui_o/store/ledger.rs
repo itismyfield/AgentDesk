@@ -220,6 +220,8 @@ pub enum PieceDisposition {
 thread_local! {
     /// `piece` lookups on this thread, for the retry-selection cost test.
     pub static PIECE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// `UnitKey` copies made to look up a latest piece, for the #8385 hot-path test.
+    static LATEST_KEY_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Replayed ledger. `anchor` moves only on Posted; the first invariant break pauses the channel.
@@ -311,6 +313,8 @@ impl LedgerState {
         unit_key: &UnitKey,
         piece_index: u32,
     ) -> Option<(u64, &PieceRecord)> {
+        #[cfg(test)]
+        LATEST_KEY_CLONES.with(|clones| clones.set(clones.get() + 1));
         let serial = *self.latest.get(&(unit_key.clone(), piece_index))?;
         self.pieces.get(&serial).map(|piece| (serial, piece))
     }
@@ -970,6 +974,80 @@ mod tests {
             ]);
             assert!(state.violation().is_some(), "no violation for {behind}");
         }
+    }
+
+    /// #8385: the writer rescans every piece's exclusion and latest attempt each tick; over a
+    /// large ledger those lookups must copy no key and answer as the replayed history does.
+    #[test]
+    fn i8385_large_ledger_lookups_copy_no_key_and_match_replay() {
+        use LedgerEntry::{Excluded, NotFound, NotSent, Posted, Rejected};
+        let unit = |n: u64| UnitKey {
+            channel_id: 1 + n % 3,
+            provider: ShadowProvider::Codex,
+            native_key: format!("unit-{n}"),
+            kind: [UnitKind::Body, UnitKind::Tool][n as usize % 2],
+        };
+        let (mut entries, mut anchor) = (Vec::new(), 10);
+        let mut latest = HashMap::new();
+        let mut excluded = HashMap::new();
+        for serial in 0..6_000u64 {
+            let mut entry = prepared(serial, anchor);
+            if let LedgerEntry::Prepared { unit_key, .. } = &mut entry {
+                *unit_key = unit(serial % 4_000);
+            }
+            entries.push(entry);
+            latest.insert(unit(serial % 4_000), serial);
+            entries.push(match serial % 4 {
+                0 => {
+                    anchor += 1;
+                    Posted {
+                        serial,
+                        msg_id: anchor,
+                        confirmation: None,
+                    }
+                }
+                1 => Rejected {
+                    serial,
+                    status: 403,
+                },
+                2 => NotFound { serial },
+                _ => NotSent { serial },
+            });
+            if serial % 5 == 0 {
+                let reason = [exclusion_reason::TOOL_CALL_CARD, "turn_summary_open"]
+                    [serial as usize % 2]
+                    .to_owned();
+                excluded.insert(unit(serial % 4_000), reason.clone());
+                entries.push(Excluded {
+                    unit_key: unit(serial % 4_000),
+                    reason,
+                });
+            }
+        }
+        let at = Utc::now();
+        let mut state = LedgerState::starting_at(10);
+        entries.iter().for_each(|entry| state.apply(at, entry.clone()));
+        assert_eq!(state.violation(), None);
+
+        LATEST_KEY_CLONES.with(|clones| clones.set(0));
+        for n in 0..4_100 {
+            let key = unit(n);
+            let serial = state.latest_piece(&key, 0).map(|(serial, piece)| {
+                assert_eq!(piece.unit_key, key);
+                serial
+            });
+            assert_eq!(serial, latest.get(&key).copied(), "{key:?}");
+            assert_eq!(state.latest_piece(&key, 1), None);
+            assert_eq!(state.excluded(&key), excluded.get(&key).map(String::as_str));
+        }
+        assert_eq!(state.blocked(), Some((4_001, 403)));
+        assert_eq!(LATEST_KEY_CLONES.with(std::cell::Cell::get), 0);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger");
+        let bytes: Vec<u8> = entries.iter().flat_map(|e| line(at, e).unwrap()).collect();
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(recover(&path, 10).unwrap(), state, "restart replay is unchanged");
     }
 
     /// A ledger file holding `entries`, and its length then.
