@@ -1121,6 +1121,29 @@ class LimitClampDuplicationCheck(unittest.TestCase):
         self.assertEqual(hits, [])
 
 
+class DiscordChannelStorePathCheck(unittest.TestCase):
+    """#8705: the three per-channel Discord stores share one path layout."""
+
+    def test_channel_store_path_defined_once(self) -> None:
+        discord = REPO_ROOT / "src" / "services" / "discord"
+        definers = sorted(
+            str(path.relative_to(REPO_ROOT))
+            for path in discord.rglob("*.rs")
+            if "fn channel_file_path_in_root(" in path.read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            definers, ["src/services/discord/runtime_store/channel_store_path.rs"]
+        )
+        for store in (
+            "abandon_request_store",
+            "status_panel_orphan_store",
+            "status_panel_singleton_store",
+        ):
+            text = (discord / f"{store}.rs").read_text(encoding="utf-8")
+            self.assertIn("runtime_store::channel_store_path::", text, store)
+            self.assertNotIn("fn provider_dir_in_root(", text, store)
+
+
 class GitSubprocessCheck(unittest.TestCase):
     def test_flags_git_command_outside_services_git(self) -> None:
         body = """
