@@ -19,9 +19,12 @@ const RETIRED_GUARD_KEY: &str = "session_hosts.claude_guard_channels";
 const RETIRED_GUARD_ENV: &str = "AGENTDESK_CLAUDE_SUBMIT_GUARD_CHANNEL_IDS";
 
 pub mod approval_store;
+mod idle_cleanup;
 pub mod migration;
 pub(crate) mod projection;
 mod user_default;
+
+pub use idle_cleanup::{IdleCleanupThreshold, idle_cleanup_threshold};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]

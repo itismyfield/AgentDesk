@@ -364,11 +364,7 @@ pub(crate) async fn run(
     worker_registry.start_after_boot_reconcile()?;
     #[cfg(unix)]
     if let Some(pool) = pg_pool.clone() {
-        crate::services::session_host::idle_workspaces::spawn(
-            pool,
-            crate::config::session_hosts::local_node(),
-            config.session_hosts.herdr.idle_workspace_minutes,
-        );
+        crate::services::session_host::idle_workspaces::spawn_for_boot(pool);
     }
     if modules.dashboard {
         routes::receipt::spawn_token_analytics_cache_prewarm();
