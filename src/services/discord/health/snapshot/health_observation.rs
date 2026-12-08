@@ -216,7 +216,7 @@ pub(super) async fn channel_entries<'s>(
         let counterpart_channel_id = relay_thread_proof.counterpart_channel_id(channel.get());
         let active_turn =
             relay_active_turn_from_inflight(mailbox_has_cancel_token, session.inflight.as_ref());
-        let relay_health = build_relay_health_snapshot(RelayHealthBuildInput {
+        let mut relay_health = build_relay_health_snapshot(RelayHealthBuildInput {
             provider: entry.name.clone(),
             channel_id: channel.get(),
             mailbox_has_cancel_token,
@@ -297,6 +297,29 @@ pub(super) async fn channel_entries<'s>(
             );
             #[cfg(unix)]
             let reachability = relay_verdict.report();
+            // Only a legacy relay-stall candidate needs a live pane observation.
+            let can_be_desynced = session.desynced(true, session.watcher_attached);
+            if can_be_desynced
+                && !binding_stall::o_owns(channel.get())
+                && let Some(name) = relay_health.tmux_session.as_deref()
+                && crate::services::discord::host_liveness::local_tmux(
+                    name,
+                    session.inflight.as_ref(),
+                )
+                && Instant::now() < deadline
+            {
+                relay_health.tmux_alive = timeout_at(
+                    deadline,
+                    SessionEnrichment::probe_tmux_session_alive(Some(name)),
+                )
+                .await
+                .ok()
+                .flatten();
+                relay_health.desynced = session.desynced(
+                    relay_health.tmux_alive == Some(true),
+                    session.watcher_attached,
+                );
+            }
             let relay_stall_state = binding_stall::classify_relay_stall(&relay_health);
             trace_relay_health_classification(&relay_health, relay_stall_state);
             mailbox_entries.push(MailboxHealthSnapshot {
