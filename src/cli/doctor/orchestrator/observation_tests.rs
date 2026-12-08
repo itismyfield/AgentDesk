@@ -734,6 +734,98 @@ async fn doctor_session_lookup_timeout_never_posts_repair() {
     db.drop().await;
 }
 
+#[tokio::test]
+async fn doctor_current_health_detail_reports_stale_inflight_without_repair_pg() {
+    use crate::services::discord::{health::HealthRegistry, inflight};
+    use poise::serenity_prelude::ChannelId;
+    use tower::ServiceExt;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let registry = std::sync::Arc::new(HealthRegistry::new());
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    registry
+        .register("claude".to_string(), shared.clone())
+        .await;
+    let healthy = 6_871_300_101;
+    let stale = 6_871_300_102;
+    shared.mailboxes.handle(ChannelId::new(healthy));
+    shared.mailboxes.handle(ChannelId::new(stale));
+    let row = inflight::InflightTurnState::new(
+        ProviderKind::Claude,
+        stale,
+        None,
+        7,
+        stale + 1,
+        stale + 2,
+        "recover an unfinished turn".into(),
+        None,
+        None,
+        None,
+        None,
+        0,
+    );
+    inflight::save_inflight_state_create_new(&row).unwrap();
+
+    let mut config = crate::config::Config::default();
+    config.policies.hot_reload = false;
+    let events = crate::eventbus::new_broadcast();
+    let app = crate::server::routes::api_router_with_pg(
+        crate::ke_engine_test_host::policy_engine(&config).unwrap(),
+        config,
+        events.clone(),
+        crate::eventbus::spawn_batch_flusher(events),
+        Some(registry),
+        Some(pool.clone()),
+    );
+    let mut request = axum::http::Request::builder()
+        .uri("/health/detail")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    request.extensions_mut().insert(axum::extract::ConnectInfo(
+        "127.0.0.1:8791".parse::<std::net::SocketAddr>().unwrap(),
+    ));
+    let response = app.oneshot(request).await.unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let rows = body["mailboxes"]
+        .as_array()
+        .expect("detail includes mailbox observations");
+    for (channel, inflight) in [(healthy, false), (stale, true)] {
+        let row = rows
+            .iter()
+            .find(|row| row["channel_id"] == json!(channel))
+            .unwrap();
+        assert!(row.get("tmux_present").is_none() && row.get("process_present").is_none());
+        assert_eq!(row["inflight_state_present"], inflight);
+    }
+
+    let findings = mailbox::classify_mailbox_findings(&body);
+    let [finding] = findings.as_slice() else {
+        panic!("expected one stale mailbox: {findings:?}")
+    };
+    assert_eq!(finding.id, "stale_watcher_inflight_without_active_turn");
+    assert_eq!(finding.evidence["mailbox"]["channel_id"], stale);
+    assert!(finding.live_work_present.is_err());
+    assert!(finding.request.is_none());
+
+    let snapshot = snapshot(body);
+    let checks = check_mailbox_consistency(&snapshot);
+    assert_eq!(checks[0].fix_safety, FixSafety::NotFixable);
+    let actions = apply_stale_mailbox_fixes_with_post(
+        &snapshot,
+        &repair_response_options(RunContext::ManualCli),
+        |_, _| panic!("unmeasured Herdr execution must not request repair"),
+    );
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].safety_gate, "measurement_unavailable");
+    pool.close().await;
+    db.drop().await;
+}
+
 /// An unanswered snapshot read withholds the active count as a warning whatever its excess, and
 /// that warning repairs nothing; a complete count's excess and each row's own finding still stand.
 #[test]

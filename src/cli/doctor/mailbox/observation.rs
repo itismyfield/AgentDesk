@@ -24,17 +24,21 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
         }
         return Err(issue);
     }
-    // Current detail snapshots use Herdr diagnostics. This classifier still
-    // accepts liveness evidence from a dcserver that publishes the legacy pair.
-    if snapshot.get("tmux_present").is_none() && snapshot.get("process_present").is_none() {
-        return Ok(None);
-    }
     let cancel = boolean(snapshot, "has_cancel_token")?;
     let queue = count(snapshot, "queue_depth")?;
     let watcher = boolean(snapshot, "watcher_attached")?;
     let inflight = boolean(snapshot, "inflight_state_present")?;
-    let tmux = boolean(snapshot, "tmux_present")?;
-    let process = boolean(snapshot, "process_present")?;
+    // Older servers can still provide the legacy observations. Current detail
+    // responses have no per-mailbox Herdr liveness to authorize a repair.
+    let legacy_host =
+        if snapshot.get("tmux_present").is_some() || snapshot.get("process_present").is_some() {
+            Some((
+                boolean(snapshot, "tmux_present")?,
+                boolean(snapshot, "process_present")?,
+            ))
+        } else {
+            None
+        };
     let dispatch = boolean(snapshot, "active_dispatch_present")?;
     let session_dispatch = match snapshot.get("session_active_dispatch_id") {
         None | Some(Value::Null) => false,
@@ -49,8 +53,18 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
     };
     let active = dispatch || session_dispatch;
     // Queued input can outlive its worker, so queue depth is not evidence of live work.
-    let live = tmux || process || active;
-    let (id, detail) = if cancel && !live {
+    let live = if active {
+        Ok(true)
+    } else if let Some((tmux, process)) = legacy_host {
+        Ok(tmux || process)
+    } else {
+        Err(FieldIssue::new(
+            "herdr_execution_liveness",
+            None,
+            "measured per-mailbox liveness",
+        ))
+    };
+    let (id, detail) = if cancel && live == Ok(false) {
         (
             "mailbox_busy_without_active_turn",
             "mailbox cancel token without live tmux/process/dispatch evidence",
@@ -61,7 +75,7 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
             "inflight watcher state with no watcher attached and an empty queue",
         )
     } else if queue == 0
-        && !tmux
+        && legacy_host.is_some_and(|(tmux, _)| !tmux)
         && !active
         && boolean(snapshot, "session_record_present")?
         && matches!(
@@ -73,7 +87,7 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
             "tmux_missing_with_session_record",
             "a working session record but no live tmux/process evidence",
         )
-    } else if tmux && !watcher && inflight {
+    } else if legacy_host.is_some_and(|(tmux, _)| tmux) && !watcher && inflight {
         (
             "completed_output_not_relayed",
             "a tmux session and stale inflight state but no active watcher",
@@ -84,6 +98,7 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
     let channel_id = read(snapshot, "channel_id", "positive u64", |value| {
         value.as_u64().filter(|id| *id > 0)
     })?;
+    let (tmux, process) = legacy_host.unzip();
     let mut evidence = json!({
         "mailbox": snapshot, "frontier_provenance": frontier_provenance_evidence(snapshot),
         "turn_state_sources": {
@@ -98,15 +113,18 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
         evidence["delivery_completed"] = json!(false);
         evidence["rebind_spawned"] = snapshot["rebind_spawned"].clone();
     }
+    if let Err(issue) = &live {
+        evidence["measurement_issue"] = json!(issue);
+    }
     Ok(Some(MailboxFinding {
         id,
         detail: format!("channel {channel_id} has {detail}"),
         evidence,
-        live_work_present: Ok(live),
-        request: Some(RepairRequest {
+        request: live.is_ok().then_some(RepairRequest {
             channel_id,
             expected_has_cancel_token: cancel,
         }),
+        live_work_present: live,
     }))
 }
 

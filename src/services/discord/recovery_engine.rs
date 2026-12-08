@@ -341,13 +341,22 @@ async fn restart_execution_alive(
     let observed = tokio::task::spawn_blocking(move || {
         let row = typed.then_some(&owned_row);
         if require_live_pane {
-            match host_liveness::observe_liveness(&owned_name, row) {
+            match retry_liveness(|| host_liveness::observe_liveness(&owned_name, row)) {
                 SessionLiveness::Alive => Some(true),
                 SessionLiveness::Missing => Some(false),
                 _ => None,
             }
         } else {
-            match host_liveness::observe_presence(&owned_name, row) {
+            let presence = retry_host_observation(
+                || host_liveness::observe_presence(&owned_name, row),
+                |presence| {
+                    matches!(
+                        presence,
+                        Some(HostPresence::Missing | HostPresence::ProbeFailed)
+                    )
+                },
+            );
+            match presence {
                 Some(HostPresence::Present) => Some(true),
                 Some(HostPresence::Missing) => Some(false),
                 _ => None,
@@ -394,45 +403,30 @@ fn host_aware_restart(provider: &ProviderKind, name: &str) -> bool {
     }
 }
 
-/// Read restored transcripts with the shared host liveness guard and structured readiness.
-fn restored_output_probe(
-    provider: &ProviderKind,
-    row: &inflight::InflightTurnState,
-    name: &str,
-    runtime: RuntimeHandoffKind,
-    output_path: &str,
-) -> crate::services::provider::SessionProbe {
-    let mut probe = crate::services::claude::host_gate::host_poll_probe(
-        None,
-        provider.clone(),
-        Some(runtime),
-        output_path,
-    );
-    let typed = host_aware_restart(provider, name);
-    let row = typed.then(|| row.clone());
-    let name = name.to_owned();
-    probe.is_alive = Box::new(move || {
-        host_liveness::observe_liveness(&name, row.as_ref()) != SessionLiveness::Missing
-    });
-    probe
-}
-
-// Explicit rebind still requires positive liveness before it can claim a watcher.
-fn observe_liveness_with_retry(
-    name: &str,
-) -> crate::services::provider::session_probe::SessionLiveness {
-    use crate::services::discord::host_liveness::observe_liveness;
-    use crate::services::provider::session_probe::SessionLiveness;
-
-    let mut observed = observe_liveness(name, None);
+fn retry_host_observation<T>(mut observe: impl FnMut() -> T, retry: impl Fn(&T) -> bool) -> T {
+    let mut observed = observe();
     for attempt in 1..=2 {
-        if matches!(observed, SessionLiveness::Alive | SessionLiveness::Unknown) {
+        if !retry(&observed) {
             break;
         }
         std::thread::sleep(recovery_retry_backoff(attempt));
-        observed = observe_liveness(name, None);
+        observed = observe();
     }
     observed
+}
+
+fn retry_liveness(observe: impl FnMut() -> SessionLiveness) -> SessionLiveness {
+    retry_host_observation(observe, |liveness| {
+        matches!(
+            liveness,
+            SessionLiveness::Missing | SessionLiveness::ProbeFailed
+        )
+    })
+}
+
+// Explicit rebind still requires positive liveness before it can claim a watcher.
+fn observe_liveness_with_retry(name: &str) -> SessionLiveness {
+    retry_liveness(|| host_liveness::observe_liveness(name, None))
 }
 
 fn recovery_input_fifo_for_runtime(
