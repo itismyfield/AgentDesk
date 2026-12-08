@@ -15,6 +15,7 @@ use crate::services::turn_orchestrator::{ChannelMailboxHandle, RecoveryDoneSigna
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reason {
     hold: Option<Hold>,
+    custody_retry: bool,
     tag: String,
 }
 
@@ -27,8 +28,14 @@ impl Reason {
             .collect();
         Self {
             hold: Hold::from_refusal(error),
+            custody_retry: error == super::ingress::TRANSIENT_HELD,
             tag,
         }
+    }
+
+    /// Transient admission already starts a custody retry on its own clock.
+    pub(super) fn waits_for_custody_retry(&self) -> bool {
+        self.custody_retry
     }
 }
 
