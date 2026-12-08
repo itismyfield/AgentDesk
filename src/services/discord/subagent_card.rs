@@ -80,6 +80,7 @@ enum Event {
         tool: Option<String>,
         agent: Option<String>,
         notice_uuid: Option<String>,
+        native_notice: bool,
         at: DateTime<Utc>,
         success: bool,
         summary: Option<SubagentSummary>,
@@ -142,6 +143,7 @@ fn record_events(row: &Value, at: DateTime<Utc>, events: &mut Vec<Event>) {
                     tool: Some(tool),
                     agent,
                     notice_uuid: None,
+                    native_notice: false,
                     at,
                     success,
                     summary,
@@ -170,8 +172,10 @@ fn record_events(row: &Value, at: DateTime<Utc>, events: &mut Vec<Event>) {
         }
     }
 
+    let origin = &row["origin"]["kind"];
+    let native_notice = row["type"] == "user" && origin == "task-notification";
     let text = match row["type"].as_str() {
-        Some("user") if row["isMeta"] == true => {
+        Some("user") if native_notice || (row["isMeta"] == true && origin != "human") => {
             let content = &row["message"]["content"];
             content
                 .as_str()
@@ -191,7 +195,17 @@ fn record_events(row: &Value, at: DateTime<Utc>, events: &mut Vec<Event>) {
         return;
     };
     let note = tui_task_card::parse_task_notification(text);
+    // Claude reports this intermediate state as completed while the agent waits.
+    let waiting = note.summary.as_deref().is_some_and(|summary| {
+        summary
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase()
+            .ends_with(" is waiting on its own background work")
+    });
     if note.kind() == "subagent"
+        && !waiting
         && let Some(status) = note.status.filter(|s| notification_is_terminal(s))
     {
         events.push(Event::End {
@@ -201,6 +215,7 @@ fn record_events(row: &Value, at: DateTime<Utc>, events: &mut Vec<Event>) {
                 .as_str()
                 .filter(|id| !id.is_empty())
                 .map(str::to_owned),
+            native_notice,
             at,
             success: !notification_is_error(&status),
             summary: Some(SubagentSummary {
@@ -328,6 +343,7 @@ impl Tail {
                 tool,
                 agent,
                 notice_uuid,
+                native_notice,
                 at,
                 success,
                 summary,
@@ -344,12 +360,13 @@ impl Tail {
                 let Some(run) = &child.running else {
                     return Ok(());
                 };
-                // A launch ID or agent-only notice cannot identify a resumed run.
-                // Use its own tool ID or the child rollout observed for that run.
+                // Native notices can omit the tool ID, including after a resume.
+                // Legacy notices still need an exact tool ID after a resume.
                 let exact = tool.as_ref() == Some(&run.tool);
-                let legacy = !run.resumed && tool.is_none() && notice_uuid.is_some();
+                let by_agent =
+                    tool.is_none() && notice_uuid.is_some() && (!run.resumed || native_notice);
                 if at < run.started
-                    || !(exact || legacy)
+                    || !(exact || by_agent)
                     || notice_uuid
                         .as_ref()
                         .is_some_and(|id| self.completed_notice_ids.contains(id))
@@ -462,18 +479,12 @@ impl Agent {
         }
         let channel = target.id();
         let can_connect = matches!(target, serenity::Channel::Guild(c) if matches!(c.kind, ChannelType::Text | ChannelType::News));
-        let components = if can_connect {
-            vec![serenity::CreateActionRow::Buttons(vec![
-                serenity::CreateButton::new(CONNECT).label("스레드 연결"),
-            ])]
-        } else {
-            Vec::new()
-        };
+        // Keep the button hidden until the child transcript can relay to its thread.
         let msg = super::http::send_channel_message_with_components(
             http,
             channel,
             &self.content("진행 중", None),
-            components,
+            Vec::new(),
         )
         .await?;
         if can_connect {
