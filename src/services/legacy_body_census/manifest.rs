@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, sync::LazyLock};
 
 const EMBEDDED: &str = include_str!("../../../scripts/tui_o_body_probes.json");
 
-pub(super) const EXPECTED_PROBE_ROWS: usize = 63;
+pub(super) const EXPECTED_PROBE_ROWS: usize = 64;
 const EXPECTED_TRANSPORT_ROWS: usize = 18;
 
 pub(super) fn snapshot() -> Value {
