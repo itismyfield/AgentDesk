@@ -809,9 +809,8 @@ async fn a_new_herdr_claude_root_is_ready_before_its_first_launch_and_posts_its_
     );
 }
 
-/// After a launch that died before its transcript and a Legacy session
-/// that answered and ended, a restart starts O above both; the next session's `!clear` bind names
-/// the old transcript, which is neither posted again nor halts, and the new answer posts once.
+/// A restart after a transcript-less dead launch and an ended Legacy session starts O above both:
+/// the next `!clear` bind's old transcript neither reposts nor halts, and the new answer posts once.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_herdr_claude_root_restarted_after_ended_legacy_sessions_posts_only_new_output() {
