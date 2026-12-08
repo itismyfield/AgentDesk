@@ -539,6 +539,7 @@ async fn run_tick_with_tools(
             source_stamp: None,
             claude_read: None,
         },
+        streaming_source_matches: true,
         turn_delivered: &delivered_flag,
         host: &HostSnapshot::new(WatchHost::Legacy),
     };

@@ -1,5 +1,22 @@
 use super::*;
 
+pub(super) fn confirmed_tui_source(ctx: &StreamingStatusTickContext<'_>) -> bool {
+    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
+    use crate::services::cluster::stream_relay::SourceFileIdentity;
+    use crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session;
+
+    let read_file = ctx.source_authority.source_file;
+    ctx.streaming_source_matches
+        && read_file != SourceFileIdentity::Unavailable
+        && runtime_binding_for_tmux_session(ctx.tmux_session_name).is_some_and(|binding| {
+            matches!(binding.runtime_kind, ClaudeTui | CodexTui)
+                && (binding.output_path == *ctx.output_path
+                    || binding.relay_output_path() == ctx.output_path.as_str())
+                && std::fs::File::open(ctx.output_path)
+                    .is_ok_and(|file| SourceFileIdentity::from_open_file(&file) == read_file)
+        })
+}
+
 pub(super) fn streaming_source(
     ctx: &StreamingStatusTickContext<'_>,
     pin: Option<&crate::services::discord::inflight::InflightTurnIdentity>,

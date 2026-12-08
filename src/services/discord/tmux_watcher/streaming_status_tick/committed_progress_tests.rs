@@ -83,6 +83,7 @@ async fn run_tick_body(
             source_file: crate::services::cluster::stream_relay::SourceFileIdentity::from_open_file(&std::fs::File::open(&fx.output_path).unwrap()),
             generation_mtime_ns: 1, reset_incarnation: 0, source_stamp: None, claude_read: None,
         },
+        streaming_source_matches: true,
         turn_identity: Some(&fx.identity),
         turn_nonce: fx.nonce.as_deref(),
         turn_delivered: &delivered_flag, host: &HostSnapshot::new(locals.host),

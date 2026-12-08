@@ -755,6 +755,7 @@ async fn collect_turn_stream_body(
                         }),
                         ..source_authority
                     },
+                    streaming_source_matches: streaming_source_matches && !mixed_read_provenance,
                     turn_identity: watcher_turn_identity.as_ref(),
                     turn_nonce: watcher_turn_nonce.as_deref(),
                     turn_delivered: &turn_delivered,
