@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -17,9 +19,10 @@ ROOT = Path(__file__).resolve().parents[1]
 GUARD = ROOT / "scripts/ci/list_merge_guard.py"
 EXPECTED = "docs/statecharts/expected.tsv"
 REASONS = "scripts/ci/test-removal-justifications.txt"
+RELOCATIONS = "scripts/ci/rust_test_relocations.txt"
 EXTRA_SEEDS = {
     "scripts/ci/source_text_guard_allowlist.txt": "# Source guards\n# Crate and test\ncrate a::test | lexer | needed\n",
-    "scripts/ci/rust_test_relocations.txt": "# Relocations\ncrate src/old.rs a::test crate src/new.rs b::test\n",
+    RELOCATIONS: "# Relocations\ncrate src/old.rs a::test crate src/new.rs b::test\n",
     "scripts/ci/test_wait_allowlist.txt": "# Waits\nsrc/a.rs\n",
 }
 FILES = (EXPECTED, REASONS, *EXTRA_SEEDS)
@@ -43,7 +46,7 @@ def install_guard(repo):
     scripts = repo.root / "scripts/ci"
     scripts.mkdir(exist_ok=True, parents=True)
     for name in ("list_merge_guard.py", "list_merge.py", "statecharts_tlc.py", "rust_test_sources.py",
-                 "source_guard_rows.py", "nextest_removal.py", "merge_candidate.py"):
+                 "rust_test_relocations.py", "source_guard_rows.py", "nextest_removal.py", "merge_candidate.py"):
         source = ROOT / "scripts/ci" / name
         if source.exists():
             shutil.copyfile(source, scripts / name)
@@ -242,6 +245,58 @@ class UnionMergeGuardTest(unittest.TestCase):
         normalized = self.repo.guard("--normalize")
         self.assertEqual(normalized.returncode, 0, normalized.stdout + normalized.stderr)
         self.assertEqual(forward, {path: (self.repo.root / path).read_bytes() for path in FILES})
+
+    def test_relocation_records_survive_independent_branch_merges(self):
+        repo = self.repo
+        repo.write("Cargo.toml", '[package]\nname = "crate"\n')
+        repo.write("src/lib.rs", "mod left;\nmod right;\n")
+        test = "#[test]\nfn moved() {}\n"
+        changes, pairs = [], []
+        for side in ("left", "right"):
+            before, after = f"{side}::old::moved", f"{side}::new::moved"
+            old_file, new_file = f"src/{side}/old.rs", f"src/{side}/new.rs"
+            repo.write(f"src/{side}/mod.rs", "mod old;\n")
+            repo.write(old_file, test)
+            key = hashlib.sha256(f"crate {before}".encode()).hexdigest()
+            changes.append({f"src/{side}/mod.rs": "mod new;\n", old_file: "", new_file: test,
+                            f"scripts/ci/rust_test_relocations/{key}.txt":
+                                f"crate {old_file} {before} crate {new_file} {after}\n"})
+            pairs.append([["crate", before], ["crate", after]])
+        repo.base = repo.commit("tests before relocation")
+        repo.merge(*changes)
+        self.assertEqual(repo.merged.returncode, 0, repo.merged.stderr)
+        tree = repo.git("merge-tree", "--write-tree", repo.ours, repo.theirs).stdout.strip()
+        self.assertEqual(tree, repo.git("rev-parse", "HEAD^{tree}").stdout.strip())
+        for args in ((), ("--result", tree)):
+            guarded = repo.guard(*args)
+            self.assertEqual(guarded.returncode, 0, guarded.stderr)
+
+        baseline = tempfile.TemporaryDirectory(prefix="relocations-base-")
+        self.addCleanup(baseline.cleanup)
+        base = Path(baseline.name) / "checkout"
+        repo.git("worktree", "add", "--detach", str(base), repo.base)
+        output = Path(baseline.name) / "losses.json"
+        command = [sys.executable, str(ROOT / "scripts/ci/rust_test_sources.py"), "--repo-root", str(repo.root),
+                   "removed", "--base-root", str(base), "--json-out", str(output)]
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(output.read_text())["relocated"],
+                         {platform: pairs for platform in ("linux", "macos", "windows")}, result.stdout)
+
+        record, row = next((path, row) for path, row in changes[0].items() if path.endswith(".txt"))
+        repo.write(record, row.replace("src/left/new.rs", "src/left/wrong.rs"))
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(output.read_text())["removed"]["linux"], ["left::old::moved"])
+        self.assert_rejected("merged rows differ")
+        (repo.root / record).unlink()
+        self.assert_rejected("missing keys")
+
+        repo.write(record, row)
+        repo.write(RELOCATIONS, SEED[RELOCATIONS] + row)
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("a test ID appears in more than one row", result.stderr)
 
 
 class RequiredListGuardWiringTest(unittest.TestCase):

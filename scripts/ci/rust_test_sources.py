@@ -26,7 +26,6 @@ import subprocess
 import sys
 import tomllib
 
-
 TEST_ATTRS = {("test",), ("tokio", "test"), ("async_std", "test"), ("actix_rt", "test")}
 # Rust `target_os` value per supported CI platform.
 PLATFORMS = {"linux": "linux", "macos": "macos", "windows": "windows"}
@@ -43,7 +42,6 @@ BOUNDED_CALLS = {"timeout", "timeout_at", "join_within", "recv_within", "await_w
 UNBOUNDED_WAITS = {"join": "thread join", "recv": "channel recv"}
 WAIT_HELPER = "src/test_support/wait.rs"
 WAIT_ALLOWLIST = "scripts/ci/test_wait_allowlist.txt"
-RELOCATIONS = "scripts/ci/rust_test_relocations.txt"
 # sha256 of the approved first allowlist (sorted rows, one per line): a base without the file accepts only it.
 INITIAL_ALLOWLIST_SHA256 = "e4dc90257fd137fc9c276e2385d5288073dd9b1350fb187e9657d26f60e7c09d"
 WAIT_CALL = re.compile(r"\b(?:join|recv)\b")
@@ -794,21 +792,11 @@ def _declarations(repo_root, libraries, same_binary=False):
 
 def explicit_relocations(head_root):
     """RELOCATIONS rows as ((binary, file, ID) before, (binary, file, ID) after)."""
-    path = head_root / RELOCATIONS
-    return parse_relocations(path.read_text("utf-8") if path.is_file() else "")
-
-
-def parse_relocations(text):
-    rows = []
-    for number, line in enumerate(text.splitlines(), 1):
-        words = line.split("#", 1)[0].split()
-        if words and len(words) != 6:
-            raise ValueError(f"{RELOCATIONS}:{number}: expected 6 fields, found {len(words)}")
-        if words:
-            rows.append((tuple(words[:3]), tuple(words[3:])))
-    if len({before[0::2] for before, _ in rows}) != len(rows) or len({after[0::2] for _, after in rows}) != len(rows):
-        raise ValueError(f"{RELOCATIONS}: a test ID appears in more than one row")
-    return rows
+    if __package__:
+        from .rust_test_relocations import read_relocations
+    else:
+        from rust_test_relocations import read_relocations
+    return read_relocations(head_root)
 
 
 def _explicit_moves(head_root, base_libs, head_libs):

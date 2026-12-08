@@ -1240,7 +1240,8 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
         import subprocess
         self.sp = subprocess
         self.repo = self.dir / "repo"
-        for rel in ("scripts/ci/nextest_ci.py", "scripts/ci/nextest_required.py", "scripts/ci/rust_test_sources.py",
+        for rel in ("scripts/ci/nextest_ci.py", "scripts/ci/nextest_required.py",
+                    "scripts/ci/rust_test_sources.py", "scripts/ci/rust_test_relocations.py",
                     "scripts/ci/nextest_removal.py", "scripts/ci/pr_nextest.py", "scripts/ci/nextest_archives.py",
                     "scripts/ci/nextest-base-diff.sh", ".config/nextest.toml",
                     "scripts/ci/nextest-native.sh", "scripts/ci/pg_test_classifier.py", "scripts/ci/nextest-retry-policy.toml"):
@@ -2199,7 +2200,7 @@ class RustSources(unittest.TestCase):
             (base / rel).parent.mkdir(parents=True, exist_ok=True)
             (base / rel).write_text(text)
         row = "x src/krx.rs krx::moved x src/host/t.rs host::t::moved\n"
-        rows = self.root / rts.RELOCATIONS
+        rows = self.root / "scripts/ci/rust_test_relocations.txt"
         rows.parent.mkdir(parents=True, exist_ok=True)
         cases = {"listed": (row, test), "unlisted": ("", test), "deleted": (row, ""),
                  "ignored": (row, "#[ignore]\n" + test), "wrong file": (row.replace("host/t.rs", "host/u.rs"), test)}
