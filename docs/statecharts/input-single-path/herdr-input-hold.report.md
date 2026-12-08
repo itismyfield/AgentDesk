@@ -357,35 +357,41 @@ stateDiagram-v2
 
 `transcript` 정책의 보류 정산은 화면을 읽지 않는다. 기록된 오프셋 뒤에서 정확한 프레임을 찾으면 전달로 정산한다. receipt 창 15초가 지나도 증거가 없으면 원문 보관 안내 행을 먼저 확보한 뒤 미전달로 보류를 해제한다. 시간 초과 판정은 늦은 기록이 절대 생기지 않는다는 증거를 제공하지 않으므로 기존 전달 증명 규칙과 별도로 모델링했다.
 
-만료 해제는 같은 패스에서 입력창을 한 번 읽는다. 입력창이 우리 프레임과 정확히 같은 무손실 본문을 보이면 지움 키를 보내고 빈 입력창을 확인한 뒤 해제한다(`own_frame_gone`). 판독 불가·다른 본문·빈 입력창이면 바로 해제한다. 지움이 확인되지 않으면 보류를 남기고 감시의 자기 재시도(30초)가 다시 판정한다. 다음 입력의 입력창 검사는 읽히는 사람·AgentDesk 본문만 보류하고, 판독 불가는 막지 않는다(`NoDraftSeen`).
+만료 해제는 같은 패스에서 입력창을 읽는다(`own_frame_gone`). 입력창이 우리 프레임과 정확히 같은 무손실 본문을 보이면, 먼저 32키 묶음 사이에 남을 접두부들의 해시만(본문은 아님) 보류 기록에 쓴다. 그다음 묶음마다 바로 앞 캡처가 그 묶음이 줄일 본문과 정확히 같을 때만 지움 키를 보낸다. 묶음이 거절되면 보류를 남기고, 다음 패스는 기록한 접두부 해시로 남은 부분이 우리 것임을 알아보고 이어서 지운다. 키 뒤 캡처가 실패하거나 입력창을 판독할 수 없거나(`Unread`) 비었거나 우리 것이 아닌 글(사람이 덧붙인 글 포함)을 보이면 더 지우지 않고 해제한다. 우리 글이 그대로 보일 때만 보류를 남기고 감시의 자기 재시도(30초)가 다시 판정한다. 다음 입력의 입력창 검사는 읽히는 사람·AgentDesk 본문만 보류하고, 판독 불가는 막지 않는다(`NoDraftSeen`).
 
-`Unreadable`, `RestartUnreadable`, `EnqueueFail`에서 `ReceiptExpiryNoticed`, `HoldEventuallyReleased`, `LaterInputStarts`가 통과한다. 남는 위반은 `NoPasteOverResidue` 하나다. 입력창을 끝내 읽을 수 없으면 남은 우리 글을 볼 수 없으므로 다음 입력이 그 위에 붙을 수 있다. 영구 보류 대신 이 비용을 택했다. 섞인 제출은 transcript 수신 확인에서 프레임 불일치로 드러난다.
+남는 경합: 묶음 직전 캡처와 그 묶음이 pane에 닿는 사이(RPC 한 번)에 사람이 우리 글 끝에 타자하면 그 글자가 먼저 지워진다. 키 입력으로는 비교와 지움을 원자적으로 할 수 없다. 창은 묶음마다 다시 확인하는 RPC 한 번 길이로 줄였고, 다음 묶음은 덧붙은 글을 보면 멈춘다. 이 경합은 가정 A15로 남긴다.
+
+`Unreadable`, `RestartUnreadable`, `EnqueueFail`에서 `ReceiptExpiryNoticed`, `HoldEventuallyReleased`, `LaterInputStarts`가 통과한다. 남는 위반은 `NoPasteOverResidue` 하나다. 입력창을 끝내 읽을 수 없으면 남은 우리 글을 볼 수 없으므로 다음 입력이 그 위에 붙을 수 있다. 영구 보류 대신 이 비용을 택했다. 섞인 제출은 transcript 수신 확인에서 프레임 불일치로 드러난다. busy 경로는 캡처 RPC가 실패하면 붙여넣지 않는다(아래 표).
 
 ### 화면 판독 진입점 전수표
 
 | 영역 | 진입점 | 화면 판독 결과 | 처리 | 남긴/제거한 이유 |
 |---|---|---|---|---|
-| `hold_resolve` | `judge` 만료 분기 → `own_frame_gone` | 정확한 우리 프레임 / 그 밖(`None`·판독 불가·다른 본문·빈 입력창) | 지움 키 → 빈 입력창 확인 뒤 해제 / 바로 해제 | 남김: 읽히는 우리 잔류 본문이 다음 입력을 `AgentDesk`로 막는 것을 막는다. 판독 불가는 해제를 막지 않는다. |
-| `hold_resolve` | `judge` 전달·대기 판정, `watch` | 읽지 않음 | transcript 증거와 대기 창만 본다 | 제거: 상태줄·footer 변화로 `Unread`가 되면 보류가 영구히 남았다. |
-| 첫 입력 `composer::when_idle` | 예약 뒤 1회 캡처 | 대화상자·모달 / `Person`·`AgentDesk` / `Unread`·`None`·빈 입력창 | `Modal` 보류 / `Unknown` 보류 / 진행 | 남김: 보이는 사람 초안은 지키고, 판독 불가로는 막지 않는다. |
-| 첫 입력 보류 감시 `first_input` `write` | 준비 증명 뒤 캡처 | 위와 같음 | 같은 판정으로 `Ready`/`Unknown` | 남김: 제출 경로와 같은 계약이어야 감시가 헛깨우지 않는다. |
-| `draft_hold` `composer_refusal` | 준비 시간 초과 뒤 캡처 | `Person` / `AgentDesk` / `Unread`·`None`·빈 입력창 | `draft_recovery_hold` → `preparation_hold::readiness_failure`의 `Held` / `agentdesk_prompt_in_composer` `Held` / 보류 없음 | 남김: 사람 초안 보호. 우리 잔류 프레임은 만료 해제가 먼저 지우므로 이 분기에 남지 않는다. |
-| `busy/herdr` `prepare` | 붙여넣기 전 캡처 | `None` / 모달 / 사람 초안 / 그 밖 | 진행(stash 없음) / `Veto::Modal`, 감시는 모달이 사라진 뒤에만 `Ready` / C-s stash 뒤 진행 / 진행 | 바꿈: `None`이면 `PaneUnavailable` 보류였고 감시는 바로 `Ready`라 같은 front가 끝없이 재보류됐다. |
-| `busy/herdr` `observation::read` | 없음 | 읽지 않음 | 실행·출력·transcript만 본다 | 제거: 캡처 실패만으로 busy 입력을 막지 않는다. |
-| `busy_inject` `before_paste_by` | 붙여넣기 전 캡처 | 모달 / `None` / 그 밖 | `Veto::Modal` / park 없이 진행 / park·`draft_unproven` 판정 | 남김: 모달 위 키 입력은 대화상자 선택이 된다. |
-| `hold_bound/witness` `observe` | 없음 | 읽지 않음 | transcript 종료 증거만 본다 | 제거: 화면은 종료 증거가 아니다. |
+| `hold_resolve` | [services/claude/herdr_turn/hold_resolve.rs:145](../../../src/services/claude/herdr_turn/hold_resolve.rs#L145) → `own_frame_gone` [services/claude/herdr_turn/hold_resolve.rs:202](../../../src/services/claude/herdr_turn/hold_resolve.rs#L202) | 정확한 우리 프레임·기록한 접두부 / 키 뒤 `None`·`Unread`·빈 입력창·남의 글 / 키 뒤 우리 글 그대로·묶음 거절 | 묶음별 확인 뒤 지움 / 더 지우지 않고 해제 / 보류(30초 재판정) | 남김: 읽히는 우리 잔류 본문이 다음 입력을 `AgentDesk`로 막는 것을 막는다. 판독 불가는 해제를 막지 않는다. |
+| `hold_resolve` | `judge` [services/claude/herdr_turn/hold_resolve.rs:103](../../../src/services/claude/herdr_turn/hold_resolve.rs#L103), `delivered` [services/claude/herdr_turn/hold_resolve.rs:291](../../../src/services/claude/herdr_turn/hold_resolve.rs#L291), `watch` [services/claude/herdr_turn/hold_resolve.rs:373](../../../src/services/claude/herdr_turn/hold_resolve.rs#L373) | 읽지 않음 | transcript 증거와 대기 창만 본다 | 제거: 상태줄·footer 변화로 `Unread`가 되면 보류가 영구히 남았다. |
+| 첫 입력 `when_idle` | [services/claude/herdr_turn/composer.rs:193](../../../src/services/claude/herdr_turn/composer.rs#L193) | 대화상자·모달 / `Person`·`AgentDesk` / `Unread`·`None`·빈 입력창 | `Modal` 보류 / `Unknown` 보류 / 진행 | 남김: 보이는 사람 초안은 지키고, 판독 불가로는 막지 않는다. |
+| 첫 입력 보류 감시 | [services/claude/herdr_turn/first_input.rs:404](../../../src/services/claude/herdr_turn/first_input.rs#L404) | 위와 같음 | 같은 판정으로 `Ready`/`Unknown` | 남김: 제출 경로와 같은 계약이어야 감시가 헛깨우지 않는다. |
+| 대기 창 종료 판정 | [services/claude_tui/readiness/watched.rs:262](../../../src/services/claude_tui/readiness/watched.rs#L262) → [services/claude/herdr_turn/composer.rs:178](../../../src/services/claude/herdr_turn/composer.rs#L178) → [services/claude/herdr_turn/first_input.rs:436](../../../src/services/claude/herdr_turn/first_input.rs#L436) | `None`·빈 캡처 / busy footer가 보임 | `Unproven(Refused)` / `WaitCause::Screen` → `HERDR_SCREEN_UNPROVEN` 보류 | 남김(근거): `shows_no_turn`은 busy 표시만 보므로 빈 캡처와 `None`은 `Screen`이 되지 않는다. `Screen`은 돌고 있는 턴이 보일 때만이고, 그 턴의 transcript 기록이 감시를 깨운다. |
+| `draft_hold` `composer_refusal` | [services/claude_tui/input/draft_hold.rs:42](../../../src/services/claude_tui/input/draft_hold.rs#L42) ← [services/claude_tui/input/preparation_hold.rs:142](../../../src/services/claude_tui/input/preparation_hold.rs#L142) | `Person` / `AgentDesk` / `Unread`·`None`·빈 입력창 | `draft_recovery_hold` `Held` / `agentdesk_prompt_in_composer` `Held` / 보류 없음 | 남김: 사람 초안 보호. 우리 잔류 프레임은 만료 해제가 먼저 지운다. |
+| `draft_hold` `clear_prompt_draft` | [services/claude_tui/input/draft_hold.rs:86](../../../src/services/claude_tui/input/draft_hold.rs#L86) | `AgentDesk` / `Person` / `Unread`·`None`·빈 입력창 | 지움 / `cleanup_not_owned` 보류 / 지우지 않고 보류도 없음 | 바꿈: 정리 직전 재캡처가 판독 불가이면 `cleanup_not_owned`로 보류했다. 보이지 않는 글은 지우지 않을 뿐 보류하지 않는다. |
+| `busy/herdr` `prepare` | [services/claude_tui/host_input/busy/herdr.rs:68](../../../src/services/claude_tui/host_input/busy/herdr.rs#L68), [services/claude_tui/host_input/busy/herdr.rs:71](../../../src/services/claude_tui/host_input/busy/herdr.rs#L71), [services/claude_tui/host_input/busy/herdr.rs:94](../../../src/services/claude_tui/host_input/busy/herdr.rs#L94) | `None` / 모달 / 사람 초안 / 그 밖 | `PaneUnavailable`, 감시는 캡처가 다시 될 때만 `Ready` / `Veto::Modal`, 감시는 모달이 사라진 뒤에만 `Ready` / C-s stash 뒤 진행 / 진행 | 바꿈: 캡처 실패 때 붙여넣으면 보이지 않는 사람 초안 뒤에 붙어 섞인 제출이 `Submitted`로 정산됐다. 감시가 같은 실패에서 깨지 않으므로 같은 front를 되풀이해 보류하지도 않는다. |
+| `busy/herdr` `observation::read` | [services/claude_tui/host_input/busy/herdr/observation.rs:4](../../../src/services/claude_tui/host_input/busy/herdr/observation.rs#L4) | 읽지 않음 | 실행·출력·transcript만 본다 | 제거: 화면은 busy 판정 증거가 아니다. 붙여넣기 전 판독은 `prepare`가 맡는다. |
+| `busy_inject` `before_paste_by` | [services/claude_tui/busy_inject.rs:462](../../../src/services/claude_tui/busy_inject.rs#L462) | 모달 / `None` / 그 밖 | `Veto::Modal` / park 없이 진행 / park·`draft_unproven` 판정 | 남김: 모달 위 키 입력은 대화상자 선택이 된다. tmux 경로다. |
+| `hold_bound/witness` `observe` | [services/discord/queue_io/input_owner/hold_bound/witness.rs:63](../../../src/services/discord/queue_io/input_owner/hold_bound/witness.rs#L63) | 읽지 않음 | transcript 종료 증거만 본다 | 제거: 화면은 종료 증거가 아니다. |
 
 ### TLC 결과(transcript 정책)
 
 | cfg | 기대 위반 | 실제 위반 |
 |---|---|---|
 | `HerdrInputHoldTranscriptResidue`(읽히는 우리 잔류 본문, Enter 거절) | 없음 | 없음 |
+| `HerdrInputHoldTranscriptUnreadAfterKeys`(지움 키 뒤 입력창 판독 불가) | 없음 | 없음 |
 | `HerdrInputHoldMutNoResidueClear`(대조: 만료 해제가 잔류 본문을 지우지 않음) | `NoReleaseOnResidue`, `LaterInputStarts` | `NoReleaseOnResidue`, `LaterInputStarts` |
+| `HerdrInputHoldMutKeepOnUnreadAfterKeys`(대조: 키 뒤 판독 불가에서 보류 유지) | `HoldEventuallyReleased`, `LaterInputStarts` | `HoldEventuallyReleased`, `LaterInputStarts` |
 | `HerdrInputHoldUnreadable` | `NoPasteOverResidue` | `NoPasteOverResidue` |
 | `HerdrInputHoldRestartUnreadable` | `NoPasteOverResidue` | `NoPasteOverResidue` |
 | `HerdrInputHoldEnqueueFail` | `NoPasteOverResidue` | `NoPasteOverResidue` |
 
-`HerdrInputHold*` 43개 cfg 전체가 기대와 같다(`scripts/ci/statecharts_tlc.py`, tla2tools 1.7.4).
+`HerdrInputHold*` 45개 cfg 전체가 기대와 같다(`scripts/ci/statecharts_tlc.py`, tla2tools 1.7.4).
 
 ### 배포 직후 관측 계획
 

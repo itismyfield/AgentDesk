@@ -190,6 +190,14 @@ pub fn armed(channel: u64) -> bool {
     watches().get(&channel).is_some_and(|w| w.armed.is_some())
 }
 
+/// The probe a refusal left `channel`, taken out for a test to read.
+#[cfg(any(test, feature = "test-support"))]
+pub fn take_armed(channel: u64) -> Option<ScreenProbe> {
+    watches()
+        .get_mut(&channel)
+        .and_then(|watch| watch.armed.take())
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub fn has_watch(channel: u64) -> bool {
     watches().get(&channel).is_some_and(|watch| {

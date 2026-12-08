@@ -408,21 +408,30 @@ fn owner_herdr_parks_a_visible_draft_before_the_payload_starts() {
     assert!(snapshot["head_injection"].is_null(), "{snapshot}");
 }
 
-/// An unread pane is no veto while the transcript proves the busy turn: the frame is pasted and
-/// entered once without a stash, and no watch is left to wake the same front again.
+/// A failed pane read may hide a person's draft the paste would join: nothing is sent, and the
+/// watch the refusal leaves stays unready until a read succeeds, so the front neither joins a
+/// draft nor wakes again on the same failure.
 #[test]
-fn owner_herdr_unread_pane_still_submits_once() {
+fn owner_herdr_failed_pane_read_sends_nothing_until_a_read_succeeds() {
+    use crate::services::claude_tui::busy_inject::Screen;
     use crate::services::discord::queue_io::input_owner::held_watch;
     let channel = 7_272_535;
-    let (rig, completion, snapshot, nonce, _) = attempt(channel, true, None, json!({"type": "ok"}));
-    assert_eq!(completion, Completion::Submitted, "{snapshot}");
-    let sends = rig.sends();
-    assert_eq!(sends.len(), 2, "{sends:?}");
-    let frame = busy_inject::frame("discord", "7", "tester", &nonce, PROMPT);
-    assert_eq!(sends[0]["text"], format!("\u{1b}[200~{frame}\u{1b}[201~"));
-    assert_eq!(sends[1]["keys"], json!(["enter"]));
-    assert!(!held_watch::has_watch(channel));
-    assert!(snapshot["head_injection"].is_null(), "{snapshot}");
+    let (rig, completion, snapshot, _, _) = attempt(channel, true, None, json!({"type": "ok"}));
+    assert_eq!(
+        completion,
+        Completion::NotSent("PaneUnavailable".into()),
+        "{snapshot}"
+    );
+    assert!(rig.sends().is_empty(), "{:?}", rig.sends());
+    let mut probe = held_watch::take_armed(channel).expect("the refusal leaves a watch");
+    assert_eq!(probe(), Screen::Unknown);
+    rig.answer("pane.read", draft_screen("half typed"));
+    assert_eq!(probe(), Screen::Ready);
+    assert_eq!(
+        snapshot["items"].as_array().map(Vec::len),
+        Some(1),
+        "{snapshot}"
+    );
 }
 
 #[path = "herdr_safety_tests.rs"]

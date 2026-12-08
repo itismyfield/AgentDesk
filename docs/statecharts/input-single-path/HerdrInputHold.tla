@@ -19,6 +19,7 @@
 \*   "secondHold"    the first hold resolves, a later input on the same execution is held too
 \*                   and never reads (two holds, one execution nonce).
 \*   "personSubmits" after our exact read a person presses Enter on our text before our keys.
+\*   "unreadAfterKeys" the pane reads our text, then never reads its composer after our keys.
 \* Rev 4: a v2 hold starts as send_outcome=in_flight before the first key; the write records
 \* the final outcome after InputRun. A crash in between leaves in_flight.
 \* Rev 5: a readable empty composer with no proof either way (rule 7: in_flight or
@@ -40,6 +41,7 @@ CONSTANTS Policy,    \* "before" | "fixed" (design rev 5) | "transcript"
           Mutant     \* "None" or one removed rule of the design
                      \* ("HeldOnlyNotice": the text depends on why the row was first written;
                      \*  "NoResidueClear": transcript expiry releases over our exact text;
+                     \*  "KeepOnUnreadAfterKeys": an unread read after our keys keeps the hold;
                      \*  "FreshBasis": the watch takes its basis when armed, not from the pass)
 VARIABLE h
 vars == <<h>>
@@ -328,8 +330,12 @@ ReceiptChoices ==
     [] ~h.receiptSettled \/ ~PasteOK -> {Keep(h)}
     [] ~h.enqueued -> {[h EXCEPT !.intent = TRUE, !.trigger = TRUE,
                                  !.noticeWhy = "unconfirmed"]}
+    \* Keys only after a read of our exact text; the next pass reads the composer again.
     [] ExactOurs /\ Mutant # "NoResidueClear" ->
-           {[Settle("undelivered") EXCEPT !.composer = "empty", !.keysSent = TRUE]}
+           {[h EXCEPT !.composer = "empty", !.keysSent = TRUE,
+                      !.readable = @ /\ Scenario # "unreadAfterKeys",
+                      !.blind = @ \/ Scenario = "unreadAfterKeys"]}
+    [] Shown(h) = "unread" /\ h.keysSent /\ Mutant = "KeepOnUnreadAfterKeys" -> {Keep(h)}
     [] OTHER -> {Settle("undelivered")}
 
 Choices ==

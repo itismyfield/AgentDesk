@@ -13,14 +13,31 @@ use std::sync::Arc;
 /// releases after receipt expiry and its notice row; the next input submits once.
 #[test]
 fn hold_resolve_crash_after_hold_before_first_key_holds_front_then_releases_and_submits_once() {
-    crash_then_next_input(false);
+    crash_then_next_input(Left::Unread);
 }
 
 /// The expired hold's frame still whole in the composer is cleared before the next input, which
 /// would otherwise read it as a draft and stay held.
 #[test]
 fn hold_resolve_clears_its_left_frame_then_the_next_input_submits_once() {
-    crash_then_next_input(true);
+    crash_then_next_input(Left::Cleared);
+}
+
+/// A capture that reads but shows no composer after the clearing keys releases the hold too.
+#[test]
+fn hold_resolve_releases_when_the_pane_reads_unread_after_its_clearing_keys() {
+    crash_then_next_input(Left::UnreadAfterKeys);
+}
+
+/// What the composer shows when the next input judges the expired hold.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// The capture fails.
+    Unread,
+    /// Our frame, then an empty composer after the keys.
+    Cleared,
+    /// Our frame, then a pane whose composer no longer reads.
+    UnreadAfterKeys,
 }
 
 const LEFT: &str = "[User: a] earlier input";
@@ -33,7 +50,8 @@ fn screen(composer: &str) -> serde_json::Value {
     serde_json::json!({"type":"pane_read","read":{"pane_id":crate::services::session_host::herdr_socket_rig_tests::PANE,"source":"recent_unwrapped","text":text,"revision":1,"truncated":false}})
 }
 
-fn crash_then_next_input(residue: bool) {
+fn crash_then_next_input(case: Left) {
+    let residue = case != Left::Unread;
     use crate::services::discord::{
         owner_effect_for_test as effect, owner_held_watch_for_test as held_watch,
     };
@@ -53,9 +71,10 @@ fn crash_then_next_input(residue: bool) {
         .build()
         .unwrap();
     let entered = runtime.enter();
-    let (channel, logical) = match residue {
-        true => (727489, "herdr-hold-residue"),
-        false => (727488, "herdr-hold-resolve"),
+    let (channel, logical) = match case {
+        Left::Cleared => (727489, "herdr-hold-residue"),
+        Left::UnreadAfterKeys => (727490, "herdr-hold-unread-after"),
+        Left::Unread => (727488, "herdr-hold-resolve"),
     };
     let marker = crate::services::tmux_common::session_temp_path(logical, "host_kind");
     std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
@@ -126,8 +145,14 @@ fn crash_then_next_input(residue: bool) {
         Ok(7)
     });
     if residue {
+        let after = match case {
+            Left::Cleared => screen(""),
+            _ => {
+                serde_json::json!({"type":"pane_read","read":{"pane_id":PANE,"source":"recent_unwrapped","text":"✻ Baked for 2s\n\nloading","revision":2,"truncated":false}})
+            }
+        };
         rig.answer("pane.read", screen(LEFT));
-        rig.answer_after_key("backspace", "pane.read", screen(""));
+        rig.answer_after_key("backspace", "pane.read", after);
     } else {
         // The same execution's next capture can fail while the transcript still proves readiness.
         rig.answer("pane.read", serde_json::json!({"type":"ok"}));

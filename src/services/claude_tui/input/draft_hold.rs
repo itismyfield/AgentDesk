@@ -81,24 +81,28 @@ pub(crate) fn stranded_draft_is_ours(
     }
 }
 
-/// Clears a stranded draft only while the composer still shows the prompt AgentDesk typed.
+/// Clears a stranded draft only while the composer still shows the prompt AgentDesk typed. A
+/// person's text holds the input; an unread or empty composer is left untouched without a hold.
 pub(super) fn clear_prompt_draft(session_name: &str) {
     let capture = host_input::observe_draft(session_name);
     let snapshot = prompt_readiness_snapshot_from_capture(
         capture.as_deref(),
         host_input::legacy_pane_alive(session_name),
     );
-    if capture
+    match capture
         .as_deref()
         .map(|capture| composer_owner_in_session(session_name, capture))
-        != Some(ComposerOwner::AgentDesk)
     {
-        super::guarded_outcome::preparation_held(&PreparationHold::before(
-            session_name,
-            "cleanup_not_owned",
-            "claude tui cleanup held: composer ownership changed".into(),
-        ));
-        return;
+        Some(ComposerOwner::AgentDesk) => {}
+        Some(ComposerOwner::Person) => {
+            super::guarded_outcome::preparation_held(&PreparationHold::before(
+                session_name,
+                "cleanup_not_owned",
+                "claude tui cleanup held: composer ownership changed".into(),
+            ));
+            return;
+        }
+        Some(ComposerOwner::Empty | ComposerOwner::Unread) | None => return,
     }
     let actions = prompt_draft_cleanup_actions(&snapshot);
     if let Err(error) = run_actions(session_name, &actions, PROMPT_DRAFT_CLEANUP_CANCEL_TOKEN) {

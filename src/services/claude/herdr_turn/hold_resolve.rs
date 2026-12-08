@@ -142,7 +142,7 @@ pub(crate) fn judge(
     }
     if !receipt_elapsed(&record)
         || !secure_notice(&mut record, ports)?
-        || !own_frame_gone(&record, ports)
+        || !own_frame_gone(&mut record, ports)?
     {
         return Ok(Verdict::Kept);
     }
@@ -171,30 +171,72 @@ pub(crate) fn warn_long_in_flight() {
     };
     for (nonce, _) in holds {
         if let Ok(Some(Held::V2(record))) = hold_record::read(&nonce) {
-            warn_in_flight(&record);
+            warn_scanned(&record);
         }
     }
 }
 
+/// A scanned record may be released before its warning; under the composer lock the hold is read
+/// again, so a pass that warns and releases in between leaves nothing to warn twice.
+fn warn_scanned(scanned: &HoldRecord) {
+    if long_in_flight_age(scanned).is_none() {
+        return;
+    }
+    let lock = crate::services::claude_tui::composer_lock::with_composer_mutation_lock;
+    lock(&scanned.logical_key, || {
+        if let Ok(Some(Held::V2(current))) = hold_record::read(&scanned.execution_nonce)
+            && current.hold_id == scanned.hold_id
+        {
+            warn_in_flight(&current);
+        }
+    });
+}
+
+/// Backspaces per key batch; each batch is one pane write.
+const CLEAR_BATCH: usize = 32;
+
 /// An undelivered frame left whole in the composer is ours to clear before the next input reads it
-/// as a draft. Only that exact read keeps the hold; an unread or other composer never does.
-fn own_frame_gone(record: &HoldRecord, ports: &dyn Ports) -> bool {
-    use crate::services::claude_tui::busy_inject::{ComposerOwner, composer_owner, typed_body};
-    let body = (record.screen_exact).then(|| ports.capture()).flatten();
-    let Some(body) = body.as_deref().and_then(typed_body) else {
-        return true;
+/// as a draft. Every batch follows a capture showing exactly the text it shortens, and the digests
+/// of the prefixes between batches are recorded first, so a later pass knows a part we left. Only
+/// our own text still on screen keeps the hold; an unread or other composer never does.
+fn own_frame_gone(record: &mut HoldRecord, ports: &dyn Ports) -> Result<bool, String> {
+    use crate::services::claude_tui::busy_inject::typed_body;
+    if !record.screen_exact {
+        return Ok(true);
+    }
+    let ours = |body: &str, record: &HoldRecord| {
+        let digest = hold_record::sha256_hex(body.as_bytes());
+        digest == record.frame_sha256 || record.residue_sha256.contains(&digest)
     };
-    if hold_record::sha256_hex(body.as_bytes()) != record.frame_sha256 {
-        return true;
+    let read = || ports.capture().as_deref().and_then(typed_body);
+    let Some(mut body) = read().filter(|body| ours(body, record)) else {
+        return Ok(true);
+    };
+    if record.residue_sha256.is_empty() {
+        let chars: Vec<char> = body.chars().collect();
+        record.residue_sha256 = (1..chars.len().div_ceil(CLEAR_BATCH))
+            .map(|batches| {
+                let prefix: String = chars[..chars.len() - batches * CLEAR_BATCH]
+                    .iter()
+                    .collect();
+                hold_record::sha256_hex(prefix.as_bytes())
+            })
+            .collect();
+        hold_record::write(record)?;
     }
-    let cleared = ports.clear(body.chars().count())
-        && ports
-            .capture()
-            .is_none_or(|capture| composer_owner(&capture) == ComposerOwner::Empty);
-    if !cleared {
-        tracing::warn!(nonce = %record.execution_nonce, "herdr turn: held frame not cleared yet");
+    loop {
+        let count = body.chars().count();
+        let batch = count.min(CLEAR_BATCH);
+        if !ports.clear(batch) {
+            tracing::warn!(nonce = %record.execution_nonce, "herdr turn: held frame not cleared yet");
+            return Ok(false);
+        }
+        body = body.chars().take(count - batch).collect();
+        match read() {
+            Some(seen) if !body.is_empty() && seen == body => {}
+            seen => return Ok(!seen.is_some_and(|seen| ours(&seen, record))),
+        }
     }
-    cleared
 }
 
 /// Intent, enqueue under the hold's key, then the durable row record.

@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::claude::herdr_turn::hold_record::{CleanupPhase, UnsentProof, read, write};
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 
 const FRAME: &str = "[User: a] hold me";
 
@@ -9,6 +10,11 @@ struct Fake {
     unconfirmed: bool,
     notices: RefCell<Vec<String>>,
     fail: Cell<bool>,
+    /// Captures in order; an exhausted script reads nothing.
+    screens: RefCell<VecDeque<Option<String>>>,
+    cleared: RefCell<Vec<usize>>,
+    /// Batches refused in order; an exhausted script applies every batch.
+    refused: RefCell<VecDeque<bool>>,
 }
 
 impl Ports for Fake {
@@ -17,11 +23,12 @@ impl Ports for Fake {
     }
 
     fn capture(&self) -> Option<String> {
-        None
+        self.screens.borrow_mut().pop_front().flatten()
     }
 
-    fn clear(&self, _: usize) -> bool {
-        false
+    fn clear(&self, count: usize) -> bool {
+        self.cleared.borrow_mut().push(count);
+        !self.refused.borrow_mut().pop_front().unwrap_or(false)
     }
 
     fn notice(&self, hold: &str) -> Result<i64, String> {
@@ -62,6 +69,7 @@ fn hold(nonce: &str, outcome: SendOutcome, transcript: &std::path::Path) -> Hold
         unclear_passes: 0,
         notice_intent_at: None,
         notice_enqueued_at: None,
+        residue_sha256: Vec::new(),
     }
 }
 
@@ -209,4 +217,106 @@ fn busy_inject_judges_only_its_own_execution_hold() {
     let before = read("orphan").unwrap();
     after_busy("hold-session", "successor", &Fake::default());
     assert_eq!(read("orphan").unwrap(), before);
+}
+
+/// The bottom of a Claude pane whose composer shows `composer`, under a status line.
+fn screen(composer: &str) -> Option<String> {
+    let border = "─".repeat(52);
+    Some(format!(
+        "✻ Baked for 2s\n\n{border}\n❯ {composer}\n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+    ))
+}
+
+/// Expiry clears our own frame batch by batch, each batch after a capture showing exactly the
+/// text it shortens. A refused batch keeps the hold and the next pass knows the prefix it left;
+/// an unread capture after the keys, or text that is no longer ours, releases without more keys.
+#[test]
+fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let path = root.path().join("transcript.jsonl");
+    std::fs::write(&path, "").unwrap();
+    const LONG: &str = "[User: a] this frame is forty chars long";
+    let unread = Some("✻ Baked for 2s\n\nloading".to_owned());
+    let prefix = &LONG[..8];
+    let undelivered = Ok(Verdict::Clear(Some(Disposition::Undelivered)));
+    let start = |nonce: &str, frame: &str, screens: Vec<Option<String>>, refused: Vec<bool>| {
+        let mut record = hold(nonce, SendOutcome::EnterRefused, &path);
+        record.frame_sha256 = hold_record::sha256_hex(frame.as_bytes());
+        write(&record).unwrap();
+        Fake {
+            screens: RefCell::new(screens.into()),
+            refused: RefCell::new(refused.into()),
+            ..Fake::default()
+        }
+    };
+
+    let fake = start(
+        "whole",
+        LONG,
+        vec![screen(LONG), screen(prefix), screen("")],
+        vec![],
+    );
+    assert_eq!(resolve("hold-session", "whole", &fake), undelivered);
+    assert_eq!(*fake.cleared.borrow(), [32, 8]);
+
+    let fake = start(
+        "partial",
+        LONG,
+        vec![screen(LONG), screen(prefix)],
+        vec![false, true],
+    );
+    assert_eq!(resolve("hold-session", "partial", &fake), Ok(Verdict::Kept));
+    assert!(matches!(read("partial"), Ok(Some(Held::V2(_)))));
+    fake.screens
+        .borrow_mut()
+        .extend([screen(prefix), screen("")]);
+    assert_eq!(resolve("hold-session", "partial", &fake), undelivered);
+    assert_eq!(*fake.cleared.borrow(), [32, 8, 8]);
+
+    let fake = start("unread", FRAME, vec![screen(FRAME), unread], vec![]);
+    assert_eq!(resolve("hold-session", "unread", &fake), undelivered);
+    assert_eq!(*fake.cleared.borrow(), [FRAME.chars().count()]);
+
+    let appended = format!("{prefix}x");
+    let fake = start(
+        "appended",
+        LONG,
+        vec![screen(LONG), screen(&appended)],
+        vec![],
+    );
+    assert_eq!(resolve("hold-session", "appended", &fake), undelivered);
+    assert_eq!(*fake.cleared.borrow(), [32]);
+}
+
+/// A scan that read a long in-flight hold before a pass warned and released it logs nothing more.
+#[test]
+fn claude_hold_scan_after_a_releasing_pass_warns_once() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .with_writer(Mutex::new(log.reopen().unwrap()))
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+    let _subscriber = tracing::subscriber::set_default(subscriber);
+    let path = root.path().join("transcript.jsonl");
+    std::fs::write(&path, "").unwrap();
+    write(&hold("raced", SendOutcome::InFlight, &path)).unwrap();
+    let Ok(Some(Held::V2(scanned))) = read("raced") else {
+        panic!("no hold to scan")
+    };
+    assert_eq!(
+        resolve("hold-session", "raced", &Fake::default()),
+        Ok(Verdict::Clear(Some(Disposition::Undelivered)))
+    );
+    warn_scanned(&scanned);
+    let warned = std::fs::read_to_string(log.path()).unwrap();
+    assert_eq!(
+        warned.matches("input hold still in flight").count(),
+        1,
+        "{warned}"
+    );
 }

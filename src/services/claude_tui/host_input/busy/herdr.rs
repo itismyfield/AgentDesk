@@ -54,17 +54,22 @@ impl Adapter {
         if let Err(reason) = owner_input::bind_writer(writer) {
             return Err(BusyReport::refused(reason));
         }
-        // An unread pane is no veto: the transcript decides readiness and the receipt the result.
-        let capture = self.target.capture_ansi(-80);
-        if capture.as_deref().is_some_and(busy_inject::modal) {
-            // The watch wakes only once the modal is gone, as the retry re-reads it.
+        // A failed read could hide a person's draft the paste would join, and a modal takes keys;
+        // the watch wakes only on the read the retry needs, so neither refusal spins.
+        let watch = || -> super::BusyProbe {
             let mut ready = self.observation.as_ref().map(BusyObservation::probe);
             let target = self.target.clone();
-            let probe = move || match target.capture_ansi(-80) {
+            Box::new(move || match target.capture_ansi(-80) {
+                None => Screen::Unknown,
                 Some(capture) if busy_inject::modal(&capture) => Screen::Blocked,
-                _ => ready.as_mut().map_or(Screen::Ready, |ready| ready()),
-            };
-            return Err(BusyReport::not_sent(Veto::Modal, Some(Box::new(probe))));
+                Some(_) => ready.as_mut().map_or(Screen::Ready, |ready| ready()),
+            })
+        };
+        let Some(capture) = self.target.capture_ansi(-80) else {
+            return Err(BusyReport::not_sent(Veto::PaneUnavailable, Some(watch())));
+        };
+        if busy_inject::modal(&capture) {
+            return Err(BusyReport::not_sent(Veto::Modal, Some(watch())));
         }
         let Ok(offset) = std::fs::metadata(request.transcript).map(|meta| meta.len()) else {
             return Err(BusyReport::not_sent(
@@ -86,8 +91,7 @@ impl Adapter {
         if owner_input::ready_payload().is_err() {
             return Err(withdrawn(request));
         }
-        let park =
-            capture.as_deref().map(busy_inject::draft_sighting) == Some(DraftSighting::PersonDraft);
+        let park = busy_inject::draft_sighting(&capture) == DraftSighting::PersonDraft;
         if let Some(observation) = self.observation.as_ref()
             && !observation.admits(request)
         {

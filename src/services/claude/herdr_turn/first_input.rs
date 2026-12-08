@@ -485,6 +485,7 @@ fn held_record(
         unclear_passes: 0,
         notice_intent_at: None,
         notice_enqueued_at: None,
+        residue_sha256: Vec::new(),
     }
 }
 
