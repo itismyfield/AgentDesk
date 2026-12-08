@@ -11,6 +11,7 @@
 # Shell test_deploy_rollback_health_4348 > single relay reason is deploy-ready | removed | keep-essential-tests-1202 (#8476): relay-only readiness already covers the allow rule across multiple reasons.
 # Shell test_deploy_rollback_health_4348 > #5736 predicate boundaries | removed | keep-essential-tests-1202 (#8476): readiness covers relay-only, mixed, and malformed relay reasons at the deploy boundary.
 # Vitest discord-routing > parses tmux-backed session keys into channel names | removed | keep-essential-tests-1202 (#8476): dispatch fallback covers session-key parsing at the dashboard boundary.
+# Vitest buildSetupBody / buildDuplicateBody > preserves department_id null when unset | removed | #8466: the duplicate request no longer carries department_id, and the server inherits it from the source agent.
 adk-discord services::discord::a2ui::tests::a2ui_fence_recognizes_only_one_top_level_create | removed | i8603-s2d-mm-3 (landing train): test removed by the item, justification row restored at assembly
 adk-discord services::discord::formatting::replace_long_message_tests::completion_footer_anchor_single_chunk_keeps_chunk0_and_full_text | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
 adk-discord services::discord::formatting::replace_long_message_tests::continuation_rollback_corrupt_sidecar_warns_open_and_removes_4154 | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage

@@ -11,6 +11,10 @@ about the generated report or its generator.
   checkout-local views. Generate them before reading them; CI does so before
   maintenance checks. Their absence from git is what removes production-line
   churn from concurrent PR merges (#4724).
+- The top-level module map in the architecture guide is available through
+  `python3 scripts/generate_inventory_docs.py --top-level-map`. The command
+  renders Markdown from the current checkout. Inventory regeneration also
+  validates that every top-level `src/` entry has a purpose description.
 - PR CI in `.github/workflows/ci-pr.yml` does not hard-block solely on
   inventory-doc markdown freshness drift.
 - `ci-pr.yml` and `ci-main.yml` run `scripts/ci-script-checks.sh`, which calls
