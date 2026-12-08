@@ -12,13 +12,16 @@ const RECEIPT: Duration = Duration::from_secs(15);
 const SELF_RETRY: Duration = Duration::from_secs(30);
 const IN_FLIGHT_WARN_AFTER: Duration = Duration::from_secs(60);
 
-/// What a resolver pass may touch: execution identity and this hold's notice row.
+/// What a resolver pass may touch: execution identity, the gated pane and this hold's notice row.
 pub(crate) trait Ports {
     fn confirmed(&self) -> bool;
+    fn capture(&self) -> Option<String>;
+    /// Gated backspaces over our own frame; true only when every key was applied.
+    fn clear(&self, count: usize) -> bool;
     fn notice(&self, hold_id: &str) -> Result<i64, String>;
 }
 
-/// The execution gate and retention notice available to a resolver pass.
+/// The execution gate, its pane and the retention notice available to a resolver pass.
 pub(crate) struct LivePorts<'a> {
     pub(crate) target: &'a crate::services::session_host::HerdrTarget,
     pub(crate) notice: Option<&'a super::first_input::Notice>,
@@ -27,6 +30,14 @@ pub(crate) struct LivePorts<'a> {
 impl Ports for LivePorts<'_> {
     fn confirmed(&self) -> bool {
         self.target.execution_confirmed()
+    }
+    fn capture(&self) -> Option<String> {
+        self.target.capture_ansi(-80)
+    }
+    fn clear(&self, count: usize) -> bool {
+        let plan = [crate::services::claude_tui::input::TuiInputAction::Backspace(count)];
+        let run = crate::services::claude_tui::host_input::run_herdr(self.target, &plan, None);
+        matches!(run, super::InputRun::Applied)
     }
     fn notice(&self, hold: &str) -> Result<i64, String> {
         self.notice.ok_or("herdr turn: no hold notice outbox")?(hold)
@@ -125,24 +136,65 @@ pub(crate) fn judge(
         Held::V2(record) if record.logical_key == logical => *record,
         Held::V2(_) => return Ok(Verdict::Kept),
     };
-    if let Some(age) = long_in_flight_age(&record)
+    warn_in_flight(&record);
+    if delivered(&record) {
+        return release(record, Disposition::Delivered);
+    }
+    if !receipt_elapsed(&record)
+        || !secure_notice(&mut record, ports)?
+        || !own_frame_gone(&record, ports)
+    {
+        return Ok(Verdict::Kept);
+    }
+    release(record, Disposition::Undelivered)
+}
+
+/// Logs a long in-flight hold once per process.
+fn warn_in_flight(record: &HoldRecord) {
+    if let Some(age) = long_in_flight_age(record)
         && memory().warned_in_flight.insert(record.hold_id.clone())
     {
         tracing::warn!(
-            logical,
-            nonce,
+            logical = %record.logical_key,
+            nonce = %record.execution_nonce,
             hold_id = %record.hold_id,
             age_secs = age.as_secs(),
             "herdr turn: input hold still in flight"
         );
     }
-    if delivered(&record) {
-        return release(record, Disposition::Delivered);
+}
+
+/// Every hold on disk is checked for the in-flight warning, with no input needed to run a pass.
+pub(crate) fn warn_long_in_flight() {
+    let Ok(holds) = super::input_holds() else {
+        return;
+    };
+    for (nonce, _) in holds {
+        if let Ok(Some(Held::V2(record))) = hold_record::read(&nonce) {
+            warn_in_flight(&record);
+        }
     }
-    if !receipt_elapsed(&record) || !secure_notice(&mut record, ports)? {
-        return Ok(Verdict::Kept);
+}
+
+/// An undelivered frame left whole in the composer is ours to clear before the next input reads it
+/// as a draft. Only that exact read keeps the hold; an unread or other composer never does.
+fn own_frame_gone(record: &HoldRecord, ports: &dyn Ports) -> bool {
+    use crate::services::claude_tui::busy_inject::{ComposerOwner, composer_owner, typed_body};
+    let body = (record.screen_exact).then(|| ports.capture()).flatten();
+    let Some(body) = body.as_deref().and_then(typed_body) else {
+        return true;
+    };
+    if hold_record::sha256_hex(body.as_bytes()) != record.frame_sha256 {
+        return true;
     }
-    release(record, Disposition::Undelivered)
+    let cleared = ports.clear(body.chars().count())
+        && ports
+            .capture()
+            .is_none_or(|capture| composer_owner(&capture) == ComposerOwner::Empty);
+    if !cleared {
+        tracing::warn!(nonce = %record.execution_nonce, "herdr turn: held frame not cleared yet");
+    }
+    cleared
 }
 
 /// Intent, enqueue under the hold's key, then the durable row record.

@@ -402,6 +402,11 @@ pub fn modal(capture: &str) -> bool {
     screen::modal(capture)
 }
 
+/// The composer's whole text when it reads without loss, for matching a recorded frame.
+pub fn typed_body(capture: &str) -> Option<String> {
+    screen::typed_body(capture)
+}
+
 /// One read of a held pane by the owned entry's own screen check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {

@@ -16,6 +16,14 @@ impl Ports for Fake {
         !self.unconfirmed
     }
 
+    fn capture(&self) -> Option<String> {
+        None
+    }
+
+    fn clear(&self, _: usize) -> bool {
+        false
+    }
+
     fn notice(&self, hold: &str) -> Result<i64, String> {
         if self.fail.get() {
             return Err("outbox down".into());

@@ -193,6 +193,26 @@ pub(super) fn read(capture: &str) -> Screen {
     }
 }
 
+/// The composer's text as the owner check reads it, only when no row can be part of a wrapped
+/// longer line: only a lossless body can match a recorded frame.
+pub(super) fn typed_body(capture: &str) -> Option<String> {
+    let screen = read(capture);
+    let Composer::Text(lines) = screen.composer else {
+        return None;
+    };
+    if screen.stash != Stash::AbsentInRecognizedLayout {
+        return None;
+    }
+    let rows: Vec<Row> = capture.lines().map(row).collect();
+    let (prompt, _) = box_bounds(&rows)?;
+    let width = rows[prompt - 1].plain.trim_end().chars().count();
+    let short = |line: &String| {
+        line.as_str() == line.trim_end()
+            && unicode_width::UnicodeWidthStr::width(line.as_str()) + 4 < width
+    };
+    lines.iter().all(short).then(|| lines.join("\n"))
+}
+
 pub(super) fn modal(capture: &str) -> bool {
     use crate::services::tui_input::actor::gate::{PaneVerdict, judge_pane};
     use crate::services::tui_o::shadow::ShadowProvider;

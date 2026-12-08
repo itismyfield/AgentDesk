@@ -39,6 +39,7 @@ CONSTANTS Policy,    \* "before" | "fixed" (design rev 5) | "transcript"
                        \* | "inFlightOrReboot" (also observe changed identity after delivery)
           Mutant     \* "None" or one removed rule of the design
                      \* ("HeldOnlyNotice": the text depends on why the row was first written;
+                     \*  "NoResidueClear": transcript expiry releases over our exact text;
                      \*  "FreshBasis": the watch takes its basis when armed, not from the pass)
 VARIABLE h
 vars == <<h>>
@@ -226,13 +227,15 @@ StartBefore == /\ Policy = "before" /\ Live /\ ~Busy(h) /\ ~Writing(h)
                /\ h.hold
                /\ h' = [h EXCEPT !.refusals = @ + 1,
                                  !.nxt = IF h.nxt = "refused" THEN "retained" ELSE "refused"]
-\* src/services/claude/herdr_turn/first_input.rs:344
+\* The transcript policy reads the screen only for a draft it can see: an unread one is no veto.
+NoDraftSeen == Existing(h) = "empty" \/ (Policy = "transcript" /\ Existing(h) = "unread")
+\* src/services/claude/herdr_turn/composer.rs `when_idle`
 Paste == /\ Live /\ ~Busy(h) /\ ~Writing(h) /\ h.nxt \in {"queued", "held"}
-         /\ ~h.hold /\ ~h.reserved /\ ~h.lock /\ Existing(h) = "empty"
+         /\ ~h.hold /\ ~h.reserved /\ ~h.lock /\ NoDraftSeen
          /\ h' = [h EXCEPT !.nxt = "submitted",
                            !.merged = @ \/ h.composer \in {"ours", "edited", "person"}]
-\* src/services/claude_tui/host_input/busy/herdr.rs:148
-BusyInject == /\ Live /\ h.busy /\ h.nxt = "queued" /\ Existing(h) = "empty"
+\* src/services/claude_tui/host_input/busy/herdr.rs `prepare`
+BusyInject == /\ Live /\ h.busy /\ h.nxt = "queued" /\ NoDraftSeen
               /\ h' = [h EXCEPT !.nxt = "submitted",
                                 !.merged = @ \/ h.composer \in {"ours", "edited", "person"}]
 \* The execution-end abstraction removes its hold through src/services/claude/herdr_turn.rs:525.
@@ -288,9 +291,11 @@ Bump(r) == LET u == IF r.unclear < UnclearLimit THEN r.unclear + 1 ELSE r.unclea
                                     !.noticeWhy = IF @ = "none" /\ u >= UnclearLimit
                                                   THEN "held" ELSE @]
            IN {[k EXCEPT !.trigger = Retry(k)]}
+\* The transcript policy cannot see an unread composer, so only a readable residue counts there.
 Unhold(r) == [r EXCEPT !.hold = FALSE, !.lock = FALSE,
                        !.releasedOnResidue = @ \/
-                           (Policy # "transcript" /\ (r.stash \/ r.composer \in {"ours", "edited"}))]
+                           ((Policy # "transcript" \/ r.readable)
+                            /\ (r.stash \/ r.composer \in {"ours", "edited"}))]
 \* src/services/claude/herdr_turn/hold_resolve.rs:310,320,339.
 DeliveredSeen == \/ /\ Identity = "digest" /\ Mutant # "IgnoreTranscript"
                     /\ h.transcriptFile \in {"same", "earlierBoot"}
@@ -314,13 +319,18 @@ ReleaseUnconfirmed == IF h.enqueued THEN {Settle("unconfirmed")}
                                       !.noticeWhy = IF @ = "none" THEN "unconfirmed" ELSE @]}
 ExactOurs == Shown(h) = "ours" /\ Identity = "digest" /\ (~EnterMayNow \/ ReceiptOK)
 
-\* The transcript resolver has no screen branch. Expiry records its notice before unlinking.
+\* The transcript resolver decides on the transcript alone. Expiry records its notice, then clears
+\* our exact readable text before unlinking; an unread composer never keeps the hold.
+\* src/services/claude/herdr_turn/hold_resolve.rs `judge`, `own_frame_gone`.
 ReceiptChoices ==
   CASE DeliveredSeen -> {Unhold([h EXCEPT !.disposition = "delivered"])}
-    [] ~h.receiptSettled -> {Keep(h)}
-    [] h.enqueued -> {Settle("undelivered")}
-    [] OTHER -> {[h EXCEPT !.intent = TRUE, !.trigger = TRUE,
-                            !.noticeWhy = "unconfirmed"]}
+    \* The 15 s receipt window also covers the 2 s paste settle, so a paste has rendered by then.
+    [] ~h.receiptSettled \/ ~PasteOK -> {Keep(h)}
+    [] ~h.enqueued -> {[h EXCEPT !.intent = TRUE, !.trigger = TRUE,
+                                 !.noticeWhy = "unconfirmed"]}
+    [] ExactOurs /\ Mutant # "NoResidueClear" ->
+           {[Settle("undelivered") EXCEPT !.composer = "empty", !.keysSent = TRUE]}
+    [] OTHER -> {Settle("undelivered")}
 
 Choices ==
   \* src/services/claude/herdr_turn/hold_resolve.rs:141,148,151

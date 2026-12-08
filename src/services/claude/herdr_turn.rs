@@ -563,6 +563,11 @@ pub fn unlink_hold(nonce: &str) -> Result<(PathBuf, bool), String> {
     }
 }
 
+/// Logs, once per process, every input hold still in flight past its warning age.
+pub fn warn_long_in_flight_holds() {
+    hold_resolve::warn_long_in_flight();
+}
+
 /// Each held nonce and when its hold was recorded, from a v1 time or a v2 record.
 pub fn input_holds() -> Result<Vec<(String, Option<String>)>, String> {
     let dir = holds_dir()?;

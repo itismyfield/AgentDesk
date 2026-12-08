@@ -357,7 +357,43 @@ stateDiagram-v2
 
 `transcript` 정책의 보류 정산은 화면을 읽지 않는다. 기록된 오프셋 뒤에서 정확한 프레임을 찾으면 전달로 정산한다. receipt 창 15초가 지나도 증거가 없으면 원문 보관 안내 행을 먼저 확보한 뒤 미전달로 보류를 해제한다. 시간 초과 판정은 늦은 기록이 절대 생기지 않는다는 증거를 제공하지 않으므로 기존 전달 증명 규칙과 별도로 모델링했다.
 
-`Unreadable`, `RestartUnreadable`, `EnqueueFail`에서 `ReceiptExpiryNoticed`와 `HoldEventuallyReleased`를 확인한다. 후속 `Paste` 상태는 이 모델의 기존 입력창 가정을 사용하므로 `LaterInputStarts` 반례가 남는다. 이 설정은 보류 정산을 검증한다.
+만료 해제는 같은 패스에서 입력창을 한 번 읽는다. 입력창이 우리 프레임과 정확히 같은 무손실 본문을 보이면 지움 키를 보내고 빈 입력창을 확인한 뒤 해제한다(`own_frame_gone`). 판독 불가·다른 본문·빈 입력창이면 바로 해제한다. 지움이 확인되지 않으면 보류를 남기고 감시의 자기 재시도(30초)가 다시 판정한다. 다음 입력의 입력창 검사는 읽히는 사람·AgentDesk 본문만 보류하고, 판독 불가는 막지 않는다(`NoDraftSeen`).
+
+`Unreadable`, `RestartUnreadable`, `EnqueueFail`에서 `ReceiptExpiryNoticed`, `HoldEventuallyReleased`, `LaterInputStarts`가 통과한다. 남는 위반은 `NoPasteOverResidue` 하나다. 입력창을 끝내 읽을 수 없으면 남은 우리 글을 볼 수 없으므로 다음 입력이 그 위에 붙을 수 있다. 영구 보류 대신 이 비용을 택했다. 섞인 제출은 transcript 수신 확인에서 프레임 불일치로 드러난다.
+
+### 화면 판독 진입점 전수표
+
+| 영역 | 진입점 | 화면 판독 결과 | 처리 | 남긴/제거한 이유 |
+|---|---|---|---|---|
+| `hold_resolve` | `judge` 만료 분기 → `own_frame_gone` | 정확한 우리 프레임 / 그 밖(`None`·판독 불가·다른 본문·빈 입력창) | 지움 키 → 빈 입력창 확인 뒤 해제 / 바로 해제 | 남김: 읽히는 우리 잔류 본문이 다음 입력을 `AgentDesk`로 막는 것을 막는다. 판독 불가는 해제를 막지 않는다. |
+| `hold_resolve` | `judge` 전달·대기 판정, `watch` | 읽지 않음 | transcript 증거와 대기 창만 본다 | 제거: 상태줄·footer 변화로 `Unread`가 되면 보류가 영구히 남았다. |
+| 첫 입력 `composer::when_idle` | 예약 뒤 1회 캡처 | 대화상자·모달 / `Person`·`AgentDesk` / `Unread`·`None`·빈 입력창 | `Modal` 보류 / `Unknown` 보류 / 진행 | 남김: 보이는 사람 초안은 지키고, 판독 불가로는 막지 않는다. |
+| 첫 입력 보류 감시 `first_input` `write` | 준비 증명 뒤 캡처 | 위와 같음 | 같은 판정으로 `Ready`/`Unknown` | 남김: 제출 경로와 같은 계약이어야 감시가 헛깨우지 않는다. |
+| `draft_hold` `composer_refusal` | 준비 시간 초과 뒤 캡처 | `Person` / `AgentDesk` / `Unread`·`None`·빈 입력창 | `draft_recovery_hold` → `preparation_hold::readiness_failure`의 `Held` / `agentdesk_prompt_in_composer` `Held` / 보류 없음 | 남김: 사람 초안 보호. 우리 잔류 프레임은 만료 해제가 먼저 지우므로 이 분기에 남지 않는다. |
+| `busy/herdr` `prepare` | 붙여넣기 전 캡처 | `None` / 모달 / 사람 초안 / 그 밖 | 진행(stash 없음) / `Veto::Modal`, 감시는 모달이 사라진 뒤에만 `Ready` / C-s stash 뒤 진행 / 진행 | 바꿈: `None`이면 `PaneUnavailable` 보류였고 감시는 바로 `Ready`라 같은 front가 끝없이 재보류됐다. |
+| `busy/herdr` `observation::read` | 없음 | 읽지 않음 | 실행·출력·transcript만 본다 | 제거: 캡처 실패만으로 busy 입력을 막지 않는다. |
+| `busy_inject` `before_paste_by` | 붙여넣기 전 캡처 | 모달 / `None` / 그 밖 | `Veto::Modal` / park 없이 진행 / park·`draft_unproven` 판정 | 남김: 모달 위 키 입력은 대화상자 선택이 된다. |
+| `hold_bound/witness` `observe` | 없음 | 읽지 않음 | transcript 종료 증거만 본다 | 제거: 화면은 종료 증거가 아니다. |
+
+### TLC 결과(transcript 정책)
+
+| cfg | 기대 위반 | 실제 위반 |
+|---|---|---|
+| `HerdrInputHoldTranscriptResidue`(읽히는 우리 잔류 본문, Enter 거절) | 없음 | 없음 |
+| `HerdrInputHoldMutNoResidueClear`(대조: 만료 해제가 잔류 본문을 지우지 않음) | `NoReleaseOnResidue`, `LaterInputStarts` | `NoReleaseOnResidue`, `LaterInputStarts` |
+| `HerdrInputHoldUnreadable` | `NoPasteOverResidue` | `NoPasteOverResidue` |
+| `HerdrInputHoldRestartUnreadable` | `NoPasteOverResidue` | `NoPasteOverResidue` |
+| `HerdrInputHoldEnqueueFail` | `NoPasteOverResidue` | `NoPasteOverResidue` |
+
+`HerdrInputHold*` 43개 cfg 전체가 기대와 같다(`scripts/ci/statecharts_tlc.py`, tla2tools 1.7.4).
+
+### 배포 직후 관측 계획
+
+- 대상: 배포 직후 업데이트 알림 상태줄이 보이는 Claude Herdr 채널 1개 이상과 일반 채널 1개.
+- 방법: 사람이 각 채널에 10턴씩 입력한다. 이 중 2턴은 앞 턴이 도는 동안 보내 busy 경로를 지나게 한다.
+- 기록: 턴마다 `herdr turn: input hold released`·`herdr_input_hold_pending`·`input hold still in flight` 로그와 `runtime/herdr_input_holds` 파일 수를 본다.
+- 합격선: 영구 보류 0건(보류는 모두 15초 만료 또는 전달로 풀림), 같은 입력 2회 제출 0건, 풀린 뒤 입력창에 우리 프레임이 남은 턴 0건.
+- 불합격이면 해당 채널을 tmux 호스트로 되돌리고 그 턴의 로그를 이슈에 남긴다.
 
 ## 한계 (설계 6장 A1~A16로 넘김)
 

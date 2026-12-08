@@ -13,6 +13,27 @@ use std::sync::Arc;
 /// releases after receipt expiry and its notice row; the next input submits once.
 #[test]
 fn hold_resolve_crash_after_hold_before_first_key_holds_front_then_releases_and_submits_once() {
+    crash_then_next_input(false);
+}
+
+/// The expired hold's frame still whole in the composer is cleared before the next input, which
+/// would otherwise read it as a draft and stay held.
+#[test]
+fn hold_resolve_clears_its_left_frame_then_the_next_input_submits_once() {
+    crash_then_next_input(true);
+}
+
+const LEFT: &str = "[User: a] earlier input";
+
+fn screen(composer: &str) -> serde_json::Value {
+    let border = "─".repeat(52);
+    let text = format!(
+        "✻ Baked for 2s\n\n{border}\n❯ {composer}\n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+    );
+    serde_json::json!({"type":"pane_read","read":{"pane_id":crate::services::session_host::herdr_socket_rig_tests::PANE,"source":"recent_unwrapped","text":text,"revision":1,"truncated":false}})
+}
+
+fn crash_then_next_input(residue: bool) {
     use crate::services::discord::{
         owner_effect_for_test as effect, owner_held_watch_for_test as held_watch,
     };
@@ -32,7 +53,10 @@ fn hold_resolve_crash_after_hold_before_first_key_holds_front_then_releases_and_
         .build()
         .unwrap();
     let entered = runtime.enter();
-    let (channel, logical) = (727488, "herdr-hold-resolve");
+    let (channel, logical) = match residue {
+        true => (727489, "herdr-hold-residue"),
+        false => (727488, "herdr-hold-resolve"),
+    };
     let marker = crate::services::tmux_common::session_temp_path(logical, "host_kind");
     std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, "herdr").unwrap();
@@ -49,10 +73,10 @@ fn hold_resolve_crash_after_hold_before_first_key_holds_front_then_releases_and_
         channel,
     );
     runtime.block_on(fixture).unwrap();
-    rig.answer("pane.read", serde_json::json!({"type":"pane_read","read":{"pane_id":PANE,"source":"recent_unwrapped","text":format!("✻ Baked for 2s\n\n{}\n❯ \n{}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)","─".repeat(52),"─".repeat(52)),"revision":1,"truncated":false}}));
+    rig.answer("pane.read", screen(""));
     let (_, attached) = regression_attached(&rig, logical, &transcript);
     let ago = chrono::Utc::now() - chrono::Duration::hours(1);
-    let mut left = held_record_for_test(logical, &attached, "earlier input", 0, ago);
+    let mut left = held_record_for_test(logical, &attached, LEFT, 0, ago);
     left.recorded_at = ago.to_rfc3339();
     hold_record::write(&left).unwrap();
     let notices = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -101,8 +125,13 @@ fn hold_resolve_crash_after_hold_before_first_key_holds_front_then_releases_and_
         seen.lock().unwrap().push(hold.to_owned());
         Ok(7)
     });
-    // The same execution's next capture can fail while the transcript still proves readiness.
-    rig.answer("pane.read", serde_json::json!({"type":"ok"}));
+    if residue {
+        rig.answer("pane.read", screen(LEFT));
+        rig.answer_after_key("backspace", "pane.read", screen(""));
+    } else {
+        // The same execution's next capture can fail while the transcript still proves readiness.
+        rig.answer("pane.read", serde_json::json!({"type":"ok"}));
+    }
     let (_, attached) = regression_attached(&rig, logical, &transcript);
     let submitted = runtime.block_on(effect::run(
         &mailbox,
@@ -110,10 +139,26 @@ fn hold_resolve_crash_after_hold_before_first_key_holds_front_then_releases_and_
         leaf(attached, Some(notice)),
     ));
     assert_eq!(submitted.unwrap(), effect::Completion::Submitted);
+    let sends = rig.sends();
+    let (cleanup, input) = sends.split_at(sends.len().saturating_sub(2));
+    let backspaces: usize = (cleanup.iter())
+        .map(|send| {
+            send["keys"].as_array().map_or(0, |keys| {
+                keys.iter().filter(|key| *key == "backspace").count()
+            })
+        })
+        .sum();
     assert_eq!(
-        (rig.sends().len(), notices.lock().unwrap().clone()),
-        (2, vec![left.hold_id.clone()])
+        backspaces,
+        if residue { LEFT.chars().count() } else { 0 },
+        "{sends:?}"
     );
+    assert!(
+        cleanup.iter().all(|send| send["text"].is_null()),
+        "{sends:?}"
+    );
+    assert_eq!(input.len(), 2, "{sends:?}");
+    assert_eq!(*notices.lock().unwrap(), vec![left.hold_id.clone()]);
     assert_eq!(hold_record::read(&left.execution_nonce), Ok(None));
     let (_, attached) = regression_attached(&rig, logical, &transcript);
     let refused = InputRun::Indeterminate {
@@ -141,4 +186,61 @@ fn hold_resolve_crash_after_hold_before_first_key_holds_front_then_releases_and_
     drop(entered);
     drop(registry_guard);
     drop(root_guard);
+}
+
+/// A hold a restart left in flight, with no later input, still logs its long in-flight warning
+/// once from the periodic Herdr reconnect pass.
+#[test]
+fn restart_left_in_flight_hold_warns_once_without_a_next_input() {
+    use crate::services::discord::recovery_engine::herdr_reader::reconnect_restarted_herdr_with_shared;
+    use crate::services::session_host::herdr_socket_rig_tests::HerdrRig;
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .with_writer(std::sync::Mutex::new(log.reopen().unwrap()))
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+    let _subscriber = tracing::subscriber::set_default(subscriber);
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let ago = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+    let transcript = root.path().join("left.jsonl");
+    std::fs::write(&transcript, "").unwrap();
+    let left: hold_record::HoldRecord = serde_json::from_value(serde_json::json!({
+        "schema": 2, "recorded_at": ago, "provider": "claude", "logical_key": "restart-left",
+        "execution_nonce": "restart-left", "hold_id": "restart-left-hold",
+        "frame_sha256": "0", "screen_exact": true,
+        "transcript": transcript.display().to_string(), "file": null, "offset_before": 0,
+        "started_at": ago, "send_outcome": "in_flight", "outcome_at": null,
+        "unsent_proof": "none", "cleanup_phase": "none", "cleanup_at": null,
+        "reservation": null, "unclear_passes": 0, "notice_intent_at": null,
+        "notice_enqueued_at": null
+    }))
+    .unwrap();
+    hold_record::write(&left).unwrap();
+    let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+    for _ in 0..2 {
+        reconnect_restarted_herdr_with_shared(
+            &shared,
+            &crate::services::provider::ProviderKind::Claude,
+        );
+    }
+    let warned = std::fs::read_to_string(log.path()).unwrap();
+    let lines: Vec<&str> = (warned.lines())
+        .filter(|line| line.contains("input hold still in flight"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{warned}");
+    assert!(lines[0].contains("restart-left-hold"), "{warned}");
+    assert!(matches!(
+        hold_record::read("restart-left"),
+        Ok(Some(Held::V2(_)))
+    ));
 }
