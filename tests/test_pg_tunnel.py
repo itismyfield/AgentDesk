@@ -1147,6 +1147,7 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
                 "PG_TUNNEL_PREFLIGHT_CONNINFO_DIR=\"\"\n"
                 "PG_TUNNEL_PREFLIGHT_PASSWORD_FILE=\"\"\n"
                 "export DATABASE_URL EVENT_LOG PATH\n"
+                + self._cleanup_helpers()
                 + helper
                 + "\n_pg_sql_probe 25432\n"
             )

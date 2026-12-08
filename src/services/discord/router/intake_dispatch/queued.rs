@@ -376,6 +376,18 @@ pub(in crate::services::discord) async fn fail_writer_front(
             )
             .await?
             .ok_or("front_not_granted")?;
+            super::boot_custody::watch_notice_sources(
+                (shared, &http),
+                provider,
+                serenity::ChannelId::new(channel),
+                serenity::MessageId::new(input),
+                front
+                    .1
+                    .source_message_ids
+                    .iter()
+                    .copied()
+                    .map(serenity::MessageId::new),
+            );
             super::notice::notify_failed_writer_custody(
                 &http,
                 provider.as_str(),

@@ -24,7 +24,7 @@ mod retry {
     use tokio::time::{Instant, sleep_until};
 
     use super::TransientIntake;
-    use super::{IntakeDeps, ProviderKind, intake_route, ownership, queue_io};
+    use super::{ProviderKind, intake_route, ownership, queue_io};
     use crate::services::discord::{SharedData, task_supervisor};
 
     const NOTICE_AFTER: Duration = Duration::from_secs(30);
@@ -50,6 +50,16 @@ mod retry {
         ReservedMarked,
         Posted(u64),
         Cleared,
+        DeleteUnavailable,
+    }
+
+    impl Delivery {
+        fn settled(self) -> bool {
+            matches!(
+                self,
+                Self::Reserved | Self::Cleared | Self::DeleteUnavailable
+            )
+        }
     }
 
     fn journal_path(
@@ -127,13 +137,13 @@ mod retry {
     }
 
     pub(in crate::services::discord::router::intake_dispatch) fn start(
-        deps: &IntakeDeps<'_>,
+        (shared, http): (&Arc<SharedData>, &Arc<Http>),
         provider: ProviderKind,
         (channel, input): (ChannelId, MessageId),
         reason: Option<TransientIntake>,
     ) {
-        let shared = deps.shared.clone();
-        let http = deps.http.clone();
+        let shared = shared.clone();
+        let http = http.clone();
         let key = (
             shared.token_hash.clone(),
             provider.as_str().to_owned(),
@@ -295,10 +305,8 @@ mod retry {
                             deadline = Some(
                                 now + NOTICE_AFTER.saturating_sub(Duration::from_millis(elapsed)),
                             );
-                            noticed = matches!(
-                                notice.delivery,
-                                Delivery::Reserved | Delivery::Posted(_) | Delivery::Cleared
-                            );
+                            noticed = notice.delivery.settled()
+                                || matches!(notice.delivery, Delivery::Posted(_));
                         }
                         Err(error) => {
                             tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice journal unavailable")
@@ -351,8 +359,14 @@ mod retry {
         let (notice, _) = update_notice(path, |_| false).await?;
         let marker = format!("hold-{input}");
         let delivery = match notice.delivery {
-            Delivery::Reserved | Delivery::Posted(_) | Delivery::Cleared => return Ok(true),
-            Delivery::ReservedMarked => match find_marked_notice(http, channel, input).await? {
+            Delivery::Reserved
+            | Delivery::Posted(_)
+            | Delivery::Cleared
+            | Delivery::DeleteUnavailable => return Ok(true),
+            Delivery::ReservedMarked => match find_marked_notice(http, channel, input)
+                .await
+                .map_err(|error| error.to_string())?
+            {
                 Some(id) => Delivery::Posted(id.get()),
                 None => Delivery::Waiting,
             },
@@ -418,11 +432,53 @@ mod retry {
             return Ok(false);
         }
         let (notice, _) = update_notice(path, |_| false).await?;
-        let posted = match notice.delivery {
-            Delivery::Reserved | Delivery::Cleared => return Ok(true),
-            Delivery::Waiting => None,
+        if notice.delivery.settled() {
+            return Ok(true);
+        }
+        let delivery = match delete_notice(http, channel, input, notice.delivery).await {
+            Ok(id) => {
+                if let Some(id) = id {
+                    tracing::info!(
+                        provider = shared.provider.as_str(),
+                        channel_id = channel.get(),
+                        input_id = input.get(),
+                        notice_id = id.get(),
+                        notice_kind = "custody",
+                        "intake_notice_cleared"
+                    );
+                }
+                Delivery::Cleared
+            }
+            Err(error) if permanently_unavailable(&error) => {
+                tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice cleanup unavailable");
+                Delivery::DeleteUnavailable
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        update_notice(path, move |notice| {
+            notice.delivery = delivery;
+            true
+        })
+        .await?;
+        Ok(true)
+    }
+
+    fn permanently_unavailable(error: &serenity::Error) -> bool {
+        matches!(error, serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
+            if response.status_code.as_u16() == 403
+                || (response.status_code.as_u16() == 404 && response.error.code == 10003))
+    }
+
+    async fn delete_notice(
+        http: &Http,
+        channel: ChannelId,
+        input: MessageId,
+        delivery: Delivery,
+    ) -> serenity::Result<Option<MessageId>> {
+        let posted = match delivery {
             Delivery::Posted(id) => Some(MessageId::new(id)),
             Delivery::ReservedMarked => find_marked_notice(http, channel, input).await?,
+            _ => None,
         };
         if let Some(id) = posted {
             let result = tokio::time::timeout(
@@ -430,40 +486,27 @@ mod retry {
                 crate::services::discord::http::delete_channel_message(http, channel, id),
             )
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|_| serenity::Error::Other("custody notice delete timed out"))?;
             if let Err(error) = result
                 && !crate::services::discord::http::is_unknown_message(&error)
             {
-                return Err(error.to_string());
+                return Err(error);
             }
-            tracing::info!(
-                provider = shared.provider.as_str(),
-                channel_id = channel.get(),
-                input_id = input.get(),
-                notice_id = id.get(),
-                notice_kind = "custody",
-                "intake_notice_cleared"
-            );
         }
-        update_notice(path, |notice| {
-            notice.delivery = Delivery::Cleared;
-            true
-        })
-        .await?;
-        Ok(true)
+        Ok(posted)
     }
 
     async fn find_marked_notice(
         http: &Http,
         channel: ChannelId,
         input: MessageId,
-    ) -> Result<Option<MessageId>, String> {
+    ) -> serenity::Result<Option<MessageId>> {
         tokio::time::timeout(
             DISCORD_TIMEOUT,
             find_notice(http, channel, input, &format!("hold-{input}")),
         )
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(|_| serenity::Error::Other("custody notice history lookup timed out"))?
     }
 
     fn certainly_unsent(error: &serenity::Error) -> bool {
@@ -478,18 +521,13 @@ mod retry {
         channel: ChannelId,
         input: MessageId,
         marker: &str,
-    ) -> Result<Option<MessageId>, String> {
-        let bot_id = http
-            .get_current_user()
-            .await
-            .map_err(|error| error.to_string())?
-            .id;
+    ) -> serenity::Result<Option<MessageId>> {
+        let bot_id = http.get_current_user().await?.id;
         let mut cursor = input;
         loop {
             let messages = channel
                 .messages(http, serenity::GetMessages::new().after(cursor).limit(100))
-                .await
-                .map_err(|error| error.to_string())?;
+                .await?;
             if let Some(posted) = messages.iter().find(|message| {
                 message.author.id == bot_id
                     && message.content == NOTICE_TEXT
@@ -510,7 +548,9 @@ mod retry {
                 .map(|message| message.id)
                 .max()
                 .filter(|next| *next > cursor)
-                .ok_or("custody notice history cursor did not advance")?;
+                .ok_or(serenity::Error::Other(
+                    "custody notice history cursor did not advance",
+                ))?;
         }
     }
 }
@@ -521,7 +561,7 @@ pub(super) fn watch_transient(
 ) {
     let req = &submission.request;
     retry::start(
-        deps,
+        (deps.shared, deps.http),
         submission.provider.clone(),
         (req.channel_id, req.user_msg_id),
         Some(reason),
@@ -535,9 +575,27 @@ pub(super) fn watch_queued_notices(
     channel: poise::serenity_prelude::ChannelId,
     intervention: &crate::services::turn_orchestrator::Intervention,
 ) {
-    for &input in std::iter::once(&intervention.message_id).chain(&intervention.source_message_ids)
-    {
-        retry::start(deps, provider.clone(), (channel, input), None);
+    watch_notice_sources(
+        (deps.shared, deps.http),
+        provider,
+        channel,
+        intervention.message_id,
+        intervention.source_message_ids.iter().copied(),
+    );
+}
+
+pub(in crate::services::discord) fn watch_notice_sources(
+    transport: (
+        &std::sync::Arc<crate::services::discord::SharedData>,
+        &std::sync::Arc<poise::serenity_prelude::Http>,
+    ),
+    provider: &ProviderKind,
+    channel: poise::serenity_prelude::ChannelId,
+    head: poise::serenity_prelude::MessageId,
+    sources: impl IntoIterator<Item = poise::serenity_prelude::MessageId>,
+) {
+    for input in std::iter::once(head).chain(sources) {
+        retry::start(transport, provider.clone(), (channel, input), None);
     }
 }
 
@@ -587,8 +645,9 @@ pub(in crate::services::discord) async fn writer_boot_held(
             if let Some(shared) = shared
                 && let Some(transport) = queue_io::transport::QueueTransport::from_runtime(shared)
             {
+                let deps = transport.intake_deps(shared);
                 retry::start(
-                    &transport.intake_deps(shared),
+                    (deps.shared, deps.http),
                     provider.clone(),
                     (poise::serenity_prelude::ChannelId::new(channel), input),
                     Some(reason),
@@ -663,7 +722,7 @@ pub(super) async fn retain_transient(
         submission.request.user_msg_id,
     );
     commit_writer_custody(deps, submission, format!("{reason:?}")).await?;
-    retry::start(deps, provider, source, Some(reason));
+    retry::start((deps.shared, deps.http), provider, source, Some(reason));
     Ok(())
 }
 

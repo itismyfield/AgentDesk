@@ -31,6 +31,8 @@ stateDiagram-v2
 | `TransientRedelivery` | `src/services/discord/router/intake_gate.rs:261` and `src/services/discord/queue_io/input_owner/ingress.rs:463` |
 | `TransientDeadline`, `TransientNotice` | `src/services/discord/router/intake_dispatch/boot_custody.rs:54`, `:70`, `:167` |
 | `TransientClearNotice` | `clear_notice` in `src/services/discord/router/intake_dispatch/boot_custody.rs` uses the journaled message ID or the marked reservation and retries deletion until Discord acknowledges it. An unmarked legacy reservation has no identifiable message to delete. |
+
+Recovered V2 queues resume notice cleanup for the busy head and each claimed follower, and for the original released after an acknowledged permanent writer refusal. Discord's missing-channel and forbidden responses end cleanup with a durable `DeleteUnavailable` outcome. A notice may remain visible when Discord denies deletion. The TLC model assumes access to the notice.
 | `TransientStartupFailed` | `host_channel` in `src/services/tui_o/writer/host.rs` records the failure, then `retry` in `src/services/discord/router/intake_dispatch/boot_custody.rs` logs it and wakes the held input. |
 | `TransientRefuse` | `src/services/discord/router/intake_dispatch/queued.rs:145` (V1), `:365` (V2), and `src/services/discord/router/intake_dispatch/notice.rs:116` for the acknowledged refusal. |
 | `TransientClaim` | `src/services/discord/router/intake_dispatch/queued.rs:93`, `:409` and `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:204` |

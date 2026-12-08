@@ -24,18 +24,27 @@ pub struct Holder {
 }
 
 pub async fn read_holder(pool: &sqlx::PgPool, key: i64) -> Result<Option<Holder>, sqlx::Error> {
+    read_lock_snapshot(pool, key, "AND l.mode = 'ExclusiveLock'").await
+}
+
+async fn read_lock_snapshot(
+    pool: &sqlx::PgPool,
+    key: i64,
+    mode_filter: &'static str,
+) -> Result<Option<Holder>, sqlx::Error> {
     // Prepared transactions can retain a lock without an activity row.
-    let query = sqlx::query_as::<_, Holder>(
+    let sql = format!(
         "SELECT l.pid, a.client_addr::text AS client_addr, a.backend_start
            FROM pg_locks l LEFT JOIN pg_stat_activity a ON a.pid = l.pid
-          WHERE l.locktype = 'advisory' AND l.granted AND l.mode = 'ExclusiveLock'
+          WHERE l.locktype = 'advisory' AND l.granted {mode_filter}
             AND l.classid = (($1::BIGINT >> 32) & 4294967295)::OID
             AND l.objid = ($1::BIGINT & 4294967295)::OID AND l.objsubid = 1
             AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
           LIMIT 1",
-    )
-    .bind(key)
-    .fetch_optional(pool);
+    );
+    let query = sqlx::query_as::<_, Holder>(&sql)
+        .bind(key)
+        .fetch_optional(pool);
     tokio::time::timeout(Duration::from_secs(2), query)
         .await
         .unwrap_or_else(|_| Err(sqlx::Error::Io(std::io::ErrorKind::TimedOut.into())))
@@ -210,7 +219,7 @@ impl Diagnostics {
             diagnostics: self,
             completed: false,
         };
-        let observed = read_holder(pool, key).await;
+        let observed = read_lock_snapshot(pool, key, "").await;
         {
             let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
             if state.view.pg_target != target || state.view.advisory_key != Some(key) {

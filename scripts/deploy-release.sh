@@ -1371,6 +1371,10 @@ _cleanup_owned_pg_tunnel_preflight() {
         wait "$pid" 2>/dev/null || true
     fi
     PG_TUNNEL_PREFLIGHT_PID=""
+    _cleanup_pg_tunnel_probe_files
+}
+
+_cleanup_pg_tunnel_probe_files() {
     [ -z "${PG_TUNNEL_PREFLIGHT_CONNINFO_DIR:-}" ] || rm -rf "$PG_TUNNEL_PREFLIGHT_CONNINFO_DIR" 2>/dev/null || true
     [ -z "${PG_TUNNEL_PREFLIGHT_PASSWORD_FILE:-}" ] || rm -f "$PG_TUNNEL_PREFLIGHT_PASSWORD_FILE" 2>/dev/null || true
     PG_TUNNEL_PREFLIGHT_CONNINFO_DIR=""
@@ -3016,6 +3020,13 @@ _pg_psql_bin() {
 }
 
 _pg_sql_probe() {
+    local rc=0
+    _pg_run_sql_probe "$@" || rc=$?
+    _cleanup_pg_tunnel_probe_files
+    return "$rc"
+}
+
+_pg_run_sql_probe() {
     local local_port=$1 minimum_wait_secs=${2:-5} conninfo_dir password_file psql_bin
     local attempt=0 max_attempts name value connect_timeout_seen=0
     local -a psql_env=(env -u DATABASE_URL)
@@ -3042,11 +3053,7 @@ _pg_sql_probe() {
     done
     conninfo_dir=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-pg-probe.XXXXXX") || return 1
     PG_TUNNEL_PREFLIGHT_CONNINFO_DIR="$conninfo_dir"
-    if ! password_file=$(mktemp "${TMPDIR:-/tmp}/agentdesk-pgpass.XXXXXX"); then
-        rm -rf "$conninfo_dir" 2>/dev/null || true
-        PG_TUNNEL_PREFLIGHT_CONNINFO_DIR=""
-        return 1
-    fi
+    password_file=$(mktemp "${TMPDIR:-/tmp}/agentdesk-pgpass.XXXXXX") || return 1
     PG_TUNNEL_PREFLIGHT_PASSWORD_FILE="$password_file"
     chmod 700 "$conninfo_dir" || return 1
     chmod 600 "$password_file" || return 1
@@ -3071,10 +3078,6 @@ _pg_sql_probe() {
     while [ "$attempt" -lt "$max_attempts" ]; do
         if "${psql_env[@]}" "$psql_bin" --no-psqlrc \
           -v ON_ERROR_STOP=1 -Atqc 'SELECT 1' >/dev/null 2>&1; then
-            rm -rf "$conninfo_dir"
-            rm -f "$password_file"
-            PG_TUNNEL_PREFLIGHT_CONNINFO_DIR=""
-            PG_TUNNEL_PREFLIGHT_PASSWORD_FILE=""
             return 0
         fi
         sleep 0.25
@@ -3084,7 +3087,7 @@ _pg_sql_probe() {
 }
 
 _migrate_pg_tunnel_before_release_stop() {
-    local probe_port wrapper_source="$REPO/scripts/pg_tunnel.sh"
+    local probe_port canonical_kind wrapper_source="$REPO/scripts/pg_tunnel.sh"
     [ -f "$PG_TUNNEL_CONFIG" ] || {
         echo "▸ PG tunnel config absent: $PG_TUNNEL_CONFIG"
         echo "  Supervisor NOT armed on this node (machine-local node gate)."
@@ -3100,6 +3103,8 @@ _migrate_pg_tunnel_before_release_stop() {
       && cmp -s "$wrapper_source" "$PG_TUNNEL_BIN" \
       && cmp -s "$PG_TUNNEL_PLIST_PATH" <(_render_pg_tunnel_plist) \
       && launchctl print "$PG_TUNNEL_LAUNCHD_DOMAIN/$PG_TUNNEL_LABEL" >/dev/null 2>&1 \
+      && canonical_kind=$("$wrapper_source" --canonical-kind) \
+      && [ "$canonical_kind" = unix ] \
       && _pg_sql_probe 15432 1; then
         echo "✓ Existing PG tunnel is unchanged and SQL-ready"
         return 0
