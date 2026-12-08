@@ -736,7 +736,8 @@ async fn doctor_session_lookup_timeout_never_posts_repair() {
 
 #[tokio::test]
 async fn doctor_current_health_detail_reports_stale_inflight_without_repair_pg() {
-    use crate::services::discord::{health::HealthRegistry, inflight};
+    use crate::services::discord::health::HealthRegistry;
+    use adk_discord::services::discord::inflight;
     use poise::serenity_prelude::ChannelId;
     use tower::ServiceExt;
 
