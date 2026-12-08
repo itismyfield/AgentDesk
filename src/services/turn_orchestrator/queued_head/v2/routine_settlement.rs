@@ -3,11 +3,12 @@ use super::{source_admission as admission, *};
 use crate::db::turns::TerminalOutcome;
 use serde_json::Value;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Disposition {
     Withdrawn,
     Unconfirmed,
     Submitted,
+    Rejected(String),
 }
 
 impl Owner {
@@ -85,7 +86,9 @@ impl Owner {
             if saved.context_digest != context_digest {
                 return Err("withdrawal context mismatch".into());
             }
-            let disposition = if saved.unconfirmed {
+            let disposition = if let Some(reason) = &saved.rejection {
+                Disposition::Rejected(reason.clone())
+            } else if saved.unconfirmed {
                 Disposition::Unconfirmed
             } else {
                 Disposition::Withdrawn
@@ -155,7 +158,7 @@ impl Owner {
                 .ok_or("missing routine attempt")?;
             next.rebind_queued(&head);
             next.take_cancelled(0, now);
-            self.finish_routine_withdrawal(next, receipt, (context_digest, false), true)?;
+            self.finish_routine_withdrawal(next, receipt, (context_digest, false, None), true)?;
             if let Some(attempt) = head.attempt {
                 crate::services::tui_prompt_dedupe::withdraw_injected_steer(
                     &attempt.provider,
@@ -200,7 +203,7 @@ impl Owner {
             self.finish_routine_withdrawal(
                 next,
                 receipt,
-                (context_digest, false),
+                (context_digest, false, None),
                 queued == Some(0),
             )?;
             return Ok(Disposition::Withdrawn);
@@ -227,7 +230,7 @@ impl Owner {
         self.finish_routine_withdrawal(
             next,
             receipt,
-            (context_digest, unconfirmed),
+            (context_digest, unconfirmed, None),
             queued == Some(0),
         )?;
         if unconfirmed {
@@ -242,7 +245,7 @@ impl Owner {
         &mut self,
         mut next: SnapshotV2,
         receipt: String,
-        (context_digest, unconfirmed): (String, bool),
+        (context_digest, unconfirmed, rejection): (String, bool, Option<String>),
         revoke: bool,
     ) -> Result<(), String> {
         next.prune_readiness_holds();
@@ -255,6 +258,7 @@ impl Owner {
             RoutineWithdrawal {
                 context_digest,
                 unconfirmed,
+                rejection,
             },
         );
         self.commit(next)?;
@@ -286,6 +290,61 @@ impl ChannelMailboxHandle {
                 committed,
                 origin::now_ms(),
             )
+        })
+        .await
+    }
+
+    /// Remove a still-unreserved routine front and persist the refusal under its exact ticket.
+    pub async fn reject_queued_routine(
+        &self,
+        (front, number): ((Option<String>, PendingQueueItem), u64),
+        context: Value,
+        reason: String,
+    ) -> Result<(), String> {
+        let ticket = Ticket::new(front.0.as_deref().ok_or("routine ticket missing")?)?;
+        self.v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("owner not adopted")?;
+            let receipt = ticket.receipt(&front.1);
+            if owner.pending.is_some()
+                || owner.snapshot.head_injection.is_some()
+                || owner.claim_number() != number
+                || !owner.claimed(front.1.message_id, &front)
+                || owner
+                    .front()
+                    .as_ref()
+                    .is_none_or(|current| !is_front(current, &front))
+                || Owner::context_in(&owner.snapshot, &receipt)
+                    .and_then(|saved| saved.execution.as_ref())
+                    != Some(&context)
+                || context["origin"] != "routine"
+            {
+                return Err("routine rejection lost its exact front".into());
+            }
+            let mut next = owner.snapshot.clone();
+            next.owe_queued([0], TerminalOutcome::Failed, origin::now_ms());
+            next.items.remove(0);
+            next.unbind_item(0);
+            let rejection = (admission::digest(&context), false, Some(reason));
+            owner.finish_routine_withdrawal(next, receipt, rejection, true)
+        })
+        .await
+    }
+
+    pub async fn queued_routine_rejection(
+        &self,
+        ticket: String,
+        original: PendingQueueItem,
+        context: Value,
+    ) -> Result<Option<String>, String> {
+        let receipt = Ticket::new(&ticket)?.receipt(&original);
+        self.v2_request(move |slot| {
+            let owner = slot.as_ref().ok_or("owner not adopted")?;
+            Ok(owner
+                .snapshot
+                .routine_withdrawals
+                .get(&receipt)
+                .filter(|saved| saved.context_digest == admission::digest(&context))
+                .and_then(|saved| saved.rejection.clone()))
         })
         .await
     }

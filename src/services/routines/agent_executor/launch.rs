@@ -3,7 +3,7 @@ use super::*;
 use crate::services::engine_runtime::health_port::{
     HeadlessDmTurnStart, HeadlessTurnPort, HeadlessTurnReservationView, HeadlessTurnStart,
 };
-use crate::services::routines::provider_choice::AgentProviderChannels;
+use crate::services::routines::provider_choice::{AgentProviderChannels, channel_snowflake};
 use futures::future::BoxFuture;
 
 pub trait RoutineLaunchRuntime: HeadlessTurnPort {
@@ -70,15 +70,30 @@ impl RoutineAgentExecutor {
             next_due_at,
             execution_mode,
         } = start;
-        // The claim pins the explicit choice; an override never falls back to another provider.
-        let choice = store.run_provider_choice(&claimed.run_id).await?;
-        let route = AgentProviderChannels::load(&self.pool, agent_id)
-            .await?
-            .route(agent_id, &choice)?;
-        let provider = route.provider.clone();
         // Use the same claim snapshot for surface selection and diagnostics.
         let run_mode = store.run_execution_mode(&claimed.run_id).await?;
         let headless = run_mode.as_deref() == Some("headless");
+        let choice = store.run_provider_choice(&claimed.run_id).await?;
+        let channels = AgentProviderChannels::load(&self.pool, agent_id).await?;
+        let saved = if !headless && dm_user_id.is_none() {
+            match claimed.discord_thread_id.as_deref() {
+                Some(id) => thread_target::saved_route(bot_http, agent_id, &channels, &choice, id)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        } else {
+            Ok(None)
+        };
+        let (route, saved_parent, saved_thread) = match saved {
+            Ok(Some((route, parent, thread))) => (route, Some(parent), Ok(Some(thread))),
+            Ok(None) => (channels.route(agent_id, &choice)?, None, Ok(None)),
+            Err(error) if start_deferral::is_transient(&error) => {
+                (channels.route(agent_id, &choice)?, None, Err(error))
+            }
+            Err(error) => return Err(error),
+        };
+        let provider = route.provider;
         let execution_mode = match headless {
             true => surface::headless_backend(&provider, dm_user_id)?,
             false => execution_mode.for_provider(&provider),
@@ -93,9 +108,10 @@ impl RoutineAgentExecutor {
             "routine execution backend selected"
         );
         start_deferral::ensure_provider_registered(runtime, &provider).await?;
-        let primary_channel = route.channel.clone();
-        let Some(channel_id_num) = crate::config::resolve_channel_alias(&primary_channel)
-            .or_else(|| primary_channel.parse::<u64>().ok())
+        let primary_channel = route.channel;
+        let Some(channel_id_num) = saved_parent
+            .map(|parent| parent.get())
+            .or_else(|| channel_snowflake(&primary_channel))
         else {
             return Err(anyhow!(
                 "agent {agent_id} primary channel is invalid: {primary_channel}"
@@ -127,16 +143,32 @@ impl RoutineAgentExecutor {
                 })?;
             (dm_channel_id, None, "dm".to_string(), reservation)
         } else {
-            let routine_channel = self
-                .resolve_or_create_routine_thread(
-                    store,
-                    bot_http,
-                    claimed,
-                    agent_id,
-                    provider.as_str(),
-                    channel_id,
-                )
-                .await;
+            let routine_channel = match saved_thread {
+                Ok(Some(thread)) => Ok(thread),
+                Err(error) if store.run_forbids_primary_fallback(&claimed.run_id).await? => {
+                    Err(error)
+                }
+                remaining => {
+                    if let Err(error) = remaining {
+                        let _ = store
+                            .record_discord_log_result(
+                                &claimed.run_id,
+                                "failed",
+                                Some(&error.to_string()),
+                            )
+                            .await;
+                    }
+                    thread_target::create(
+                        store,
+                        bot_http,
+                        claimed,
+                        agent_id,
+                        provider.as_str(),
+                        channel_id,
+                    )
+                    .await
+                }
+            };
             let (turn_channel_id, discord_thread_id, delivery_bot) = match routine_channel {
                 Ok(target) => (
                     target.channel_id,
@@ -194,6 +226,7 @@ impl RoutineAgentExecutor {
         });
         let mut metadata = json!({
             "agent_id": agent_id,
+            "provider": provider.as_str(),
             "delivery_bot": delivery_bot,
             "routine_id": claimed.routine_id,
             "routine_run_id": claimed.run_id,
@@ -228,6 +261,10 @@ impl RoutineAgentExecutor {
         planned["channel_name_hint"] = json!(dm_hint.or(channel_name_hint.clone()));
         planned["synthetic_label"] = json!(tmux_session_label);
         planned["source"] = json!("routine");
+        let start = start_deferral::PendingAgentStart {
+            execution_mode,
+            ..start
+        };
         if let Some(started) = owner_input::custody::owned(self, store, &start, &planned).await? {
             return Ok(started);
         }
