@@ -1,29 +1,70 @@
 //! Held native jobs retry when their inputs change or a transient failure backoff expires.
 use super::*;
+use crate::logging::observation::{Change, record};
 use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::tui_input::human_frame::history::v2::native::Disposition;
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// Failed database steps of native cleanup, per channel. A try during which its channel's count
-/// moved is held on a backoff, since nothing reports the database recovering.
-static DB_FAILURES: std::sync::LazyLock<Mutex<HashMap<u64, u64>>> =
+#[derive(Default)]
+struct ChannelRetry {
+    db_failures: u64,
+    epoch: u64,
+    last_hold: Option<(Option<LedgerKey>, String)>,
+}
+
+static RETRIES: std::sync::LazyLock<dashmap::DashMap<u64, ChannelRetry>> =
     std::sync::LazyLock::new(Default::default);
 
-/// Database failures and nonblocking registry contention retry on a doubling backoff.
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
+const LIVE_RETRY: Duration = Duration::from_millis(500);
 
 /// Called where a channel's outbox write or terminal receipt commit fails.
 pub(in crate::services::discord::turn_finalizer) fn note_db_failure(channel: u64) {
-    let mut failures = DB_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
-    *failures.entry(channel).or_default() += 1;
+    RETRIES.entry(channel).or_default().db_failures += 1;
 }
 
 /// Read before a try, then handed to [`Seen::record`] with its result.
 pub(super) fn db_failures(channel: u64) -> u64 {
-    let failures = DB_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
-    failures.get(&channel).copied().unwrap_or(0)
+    RETRIES.get(&channel).map_or(0, |retry| retry.db_failures)
+}
+
+impl TurnFinalizer {
+    pub(in crate::services::discord::turn_finalizer) fn reoffer_native(channel: u64) {
+        RETRIES.entry(channel).or_default().epoch += 1;
+        crate::services::tui_o::store::wake_writer(channel);
+    }
+
+    pub(in crate::services::discord::turn_finalizer) fn native_hold_reason(
+        key: LedgerKey,
+    ) -> String {
+        let retry = RETRIES.get(&key.channel_id.get());
+        retry
+            .as_ref()
+            .and_then(|retry| retry.last_hold.as_ref())
+            .filter(|(owner, _)| *owner == Some(key))
+            .map_or_else(
+                || "waiting for native offer or cleanup".into(),
+                |(_, reason)| reason.clone(),
+            )
+    }
+}
+
+fn note_hold(channel: u64, key: Option<LedgerKey>, reason: &str) {
+    let change = record(
+        &mut RETRIES.entry(channel).or_default().last_hold,
+        (key, reason.into()),
+    );
+    if change != Change::Repeated {
+        tracing::info!(
+            channel_id = channel,
+            ?key,
+            reason,
+            "native settlement pending"
+        );
+    }
 }
 
 /// An `Arc` compared by identity. Holding it keeps its address from being reused.
@@ -40,6 +81,7 @@ type Offered = (Observation, Observation, usize, NoticeOrigin);
 /// What every job of one poll read alike.
 #[derive(PartialEq)]
 struct State {
+    epoch: u64,
     registries: Vec<u64>,
     custody: Vec<(String, u64, Option<Same>)>,
     pending: Vec<String>,
@@ -54,6 +96,8 @@ pub(super) struct Stamp {
     state: Arc<State>,
     pool: Option<bool>,
     offer: Option<Offered>,
+    /// An executed live job and its owning turn if it releases the mailbox.
+    executed_live: Option<Option<LedgerKey>>,
 }
 
 /// One job's last try: what differed per job, and the backoff of a database failure.
@@ -128,19 +172,46 @@ impl Seen {
             memo.tried.remove(&id);
             return;
         }
-        let retry = db_failures(channel) != failures
-            || result
-                .as_ref()
-                .is_err_and(|error| Registry::is_native_control_busy(error));
-        let backoff = retry.then(|| {
-            let wait = match memo.tried.get(&id) {
-                Some(tried) if tried.pool == stamp.pool && tried.offer == stamp.offer => {
-                    tried.backoff.map_or(FIRST_WAIT, |(_, wait)| wait * 2)
-                }
-                _ => FIRST_WAIT,
-            };
-            (Instant::now(), wait.min(LONGEST_WAIT))
-        });
+        let database_failed = db_failures(channel) != failures;
+        let registry_busy = result
+            .as_ref()
+            .is_err_and(|e| Registry::is_native_control_busy(e));
+        if let Some(key) = stamp.executed_live {
+            note_hold(
+                channel,
+                key,
+                result
+                    .as_ref()
+                    .err()
+                    .map_or("native cleanup deferred", String::as_str),
+            );
+        } else if let (Some((observed, _, index, _)), Err(error)) = (&stamp.offer, result)
+            && let Some(owner) = &observed.evidence[*index].ticket.owning_episode
+        {
+            let key = TurnKey::new(
+                ChannelId::new(channel),
+                owner.user_message_id,
+                owner.generation,
+            )
+            .with_episode_nonce(Some(&owner.turn_nonce));
+            note_hold(channel, Some(key.exact_key()), error);
+        }
+        let backoff = if stamp.executed_live.is_some()
+            && !database_failed
+            && (registry_busy || result == &Ok(false))
+        {
+            Some((Instant::now(), LIVE_RETRY))
+        } else {
+            (database_failed || registry_busy).then(|| {
+                let wait = match memo.tried.get(&id) {
+                    Some(tried) if tried.pool == stamp.pool && tried.offer == stamp.offer => {
+                        tried.backoff.map_or(FIRST_WAIT, |(_, wait)| wait * 2)
+                    }
+                    _ => FIRST_WAIT,
+                };
+                (Instant::now(), wait.min(LONGEST_WAIT))
+            })
+        };
         let (pool, offer) = (stamp.pool, stamp.offer);
         memo.tried.insert(
             id,
@@ -218,6 +289,14 @@ impl Port {
         }
         for (id, job) in jobs {
             let failures = db_failures(self.channel);
+            let executed = match &job {
+                Some(Job::Live(work, _))
+                    if work.admission.evidence.disposition == Disposition::Executed =>
+                {
+                    Some(work.primary_key().map(|key| key.exact_key()))
+                }
+                _ => None,
+            };
             let result = match job {
                 Some(job) => self.submit(&id, job).await,
                 None => Ok(false),
@@ -226,8 +305,10 @@ impl Port {
                 tracing::debug!(channel_id = self.channel, %error, "native acknowledgement remains pending");
             }
             if let Some(stamp) = &stamp {
+                let mut stamp = stamp.clone();
+                stamp.executed_live = executed;
                 self.retried
-                    .record((id, self.channel), stamp.clone(), &result, failures);
+                    .record((id, self.channel), stamp, &result, failures);
             } else {
                 self.retried.forget(&id);
             }
@@ -240,6 +321,7 @@ impl Port {
         (live, boot): &Custody,
         offer: Option<Offered>,
     ) -> Result<Stamp, String> {
+        let epoch = RETRIES.get(&self.channel).map_or(0, |retry| retry.epoch);
         let mut registries = Vec::new();
         for history in registries_of(live, !boot.is_empty())? {
             registries.push(history.native_classification_revision()?);
@@ -283,6 +365,7 @@ impl Port {
         let pool = (self.shared.pg_pool.as_ref())
             .map(|pool| pool.num_idle() > 0 || pool.size() < pool.options().get_max_connections());
         let state = State {
+            epoch,
             registries,
             custody,
             pending,
@@ -292,6 +375,7 @@ impl Port {
         Ok(Stamp {
             state: Arc::new(state),
             pool,
+            executed_live: None,
             // Each poll numbers its observation anew; only what it observed names a change.
             offer: offer.map(|(mut observed, mut current, index, origin)| {
                 (observed.revision, current.revision) = (0, 0);

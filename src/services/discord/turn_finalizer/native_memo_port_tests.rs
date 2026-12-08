@@ -240,6 +240,161 @@ async fn a_held_native_offer_resumes_after_turn_owner_returns_pg() {
 }
 
 #[tokio::test]
+async fn executed_native_cleanup_retries_without_a_new_stamp_pg() {
+    use crate::services::discord::inflight;
+
+    let mut rig = Rig::new(83850033, false).await;
+    rig.custody().await;
+    let channel = rig.turn.0.channel_id;
+    let row = inflight::inflight_state_path(
+        &inflight::inflight_runtime_root().unwrap(),
+        &ProviderKind::Claude,
+        channel.get(),
+    );
+    let lock = row.with_extension("json.lock");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    let mut events = completions(&rig.shared);
+    poll(&mut rig.capture, &rig.port).await;
+    poll(&mut rig.capture, &rig.port).await;
+    assert_eq!(
+        rig.saved().outcome.unwrap().disposition,
+        Disposition::Executed
+    );
+    assert!(!rig.saved().cleanup_complete && events.try_recv().is_err());
+    assert_eq!(
+        rig.shared.mailbox(channel).has_active_turn().await,
+        Ok(false)
+    );
+
+    // Repair only the lock path. The registry, receipt, mailbox and inflight row stay put.
+    std::fs::remove_dir(&lock).unwrap();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::time::resume();
+    poll(&mut rig.capture, &rig.port).await;
+    assert!(rig.saved().cleanup_complete);
+    assert!(events.try_recv().unwrap().queue_is_eligible());
+    assert!(!row.exists());
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn a_pulled_native_turn_reoffers_then_warns_with_its_last_error_pg() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::discord::{self as discord, inflight, turn_finalizer::watcher_backstop};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use std::sync::Mutex;
+
+    let mut rig = Rig::new(83850034, false).await;
+    let (key, actor) = rig.turn.clone();
+    let channel = key.channel_id;
+    let mut row =
+        inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get()).unwrap();
+    row.runtime_kind = Some(ClaudeTui);
+    row.last_offset = std::fs::metadata(row.output_path.as_deref().unwrap())
+        .unwrap()
+        .len();
+    inflight::save_inflight_state(&row).unwrap();
+    let session = row.tmux_session_name.clone().unwrap();
+    crate::services::tmux_common::write_tmux_runtime_kind_marker(&session, ClaudeTui).unwrap();
+    rig.shared.tmux_watchers.insert(
+        channel,
+        discord::TmuxWatcherHandle {
+            tmux_session_name: session,
+            output_path: row.output_path.unwrap(),
+            paused: Arc::default(),
+            resume_offset: Arc::default(),
+            cancel: Arc::default(),
+            pause_epoch: Arc::default(),
+            turn_delivered: Arc::default(),
+            last_heartbeat_ts_ms: Arc::new(discord::tmux_watcher_now_ms().into()),
+        },
+    );
+    rig.shared
+        .tmux_relay_coord(channel)
+        .confirmed_end_offset
+        .store(row.last_offset, Ordering::Release);
+    rig.custody().await;
+    rig.shared.turn_finalizer.register_start(
+        key,
+        ProviderKind::Claude,
+        RelayOwnerKind::Watcher,
+        &rig.shared,
+    );
+    assert!(watcher_backstop::watcher_backstop_turn_is_terminal(
+        &rig.shared,
+        key,
+        &ProviderKind::Claude,
+        false
+    ));
+
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let logs = Captured::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(move || writer.clone())
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+    let _logs = tracing::subscriber::set_default(subscriber);
+    let successor = Arc::new(CancelToken::from_persisted_turn_nonce(
+        actor.turn_nonce().map(str::to_owned),
+    ));
+    let mailbox = rig.shared.mailbox(channel);
+    mailbox
+        .restore_active_turn(
+            successor.clone(),
+            serenity::model::id::UserId::new(7),
+            serenity::model::id::MessageId::new(key.user_msg_id),
+        )
+        .await;
+    let mut events = completions(&rig.shared);
+    poll(&mut rig.capture, &rig.port).await;
+    let rejects = || rig.counted.rejected_offers.load(Ordering::SeqCst);
+    assert_eq!(rejects(), 1);
+    tokio::time::pause();
+    for seconds in [2, 15, 1, 1, 1, 2] {
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        tokio::task::yield_now().await;
+        await_within(poll(&mut rig.capture, &rig.port), WAIT_CAP).await;
+    }
+    tokio::time::resume();
+    assert!(
+        rejects() > 1,
+        "the unchanged offer was retried after pull-in"
+    );
+    assert!(rig.saved().outcome.is_none() && events.try_recv().is_err());
+    assert!(Arc::ptr_eq(
+        mailbox.snapshot().await.cancel_token.as_ref().unwrap(),
+        &successor
+    ));
+    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let stalled: Vec<_> = logs
+        .lines()
+        .filter(|line| line.contains("native_settlement_stalled"))
+        .collect();
+    assert_eq!(stalled.len(), 1, "{logs}");
+    assert!(
+        stalled[0].contains("native primary episode/actor mismatch"),
+        "{logs}"
+    );
+    rig.close().await;
+}
+
+#[tokio::test]
 async fn a_cut_source_submits_nothing_until_a_reopened_seed_reads_new_rows_pg() {
     use sha2::Digest;
     let mut rig = Rig::new(83850021, false).await;
