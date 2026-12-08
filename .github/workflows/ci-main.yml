@@ -7,6 +7,11 @@ on:
     paths-ignore:
       - 'prompts/agentdesk-runtime-guide.md'
   workflow_dispatch:
+    inputs:
+      cold_build:
+        description: Measure the lib-test build peak from an empty target dir with compiler caches bypassed (#8588)
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-main-${{ github.ref }}
@@ -91,6 +96,7 @@ jobs:
       CARGO_BUILD_JOBS: "2"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      ADK_CI_COLD_BUILD: ${{ github.event_name == 'workflow_dispatch' && inputs.cold_build && '1' || '' }}
     outputs:
       workers: ${{ steps.plan.outputs.workers }}
     steps:
@@ -142,6 +148,17 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"
+      # A cold measurement must not reuse any earlier compilation: a target dir new to this run, no wrappers.
+      - name: Bypass compiler caches for the cold build
+        if: env.ADK_CI_COLD_BUILD == '1'
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: |
+          set -euo pipefail
+          target="$RUNNER_TEMP/cold-target-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          rm -rf "$target" && mkdir -p "$target"
+          printf 'CARGO_TARGET_DIR=%s\nRUSTC_WRAPPER=\nRUSTC_WORKSPACE_WRAPPER=\nSCCACHE_GHA_ENABLED=\n' "$target" >> "$GITHUB_ENV"
       - name: Begin runner memory step
         continue-on-error: true
         shell: bash
@@ -177,6 +194,17 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh end
+      # Build failure or a missing per-archive peak fails the measurement; the verdict rides in runner-memory.
+      - name: Record cold build evidence
+        if: always() && env.ADK_CI_COLD_BUILD == '1'
+        timeout-minutes: 2
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: >-
+          python3 scripts/ci/nextest_ci.py cold-evidence --archives "$RUNNER_TEMP/nextest/archives.json"
+          --samples "$RUNNER_TEMP/runner-memory/samples.jsonl" --memory-phase "Archive, list and plan"
+          --output "$RUNNER_TEMP/runner-memory/cold-build.json"
       - name: Upload nextest plan
         uses: actions/upload-artifact@v4
         with:

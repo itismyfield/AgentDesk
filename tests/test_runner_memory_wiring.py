@@ -1,12 +1,20 @@
 """Independent checks that memory samples bracket the real build steps."""
 
 import copy
+import json
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts/ci"))
+import nextest_archives  # noqa: E402
 BUILD = "Archive, list, compare and plan"
 PHASES = {
     "rust_build": [BUILD],
@@ -112,3 +120,65 @@ class RunnerMemoryWiring(unittest.TestCase):
             next(s for s in job["steps"] if s.get("name") == name)[field] = replacement
             with self.subTest(mutation=name), self.assertRaises(AssertionError):
                 self.assert_job("ci-pr.yml", "rust_build", job)
+
+    def test_manual_cold_build_hands_archives_an_empty_target_and_no_wrappers(self):
+        # #8588: the lib-test peak counts only from a run that cannot reuse earlier compilation.
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci-main.yml").read_text())
+        self.assertEqual(workflow[True]["workflow_dispatch"]["inputs"]["cold_build"]["default"], False)
+        job = workflow["jobs"]["rust_build"]
+        self.assertEqual(job["env"]["ADK_CI_COLD_BUILD"],
+                         "${{ github.event_name == 'workflow_dispatch' && inputs.cold_build && '1' || '' }}")
+        names = [step.get("name") for step in job["steps"]]
+        cold = job["steps"][names.index("Bypass compiler caches for the cold build")]
+        self.assertEqual(cold["if"], "env.ADK_CI_COLD_BUILD == '1'")
+        self.assertLess(max(names.index("Setup sccache"), names.index("Disable remote compiler cache")),
+                        names.index(cold["name"]))
+        self.assertLess(names.index(cold["name"]), names.index("Archive, list and plan"))
+        # Pushes keep today's cache settings.
+        self.assertEqual(workflow["env"]["RUSTC_WRAPPER"], "sccache")
+        for name in ("Setup sccache", "Cache Cargo dependencies"):
+            self.assertEqual(job["steps"][names.index(name)]["if"], "runner.environment == 'github-hosted'")
+        evidence = job["steps"][names.index("Record cold build evidence")]
+        self.assertEqual(evidence["if"], "always() && env.ADK_CI_COLD_BUILD == '1'")
+        self.assertLess(names.index("Archive, list and plan"), names.index(evidence["name"]))
+
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            stale = temp / "cold-target-7-1/debug"
+            stale.mkdir(parents=True)  # a rerun on a persistent runner must not inherit it
+            base = {**os.environ, **workflow["env"], **{k: str(v) for k, v in job["env"].items()}, "ADK_CI_COLD_BUILD": "1"}
+            step_env = {**base, "RUNNER_TEMP": str(temp), "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1",
+                        "GITHUB_ENV": str(temp / "env"), **cold["env"]}
+            subprocess.run(["bash", "-c", cold["run"]], env=step_env, check=True)
+            exported = dict(line.split("=", 1) for line in (temp / "env").read_text().splitlines())
+            for label, env, errors in (("cold", {**base, **exported}, []),
+                                       ("push", {**base, "ADK_CI_COLD_BUILD": ""},
+                                        ["target_dir_not_isolated", "rustc_wrapper_set"])):
+                with self.subTest(path=label), mock.patch.dict(os.environ, env, clear=True):
+                    context = nextest_archives.build_context()
+                    self.assertEqual(context["cold"], label == "cold")
+                    found = nextest_archives.cold_bypass_errors(context)
+                    # Only the push path reads the workspace target, which a developer tree may hold.
+                    self.assertEqual([e for e in found if label == "cold" or e != "target_dir_not_empty"], errors)
+            self.assertEqual(exported["CARGO_TARGET_DIR"], str(temp / "cold-target-7-1"))
+            self.assertFalse(stale.exists())
+
+            stems = [stem for stem, _ in nextest_archives.archive_groups(ROOT)]
+            rows = [{"sha": "abc", "archive": f"{stem}.tar.zst", "exit_code": 0, "build": {"cold": True}} for stem in stems]
+            (temp / "archives.json").write_text(json.dumps(rows))
+            samples = [{"phase": f"Archive, list and plan / {stem}", "largest_hwm_bytes": 2 ** 30 * (i + 1),
+                        "largest_hwm_process": {"crate": stem}} for i, stem in enumerate(stems)]
+
+            def verdict(lines):
+                (temp / "samples.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines) + "{partial")
+                rc = subprocess.run([sys.executable, "scripts/ci/nextest_ci.py", "cold-evidence",
+                                     "--archives", str(temp / "archives.json"), "--samples", str(temp / "samples.jsonl"),
+                                     "--memory-phase", "Archive, list and plan", "--output", str(temp / "out.json")],
+                                    cwd=ROOT, env={**os.environ, "GITHUB_STEP_SUMMARY": ""}, capture_output=True).returncode
+                return rc, json.loads((temp / "out.json").read_text())
+
+            rc, measured = verdict(samples)
+            self.assertEqual((rc, measured["status"], measured["sha"]), (0, "measured", "abc"))
+            self.assertEqual([a["hwm_bytes"] for a in measured["archives"]], [s["largest_hwm_bytes"] for s in samples])
+            rc, missing = verdict(samples[:-1])
+            self.assertEqual((rc, missing["failures"]), (1, [f"hwm_evidence_missing:{stems[-1]}"]))
