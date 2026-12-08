@@ -118,6 +118,27 @@ impl AgentProviderChannels {
         owned
     }
 
+    /// More than one provider owns a channel here, so one bot's refusal proves no owner.
+    pub(super) fn splits_providers(&self) -> bool {
+        let configured = self
+            .configured
+            .as_ref()
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(|map| map.keys())
+            .filter_map(|name| parse_provider(name).ok());
+        let mut owners: Vec<ProviderKind> = self.primary_provider().into_iter().collect();
+        for provider in [ProviderKind::Claude, ProviderKind::Codex]
+            .into_iter()
+            .chain(configured)
+        {
+            if !owners.contains(&provider) && self.channel(&provider).is_some() {
+                owners.push(provider);
+            }
+        }
+        owners.len() > 1
+    }
+
     /// No choice keeps the primary provider and channel; a chosen provider without a channel of
     /// its own fails instead of running on another provider.
     pub fn route(&self, agent_id: &str, choice: &ProviderChoice) -> Result<ProviderRoute> {

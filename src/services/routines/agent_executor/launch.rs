@@ -155,13 +155,14 @@ impl RoutineAgentExecutor {
                     Err(error)
                 }
                 remaining => {
+                    // Only a replacement that also fails marks the run's Discord log failed.
                     if let Err(error) = remaining {
-                        let warning = format!(
-                            "routine saved discord thread reuse failed; creating replacement: {error}"
+                        tracing::warn!(
+                            routine_id = claimed.routine_id,
+                            run_id = claimed.run_id,
+                            error = %error,
+                            "routine saved discord thread reuse failed; creating replacement"
                         );
-                        let _ = store
-                            .record_discord_log_result(&claimed.run_id, "failed", Some(&warning))
-                            .await;
                     }
                     thread_target::create(
                         store,

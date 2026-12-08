@@ -49,10 +49,15 @@ pub(super) async fn saved_route(
                 &error,
                 true,
             );
+            let gone = matches!(&error, poise::serenity_prelude::Error::Http(http)
+                if http.status_code().map(|status| status.as_u16()) == Some(404));
             if start_deferral::is_transient(&failure) {
                 failure
-            } else {
+            } else if gone || !channels.splits_providers() {
                 unusable(failure.to_string())
+            } else {
+                // Another provider's bot may own what this one cannot read.
+                refused(failure.to_string())
             }
         })?
         .ok_or_else(|| {
@@ -63,7 +68,12 @@ pub(super) async fn saved_route(
     let (provider, channel) = channels
         .registered_parent(parent.get(), reader.as_ref())
         .ok_or_else(|| {
-            unusable(format!("agent {agent_id} does not own a unique provider for routine thread {thread_id} parent {parent}"))
+            let message = format!("agent {agent_id} does not own a unique provider for routine thread {thread_id} parent {parent}");
+            if channels.splits_providers() {
+                refused(message)
+            } else {
+                unusable(message)
+            }
         })?;
     if let Some(chosen) = chosen.filter(|chosen| chosen != &provider) {
         return Err(refused(format!(
@@ -94,8 +104,8 @@ pub(super) async fn saved_route(
     ))
 }
 
-/// A saved thread this run cannot use: unreadable, not a thread, or under a parent the agent
-/// does not own. The run replaces it with a new thread on its own route.
+/// A saved thread this run cannot use and no other provider of the agent could own: gone, not a
+/// thread, or unreadable for a single-provider agent. The run replaces it on its own route.
 #[derive(Debug)]
 pub(super) struct UnusableSavedThread(String);
 
