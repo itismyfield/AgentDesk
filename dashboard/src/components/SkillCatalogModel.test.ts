@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SkillCatalogEntry } from "../types";
-import { categorizeSkill, fillSkillTrend, plainSkillText, skillUsers, topSkillItems, trendDayLabel } from "./SkillCatalogModel";
+import { categorizeSkill, plainSkillText, skillUsers, topSkillItems } from "./SkillCatalogModel";
 
 const skill = (name: string, description: string): SkillCatalogEntry => ({ name, description, description_ko: description, total_calls: 0, last_used_at: null });
 const ranked = (name: string, calls: number) => ({ skill_name: name, skill_desc_ko: name, calls, last_used_at: 0 });
@@ -13,17 +13,6 @@ describe("SkillCatalogModel", () => {
     expect(categorizeSkill(skill("create-issue", "에이전트가 GitHub Issue를 만들 때 써요"))).toBe("github");
     expect(categorizeSkill(skill("agentdesk-restart", "빠른 재시작 전용"))).toBe("ops");
     expect(categorizeSkill(skill("family-morning-briefing", "모닝 브리핑"))).toBe("meetings");
-  });
-
-  it("fills every UTC date of the window and keeps the server's counts", () => {
-    const now = Date.UTC(2026, 10, 23, 1, 0);
-    const days = fillSkillTrend([{ day: "2026-10-24", count: 1 }, { day: "2026-11-23", count: 3 }], 30, now);
-    expect(days).toHaveLength(31);
-    expect(days[0]).toEqual({ day: "2026-10-24", count: 1 });
-    expect(days[1]).toEqual({ day: "2026-10-25", count: 0 });
-    expect(days.at(-1)).toEqual({ day: "2026-11-23", count: 3 });
-    expect(trendDayLabel("2026-11-03", true)).toBe("11/3");
-    expect(trendDayLabel("2026-11-03", true, true)).toBe("11월 3일");
   });
 
   it("ranks the five most called skills and counts every called one", () => {

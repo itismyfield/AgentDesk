@@ -9,11 +9,11 @@ pub use dispatch_metrics::activity_heatmap_pg;
 pub use dto::{
     ActivityHeatmapResponse, AnalyticsResponse, AuditLogsParams, AuditLogsResponse,
     InvariantsResponse, MachineStatusResponse, ObservabilityResponse, PolicyHooksParams,
-    PolicyHooksResponse, RateLimitsResponse, SkillsTrendResponse,
+    PolicyHooksResponse, RateLimitsResponse,
 };
 pub use queue_metrics::{
     audit_logs_pg, observability_response, policy_hooks_response, query_analytics_pg,
-    query_invariants_pg, skills_trend_from_days,
+    query_invariants_pg,
 };
 #[allow(unused_imports)]
 pub use session_metrics::load_machine_config;

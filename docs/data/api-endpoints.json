@@ -9731,32 +9731,6 @@
   },
   {
     "category": "ops",
-    "description": "Skill usage trend by day",
-    "example": {
-      "request": {
-        "query": {
-          "days": 30
-        }
-      },
-      "response": {
-        "days": 30,
-        "trend": [
-          {
-            "calls": 4,
-            "date": "2026-07-08",
-            "skill_name": "memory-read"
-          }
-        ]
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "path": "/api/skills-trend",
-    "subcategory": "analytics"
-  },
-  {
-    "category": "ops",
     "description": "Bucketed p50/p95/max latency with a 60s cache and ETag. turn uses nonnegative stored turns.duration_ms values from the last 24 or 168 complete Asia/Seoul hours. The interval starts at window_start inclusive and ends at window_end exclusive, the start of the current hour. Empty buckets have count 0 and null latency values. as_of is the time the range was evaluated. discord_relay uses [now - window, now] with hourly buckets for 24h and six-hour KST-aligned buckets for 7d, including partial edge buckets. It covers turn-bridge relay spans and reports unattributed_count for legacy rows without turn_id that no single agent could own, counted only in unfiltered buckets.",
     "example": {
       "request": {
