@@ -363,6 +363,7 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "turn_bridge/stream_tick/o_panel.rs": ("1-B-panel", "KEEP_NONBODY"),
     "turn_bridge/stream_tick/output.rs": ("W14", "CUT_D"),
     "turn_bridge/stream_tick/rollover_guard.rs": ("W14a", "COV:W14"),
+    # W10c/W10d skip confirmed Claude/Codex TUI long answers; live callers are non-TUI/agy and notices.
     "turn_bridge/terminal_controller_cutover.rs": ("W10b-c", "COV:W10"),
     "turn_bridge/terminal_delivery.rs": ("W10d", "COV:W10"),
     "turn_bridge/terminal_outcome_delivery.rs": (

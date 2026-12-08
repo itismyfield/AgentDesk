@@ -589,9 +589,27 @@ pub async fn run_terminal_outcome_delivery(
                 #[cfg(unix)]
                 stream_loop::types::dispatch_pinned_terminal!(shared_owned gateway provider watcher_owner_channel_id inflight_state pinned_range_end admitted channel_id current_msg_id delivery_response bridge_start dispatch_id adk_session_key turn_id long full_response single_message_panel_footer_mode terminal_delivery_committed terminal_body_visible response_sent_offset completion_footer_terminal_text preserve_inflight_for_cleanup_retry bridge_skip_holder_owns_inflight pinned_handled terminal_outcome body_claim);
                 if !pinned_handled && long {
-                    let bridge_start = inflight_state.turn_start_offset.unwrap_or(0);
+                    let notice =
+                        provider_failure || terminal_empty_response_notice.is_some() || answerless;
+                    let locals = terminal_controller_cutover::BridgeLongChunksLocals {
+                        terminal_delivery_committed: &mut terminal_delivery_committed,
+                        terminal_body_visible: &mut terminal_body_visible,
+                        completion_footer_terminal_text: &mut completion_footer_terminal_text,
+                        preserve_inflight_for_cleanup_retry:
+                            &mut preserve_inflight_for_cleanup_retry,
+                        bridge_skip_holder_owns_inflight: &mut bridge_skip_holder_owns_inflight,
+                        response_sent_offset: &mut response_sent_offset,
+                        inflight_response_sent_offset: &mut inflight_state.response_sent_offset,
+                    };
+                    let long_body_claim = (!notice).then_some(body_claim).flatten();
                     let bridge_end = tmux_last_offset.unwrap_or(0);
-                    if terminal_controller_cutover::bridge_long_chunks_cutover_decision(
+                    if terminal_controller_cutover::hold_confirmed_tui_long_body(
+                        channel_id,
+                        &inflight_state,
+                        notice,
+                        locals.preserve_inflight_for_cleanup_retry,
+                    ) {
+                    } else if terminal_controller_cutover::bridge_long_chunks_cutover_decision(
                         can_deliver_directly,
                         &delivery_response,
                         bridge_end > bridge_start,
@@ -632,21 +650,8 @@ pub async fn run_terminal_outcome_delivery(
                                     adk_session_key.as_deref(),
                                     Some(turn_id.as_str()),
                                     Some(bridge_lease_key.clone()),
-                                    body_claim,
-                                    terminal_controller_cutover::BridgeLongChunksLocals {
-                                        terminal_delivery_committed:
-                                            &mut terminal_delivery_committed,
-                                        terminal_body_visible: &mut terminal_body_visible,
-                                        completion_footer_terminal_text:
-                                            &mut completion_footer_terminal_text,
-                                        preserve_inflight_for_cleanup_retry:
-                                            &mut preserve_inflight_for_cleanup_retry,
-                                        bridge_skip_holder_owns_inflight:
-                                            &mut bridge_skip_holder_owns_inflight,
-                                        response_sent_offset: &mut response_sent_offset,
-                                        inflight_response_sent_offset: &mut inflight_state
-                                            .response_sent_offset,
-                                    },
+                                    long_body_claim,
+                                    locals,
                                 ),
                             )
                             .await;
@@ -678,21 +683,8 @@ pub async fn run_terminal_outcome_delivery(
                                     adk_session_key.as_deref(),
                                     Some(turn_id.as_str()),
                                     inflight_state.user_msg_id,
-                                    body_claim,
-                                    terminal_controller_cutover::BridgeLongChunksLocals {
-                                        terminal_delivery_committed:
-                                            &mut terminal_delivery_committed,
-                                        terminal_body_visible: &mut terminal_body_visible,
-                                        completion_footer_terminal_text:
-                                            &mut completion_footer_terminal_text,
-                                        preserve_inflight_for_cleanup_retry:
-                                            &mut preserve_inflight_for_cleanup_retry,
-                                        bridge_skip_holder_owns_inflight:
-                                            &mut bridge_skip_holder_owns_inflight,
-                                        response_sent_offset: &mut response_sent_offset,
-                                        inflight_response_sent_offset: &mut inflight_state
-                                            .response_sent_offset,
-                                    },
+                                    long_body_claim,
+                                    locals,
                                 ),
                             )
                             .await;

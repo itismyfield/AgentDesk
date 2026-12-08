@@ -604,6 +604,19 @@ impl TerminalDeliveryDriver {
             },
         )
     }
+
+    pub fn parts_for_long_delivery(
+        &self,
+        provider: ProviderKind,
+        tmux_last_offset: Option<u64>,
+    ) -> (TerminalOutcomeDeliveryContext, TerminalOutcomeDeliveryState) {
+        let (mut ctx, mut state) = self.parts();
+        ctx.user_msg_id = None;
+        ctx.tmux_last_offset = tmux_last_offset;
+        state.provider = provider;
+        state.terminal_full_replay_cleanup_msg_ids.clear();
+        (ctx, state)
+    }
 }
 
 /// One real bridge stream tick over `inflight`'s body; returns the tick's offset and row.

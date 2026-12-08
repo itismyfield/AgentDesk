@@ -808,3 +808,72 @@ async fn terminal_body_delivery_keeps_its_site_without_waiting_for_journal() {
         assert_eq!(row["census"]["site"], "W10d");
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::{
+        ClaudeTui, CodexTui, LegacyTmuxWrapper,
+    };
+    use crate::services::discord::outbound::raw_output::test_support as observation;
+    use crate::services::discord::turn_bridge::terminal_outcome_delivery::{
+        delivery_epilogue_test_support::{ReplaceBehaviour, TerminalDeliveryDriver},
+        run_terminal_outcome_delivery,
+    };
+    let long_body = "x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 10);
+    let cases = [
+        (ProviderKind::Claude, Some(ClaudeTui), Some(128), true),
+        (ProviderKind::Codex, Some(CodexTui), Some(128), true),
+        (ProviderKind::Claude, Some(ClaudeTui), None, true),
+        (ProviderKind::Codex, Some(CodexTui), None, true),
+        (
+            ProviderKind::Claude,
+            Some(LegacyTmuxWrapper),
+            Some(128),
+            false,
+        ),
+        (ProviderKind::Antigravity, None, None, false),
+    ];
+    for (provider, runtime_kind, tmux_last_offset, blocked) in cases {
+        let mock = observation::Mock::start(vec![
+            observation::message(9901),
+            observation::message(9902),
+            observation::reply("204 No Content", &[], ""),
+        ])
+        .await;
+        let mut driver =
+            TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0).with_body(long_body.clone());
+        let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+        driver.inflight.provider = provider.as_str().to_string();
+        driver.inflight.runtime_kind = runtime_kind;
+        driver.inflight.turn_start_offset = tmux_last_offset.map(|_| 10);
+        driver.gateway =
+            crate::services::discord::tui_prompt_relay::bridge_gateway::terminal_notice_test_gateway(
+                Arc::new(observation::client(&mock)),
+                Arc::clone(&driver.shared),
+            );
+        let channel = ChannelId::new(driver.inflight.channel_id);
+        let (ctx, state) = driver.parts_for_long_delivery(provider.clone(), tmux_last_offset);
+        let output = run_terminal_outcome_delivery(ctx, state).await;
+        if blocked {
+            assert!(
+                mock.requests().is_empty(),
+                "{provider:?}/{runtime_kind:?}/{tmux_last_offset:?}: confirmed TUI must not POST via W10c/W10d"
+            );
+            assert_eq!(driver.shared.committed_relay_offset(channel), 0);
+            assert!(!output.terminal_delivery_committed);
+            assert!(output.preserve_inflight_for_cleanup_retry);
+            assert_eq!(output.inflight_state.response_sent_offset, 0);
+        } else {
+            assert_eq!(
+                mock.requests().len(),
+                3,
+                "{provider:?}/{runtime_kind:?}/{tmux_last_offset:?}: non-TUI long body keeps current chunk delivery"
+            );
+            assert!(output.terminal_delivery_committed);
+            assert!(!output.preserve_inflight_for_cleanup_retry);
+            if let Some(end) = tmux_last_offset {
+                assert_eq!(driver.shared.committed_relay_offset(channel), end);
+            }
+        }
+    }
+}

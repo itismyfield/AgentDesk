@@ -77,12 +77,8 @@ pub(super) fn bridge_short_replace_cutover_decision(
     )
 }
 
-/// #3998 S1-d: bridge long-chunk cut-over decision. This is the same owner flag
-/// as A5 short-replace, but applies to the legacy send-new-chunks + placeholder
-/// delete arm now that `SendNewChunks { delete_anchor: true }` exists.
-///
-/// Retained exclusions: `NoRange` (no advance authority; #4048), headless (no
-/// direct Discord POST), and empty body (consistent with A2b/A3 skip parity).
+/// Routes direct non-empty multi-chunk terminal bodies with an ordered range through W10c.
+/// Confirmed Claude or Codex TUI long answers are held before this decision runs.
 pub(super) fn bridge_long_chunks_cutover_decision(
     can_deliver_directly: bool,
     formatted_response: &str,
@@ -100,7 +96,10 @@ pub(super) fn bridge_long_chunks_cutover_decision(
 }
 
 mod o_body;
-pub(super) use o_body::{BodyClaim, bridge_body_claim, bridge_o_body_peek_decision, sent_under};
+pub(super) use o_body::{
+    BodyClaim, bridge_body_claim, bridge_o_body_peek_decision, hold_confirmed_tui_long_body,
+    sent_under,
+};
 
 /// #3089 A5: pure no-double-acquire gate. The legacy site-5 arm acquires its OWN
 /// `BridgeDeliveryLease` over `cutover_range` (mod.rs ~6134). When the
@@ -370,11 +369,8 @@ pub(super) async fn deliver_short_replace_via_controller(
     outcome
 }
 
-/// #3998 S1-d: bridge long-chunk delivery via the turn-output controller. Mirrors
-/// legacy site 4: acquire bridge lease, send all chunks with rollback, delete the
-/// placeholder anchor best-effort after full chunk success, commit Delivered and
-/// advance only on success; send failure commits NotDelivered and preserves the
-/// anchor for retry.
+/// Bridge long-chunk delivery via the turn-output controller for non-TUI answers and notices.
+/// Confirmed Claude or Codex TUI answer claims skip before lease acquisition or Discord send.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn deliver_long_chunks_via_controller(
     gateway: &dyn TurnGateway,
@@ -394,6 +390,9 @@ pub(super) async fn deliver_long_chunks_via_controller(
     end: u64,
     body_claim: Option<BodyClaim<'_>>,
 ) -> toc::DeliveryOutcome {
+    if o_body::confirmed_tui_long_body_blocked(provider, body_claim) {
+        return toc::DeliveryOutcome::Skipped;
+    }
     let (holder, heartbeat, advance) = prepare_bridge_delivery(
         shared,
         watcher_owner_channel_id,
@@ -571,9 +570,7 @@ pub(super) async fn apply_bridge_long_chunks_legacy(
     dispatch_id: Option<&str>,
     session_key: Option<&str>,
     turn_id: Option<&str>,
-    // #4564: inbound turn id of the delivered turn (delivery channel = `channel_id`),
-    // threaded from the caller's inflight snapshot so the completed-turn ledger is
-    // keyed by the inbound channel, not `watcher_owner_channel_id`.
+    // Inbound turn id of the delivered turn so the ledger keys by delivery `channel_id`.
     ledger_user_msg_id: u64,
     body_claim: Option<BodyClaim<'_>>,
     locals: BridgeLongChunksLocals<'_>,
@@ -607,7 +604,7 @@ pub(super) async fn apply_bridge_long_chunks_legacy(
             turn_id,
         )
     };
-    match o_body::claimed_send(body_claim, send).await {
+    match o_body::claimed_send(provider, body_claim, send).await {
         Ok((_first, last_chunk_msg_id)) => {
             *locals.terminal_delivery_committed = true;
             *locals.terminal_body_visible = true;

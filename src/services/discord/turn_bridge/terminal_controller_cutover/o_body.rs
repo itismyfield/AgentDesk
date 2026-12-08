@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::agent_protocol::RuntimeHandoffKind;
 pub(in crate::services::discord::turn_bridge) use crate::services::tui_o::cutover::BodyClaim;
 use crate::services::tui_o::cutover::{self, IdentityError};
 
@@ -29,12 +30,42 @@ pub(in crate::services::discord::turn_bridge) fn bridge_body_claim(
         .direct(can_deliver_directly)
 }
 
-/// A bridge body sent under `claim`; O owning the channel or a held identity sent nothing, which
-/// reads as a failed send.
+/// Confirmed Claude or Codex TUI long answers never enter bridge W10c or W10d sends.
+pub(super) fn confirmed_tui_long_body_blocked(
+    provider: &ProviderKind,
+    claim: Option<BodyClaim<'_>>,
+) -> bool {
+    matches!(
+        (provider, claim.and_then(BodyClaim::confirmed_runtime_kind)),
+        (ProviderKind::Claude, Some(RuntimeHandoffKind::ClaudeTui))
+            | (ProviderKind::Codex, Some(RuntimeHandoffKind::CodexTui))
+    )
+}
+
+/// Holds confirmed Claude or Codex TUI long answers before W10c/W10d without affecting notices.
+pub(in crate::services::discord::turn_bridge) fn hold_confirmed_tui_long_body(
+    channel_id: ChannelId,
+    inflight: &InflightTurnState,
+    notice_only: bool,
+    preserve_inflight_for_cleanup_retry: &mut bool,
+) -> bool {
+    if !notice_only && inflight.is_confirmed_claude_or_codex_tui(channel_id.get()) {
+        *preserve_inflight_for_cleanup_retry = true;
+        return true;
+    }
+    false
+}
+
+/// A bridge long-chunk body sent under `claim`; confirmed Claude or Codex TUI answers, O-owned
+/// channels, and held identities send nothing and read as a failed send.
 pub(super) async fn claimed_send<T, F: std::future::Future<Output = Result<T, String>>>(
+    provider: &ProviderKind,
     claim: Option<BodyClaim<'_>>,
     send: impl FnOnce() -> F,
 ) -> Result<T, String> {
+    if confirmed_tui_long_body_blocked(provider, claim) {
+        return Err("confirmed Claude/Codex TUI long body skipped legacy W10d".to_string());
+    }
     cutover::BodySend::flatten(
         cutover::claim_then_send_at(cutover::BodySite::BridgeLongChunks, claim, send).await,
     )

@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::InflightTurnState;
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::provider::ProviderKind;
 use crate::services::session_host::{HostKind, HostedRuntimeLocator};
 use crate::services::tui_o::cutover::{self, BodyClaim, IdentityError, claude_thread};
 
@@ -140,6 +141,44 @@ impl InflightTurnState {
         Ok(())
     }
 
+    pub(in crate::services::discord) fn destination_runtime_kind(
+        &self,
+        destination: u64,
+    ) -> Option<RuntimeHandoffKind> {
+        if self.process_thread_scope(destination).is_some()
+            || self.channel_id != destination
+            || self.runtime_kind_unknown_on_disk
+        {
+            return None;
+        }
+        self.runtime_kind.or_else(|| {
+            claude_thread::restored_kind(
+                destination,
+                self.tmux_session_name.as_deref(),
+                self.session_id.as_deref(),
+            )
+        })
+    }
+
+    pub(in crate::services::discord) fn is_confirmed_claude_or_codex_tui(
+        &self,
+        destination: u64,
+    ) -> bool {
+        matches!(
+            (
+                self.provider_kind(),
+                self.destination_runtime_kind(destination)
+            ),
+            (
+                Some(ProviderKind::Claude),
+                Some(RuntimeHandoffKind::ClaudeTui)
+            ) | (
+                Some(ProviderKind::Codex),
+                Some(RuntimeHandoffKind::CodexTui)
+            )
+        )
+    }
+
     #[track_caller]
     pub(in crate::services::discord) fn tui_body_claim(
         &self,
@@ -151,18 +190,11 @@ impl InflightTurnState {
         if self.channel_id != destination {
             return BodyClaim::new(destination, None);
         }
-        let session = self.tmux_session_name.as_deref();
-        let kind = if self.runtime_kind_unknown_on_disk {
-            None
-        } else {
-            self.runtime_kind.or_else(|| {
-                claude_thread::restored_kind(destination, session, self.session_id.as_deref())
-            })
-        };
+        let kind = self.destination_runtime_kind(destination);
         BodyClaim::new(destination, kind)
             .for_turn(self.turn_nonce.as_deref())
             .for_source(self.output_path.as_deref())
-            .for_tmux_session(session)
+            .for_tmux_session(self.tmux_session_name.as_deref())
     }
 }
 

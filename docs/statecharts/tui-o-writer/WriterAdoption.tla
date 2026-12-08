@@ -115,8 +115,20 @@ Judge(next) ==
             /\ turn' = next /\ waitMark' = (Fix # "main")
             /\ UNCHANGED <<lp, rowCleared, adopt>>
 
-\* Bridge stream tick and terminal (stream_tick.rs:389-397, terminal_outcome_delivery.rs:440-453).
-TerminalBody == /\ Booted /\ turn = "running" /\ Judge("held")
+\* Bridge stream tick and terminal (stream_tick.rs:389-397, terminal_outcome_delivery.rs:453,542,591-690).
+\* D08 W10c/W10d: d08LongBefore allows unadopted TUI long bodies to POST via legacy bridge;
+\* d08LongAfter holds confirmed Claude/Codex TUI long bodies in o_body.rs before lease/POST.
+Stage1Base == Fix \in {"stage1", "d08LongBefore", "d08LongAfter"}
+TerminalJudge ==
+    IF Fix = "d08LongBefore" /\ Answer # "owned"
+    THEN /\ lp' = lp + 1 /\ rowCleared' = TRUE /\ turn' = "done" /\ waitMark' = FALSE
+         /\ adopt' = IF adopt = "Pending" THEN "Released" ELSE adopt
+    ELSE IF Fix = "d08LongAfter" /\ Answer # "owned"
+    THEN /\ turn' = "held" /\ waitMark' = TRUE
+         /\ UNCHANGED <<lp, rowCleared, adopt>>
+    ELSE Judge("held")
+
+TerminalBody == /\ Booted /\ turn = "running" /\ TerminalJudge
                 /\ Fixed
                 /\ UNCHANGED <<store, oStart, otherCustody, op, dispatchSettled, attempts,
                                 restarts, recovered, rejected, commitWithOther, hturn, hp>>
@@ -164,10 +176,10 @@ Commit(start) ==
 FreshAdopt == /\ Booted /\ adopt \in {"Deferred", "Pending"} /\ bound = "fresh" /\ ~Blocked
               /\ Commit("F")
 \* Warm takeover from the Legacy delivery frontier (stage 1 P3a and P3b).
-WarmAdoptF == /\ Fix = "stage1" /\ adopt = "Deferred" /\ bound # "fresh" /\ ~Blocked
+WarmAdoptF == /\ Stage1Base /\ adopt = "Deferred" /\ bound # "fresh" /\ ~Blocked
               /\ Commit("F")
 \* Stale handoff at the end of file (deferred.rs:26-29); not guaranteed to happen.
-EofHandoff == /\ Fix # "stage1" /\ adopt = "Deferred" /\ bound = "withOutput" /\ ~Blocked
+EofHandoff == /\ ~Stage1Base /\ adopt = "Deferred" /\ bound = "withOutput" /\ ~Blocked
               /\ Commit(IF turn = "none" THEN "F" ELSE "EOF")
 
 \* The writer refuses adoption (host.rs:659-678, first_init.rs:79-80, activation.rs:223-225).
