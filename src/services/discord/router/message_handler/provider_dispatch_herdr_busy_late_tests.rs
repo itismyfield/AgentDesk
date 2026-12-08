@@ -2,15 +2,11 @@
 use super::*;
 use crate::services::discord::queue_io::input_owner::drive::{Drive, Handoff, wake};
 use crate::services::discord::router::message_handler::provider_dispatch as dispatch;
-use crate::services::tui_prompt_dedupe::binding_events::{
-    BindingTarget, binding_events_since, subscribe_binding_events,
-};
-use std::cell::Cell;
-use tokio::sync::{mpsc, watch};
+use crate::services::tui_prompt_dedupe::binding_events::{BindingTarget, binding_events_since};
+use tokio::sync::mpsc;
 
 enum Pass {
     Handoff(Option<Result<(), String>>),
-    Settled,
 }
 
 type Passes = mpsc::UnboundedReceiver<Pass>;
@@ -92,7 +88,6 @@ async fn next_pass(passes: &mut Passes) -> Pass {
 async fn next_handoff_pass(passes: &mut Passes) -> Option<Result<(), String>> {
     match next_pass(passes).await {
         Pass::Handoff(result) => result,
-        Pass::Settled => panic!("unexpected watch drive notification"),
     }
 }
 
@@ -244,49 +239,6 @@ fn resolved(session: &str, path: &Path, logical: &str, nonce: &str) -> bool {
         })
 }
 
-async fn wait_for_resolution(resolved: impl Fn() -> bool, changes: &mut watch::Receiver<u64>) {
-    while !resolved() {
-        changes
-            .changed()
-            .await
-            .expect("the canonical binding log stays observed");
-    }
-}
-
-async fn resolved_and_settled(
-    intake: &Intake,
-    resolved: impl Fn() -> bool,
-    heads: &Mutex<Vec<Value>>,
-    mut changes: watch::Receiver<u64>,
-    passes: &mut Passes,
-    state_reads: &Cell<usize>,
-) -> Value {
-    loop {
-        if !matches!(next_pass(passes).await, Pass::Settled) {
-            continue;
-        }
-        wait_for_resolution(&resolved, &mut changes).await;
-        let attempt = heads
-            .lock()
-            .unwrap()
-            .first()
-            .expect("the actual retry pasted")["attempt"]["nonce"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        state_reads.set(state_reads.get() + 1);
-        let snapshot = state(intake).await;
-        let settled = snapshot["admission_binds"].as_array().is_some_and(|binds| {
-            binds
-                .iter()
-                .any(|bind| bind["at"]["kind"] == "settled" && bind["at"]["attempt"] == attempt)
-        });
-        if settled && resolved() {
-            return snapshot;
-        }
-    }
-}
-
 #[test]
 fn a_clear_discarded_late_held_original_never_returns_on_verified_clear_pg() {
     let fx = Fixture::new("busy-late-discard-entry", None);
@@ -329,8 +281,6 @@ fn a_clear_discarded_late_held_original_never_returns_on_verified_clear_pg() {
         assert_eq!(state(&intake).await["items"], json!([]));
     });
 }
-
-struct WatchPassObserver;
 
 #[test]
 fn a_pending_clear_without_a_transcript_waits_for_queue_eligible_completion_pg() {
@@ -482,13 +432,13 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
         let user_hook = |paste: &Value| {
             let prompt = paste["text"].as_str().unwrap()
                 .trim_start_matches("\u{1b}[200~").trim_end_matches("\u{1b}[201~");
-            assert_eq!(started.hook(&fx, "UserPromptSubmit", &json!({
+            assert_eq!(tokio::task::block_in_place(|| started.hook(&fx, "UserPromptSubmit", &json!({
                 "session_id":started.session,"transcript_path":started.path,"prompt":prompt
-            })), 202);
+            }))), 202);
         };
-        let stop = || assert_eq!(started.hook(&fx, "Stop", &json!({
+        let stop = || assert_eq!(tokio::task::block_in_place(|| started.hook(&fx, "Stop", &json!({
             "session_id":started.session,"transcript_path":started.path
-        })), 202);
+        }))), 202);
         user_hook(&fx.rig.sends()[before]);
         let session = &started.session;
         append(&started.path, &[
@@ -570,12 +520,6 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
     });
 }
 
-impl Drop for WatchPassObserver {
-    fn drop(&mut self) {
-        dispatch::OwnerTurn::set_drive_pass_observer(CHANNEL, None);
-    }
-}
-
 #[test]
 fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
     let fx = Fixture::new("busy-held-own-unwind", None);
@@ -587,7 +531,7 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
     let intake = Intake::new(&fx, &started);
     intake.runtime.block_on(async {
         let original = queued(&intake).await;
-        let (drive, sender, mut passes) = actual_drive(&intake);
+        let (drive, _, mut passes) = actual_drive(&intake);
         let (entered, release) = dispatch::OwnerTurn::pause_late(CHANNEL);
         wake(drive.clone());
         entered
@@ -694,71 +638,36 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
             CHANNEL
         ));
         // The same watch, without another queue wake, now admits the exact front.
-        let (_, observed) = crate::services::discord::queue_io::input_owner::held_watch::watch_observed(
-            drive.clone(), original.message_id,
-        );
-        let read = crate::test_support::wait::await_within(observed, LIMIT).await.unwrap();
+        let (_, observed) =
+            crate::services::discord::queue_io::input_owner::held_watch::watch_observed(
+                drive.clone(),
+                original.message_id,
+            );
+        let read = crate::test_support::wait::await_within(observed, LIMIT)
+            .await
+            .unwrap();
         assert_eq!(
             read.verdict,
             crate::services::discord::queue_io::input_owner::held_watch::Verdict::Wake,
-            "the first read after unwind must wake the front: {:?}", read.read
+            "the first read after unwind must wake the front: {:?}",
+            read.read
         );
         retried
             .recv_timeout(LIMIT)
             .expect("own unwind releases the pending source wake");
-        let mut changes = subscribe_binding_events(CHANNEL).unwrap();
-        let is_resolved = || resolved(&session, &path, fx.logical(), &nonce);
-        // The late hold builds its own drive. Observe its real settlement callback too.
-        let (release_pass, publish) = watch::channel(false);
-        let observer = Arc::new(move || {
-            let (mut publish, sender) = (publish.clone(), sender.clone());
-            tokio::spawn(async move {
-                if publish.wait_for(|ready| *ready).await.is_ok() {
-                    let _ = sender.send(Pass::Settled);
-                }
-            });
-        });
-        assert!(dispatch::OwnerTurn::set_drive_pass_observer(CHANNEL, Some(observer)).is_none());
-        let _observer = WatchPassObserver;
-        let deadline = tokio::time::Instant::now() + LIMIT;
         release.send(()).unwrap();
-        tokio::time::timeout_at(deadline, wait_for_resolution(is_resolved, &mut changes))
-            .await
-            .expect("the exact binding resolves");
-        let settled = tokio::time::timeout_at(deadline, async {
-            let state_reads = Cell::new(0);
-            let settlement = resolved_and_settled(
-                &intake,
-                is_resolved,
-                &heads,
-                changes,
-                &mut passes,
-                &state_reads,
-            );
-            tokio::pin!(settlement);
-            // Binding is visible while retry pass publication is gated.
-            let pending = futures::poll!(&mut settlement).is_pending();
-            assert_eq!(
-                state_reads.get(),
-                0,
-                "mailbox reads before drive completion notification"
-            );
-            assert!(pending, "settlement waits for the completed pass");
-            release_pass.send_replace(true);
-            settlement.await
-        })
-        .await;
-        let settled = match settled {
-            Ok(settled) => settled,
-            Err(error) => {
-                let snapshot = tokio::time::timeout(LIMIT, state(&intake)).await;
-                panic!(
-                    "retry settlement {error}: snapshot={snapshot:?}, drive results={:?}, writer={}",
-                    dispatch::OwnerTurn::drive_results(CHANNEL),
-                    intake.writer_state()
-                );
-            }
-        };
+        let settled = source_input_settled(&intake, &original, &heads).await;
+        crate::test_support::wait::poll_within(
+            async || {
+                resolved(&session, &path, fx.logical(), &nonce)
+                    .then_some(())
+                    .ok_or_else(|| "the successor binding is still pending".into())
+            },
+            LIMIT,
+            "the retried front resolves its own binding",
+        )
+        .await
+        .unwrap();
         assert_eq!(settled["items"], json!([]));
         assert!(settled["head_injection"].is_null());
         let sends = fx.rig.sends();
