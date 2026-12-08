@@ -83,3 +83,40 @@ async fn unchanged_unavailable_scope_retries_less_often_until_its_inputs_change(
     actor.prepare_notices_for_test(&[]).await;
     c.excluded(&mut actor, "missing");
 }
+
+/// #8787: a native view re-settled at the same key every tick, short of the body after a pending
+/// notice, held that body as Ready forever and raised `WaitingTooLong`.
+#[tokio::test(start_paused = true)]
+async fn body_after_pending_notice_posts_once_when_native_analysis_stops_advancing() {
+    let c = Case::new("stale-anchor");
+    let mut actor = c.open();
+    let frame = c.frame();
+    let key = registration(&c.path, &c.logical, "foreign", 8912, false);
+    history::v2::Registry::runtime()
+        .unwrap()
+        .prepare(NAMESPACE, &registered_input(&key, &frame))
+        .unwrap();
+    append(&c.path, &row("pending-stale", &frame));
+    let through = std::fs::metadata(&c.path).unwrap().len();
+    let resettle = actor.stalled_native_anchors_for_test(&c.source, through);
+    append(&c.path, &body("body-stale", "stale answer"));
+    let answers = |c: &Case| {
+        let posts = c.port.posts.lock().unwrap();
+        posts.iter().filter(|p| p.contains("stale answer")).count()
+    };
+    let tick = std::time::Duration::from_secs(5);
+    let mut elapsed = std::time::Duration::ZERO;
+    while elapsed <= WAIT_LIMIT_FOR_TEST + tick {
+        resettle();
+        c.run(&mut actor).await;
+        actor.observe_waiting_for_test(true);
+        if elapsed < std::time::Duration::from_secs(5) {
+            assert_eq!(answers(&c), 0, "a fresh view still holds the body");
+        }
+        tokio::time::advance(tick).await;
+        elapsed += tick;
+    }
+    assert_eq!(answers(&c), 1, "{:?}", c.port.posts.lock().unwrap());
+    assert!(actor.waiting_incident_for_test().is_none());
+    assert_eq!(actor.progress_for_test().notice_pending.count, 1);
+}
