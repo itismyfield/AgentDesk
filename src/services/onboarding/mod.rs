@@ -1201,7 +1201,6 @@ fn onboarding_config_path(runtime_root: &Path) -> PathBuf {
 fn default_secondary_command_provider(primary_provider: &str) -> &'static str {
     match primary_provider {
         "codex" => "claude",
-        "qwen" => "claude",
         _ => "codex",
     }
 }
@@ -1216,8 +1215,6 @@ mod secondary_command_provider_tests {
             ("claude", "codex"),
             ("codex", "claude"),
             ("gemini", "codex"),
-            ("opencode", "codex"),
-            ("qwen", "claude"),
             ("unknown-provider", "codex"),
         ];
 
@@ -2104,6 +2101,13 @@ fn validate_complete_request(
             ));
         }
     };
+    if crate::domain::provider::retired_provider_id(provider).is_some() {
+        return Err(bad_request(
+            rerun_policy,
+            explicit_rerun_policy,
+            format!("provider {provider:?} is retired; select a supported provider"),
+        ));
+    }
     for mapping in &body.channels {
         if let Err(error) = crate::utils::input_validation::validate_agent_id(&mapping.role_id) {
             return Err(bad_request(

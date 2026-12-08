@@ -467,8 +467,8 @@ pub(crate) fn prepare_claude_herdr_launch(
         .filter(|_| resume)
         .map(|path| (resolved_session_id, path));
     let launch = ClaudeTuiLaunchSettings {
-        effort,
         code_mode: launch_code_mode(context.channel_id, transcript),
+        effort,
         ..Default::default()
     };
     let files =
@@ -790,9 +790,9 @@ mod herdr_env_tests {
             .position(|arg| arg == "--settings")
             .map(|at| &args[at + 1])
             .expect("the AgentDesk relay hook settings stay on the command line");
-        let settings: serde_json::Value =
+        let launch_settings: serde_json::Value =
             serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
-        assert_eq!(settings["ultracode"], true);
+        assert_eq!(launch_settings["ultracode"], true);
         assert!(
             args.windows(2).any(|pair| pair == ["--session-id", id]),
             "{args:?}"

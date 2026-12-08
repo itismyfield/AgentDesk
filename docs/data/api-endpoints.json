@@ -1971,7 +1971,7 @@
         }
       },
       "response": {
-        "error": "provider must be one of claude|codex|qwen"
+        "error": "provider must be one of claude|codex"
       },
       "scenario": "error",
       "status": 400
@@ -2030,8 +2030,7 @@
         "description": "Provider for the agent channel",
         "enum": [
           "claude",
-          "codex",
-          "qwen"
+          "codex"
         ],
         "location": "body",
         "required": true,
@@ -7119,6 +7118,12 @@
         "required": false,
         "type": "string"
       },
+      "execution_node": {
+        "description": "Optional cluster label or instance ID. An omitted, null, or blank value leaves the routine unassigned. Claims record the selector and the node that runs it.",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
+      },
       "execution_strategy": {
         "description": "fresh or persistent",
         "location": "body",
@@ -7260,6 +7265,12 @@
         "location": "body",
         "required": false,
         "type": "string"
+      },
+      "execution_node": {
+        "description": "Cluster label or instance ID. Omission preserves the setting, and null or a blank value clears it. This change applies to future claims.",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
       },
       "execution_strategy": {
         "description": "fresh or persistent",
@@ -9252,7 +9263,7 @@
         "type": "integer"
       },
       "provider": {
-        "description": "Filter by provider id (claude/codex/qwen)",
+        "description": "Filter by provider id (claude/codex)",
         "location": "query",
         "required": false,
         "type": "string"
@@ -9314,7 +9325,7 @@
         "type": "integer"
       },
       "provider": {
-        "description": "Filter by provider id (claude/codex/qwen)",
+        "description": "Filter by provider id (claude/codex)",
         "location": "query",
         "required": false,
         "type": "string"
@@ -9524,14 +9535,6 @@
                 25.0,
                 25.0
               ]
-            },
-            {
-              "current_pct": null,
-              "provider": "qwen",
-              "reason": "no telemetry yet",
-              "stale": false,
-              "unsupported": true,
-              "values": []
             }
           ],
           "unit": "percent"
@@ -10654,7 +10657,7 @@
   },
   {
     "category": "ops",
-    "description": "List current channel snapshots and migration states for all providers (codex, claude, qwen).",
+    "description": "List current channel snapshots and migration states for all providers (codex, claude).",
     "example": {
       "request": null,
       "response": {
@@ -10709,7 +10712,7 @@
         "type": "string"
       },
       "provider": {
-        "description": "Provider id: codex, claude, or qwen",
+        "description": "Provider id: codex or claude",
         "location": "path",
         "required": true,
         "type": "string"
@@ -10862,7 +10865,7 @@
         "type": "string"
       },
       "provider": {
-        "description": "Provider id (claude, codex, grok, qwen)",
+        "description": "Provider id (claude, codex)",
         "location": "path",
         "required": true,
         "type": "string"

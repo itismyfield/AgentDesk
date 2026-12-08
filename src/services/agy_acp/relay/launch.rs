@@ -15,7 +15,7 @@ use super::journal::{check_socket, invalid, open_private};
 use super::{Controller, Header, Relay};
 use crate::services::agy_acp::Launch;
 use crate::services::agy_acp::plan::RecordedStdio;
-use crate::services::herdr_launch::{HERDR_PANE_ENV, HerdrLaunchEndpoint, workspace_marker};
+use crate::services::herdr_launch::{HERDR_PANE_ENV, HerdrLaunchEndpoint};
 use crate::services::session_host::ServerWitness;
 use crate::services::tui_prompt_dedupe::binding_context::{CONTEXT_ENV, context_path};
 
@@ -54,6 +54,7 @@ pub struct RelayLaunch {
 pub struct CreateView<'a> {
     pub endpoint: &'a HerdrLaunchEndpoint,
     pub label: &'a str,
+    pub nonce: &'a str,
     pub cwd: &'a Path,
     pub command: &'a str,
     pub witness: &'a ServerWitness,
@@ -147,15 +148,17 @@ impl RelayLaunch {
         &self.command
     }
 
-    /// A create for this execution names its planned server, endpoint, owner's workspace and
-    /// relay command; anything else is refused before the host is called.
+    /// A create for this execution must match the planned server, endpoint, owner label, nonce,
+    /// working directory and command before it reaches the host.
     pub fn admit(&self, create: CreateView<'_>) -> Result<(), String> {
-        let label = workspace_marker(&self.plan.owner.logical_key, &self.plan.nonce());
         if create.witness != &self.plan.witness {
             return Err("relay create witness differs from the plan".into());
         }
-        if create.endpoint != &self.plan.endpoint || create.label != label {
+        if create.endpoint != &self.plan.endpoint || create.label != self.plan.owner.logical_key {
             return Err("relay create names another owner or endpoint".into());
+        }
+        if create.nonce != self.plan.nonce() {
+            return Err("relay create nonce differs from the plan".into());
         }
         if create.cwd != self.cwd || create.command != self.command {
             return Err("relay create names another command".into());

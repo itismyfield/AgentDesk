@@ -41,23 +41,14 @@ fn view(author_id: u64, author_is_bot: bool, age_secs: i64, text: &str) -> Catch
         message_id: 1_504_813_049_431_724_053,
         author_id,
         author_is_bot,
-        is_processable_kind: true,
+        deferred_human_rejection: Default::default(),
         age_secs,
         trimmed_text: text.trim().to_string(),
     }
 }
 
 fn classify(view: &CatchUpMessageView) -> CatchUpClassification {
-    classify_catch_up_message(
-        view,
-        Some(CURRENT_BOT_ID),
-        &HashSet::new(),
-        &HashSet::new(),
-        300,
-        &[],
-        None,
-        None,
-    )
+    classify_catch_up_message(view, &HashSet::new(), &HashSet::new(), 300, &[], None, None)
 }
 
 fn classify_with_resolutions(
@@ -79,7 +70,6 @@ fn classify_with_resolutions_for_author(
 ) -> CatchUpClassificationDecision {
     classify_catch_up_message_with_utility_resolution(
         view,
-        Some(CURRENT_BOT_ID),
         &HashSet::new(),
         &HashSet::new(),
         300,
@@ -119,6 +109,24 @@ fn false_flag_non_allowlist_announce_dispatch_is_not_cancel_preserved() {
         !source.preserve_on_cancel,
         "resolved announce identity must override a false Discord bot flag without an allowlist fixture"
     );
+    let mut mentioned = message;
+    mentioned.deferred_human_rejection = super::classification::DeferredHumanRejection::Sender;
+    assert_eq!(
+        classify_with_resolutions(
+            &mentioned,
+            UtilityBotUserIdResolution::Unavailable,
+            UtilityBotUserIdResolution::Unconfigured,
+        ),
+        CatchUpClassificationDecision::UtilityIdentityUnavailable,
+    );
+    assert_eq!(
+        classify_with_resolutions(
+            &mentioned,
+            UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID),
+            UtilityBotUserIdResolution::Unconfigured,
+        ),
+        CatchUpClassificationDecision::Determinate(CatchUpClassification::Recover),
+    );
 }
 
 #[test]
@@ -132,7 +140,6 @@ fn notify_identity_is_terminal_before_age_even_when_discord_bot_flag_is_false() 
         );
         let outcome = classify_catch_up_message(
             &message,
-            Some(CURRENT_BOT_ID),
             &HashSet::new(),
             &HashSet::new(),
             300,
@@ -179,7 +186,6 @@ fn notify_identity_is_terminal_before_age_even_when_discord_bot_flag_is_false() 
         assert_eq!(
             classify_catch_up_message(
                 &stale,
-                Some(CURRENT_BOT_ID),
                 &HashSet::new(),
                 &HashSet::new(),
                 300,
@@ -193,7 +199,6 @@ fn notify_identity_is_terminal_before_age_even_when_discord_bot_flag_is_false() 
         assert_eq!(
             classify_catch_up_message(
                 &fresh,
-                Some(CURRENT_BOT_ID),
                 &HashSet::new(),
                 &HashSet::new(),
                 300,
@@ -216,7 +221,6 @@ fn catch_up_human_visible_marker_recovers_and_strips_but_bot_marker_is_rejected(
     assert_eq!(
         classify_catch_up_message(
             &human,
-            Some(CURRENT_BOT_ID),
             &HashSet::new(),
             &HashSet::new(),
             300,
@@ -240,7 +244,6 @@ fn catch_up_human_visible_marker_recovers_and_strips_but_bot_marker_is_rejected(
     assert_eq!(
         classify_catch_up_message(
             &bot,
-            Some(CURRENT_BOT_ID),
             &HashSet::new(),
             &HashSet::new(),
             300,
@@ -255,7 +258,7 @@ fn catch_up_human_visible_marker_recovers_and_strips_but_bot_marker_is_rejected(
 
 #[test]
 fn provider_background_subtext_never_recovers_or_becomes_actionable_too_old() {
-    use CatchUpClassification::{NotAllowed, SelfAuthored, SystemKind};
+    use CatchUpClassification::NotAllowed;
 
     for (text, age_secs) in [
         "-# ✅ Background command \"short task\" completed (exit code 0)",
@@ -266,8 +269,6 @@ fn provider_background_subtext_never_recovers_or_becomes_actionable_too_old() {
     .flat_map(|text| [60, 3_600].map(|age_secs| (text, age_secs)))
     {
         for (author_id, author_is_bot, expected) in [
-            (CURRENT_BOT_ID, true, SelfAuthored),
-            (CURRENT_BOT_ID, false, SelfAuthored),
             (INFO_BOT_ID, true, NotAllowed),
             (INFO_BOT_ID, false, NotAllowed),
             (NOTIFY_BOT_ID, true, NotAllowed),
@@ -275,7 +276,6 @@ fn provider_background_subtext_never_recovers_or_becomes_actionable_too_old() {
             let message = view(author_id, author_is_bot, age_secs, text);
             let outcome = classify_catch_up_message(
                 &message,
-                Some(CURRENT_BOT_ID),
                 &HashSet::new(),
                 &HashSet::new(),
                 300,
@@ -285,9 +285,6 @@ fn provider_background_subtext_never_recovers_or_becomes_actionable_too_old() {
             );
             assert_eq!(outcome, expected, "age={age_secs}, author={author_id}");
         }
-        let mut system = view(INFO_BOT_ID, true, age_secs, "thread-created system event");
-        system.is_processable_kind = false;
-        assert_eq!(classify(&system), SystemKind);
     }
 }
 
@@ -843,16 +840,7 @@ fn aged_message_on_the_ledger_is_settled_not_too_old() {
     let mut settled = HashSet::new();
     settled.insert(message.message_id);
     assert_eq!(
-        classify_catch_up_message(
-            &message,
-            Some(CURRENT_BOT_ID),
-            &HashSet::new(),
-            &settled,
-            300,
-            &[],
-            None,
-            None,
-        ),
+        classify_catch_up_message(&message, &HashSet::new(), &settled, 300, &[], None, None),
         CatchUpClassification::Settled,
         "an aged message on the completed-turn ledger must be Settled, not TooOld"
     );
@@ -906,16 +894,7 @@ fn delivery_frontier_without_ledger_append_is_not_settled() {
         "a delivery frontier must never leak into the settled set (#4600 P1)"
     );
     assert_eq!(
-        classify_catch_up_message(
-            &message,
-            Some(CURRENT_BOT_ID),
-            &HashSet::new(),
-            &settled,
-            300,
-            &[],
-            None,
-            None,
-        ),
+        classify_catch_up_message(&message, &HashSet::new(), &settled, 300, &[], None, None),
         CatchUpClassification::TooOld,
         "ledger absence must fall through to TooOld/DLQ (no silent loss)"
     );
@@ -1026,6 +1005,166 @@ async fn phase2_unauthorized_human_is_not_enqueued() {
         mailbox.intervention_queue.is_empty(),
         "phase 2 must keep refusing an unauthorized author"
     );
+}
+
+async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
+    let root = scoped_runtime_root();
+    let shared = super::super::make_shared_data_for_tests();
+    {
+        let mut settings = shared.settings.write().await;
+        settings.owner_user_id = Some(HUMAN_ID);
+        settings.allowed_bot_ids.push(INFO_BOT_ID);
+    }
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(8_776_001 + u64::from(phase2));
+    let bot_anchor = message_id_with_age(1, Duration::from_secs(720));
+    let aged_id = message_id_with_age(1, Duration::from_secs(660));
+    let mention_id = message_id_with_age(1, Duration::from_secs(30));
+    let plain_id = MessageId::new(mention_id.get() + 1);
+    let bot_mention_id = MessageId::new(mention_id.get() + 2);
+    let allowed_mention_id = MessageId::new(mention_id.get() + 3);
+    let notify_mention_id = if phase2 {
+        message_id_with_age(1, Duration::from_secs(420))
+    } else {
+        MessageId::new(mention_id.get() + 4)
+    };
+    let announce_id = MessageId::new(mention_id.get() + 5);
+    let allowed_id = MessageId::new(mention_id.get() + 6);
+    write_checkpoint(root.path(), &provider, channel, bot_anchor.get());
+
+    let mut human = serenity::User::default();
+    human.id = serenity::UserId::new(UNAUTHORIZED_HUMAN_ID);
+    let mut aged = discord_message(channel, aged_id, HUMAN_ID, false, "<@9003> old chat");
+    aged.mentions.push(human.clone());
+    let mut mention = discord_message(channel, mention_id, HUMAN_ID, false, "<@9003> human chat");
+    mention.mentions.push(human.clone());
+    let plain = discord_message(channel, plain_id, HUMAN_ID, false, "run the normal request");
+    let targets = [
+        (ANNOUNCE_BOT_ID, bot_mention_id),
+        (INFO_BOT_ID, allowed_mention_id),
+    ];
+    let reply = |(author, id): (u64, MessageId)| {
+        let mut bot = serenity::User::default();
+        bot.id = serenity::UserId::new(author);
+        let mut message = discord_message(
+            channel,
+            id,
+            HUMAN_ID,
+            false,
+            &format!("<@{author}> run this"),
+        );
+        message.kind = serenity::model::channel::MessageType::InlineReply;
+        message.mentions.push(bot);
+        message
+    };
+    let notify_reply = reply((NOTIFY_BOT_ID, notify_mention_id));
+    let anchor = || {
+        discord_message(
+            channel,
+            bot_anchor,
+            CURRENT_BOT_ID,
+            true,
+            "previous bot response",
+        )
+    };
+    let unavailable = if phase2 {
+        TestCatchUpApi::new(Vec::new()).with_scripted_fetches(vec![
+            Err("phase 1 fetch unavailable".into()),
+            Ok(vec![notify_reply.clone(), anchor()]),
+        ])
+    } else {
+        TestCatchUpApi::new(vec![notify_reply.clone()])
+    }
+    .with_utility_bot_resolutions(
+        UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID),
+        UtilityBotUserIdResolution::Unavailable,
+    );
+    run_catch_up_sweep(CatchUpDeps::new(&unavailable, &shared, &provider)).await;
+    assert!(
+        super::super::mailbox_snapshot(&shared, channel)
+            .await
+            .intervention_queue
+            .is_empty()
+    );
+    assert!(unavailable.dead_letters.lock().unwrap().is_empty());
+    assert!(
+        shared
+            .last_message_ids
+            .get(&channel)
+            .is_none_or(|id| *id < notify_mention_id.get())
+    );
+    assert!(shared.catch_up_retry_pending.contains_key(&channel));
+
+    let mut announce = discord_message(
+        channel,
+        announce_id,
+        ANNOUNCE_BOT_ID,
+        false,
+        "<@9003> inspect the handoff",
+    );
+    let mut allowed = discord_message(
+        channel,
+        allowed_id,
+        INFO_BOT_ID,
+        false,
+        "DISPATCH:1f3c2b1a-0000-4000-8000-000000000000 <@9003>",
+    );
+    for message in [&mut announce, &mut allowed] {
+        message.kind = serenity::model::channel::MessageType::InlineReply;
+        message.mentions.push(human.clone());
+    }
+    let mut messages = vec![allowed, announce];
+    if !phase2 {
+        messages.push(notify_reply.clone());
+    }
+    messages.extend(targets.into_iter().rev().map(reply));
+    messages.extend([plain, mention, aged]);
+    let api = if phase2 {
+        messages.push(anchor());
+        TestCatchUpApi::new(vec![notify_reply]).with_phase2_messages(messages)
+    } else {
+        TestCatchUpApi::new(messages)
+    }
+    .with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
+
+    let retry_channels = HashSet::from([channel]);
+    run_catch_up_sweep(
+        CatchUpDeps::new(&api, &shared, &provider).with_pending_retry_channels(&retry_channels),
+    )
+    .await;
+
+    let mailbox = super::super::mailbox_snapshot(&shared, channel).await;
+    let queued: Vec<_> = mailbox
+        .intervention_queue
+        .iter()
+        .flat_map(|item| item.source_message_ids.iter().copied())
+        .collect();
+    let mut expected = [
+        plain_id,
+        bot_mention_id,
+        allowed_mention_id,
+        notify_mention_id,
+        announce_id,
+        allowed_id,
+    ];
+    expected.sort_unstable();
+    assert_eq!(queued, expected, "phase2={phase2}");
+    assert!(api.dead_letters.lock().unwrap().is_empty());
+    assert_eq!(
+        shared.last_message_ids.get(&channel).map(|id| *id),
+        Some(allowed_id.get())
+    );
+    assert!(!shared.catch_up_retry_pending.contains_key(&channel));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn catch_up_human_mentions_phase1() {
+    assert_catch_up_human_mentions_are_skipped(false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn catch_up_human_mentions_phase2() {
+    assert_catch_up_human_mentions_are_skipped(true).await;
 }
 
 // Without an owner, catch-up refuses allow-all and allow-listed humans like live

@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -154,8 +154,6 @@ const CODEX_MODEL_CATALOG: &[StaticModelCatalogEntry] = &[
 ];
 
 static CODEX_MODEL_CATALOG_DYNAMIC: OnceLock<Mutex<FileBackedCatalogCache>> = OnceLock::new();
-static QWEN_MODEL_CATALOG_CACHE: OnceLock<Mutex<HashMap<String, QwenResolvedCatalog>>> =
-    OnceLock::new();
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct FileBackedCatalogCacheKey {
@@ -183,35 +181,6 @@ struct CodexModelsCacheEntry {
     display_name: String,
     #[serde(default)]
     visibility: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-struct QwenSettingsFile {
-    #[serde(default, rename = "modelProviders")]
-    model_providers: HashMap<String, Vec<QwenModelProviderEntry>>,
-    #[serde(default)]
-    model: Option<QwenSettingsModel>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-struct QwenSettingsModel {
-    #[serde(default)]
-    name: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-struct QwenModelProviderEntry {
-    id: String,
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    description: Option<String>,
-}
-
-#[derive(Clone, Debug, Default)]
-struct QwenResolvedCatalog {
-    entries: Vec<ModelCatalogEntry>,
-    default_model: Option<String>,
 }
 
 fn codex_model_cache_path() -> Option<PathBuf> {
@@ -369,207 +338,8 @@ const CODEX_MODEL_ALIASES: &[(&str, &str)] = &[
     ("o4-mini", "o4-mini"),
 ];
 
-fn qwen_system_defaults_path() -> Option<PathBuf> {
-    std::env::var("QWEN_CODE_SYSTEM_DEFAULTS_PATH")
-        .ok()
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
-}
-
-fn qwen_user_settings_path() -> Option<PathBuf> {
-    model_catalog_home_dir()
-        .map(|home| home.join(".qwen").join("settings.json"))
-        .filter(|path| path.is_file())
-}
-
 fn model_catalog_home_dir() -> Option<PathBuf> {
     dirs::home_dir()
-}
-
-fn qwen_project_settings_path(working_dir: Option<&str>) -> Option<PathBuf> {
-    working_dir
-        .map(PathBuf::from)
-        .map(|path| path.join(".qwen").join("settings.json"))
-        .filter(|path| path.is_file())
-}
-
-fn qwen_system_settings_path() -> Option<PathBuf> {
-    std::env::var("QWEN_CODE_SYSTEM_SETTINGS_PATH")
-        .ok()
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
-}
-
-fn load_qwen_settings_file(path: &PathBuf) -> Option<QwenSettingsFile> {
-    let raw = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&raw).ok()
-}
-
-fn qwen_catalog_cache_key(layers: &[Option<PathBuf>]) -> String {
-    layers
-        .iter()
-        .enumerate()
-        .map(|(index, path)| {
-            let Some(path) = path else {
-                return format!("{index}:<none>");
-            };
-            let metadata = fs::metadata(path).ok();
-            let len = metadata.as_ref().map(|meta| meta.len()).unwrap_or(0);
-            let modified = metadata
-                .as_ref()
-                .and_then(|meta| meta.modified().ok())
-                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                .map(|time| format!("{}.{:09}", time.as_secs(), time.subsec_nanos()))
-                .unwrap_or_else(|| "unknown".to_string());
-            format!("{index}:{}|{len}|{modified}", path.display())
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn truncate_catalog_text(raw: &str, fallback: &str, max_chars: usize) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return fallback.to_string();
-    }
-    let collected: String = trimmed.chars().take(max_chars).collect();
-    if trimmed.chars().count() > max_chars {
-        format!("{}...", collected)
-    } else {
-        collected
-    }
-}
-
-fn qwen_secondary_summary(auth_type: &str) -> String {
-    format!("Qwen settings ({})", auth_type)
-}
-
-fn resolve_qwen_model_catalog(working_dir: Option<&str>) -> QwenResolvedCatalog {
-    let layers = [
-        qwen_system_defaults_path(),
-        qwen_user_settings_path(),
-        qwen_project_settings_path(working_dir),
-        qwen_system_settings_path(),
-    ];
-    let cache_key = qwen_catalog_cache_key(&layers);
-    if let Some(cached) = QWEN_MODEL_CATALOG_CACHE
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .ok()
-        .and_then(|cache| cache.get(&cache_key).cloned())
-    {
-        return cached;
-    }
-
-    let mut merged_entries: HashMap<String, (usize, ModelCatalogEntry)> = HashMap::new();
-    let mut next_order = 0usize;
-    let mut default_model: Option<String> = None;
-
-    for settings in layers.iter().flatten().filter_map(load_qwen_settings_file) {
-        if let Some(default_name) = settings
-            .model
-            .as_ref()
-            .and_then(|model| model.name.as_deref())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            default_model = Some(default_name.to_string());
-        }
-
-        for (auth_type, models) in settings.model_providers {
-            for model in models {
-                let model_id = model.id.trim();
-                if model_id.is_empty() {
-                    continue;
-                }
-                let dedupe_key = format!(
-                    "{}/{}",
-                    auth_type.to_ascii_lowercase(),
-                    model_id.to_ascii_lowercase()
-                );
-                let label = model
-                    .name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .unwrap_or(model_id);
-                let primary_summary = truncate_catalog_text(
-                    model.description.as_deref().unwrap_or(""),
-                    &format!("Configured {} model", auth_type),
-                    52,
-                );
-                let secondary_summary = qwen_secondary_summary(&auth_type);
-                next_order += 1;
-                merged_entries.insert(
-                    dedupe_key,
-                    (
-                        next_order,
-                        ModelCatalogEntry::owned(
-                            model_id.to_string(),
-                            label.to_string(),
-                            primary_summary,
-                            secondary_summary,
-                        ),
-                    ),
-                );
-            }
-        }
-    }
-
-    let mut entries: Vec<(usize, ModelCatalogEntry)> = merged_entries.into_values().collect();
-    entries.sort_by_key(|(order, _)| *order);
-    let mut entries: Vec<ModelCatalogEntry> = entries.into_iter().map(|(_, entry)| entry).collect();
-
-    if let Some(default_model) = default_model.as_deref() {
-        let exists = entries
-            .iter()
-            .any(|entry| entry.value.eq_ignore_ascii_case(default_model));
-        if !exists {
-            entries.insert(
-                0,
-                ModelCatalogEntry::owned(
-                    default_model.to_string(),
-                    default_model.to_string(),
-                    "Configured default model".to_string(),
-                    "Qwen settings.model.name".to_string(),
-                ),
-            );
-        }
-    }
-
-    let resolved = QwenResolvedCatalog {
-        entries,
-        default_model,
-    };
-
-    if let Ok(mut cache) = QWEN_MODEL_CATALOG_CACHE
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-    {
-        cache.insert(cache_key, resolved.clone());
-    }
-
-    resolved
-}
-
-pub(crate) fn resolved_default_model(
-    provider: &ProviderKind,
-    working_dir: Option<&str>,
-) -> Option<String> {
-    match provider {
-        ProviderKind::Qwen => resolve_qwen_model_catalog(working_dir).default_model,
-        _ => None,
-    }
-}
-
-pub(crate) fn resolved_models(
-    provider: &ProviderKind,
-    working_dir: Option<&str>,
-) -> Vec<ModelCatalogEntry> {
-    match provider {
-        ProviderKind::Qwen => resolve_qwen_model_catalog(working_dir).entries,
-        _ => known_models(provider),
-    }
 }
 
 pub(in crate::services::discord) fn provider_supports_model_override(
@@ -580,23 +350,14 @@ pub(in crate::services::discord) fn provider_supports_model_override(
 
 pub(in crate::services::discord) fn model_hint(
     provider: &ProviderKind,
-    working_dir: Option<&str>,
+    _working_dir: Option<&str>,
 ) -> String {
     match provider {
         ProviderKind::Claude => "default + curated Claude models + custom model id".to_string(),
         ProviderKind::Codex => {
             "default + models resolved from local Codex catalog + custom model id".to_string()
         }
-        ProviderKind::Grok => "default + custom Grok model id".to_string(),
         ProviderKind::Antigravity => "default + custom model id from agy models".to_string(),
-        ProviderKind::Qwen => {
-            let catalog = resolve_qwen_model_catalog(working_dir);
-            if catalog.entries.is_empty() {
-                "Qwen settings catalog is empty. Check ~/.qwen/settings.json or <workspace>/.qwen/settings.json".to_string()
-            } else {
-                "default + models resolved from Qwen settings files".to_string()
-            }
-        }
         ProviderKind::Unsupported(_) => "모델 이름 또는 default".to_string(),
     }
 }
@@ -605,7 +366,7 @@ pub(crate) fn known_models(provider: &ProviderKind) -> Vec<ModelCatalogEntry> {
     match provider {
         ProviderKind::Claude => claude::resolved_models(),
         ProviderKind::Codex => build_codex_model_catalog(),
-        ProviderKind::Grok | ProviderKind::Antigravity | ProviderKind::Qwen => Vec::new(),
+        ProviderKind::Antigravity => Vec::new(),
         ProviderKind::Unsupported(_) => Vec::new(),
     }
 }
@@ -617,10 +378,7 @@ pub(in crate::services::discord) use claude::with_test_claude_catalog_sources;
 fn model_aliases(provider: &ProviderKind) -> &'static [(&'static str, &'static str)] {
     match provider {
         ProviderKind::Codex => CODEX_MODEL_ALIASES,
-        ProviderKind::Claude
-        | ProviderKind::Grok
-        | ProviderKind::Antigravity
-        | ProviderKind::Qwen => &[],
+        ProviderKind::Claude | ProviderKind::Antigravity => &[],
         ProviderKind::Unsupported(_) => &[],
     }
 }
@@ -665,22 +423,6 @@ pub(in crate::services::discord) fn validate_model_input(
     if !is_valid_discord_select_option_value(trimmed) {
         return Err(format!(
             "Model name cannot exceed {DISCORD_SELECT_OPTION_VALUE_LIMIT} characters."
-        ));
-    }
-
-    if matches!(provider, ProviderKind::Qwen) {
-        if let Some(entry) = resolved_models(provider, working_dir)
-            .iter()
-            .find(|entry| entry.value.eq_ignore_ascii_case(trimmed))
-        {
-            return Ok(entry.value.to_string());
-        }
-
-        return Err(format!(
-            "Unrecognized model `{}` for {}.\n{}\nUse `/model` to open the interactive picker.",
-            trimmed,
-            provider.display_name(),
-            model_hint(provider, working_dir)
         ));
     }
 
@@ -729,9 +471,11 @@ mod tests {
 
         assert_eq!(valid.chars().count(), DISCORD_SELECT_OPTION_VALUE_LIMIT);
         let limit = "cannot exceed";
-        let invalid_error = validate_model_input(&ProviderKind::Grok, &invalid, None).unwrap_err();
+        let invalid_error =
+            validate_model_input(&ProviderKind::Antigravity, &invalid, None).unwrap_err();
         assert!(invalid_error.contains(limit), "{invalid_error}");
-        let valid_error = validate_model_input(&ProviderKind::Grok, &valid, None).unwrap_err();
+        let valid_error =
+            validate_model_input(&ProviderKind::Antigravity, &valid, None).unwrap_err();
         assert!(!valid_error.contains(limit), "{valid_error}");
     }
 }

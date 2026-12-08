@@ -26,13 +26,13 @@ pub(crate) fn bound_source(
     if !owns_channel(channel, &execution.owner) {
         return Err("execution does not own this Codex channel".into());
     }
-    let source = settled::read(channel, &execution.owner.logical_key)
-        .map_err(|error| format!("binding log unreadable: {error}"))?
-        .ok_or("execution has no settled native source")?;
-    if source.execution_nonce.as_deref() != Some(execution.execution_nonce.as_str()) {
-        return Err("settled source belongs to another execution".into());
-    }
-    Ok(source)
+    settled::read_herdr(
+        channel,
+        &execution.owner.logical_key,
+        &execution.execution_nonce,
+    )
+    .map_err(|error| format!("binding log unreadable: {error}"))?
+    .ok_or_else(|| "execution has no settled native source".into())
 }
 
 fn owns_channel(channel: u64, owner: &HostedOwner) -> bool {
@@ -321,5 +321,5 @@ fn herdr_source_root(
     context: &BindingContext,
     source: &SourceId,
 ) -> Result<PathBuf, identity::SourceFailure> {
-    identity::verify_source_for(context, source, EndBasis::HerdrClear.fresh_source_policy())
+    identity::verify_source_for(context, source, None)
 }

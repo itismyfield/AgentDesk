@@ -94,32 +94,31 @@ struct Fixture {
     bindings: Arc<FakeBindings>,
 }
 
-fn harness_with_old() -> (Harness, SourceId) {
-    let mut initial = None;
-    let harness = Harness::build_channel(CHANNEL, |root| {
-        let (path, source) = native(root, "old", &answer("before", "before"));
-        let bytes = std::fs::read(path).unwrap();
-        initial = Some(source.clone());
-        vec![InitSource {
-            source_id: source,
-            delivery_start: bytes.len() as u64,
-            prefix_hash: hex::encode(Sha256::digest(&bytes)),
-        }]
-    });
-    harness.gate.acquired();
-    (harness, initial.unwrap())
-}
-
 impl Fixture {
     fn new() -> Self {
-        let (harness, old) = harness_with_old();
-        let old_path = old.path.clone();
+        Self::with_harness(Harness::before_adoption(CHANNEL), Some("shadow"))
+    }
+
+    fn with_harness(harness: Harness, policy: Option<&str>) -> Self {
+        let mut initial = None;
+        let harness = harness.initialize(|root| {
+            let (path, source) = native(root, "old", &answer("before", "before"));
+            let bytes = std::fs::read(&path).unwrap();
+            initial = Some((path, source.clone()));
+            vec![InitSource {
+                source_id: source,
+                delivery_start: bytes.len() as u64,
+                prefix_hash: hex::encode(Sha256::digest(&bytes)),
+            }]
+        });
+        let (old_path, old) = initial.unwrap();
         let root = old_path.parent().unwrap();
-        let old_context = launched(root);
-        let new_context = launched(root);
+        let old_context = launched_with_policy(root, policy);
+        let new_context = launched_with_policy(root, policy);
         let (new_path, new) = native(root, "new", &answer("new", "new first"));
         let bindings = Arc::new(FakeBindings::new());
         bindings.commit(codex_hop(1, None, &old, &old_context));
+        harness.gate.acquired();
         Self {
             harness,
             old_path,
@@ -205,236 +204,315 @@ fn codex_hop(
     event
 }
 
-mod herdr_clear {
-    use super::*;
-    use crate::config::TestEnvVarGuard;
+#[tokio::test(start_paused = true)]
+async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
+    exercise_herdr_codex_clear(None, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn herdr_codex_clear_retries_exact_evidence_and_drains_only_its_old_cursor() {
+    use crate::services::tui_o::store::fault::Step;
+
+    for step in [Step::Write, Step::ReplaceDirSync] {
+        exercise_herdr_codex_clear(Some(step), false).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_herdr_codex_clear_revokes_its_predecessors_unused_ticket() {
+    exercise_herdr_codex_clear(None, true).await;
+}
+
+async fn exercise_herdr_codex_clear(
+    fault_step: Option<crate::services::tui_o::store::fault::Step>,
+    revoke: bool,
+) {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedExecution, HostedLocation, HostedOwner, HostedRecord, HostedState, SourceRef,
     };
-    use crate::services::codex_tui::execution_end::{attempt, herdr};
-    use crate::services::codex_tui::session::source_observation::{
-        CodexHookSourceClaim, CodexRolloutSource, verify_codex_hook_source,
+    use crate::services::claude_tui::hook_server::{
+        adoption_retry::DurableKind, observation_ingress::IngressOutcome,
     };
+    use crate::services::codex::herdr_turn::restart_intent::live_source;
+    use crate::services::codex_tui::execution_end::{attempt, herdr};
     use crate::services::herdr_launch::HerdrLaunchEndpoint;
     use crate::services::tui_o::store::fault::{self, Step};
     use crate::services::tui_o::writer::binding::BindingLog;
-    use crate::services::tui_prompt_dedupe::binding_events::{self, HookSignal};
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        CapturedContext, HookBindingEnvelope,
+    };
+    use crate::services::tui_prompt_dedupe::binding_events::{self, BindingTarget, HookSignal};
+    use crate::services::tui_prompt_dedupe::{
+        install_herdr_execution, observe_codex_herdr_hook, register_codex_herdr_placeholder,
+        release_herdr_execution,
+    };
+    use std::io::Write;
 
-    struct Fixture {
-        harness: Harness,
-        execution: HostedExecution,
-        endpoint: HerdrLaunchEndpoint,
-        old: SourceId,
-        _runtime: TestEnvVarGuard,
-        prior_binding_root: Option<PathBuf>,
-    }
-
-    impl Fixture {
-        fn new() -> Self {
-            let (harness, old) = harness_with_old();
-            let root = harness._runtime.path();
-            let runtime =
-                TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", root);
-            let prior_binding_root = binding_events::test_root();
-            binding_events::set_test_root(Some(root));
-            let context = launched_with_policy(root, None);
-            bind(root, &context, &old);
-            append(&old.path, &answer("late", "old final"));
-            let owner = HostedOwner {
-                provider: context.provider,
-                channel_id: CHANNEL.to_string(),
-                logical_key: context.tmux_session,
-                owner_node: "local".into(),
-                discord_token_hash: "test-token".into(),
-                runtime_root: context.owner_runtime_root,
-            };
-            let endpoint = HerdrLaunchEndpoint {
-                execution_node: owner.owner_node.clone(),
-                config_key: "test-endpoint".into(),
-                socket_addr: "/fixture/herdr.sock".into(),
-                herdr_session: "test-session".into(),
-            };
-            let source = SourceRef {
-                runtime_root: owner.runtime_root.clone(),
-                channel: owner.channel_id.clone(),
-                provider: owner.provider.clone(),
-                logical_key: owner.logical_key.clone(),
-                execution_nonce: context.execution_nonce.clone(),
-                initial_source: None,
-                baseline_event_seq: None,
-            };
-            let mut execution = HostedExecution::pending(owner, context.execution_nonce, source);
-            execution.state = HostedState::Bound;
-            execution.location = Some(HostedLocation {
-                host: "herdr".into(),
-                execution_node: endpoint.execution_node.clone(),
-                endpoint_config_key: endpoint.config_key.clone(),
-                socket_addr: endpoint.socket_addr.clone(),
-                named_session: endpoint.herdr_session.clone(),
-                pane_id: "pane-test".into(),
-            });
-            Self {
-                harness,
-                execution,
-                endpoint,
-                old,
-                _runtime: runtime,
-                prior_binding_root,
-            }
-        }
-
-        fn root(&self) -> &Path {
-            self.harness._runtime.path()
-        }
-
-        fn clear(&mut self) -> Result<(), String> {
-            let result = herdr::record_clear(CHANNEL, &self.execution);
-            self.execution.state = HostedState::Retired;
-            result
-        }
-
-        fn successor(&self) -> (BindingContext, SourceId) {
-            let owner = &self.execution.owner;
-            let _attempt = attempt::begin(Some(CHANNEL), Some(&owner.logical_key));
-            let context = launched_with_policy(self.root(), None);
-            let (_, source) = native(self.root(), "new", &answer("new", "new first"));
-            bind(self.root(), &context, &source);
-            let predecessor = HostedRecord::Known(self.execution.clone());
-            herdr::observe_successor(
-                CHANNEL,
-                owner,
-                &self.endpoint,
-                Some(&predecessor),
-                &context,
-                &source,
-            );
-            (context, source)
-        }
-
-        fn ends(&self) -> Vec<CodexEnd> {
-            codex_end::read(self.root(), CHANNEL).unwrap()
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            binding_events::set_test_root(self.prior_binding_root.as_deref());
-        }
-    }
-
-    fn bind(root: &Path, context: &BindingContext, source: &SourceId) {
-        let verified = verify_codex_hook_source(
-            root,
-            &CodexHookSourceClaim {
-                session_id: &source.session_id,
-                transcript_path: Some(&source.path),
-                expected_source: CodexRolloutSource::Cli,
-            },
-        )
-        .unwrap();
-        let hook = HookSignal {
-            event: "session_start".into(),
-            source: Some("startup".into()),
-            transcript_path: Some(source.path.display().to_string()),
-            received_at: Utc::now(),
-            published_at: None,
-        };
-        assert!(
-            binding_events::codex::record(context, &source.session_id, &hook, Some(&verified))
-                .unwrap()
-        );
-    }
-
-    fn pressure_attempt_registry() {
+    let _contexts = contexts();
+    let harness = Harness::before_adoption(CHANNEL);
+    let _runtime = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        harness._runtime.path(),
+    );
+    let fixture = Fixture::with_harness(harness, None);
+    let root = crate::config::runtime_root().unwrap();
+    let dir = root.join(codex_end::DIR_NAME);
+    let fail = || {
+        fault_step.map(|step| fault::plant(&dir, step, std::io::ErrorKind::StorageFull, Some(1)))
+    };
+    let pressure_registry = || {
         for channel in 10_000..10_128 {
             let logical = format!("unrelated-{channel}");
             let _attempt = attempt::begin(Some(channel), Some(&logical));
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn herdr_codex_clear_retries_exact_evidence_and_drains_only_its_old_cursor() {
-        let _contexts = contexts();
-        for fault_step in [None, Some(Step::Write), Some(Step::ReplaceDirSync)] {
-            let mut fixture = Fixture::new();
-            let dir = fixture.root().join(codex_end::DIR_NAME);
-            let fail = || {
-                fault_step
-                    .map(|step| fault::plant(&dir, step, std::io::ErrorKind::StorageFull, Some(1)))
-            };
-            let fault = fail();
-            let clear = fixture.clear();
-            drop(fault);
-            if fault_step.is_some() {
-                assert!(clear.is_err());
-                let before_retry = fixture.ends();
-                pressure_attempt_registry();
-                let mut other = fixture.execution.clone();
-                other.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
-                herdr::clear_retired(CHANNEL, &other).unwrap();
-                assert_eq!(fixture.ends(), before_retry);
-                herdr::clear_retired(CHANNEL, &fixture.execution).unwrap();
-                if let Some(previous) = before_retry.first() {
-                    assert_eq!(fixture.ends()[0].end_id, previous.end_id);
-                }
-            } else {
-                clear.unwrap();
-            }
-            assert_eq!(fixture.ends().len(), 1);
-            let fault = fail();
-            let (context, new) = fixture.successor();
-            drop(fault);
-            if fault_step.is_some() {
-                pressure_attempt_registry();
-                let owner = &fixture.execution.owner;
-                if fault_step == Some(Step::Write) {
-                    let unrelated = uuid::Uuid::new_v4().simple().to_string();
-                    herdr::retry_successor(CHANNEL, owner, &unrelated);
-                    assert!(fixture.ends()[0].successor.is_none());
-                }
-                herdr::retry_successor(CHANNEL, owner, &context.execution_nonce);
-            }
-            let ends = codex_end::read_durable(fixture.root(), CHANNEL).unwrap();
-            assert_eq!(
-                ends[0].successor.as_ref().unwrap().execution_nonce,
-                context.execution_nonce
-            );
-
-            let now = SystemTime::now();
-            let mut sources = Sources::new(CHANNEL, ShadowProvider::Codex, Arc::new(BindingLog));
-            let mut writer = fixture.harness.writer();
-            let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
-            let mut owed = VecDeque::new();
-            sources
-                .resume_at(&mut writer, &mut deriver, &mut owed, now)
-                .unwrap();
-            sources.follow(&mut writer).unwrap();
-            sources
-                .capture(&mut writer, &mut deriver, &mut owed)
-                .unwrap();
-            deliver_all(&mut writer, &mut owed).await;
-            let mut posts = fixture.harness.port.posts();
-            posts.sort();
-            assert_eq!(posts, ["new first", "old final"]);
-            sources.tend_at(&mut writer, now).unwrap();
-            tokio::time::advance(RETIRE_QUIET).await;
-            sources.tend_at(&mut writer, now + RETIRE_QUIET).unwrap();
-            assert!(retired(&fixture.harness, &fixture.old));
-            assert!(!retired(&fixture.harness, &new));
+    };
+    struct RestoreBindingRoot(Option<PathBuf>);
+    impl Drop for RestoreBindingRoot {
+        fn drop(&mut self) {
+            binding_events::set_test_root(self.0.as_deref());
         }
     }
-
-    #[test]
-    fn a_second_herdr_codex_clear_revokes_its_predecessors_unused_ticket() {
-        let _contexts = contexts();
-        let mut fixture = Fixture::new();
-        fixture.clear().unwrap();
-        herdr::clear_retired(CHANNEL, &fixture.execution).unwrap();
-        fixture.successor();
-        let ends = fixture.ends();
-        assert_eq!(ends.len(), 1);
-        assert!(ends[0].successor.is_none());
+    let _binding_root = RestoreBindingRoot(binding_events::test_root());
+    binding_events::set_test_root(Some(&root));
+    let old = &fixture.old_context;
+    let owner = HostedOwner {
+        provider: old.provider.clone(),
+        channel_id: CHANNEL.to_string(),
+        logical_key: old.tmux_session.clone(),
+        owner_node: "local".into(),
+        discord_token_hash: "test-token".into(),
+        runtime_root: old.owner_runtime_root.clone(),
+    };
+    let source_ref = SourceRef {
+        runtime_root: owner.runtime_root.clone(),
+        channel: owner.channel_id.clone(),
+        provider: owner.provider.clone(),
+        logical_key: owner.logical_key.clone(),
+        execution_nonce: old.execution_nonce.clone(),
+        initial_source: None,
+        baseline_event_seq: None,
+    };
+    let endpoint = HerdrLaunchEndpoint {
+        execution_node: owner.owner_node.clone(),
+        config_key: "test-endpoint".into(),
+        socket_addr: "/fixture/herdr.sock".into(),
+        herdr_session: "test-session".into(),
+    };
+    let mut execution =
+        HostedExecution::pending(owner.clone(), old.execution_nonce.clone(), source_ref);
+    execution.state = HostedState::Bound;
+    execution.location = Some(HostedLocation {
+        host: "herdr".into(),
+        execution_node: endpoint.execution_node.clone(),
+        endpoint_config_key: endpoint.config_key.clone(),
+        socket_addr: endpoint.socket_addr.clone(),
+        named_session: endpoint.herdr_session.clone(),
+        pane_id: "pane-test".into(),
+    });
+    let prepare_hook = |context: &BindingContext| {
+        install_herdr_execution(&context.tmux_session, &context.execution_nonce);
+        let marker =
+            crate::services::tmux_common::session_temp_path(&context.tmux_session, "spawn_nonce");
+        std::fs::write(marker, &context.execution_nonce).unwrap();
+        register_codex_herdr_placeholder(&context.tmux_session, CHANNEL);
+        HookBindingEnvelope {
+            context: CapturedContext::Captured(context.clone().into()),
+            observed: Default::default(),
+        }
+    };
+    let hook = |envelope: &HookBindingEnvelope, session: &str, path: &Path| {
+        let hook = HookSignal {
+            event: "session_start".into(),
+            source: Some("startup".into()),
+            transcript_path: Some(path.display().to_string()),
+            received_at: Utc::now(),
+            published_at: None,
+        };
+        observe_codex_herdr_hook(session, &hook, Some(envelope)).unwrap()
+    };
+    let resolve = |envelope: &HookBindingEnvelope, source: &SourceId| {
+        let temporarily_unavailable = source.path.with_extension("waiting");
+        std::fs::rename(&source.path, &temporarily_unavailable).unwrap();
+        assert_eq!(
+            hook(envelope, &source.session_id, &source.path),
+            IngressOutcome::Durable(DurableKind::Pending)
+        );
+        std::fs::rename(temporarily_unavailable, &source.path).unwrap();
+        assert_eq!(
+            hook(envelope, &source.session_id, &source.path),
+            IngressOutcome::Durable(DurableKind::Adopted)
+        );
+    };
+    resolve(&prepare_hook(old), &fixture.old);
+    let events = binding_events::binding_events_since(CHANNEL, 0).unwrap();
+    assert!(matches!(
+        &events[..],
+        [pending, resolved] if matches!(pending.new, BindingTarget::Pending { .. })
+            && matches!(&resolved.new, BindingTarget::Resolved { pending_seq, source }
+                if *pending_seq == pending.seq && *source == fixture.old)
+    ));
+    assert!(
+        binding_events::codex::settled::read(CHANNEL, &old.tmux_session)
+            .unwrap()
+            .is_none(),
+        "a bare Herdr pair does not grant verified tmux authority"
+    );
+    // Capture an ordinary metadata row so the live cursor is durable before the clear.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&fixture.old_path)
+        .unwrap()
+        .write_all(&codex_line(
+            serde_json::json!({"type": "turn_context", "payload": {}}),
+        ))
+        .unwrap();
+    let now = SystemTime::now();
+    let mut sources = Sources::new(CHANNEL, ShadowProvider::Codex, Arc::new(BindingLog));
+    let mut writer = fixture.harness.writer();
+    let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
+    let mut owed = VecDeque::new();
+    sources
+        .resume_at(&mut writer, &mut deriver, &mut owed, now)
+        .unwrap();
+    sources.follow(&mut writer).unwrap();
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    let mut wrong_execution = execution.clone();
+    wrong_execution.execution_nonce = fixture.new_context.execution_nonce.clone();
+    assert!(live_source(CHANNEL, &wrong_execution).is_err());
+    assert_eq!(
+        live_source(CHANNEL, &execution)
+            .expect("resolved Herdr cursor")
+            .1,
+        fixture.old
+    );
+    release_herdr_execution(&old.tmux_session, &old.execution_nonce);
+    let _ = crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&old.tmux_session);
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&fixture.old_path)
+        .unwrap()
+        .write_all(&answer("late", "old final"))
+        .unwrap();
+    let streaming = attempt::begin(Some(CHANNEL), Some(&owner.logical_key));
+    streaming.finish_spawn();
+    let fault = fail();
+    let clear = herdr::record_clear(CHANNEL, &execution);
+    drop(fault);
+    drop(streaming);
+    let mut successor = execution.clone();
+    successor
+        .execution_nonce
+        .clone_from(&fixture.new_context.execution_nonce);
+    successor
+        .source_ref
+        .execution_nonce
+        .clone_from(&successor.execution_nonce);
+    execution.state = HostedState::Retired;
+    if fault_step.is_some() {
+        assert!(clear.is_err());
+        let before_retry = codex_end::read(&root, CHANNEL).unwrap();
+        pressure_registry();
+        wrong_execution.state = HostedState::Retired;
+        herdr::clear_retired(CHANNEL, &wrong_execution).unwrap();
+        assert_eq!(codex_end::read(&root, CHANNEL).unwrap(), before_retry);
+        herdr::clear_retired(CHANNEL, &execution).unwrap();
+        if let Some(previous) = before_retry.first() {
+            assert_eq!(
+                codex_end::read(&root, CHANNEL).unwrap()[0].end_id,
+                previous.end_id
+            );
+        }
+    } else {
+        clear.unwrap();
     }
+    if revoke {
+        herdr::clear_retired(CHANNEL, &execution).unwrap();
+    }
+    let _attempt = attempt::begin(Some(CHANNEL), Some(&owner.logical_key));
+    let successor_hook = prepare_hook(&fixture.new_context);
+    resolve(&successor_hook, &fixture.new);
+    let fault = fail();
+    herdr::observe_successor(
+        CHANNEL,
+        &owner,
+        &endpoint,
+        Some(&HostedRecord::Known(execution)),
+        &fixture.new_context,
+        &fixture.new,
+    );
+    drop(fault);
+    if fault_step.is_some() {
+        pressure_registry();
+        if fault_step == Some(Step::Write) {
+            herdr::retry_successor(CHANNEL, &owner, &old.execution_nonce);
+            assert!(
+                codex_end::read(&root, CHANNEL).unwrap()[0]
+                    .successor
+                    .is_none()
+            );
+        }
+        herdr::retry_successor(CHANNEL, &owner, &successor.execution_nonce);
+    }
+    let ends = codex_end::read_durable(&root, CHANNEL).unwrap();
+    assert_eq!(ends.len(), 1);
+    if revoke {
+        assert!(ends[0].successor.is_none());
+        release_herdr_execution(&successor.owner.logical_key, &successor.execution_nonce);
+        let _ = crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&owner.logical_key);
+        return;
+    }
+    assert_eq!(ends[0].successor.as_ref().unwrap().source, fixture.new);
+    sources.follow(&mut writer).unwrap();
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    deliver_all(&mut writer, &mut owed).await;
+    let mut posts = fixture.harness.port.posts();
+    posts.sort();
+    assert_eq!(posts, ["new first", "old final"]);
+    sources.tend_at(&mut writer, now).unwrap();
+    tokio::time::advance(RETIRE_QUIET).await;
+    sources.tend_at(&mut writer, now + RETIRE_QUIET).unwrap();
+    assert!(retired(&fixture.harness, &fixture.old));
+    assert!(!retired(&fixture.harness, &fixture.new));
+
+    let (store, source) = live_source(CHANNEL, &successor).expect("live successor cursor");
+    assert_eq!(source, fixture.new);
+    let pending_session = uuid::Uuid::new_v4().to_string();
+    let pending_path = fixture
+        .new_path
+        .with_file_name(format!("rollout-next-{pending_session}.jsonl"));
+    assert_eq!(
+        hook(&successor_hook, &pending_session, &pending_path),
+        IngressOutcome::Durable(DurableKind::Pending)
+    );
+    let history = binding_events::binding_events_since(CHANNEL, 0).unwrap();
+    let last = history.last().unwrap();
+    assert_eq!(
+        last.execution_nonce.as_deref(),
+        Some(successor.execution_nonce.as_str())
+    );
+    assert!(
+        matches!(&last.new, BindingTarget::Pending { payload_session_id, .. }
+        if payload_session_id == &pending_session)
+    );
+    assert!(
+        store
+            .peek_cursors(CHANNEL)
+            .unwrap()
+            .iter()
+            .any(|cursor| cursor.source == source && !cursor.retired)
+    );
+    assert!(
+        live_source(CHANNEL, &successor).is_err(),
+        "pending successor must block the still-live cursor"
+    );
+    release_herdr_execution(&successor.owner.logical_key, &successor.execution_nonce);
+    let _ = crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(
+        &successor.owner.logical_key,
+    );
 }
 
 #[tokio::test(start_paused = true)]

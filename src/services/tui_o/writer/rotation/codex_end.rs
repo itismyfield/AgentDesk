@@ -4,7 +4,7 @@ use super::*;
 use crate::services::codex_tui::execution_end::{identity, producer};
 use crate::services::tmux_common;
 use crate::services::tui_o::store::ChannelStore;
-use crate::services::tui_o::store::codex_end::{CodexEnd, ContextSnapshot};
+use crate::services::tui_o::store::codex_end::{CodexEnd, ContextSnapshot, EndBasis};
 use crate::services::tui_prompt_dedupe::binding_context::{
     BindingContext, SpawnNonceMarker, execution_context, observe_spawn_nonce_marker,
     stable_host_identity,
@@ -211,7 +211,7 @@ impl<B: BindingEvents> Sources<B> {
                         if *resolves_seq == edge.hop_seq && *source == edge.successor)
             }
         };
-        let policy = record.basis.fresh_source_policy();
+        let policy = (record.basis != EndBasis::HerdrClear).then_some("shadow");
         if !bound
             || !native_source(
                 store,

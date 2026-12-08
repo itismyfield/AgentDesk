@@ -329,7 +329,7 @@ pub struct SubmitVerdictBody {
     /// The commit SHA that was actually reviewed. When provided, the
     /// review-passed marker stamps this commit instead of the current HEAD.
     pub commit: Option<String>,
-    /// Provider identifier (e.g. "claude", "codex", "gemini", "opencode") of the verdict submitter.
+    /// Provider identifier (e.g. "claude", "codex", "antigravity") of the verdict submitter.
     /// Used for cross-provider validation in counter-model reviews.
     pub provider: Option<String>,
 }

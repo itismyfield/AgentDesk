@@ -78,7 +78,7 @@ pub(super) fn resume_of(
     Ok(Some((session, start)))
 }
 
-/// Selects the execution's settled native source even when older O cursors are still live.
+/// The live O cursor of the exact execution, while older sources can still be draining.
 pub fn live_source(
     channel: u64,
     execution: &HostedExecution,
@@ -99,13 +99,13 @@ pub fn live_source(
 
 /// The settled source's captured EOF is the ended predecessor's resume boundary.
 fn capture(turn: &CodexHerdrTurn<'_>, operation: String) -> Result<(String, ResumeStart), String> {
-    let Some(HostedRecord::Known(record)) = turn.row else {
+    let Some(HostedRecord::Known(retired)) = turn.row else {
         return Err("no retired predecessor of this owner".into());
     };
-    if record.state != HostedState::Retired || record.owner != turn.owner {
+    if retired.state != HostedState::Retired || retired.owner != turn.owner {
         return Err("no retired predecessor of this owner".into());
     }
-    let (store, source) = live_source(turn.channel_id, record)?;
+    let (store, source) = live_source(turn.channel_id, retired)?;
     let start = ResumeStart::capture(operation, turn.channel_id, &source, &store)?;
     Ok((source.session_id, start))
 }

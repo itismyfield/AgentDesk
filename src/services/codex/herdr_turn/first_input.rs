@@ -283,12 +283,12 @@ pub(super) fn observe(
         return Err(format!("herdr turn: codex execution {nonce} is not bound"));
     }
     #[cfg(unix)]
-    if let Some(_permit) = clear_end_effect() {
+    if created && let Some(_permit) = clear_end_effect() {
         crate::services::codex_tui::execution_end::herdr::observe_successor(
             turn.channel_id,
             &turn.owner,
             &turn.endpoint,
-            turn.row.filter(|_| created),
+            turn.row,
             &context,
             &source,
         );

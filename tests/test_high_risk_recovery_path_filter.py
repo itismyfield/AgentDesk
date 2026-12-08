@@ -153,8 +153,7 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
     def test_accepted_turn_provider_inputs_select_regressions(self) -> None:
         for path in (
             "src/services/codex_tmux_wrapper.rs", "src/services/gemini.rs",
-            "src/services/qwen.rs", "src/services/qwen_tmux_wrapper.rs",
-            "src/services/opencode.rs", "src/services/provider.rs", "src/services/provider_runtime.rs",
+            "src/services/provider.rs",
             "src/services/provider/cancel_watchdog.rs",
             "src/services/process.rs", "src/services/process/stream_child.rs",
             "src/services/stream_json_cli/runner.rs",
@@ -166,7 +165,6 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
         for path in (
             "src/services/claude.rs", "src/services/claude/tui_session_launch.rs",
             "src/services/codex.rs", "src/services/codex/followup_reader.rs",
-            "src/services/qwen/session_lifecycle.rs",
             "src/services/session_host.rs", "src/services/session_host/resolve.rs",
         ):
             with self.subTest(path=path):

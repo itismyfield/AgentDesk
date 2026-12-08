@@ -690,7 +690,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                         tmux_name,
                         teardown,
                         report_channel_id,
-                        report_provider,
+                        Default::default(),
                         launch,
                         effective_prompt,
                         hook_endpoint,
@@ -1691,7 +1691,7 @@ fn execute_streaming_local_tui_tmux(
     tmux_session_name: &str,
     teardown: Option<&TeardownClearance>,
     report_channel_id: Option<u64>,
-    _report_provider: Option<ProviderKind>,
+    resumed_start_clock: session_handoff::ResumedStartClock<'_>,
     launch: crate::services::claude_tui::session::ClaudeTuiLaunchSettings<'_>,
     system_prompt: Option<&str>,
     hook_endpoint: String,
@@ -1832,7 +1832,13 @@ fn execute_streaming_local_tui_tmux(
     if let Some(starts) = starts.as_mut() {
         let nonce = &prepared.context.execution_nonce;
         let cancel = cancel_token.as_deref();
-        session_handoff::await_resumed_start(starts, &resolved_session_id, nonce, cancel)?;
+        session_handoff::await_resumed_start(
+            starts,
+            &resolved_session_id,
+            nonce,
+            cancel,
+            resumed_start_clock,
+        )?;
     }
 
     let _ = sender.send(StreamMessage::Init {
@@ -1884,7 +1890,7 @@ pub fn tmux_tui_turn_for_tests(
         tmux_session_name,
         Some(teardown),
         channel,
-        None,
+        Default::default(),
         Default::default(),
         None,
         endpoint,
@@ -2492,7 +2498,7 @@ fn execute_streaming_local_tmux(
     } else if startup_plan == LocalTmuxStartupPlan::RecreateStaleSession
         && should_preserve_live_reused_provider_session(resume_session_id, has_live_pane)
     {
-        // Parity with the Codex (codex.rs) and Qwen (qwen.rs) guards: refuse to
+        // Parity with the Codex guard: refuse to
         // kill a still-live pane that was deliberately selected for provider-
         // session reuse just because its wrapper I/O files are momentarily
         // missing (e.g. a dcserver restart lost /tmp, or runtime files were GC'd).
@@ -2860,7 +2866,7 @@ mod local_tmux_lifecycle_tests {
 
     #[test]
     fn live_reused_provider_session_is_preserved_when_wrapper_io_is_missing() {
-        // Parity with codex.rs / qwen.rs: a live pane selected for reuse (valid,
+        // Parity with codex.rs: a live pane selected for reuse (valid,
         // non-empty resume id) must be preserved even though the classifier
         // labels it RecreateStaleSession because its wrapper I/O files are gone.
         assert!(should_preserve_live_reused_provider_session(

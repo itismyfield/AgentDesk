@@ -144,13 +144,15 @@ fn codex_effort_persists_and_restores_on_its_channel() {
 
 #[cfg(unix)]
 #[test]
-fn claude_ultra_is_offered_and_saved_on_herdr_when_supported() {
+fn herdr_claude_offers_and_saves_ultra_for_a_supported_model() {
     use crate::services::claude::capability_probe::tests::{answer, stand_in};
     use crate::services::discord::host_defer_gate::tests::map_channel;
 
     fixture(|shared, channel, home| {
         let local =
             crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+        let _hosts =
+            crate::config::session_hosts::force_for_test(Some(&local), &[(channel.get(), &local)]);
         let command = tempfile::tempdir().unwrap();
         let cli = stand_in(command.path(), &answer(true, true, true));
         let _bin =
@@ -170,31 +172,20 @@ fn claude_ultra_is_offered_and_saved_on_herdr_when_supported() {
                 .overrides
                 .model_overrides
                 .insert(channel, "claude-opus-4-8".into());
-            let tmux = effort_entry_choices(shared, &provider, channel, "u").await;
-            assert_eq!(tmux, ["ultra"]);
-
-            let _hosts = crate::config::session_hosts::force_for_test(
-                Some(&local),
-                &[(channel.get(), &local)],
-            );
             assert_eq!(
                 effort_entry_choices(shared, &provider, channel, "u").await,
-                tmux
+                ["ultra"]
             );
-            let notice = super::super::tui_passthrough::effort_save_notice(
-                shared, TOKEN, channel, &provider, "ultra",
-            )
-            .await;
+            let notice = super::super::tui_passthrough::effort_save_notice;
+            let saved = notice(shared, TOKEN, channel, &provider, "ultra").await;
             assert!(
-                notice.contains("다음 Claude TUI 기동부터 적용합니다"),
-                "{notice}"
+                saved.contains("다음 Claude TUI 기동부터 적용합니다"),
+                "{saved}"
             );
-            let saved = crate::services::discord::settings::load_bot_settings(TOKEN);
             assert_eq!(
-                saved
-                    .channel_effort_levels
-                    .get(&channel.to_string())
-                    .map(String::as_str),
+                channel_effort_level(shared, &provider, channel)
+                    .await
+                    .as_deref(),
                 Some("ultra")
             );
 

@@ -19,6 +19,10 @@ pub(crate) use crate::services::cluster::intake_turn::IntakeExecution;
 pub(crate) use crate::services::cluster::intake_turn::TurnKind;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use intake_dispatch::IntakeAdmission;
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) use intake_dispatch::TRANSIENT_HELD;
+#[cfg(test)]
+pub(in crate::services::discord) use intake_dispatch::abort_transient_watch_for_test;
 pub(crate) use intake_dispatch::replay_admission::deferred_execution;
 pub(in crate::services::discord) use ports::ROUTER_PORTS;
 pub(in crate::services::discord) use transition_wake::SessionTransitionCompletion;
@@ -42,7 +46,7 @@ pub(in crate::services::discord) use intake_gate::busy_inject::test_support as b
 #[cfg(test)]
 pub(in crate::services::discord) use intake_gate::stale_turn::thread_guard_test_api;
 pub(super) use intake_gate::{
-    handle_event, should_process_turn_message, should_skip_human_slash_message,
+    TurnBotIds, TurnMessageRejection, handle_event, turn_message_rejection,
 };
 #[cfg(test)]
 pub(super) use message_handler::set_hosted_tui_promote_busy_for_tests;

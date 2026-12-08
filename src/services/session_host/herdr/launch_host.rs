@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::contract::{self, CreatedPane, HerdrTransport, ServerWitness};
-use super::model::{HerdrCall, HerdrEndpoint, HerdrRequest};
+use super::model::{HerdrCall, HerdrEndpoint, HerdrRequest, LAUNCH_TOKEN};
 use super::observe::{self, RESTORE_RESUME_NOT_OFF, RestoreResume, RestoreUnverified};
 use super::pane_probe::{
     self, EvidenceGap, HostOs, PROVIDER_WINDOW, PaneProcesses, ProbeRequest, ProcessOs,
@@ -25,7 +25,7 @@ use crate::db::dispatched_sessions::hosted_execution::ExpectedExecution;
 use crate::services::herdr_launch::unplaced::{ChannelPane, Residue, candidate_label};
 use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
-    launch_command_eligible,
+    launch_command_eligible, workspace_marker,
 };
 use crate::services::session_host::herdr_gate::residue;
 use crate::services::session_host::model::HostMutation;
@@ -125,6 +125,7 @@ impl GrantCache {
 struct PaneCommand<'a> {
     endpoint: &'a HerdrLaunchEndpoint,
     label: &'a str,
+    nonce: &'a str,
     cwd: &'a Path,
     command: &'a str,
     witness: &'a ServerWitness,
@@ -590,7 +591,7 @@ impl SocketHerdrLaunchHost {
         (read.map_err(|error| format!("{error:?}")), witness)
     }
 
-    /// Both policies share the two send sites; each supplies its own authorization fence.
+    /// Both policies authorize each mutation against the same server witness.
     fn create_checked(
         &self,
         request: PaneCommand<'_>,
@@ -599,10 +600,12 @@ impl SocketHerdrLaunchHost {
             &ServerWitness,
         ) -> Result<(), String>,
     ) -> HerdrCreateOutcome {
+        // The marker lets unplaced recovery identify the shell even if create never replies.
+        let marker = workspace_marker(request.label, request.nonce);
         let mut ownership = match crate::config::test_instance::begin_herdr_create(
             request.endpoint,
             request.witness,
-            request.label,
+            &marker,
             request.cwd,
         ) {
             Ok(ownership) => ownership,
@@ -618,7 +621,7 @@ impl SocketHerdrLaunchHost {
         let transport = &configured.1;
         let call = self.call(HerdrRequest::WorkspaceCreate {
             cwd: request.cwd.to_string_lossy().into_owned(),
-            label: request.label.to_string(),
+            label: marker,
             focus: false,
         });
         let outcome = transport.call_with_witness(&call, witness);
@@ -642,6 +645,34 @@ impl SocketHerdrLaunchHost {
         if let Err(detail) = fence(configured, witness) {
             return unconfirmed(detail);
         }
+        let without_command = |detail| HerdrCreateOutcome::CreatedWithoutCommand {
+            pane_id: pane.pane_id.clone(),
+            detail,
+        };
+        let call = self.call(HerdrRequest::WorkspaceReportMetadata {
+            workspace_id: pane.workspace_id.clone(),
+            source: "agentdesk".into(),
+            tokens: [(LAUNCH_TOKEN.into(), request.nonce.to_owned())].into(),
+        });
+        let outcome = transport.call_with_witness(&call, witness);
+        match contract::mutation_result(&call, outcome, &pane.pane_id) {
+            Ok(HostMutation::Confirmed) => {}
+            other => return without_command(format!("launch token: {other:?}")),
+        }
+        if let Err(detail) = fence(configured, witness) {
+            return unconfirmed(detail);
+        }
+        let call = self.call(HerdrRequest::WorkspaceRename {
+            workspace_id: pane.workspace_id.clone(),
+            label: request.label.to_owned(),
+        });
+        let outcome = transport.call_with_witness(&call, witness);
+        if let Err(error) = contract::renamed_result(&call, outcome) {
+            return without_command(format!("workspace rename: {error:?}"));
+        }
+        if let Err(detail) = fence(configured, witness) {
+            return unconfirmed(detail);
+        }
         let call = self.call(HerdrRequest::PaneSendInput {
             pane_id: pane.pane_id.clone(),
             text: request.command.to_string(),
@@ -660,6 +691,7 @@ impl SocketHerdrLaunchHost {
             PaneCommand {
                 endpoint: &request.endpoint,
                 label: &request.label,
+                nonce: &request.nonce,
                 cwd: &request.cwd,
                 command: &request.command,
                 witness: &request.restore_off_witness,
@@ -725,6 +757,7 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
             PaneCommand {
                 endpoint: &request.endpoint,
                 label: &request.label,
+                nonce: &request.nonce,
                 cwd: &request.cwd,
                 command: &request.command,
                 witness: request.permit.witness(),
@@ -834,6 +867,7 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
                 panes.push(ChannelPane {
                     pane_id: pane.pane_id.clone(),
                     label: workspace.label.clone(),
+                    token: workspace.launch_token().map(str::to_owned),
                     pristine,
                     occupant: pane_probe::occupant(reading, self.os.as_ref(), witness),
                 });
@@ -859,6 +893,7 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
         let shell = residue::CreateResidue {
             pane_id: residue.pane_id.clone(),
             label: residue.label.clone(),
+            token: residue.token.clone(),
             root: residue.root.clone(),
         };
         let os = self.os.as_ref();

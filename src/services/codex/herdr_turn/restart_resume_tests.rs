@@ -100,7 +100,9 @@ mod greeting {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedExecution, HostedOwner, HostedRecord, HostedState, SourceRef,
     };
-    use crate::services::claude_tui::hook_server::observation_ingress::IngressOutcome;
+    use crate::services::claude_tui::hook_server::{
+        adoption_retry::DurableKind, observation_ingress::IngressOutcome,
+    };
     use crate::services::codex::herdr_turn::*;
     use crate::services::herdr_launch::{HerdrLaunch, HerdrLaunchEndpoint};
     use crate::services::tui_o::shadow::{CaptureBatch, CapturedRecord};
@@ -164,6 +166,14 @@ mod greeting {
 
     /// Starts the ended rollout and, optionally, a predecessor whose output is still draining.
     pub(super) fn ended_source(captured: bool, older_draining: bool) -> SourceId {
+        ended_source_with(captured, older_draining, |_| None)
+    }
+
+    fn ended_source_with(
+        captured: bool,
+        older_draining: bool,
+        pending_path: impl FnOnce(&SourceId) -> Option<PathBuf>,
+    ) -> SourceId {
         let runtime = crate::config::runtime_root().unwrap();
         let _bindings = BindingRoot::enter(&runtime);
         let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, &runtime)
@@ -187,10 +197,10 @@ mod greeting {
             .unwrap();
         if older_draining {
             let nonce = uuid::Uuid::new_v4().simple().to_string();
-            let (old, _) = record_source(&runtime, &nonce);
+            let (old, _) = record_source(&runtime, &nonce, |_| None);
             channel.attach_source(&old).unwrap();
         }
-        let (source, line) = record_source(&runtime, ENDED_NONCE);
+        let (source, line) = record_source(&runtime, ENDED_NONCE, pending_path);
         channel.attach_source(&source).unwrap();
         if captured {
             let end = line.len() as u64 + 1;
@@ -213,7 +223,11 @@ mod greeting {
         source
     }
 
-    fn record_source(runtime: &Path, nonce: &str) -> (SourceId, Vec<u8>) {
+    fn record_source(
+        runtime: &Path,
+        nonce: &str,
+        pending_path: impl FnOnce(&SourceId) -> Option<PathBuf>,
+    ) -> (SourceId, Vec<u8>) {
         let native = uuid::Uuid::new_v4().to_string();
         let root = runtime.join("codex/sessions");
         std::fs::create_dir_all(&root).unwrap();
@@ -261,18 +275,33 @@ mod greeting {
             received_at: now,
             published_at: None,
         };
-        let result = dedupe::observe_codex_herdr_hook(&native, &hook, Some(&envelope));
-        dedupe::release_herdr_execution(&logical, nonce);
-        assert!(
-            matches!(result, Some(IngressOutcome::Durable(_))),
-            "{result:?}"
-        );
         let source = SourceId {
             session_id: native,
             path,
             dev: meta.dev(),
             ino: meta.ino(),
         };
+        let observe =
+            |hook| dedupe::observe_codex_herdr_hook(&source.session_id, hook, Some(&envelope));
+        if let Some(pending_path) = pending_path(&source) {
+            let pending = HookSignal {
+                transcript_path: Some(pending_path.display().to_string()),
+                ..hook.clone()
+            };
+            let waiting = source.path.with_extension("waiting");
+            std::fs::rename(&source.path, &waiting).unwrap();
+            assert_eq!(
+                observe(&pending),
+                Some(IngressOutcome::Durable(DurableKind::Pending))
+            );
+            std::fs::rename(waiting, &source.path).unwrap();
+        }
+        assert_eq!(
+            observe(&hook),
+            Some(IngressOutcome::Durable(DurableKind::Adopted))
+        );
+        dedupe::release_herdr_execution(&logical, nonce);
+        let _ = dedupe::clear_tmux_runtime_binding(&logical);
         (source, line)
     }
 
@@ -327,7 +356,7 @@ mod greeting {
     #[tokio::test]
     async fn only_a_restart_greeting_resumes_the_ended_native_session_at_its_o_boundary() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let source = ended_source(true, false);
+        let source = ended_source_with(true, false, |source| Some(source.path.clone()));
         let row = retired();
         let ordinary = launch(&row, false);
         assert!(
@@ -353,6 +382,19 @@ mod greeting {
             !after.resume,
             "the intent ends with the greeting's own turn"
         );
+    }
+
+    #[tokio::test]
+    async fn restart_refuses_a_resolution_to_another_rollout_path() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        ended_source_with(true, false, |source| {
+            Some(
+                source
+                    .path
+                    .with_file_name(format!("rollout-other-{}.jsonl", source.session_id)),
+            )
+        });
+        assert!(!launch(&retired(), true).resume);
     }
 
     #[tokio::test]

@@ -41,16 +41,7 @@ pub(in crate::services::discord) async fn assert_aged_delivery_settled(
     let mut input = view(HUMAN_ID, false, 400, "already answered input");
     input.message_id = message.get();
     assert_eq!(
-        classify_catch_up_message(
-            &input,
-            Some(CURRENT_BOT_ID),
-            &HashSet::new(),
-            &settled,
-            300,
-            &[],
-            None,
-            None
-        ),
+        classify_catch_up_message(&input, &HashSet::new(), &settled, 300, &[], None, None),
         CatchUpClassification::Settled
     );
 }

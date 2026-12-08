@@ -26,15 +26,6 @@ pub enum EndBasis {
     HerdrClear,
 }
 
-impl EndBasis {
-    pub(crate) fn fresh_source_policy(&self) -> Option<&'static str> {
-        match self {
-            Self::HerdrClear => None,
-            Self::ExplicitClear | Self::DirectReplacement => Some("shadow"),
-        }
-    }
-}
-
 /// The validated immutable context values; unrelated future launch fields never enter this format.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -206,7 +197,11 @@ fn valid_seal(record: &CodexEnd, seal: &SuccessorSeal) -> bool {
             .is_some_and(|root| root.is_absolute())
         && context.launch_mode == "fresh"
         && context.expected_native_session_id.is_none()
-        && context.source_policy.as_deref() == record.basis.fresh_source_policy()
+        && context.source_policy.as_deref()
+            == match record.basis {
+                EndBasis::HerdrClear => None,
+                _ => Some("shadow"),
+            }
 }
 
 fn known_fields(read: &serde_json::Value, model: &serde_json::Value) -> bool {
