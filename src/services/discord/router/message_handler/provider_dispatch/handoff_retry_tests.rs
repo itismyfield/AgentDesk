@@ -449,6 +449,93 @@ mod person_origin {
         .await;
     }
 
+    #[tokio::test]
+    async fn http_start_rechecks_persisted_readiness_without_a_watch_pg() {
+        if !creator_child(concat!(
+            module_path!(),
+            "::",
+            "http_start_rechecks_persisted_readiness_without_a_watch_pg"
+        )) {
+            return;
+        }
+        use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+        use crate::services::discord::queue_io::input_owner::{drive, held_watch};
+        use crate::services::discord::turn_presence::activity::{
+            Activity, activity_now,
+            tests::{BindingRoot, bind_turn_mode_transcript, end, prompt, summary, write},
+        };
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let id = 7_896_420;
+        let provider = ProviderKind::Claude;
+        let rig = IntakeRig::build(
+            id,
+            false,
+            provider.clone(),
+            Some(pool.clone()),
+            Some(false),
+            None,
+            None,
+        )
+        .await;
+        let _policy = force_pre_key_hold_for_test(id);
+        let source = rig.renderer.join("transcript");
+        write(&source, &[summary()]);
+        let binding = tempfile::tempdir().unwrap();
+        let _binding = BindingRoot::enter(binding.path());
+        let pane = provider.build_tmux_session_name(&format!("a1-rollback-{id}"));
+        let _mode = bind_turn_mode_transcript(&rig.shared, &provider, id, &pane, &source);
+        assert_eq!(
+            activity_now(&rig.shared, &provider, rig.channel)
+                .await
+                .activity,
+            Activity::Unknown
+        );
+
+        let (drive, mut settled) = rig.drive();
+        drive::wake(drive);
+        assert_eq!(
+            await_within(settled.recv(), WAIT_CAP).await,
+            Some(Err("NotSent(\"synthetic_waits_idle\")".into())),
+            "{}",
+            rig.trace.text()
+        );
+        let held = rig.state().await;
+        assert_eq!(
+            held["readiness_holds"][0]["cause"], "start_unproven",
+            "{held}"
+        );
+        assert!(!held_watch::armed(id));
+        assert!(!held_watch::has_watch(id));
+        assert!(events(&rig.renderer).is_empty());
+
+        write(&source, &[prompt("completed"), end()]);
+        let cap = Duration::from_secs(10);
+        await_within(
+            async {
+                assert_eq!(
+                    await_within(settled.recv(), cap).await,
+                    Some(Ok(())),
+                    "{}",
+                    rig.trace.text()
+                );
+                let after = rig.state().await;
+                assert_eq!(after["items"], json!([]), "{after}");
+                assert!(after["head_injection"].is_null(), "{after}");
+                assert_eq!(after["retained_inputs"], json!([]), "{after}");
+                assert_eq!(await_within(settled.recv(), cap).await, None);
+                assert_eq!(events(&rig.renderer), ["paste", "Enter"]);
+            },
+            cap,
+        )
+        .await;
+        drop(rig);
+        pool.close().await;
+    }
+
     async fn busy_rig(channel: u64, pool: sqlx::PgPool) -> IntakeRig {
         let rig = IntakeRig::build(
             channel,
