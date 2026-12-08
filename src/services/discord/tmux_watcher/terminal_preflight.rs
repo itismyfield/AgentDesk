@@ -12,6 +12,7 @@ pub(super) struct TerminalPreflightContext<'a> {
 }
 
 pub(super) struct TerminalPreflightLocals<'a> {
+    pub(super) source_authority: WatcherSourceAuthority,
     pub(super) current_offset: u64,
     pub(super) single_message_panel_footer_mode: bool,
     pub(super) all_data: &'a String,
@@ -390,6 +391,7 @@ pub(super) async fn run_terminal_preflight_prepare(
     let tmux_session_name = context.tmux_session_name;
     let output_path = context.output_path;
     let TerminalPreflightLocals {
+        source_authority,
         current_offset,
         single_message_panel_footer_mode,
         all_data,
@@ -531,7 +533,7 @@ pub(super) async fn run_terminal_preflight_prepare(
     // the streaming loop before the periodic interval reclaim runs again.
     // Reclaim a watcher-created external-input panel here when the turn will
     // not finalize it — no assistant text (status-only/no-response), a recent
-    // turn-stop tombstone, or a cleared inflight (stop/cancel). A turn that has
+    // turn-stop tombstone, or confirmed abandonment. A turn that has
     // assistant text, is not stopped, and still has its inflight is left for
     // the committed relay path to complete (or a failed send to preserve for
     // retry). Runs before every terminal sub-path (stale-id clear, silent,
@@ -555,16 +557,17 @@ pub(super) async fn run_terminal_preflight_prepare(
     );
     let terminal_orphan_context = turn_is_external_input_for_session
         && (state.status_panel_msg_id.is_some() || terminal_placeholder_reclaim)
-        && ((!has_assistant_response && task_notification_kind.is_none())
-            || watcher_external_input_turn_abandoned(
-                &watcher_provider,
-                channel_id,
-                &tmux_session_name,
-                &output_path,
-                data_start_offset,
-                turn_identity_for_panel.as_ref(),
-                context.host,
-            ));
+        && watcher_external_input_turn_abandoned(
+            &watcher_provider,
+            channel_id,
+            &tmux_session_name,
+            &output_path,
+            data_start_offset..terminal_event_consumed_offset(current_offset, all_data),
+            turn_identity_for_panel.as_ref(),
+            context.host,
+            source_authority,
+            !has_assistant_response && task_notification_kind.is_none(),
+        );
     let terminal_panel_reclaim_committed =
         if terminal_orphan_context && state.status_panel_msg_id.is_some() {
             cleanup_orphan_external_input_status_panel(
