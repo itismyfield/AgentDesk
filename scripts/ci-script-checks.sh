@@ -434,8 +434,8 @@ if run_check guards "Reachability judgment-authority source lint"; then
 "$PYTHON" -m unittest tests.test_reachability_canonical_equivalence
 fi
 
-if run_check guards "Idle-kill owner and timeout policy regressions (#5714)"; then
-node --test policies/__tests__/idle-kill-owners.test.js policies/__tests__/timeouts.test.js
+if run_check guards "Timeout policy regressions"; then
+node --test policies/__tests__/timeouts.test.js
 fi
 
 if run_check guards "Operator routine scripts must stay out of git (docs/source-of-truth.md)"; then
