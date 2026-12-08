@@ -1711,6 +1711,7 @@ routine-run/RoutineRunCancelAfterKey.cfg	RoutineRun	NoLateDispatch	-
 routine-run/RoutineRunChannel.cfg	RoutineRun	-	-
 routine-run/RoutineRunChannelPrejudge.cfg	RoutineRun	-	-
 routine-run/RoutineRunChannelTeardown.cfg	RoutineRun	SharedSessionPreserved	-
+routine-run/RoutineRunCheckWindow.cfg	RoutineRun	-	-
 routine-run/RoutineRunConsumedAsAgent.cfg	RoutineRun	SuccessfulAgentExactlyOne	-
 routine-run/RoutineRunDropHeld.cfg	RoutineRun	NoSilentLoss	-
 routine-run/RoutineRunHeadless.cfg	RoutineRun	-	-

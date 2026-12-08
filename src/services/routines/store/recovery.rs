@@ -1,5 +1,6 @@
 //! Expired owner runs keep their database claim until the exact owner acknowledges settlement.
 use super::*;
+use crate::services::routines::check_window;
 
 #[derive(sqlx::FromRow)]
 struct ClosingRun {
@@ -8,6 +9,7 @@ struct ClosingRun {
     next_due_at: Option<DateTime<Utc>>,
     started_at: DateTime<Utc>,
     result_json: Option<Value>,
+    checkpoint: Option<Value>,
     from_hook: bool,
 }
 
@@ -36,12 +38,17 @@ impl RoutineStore {
         close: CloseRun<'_>,
         owner: Option<(&str, &Value)>,
     ) -> Result<bool> {
-        let checkpoint_size_error = match close.checkpoint.as_ref() {
+        let agent_completion = close
+            .result_json
+            .as_ref()
+            .filter(|_| close.action == Some("agent") && close.run_status == "succeeded");
+        let (mut checkpoint, mut quiet_until) =
+            check_window::settled_checkpoint(close.checkpoint, agent_completion);
+        let checkpoint_size_error = match checkpoint.as_ref() {
             Some(checkpoint) => checkpoint_size_error(checkpoint, self.max_checkpoint_bytes)?,
             None => None,
         };
         let mut result_json = close.result_json;
-        let mut checkpoint = close.checkpoint;
         if let Some(message) = checkpoint_size_error.as_deref() {
             result_json = Some(json!({
                 "status": "failed",
@@ -50,6 +57,7 @@ impl RoutineStore {
                 "max_checkpoint_bytes": self.max_checkpoint_bytes,
             }));
             checkpoint = None;
+            quiet_until = None;
         }
         let run_status = if checkpoint_size_error.is_some() {
             "failed"
@@ -64,6 +72,7 @@ impl RoutineStore {
         let target: Option<ClosingRun> = sqlx::query_as(
             r#"
             SELECT r.id AS routine_id, r.schedule, r.next_due_at, rr.started_at, rr.result_json,
+                   r.checkpoint,
                    COALESCE(rr.run_spec->>'source' = 'hook', FALSE) AS from_hook
             FROM routine_runs rr
             JOIN routines r ON r.id = rr.routine_id
@@ -87,6 +96,7 @@ impl RoutineStore {
             next_due_at: current_next_due_at,
             started_at,
             result_json: current_result_json,
+            checkpoint: previous_checkpoint,
             from_hook,
         }) = target
         else {
@@ -120,6 +130,8 @@ impl RoutineStore {
         };
         let should_update_next_due_at =
             !from_hook && (close.next_due_at.should_update() || scheduled_next_due_at.is_some());
+        let checkpoint =
+            check_window::preserve_quiet_until(checkpoint, quiet_until, previous_checkpoint);
 
         let routine_updated = sqlx::query(
             r#"

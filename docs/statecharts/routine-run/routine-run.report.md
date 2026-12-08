@@ -231,3 +231,25 @@ per-run exact1 모델의 소스와18cfg는 변경하지 않았다. 연속 실패
 | `RoutineRunHeadlessWideRowClose` | 닫는 대상에 primary 행이 섞임 | RED `PrimaryRowKept` |
 
 검증 범위(리뷰 뒤 좁힘): 이 모델의 thread 보류는 횟수만 세고, 창 소진을 곧바로 terminal 로 둔다. 구현이 그와 같아진 것은 시작 실패 처분(창 소진·영구 거절·응답 없는 생성은 retry·fallback 없이 종결)을 넣은 리뷰 수리부터다. 그 대응은 모델이 아니라 Rust 시험이 본다. 모델에 없는 것: thread 생성 응답이 불명인 상태와 실패 로그의 thread 생성, 대기 입력 kickoff 배선(`HumanProcess` 의 fairness 는 가정이다), `CloseRunRow` 의 실패(내부 API 거절), `interrupted` run 의 행.
+
+## KST 확인 창과 `quiet_until`
+
+`RoutineRunCheckWindow.cfg`는 닫힌 시각 세 개와 열린 시각 두 개를 탐색한다. `WindowAtMostOneFire`는 창마다 성공 정산된 Agent 턴이 한 번 이하인지, `WindowClosedHasNoCheck`와 `WindowQuietHasNoCheck`는 닫힌 시각과 정산 뒤 창 안에서 확인 프로세스 호출이 없는지 검사한다. `WindowConsecutiveIdsFireOnce`는 체크포인트가 기억하는 같은 감지 ID를 다시 발사하지 않는지 검사하고 `WindowNextAllowsCheck`는 다음 창의 claim이 확인을 시작할 수 있는지 검사한다. TLC는 714개 상태를 탐색해 다섯 규칙을 통과했다. 제출과 정산 사이에 실패하거나 재기동한 run은 성공 발사 수에 포함되지 않으므로, 기존 시작 증거와 복구 규칙에 따라 재시도가 가능하다.
+
+| 모델 전이 | 구현 좌표 |
+|---|---|
+| `WindowInit` | `src/services/routines/store/scheduled_claim.rs:19`와 `src/services/routines/store.rs:453`에서 저장된 체크포인트로 시작 |
+| `WindowAdvance` | `src/services/routines/runtime/claimed.rs:45`에서 실행 시각을 읽고 `src/services/routines/check_window.rs:61`에서 KST 창과 종료 시각을 계산 |
+| `WindowClaim` | `src/services/routines/store/scheduled_claim.rs:19`의 예약 claim과 `src/services/routines/store.rs:450`의 수동 claim에서 같은 in-flight 자리를 사용 |
+| `WindowSkip` | `src/services/routines/check_window.rs:47`의 창 및 `quiet_until` 판정에서 `src/services/routines/runtime/claimed.rs:59`의 Skip과 `src/services/routines/runtime.rs:503`의 정산으로 진행 |
+| `WindowCheck` | `src/services/routines/runtime/claimed.rs:46`에서 허용된 경우 `src/services/routines/trigger.rs:85`에서 프로세스를 시작. 감지 ID 비교는 `src/services/routines/runtime/claimed.rs:184`에서 실행하는 스크립트에 위임 |
+| `WindowSubmit` | `src/services/routines/runtime/claimed.rs:236`에서 종료 시각을 Agent의 대기 체크포인트에 담고 `src/services/routines/runtime.rs:608`에서 기존 실행기를 호출. `src/services/routines/store/agent_start.rs:61`과 `src/services/routines/agent_executor/owner_input.rs:373`에서 시작 증거를 정산 |
+| `WindowFail` | `src/services/routines/runtime.rs:591`과 `src/services/routines/agent_executor.rs:1318`의 실패 경로, `src/services/routines/agent_executor/owner_input.rs:108`의 미제출 소비 경로 모두 창을 소진하지 않음. `src/services/routines/check_window.rs:118`에서 완료 증거 없는 대기 체크포인트를 제외 |
+| `WindowSettle` | `src/services/routines/agent_executor.rs:405`에서 완료 증거를 읽고 `src/services/routines/agent_executor.rs:457`에서 완료를 요청. `src/services/routines/store/recovery.rs:133`과 `src/services/routines/store/recovery.rs:212`에서 감지 ID와 `quiet_until`을 저장하고 같은 트랜잭션에서 in-flight 자리를 해제 |
+| `WindowRestart` | `src/server/routine_runtime.rs:63`의 초기 복구와 `src/services/routines/agent_executor/settlement.rs:114`의 만료 run 복구 이후 새 claim이 저장된 체크포인트를 다시 읽음 |
+
+| 진입점 | 확인 창까지의 경로 |
+|---|---|
+| 예약 | `src/server/worker_registry/registry.rs:451` → `src/server/routine_runtime.rs:224` → `src/services/routines/runtime.rs:59` → `src/services/routines/runtime/claimed.rs:45` |
+| 수동 | `src/server/routes/domains/ops.rs:182` → `src/server/routes/routines/handlers.rs:508` → `src/server/routes/routines/handlers.rs:546` → `src/services/routines/runtime/claimed.rs:45` |
+| 재기동 | `src/server/routine_runtime.rs:63` → `src/services/routines/store/stale_run_recovery.rs:13` 또는 `src/services/routines/agent_executor/settlement.rs:114`의 owner 복구 → `src/server/routine_runtime.rs:202`의 진행 중 Agent 정산 및 `src/server/routine_runtime.rs:236`의 startup grace 이후 예약 claim. 이후 수동 claim도 동일한 체크포인트를 사용 |

@@ -382,4 +382,60 @@ PlacementLegacyExecution ==
            /\ (run.entry \in {"manual", "hook"} => run.pin.executionInstance \in PlacementApiNodes)
            /\ (run.entry = "hook" => run.pin.executionReady = "unknown")
            /\ (run.pin.selector = "none" => run.pin.fallback = "none")
+\* Two KST windows with a closed slot before, between, and after them. Clock slots
+\* abstract weekday and time comparisons. A claim can wait while the clock advances.
+WindowEnd == [slot \in 0..4 |-> IF slot \in {1, 3} THEN slot + 1 ELSE 0]
+WindowCanCheck == WindowEnd[s.now] # 0 /\ s.now >= s.quietUntil
+
+WindowInit ==
+    s = [now |-> 0, quietUntil |-> 0, phase |-> "idle", entry |-> "none",
+         seen |-> 0, pending |-> 0, pendingEnd |-> 0, calledAt |-> {},
+         quietCheck |-> FALSE, fires |-> [end \in {2, 4} |-> 0],
+         handled |-> <<>>, restarted |-> FALSE]
+
+WindowAdvance == s.now < 4 /\ s' = [s EXCEPT !.now = @ + 1]
+
+WindowClaim(entry) ==
+    /\ s.phase = "idle"
+    /\ s' = [s EXCEPT !.phase = "claimed", !.entry = entry]
+
+WindowSkip ==
+    /\ s.phase = "claimed" /\ ~WindowCanCheck
+    /\ s' = [s EXCEPT !.phase = "idle"]
+
+WindowCheck ==
+    /\ s.phase = "claimed" /\ WindowCanCheck
+    /\ \E detected \in 0..2:
+        s' = [s EXCEPT !.calledAt = @ \cup {s.now},
+                       !.quietCheck = @ \/ s.now < s.quietUntil,
+                       !.pending = detected, !.pendingEnd = WindowEnd[s.now],
+                       !.phase = IF detected \in {0, s.seen} THEN "idle" ELSE "ready"]
+
+WindowSubmit ==
+    /\ s.phase = "ready"
+    /\ s' = [s EXCEPT !.phase = "submitted"]
+
+WindowFail ==
+    /\ s.phase \in {"ready", "submitted"}
+    /\ s' = [s EXCEPT !.phase = "idle"]
+
+WindowSettle ==
+    /\ s.phase = "submitted"
+    /\ s' = [s EXCEPT !.phase = "idle", !.seen = s.pending, !.quietUntil = s.pendingEnd,
+                      !.fires[s.pendingEnd] = @ + 1, !.handled = Append(@, s.pending)]
+
+WindowRestart ==
+    /\ ~s.restarted
+    /\ s' = [s EXCEPT !.phase = "idle", !.entry = "none", !.restarted = TRUE]
+
+WindowNext == WindowAdvance \/ WindowClaim("scheduled") \/ WindowClaim("manual")
+              \/ WindowSkip \/ WindowCheck \/ WindowSubmit \/ WindowFail \/ WindowSettle
+              \/ WindowRestart
+WindowSpec == WindowInit /\ [][WindowNext]_vars
+
+WindowAtMostOneFire == \A end \in {2, 4}: s.fires[end] <= 1
+WindowClosedHasNoCheck == s.calledAt \subseteq {1, 3}
+WindowQuietHasNoCheck == ~s.quietCheck
+WindowConsecutiveIdsFireOnce == \A i \in 2..Len(s.handled): s.handled[i - 1] # s.handled[i]
+WindowNextAllowsCheck == (s.now = 3 /\ s.quietUntil <= 2 /\ s.phase = "claimed") => ENABLED WindowCheck
 =============================================================================
