@@ -9,6 +9,7 @@
 
 use super::super::response_sanitizer::subagent_notification_card;
 use super::super::tui_task_card::strip_terminal_controls;
+use crate::services::tui_prompt_control::normalize_local_control_prompt;
 use crate::utils::format::normalize_line_separators;
 
 const LOCAL_COMMAND_STDOUT_OPEN: &str = "<local-command-stdout>";
@@ -158,7 +159,7 @@ pub fn classify_injected_prompt_with_origin(
 /// Detects machine slash-control echoes, start-anchored after terminal controls,
 /// SSH-direct wrapper, and one complete leading local-command caveat.
 pub(in crate::services::discord) fn is_slash_command_control_prompt(prompt: &str) -> bool {
-    let (normalized, peeled_caveat) = normalize_slash_command_control_prompt(prompt);
+    let (normalized, peeled_caveat) = normalize_local_control_prompt(prompt);
     if peeled_caveat && normalized.is_empty() {
         return true;
     }
@@ -195,29 +196,6 @@ fn starts_with_compacted_local_command_stdout(normalized: &str) -> bool {
         return trimmed.ends_with(LOCAL_COMMAND_STDOUT_CLOSE);
     }
     !trimmed.contains('\r') && !trimmed.contains('\n')
-}
-
-pub(in crate::services::discord) fn normalize_slash_command_control_prompt(
-    prompt: &str,
-) -> (String, bool) {
-    let normalized = strip_terminal_controls(prompt);
-    let normalized = normalized.trim_start();
-    let normalized = strip_leading_injection_wrapper(normalized);
-    let normalized = normalized.trim_start();
-    let (normalized, peeled_caveat) = strip_leading_local_command_caveat(normalized);
-    (normalized.trim_start().to_string(), peeled_caveat)
-}
-
-pub(in crate::services::discord) fn strip_leading_local_command_caveat(text: &str) -> (&str, bool) {
-    const OPEN: &str = "<local-command-caveat>";
-    const CLOSE: &str = "</local-command-caveat>";
-    if !text.starts_with(OPEN) {
-        return (text, false);
-    }
-    let Some(end) = text.find(CLOSE) else {
-        return (text, false);
-    };
-    (&text[end + CLOSE.len()..], true)
 }
 
 /// Detects the `<task-notification>` auto-turn tag injected by Claude Code /
@@ -342,7 +320,7 @@ pub fn format_subagent_notification_card(tmux_session_name: &str, prompt: &str) 
 
 /// Canonical command kind for slash-control dedupe and kind-only notes.
 pub fn slash_command_control_kind(prompt: &str) -> String {
-    let (normalized, _peeled_caveat) = normalize_slash_command_control_prompt(prompt);
+    let (normalized, _peeled_caveat) = normalize_local_control_prompt(prompt);
     if starts_with_compacted_local_command_stdout(&normalized) {
         return "/compact".to_string();
     }
@@ -452,7 +430,7 @@ pub fn is_local_command_output_row(prompt: &str) -> bool {
 }
 
 fn local_command_stdout_inner(prompt: &str) -> Option<String> {
-    let (normalized, _peeled_caveat) = normalize_slash_command_control_prompt(prompt);
+    let (normalized, _peeled_caveat) = normalize_local_control_prompt(prompt);
     let rest = normalized.strip_prefix(LOCAL_COMMAND_STDOUT_OPEN)?;
     let rest = rest.trim_end();
     if !rest.ends_with(LOCAL_COMMAND_STDOUT_CLOSE) {
@@ -484,6 +462,51 @@ mod session_resetting_lifecycle_tests {
     use super::*;
 
     const CLEAR_ECHO: &str = "<command-name>/clear</command-name>";
+
+    #[test]
+    fn slash_control_uses_one_prompt_normalizer() {
+        use InjectedPromptClass::{HumanTuiDirect, SlashCommandControl};
+
+        let caveat = "<local-command-caveat>local command echo</local-command-caveat>";
+        let wrapped_output = format!(
+            "\x1b[1m터미널에 직접 주입된 입력\x1b[0m\n```text\n{caveat}\n\
+             <local-command-stdout>done</local-command-stdout>\n```"
+        );
+        for (prompt, expected) in [
+            (wrapped_output.as_str(), SlashCommandControl),
+            (caveat, SlashCommandControl),
+            (
+                &format!("<local-command-caveat>\n{CLEAR_ECHO}"),
+                HumanTuiDirect,
+            ),
+            (&format!("Explain {caveat}\n{CLEAR_ECHO}"), HumanTuiDirect),
+            (&format!("{caveat}\n{caveat}\n{CLEAR_ECHO}"), HumanTuiDirect),
+        ] {
+            assert_eq!(classify_injected_prompt(prompt), expected, "{prompt:?}");
+        }
+        assert_eq!(
+            slash_command_control_kind(&wrapped_output),
+            "local-command-stdout"
+        );
+        assert!(is_local_command_output_row(&wrapped_output));
+
+        let normalizer_count = [
+            include_str!("injected_prompt_policy.rs"),
+            include_str!("../../tui_prompt_control.rs"),
+        ]
+        .into_iter()
+        .flat_map(str::lines)
+        .filter_map(|line| line.split_once("fn "))
+        .filter(|(_, signature)| {
+            signature.starts_with("normalize_local_control_prompt(")
+                || signature.starts_with("normalize_slash_command_control_prompt(")
+        })
+        .count();
+        assert_eq!(
+            normalizer_count, 1,
+            "shared slash-control prompt normalizer"
+        );
+    }
 
     // #5188 (R3): the note and the code used to disagree — the note said "활성 턴
     // 아님" while the code ran the full active-turn lifecycle and left an inflight
