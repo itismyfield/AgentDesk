@@ -261,7 +261,7 @@ fn read_herdr(
                     "codex", nonce,
                 )
             else {
-                return End::Unknown;
+                return transcript(Host::Herdr, End::Unknown);
             };
             let pane = codex_readiness::Pane {
                 liveness: PaneLiveness::Live,
