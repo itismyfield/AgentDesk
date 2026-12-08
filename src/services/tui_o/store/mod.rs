@@ -256,8 +256,8 @@ impl OStore {
         let Ok(Some(init)) = self.read_init(channel) else {
             return;
         };
-        // A prelaunch init carries a floor; a Fresh init without one stays unsealed.
-        let prelaunch = init.initial_binding_seq.is_some();
+        // Only a sourceless prelaunch init with a floor seals as Fresh; any other Fresh init holds.
+        let prelaunch = init.initial_binding_seq.is_some() && init.sources.is_empty();
         match origin {
             Ok(InitOrigin::LateCodexTakeover | InitOrigin::LateClaudeTakeover) => {}
             Ok(InitOrigin::Fresh) if prelaunch => {}
@@ -810,10 +810,10 @@ mod tests {
         assert_eq!(store.read_init(1).unwrap(), Some(init));
     }
 
-    /// A prelaunch init a crash left without era is sealed on the next open and keeps
-    /// its floor; a floorless Fresh init stays unsealed, and a v1 init's bytes do not change.
+    /// A sourceless prelaunch init a crash left without era is sealed on the next open and keeps
+    /// its floor; a floorless or sourced Fresh init stays unsealed; v1 init bytes do not change.
     #[test]
-    fn opening_seals_a_prelaunch_init_cut_off_before_its_era_but_not_a_floorless_one() {
+    fn opening_seals_a_prelaunch_init_cut_off_before_its_era_but_not_a_floorless_or_sourced_one() {
         let floorless = initialized(1, Vec::new());
         assert!(
             !serde_json::to_string(&floorless)
@@ -841,6 +841,27 @@ mod tests {
         let opened = store.open_channel(&era, 1).unwrap().unwrap();
         assert_eq!(opened.init().binding_floor(None), Some(4));
         assert_eq!(opened.init().binding_floor(Some(6)), Some(6));
+
+        // A Fresh init with a source and a floor is no prelaunch init: it stays unsealed.
+        let runtime = tempfile::tempdir().unwrap();
+        let (path, body) = (runtime.path().join("legacy.jsonl"), b"{}\n");
+        std::fs::write(&path, body).unwrap();
+        use sha2::Digest;
+        let source = InitSource {
+            source_id: crate::services::tui_o::shadow::binding_reader::source_id_for("s", &path)
+                .unwrap(),
+            delivery_start: body.len() as u64,
+            prefix_hash: hex::encode(sha2::Sha256::digest(body)),
+        };
+        let sourced = Initialized {
+            initial_binding_seq: Some(4),
+            ..initialized(1, vec![source])
+        };
+        let store = enabled(runtime.path());
+        store
+            .init_fixture_channel_as(&sourced, InitOrigin::Fresh)
+            .unwrap();
+        assert_eq!(enabled(runtime.path()).read_era().unwrap(), None);
     }
 
     #[test]

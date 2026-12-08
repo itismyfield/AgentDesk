@@ -98,10 +98,9 @@ pub(crate) fn herdr_canary(channel: u64) -> bool {
 pub fn tui_launch_host(
     channel: u64,
 ) -> &'static dyn crate::services::session_host::InteractiveSessionHost {
-    let kind = if configured(channel) {
-        HostKind::Herdr
-    } else {
-        HostKind::Tmux
+    let kind = match configured(channel) {
+        true => HostKind::Herdr,
+        false => HostKind::Tmux,
     };
     crate::services::session_host::host_for(kind)
 }

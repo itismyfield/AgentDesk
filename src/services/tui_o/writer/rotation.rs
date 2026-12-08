@@ -621,9 +621,8 @@ impl<B: BindingEvents> Sources<B> {
         if let Some(r) = self.readers.iter_mut().find(|r| r.source == new) {
             (r.rotated_at, r.quiet, r.drain_to, r.growth_alarmed) = (None, None, None, false);
         }
-        let prelaunch =
-            old.is_some_and(|old| self.prelaunch_predecessor(writer.store(), old, &new));
-        if let Some(old) = old.filter(|old| **old != new && !prelaunch) {
+        let settled = |old: &&SourceId| self.prelaunch_predecessor(writer.store(), old, &new);
+        if let Some(old) = old.filter(|old| **old != new && !settled(old)) {
             let through = writer
                 .store()
                 .cursor(old)
@@ -684,13 +683,11 @@ impl<B: BindingEvents> Sources<B> {
     /// its binding floor, and not `new`'s file, so no successor drain waits on it.
     fn prelaunch_predecessor(&self, store: &ChannelStore, old: &SourceId, new: &SourceId) -> bool {
         let init = store.init();
-        if init.initial_binding_seq.is_none() {
-            return false;
-        }
-        let Ok(checkpoint) = store.binding_checkpoint() else {
-            return false;
-        };
-        let Some(floor) = init.binding_floor(checkpoint) else {
+        let checkpoint = store
+            .binding_checkpoint()
+            .ok()
+            .filter(|_| init.initial_binding_seq.is_some());
+        let Some(floor) = checkpoint.and_then(|checkpoint| init.binding_floor(checkpoint)) else {
             return false;
         };
         let log = self.bindings.binding_events_since(self.channel, 0);

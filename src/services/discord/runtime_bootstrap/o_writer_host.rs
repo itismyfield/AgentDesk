@@ -121,11 +121,8 @@ impl GatewayHost {
         )
         .await
         .map_err(|error| format!("shared home read failed: {error}"))?;
-        use crate::db::o_channel_activation::{fenced_activation_rows, fenced_prelaunch_rows};
-        let fenced = match prelaunch {
-            true => fenced_prelaunch_rows(pool, &id, &local).await,
-            false => fenced_activation_rows(pool, &id, &local).await,
-        };
+        let fenced = crate::db::o_channel_activation::fenced_rows(pool, &id, &local, prelaunch);
+        let fenced = fenced.await;
         let (hold, rows, queued_bodies) =
             fenced.map_err(|error| format!("activation fence: {error}"))?;
         Ok(FencedFacts {
@@ -334,18 +331,14 @@ impl HostIo for GatewayHost {
         }
     }
 
-    async fn intake_fence(
-        &self,
-        channel: u64,
-        _provider: ShadowProvider,
-    ) -> Result<FencedFacts, String> {
+    async fn intake_fence(&self, channel: u64, _: ShadowProvider) -> Result<FencedFacts, String> {
         self.fence(channel, false).await
     }
 
     async fn prelaunch_fence(
         &self,
         channel: u64,
-        _provider: ShadowProvider,
+        _: ShadowProvider,
     ) -> Result<FencedFacts, String> {
         self.fence(channel, true).await
     }

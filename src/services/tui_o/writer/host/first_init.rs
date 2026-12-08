@@ -355,9 +355,8 @@ pub(in crate::services::tui_o::writer) async fn prelaunch<I: HostIo>(
                 hold(&io.alarms(), channel, &detail);
                 return false;
             }
-            if logged.as_ref() != Some(&detail) {
+            if logged.replace(detail.clone()) != Some(detail.clone()) {
                 tracing::info!(channel, detail, "[tui_o] Claude prelaunch init waits");
-                logged = Some(detail);
             }
             candidate.observe_late_adoption_reason("Claude prelaunch init waits");
         }
@@ -381,63 +380,71 @@ async fn prelaunch_once<I: HostIo>(
         true => Some(legacy_settled(&legacy, log, channel).await?),
         false => None,
     };
-    // Facts a fence read under an earlier gateway epoch are not acted on, as late adoption's.
     let expected = gate.current();
     let fenced = io.prelaunch_fence(channel, provider).await?;
-    if gate.current() != expected || !owned_now(gate) {
-        let _ = fenced.hold.release().await;
-        return Err("gateway ownership changed while the prelaunch fence was read".into());
-    }
-    if let Some(detail) = fenced.facts.final_blocker() {
-        let _ = fenced.hold.release().await;
-        release(candidate, &io.alarms(), channel, &detail);
-        return Ok(false);
-    }
+    // Facts a fence read under an earlier gateway epoch are not acted on, as late adoption's.
+    let current = gate.current() == expected && owned_now(gate);
+    let blocker = fenced.facts.final_blocker().filter(|_| current);
     let facts = (fenced.facts, fenced.queued_bodies);
     let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
+    let recheck = |pinned: &adoption::Snapshot| pinned.recheck(&*legacy, log, channel);
     let settled = || {
-        let floor = settled_prefix(log, channel)?;
-        let sources = match &pinned {
-            Some(pinned) => pinned.recheck(&*legacy, log, channel)?,
-            None => Vec::new(),
-        };
-        Ok((sources, floor))
+        let sources = pinned.as_ref().map(recheck).transpose()?;
+        Ok((sources.unwrap_or_default(), settled_prefix(log, channel)?))
     };
-    let created = admitted(channel, gate, || {
-        activation::activate_prelaunch(store, channel, facts, local, candidate, settled)
-    });
+    let activate =
+        || activation::activate_prelaunch(store, channel, facts, local, candidate, settled);
+    let created = (current && blocker.is_none()).then(|| admitted(channel, gate, activate));
     if let Err(error) = fenced.hold.release().await {
         tracing::warn!(channel, %error, "[tui_o] prelaunch fence release failed");
     }
-    let created = created.unwrap_or_else(|| Err("gateway ownership changed".into()));
-    created.map(|()| true)
+    if let Some(detail) = blocker {
+        release(candidate, &io.alarms(), channel, &detail);
+        return Ok(false);
+    }
+    let changed = || Err("gateway ownership changed".into());
+    created.flatten().unwrap_or_else(changed).map(|()| true)
 }
 
-/// The log's sources pinned where Legacy delivered them, off the runtime's threads: refused while
-/// a turn is open or Legacy's frontier stops short of its cursor, so nothing it owes is skipped.
+/// The log's sources pinned off the runtime's threads where Legacy delivered them, refused while a
+/// turn is open or its frontier stops short of its cursor; a cleared session's at their ends.
 async fn legacy_settled<B: BindingEvents>(
     legacy: &Arc<dyn adoption::LegacyView>,
     log: &B,
     channel: u64,
 ) -> Result<adoption::Snapshot, String> {
     let events = log.binding_events_since(channel, 0);
-    let events = events.map_err(|error| format!("binding log: {error}"))?;
-    let events = renumbered::first_named(events);
+    let events = renumbered::first_named(events.map_err(|error| format!("binding log: {error}"))?);
     let legacy = Arc::clone(legacy);
-    let pinned =
-        tokio::task::spawn_blocking(move || adoption::pin_late(&*legacy, &events, channel));
+    let pinned = tokio::task::spawn_blocking(move || match cleared(&*legacy, &events, channel) {
+        true => adoption::pin_at(&*legacy, &events, channel, adoption::At::End),
+        false => adoption::pin_late(&*legacy, &events, channel),
+    });
     let pinned = pinned.await.map_err(|error| format!("pin task: {error}"))?;
     pinned.map_err(|refused| format!("Legacy may still owe output: {refused}"))
+}
+
+/// Whether the current source's Legacy session ended and was cleared, as `!clear` leaves it: pane
+/// gone, generation marker removed and no inflight turn, so nothing it delivered can still move.
+fn cleared(legacy: &dyn adoption::LegacyView, events: &[BindingEvent], channel: u64) -> bool {
+    let Some((_, tmux)) = adoption::current(events) else {
+        return false;
+    };
+    #[cfg(unix)]
+    let marked = crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns(&tmux);
+    #[cfg(not(unix))]
+    let marked = 1;
+    let idle = legacy.late_epoch(channel);
+    let idle = idle.is_ok_and(|epoch| epoch.delivery.is_none() && epoch.turn.is_none());
+    marked == 0 && idle && legacy.session_ended(&tmux) == Ok(true)
 }
 
 /// A gapless log of the channel's own binds, whose last seq a prelaunch init starts above.
 fn settled_prefix<B: BindingEvents>(log: &B, channel: u64) -> Result<u64, String> {
     let events = log.binding_events_since(channel, 0);
     let events = events.map_err(|error| format!("binding log: {error}"))?;
-    let gapless = (events.iter().enumerate())
-        .all(|(index, event)| event.seq == index as u64 + 1 && event.channel_id == channel);
-    match gapless {
-        true => Ok(events.last().map_or(0, |event| event.seq)),
-        false => Err("the binding log is not one gapless log of the channel".into()),
-    }
+    let mut seqs = events.iter().zip(1..);
+    let gapless = seqs.all(|(event, seq)| event.seq == seq && event.channel_id == channel);
+    let gap = || "the binding log is not one gapless log of the channel".to_owned();
+    gapless.then_some(events.len() as u64).ok_or_else(gap)
 }

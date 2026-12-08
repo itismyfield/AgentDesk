@@ -919,6 +919,49 @@ async fn a_herdr_claude_root_restarted_after_ended_legacy_sessions_posts_only_ne
     assert!(f.io.alarms.halted().is_empty());
 }
 
+/// A Legacy session `!clear` tore down before the restart, with no delivered frontier this process
+/// can read, starts O at its end: the first input is not held for the writer and posts once.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_herdr_claude_root_restarted_after_a_legacy_clear_takes_its_first_input() {
+    use crate::services::cluster::intake_router_hook::TransientIntake;
+    use crate::services::tmux_common::spawn_markers::{
+        read_generation_file_mtime_ns, stamp_session_generation_marker,
+    };
+    use crate::services::tui_o::cutover::intake_route;
+    const CH: u64 = 8_657_007;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let tmux = Binds::new(CH).tmux;
+    let (f, _hosts, old, _) = prelaunched(
+        CH,
+        |root, _| {
+            let old = root.join("legacy.jsonl");
+            std::fs::write(&old, closed_reply(SESSION, "old", "old answer")).unwrap();
+            assert_eq!(
+                hooked(CH, SESSION, &old, "startup"),
+                p5::Committed::Appended
+            );
+            assert!(stamp_session_generation_marker(&tmux).is_some_and(|at| at != 0));
+            crate::services::tmux_common::cleanup_session_temp_files(&tmux);
+            assert_eq!(read_generation_file_mtime_ns(&tmux), 0);
+            Some(source_id_for(SESSION, &old).unwrap())
+        },
+        |_, _, settled| settled.delivered.store(0, Ordering::SeqCst),
+    )
+    .await;
+    let old = old.unwrap();
+    let eof = std::fs::metadata(&old.path).unwrap().len();
+    assert_prelaunch_init(&f, 1, &[(old.clone(), eof)]);
+    let route = intake_route::route("claude", CH);
+    let held = intake_route::transient_placement("claude", CH, &route);
+    assert_ne!(held, Some(TransientIntake::WriterStarting), "{route:?}");
+    let _ = hooked(CH, SESSION, &old.path, "resume");
+    polls(3).await;
+    append(&old.path, &closed_reply(SESSION, "new", "new answer"));
+    polls(3).await;
+    assert_eq!(f.body_posts(), ["new answer"], "{:?}", f.io.alarms.halted());
+}
+
 /// A bound Legacy session whose direct-input answer Legacy has not delivered holds the prelaunch
 /// init; once delivered and ended, O starts past it and neither writer drops or repeats it.
 #[cfg(unix)]

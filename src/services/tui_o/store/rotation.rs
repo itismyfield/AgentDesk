@@ -525,25 +525,22 @@ impl OStore {
             return Ok(Vec::new());
         };
         let mut cursors = Vec::new();
-        match std::fs::read_dir(dir.join(super::CURSOR_DIR)) {
-            Ok(entries) => {
-                for entry in entries {
-                    let entry = entry?.path();
-                    if entry.extension().is_some_and(|ext| ext == "json") {
-                        cursors.extend(durable::read_json::<super::spool::Cursor>(&entry)?);
-                    }
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        let entries = match std::fs::read_dir(dir.join(super::CURSOR_DIR)) {
+            Ok(entries) => Some(entries),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
+        };
+        for entry in entries.into_iter().flatten() {
+            let entry = entry?.path();
+            if entry.extension().is_some_and(|ext| ext == "json") {
+                cursors.extend(durable::read_json::<super::spool::Cursor>(&entry)?);
+            }
         }
         let init = self.read_init(channel)?;
-        for source in init.map(|init| init.sources).unwrap_or_default() {
+        for source in init.map_or_else(Vec::new, |init| init.sources) {
             let key = source_key(&source.source_id);
-            if !cursors
-                .iter()
-                .any(|cursor| source_key(&cursor.source) == key)
-            {
+            let stored = |cursor: &super::spool::Cursor| source_key(&cursor.source) == key;
+            if !cursors.iter().any(stored) {
                 cursors.push(super::spool::Cursor {
                     source: source.source_id,
                     captured_through: source.delivery_start,

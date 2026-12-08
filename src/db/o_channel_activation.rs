@@ -105,16 +105,8 @@ pub async fn fenced_activation_rows(
     fenced_rows(pool, channel_id, local_instance, false).await
 }
 
-/// `fenced_activation_rows` for a prelaunch init: unclaimed pending input rows do not block.
-pub async fn fenced_prelaunch_rows(
-    pool: &PgPool,
-    channel_id: &str,
-    local_instance: &str,
-) -> Result<(IntakeFence, ActivationRows, i64), sqlx::Error> {
-    fenced_rows(pool, channel_id, local_instance, true).await
-}
-
-async fn fenced_rows(
+/// `fenced_activation_rows`, where for a `prelaunch` init unclaimed pending input rows do not block.
+pub async fn fenced_rows(
     pool: &PgPool,
     channel_id: &str,
     local_instance: &str,

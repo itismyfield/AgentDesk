@@ -1,4 +1,4 @@
-use super::{ActivationRows, activation_rows, fenced_activation_rows, fenced_prelaunch_rows};
+use super::{ActivationRows, activation_rows, fenced_activation_rows, fenced_rows};
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::intake_outbox::{FailedPreAcceptSweepOutcome, sweep_failed_pre_accept_once};
 use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_returning_id_with_ttl};
@@ -161,7 +161,7 @@ async fn prelaunch_fence_skips_only_an_unclaimed_pending_input_row_pg() -> Resul
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let row = intake(&pool, "7", "pending").await?;
-    let (hold, rows, _) = fenced_prelaunch_rows(&pool, "7", "gateway").await?;
+    let (hold, rows, _) = fenced_rows(&pool, "7", "gateway", true).await?;
     hold.release().await?;
     assert_eq!(rows.open_intake, 0);
     let (hold, rows, _) = fenced_activation_rows(&pool, "7", "gateway").await?;
@@ -171,7 +171,7 @@ async fn prelaunch_fence_skips_only_an_unclaimed_pending_input_row_pg() -> Resul
         .bind(row)
         .execute(&pool)
         .await?;
-    let (hold, rows, _) = fenced_prelaunch_rows(&pool, "7", "gateway").await?;
+    let (hold, rows, _) = fenced_rows(&pool, "7", "gateway", true).await?;
     hold.release().await?;
     assert_eq!(rows.open_intake, 1);
     pool.close().await;

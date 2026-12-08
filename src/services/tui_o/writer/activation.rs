@@ -91,7 +91,7 @@ pub(crate) fn activate_prelaunch(
     store: &OStore,
     channel: u64,
     (facts, queued_bodies): (ActivationFacts, i64),
-    local_custody: impl FnOnce() -> Result<bool, String>,
+    local: impl FnOnce() -> Result<bool, String>,
     candidate: &Candidate,
     settled: impl FnOnce() -> Result<(Vec<InitSource>, u64), String>,
 ) -> Result<(), String> {
@@ -100,15 +100,7 @@ pub(crate) fn activate_prelaunch(
         queued => Err(format!("{queued} queued Legacy bodies")),
     };
     let origin = (InitOrigin::Fresh, None);
-    activate_as(
-        store,
-        channel,
-        Ok(facts),
-        local_custody,
-        candidate,
-        plan,
-        origin,
-    )
+    activate_as(store, channel, Ok(facts), local, candidate, plan, origin)
 }
 
 /// The init's sources and, for a prelaunch init only, the binding prefix it starts above.
