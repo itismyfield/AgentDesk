@@ -104,9 +104,69 @@ impl IntakeRig {
         origin: Option<&str>,
         screen: Option<String>,
     ) -> Self {
-        // A `turn/start` front is admitted when `start` is set, as a fresh routine's when it is true;
-        // a Codex start runs on its own Codex pane, and when true is the routine executor's.
-        let (start, fresh) = (start.is_some(), start == Some(true));
+        let rig = Self::prepare(
+            id,
+            busy,
+            bot.clone(),
+            pool,
+            (start.is_some(), origin.is_none()),
+            screen,
+        )
+        .await;
+        let mailbox = &rig.mailbox;
+        let mut original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
+            "message_id":1_479_671_302_387_076_000u64+id,"channel_id":id,
+            "queued_generation":1,"text":PROMPT}))
+        .unwrap();
+        if bot == ProviderKind::Codex {
+            original.source_message_ids.push(original.message_id);
+            original.source_message_queued_generations.push(serde_json::from_value(json!({
+                "message_id": original.message_id, "queued_generation": original.queued_generation,
+                "route": {"target": rig.channel, "parent": null, "role": rig.channel}
+            })).unwrap());
+        }
+        let admitted = match start {
+            None => admit(mailbox, &original, AdmissionTicket::new()).await,
+            Some(fresh) => {
+                use crate::services::discord::queue_io::input_owner::{admission, routine, start};
+                let generation =
+                    crate::services::discord::runtime_store::generation_path().unwrap();
+                fs::create_dir_all(generation.parent().unwrap()).unwrap();
+                fs::write(generation, "5").unwrap();
+                let turn = format!("discord:{id}:9100095826424066539");
+                let (original, ticket) = routine::synthetic_original(&turn, id, PROMPT, 1).unwrap();
+                let provenance = start::HeadlessProvenance {
+                    owner: (7, "imessage"),
+                    source: Some("http"),
+                    metadata: origin.map(|o| match fresh {
+                        true => json!({"human_input": {"origin_id": o},
+                            "routine_id": "routine-7772", "execution_strategy": "fresh"}),
+                        false => json!({"human_input": {"origin_id": o}}),
+                    }),
+                    channel_hint: None,
+                    label: None,
+                    dm: None,
+                };
+                let context = if bot == ProviderKind::Codex && fresh {
+                    native_read::codex::routine_context(origin)
+                } else {
+                    provenance.json(&turn)
+                };
+                admission::admit_with_context(mailbox, &original, ticket, context).await
+            }
+        };
+        assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
+        rig
+    }
+
+    async fn prepare(
+        id: u64,
+        busy: bool,
+        bot: ProviderKind,
+        pool: Option<sqlx::PgPool>,
+        (start, no_origin): (bool, bool),
+        screen: Option<String>,
+    ) -> Self {
         let codex = bot == ProviderKind::Codex && start;
         let trace = Trace::default();
         tracing_subscriber::fmt()
@@ -202,7 +262,7 @@ impl IntakeRig {
             let guard = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
             env.push(guard("CODEX_HOME", &home));
         }
-        let transcript = match start && origin.is_none() {
+        let transcript = match start && no_origin {
             // The rollout the pane's Codex session writes, named by its id.
             _ if codex => home
                 .join("sessions/2026/11/06")
@@ -259,47 +319,6 @@ impl IntakeRig {
             .v2_ensure_channel(&persistence, channel)
             .await
             .unwrap();
-        let mut original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
-            "message_id":1_479_671_302_387_076_000u64+id,"channel_id":id,
-            "queued_generation":1,"text":PROMPT}))
-        .unwrap();
-        if bot == ProviderKind::Codex {
-            original.source_message_ids.push(original.message_id);
-            original.source_message_queued_generations.push(serde_json::from_value(json!({
-                "message_id": original.message_id, "queued_generation": original.queued_generation,
-                "route": {"target": channel, "parent": null, "role": channel}
-            })).unwrap());
-        }
-        let admitted = match start {
-            false => admit(&mailbox, &original, AdmissionTicket::new()).await,
-            true => {
-                use crate::services::discord::queue_io::input_owner::{admission, routine, start};
-                let generation =
-                    crate::services::discord::runtime_store::generation_path().unwrap();
-                fs::create_dir_all(generation.parent().unwrap()).unwrap();
-                fs::write(generation, "5").unwrap();
-                let turn = format!("discord:{id}:9100095826424066539");
-                let (original, ticket) = routine::synthetic_original(&turn, id, PROMPT, 1).unwrap();
-                let provenance = start::HeadlessProvenance {
-                    owner: (7, "imessage"),
-                    source: Some("http"),
-                    metadata: origin.map(|o| match fresh {
-                        true => json!({"human_input": {"origin_id": o},
-                            "routine_id": "routine-7772", "execution_strategy": "fresh"}),
-                        false => json!({"human_input": {"origin_id": o}}),
-                    }),
-                    channel_hint: None,
-                    label: None,
-                    dm: None,
-                };
-                let context = match codex && fresh {
-                    true => native_read::codex::routine_context(origin),
-                    false => provenance.json(&turn),
-                };
-                admission::admit_with_context(&mailbox, &original, ticket, context).await
-            }
-        };
-        assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
         Self {
             shared,
             mailbox,
@@ -418,6 +437,174 @@ async fn owned_front_on_a_busy_pane_is_pasted_once_without_completion() {
         "a busy input decides its display only after injection"
     );
     drop(drive);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn owner_injection_matrix_pg() {
+    const CASE: &str = "ADK_TEST_OWNER_INJECTION_CASE";
+    const TEST: &str = concat!(
+        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::",
+        "rollback::owner_injection_matrix_pg"
+    );
+    let Some(case) = std::env::var_os(CASE) else {
+        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let mut failures = Vec::new();
+        let cases = [
+            "discord", "imessage", "http", "routine", "decision", "handoff",
+        ]
+        .into_iter()
+        .flat_map(|source| ["idle", "busy"].map(|phase| format!("{source}:{phase}")))
+        .chain([String::from("decision:unread")]);
+        for case in cases {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(CASE, &case)
+                .output()
+                .unwrap();
+            if !output.status.success() {
+                failures.push(format!(
+                    "{case}\n{}\n{}",
+                    String::from_utf8_lossy(&output.stderr),
+                    String::from_utf8_lossy(&output.stdout)
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        return;
+    };
+    let case = case.to_str().unwrap();
+    let (source, phase) = case.split_once(':').unwrap();
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let rig = IntakeRig::prepare(
+        7_676_431,
+        phase == "busy",
+        ProviderKind::Claude,
+        Some(pool.clone()),
+        (false, false),
+        None,
+    )
+    .await;
+    let channel = rig.channel.get();
+    let _gate = crate::services::discord::router::busy_inject_support::open_gate(channel);
+    let key = discord::adk_session::build_adk_session_key(
+        &rig.shared,
+        rig.channel,
+        &ProviderKind::Claude,
+        None,
+    )
+    .await
+    .unwrap();
+    discord::inflight::seed_session_row_keyed(&pool, &key, channel, None).await;
+    let initial = if phase == "busy" { BUSY } else { IDLE };
+    fs::create_dir_all(rig.transcript.parent().unwrap()).unwrap();
+    fs::write(&rig.transcript, initial).unwrap();
+    fs::write(
+        rig.renderer.join("record-path"),
+        rig.transcript.as_os_str().as_encoded_bytes(),
+    )
+    .unwrap();
+
+    use discord::queue_io::input_owner::{admission, start};
+    let turn = format!("discord:{channel}:1479671302387076431");
+    let admitted = if source == "discord" {
+        let original = serde_json::from_value(json!({"author_id":7,
+            "message_id":1479671302387076431_u64,"channel_id":channel,
+            "queued_generation":1,"text":PROMPT}))
+        .unwrap();
+        admit(&rig.mailbox, &original, AdmissionTicket::new()).await
+    } else {
+        let metadata = match source {
+            "imessage" => Some(json!({"human_input":{"origin_id":"owner-input-imessage"}})),
+            "routine" => Some(json!({"routine_id":"matrix","execution_strategy":"persistent"})),
+            "decision" => {
+                use crate::db::decisions::{EventKind, test_support::insert_event};
+                let event = insert_event(
+                    &pool,
+                    (EventKind::Selection, channel, 7),
+                    PROMPT,
+                    "normal_wait",
+                )
+                .await;
+                Some(json!({"human_input":{"origin_id":format!("decision:{event}")}}))
+            }
+            _ => None,
+        };
+        let mut context = start::HeadlessProvenance {
+            owner: (7, source),
+            source: Some(source),
+            metadata,
+            channel_hint: None,
+            label: None,
+            dm: Some(false),
+        }
+        .json(&turn);
+        if source == "routine" {
+            context["origin"] = "routine".into();
+        }
+        let (original, ticket) =
+            start::original(&rig.mailbox, (&turn, channel, PROMPT), &mut context)
+                .await
+                .unwrap();
+        admission::admit_with_context(&rig.mailbox, &original, ticket, context).await
+    };
+    assert!(
+        matches!(admitted, Admission::Accepted(_)),
+        "{case}: {admitted:?}"
+    );
+    if phase == "unread" {
+        let path = discord::inflight::inflight_state_path(
+            &discord::inflight::inflight_runtime_root().unwrap(),
+            &ProviderKind::Claude,
+            channel,
+        );
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "{").unwrap();
+        let next: Handoff = Arc::new(|_| {
+            Box::pin(async { Err(effect::unsent("session_selection_witness".into())) })
+        });
+        let mut drive = super::super::owner_drive(
+            (rig.mailbox.clone(), Some(pool.clone())),
+            (ProviderKind::Claude, channel),
+            next,
+            None,
+        );
+        let (reported, mut result) = tokio::sync::mpsc::unbounded_channel();
+        let handoff = drive.handoff.clone();
+        Arc::get_mut(&mut drive).unwrap().handoff = Arc::new(move |front| {
+            let (handoff, reported) = (handoff.clone(), reported.clone());
+            Box::pin(async move {
+                let result = handoff(front).await;
+                let _ = reported.send(result.clone());
+                result
+            })
+        });
+        discord::queue_io::input_owner::drive::wake(drive);
+        assert_eq!(
+            next_settle(&mut result, &rig.trace).await,
+            Err(effect::unsent("session_selection_witness".into())),
+            "an unread row reaches the same target entry as other inputs"
+        );
+        return;
+    }
+    let (drive, mut settled) = rig.drive();
+    discord::queue_io::input_owner::drive::wake(drive);
+    assert_eq!(
+        next_settle(&mut settled, &rig.trace).await,
+        Ok(()),
+        "{case}: {}",
+        rig.trace.text()
+    );
+    assert_eq!(events(&rig.renderer), ["paste", "Enter"], "{case}");
+    let pasted = fs::read_to_string(rig.renderer.join("body")).unwrap();
+    assert!(pasted.ends_with(PROMPT), "{case}: {pasted}");
+    let state = rig.state().await;
+    assert_eq!(state["items"], json!([]), "{case}: {state}");
+    assert_eq!(state["retained_inputs"], json!([]), "{case}: {state}");
+    drop(rig);
+    pool.close().await;
+    db.drop().await;
 }
 
 /// The turn receipts that name `origin`, by outcome.
