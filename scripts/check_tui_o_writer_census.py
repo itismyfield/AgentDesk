@@ -216,7 +216,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "subagent_card.rs": {"edit_channel_message*": 1, "send_channel_message*": 1},
     "task_notification_delivery/response_chunks.rs": {"send_channel_message*": 2},
     "tmux_placeholder_suppression/ops.rs": {"edit_channel_message*": 1},
-    "tmux_restart_handoff.rs": {"replace_long_message*": 1},
+    "tmux_restart_handoff.rs": {"edit_channel_message*": 1, "replace_long_message*": 1},
     "tmux_watcher.rs": {"edit_channel_message*": 1},
     "tmux_watcher/no_result_exits.rs": {"edit_channel_message*": 2, "send_channel_message*": 2},
     "tmux_watcher/pre_emit_guard.rs": {"edit_channel_message*": 1},
