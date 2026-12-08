@@ -10,7 +10,6 @@ use crate::services::codex_tui::input::{
 use crate::services::tmux_common::{
     tmux_capture_indicates_claude_tui_busy, tmux_capture_indicates_claude_tui_exact_empty_composer,
     tmux_capture_indicates_claude_tui_interactive_modal,
-    tmux_capture_indicates_claude_tui_mcp_auth_required,
     tmux_capture_indicates_claude_tui_prompt_draft,
     tmux_capture_indicates_claude_tui_ready_for_input,
 };
@@ -62,10 +61,8 @@ pub(crate) fn own_steering_draft(capture: &str, frame: &str) -> bool {
 fn judge_claude(capture: &str) -> PaneVerdict {
     let plain = strip_ansi_escape_sequences(capture);
     let pane = normalize_prompt_readiness_panel_in_capture(&plain);
-    if detect_claude_startup_dialog(&pane).is_some()
-        || claude_submission_modal(&pane)
-        || tmux_capture_indicates_claude_tui_mcp_auth_required(&pane)
-    {
+    // #8081: an MCP auth banner is chrome, not a modal; the same submit's receipt decides it.
+    if detect_claude_startup_dialog(&pane).is_some() || claude_submission_modal(&pane) {
         return PaneVerdict::Modal;
     }
     let ready = !tmux_capture_indicates_claude_tui_prompt_draft(&pane)
@@ -218,10 +215,7 @@ pub fn submission_busy(provider: ShadowProvider, plain: &str) -> bool {
 
 // The bottom Claude composer's rows, prompt and continuation indent removed; none under a modal.
 fn claude_composer_rows(plain: &str) -> Option<Vec<&str>> {
-    if detect_claude_startup_dialog(plain).is_some()
-        || claude_submission_modal(plain)
-        || tmux_capture_indicates_claude_tui_mcp_auth_required(plain)
-    {
+    if detect_claude_startup_dialog(plain).is_some() || claude_submission_modal(plain) {
         return None;
     }
     let lines: Vec<_> = plain.lines().collect();
