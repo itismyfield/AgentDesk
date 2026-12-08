@@ -5,15 +5,11 @@ use std::path::{Path, PathBuf};
 
 use crate::services::provider::ProviderKind;
 
-pub(crate) fn provider_dir_in_root(
-    root: &Path,
-    provider: &ProviderKind,
-    token_hash: &str,
-) -> PathBuf {
+pub fn provider_dir_in_root(root: &Path, provider: &ProviderKind, token_hash: &str) -> PathBuf {
     root.join(provider.as_str()).join(token_hash)
 }
 
-pub(crate) fn channel_file_path_in_root(
+pub fn channel_file_path_in_root(
     root: &Path,
     provider: &ProviderKind,
     token_hash: &str,
