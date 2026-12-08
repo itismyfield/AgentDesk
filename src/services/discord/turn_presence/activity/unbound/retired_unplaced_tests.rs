@@ -111,31 +111,62 @@ async fn unplaced_pending_or_foreign_owner_or_inflight_still_holds_pg() {
     db.drop().await;
 }
 
+/// A live binding to `name` for this channel.
+fn bound(name: &str) -> BindingEvent {
+    use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
+    let source = SourceId {
+        session_id: "s0u".into(),
+        path: "/adk/s0u.jsonl".into(),
+        dev: 1,
+        ino: 1,
+    };
+    BindingEvent {
+        seq: 1,
+        channel_id: CHANNEL,
+        provider: ShadowProvider::Claude,
+        tmux_session: name.into(),
+        execution_nonce: "n1".into(),
+        record: BindingRecord::Resolved {
+            resolves_seq: 1,
+            source,
+        },
+        committed_at: chrono::Utc::now(),
+    }
+}
+
 // A Herdr channel's disconnected Legacy history is no session beside unrelated orphan tmux; its
-// own candidate live in tmux still holds, and a local history keeps same-provider orphans held.
+// own name or binding live in tmux, or an unread listing, still holds, and a local history keeps
+// same-provider orphans held.
 #[test]
 fn historical_absence_ignores_unrelated_orphan_tmux() {
     let name = ProviderKind::Claude.build_tmux_session_name("s0u-host");
-    let names = candidates(Some("s0u-host"), &[], vec![], None);
-    let decide = |result: Scope, live: &str| {
+    let named = candidates(Some("s0u-host"), &[], vec![], None);
+    let binding = candidates(Some("s0u-host"), &[], vec![bound(&name)], None);
+    let decide = |names: &Result<Candidates, String>, result: Scope, inventory: Inventory| {
         let host = HostScope {
             channel: CHANNEL,
             provider: ProviderKind::Claude,
             name: name.clone(),
             result,
         };
-        let inventory = Inventory::Sessions(vec![live.into()]);
         decide_unbound(names.clone(), host, &inventory, &BTreeMap::new())
     };
+    let live = |name: &str| Inventory::Sessions(vec![name.into()]);
     let codex = ProviderKind::Codex.build_tmux_session_name("orphan");
     let claude = ProviderKind::Claude.build_tmux_session_name("orphan");
-    for orphan in [&codex, &claude] {
-        let got = decide(Scope::HerdrHistorical, orphan);
-        assert_eq!(got, Verdict::Absent(Absence::HerdrHistorical), "{orphan}");
+    let failed = || Inventory::ProbeFailed("tmux timed out".into());
+    for names in [&named, &binding] {
+        let herdr = |inventory| decide(names, Scope::HerdrHistorical, inventory);
+        let absent = Verdict::Absent(Absence::HerdrHistorical);
+        assert_eq!(herdr(live(&codex)), absent);
+        assert_eq!(herdr(live(&claude)), absent);
+        assert_eq!(herdr(live(&name)), Verdict::Hold("watcher_unbound"));
+        assert_eq!(herdr(failed()), Verdict::Hold("probe_failed"));
     }
-    let own = decide(Scope::HerdrHistorical, &name);
-    assert_eq!(own, Verdict::Hold("watcher_unbound"));
-    let local = |orphan| decide(Scope::HistoricalInventory, orphan);
-    assert_eq!(local(&codex), Verdict::Absent(Absence::LocalInventory));
-    assert_eq!(local(&claude), Verdict::Hold("owner_unresolved"));
+    let local = |inventory| decide(&named, Scope::HistoricalInventory, inventory);
+    assert_eq!(
+        local(live(&codex)),
+        Verdict::Absent(Absence::LocalInventory)
+    );
+    assert_eq!(local(live(&claude)), Verdict::Hold("owner_unresolved"));
 }
