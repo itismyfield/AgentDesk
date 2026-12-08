@@ -49,9 +49,9 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
                 refresh_writers(&shared, &provider, tui_o).await;
                 let configured = crate::services::tui_o::cutover::boot_snapshot()
                     .and_then(|s| s.configured_id().map(str::to_owned));
-                if !control {
+                let Some(keep_active) = control else {
                     continue;
-                }
+                };
                 let Ok(local) =
                     super::o_writer_host::local_id(configured.as_deref(), Duration::from_secs(10))
                         .await
@@ -71,11 +71,7 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
                         continue;
                     }
                 };
-                cadence.idle = if rows.is_empty() {
-                    cadence.idle.saturating_add(1)
-                } else {
-                    0
-                };
+                cadence.finish_control(keep_active || !rows.is_empty());
                 for row in rows {
                     if !running
                         .lock()
@@ -109,41 +105,85 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
     );
 }
 
+const IDLE_PASSES: u32 = 3;
+const MAX_PRESSURE_SKIPS: u32 = 3;
+
 #[derive(Default)]
 struct ControlCadence {
     idle: u32,
+    pressure_skips: u32,
 }
 
 impl ControlCadence {
-    /// Idle control reads back off to every third tick. Active cleanup restores the cadence.
     fn control_due(&mut self, busy: bool, pressured: impl FnOnce() -> bool) -> bool {
-        const IDLE_PASSES: u32 = 3;
         if busy {
             self.idle = 0;
+            self.pressure_skips = 0;
+            return true;
         }
-        if self.idle >= IDLE_PASSES && (self.idle - IDLE_PASSES) % 3 != 2 {
-            self.idle += 1;
+        // Count pressure on every tick so idle backoff cannot delay the forced pass.
+        if pressured() {
+            if self.pressure_skips < MAX_PRESSURE_SKIPS {
+                self.pressure_skips = self.pressure_skips.saturating_add(1);
+                return false;
+            }
+            self.pressure_skips = 0;
+            return true;
+        }
+        self.pressure_skips = 0;
+        if self.idle >= IDLE_PASSES && self.idle < IDLE_PASSES + 2 {
+            self.idle = self.idle.saturating_add(1);
             return false;
         }
-        !pressured()
+        true
     }
 
+    /// A completed pass with held or due work restores the normal cadence.
+    fn finish_control(&mut self, keep_active: bool) {
+        self.idle = if keep_active {
+            0
+        } else {
+            self.idle.saturating_add(1).min(IDLE_PASSES)
+        };
+    }
+
+    /// Returns whether the pass should stay active, or skips the control reads for this tick.
     async fn advance_control(
         &mut self,
         pool: &sqlx::PgPool,
         provider: &str,
         busy: bool,
         pressured: impl FnOnce() -> bool,
-    ) -> bool {
-        let control = self.control_due(busy, pressured);
-        if control
-            && let Err(error) = cleanup::advance_pending(pool, provider)
-                .instrument(pg_census::path("owner_cleanup.advance_pending"))
-                .await
-        {
-            tracing::warn!(%error, "stored owner transition remains pending");
+    ) -> Option<bool> {
+        if !self.control_due(busy, pressured) {
+            return None;
         }
-        control
+        let result = async {
+            // Remember held work before advancement can remove it from the queue.
+            let held: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND routing_state='held')",
+            )
+            .bind(provider)
+            .fetch_one(pool)
+            .await?;
+            if held {
+                cleanup::advance_pending(pool, provider).await?;
+            }
+            Ok::<_, sqlx::Error>(held)
+        }
+        .instrument(pg_census::path("owner_cleanup.advance_pending"))
+        .await;
+        let held = match result {
+            Ok(held) => held,
+            Err(error) => {
+                tracing::warn!(%error, "stored owner transition remains pending");
+                true
+            }
+        };
+        if held {
+            self.idle = 0;
+        }
+        Some(busy || held)
     }
 }
 
@@ -199,7 +239,7 @@ mod tests {
         let mut empty_tick = || {
             let run = cadence.control_due(false, || false);
             if run {
-                cadence.idle += 1;
+                cadence.finish_control(false);
             }
             run
         };
@@ -239,14 +279,20 @@ mod tests {
             idle: 3,
             ..Default::default()
         };
-        let mut ran = false;
-        for _ in 0..4 {
-            ran |= cadence
-                .advance_control(&fixture.pool, "claude", false, || true)
-                .await;
+        for _ in 0..MAX_PRESSURE_SKIPS {
+            assert_eq!(
+                cadence
+                    .advance_control(&fixture.pool, "claude", false, || true)
+                    .await,
+                None,
+                "pool pressure reserves foreground headroom on the first three ticks"
+            );
         }
-        assert!(
-            ran,
+        assert_eq!(
+            cadence
+                .advance_control(&fixture.pool, "claude", false, || true)
+                .await,
+            Some(true),
             "persistent pressure must allow a control pass within four ticks"
         );
         assert_eq!(routing_state().await.unwrap(), "admitted");

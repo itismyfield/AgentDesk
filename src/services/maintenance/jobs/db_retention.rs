@@ -124,6 +124,7 @@ async fn db_retention_pass(
     };
 
     // `agent_quality_event` is owned by the hourly observability retention sweep.
+    yield_to_foreground(&should_yield).await;
     retain_session_transcripts(pool, dry_run, &mut report).await?;
     yield_to_foreground(&should_yield).await;
     retain_message_outbox(pool, dry_run, &mut report).await?;
@@ -159,8 +160,7 @@ async fn db_retention_pass(
     Ok(report)
 }
 
-/// each step commits alone; between steps the weekly sweep waits (bounded) for
-/// foreground headroom so it never queues ahead of turn work in a saturated pool.
+/// Waits up to 30 seconds for foreground headroom before a retention step.
 async fn yield_to_foreground(should_yield: &impl Fn() -> bool) {
     for _ in 0..30 {
         if !should_yield() {
