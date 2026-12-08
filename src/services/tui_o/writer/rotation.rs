@@ -621,8 +621,8 @@ impl<B: BindingEvents> Sources<B> {
         if let Some(r) = self.readers.iter_mut().find(|r| r.source == new) {
             (r.rotated_at, r.quiet, r.drain_to, r.growth_alarmed) = (None, None, None, false);
         }
-        let settled = |old: &&SourceId| self.prelaunch_predecessor(writer.store(), old, &new);
-        if let Some(old) = old.filter(|old| **old != new && !settled(old)) {
+        let settled = old.is_some_and(|old| self.prelaunch_predecessor(writer.store(), old, &new));
+        if let Some(old) = old.filter(|old| **old != new && !settled) {
             let through = writer
                 .store()
                 .cursor(old)
