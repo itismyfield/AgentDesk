@@ -806,7 +806,7 @@ pub fn settle_unanswered_stop(path: &Path, end: u64) {
     let mut state = ledger();
     let mut moved = false;
     for (source, entry) in &mut state.entries {
-        if false && entry.pending.is_some_and(|(floor, _)| floor <= end) && same(&source.path) {
+        if entry.pending.is_some_and(|(floor, _)| floor <= end) && same(&source.path) {
             entry.pending = None;
             entry.revision += 1;
             moved = true;
