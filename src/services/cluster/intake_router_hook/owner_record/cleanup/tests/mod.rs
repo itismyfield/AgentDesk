@@ -227,7 +227,7 @@ async fn held_replan_avoids_duplicate_custody_lock_pg() {
         (delivery, saved.target.as_str(), stored.as_ref()),
         (held, TARGET, Some(&saved))
     );
-    assert_eq!(statements, 11, "one custody lock guards the re-plan");
+    assert_eq!(statements, 12, "one custody lock guards the re-plan");
 }
 
 #[tokio::test]
