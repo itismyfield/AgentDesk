@@ -42,6 +42,8 @@ pub struct Candidates {
     pub names: Vec<Candidate>,
     pub conflict: bool,
     pub inflight: bool,
+    /// Every tmux name this channel's binding log ever named, earlier bindings included.
+    pub bound_history: Vec<String>,
 }
 
 pub fn observe_candidates(
@@ -147,6 +149,7 @@ fn unbound_candidates(
         names,
         conflict,
         inflight: row.is_some(),
+        bound_history: events.iter().map(|e| e.tmux_session.clone()).collect(),
     })
 }
 
@@ -486,6 +489,14 @@ pub fn decide_unbound(
             || owners.get(name) == Some(&Some(candidates.channel))
     }) {
         return Verdict::Hold("watcher_unbound");
+    }
+    // A Legacy history may still run the tmux an earlier binding of this channel named.
+    if hosted == Some(Absence::HerdrHistorical)
+        && names
+            .iter()
+            .any(|name| candidates.bound_history.contains(name))
+    {
+        return Verdict::Hold("owner_unresolved");
     }
     if let Some(absence) = hosted {
         return Verdict::Absent(absence);
