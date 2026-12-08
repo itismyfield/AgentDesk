@@ -409,10 +409,17 @@ impl Owner {
         }
         let held = binds.iter().any(|bind| match &bind.at {
             BindAt::Queued { index, item } => snapshot.queued_digest(*index).as_ref() == Some(item),
-            BindAt::Opaque => (snapshot.retained_inputs.iter()).any(|r| {
-                (matches!(r.disposition, Some(RetainedDisposition::OpaqueUnsent)) || r.input.attempt.is_none() && matches!(&r.reason, RetainedReason::Rejected { reason, .. } if reason.starts_with("start_rejected: ")))
-                    && ticket.receipt(&r.input.original) == receipt
-            }),
+            BindAt::Opaque => {
+                snapshot.unattempted_retention(&receipt).is_some()
+                    || snapshot.retained_inputs.iter().any(|r| {
+                        let legacy_unsent =
+                            matches!(r.disposition, Some(RetainedDisposition::OpaqueUnsent))
+                                || (r.input.attempt.is_none()
+                                    && matches!(&r.reason, RetainedReason::Rejected { reason, .. }
+                                if reason.starts_with("start_rejected: ")));
+                        legacy_unsent && ticket.receipt(&r.input.original) == receipt
+                    })
+            }
             _ => false,
         });
         if held {
@@ -438,6 +445,34 @@ impl Owner {
 impl SnapshotV2 {
     pub(super) fn queued_digest(&self, index: usize) -> Option<String> {
         self.items.get(index).map(|item| digest(&canonical(item)))
+    }
+
+    pub(in super::super) fn closes_opaque_bind(&self, receipt: &str) -> bool {
+        self.unattempted_retention(receipt)
+            .is_some_and(|entry| !entry.owed_to_owner())
+    }
+
+    /// An opaque bind can recover its original only through the full admission receipt.
+    fn unattempted_retention(&self, receipt: &str) -> Option<&RetainedInput> {
+        let (name, _) = receipt.strip_prefix("tk:")?.split_once(':')?;
+        let ticket = Ticket::new(name).ok()?;
+        let mut matches = self
+            .retained_inputs
+            .iter()
+            .filter(|row| ticket.receipt(&row.input.original) == receipt);
+        let row = matches.next()?;
+        let input = &row.input;
+        (matches.next().is_none()
+            && matches!(row.reason, RetainedReason::Rejected { .. })
+            && matches!(row.disposition, Some(RetainedDisposition::KnownNotSent))
+            && input.phase == HeadPhase::Reserved
+            && input.attempt.is_none()
+            && input.legacy_attempt.is_none()
+            && input.payload.is_none()
+            && input.confirmation_deadline_ms.is_none()
+            && input.resolved_source.is_none()
+            && input.identity == sources::identity(&input.original))
+        .then_some(row)
     }
 
     /// Binds the admitted input only when it is the whole original: a partitioned admission queues
