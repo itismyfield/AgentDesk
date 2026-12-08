@@ -1864,14 +1864,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           path: target/giant-file-progress/evidence.json
-      # Keep high-value relay ratchets as explicit named steps as well as in the
-      # aggregate script suite so their failure surface is immediately visible.
-      - name: Hotfile LOC ratchet (always, #3565)
-        run: python3 scripts/check_hotfile_ratchet.py
-
-      - name: Inflight blind-save ratchet (always, #4259)
-        run: python3 scripts/check_inflight_blind_save_ratchet.py
-
       # Verify documented contract anchors against compiled symbol references.
       - name: Contract symbol-ref sync gate (always, #4268)
         run: |

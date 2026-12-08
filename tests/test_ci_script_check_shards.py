@@ -76,6 +76,16 @@ def listed(result: subprocess.CompletedProcess[str]) -> list[tuple[str, str]]:
 
 
 class ScriptCheckShardOwnership(unittest.TestCase):
+    def test_relay_ratchets_run_once_per_pr_in_guards(self) -> None:
+        lines = SCRIPT.read_text(encoding="utf-8").splitlines()
+        steps = [str(s.get("run", "")) for job in load_jobs().values() for s in job.get("steps", [])]
+        for name in ("check_hotfile_ratchet.py", "check_inflight_blind_save_ratchet.py"):
+            with self.subTest(ratchet=name):
+                hits = [i for i, line in enumerate(lines) if line == f'"$PYTHON" scripts/{name}']
+                owners = [next(re.match(r'if run_check (\S+) ', lines[j]).group(1) for j in range(i, -1, -1)
+                               if lines[j].startswith("if run_check ")) for i in hits]
+                self.assertEqual(owners + [run for run in steps if f"scripts/{name}" in run], ["guards"])
+
     def test_every_check_is_owned_by_a_shard_that_a_pr_job_runs(self) -> None:
         self.assert_shards_cover_every_check_once(PR_WORKFLOW)
 
