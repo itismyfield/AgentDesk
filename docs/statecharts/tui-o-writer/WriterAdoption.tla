@@ -103,10 +103,13 @@ Input == /\ Booted /\ turn = "none" /\ turn' = "running"
                          dispatchSettled, attempts, restarts, recovered, rejected,
                          commitWithOther, hturn, hp>>
 
+LegacyBodyCount(answer) == IF answer = "legacy" THEN lp + 1 ELSE lp
+
 \* One gate answer at a body site: Legacy sends, O keeps the body, or the body is held.
 Judge(next) ==
     CASE Answer = "legacy" ->
-            /\ lp' = lp + 1 /\ rowCleared' = TRUE /\ turn' = "done" /\ waitMark' = FALSE
+            /\ lp' = LegacyBodyCount(Answer)
+            /\ rowCleared' = TRUE /\ turn' = "done" /\ waitMark' = FALSE
             /\ adopt' = IF adopt = "Pending" THEN "Released" ELSE adopt
       [] Answer = "owned" ->
             /\ rowCleared' = TRUE /\ turn' = "done" /\ waitMark' = FALSE
@@ -243,6 +246,53 @@ NoEarlyDispatch == dispatchSettled => Evidence
 HeldBodyNotSkipped == (turn = "held" /\ adopt = "Committed") => oStart = "F"
 OtherCustodyBlocks == ~commitWithOther
 HeadlessKept == hturn # "held" /\ (hturn = "done" => hp = 1)
+
+\* W11 projection of TerminalBody for a current-identity cancellation. Host stop and anchor
+\* cleanup precede the execution receipt; the already-durable queued input is separate.
+W11Init == /\ Init /\ site = "home" /\ root /\ exec = "none" /\ bound = "fresh"
+           /\ sel \in {"default", "listExcl"} /\ store \in {"none", "init"} /\ ~otherCustody
+
+\* In this projection waitMark is durable queue custody, and attempts counts successor starts.
+W11Unchanged == UNCHANGED <<sel, site, root, exec, bound, store, adopt, oStart,
+                           otherCustody, op, rejected, commitWithOther, hturn, hp>>
+W11Queue == /\ turn = "running" /\ ~waitMark /\ waitMark' = TRUE
+            /\ W11Unchanged
+            /\ UNCHANGED <<turn, lp, rowCleared, dispatchSettled, attempts, restarts, recovered>>
+W11Stop == /\ turn = "running" /\ waitMark /\ turn' = "stopped"
+           /\ W11Unchanged
+           /\ UNCHANGED <<waitMark, lp, rowCleared, dispatchSettled, attempts, restarts, recovered>>
+W11Body(replay) ==
+    /\ turn = "stopped" /\ turn' = "anchorSettled"
+    /\ lp' = LegacyBodyCount(IF replay THEN Answer ELSE "retired")
+    /\ recovered' = (lp' > lp)
+    /\ W11Unchanged /\ UNCHANGED <<waitMark, rowCleared, dispatchSettled, attempts, restarts>>
+W11Receipt == /\ turn = "anchorSettled" /\ turn' = "done"
+              /\ dispatchSettled' = TRUE /\ rowCleared' = TRUE
+              /\ W11Unchanged /\ UNCHANGED <<waitMark, lp, attempts, restarts, recovered>>
+W11Restart == /\ turn \in {"running", "stopped", "anchorSettled", "done"}
+              /\ waitMark /\ restarts = 0 /\ restarts' = 1
+              /\ W11Unchanged
+              /\ UNCHANGED <<turn, waitMark, lp, rowCleared, dispatchSettled, attempts, recovered>>
+W11Wake == /\ turn = "done" /\ waitMark /\ turn' = "next"
+           /\ waitMark' = FALSE /\ attempts' = 1
+           /\ W11Unchanged /\ UNCHANGED <<lp, rowCleared, dispatchSettled, restarts, recovered>>
+W11Next(replay) ==
+    /\ (Input \/ W11Queue \/ W11Stop \/ W11Body(replay) \/ W11Receipt \/ W11Restart
+        \/ W11Wake \/ HeadlessInput \/ HeadlessTerminal \/ Rest)
+    /\ UNCHANGED <<lateVars, agy>>
+W11BeforeNext == W11Next(TRUE)
+W11AfterNext == W11Next(FALSE)
+W11Fair == WF_vars(W11Stop) /\ WF_vars(W11Receipt) /\ WF_vars(W11Wake)
+           /\ WF_vars(HeadlessTerminal)
+W11BeforeSpec == W11Init /\ [][W11BeforeNext]_<<vars, lateVars, agy>>
+                 /\ W11Fair /\ WF_vars(W11Body(TRUE))
+W11AfterSpec == W11Init /\ [][W11AfterNext]_<<vars, lateVars, agy>>
+                /\ W11Fair /\ WF_vars(W11Body(FALSE))
+W11DeliveryEvidence == recovered => lp = 1
+W11Custody == (turn \in {"stopped", "anchorSettled", "done"} => waitMark)
+              /\ (attempts = 1 => turn = "next" /\ ~waitMark /\ rowCleared /\ dispatchSettled)
+W11NextInput == waitMark ~> (attempts = 1)
+W11CancelSettles == (turn = "stopped") ~> (rowCleared /\ dispatchSettled)
 
 HeldTurnAnswered == [](turn = "held" /\ Adoptable => <>(op = 1 \/ rejected))
 AdoptionSettles == [](adopt = "Deferred" /\ Adoptable /\ turn # "none"
