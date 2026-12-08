@@ -82,11 +82,22 @@ impl Observation {
             && crate::services::tui_prompt_dedupe::codex_verified_channel_requires_proof(
                 host.channel,
             );
+        let mut bindings = require_successor.then(|| host.bindings.subscribe(host.channel));
         loop {
             if std::fs::metadata(&source.path).is_ok() {
                 break;
             }
-            let next = Self::read(host).await;
+            let next = if require_successor {
+                // Presence cannot release a verified hold. An activity read here can also
+                // supersede the queued start's absence observation on the same channel.
+                // starting() reads the producer again once there is evidence for a retry.
+                Self {
+                    binding: binding(host),
+                    ..Self::default()
+                }
+            } else {
+                Self::read(host).await
+            };
             let presence_changed = match (&self.producer, &next.producer) {
                 (Some(old), Some(new)) => {
                     old.presence != new.presence
@@ -109,10 +120,21 @@ impl Observation {
                 },
             );
             self.record(next);
-            if binding_changed || (!require_successor && presence_changed) {
+            if binding_changed || presence_changed {
                 break;
             }
-            tokio::time::sleep(actor::POLL_INTERVAL).await;
+            tracing::trace!(
+                channel = host.channel,
+                "[tui_o] missing-source retry remains parked"
+            );
+            if let Some(bindings) = &mut bindings {
+                tokio::select! {
+                    Ok(()) = bindings.changed() => {}
+                    () = tokio::time::sleep(actor::POLL_INTERVAL) => {}
+                }
+            } else {
+                tokio::time::sleep(actor::POLL_INTERVAL).await;
+            }
         }
         self.retry = true;
         tracing::debug!(
