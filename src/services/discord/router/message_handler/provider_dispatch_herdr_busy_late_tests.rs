@@ -372,12 +372,28 @@ fn unavailable_herdr_output_keeps_owned_input_in_custody_pg() {
         let read = || {
             claude_handoff::observe_busy(CHANNEL, fx.logical(), &host, &intake.shared.token_hash)
         };
-        assert_eq!(read().transcript(), Some(started.path.as_path()));
+        let ready = read();
+        let intended = crate::services::claude_tui::busy_inject::Request {
+            session: fx.logical(),
+            transcript: &started.path,
+            source: "discord",
+            author: "7",
+            name: "discord:7",
+            nonce: "receipt",
+            text: INPUT,
+        };
+        assert_eq!(ready.transcript(), Some(started.path.as_path()));
+        assert!(ready.admits_for_test(&intended));
         let before = fx.rig.sends().len();
         let _unselected = test_override::force_channels(&[]);
         let observed = read();
         assert_eq!(observed.state(), BusyState::Held);
         assert_eq!(observed.held_reason(), Some("output_not_ready"));
+        assert!(observed.transcript().is_none());
+        assert!(
+            !ready.admits_for_test(&intended),
+            "lost output custody must revoke the write permit"
+        );
         let result = dispatch::hand_busy(
             (intake.mailbox.clone(), Some(fx.pool.clone())),
             ProviderKind::Claude,
