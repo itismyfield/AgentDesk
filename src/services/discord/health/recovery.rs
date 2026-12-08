@@ -4135,11 +4135,15 @@ mod o_stale_leak_cut_tests {
             .unwrap();
         let registry = HealthRegistry::new();
         registry.register("claude".into(), shared.clone()).await;
+        let owned = match case {
+            "o" => vec![(CHANNEL, RuntimeHandoffKind::ClaudeTui)],
+            _ => Vec::new(),
+        };
         let pending = case.starts_with("pending");
         let _owned = if pending {
             test_override::force_candidates(&[(CHANNEL, RuntimeHandoffKind::ClaudeTui)])
         } else {
-            test_override::force_channels(&[])
+            test_override::force_channels(&owned)
         };
         let check = pending.then(|| BodyCheck::watch(CHANNEL, "leaked answer"));
         let channel = ChannelId::new(CHANNEL);
@@ -4164,9 +4168,15 @@ mod o_stale_leak_cut_tests {
         if let Ok(case) = std::env::var(CASE) {
             return recover(&case).await;
         }
-        // An unsent typed TUI row gets no EDIT or POST, outside the selection or with
+        // An unsent typed TUI row gets no EDIT or POST, selected, outside the selection or with
         // its adoption pending; only the confirm-only pass settles it, from the chunk ledger alone.
-        for case in ["legacy", "pending", "pending-resend", "pending-confirmed"] {
+        for case in [
+            "o",
+            "legacy",
+            "pending",
+            "pending-resend",
+            "pending-confirmed",
+        ] {
             assert_eq!(discord_connections(case), 0, "{case}");
         }
     }
