@@ -130,7 +130,9 @@ fn capture_race(active: bool, unknown: bool, successor: bool) {
                 held_watch::Verdict::End
             } else {
                 held_watch::Verdict::Wake
-            }
+            },
+            "watch read: {:?}",
+            look.read
         );
         if active || unknown || successor {
             let state = intake
