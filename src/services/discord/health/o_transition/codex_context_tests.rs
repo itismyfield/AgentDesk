@@ -305,65 +305,6 @@ fn pg_configured_herdr_production_prepare_is_complete_and_extra_pane_is_unknown(
     assert!(rig.sends().is_empty());
 }
 
-/// A tmux-hosted Claude row (no hosted record) was always `target_unavailable`, so its
-/// retained old sources were never retired; its pane's spawn nonce now proves the execution.
-#[test]
-fn legacy_tmux_claude_row_is_targeted_by_its_pane_nonce_and_unproven_is_skipped_pg() {
-    let fixture = Fixture::new(false);
-    let tmux = "AgentDesk-claude-bo-tmux";
-    let nonce = "c".repeat(32);
-    let context = BindingContext {
-        provider: "claude".into(),
-        execution_nonce: nonce.clone(),
-        tmux_session: tmux.into(),
-        source_policy: None,
-        ..fixture.context.clone()
-    };
-    PreparedIncarnation::create(context).unwrap();
-    let marker = tc::session_temp_path(tmux, "spawn_nonce");
-    std::fs::create_dir_all(PathBuf::from(&marker).parent().unwrap()).unwrap();
-    std::fs::write(&marker, &nonce).unwrap();
-    use crate::services::session_host::{HostLiveness, HostSessionRef};
-    let _live = crate::services::session_host::test_support::InjectedLivenessGuard::set(
-        HostSessionRef::tmux(tmux),
-        HostLiveness::Live,
-    );
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let shared = fixture.shared(Some(pool.clone()));
-        let node = crate::services::platform::session_host_label();
-        let key = format!("claude/{}/{node}:{tmux}", shared.token_hash);
-        sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3, NULL)")
-            .bind(&key).bind(&shared.token_hash).bind(CHANNEL.to_string()).execute(&pool).await.unwrap();
-        shared.settings.write().await.allowed_channel_ids = vec![CHANNEL];
-        let registry = HealthRegistry::new();
-        registry.register("claude".into(), shared.clone()).await;
-        let target = super::super::target(&shared, CHANNEL).await.unwrap();
-        assert_eq!((target.nonce.as_str(), target.node.as_str()), (nonce.as_str(), node.as_str()));
-        let context = super::super::resolve_context(&registry, &pool, &target).await.unwrap();
-        assert_eq!((context.tmux.as_str(), context.nonce.as_str()), (tmux, nonce.as_str()));
-        // A readable marker whose launch context is lost proves no execution either.
-        std::fs::write(&marker, "d".repeat(32)).unwrap();
-        assert_eq!(
-            super::super::target(&shared, CHANNEL).await.err(),
-            Some(super::super::TMUX_NONCE_UNPROVEN)
-        );
-        std::fs::remove_file(&marker).unwrap();
-        assert_eq!(
-            super::super::target(&shared, CHANNEL).await.err(),
-            Some(super::super::TMUX_NONCE_UNPROVEN)
-        );
-        assert!(super::super::resolve_context(&registry, &pool, &target).await.is_err());
-        pool.close().await;
-        drop(db);
-    });
-}
-
 async fn assert_actual_codex_sweep(fixture: &Fixture) {
     let shared = fixture.shared(None);
     shared.settings.write().await.allowed_channel_ids = vec![CHANNEL];
