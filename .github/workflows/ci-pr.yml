@@ -455,6 +455,7 @@ jobs:
               - 'src/services/discord/turn_end_summary_tests.rs'
               - 'src/services/discord/turn_finalizer.rs'
               - 'src/services/discord/turn_finalizer/**'
+              - 'src/services/discord/turn_lease.rs'
               - 'src/services/discord/turn_lease_tests.rs'
               - 'src/services/discord/turn_presence/activity.rs'
               - 'src/services/discord/turn_presence/activity/effort_restart.rs'

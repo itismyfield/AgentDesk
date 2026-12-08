@@ -103,7 +103,7 @@ fn observation(capture: Option<&str>, exit: bool) -> ControlFlow<bool> {
 
 /// S1, a restart proof's screen: the prompt marker, an empty composer, no modal and no live turn.
 /// A stale MCP auth banner is no veto: the pane already finished a turn on this source.
-pub(crate) fn restored_screen_idle(pane: &str) -> bool {
+pub fn restored_screen_idle(pane: &str) -> bool {
     let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(pane);
     let plain =
         crate::services::claude_tui::prompt_readiness::normalize_prompt_readiness_panel_in_capture(
@@ -118,7 +118,7 @@ pub(crate) fn restored_screen_idle(pane: &str) -> bool {
 
 /// A dialog open at the bottom of the pane, a permission prompt among them: a question, at least
 /// two numbered choices from `1.`, then its `Esc to cancel` footer with no composer below it.
-pub(crate) fn dialog_open(pane: &str) -> bool {
+pub fn dialog_open(pane: &str) -> bool {
     let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(pane);
     let lines: Vec<&str> = (plain.lines().map(str::trim))
         .filter(|line| !line.is_empty())
