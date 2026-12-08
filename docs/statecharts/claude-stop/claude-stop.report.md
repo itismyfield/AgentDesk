@@ -52,7 +52,7 @@ FirstRepair 최단 반례(첫 수리 리뷰의 P1 두 건):
 | UnreadFooterStops | 작업 시작(`esc to interrupt`) → 꼬리 읽기보다 길어짐 → 종료 기록이 화면보다 먼저 → `!stop` → Esc 안 보냄 | `unread, ended` |
 | UnreadNeedsFooter | 미판독 턴 종료(응답에 chrome 낱말) → 세션 메타데이터 기록 → `!stop` → Esc 보냄 | `unread, quoted words` |
 
-코드 재현 행은 `herdr_claude_stop_follows_a_live_screen_past_a_lagging_or_unread_transcript`와 `herdr_claude_stop_reads_a_tool_turn_past_trailing_session_metadata`(`finished tail`)에 있다. A는 같은 시험의 `returned tool, live` 행과 `claude_tui_stop_escapes_only_a_pane_showing_live_turn_chrome`의 `pre-generation` 행, B는 `unread, footer` 행이다. 실행 결과는 구현 레인 보고서에 있다.
+현재 대표 시험 `herdr_claude_stop_follows_a_live_screen_past_a_lagging_or_unread_transcript`에 A의 `returned tool, live`와 B의 `unread, footer` 행이 있다. `finished tail`과 `pre-generation`의 실행 결과는 당시 구현 레인 보고서에 있다.
 
 ## 모델 밖
 
