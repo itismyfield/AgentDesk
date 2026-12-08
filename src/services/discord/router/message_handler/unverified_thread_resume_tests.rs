@@ -83,8 +83,8 @@ fn write_history(root: &std::path::Path, channel: u64, history: &str) -> std::pa
     transcript
 }
 
-// Only a Claude turn headed for a gone pane in a reserved thread, whose stored session nothing
-// verified, is started fresh; it then carries recent messages and is no longer a refused resume.
+// Only a Claude turn headed for a gone pane or no live Herdr execution in a reserved thread, whose
+// stored session nothing verified, starts fresh; it then carries recent messages, unrefused.
 #[tokio::test]
 async fn unverified_thread_cold_resume_starts_fresh() {
     let cases = [
@@ -96,14 +96,16 @@ async fn unverified_thread_cold_resume_starts_fresh() {
         ("hook-verified session", Turn::History("verified")),
         ("session with a resume frontier", Turn::History("reserved")),
         ("unreadable binding history", Turn::History("unreadable")),
-        ("Herdr-hosted thread", Turn::Herdr),
+        ("Herdr-hosted thread with no live execution", Turn::Herdr),
         ("channel that is no reserved thread", Turn::NoThread),
     ];
     let root = crate::config::TestRuntimeRootGuard::new();
     p5::set_test_root(Some(root.path()));
     let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
     for (index, (name, turn)) in cases.into_iter().enumerate() {
-        let (fresh, id) = (matches!(turn, Turn::Reply), 8_372_200 + index as u64);
+        // A Herdr-hosted thread with no live Herdr execution cold-resumes as a gone pane does.
+        let fresh = matches!(turn, Turn::Reply | Turn::Herdr);
+        let id = 8_372_200 + index as u64;
         let (mut provider, mut pane, mut history) = (Claude, Some(DeadOrAbsent), "");
         let (child, herdr) = (!matches!(turn, Turn::NoThread), matches!(turn, Turn::Herdr));
         match turn {
