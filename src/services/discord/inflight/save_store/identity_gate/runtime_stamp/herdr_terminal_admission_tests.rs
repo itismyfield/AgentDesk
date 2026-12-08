@@ -547,6 +547,8 @@ async fn a_stop_delivered_before_any_reply_ends_the_turn_as_aborted() {
         (NativeTerminalKind::Aborted, 0, quiet.len() as u64)
     );
     assert_eq!(case.admit(frame).await, Some(NativeTerminalKind::Aborted));
+    let settled = crate::services::claude::herdr_unanswered_stop::settled_end;
+    assert_eq!(settled(&case.path), Some(quiet.len() as u64));
 
     let reply = claude(
         serde_json::json!({"type": "assistant", "message": {"role": "assistant",
@@ -568,4 +570,5 @@ async fn a_stop_delivered_before_any_reply_ends_the_turn_as_aborted() {
     let _ = state.unanswered_stop.set((0, answered.len() as u64));
     assert_eq!(case.admit(unanswered_frame(&case)).await, None);
     assert_eq!(case.durable_kind(), None);
+    assert_eq!(settled(&case.path), None);
 }

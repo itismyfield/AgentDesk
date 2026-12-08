@@ -130,3 +130,249 @@ pub fn normalized(text: &str) -> String {
     let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
     lines.join("\n").trim_matches('\n').to_owned()
 }
+
+/// Admitted unanswered stops by transcript: the file's (dev, ino) and the settled range's end.
+static SETTLED: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, ((u64, u64), u64)>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn settled_map()
+-> std::sync::MutexGuard<'static, std::collections::HashMap<std::path::PathBuf, ((u64, u64), u64)>>
+{
+    SETTLED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn file_identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
+}
+
+/// Admission took a stop that met its turn unanswered: that turn ended at `end` of file `file`.
+pub fn record_settled(path: &std::path::Path, file: (u64, u64), end: u64) {
+    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    settled_map().insert(key, (file, end));
+}
+
+/// The settled stop's end while the same file holds after it only records that start no turn;
+/// a prompt, reply or result after it ends the settlement for good.
+pub fn settled_end(path: &std::path::Path) -> Option<u64> {
+    let key = std::fs::canonicalize(path).ok()?;
+    let (file, end) = *settled_map().get(&key)?;
+    let quiet = (|| {
+        let mut opened = std::fs::File::open(&key).ok()?;
+        let meta = opened.metadata().ok()?;
+        if file_identity(&meta) != Some(file) || meta.len() < end {
+            return Some(false);
+        }
+        opened.seek(SeekFrom::Start(end)).ok()?;
+        let mut after = String::new();
+        opened.read_to_string(&mut after).ok()?;
+        let mut lines = after.split_inclusive('\n');
+        Some(lines.all(|line| line.ends_with('\n') && !starts_turn(line)))
+    })();
+    match quiet {
+        Some(true) => Some(end),
+        Some(false) => {
+            settled_map().remove(&key);
+            None
+        }
+        None => None,
+    }
+}
+
+/// A record after a settled stop that belongs to a turn; unparsable text counts as one.
+fn starts_turn(line: &str) -> bool {
+    if line.trim().is_empty() {
+        return false;
+    }
+    let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
+        return true;
+    };
+    let field = |key: &str| record.get(key).and_then(serde_json::Value::as_str);
+    match field("type") {
+        Some("user" | "assistant" | "result") => true,
+        Some("system") => field("subtype") == Some("scheduled_task_fire"),
+        _ => false,
+    }
+}
+
+/// A Claude transcript's turn state, read as idle while a settled stop is its last turn.
+pub fn turn_state_or(
+    path: &std::path::Path,
+    read: fn(&std::path::Path) -> crate::services::tui_turn_state::TuiTurnState,
+) -> crate::services::tui_turn_state::TuiTurnState {
+    match settled_end(path) {
+        Some(_) => crate::services::tui_turn_state::TuiTurnState::Idle,
+        None => read(path),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
+    };
+    use crate::services::claude::herdr_turn::composer::run_ready;
+    use crate::services::claude_tui::host_input::InputRun;
+    use crate::services::claude_tui::input::TuiInputAction;
+    use crate::services::session_host::herdr_socket_rig_tests::{
+        HerdrRig, KEY, NODE, PANE, SESSION,
+    };
+    use crate::services::session_host::{HerdrTarget, herdr_endpoints};
+    use crate::services::tui_turn_state::{
+        TuiTurnState, observe_claude_jsonl_running_turn_state, observe_claude_jsonl_turn_state,
+    };
+    use std::io::Write;
+
+    const NONCE: &str = "00112233445566778899aabbccddee81";
+
+    fn bound_target(rig: &HerdrRig, logical: &str) -> HerdrTarget {
+        let owner = HostedOwner {
+            provider: "claude".into(),
+            discord_token_hash: "hash".into(),
+            channel_id: "1".into(),
+            logical_key: logical.into(),
+            owner_node: NODE.into(),
+            runtime_root: "test".into(),
+        };
+        let record = HostedExecution {
+            schema: 1,
+            state: HostedState::Bound,
+            execution_nonce: NONCE.into(),
+            owner,
+            location: Some(HostedLocation {
+                host: "herdr".into(),
+                execution_node: NODE.into(),
+                endpoint_config_key: KEY.into(),
+                socket_addr: rig.socket().display().to_string(),
+                named_session: SESSION.into(),
+                pane_id: PANE.into(),
+            }),
+            expected: Some(rig.expected(NONCE)),
+            source_ref: SourceRef {
+                runtime_root: "test".into(),
+                channel: "1".into(),
+                provider: "claude".into(),
+                logical_key: logical.into(),
+                execution_nonce: NONCE.into(),
+                initial_source: None,
+                baseline_event_seq: None,
+            },
+        };
+        herdr_endpoints().target(&record).unwrap()
+    }
+
+    fn append(path: &std::path::Path, records: &[serde_json::Value]) {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        for record in records {
+            writeln!(file, "{record}").unwrap();
+        }
+    }
+
+    /// After a stop settled an unanswered turn, readiness and both turn-state readers see the
+    /// session idle, and the first and second inputs each go in through the composer wait.
+    #[test]
+    fn a_settled_unanswered_stop_lets_the_next_inputs_through() {
+        use serde_json::json;
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::set_agentdesk_root_for_test(root.path());
+        let rig = HerdrRig::start();
+        let _registry = rig.registry_on_this_thread();
+        let context = rig.context(NONCE);
+        rig.run_provider(&context, false);
+        let logical = "unanswered-stop-next-input";
+        std::fs::write(
+            crate::services::tmux_common::session_temp_path(logical, "host_kind"),
+            "herdr",
+        )
+        .unwrap();
+        let target = bound_target(&rig, logical);
+        let _admission = crate::services::herdr_admission::force_for_test(
+            crate::services::herdr_admission::Admission::new(
+                true,
+                Some(root.path().join("no-stop")),
+            ),
+        );
+        let wait = &crate::services::claude::herdr_turn::composer::READY_WAIT_FOR_TESTS;
+        wait.with(|budget| budget.set(Some(Duration::from_millis(500))));
+        let border = "─".repeat(52);
+        let empty = format!(
+            "\n\n{border}\n❯ \n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+        );
+        rig.answer(
+            "pane.read",
+            json!({"type":"pane_read", "read":{"pane_id":PANE, "source":"recent_unwrapped",
+                "text":empty, "revision":1, "truncated":false}}),
+        );
+        let plan = [
+            TuiInputAction::PasteBuffer("input".into()),
+            TuiInputAction::Enter,
+        ];
+        let path = root.path().join("unanswered-stop.jsonl");
+        crate::services::claude_tui::readiness::test_support::pre_source(logical, &path);
+        let reply = json!({"type":"assistant","message":{"content":"done"}});
+        let end = json!({"type":"system","subtype":"turn_duration"});
+        append(&path, &[reply.clone(), end.clone()]);
+        // The stopped turn's own input took the composer and left only its prompt behind.
+        assert_eq!(
+            run_ready(logical, &path, &target, &plan, None),
+            InputRun::Applied
+        );
+        let prompt = json!({"type":"user","message":{"role":"user","content":"[User: a] 멈춰"}});
+        append(
+            &path,
+            &[
+                prompt.clone(),
+                json!({"type":"system","subtype":"api_request"}),
+            ],
+        );
+        assert_eq!(
+            observe_claude_jsonl_turn_state(&path),
+            TuiTurnState::UserSubmitted
+        );
+
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(&path).unwrap();
+        record_settled(&path, (meta.dev(), meta.ino()), meta.len());
+        assert_eq!(observe_claude_jsonl_turn_state(&path), TuiTurnState::Idle);
+        assert_eq!(
+            observe_claude_jsonl_running_turn_state(&path),
+            TuiTurnState::Idle
+        );
+        assert!(crate::services::claude_tui::readiness::observe(logical, Some(&path)).is_some());
+        let sends = rig.sends().len();
+        assert_eq!(
+            run_ready(logical, &path, &target, &plan, None),
+            InputRun::Applied
+        );
+        assert_eq!(rig.sends().len(), sends + 2, "the first input goes in");
+
+        // Its prompt ends the settlement; its reply makes room for the second input.
+        append(&path, &[prompt]);
+        assert_eq!(settled_end(&path), None);
+        assert_eq!(
+            observe_claude_jsonl_turn_state(&path),
+            TuiTurnState::UserSubmitted
+        );
+        append(&path, &[reply, end]);
+        assert_eq!(
+            run_ready(logical, &path, &target, &plan, None),
+            InputRun::Applied
+        );
+        assert_eq!(rig.sends().len(), sends + 4, "the second input goes in");
+        wait.with(|budget| budget.set(None));
+    }
+}

@@ -114,8 +114,10 @@ impl HerdrFrame {
             {
                 return Err(self.refuse("file_identity", None, refused));
             }
-            let replayed = replay(&self.provider, &mut file, &start, meta.len(), actor)
-                .or_else(|| self.unanswered(&state, &mut file, &start, meta.len()));
+            let replayed = replay(&self.provider, &mut file, &start, meta.len(), actor);
+            let stopped = replayed.is_none();
+            let replayed =
+                replayed.or_else(|| self.unanswered(&state, &mut file, &start, meta.len()));
             let replayed = replayed.ok_or_else(|| self.refuse("replay_missing", None, refused))?;
             if replayed.start != self.source_start {
                 return Err(self.refuse("source_start", Some(&replayed), refused));
@@ -164,6 +166,13 @@ impl HerdrFrame {
             local.tui_terminal_kind = persisted.tui_terminal_kind;
             local.runtime_kind = persisted.runtime_kind;
             local.save_generation = persisted.save_generation;
+            if stopped {
+                crate::services::claude::herdr_unanswered_stop::record_settled(
+                    &source.path,
+                    self.file,
+                    self.end,
+                );
+            }
             Ok(self.kind)
         })
     }

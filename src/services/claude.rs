@@ -65,7 +65,6 @@ pub mod herdr_return;
 pub mod herdr_stop_restored;
 #[cfg(unix)]
 pub mod herdr_turn;
-#[cfg(unix)]
 pub mod herdr_unanswered_stop;
 pub mod host_gate;
 #[cfg(unix)]
