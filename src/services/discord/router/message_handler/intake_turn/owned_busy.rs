@@ -101,7 +101,7 @@ impl OwnerTurn {
         let Some(owner) = owner else {
             return Ok((None, true));
         };
-        if fresh || *provider != ProviderKind::Claude || !owner.origin.is_interactive_message() {
+        if fresh || *provider != ProviderKind::Claude {
             return Ok((Some(owner), true));
         }
         #[cfg(test)]

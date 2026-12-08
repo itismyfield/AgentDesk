@@ -454,7 +454,7 @@ async fn owner_injection_matrix_pg() {
         ]
         .into_iter()
         .flat_map(|source| ["idle", "busy"].map(|phase| format!("{source}:{phase}")))
-        .chain([String::from("decision:unread")]);
+        .chain(["decision:unread".into(), "routine:fresh".into()]);
         for case in cases {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", TEST, "--nocapture"])
@@ -481,7 +481,7 @@ async fn owner_injection_matrix_pg() {
     let pool = db.connect_and_migrate().await;
     let rig = IntakeRig::prepare(
         7_676_431,
-        phase == "busy",
+        matches!(phase, "busy" | "fresh"),
         ProviderKind::Claude,
         Some(pool.clone()),
         (false, false),
@@ -499,7 +499,11 @@ async fn owner_injection_matrix_pg() {
     .await
     .unwrap();
     discord::inflight::seed_session_row_keyed(&pool, &key, channel, None).await;
-    let initial = if phase == "busy" { BUSY } else { IDLE };
+    let initial = if matches!(phase, "busy" | "fresh") {
+        BUSY
+    } else {
+        IDLE
+    };
     fs::create_dir_all(rig.transcript.parent().unwrap()).unwrap();
     fs::write(&rig.transcript, initial).unwrap();
     fs::write(
@@ -507,6 +511,8 @@ async fn owner_injection_matrix_pg() {
         rig.transcript.as_os_str().as_encoded_bytes(),
     )
     .unwrap();
+    let fresh_label = (phase == "fresh").then_some("matrix-fresh");
+    let fresh_renderer = fresh_label.map(|label| new_launch_renderer(&rig, label));
 
     use discord::queue_io::input_owner::{admission, start};
     let turn = format!("discord:{channel}:1479671302387076431");
@@ -519,7 +525,8 @@ async fn owner_injection_matrix_pg() {
     } else {
         let metadata = match source {
             "imessage" => Some(json!({"human_input":{"origin_id":"owner-input-imessage"}})),
-            "routine" => Some(json!({"routine_id":"matrix","execution_strategy":"persistent"})),
+            "routine" => Some(json!({"routine_id":"matrix",
+                "execution_strategy":if fresh_label.is_some() { "fresh" } else { "persistent" }})),
             "decision" => {
                 use crate::db::decisions::{EventKind, test_support::insert_event};
                 let event = insert_event(
@@ -538,7 +545,7 @@ async fn owner_injection_matrix_pg() {
             source: Some(source),
             metadata,
             channel_hint: None,
-            label: None,
+            label: fresh_label,
             dm: Some(false),
         }
         .json(&turn);
@@ -598,15 +605,41 @@ async fn owner_injection_matrix_pg() {
         "{case}: {}",
         rig.trace.text()
     );
-    assert_eq!(events(&rig.renderer), ["paste", "Enter"], "{case}");
-    let pasted = fs::read_to_string(rig.renderer.join("body")).unwrap();
-    assert!(pasted.ends_with(PROMPT), "{case}: {pasted}");
+    let written = fresh_renderer.as_ref().unwrap_or(&rig.renderer);
+    assert_eq!(events(written), ["paste", "Enter"], "{case}");
+    let pasted = fs::read_to_string(written.join("body")).unwrap();
+    assert!(pasted.contains(PROMPT), "{case}: {pasted}");
+    if fresh_renderer.is_some() {
+        assert!(
+            events(&rig.renderer).is_empty(),
+            "{case}: the old pane received input"
+        );
+        let old = rig.renderer.file_name().unwrap().to_str().unwrap();
+        rig._tmux.tmux(&["has-session", "-t", &format!("={old}")]);
+    }
     let state = rig.state().await;
     assert_eq!(state["items"], json!([]), "{case}: {state}");
     assert_eq!(state["retained_inputs"], json!([]), "{case}: {state}");
     drop(rig);
     pool.close().await;
     db.drop().await;
+}
+
+fn new_launch_renderer(rig: &IntakeRig, label: &str) -> std::path::PathBuf {
+    let root = rig._tmux.root.path();
+    let name = ProviderKind::Claude.build_tmux_session_name(label);
+    let target = root.join(name);
+    fs::create_dir(&target).unwrap();
+    for file in ["before", "after", "empty", "stashed", "own", "mode"] {
+        fs::copy(rig.renderer.join(file), target.join(file)).unwrap();
+    }
+    let launch = format!(
+        "#!/bin/sh\nexec python3 '{}' '{}'\n",
+        root.join("idle-renderer.py").display(),
+        target.display()
+    );
+    fs::write(root.join("claude-fixture"), launch).unwrap();
+    target
 }
 
 /// The turn receipts that name `origin`, by outcome.

@@ -331,3 +331,16 @@ Code: this PR on main `4a13d1d32`. The early, late and watch reads share one Cod
 - Out of scope: a Discord input on a busy Codex pane (the #7676 F7 once-paste); `ev` is only on start channels, and that path is unchanged.
 - Out of scope: Codex turn mode; `ev` is only on legacy channels, as the native read runs only there for a channel's own pane.
 - Out of scope: a rollout with no start that no turn ever opens; the model gives the person one turn (`envLeft = 1`), so a pane that never starts one holds its start, as a read that never recovers does.
+
+## Immediate injection after session selection
+
+[InputImmediateInjection](InputImmediateInjection.tla) models admission to a usable target.
+It enumerates Discord, iMessage, HTTP, routine, Decision and handoff inputs with an idle or busy
+channel and an existing or fresh target. Session selection depends on the requested session.
+The same injection transition is enabled after selection in every case. The target stays fixed
+and receives one write. The earlier native-idle wait transitions above describe historical builds.
+
+The model assumes a usable target and an approved input. Host identity recovery, writer
+authorization, input custody, and native submission receipts are covered by their own models.
+TLC checked 72 distinct states with no violations of `RightSession`, `ReadyToInject`, or
+`Delivery`.

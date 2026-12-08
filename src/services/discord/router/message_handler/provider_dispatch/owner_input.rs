@@ -263,7 +263,7 @@ pub(in crate::services::discord) fn owner_drive(
             };
             let result = match handoff {
                 Err(error) => Err(error),
-                Ok(true) if !synthetic => {
+                Ok(true) => {
                     decision_drain::handoff(
                         pool.as_ref(),
                         &mailbox,
@@ -273,31 +273,11 @@ pub(in crate::services::discord) fn owner_drive(
                     )
                     .await
                 }
-                Ok(_) => {
-                    let mut cause = Screen::ActiveTurn;
-                    let active = match mailbox.has_active_turn().await {
-                        Ok(false) => {
-                            let hold = start_wait::durable_hold(&provider, channel);
-                            cause = hold.unwrap_or(cause);
-                            Ok(hold == Some(Screen::ActiveTurn) || (!synthetic && hold.is_some()))
-                        }
-                        active => active,
-                    };
-                    // An isolated routine has its own execution, even when the channel is busy.
-                    let active = match (active, origin, shared, kept.as_ref()) {
-                        (Ok(true), InputOrigin::Routine, Some(shared), Some(context)) => {
-                            let takes_channel =
-                                super::super::headless_turn::owner_start_takes_channel;
-                            Ok(takes_channel(shared, context).await)
-                        }
-                        (active, _, _, _) => active,
-                    };
+                Ok(false) => {
+                    let active =
+                        busy_turn::can_join(&mailbox, (&provider, channel), shared, kept.as_ref())
+                            .await;
                     match active {
-                        Ok(true) if cause == Screen::Unknown && origin == InputOrigin::Decision => {
-                            use held_watch::readiness::start_clock;
-                            start_clock(&mailbox, channel, &original, cause).await;
-                            Err(START_RECOVERY_PENDING.into())
-                        }
                         Ok(true) => {
                             let transition = runtime.as_ref().map(|shared| {
                                 shared
@@ -347,9 +327,7 @@ pub(in crate::services::discord) fn owner_drive(
             owned_busy::note_drive_result(channel, &result);
             let refusal = result.as_ref().err().map(String::as_str);
             let held_grant = grant.filter(|_| {
-                refusal.is_some_and(|error| {
-                    ingress::Hold::from_refusal(error).is_some()
-                })
+                refusal.is_some_and(|error| ingress::Hold::from_refusal(error).is_some())
             });
             let prefer_person = synthetic
                 && origin != InputOrigin::EffortContinue
@@ -588,12 +566,20 @@ pub(in crate::services::discord) struct OwnerTurn {
     refusal: std::sync::Arc<Mutex<Option<crate::services::turn_host::HerdrRefusal>>>,
 }
 
-/// Whether the start's session id names the pane it writes to, and whether its fresh or snapshot
-/// runtime-binding clear waits for that pane to read idle.
-#[derive(Clone, Copy, Default)]
+/// Whether the start's session id names its selected pane and whether that pane opens a new session.
+#[derive(Clone, Copy)]
 pub(in crate::services::discord) struct LateRead {
     own_pane: bool,
     clear_binding: bool,
+}
+
+impl Default for LateRead {
+    fn default() -> Self {
+        Self {
+            own_pane: true,
+            clear_binding: false,
+        }
+    }
 }
 
 impl OwnerTurn {
@@ -790,6 +776,9 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value) -> Wa
     use crate::services::discord::receipt_settle::settle_marked_row;
     use crate::services::discord::recovery_engine::{herdr_row_end, herdr_server_replaced};
     use crate::services::discord::turn_finalizer::native_prepare::boot_ready;
+    if !super::super::headless_turn::owner_start_takes_channel(shared, context).await {
+        return Wait::Go;
+    }
     if !boot_ready(shared, channel).await {
         // An earlier execution may exit without retiring or changing its native input's ledger.
         let shared = shared.clone();
@@ -803,12 +792,11 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value) -> Wa
         return Wait::Watch(Screen::Unknown, Box::new(read));
     }
     let (provider, id) = (&shared.provider, channel.get());
-    let mut hold = start_wait::durable_hold(provider, id);
-    if hold == Some(Screen::Unknown) && settle_marked_row(shared, provider, id).await {
-        // A concurrent successor keeps its own hold.
-        hold = start_wait::durable_hold(provider, id);
+    use crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest;
+    if holds_rest(provider, id) {
+        settle_marked_row(shared, provider, id).await;
     }
-    if hold == Some(Screen::Unknown) {
+    if holds_rest(provider, id) {
         start_wait::wake_after_row(shared, channel);
         herdr_server_replaced::demand(shared, id);
         herdr_row_end::request_row_end(shared, provider, channel, herdr_row_end::RowEndAsk::Input);
@@ -865,17 +853,11 @@ async fn start_idle(
     };
     let kept = kept.map_err(effect::unsent)?;
     preclaim_wait::before_claim(&shared, channel, &front).await?;
-    // A start waits unclaimed behind a turn it did not start; that turn's idle wakes the owner.
     let wait = match &kept {
-        // The greeting's permit, not a tmux pane read, decides when it may start.
         Some(context) if InputOrigin::from_context(Some(context)) == InputOrigin::RestartSeed => {
             Wait::Go
         }
-        Some(context) if !InputOrigin::from_context(Some(context)).is_interactive_message() => {
-            start_waits(&shared, channel, context).await
-        }
-        Some(_) => Wait::Go,
-        None => Wait::Go,
+        context => start_waits(&shared, channel, context.as_ref().unwrap_or(&Value::Null)).await,
     };
     start_wait::note_wait(
         wait.cause(),
@@ -1133,13 +1115,12 @@ pub(super) fn execute_owned(
         let live = matches!(turn.host, TurnHost::Tmux)
             && pane_liveness(session) == PaneLiveness::Live
             && !other_account(turn.provider.as_str(), session);
-        let native = turn
-            .session_id
-            .filter(|_| origin.is_interactive_message() || late.own_pane);
+        let existing = !late.clear_binding && !turn.force_fresh;
+        let native = turn.session_id.filter(|_| late.own_pane && existing);
         let running = match turn.provider {
-            ProviderKind::Claude if live => running_transcript(&turn, session, native)
+            ProviderKind::Claude if live && existing => running_transcript(&turn, session, native)
                 .map(|path| (path, native.map(str::to_owned))),
-            ProviderKind::Codex if !origin.is_interactive_message() && !late.clear_binding => {
+            ProviderKind::Codex if existing => {
                 busy_source::running_codex(turn.host, session, native, live)
             }
             _ => None,
@@ -1538,18 +1519,12 @@ fn run(
         target::Route::ClaudeBusy => (
             busy_inject::frame("discord", &r.author, &r.name, &nonce, turn.prompt),
             BusyClaude {
-                probe_guard: r
-                    .origin
-                    .is_person()
-                    .then(|| {
-                        owned_busy::watch_guard(
-                            turn.pool,
-                            turn.host,
-                            r.mailbox.clone(),
-                            front.as_ref().map(FrontClaim::front),
-                        )
-                    })
-                    .flatten(),
+                probe_guard: owned_busy::watch_guard(
+                    turn.pool,
+                    turn.host,
+                    r.mailbox.clone(),
+                    front.as_ref().map(FrontClaim::front),
+                ),
                 operation: match r.observation {
                     Some(observation) => Ok(observation.prepare_busy(
                         r.program,

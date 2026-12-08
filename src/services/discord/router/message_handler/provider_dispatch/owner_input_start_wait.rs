@@ -71,19 +71,6 @@ pub(super) async fn note_wait(
     .await;
 }
 
-/// The durable hold a start reads before any reserve: a prior process's Herdr row or an unread one
-/// is unproven (`Unknown`) and read first; any other row AgentDesk did not start is a turn's.
-pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> Option<Screen> {
-    use crate::services::discord::inflight::{TurnSource, load_inflight_state_read_only};
-    use crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest;
-    if holds_rest(provider, channel) {
-        return Some(Screen::Unknown);
-    }
-    load_inflight_state_read_only(provider, channel)
-        .is_some_and(|row| row.turn_source != TurnSource::Managed)
-        .then_some(Screen::ActiveTurn)
-}
-
 /// A removal (including an archive) re-runs normal admission, regardless of which recovery
 /// owner cleared the prior process's row.
 pub(super) fn wake_after_row(shared: &Shared, channel: ChannelId) {
@@ -109,28 +96,11 @@ pub(super) fn wake_after_row(shared: &Shared, channel: ChannelId) {
     });
 }
 
-/// Whether a start of `origin` runs under the channel's key; `None`: a routine's own context says.
-/// An effort continuation resumes the channel's own session.
-pub(super) fn keyed_to_channel(origin: super::InputOrigin) -> Option<bool> {
-    use super::InputOrigin::{EffortContinue, HttpStart, Routine};
-    match origin {
-        Routine => None,
-        origin => Some(origin.is_person() || origin == HttpStart || origin == EffortContinue),
-    }
-}
-
 /// A Herdr start under the channel's key reads its current execution; a watch never reuses an old
 /// host proof. An unclear read of a Bound execution asks the shared dead-Bound recovery.
 pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value) -> Observed {
     use crate::services::claude_tui::host_input::busy::BusyState;
-    let origin = super::InputOrigin::from_context(Some(context));
-    let channel_turn = match keyed_to_channel(origin) {
-        Some(keyed) => keyed,
-        None => {
-            super::super::super::headless_turn::owner_start_takes_channel(shared, context).await
-        }
-    };
-    if !channel_turn {
+    if !super::super::super::headless_turn::owner_start_takes_channel(shared, context).await {
         return Observed::Legacy;
     }
     let provider = &shared.provider;

@@ -895,6 +895,7 @@ input-single-path/InputNoticeSettlementAcceptanceGap.cfg	InputNoticeSettlement	-
 input-single-path/InputNoticeSettlementAfter.cfg	InputNoticeSettlement	-	-
 input-single-path/InputNoticeSettlementBefore.cfg	InputNoticeSettlement	-	OwnedEventuallyExcluded,AcceptedEventuallyEchoed
 input-single-path/InputNoticeSettlementBeforeKnown.cfg	InputNoticeSettlement	NoFalseExcludeDirect	-
+input-single-path/InputImmediateInjection.cfg	InputImmediateInjection	-	-
 input-single-path/InputOwnership.cfg	InputOwnership	HeldResumes,NoSilentLoss,NoSilentLossObserved	-
 input-single-path/InputOwnershipA2b.cfg	InputOwnership	-	-
 input-single-path/InputOwnershipA2bLive.cfg	InputOwnership	-	-

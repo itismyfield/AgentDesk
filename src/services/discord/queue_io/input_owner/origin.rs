@@ -30,11 +30,6 @@ impl InputOrigin {
         matches!(self, Self::Discord | Self::Imessage | Self::Decision)
     }
 
-    /// Messages enter through the interactive intake, including bridged iMessage.
-    pub fn is_interactive_message(self) -> bool {
-        matches!(self, Self::Discord | Self::Imessage)
-    }
-
     /// Old headless iMessage contexts and new ones follow the same person policy as the queue.
     pub fn from_context(context: Option<&serde_json::Value>) -> Self {
         if super::effort_continue::is_continuation(context) {
