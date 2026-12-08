@@ -10,6 +10,7 @@ pub mod action;
 /// SQLite users: this module is never instantiated when `pg_pool` is `None`,
 /// so there are zero side effects for non-PG deployments.
 pub mod agent_executor;
+pub(crate) mod check_window;
 pub mod discord_log;
 pub mod discord_port;
 pub mod execution_mode;

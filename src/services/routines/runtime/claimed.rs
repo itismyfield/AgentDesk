@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::routines::{run_diagnostics, trigger};
+use crate::services::routines::{check_window, run_diagnostics, trigger};
 
 pub async fn execute_claimed_script_run(
     store: &RoutineStore,
@@ -140,7 +140,7 @@ pub async fn execute_claimed_script_run(
         agent,
         checkpoint,
         trigger,
-        now: chrono::Utc::now(),
+        now: check_window::clock_override().unwrap_or_else(chrono::Utc::now),
         observations,
         automation_inventory,
         limits: ObservationLimits::default(),
