@@ -164,8 +164,14 @@ fn record_file(key: &std::path::Path) -> std::path::PathBuf {
     std::path::Path::new(&dir).join(format!("claude-unanswered-stop-{}.json", &digest[..32]))
 }
 
-fn store(key: &std::path::Path, (file, end): Settled) {
-    let body = serde_json::json!({"path": key, "dev": file.0, "ino": file.1, "end": end});
+/// Writes the settlement, or with `None` a record that no settlement stands.
+fn store(key: &std::path::Path, settled: Option<Settled>) {
+    let body = match settled {
+        Some((file, end)) => {
+            serde_json::json!({"path": key, "dev": file.0, "ino": file.1, "end": end})
+        }
+        None => serde_json::json!({"path": key, "cleared": true}),
+    };
     let record = record_file(key);
     let written = crate::domain::atomic_write::prepare(&record, &body.to_string())
         .and_then(|prepared| prepared.publish());
@@ -186,13 +192,13 @@ fn load(key: &std::path::Path) -> Option<Settled> {
 
 fn forget(key: &std::path::Path) {
     settled_map().remove(key);
-    let _ = std::fs::remove_file(record_file(key));
+    store(key, None);
 }
 
 /// Admission took a stop that met its turn unanswered: that turn ended at `end` of file `file`.
 pub fn record_settled(path: &std::path::Path, file: (u64, u64), end: u64) {
     let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    store(&key, (file, end));
+    store(&key, Some((file, end)));
     settled_map().insert(key, (file, end));
 }
 
