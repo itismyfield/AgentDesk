@@ -296,6 +296,81 @@ fn params_without_nonce(key: &str) -> HookSessionUpsert<'_> {
     value
 }
 
+async fn seed_conflicting_alias(pool: &PgPool, primary: &str) {
+    let foreign: i64 = sqlx::query_scalar("INSERT INTO sessions(session_key, provider, status) VALUES ('other:foreign', 'claude', 'idle') RETURNING id")
+        .fetch_one(pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(
+        "ALTER TABLE session_key_aliases DISABLE TRIGGER trg_session_key_aliases_locator_namespace",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO session_key_aliases(session_key, session_id) VALUES ($1, $2)")
+        .bind(primary)
+        .bind(foreign)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "ALTER TABLE session_key_aliases ENABLE TRIGGER trg_session_key_aliases_locator_namespace",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn native_completion_selector_borrows_one_connection_pg() {
+    use crate::db::session_transcripts::record_channel_clear_boundary;
+    use crate::logging::pg_census::test_access::{acquire_census, census_pool};
+    use rotation_selector::store_provider_selector_pg;
+    use tracing::instrument::WithSubscriber as _;
+
+    let (db, pool, old, new, snapshot) = setup().await;
+    promote(&pool, &snapshot, &new).await.unwrap();
+    let measured = census_pool(&db.database_url, 1).await;
+    let started = sqlx::query_scalar("SELECT NOW()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let (dispatch, acquires) = acquire_census();
+    let store = async |locator: &str, session: &str| {
+        store_provider_selector_pg(&measured, locator, session, CHANNEL, started)
+            .with_subscriber(dispatch.clone())
+            .await
+    };
+    assert!(store(&old, "completed-run").await.unwrap());
+    let successful_acquires = acquires("unscoped");
+    let stored: (String, String) = sqlx::query_as(
+        "SELECT claude_session_id, raw_provider_session_id FROM sessions WHERE id = $1",
+    )
+    .bind(snapshot.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, ("completed-run".into(), "completed-run".into()));
+
+    record_channel_clear_boundary(Some(&pool), CHANNEL)
+        .await
+        .unwrap();
+    let before_clear_retry = state(&pool).await;
+    assert!(!store(&old, "stale-run").await.unwrap());
+    assert_eq!(state(&pool).await, before_clear_retry);
+
+    seed_conflicting_alias(&pool, &new).await;
+    let before_conflict = state(&pool).await;
+    let error = store(&new, "conflicting-run").await.unwrap_err();
+    assert!(error.contains("EvidenceDivergence"), "{error}");
+    assert_eq!(state(&pool).await, before_conflict);
+
+    measured.close().await;
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(successful_acquires, 1, "selector store pool acquisitions");
+}
+
 #[tokio::test]
 async fn key_promotion_conflicts_roll_back_every_column_and_alias_pg() {
     let (db, pool, old, new, snapshot) = setup().await;
@@ -336,26 +411,7 @@ async fn key_promotion_conflicts_roll_back_every_column_and_alias_pg() {
     );
     assert_eq!(state(&pool).await, before);
     // Corrupt legacy alias evidence is refused too, without repairing or deleting it.
-    let foreign: i64 = sqlx::query_scalar("INSERT INTO sessions(session_key, provider, status) VALUES ('other:foreign', 'claude', 'idle') RETURNING id")
-        .fetch_one(&pool).await.unwrap();
-    sqlx::query(
-        "ALTER TABLE session_key_aliases DISABLE TRIGGER trg_session_key_aliases_locator_namespace",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO session_key_aliases(session_key, session_id) VALUES ($1, $2)")
-        .bind(&old)
-        .bind(foreign)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "ALTER TABLE session_key_aliases ENABLE TRIGGER trg_session_key_aliases_locator_namespace",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    seed_conflicting_alias(&pool, &old).await;
     let before = state(&pool).await;
     assert!(promote(&pool, &snapshot, &new).await.is_err());
     assert_eq!(state(&pool).await, before);
