@@ -7,6 +7,11 @@ const DISCORD_CONTENT_HARD_CAP_UNITS: usize = crate::domain::message_split::DISC
 const DISCORD_CONTENT_LIMIT_ERROR: &str =
     "Invalid Form Body (content: BASE_TYPE_MAX_LENGTH Must be 2000 or fewer in length)";
 
+pub fn is_unknown_message(error: &serenity::Error) -> bool {
+    matches!(error, serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
+        if response.status_code.as_u16() == 404 && response.error.code == 10008)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(in crate::services::discord) enum RequiredReferenceSendError {
     #[error("Discord rejected the required message reference: {0}")]
