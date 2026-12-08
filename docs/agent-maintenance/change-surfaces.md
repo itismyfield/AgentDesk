@@ -2487,6 +2487,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/router/message_handler/intake_turn.rs`
 - `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs`
 - `src/services/discord/standby_relay.rs`
+- `src/services/discord/status_panel_orphan_store.rs`
 - `src/services/discord/tmux_watcher.rs`
 - `src/services/discord/tui_prompt_relay/rehydration.rs`
 - `src/services/discord/turn_bridge/completion_postlude.rs`
@@ -2497,6 +2498,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/dispatches/discord_delivery/orchestration.rs`
 - `src/services/dispatches/outbox_route.rs`
 - `src/services/engine_runtime/mod.rs`
+- `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`
 - `src/services/platform/tmux.rs`

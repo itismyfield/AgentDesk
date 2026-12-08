@@ -82,6 +82,7 @@ impl HostedObservation {
         let raw = Some(serde_json::to_value(&record).expect("fixture serializes"));
         Self {
             session_id: 0,
+            session_key: None,
             raw,
             record: HostedRecord::Known(record),
             status: None,

@@ -215,7 +215,7 @@ features:
   needs_live: true
   test_names:
   - src/services/discord/turn_bridge/tmux_runtime/native_stop_contract_tests.rs::preserve_stop_failed_command_notice_once_and_reader_continues
-  - src/services/discord/turn_bridge/tmux_runtime/herdr_http_cancel_tests.rs::herdr_http_cancel_stops_a_live_turn_and_completes_nothing_pg
+  - src/services/discord/router/message_handler/provider_dispatch_codex_herdr_http_cancel_tests.rs::a_non_forced_http_cancel_settles_a_live_turn_on_its_own_abort_pg
   applicable:
   - host: tmux
     provider: claude

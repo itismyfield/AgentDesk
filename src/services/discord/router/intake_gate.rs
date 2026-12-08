@@ -20,13 +20,12 @@ mod reply_context;
 pub(super) mod stale_turn;
 
 pub(in crate::services::discord) use gate::{
-    should_process_turn_message, should_skip_human_slash_message,
+    TurnBotIds, TurnMessageRejection, turn_message_rejection,
 };
 
 use gate::{
-    bot_author_allowed_for_live_intake, live_sender_excluded_from_human_preservation,
-    should_admit_turn_message, should_merge_consecutive_messages,
-    should_skip_for_missing_required_mention, should_skip_self_authored_turn_message,
+    live_sender_excluded_from_human_preservation, should_admit_turn_message,
+    should_merge_consecutive_messages, should_skip_for_missing_required_mention,
     should_start_attachment_only_turn, strip_leading_bot_mention,
 };
 pub(in crate::services::discord::router) use queue_effects::should_schedule_post_enqueue_idle_drain;
@@ -165,6 +164,10 @@ pub(in crate::services::discord) async fn handle_event(
             }
         }
         serenity::FullEvent::Message { new_message } => {
+            #[cfg(unix)]
+            if super::super::subagent_card::is_output_thread(new_message.channel_id) {
+                return Ok(());
+            }
             // ── Universal message-ID dedup ─────────────────────────────
             // Guards against the same Discord message being processed twice,
             // which can happen when thread messages are delivered as both a
@@ -175,7 +178,7 @@ pub(in crate::services::discord) async fn handle_event(
             // context over the parent context.  If a parent-channel event
             // was processed first, a subsequent thread event for the same
             // message_id is allowed through (and the parent turn will have
-            // already been filtered by should_process_turn_message or the
+            // already been filtered by the Discord message gate or the
             // dispatch-thread guard).
             {
                 const MSG_DEDUP_TTL: std::time::Duration = std::time::Duration::from_secs(60);
@@ -246,7 +249,7 @@ pub(in crate::services::discord) async fn handle_event(
                 // — same response sent twice, dispatch automation steps
                 // re-executed, etc. The first arrival can sneak through
                 // the parent path because regular text passes
-                // `should_process_turn_message` (`Regular|InlineReply`)
+                // the Discord message gate (`Regular|InlineReply`)
                 // and the dispatch-thread guard only fires for
                 // `is_allowed_bot`. We trust the mailbox as the source
                 // of truth.
@@ -313,29 +316,7 @@ pub(in crate::services::discord) async fn handle_event(
                 }
             }
 
-            if !should_process_turn_message(new_message.kind) {
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::info!(
-                    "  [{ts}] ⏭ MSG-KIND: skipping {:?} message {} in channel {}",
-                    new_message.kind,
-                    new_message.id,
-                    new_message.channel_id
-                );
-                return Ok(());
-            }
-
             let current_bot_id = ctx.cache.current_user().id;
-            if should_skip_self_authored_turn_message(new_message.author.id, current_bot_id) {
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::info!(
-                    "  [{ts}] ⏭ SELF-AUTHORED: skipping message {} in channel {} authored by current bot",
-                    new_message.id,
-                    new_message.channel_id
-                );
-                return Ok(());
-            }
-            crate::logging::intake_stage::mark(new_message.id.get(), "intake", None);
-
             let (announce_resolution, notify_resolution) = if let Some(registry) =
                 crate::services::discord::health::registry_for(&data.shared)
             {
@@ -358,54 +339,36 @@ pub(in crate::services::discord) async fn handle_event(
                 )
             };
             let announce_bot_id = announce_resolution.user_id();
+            let settings_snapshot = { data.shared.settings.read().await.clone() };
+            let bot_ids = TurnBotIds {
+                allowed: &settings_snapshot.allowed_bot_ids,
+                announce: announce_bot_id,
+                notify: notify_resolution.user_id(),
+            };
+            let is_allowed_bot_sender = bot_ids.is_known_sender(new_message.author.id.get());
+            if let Some(reason) = turn_message_rejection(
+                new_message,
+                Some(current_bot_id.get()),
+                data.shared.known_slash_commands.get(),
+                bot_ids,
+            ) {
+                tracing::info!(
+                    ?reason,
+                    message_id = new_message.id.get(),
+                    channel_id = new_message.channel_id.get(),
+                    "skipping Discord message before turn intake"
+                );
+                return Ok(());
+            }
+            crate::logging::intake_stage::mark(new_message.id.get(), "intake", None);
 
             // Ignore bot messages, unless they are allowed bot traffic or the
             // announce bot used by agent handoffs. Some utility bot deliveries
             // are identified by explicit author ID even when Discord does not
             // mark the sender as `bot`, so a second text-level gate runs later
             // once we have the full message content.
-            if new_message.author.bot {
-                let allowed = {
-                    let settings = data.shared.settings.read().await;
-                    bot_author_allowed_for_live_intake(
-                        &settings.allowed_bot_ids,
-                        announce_bot_id,
-                        new_message.author.id.get(),
-                    )
-                };
-                if !allowed {
-                    return Ok(());
-                }
-            }
-
-            // Registered slash commands are handled by poise interactions.
-            // Unknown `/...` text should fall through to the AI provider.
-            if should_skip_human_slash_message(
-                new_message.author.bot,
-                &new_message.content,
-                data.shared.known_slash_commands.get(),
-            ) {
-                tracing::info!(
-                    message_id = new_message.id.get(),
-                    channel_id = new_message.channel_id.get(),
-                    "HUMAN-SLASH: skipping registered slash command text"
-                );
+            if new_message.author.bot && !is_allowed_bot_sender {
                 return Ok(());
-            }
-
-            // Ignore messages that mention other (human) users — not directed at
-            // this bot.  Bot mentions are excluded because Discord auto-adds the
-            // replied-to author to the mentions array for InlineReply messages;
-            // filtering on those would silently drop legitimate replies to
-            // announce/notify/codex bot messages.
-            if !new_message.mentions.is_empty() {
-                let mentions_other_humans = new_message
-                    .mentions
-                    .iter()
-                    .any(|u| u.id != current_bot_id && !u.bot);
-                if mentions_other_humans {
-                    return Ok(());
-                }
             }
 
             let user_id = new_message.author.id;
@@ -416,7 +379,6 @@ pub(in crate::services::discord) async fn handle_event(
                 .await
                 .map(|(parent_id, _)| parent_id)
                 .unwrap_or(channel_id);
-            let settings_snapshot = { data.shared.settings.read().await.clone() };
             if validate_live_channel_routing_with_dm_hint(
                 ctx,
                 &data.provider,
@@ -507,11 +469,6 @@ pub(in crate::services::discord) async fn handle_event(
                 );
             let text = sanitized_text.trim();
 
-            let is_allowed_bot_sender = bot_author_allowed_for_live_intake(
-                &settings_snapshot.allowed_bot_ids,
-                announce_bot_id,
-                user_id.get(),
-            );
             if is_allowed_bot_sender
                 && !should_admit_turn_message(
                     &settings_snapshot.allowed_bot_ids,

@@ -9,6 +9,7 @@ pub(super) fn spawn_claude_idle_transcript_relay(shared: Arc<SharedData>) {
     if CLAUDE_IDLE_TRANSCRIPT_RELAY_STARTED.swap(true, Ordering::AcqRel) {
         return;
     }
+    super::super::subagent_card::start_observing();
     #[cfg(test)]
     RELAY_SPAWNS.fetch_add(1, Ordering::AcqRel);
     super::super::task_supervisor::spawn_observed(

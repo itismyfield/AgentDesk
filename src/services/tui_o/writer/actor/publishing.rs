@@ -210,11 +210,15 @@ where
                 actor.writer.stop(alarm);
             }
             actor.replay_deferred = actor.verified.is_none() && actor.sources.replayed.deferred;
-            phase.finish(if actor.writer.is_stopped() {
-                "stopped"
-            } else {
-                "ok"
-            });
+            phase.finish_resume(
+                if actor.writer.is_stopped() {
+                    "stopped"
+                } else {
+                    "ok"
+                },
+                actor.writer.store().ledger(),
+                &actor.deriver,
+            );
             sources_resumed = true;
             if !actor.writer.is_stopped() {
                 actor.boot_previous_nonce = None;

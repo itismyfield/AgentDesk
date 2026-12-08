@@ -2367,7 +2367,7 @@ async fn native_8148_merge_real_custody_refuses_clear_before_and_after_v2_adopti
             .open(history_path.with_extension("lock"))
             .unwrap();
         if !read_only {
-            lock.lock().unwrap();
+            lock.try_lock().expect("fixture must own the history lock");
         }
         let signal = crate::services::turn_orchestrator::ChannelMailboxRegistry::default()
             .turn_finished(key.channel_id);
@@ -2389,6 +2389,12 @@ async fn native_8148_merge_real_custody_refuses_clear_before_and_after_v2_adopti
             }]
         );
         assert!(refused.removed_token.is_none());
+        assert!(
+            await_within(shared.turn_finalizer.native_scope(key, &actor), WAIT_CAP)
+                .await
+                .unwrap(),
+            "the finalizer must answer while the fixture still holds the history lock"
+        );
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(std::fs::read(&history_path).unwrap(), history_before);
         assert!(signal.wait().now_or_never().is_none());

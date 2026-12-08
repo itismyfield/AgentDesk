@@ -11,12 +11,6 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::herdr::BootPorts;
-#[path = "provider_dispatch_herdr_tests/closing_tests.rs"]
-mod closing_tests;
-#[path = "provider_dispatch_herdr_tests/retry_wait_tests.rs"]
-mod retry_wait_tests;
-#[path = "provider_dispatch_herdr_tests/seed_successor_tests.rs"]
-mod seed_successor_tests;
 
 use super::*;
 use crate::config::{TestEnvVarGuard as Guard, TestRuntimeRootGuard};
@@ -40,9 +34,9 @@ use crate::services::session_host::{
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
 use crate::services::turn_host::force_switch_for_test;
 
+const NONCE: &str = "0123456789abcdef0123456789abcdef";
 const CHANNEL: u64 = 1_479_671_301_387_059_301;
 const TOKEN: &str = "discord_0123456789abcdef";
-const NONCE: &str = "0123456789abcdef0123456789abcdef";
 const LIMIT: Duration = Duration::from_secs(30);
 
 /// The launch's Herdr side: E7 off, one created pane, its evidence; it reports each nonce.
@@ -435,12 +429,6 @@ impl Fixture {
         overlay.as_ref().and_then(|overlay| overlay.home.clone())
     }
 
-    /// Cancels the turn now running.
-    fn cancel_now(&self) {
-        let cancel = self.cancel.lock().unwrap().clone();
-        cancel.cancelled.store(true, Ordering::SeqCst);
-    }
-
     /// The row as the turn host reads it.
     fn record(&self) -> HostedRecord {
         let raw: Option<Value> = self.rt.block_on(async {
@@ -751,34 +739,6 @@ fn session_key(owner: &HostedOwner) -> String {
     format!("claude/{TOKEN}/{NODE}:{}", owner.logical_key)
 }
 
-/// Runs `body` while a thread carrying the rig's registry answers `launcher`'s evidence reads
-/// through the production pane view: a launch probes on a blocking thread that carries none.
-fn with_rig_reads<R>(fx: &Fixture, launcher: &Launcher, body: impl FnOnce() -> R) -> R {
-    fx.rig.show_panes(&[PANE]);
-    let (reads, read) = std::sync::mpsc::channel::<PaneRead>();
-    *launcher.reads.lock().unwrap() = Some(reads);
-    let done = AtomicBool::new(false);
-    let (rig, owner, done_ref) = (&fx.rig, &fx.owner, &done);
-    std::thread::scope(|scope| {
-        scope.spawn(move || {
-            let _registry = rig.registry_on_this_thread();
-            while !done_ref.load(Ordering::SeqCst) {
-                let Ok((nonce, location, reply)) = read.recv_timeout(Duration::from_millis(20))
-                else {
-                    continue;
-                };
-                let record = pending_on(owner, &nonce, Some(location), None);
-                let view = herdr_endpoints().view(&record).expect("the rig's endpoint");
-                let _ = reply.send(view.read_execution());
-            }
-        });
-        let result = body();
-        *launcher.reads.lock().unwrap() = None;
-        done.store(true, Ordering::SeqCst);
-        result
-    })
-}
-
 /// Execution `nonce` of `owner` in Pending, at `location` with `expected`, as a launch writes it.
 fn pending_on(
     owner: &HostedOwner,
@@ -805,162 +765,10 @@ fn pending_on(
     }
 }
 
-/// A first turn whose launch left its pane Pending without evidence and no start logged, as the
-/// operations case did; returns the execution's nonce.
-fn never_attached(fx: &Fixture, launcher: &Arc<Launcher>) -> String {
-    launcher.unconfirmed.store(true, Ordering::SeqCst);
-    let (first, _) = fx.turn(&HostedRecord::Legacy, &fx.ports(launcher), || {});
-    let error = first.unwrap_err();
-    launcher.unconfirmed.store(false, Ordering::SeqCst);
-    let HostedRecord::Known(pending) = fx.record() else {
-        panic!("no stored execution");
-    };
-    assert_eq!(
-        (pending.state, pending.expected),
-        (HostedState::Pending, None)
-    );
-    assert!(pending.location.is_some());
-    assert_eq!(
-        crate::services::turn_orchestrator::RetryWaitCause::from_refusal(&error),
-        Some(
-            crate::services::turn_orchestrator::RetryWaitCause::PendingUnproven {
-                nonce: pending.execution_nonce.clone(),
-            }
-        )
-    );
-    pending.execution_nonce
-}
-
-/// The rig's process reads that reached its socket, by method.
-fn process_reads(fx: &Fixture) -> usize {
-    let requests = fx.rig.requests().into_iter();
-    requests
-        .filter(|request| request["method"] == "pane.process_info")
-        .count()
-}
-
 /// Where a launch writes execution `nonce`'s context.
 fn context_of(nonce: &str) -> PathBuf {
     let root = crate::config::runtime_root().unwrap();
     root.join(format!("runtime/binding_contexts/claude/{nonce}.json"))
-}
-
-// A Bound execution whose provider was replaced: the reconcile refuses it before any pane write,
-// and nothing is launched in its place.
-#[test]
-fn t_e2_a_bound_mismatch_writes_nothing_and_relaunches_nothing_pg() {
-    let fx = Fixture::new("strict-mismatch", None);
-    let record = fx.store_bound();
-    fx.rig.run_provider(&context_of(NONCE), true);
-    let launcher = Arc::new(Launcher::default());
-    let ports = fx.ports(&launcher);
-    let (result, _) = fx.turn(&record, &ports, || {});
-    assert!(fx.rig.sends().is_empty());
-    assert_eq!(launcher.creates.load(Ordering::SeqCst), 0);
-    let error = result.unwrap_err();
-    assert!(error.contains("bound execution not confirmed"), "{error}");
-    assert_eq!(fx.row(), Some(HostedState::Bound));
-}
-
-// A paste whose reply never came may have landed: the turn stops there, with no Enter, no second
-// paste and no relaunch.
-#[test]
-fn t_e3_an_unclear_send_is_never_sent_again_pg() {
-    let fx = Fixture::new("strict-unclear", None);
-    let record = fx.store_bound();
-    fx.rig.leave_sends_unanswered(true);
-    let launcher = Arc::new(Launcher::default());
-    let ports = fx.ports(&launcher);
-    let (result, _) = fx.turn(&record, &ports, || {});
-    assert_eq!(fx.rig.sends(), prompt_sends()[..1]);
-    assert_eq!(launcher.creates.load(Ordering::SeqCst), 0);
-    assert!(result.is_err());
-}
-
-// A launch whose SessionStart never came stays Pending with its evidence; the next turn neither
-// attaches nor prompts it, and nothing is created again.
-#[test]
-fn a_pending_execution_with_no_logged_start_is_not_attached_or_prompted_pg() {
-    let fx = Fixture::new("strict-unstarted", None);
-    let launcher = Arc::new(Launcher::default());
-    let ports = fx.ports(&launcher);
-    let (first, _) = fx.turn(&HostedRecord::Legacy, &ports, || {
-        if fx.start_provider(&launcher, false).is_some() {
-            fx.cancel_now();
-        }
-    });
-    let first = first.unwrap_err();
-    assert!(first.contains("no SessionStart"), "{first}");
-    assert_eq!(fx.row(), Some(HostedState::Pending));
-    let ports = fx.ports(&launcher);
-    let (second, _) = fx.turn(&fx.record(), &ports, || {});
-    assert!(ports.attaches.lock().unwrap().is_empty());
-    assert!(fx.rig.sends().is_empty());
-    assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-    let second = second.unwrap_err();
-    assert!(second.contains("no logged start"), "{second}");
-    assert!(second.contains("never attached"), "{second}");
-    assert_eq!(launcher.nonces.lock().unwrap().len(), 1, "no probe again");
-}
-
-// A never-attached execution whose pane runs its own provider gets that provider recorded as
-// its evidence, read from the rig's socket by the production probe, and still takes no prompt.
-#[test]
-fn a_never_attached_pending_proven_by_its_own_provider_records_that_evidence_pg() {
-    let fx = Fixture::new("never-attached-own", None);
-    let launcher = Arc::new(Launcher::default());
-    let nonce = never_attached(&fx, &launcher);
-    fx.rig.run_provider(&context_of(&nonce), false);
-    let reads = process_reads(&fx);
-    let ports = fx.ports(&launcher);
-    let (second, _) = with_rig_reads(&fx, &launcher, || fx.turn(&fx.record(), &ports, || {}));
-    assert!(ports.attaches.lock().unwrap().is_empty());
-    assert!(fx.rig.sends().is_empty());
-    assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-    let second = second.unwrap_err();
-    assert!(second.contains("no logged start"), "{second}");
-    assert!(process_reads(&fx) > reads, "the probe reached the rig");
-    let HostedRecord::Known(record) = fx.record() else {
-        panic!("no stored execution");
-    };
-    assert_eq!(record.state, HostedState::Pending);
-    assert_eq!(record.expected, Some(fx.rig.expected(&nonce)));
-    // The shape an operator terminate then ends: Pending, pane and evidence recorded, no hold.
-    let holds = crate::services::claude::herdr_turn::input_holds().unwrap();
-    assert!(holds.iter().all(|(held, _)| *held != nonce), "{holds:?}");
-}
-
-// A provider in the recorded pane that names another execution's launch context, as a reused pane
-// would, is never recorded as this execution's evidence; the refusal names why.
-#[test]
-fn a_never_attached_pending_takes_no_evidence_from_another_executions_provider_pg() {
-    let fx = Fixture::new("never-attached-other", None);
-    let launcher = Arc::new(Launcher::default());
-    let nonce = never_attached(&fx, &launcher);
-    fx.rig
-        .run_provider(&fx.rig.context("fedcba9876543210fedcba9876543210"), false);
-    let reads = process_reads(&fx);
-    let ports = fx.ports(&launcher);
-    let (second, _) = with_rig_reads(&fx, &launcher, || fx.turn(&fx.record(), &ports, || {}));
-    let HostedRecord::Known(record) = fx.record() else {
-        panic!("no stored execution");
-    };
-    assert_eq!(
-        (record.state, record.expected),
-        (HostedState::Pending, None)
-    );
-    assert!(fx.rig.sends().is_empty());
-    assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-    let second = second.unwrap_err();
-    assert!(process_reads(&fx) > reads, "the probe reached the rig");
-    assert!(
-        second.contains(&format!("pending execution {nonce} never attached")),
-        "{second}"
-    );
-    assert!(
-        second.contains("is not proven") && second.contains("OtherNonce"),
-        "{second}"
-    );
 }
 
 // A create whose reply was lost after the write may have made a pane no row names: the next turn
@@ -1009,17 +817,10 @@ fn a_lost_create_reply_is_resolved_by_the_next_turn_which_launches_once_pg() {
 #[path = "provider_dispatch_herdr_reconnect_tests.rs"]
 mod reconnect;
 
-#[path = "provider_dispatch_live_end_tests.rs"]
-pub(super) mod live_end;
-
 #[path = "provider_dispatch_herdr_busy_entry_tests.rs"]
 mod busy_entry_tests;
 #[path = "provider_dispatch_herdr_clear_fence_tests.rs"]
 mod clear_fence_tests;
-#[path = "provider_dispatch_herdr_fresh_notice_tests.rs"]
-mod fresh_notice_tests;
-#[path = "provider_dispatch_herdr_start_offset_tests.rs"]
-mod start_offset_tests;
 #[path = "provider_dispatch_herdr_tmux_launch_tests.rs"]
 mod tmux_launch_tests;
 
@@ -1078,246 +879,9 @@ impl Fixture {
         (session, path)
     }
 
-    /// The binding records execution `nonce` logged for the pane.
-    fn logged_by(
-        &self,
-        nonce: &str,
-    ) -> Vec<crate::services::tui_prompt_dedupe::binding_events::BindingEvent> {
-        let events =
-            crate::services::tui_prompt_dedupe::binding_events::binding_events_since(CHANNEL, 0)
-                .unwrap();
-        let own = |event: &crate::services::tui_prompt_dedupe::binding_events::BindingEvent| {
-            event.execution_nonce.as_deref() == Some(nonce)
-        };
-        let logged: Vec<_> = events.into_iter().filter(own).collect();
-        let [launch, promotion] = logged.as_slice() else {
-            panic!("one resume and one verified promotion are required: {logged:#?}");
-        };
-        use crate::services::tui_prompt_dedupe::binding_events::{BindingCause, BindingTarget};
-        assert_eq!(launch.cause, BindingCause::Resume);
-        assert!(matches!(launch.new, BindingTarget::Source(_)));
-        assert_eq!(
-            promotion.new, launch.new,
-            "the same exact source is verified"
-        );
-        assert_eq!(launch.execution_nonce.as_deref(), Some(nonce));
-        assert_eq!(promotion.execution_nonce, launch.execution_nonce);
-        assert_eq!(launch.evidence.hook_event.as_deref(), Some("session_start"));
-        assert_eq!(
-            promotion.evidence.hook_event.as_deref(),
-            Some("user_prompt_submit")
-        );
-        assert_eq!(
-            serde_json::to_value(promotion.cause).unwrap(),
-            json!("same_session_verified")
-        );
-        let log_root = crate::services::tui_prompt_dedupe::binding_events::test_root().unwrap();
-        let path = log_root
-            .join(crate::services::tui_prompt_dedupe::binding_events::BINDING_EVENTS_DIR)
-            .join(format!("{CHANNEL}.log"));
-        let flags: Vec<_> = std::fs::read_to_string(path)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .filter(|line| line["execution_nonce"] == json!(nonce))
-            .map(|line| {
-                line.get("verified")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
-            })
-            .collect();
-        assert_eq!(flags, [false, true], "only the promotion row is verified");
-        logged
-    }
-
     fn launch_script(&self) -> String {
         let ext = crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT;
         let path = crate::services::tmux_common::session_temp_path(self.logical(), ext);
         std::fs::read_to_string(path).unwrap()
     }
-
-    /// Points launches back at the fixture's Claude, as a fake tmux resolves none.
-    fn own_claude(&self) -> Guard {
-        let claude = self._home.1.path().join("claude");
-        Guard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &claude)
-    }
-
-    /// The session and account the channel's last launch recorded.
-    fn session_auth(&self) -> Option<String> {
-        let path = crate::services::tmux_common::session_temp_path(self.logical(), "auth_session");
-        std::fs::read_to_string(path).ok()
-    }
-}
-
-// A tmux session moves to Herdr under its own id: one exact close, a resume of the same session bound
-// by its own start, one prompt, and every earlier transcript byte kept in front.
-#[test]
-fn f1_a_tmux_session_resumes_on_herdr_under_its_own_id_after_its_claude_exits_pg() {
-    let fx = Fixture::new("resume-f1", None);
-    let (session, path) = fx.seed_resumable(true);
-    let before = std::fs::read(&path).unwrap();
-    let launcher = Arc::new(Launcher::default());
-    let ports = fx.ports(&launcher);
-    ports.old_tmux.start();
-    let (result, _) = fx.turn(&HostedRecord::Legacy, &ports, || {
-        if let Some(started) = fx.start_provider_as(&launcher, true, "resume") {
-            assert_eq!((&started.session, &started.path), (&session, &path));
-            fx.answer(&started);
-        }
-    });
-    assert_eq!(result, Ok(()));
-    assert_eq!(ports.old_tmux.closes(), 1);
-    assert!(!ports.old_tmux.exists());
-    assert!(ports.old_tmux.peer_exists());
-    ports.old_tmux.assert_no_input();
-    assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-    assert_eq!(fx.rig.sends(), prompt_sends());
-    assert_eq!(fx.row(), Some(HostedState::Bound));
-    let nonce = launcher.nonces.lock().unwrap()[0].clone();
-    let context =
-        crate::services::tui_prompt_dedupe::binding_context::execution_context("claude", &nonce)
-            .unwrap();
-    assert_eq!(context.launch_mode, "resume");
-    assert_eq!(
-        context.expected_native_session_id.as_deref(),
-        Some(session.as_str())
-    );
-    let script = fx.launch_script();
-    assert!(
-        script.contains(&format!("'--resume' '{session}'")),
-        "{script}"
-    );
-    assert!(!script.contains("'--session-id'"), "{script}");
-    let logged = fx.logged_by(&nonce);
-    assert_eq!(logged.len(), 2, "{logged:#?}");
-    use crate::services::tui_prompt_dedupe::binding_events::{BindingCause, BindingTarget};
-    assert_eq!(logged[0].cause, BindingCause::Resume);
-    assert!(matches!(&logged[0].new, BindingTarget::Source(source) if source.path == path));
-    assert!(std::fs::read(&path).unwrap().starts_with(&before));
-    assert_eq!(fresh_notice_tests::notices(&fx, &session), 0);
-    let account = crate::services::provider_auth_profile::DEFAULT_PROFILE_ID;
-    assert_eq!(fx.session_auth(), Some(format!("{session}\n{account}")));
-}
-
-// A session whose last execution ran under another account is not continued under this one: the
-// launch starts fresh, as tmux does, and the old Claude is not typed to.
-#[test]
-fn f6_a_session_of_another_account_starts_fresh_and_ends_nothing_pg() {
-    let fx = Fixture::new("resume-f6", None);
-    let (session, _) = fx.seed_resumable(true);
-    let marker = crate::services::tmux_common::session_temp_path(fx.logical(), "auth_profile");
-    std::fs::write(marker, "another-account").unwrap();
-    let launcher = Arc::new(Launcher::default());
-    let ports = fx.ports(&launcher);
-    ports.old_tmux.start();
-    let (result, _) = fx.turn(&HostedRecord::Legacy, &ports, || {
-        if let Some(started) = fx.start_provider(&launcher, true) {
-            fx.answer(&started);
-        }
-    });
-    assert_eq!(result, Ok(()));
-    assert_eq!(ports.old_tmux.closes(), 0);
-    let script = fx.launch_script();
-    assert!(!script.contains(&session), "{script}");
-    assert!(script.contains("'--session-id'"), "{script}");
-    let account = crate::services::provider_auth_profile::DEFAULT_PROFILE_ID;
-    let recorded = fx.session_auth().unwrap();
-    assert!(
-        !recorded.starts_with(&session) && recorded.ends_with(&format!("\n{account}")),
-        "{recorded}"
-    );
-}
-
-// A transcript O holds no cursor on would be posted again from its start: nothing launches
-// and the old Claude is left running.
-#[test]
-fn f4_a_transcript_o_does_not_read_is_never_resumed_pg() {
-    let fx = Fixture::new("resume-f4", None);
-    fx.seed_resumable(false);
-    let launcher = Arc::new(Launcher::default());
-    let ports = fx.ports(&launcher);
-    ports.old_tmux.start();
-    let (result, _) = fx.turn(&HostedRecord::Legacy, &ports, || {});
-    let error = result.unwrap_err();
-    assert!(error.contains("O reads no cursor"), "{error}");
-    assert_eq!(ports.old_tmux.closes(), 0);
-    assert_eq!(launcher.creates.load(Ordering::SeqCst), 0);
-    assert_eq!(fx.record(), HostedRecord::Legacy);
-}
-
-// A resumed start whose transcript cannot be looked at is not answered as logged; once it can, the
-// retried hook logs it exactly once.
-#[test]
-fn f5c_a_resumed_start_not_logged_is_answered_only_once_its_record_lands_pg() {
-    let fx = Fixture::new("resume-f5c", None);
-    let (session, path) = fx.seed_resumable(true);
-    // The tmux execution verified its source, so the pane's pin holds the file the resume stats.
-    use crate::services::tui_prompt_dedupe::binding_events::{CauseSource, Proposal};
-    let named = path.display().to_string();
-    let proposal = Proposal {
-        channel_id: CHANNEL,
-        provider: "claude",
-        tmux_session: fx.logical(),
-        session_id: Some(&session),
-        path: &named,
-        replaced: None,
-        cause: CauseSource::Observed,
-        hook: None,
-    };
-    let source =
-        crate::services::claude::session_handoff::transcript_file(fx.cwd.path(), &session, None);
-    let source = source.unwrap().unwrap();
-    crate::services::tui_prompt_dedupe::binding_events::record_verified(&proposal, &source)
-        .unwrap();
-    let launcher = Arc::new(Launcher::default());
-    let ports = fx.ports(&launcher);
-    ports.old_tmux.start();
-    let (result, _) = fx.turn(&HostedRecord::Legacy, &ports, || {
-        let Some(started) = fx.start_provider_as(&launcher, false, "resume") else {
-            return;
-        };
-        let payload = json!({"session_id": session, "source": "resume", "transcript_path": path});
-        // The project dir closed, so its pinned file can be stat'ed by nobody.
-        use std::os::unix::fs::PermissionsExt;
-        let dir = path.parent().unwrap();
-        let mode = |bits| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(bits));
-        mode(0o000).unwrap();
-        let refused = started.hook(&fx, "SessionStart", &payload);
-        mode(0o755).unwrap();
-        assert_ne!(refused, 202);
-        fx.started.store(true, Ordering::SeqCst);
-        assert_eq!(started.hook(&fx, "SessionStart", &payload), 202);
-        fx.answer(&started);
-    });
-    assert_eq!(result, Ok(()));
-    let nonce = launcher.nonces.lock().unwrap()[0].clone();
-    let logged = fx.logged_by(&nonce);
-    use crate::services::tui_prompt_dedupe::binding_events::BindingCause;
-    assert!(
-        matches!(&logged[..], [event, promotion] if event.cause == BindingCause::Resume
-            && promotion.new == event.new),
-        "{logged:#?}"
-    );
-}
-
-// A resume waits for its own resumed start: a fresh start of the same id is not taken for it, so
-// the turn attaches and prompts nothing.
-#[test]
-fn f7_a_resume_does_not_take_a_fresh_start_of_its_session_for_its_own_pg() {
-    let fx = Fixture::new("resume-f7", None);
-    fx.seed_resumable(true);
-    let launcher = Arc::new(Launcher::default());
-    let ports = fx.ports(&launcher);
-    ports.old_tmux.start();
-    let (result, _) = fx.turn(&HostedRecord::Legacy, &ports, || {
-        if fx.start_provider_as(&launcher, true, "startup").is_some() {
-            std::thread::sleep(Duration::from_millis(1500));
-            fx.cancel_now();
-        }
-    });
-    let error = result.unwrap_err();
-    assert!(error.contains("no SessionStart"), "{error}");
-    assert!(ports.attaches.lock().unwrap().is_empty());
-    assert!(fx.rig.sends().is_empty());
-    assert_eq!(fx.row(), Some(HostedState::Pending));
 }

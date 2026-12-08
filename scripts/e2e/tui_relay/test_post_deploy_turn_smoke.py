@@ -61,7 +61,7 @@ class LiveShapedDiscord:
         self.secret = None
         self.fetch_failures = 0  # lookups that time out once the T2 prompt is in the channel
 
-    def session_evidence(self, base_url, path):  # noqa: ARG002
+    def session_evidence(self, base_url, path, *, timeout=5):  # noqa: ARG002
         return 200, {"channel_id": self.channel_id, "provider": "claude",
                      "raw_provider_session_id": self.session_id}
 
@@ -361,8 +361,17 @@ class HerdrTurnSmoke(unittest.TestCase):
                          dry_run=False, hard_reset_session_each=False, reset_before_each=False,
                          allow_destructive=False, final_refetches=1)
         client = LiveShapedDiscord(after_clear=after_clear, answer_author=answer_author)
-        with patch.object(driver.herdr, "observe", return_value=self.evidence()), patch.object(driver.herdr.time, "sleep"), \
-             patch.object(driver, "_read_api_json", side_effect=client.session_evidence):
+        clock = [0.0]
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        with (
+            patch.object(driver.herdr, "observe", return_value=self.evidence()),
+            patch.object(driver.herdr.time, "sleep", side_effect=advance),
+            patch.object(driver.herdr.time, "monotonic", side_effect=lambda: clock[0]),
+            patch.object(driver, "_read_api_json", side_effect=client.session_evidence),
+        ):
             return driver.run_scenario(scenario, args=args, run_id=RUN_ID,
                                        client=client)
 
@@ -1490,7 +1499,7 @@ class DriverIntegrationTests(unittest.TestCase):
             with self.subTest(cell=cell):
                 result = self.collect(cell, "resume_old")
                 self.assertEqual(result["status"], "fail")
-                self.assertIn("resumed the pre-clear native provider session", result["reason"])
+                self.assertIn("pre-clear native provider session at deadline", result["reason"])
 
     def test_a_new_id_with_old_memory_still_fails_in_both_driver_paths(self):
         for cell in ("claude-tui", "claude-herdr"):
