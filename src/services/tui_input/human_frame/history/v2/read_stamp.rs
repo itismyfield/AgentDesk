@@ -305,8 +305,9 @@ impl Cache {
     }
 
     /// `evidence_registrations`, keeping each result that the snapshot alone decides. A stored
-    /// barrier is validated again on every call. Completed barriers from other channels only
-    /// require validation of their stored data.
+    /// barrier's result is kept only once it held, and its source file's identity, the one input
+    /// outside the snapshot, is checked again on every call. Completed barriers from other
+    /// channels only require validation of their stored data.
     pub(super) fn evidence(
         &mut self,
         classify: bool,
@@ -318,10 +319,13 @@ impl Cache {
         for (at, item) in evidence_items(&kept.state, classify).enumerate() {
             let stored = item.2.extra.contains_key("foreign_prompt_barrier");
             if channel.is_some_and(|channel| channel != item.2.ticket.channel_id) {
+                let completed = item.2.cleanup_complete && item.2.outcome.is_some();
                 match view.get(at).and_then(Option::as_ref) {
                     Some(known) if !stored => {
                         known.as_ref().map_err(Clone::clone)?;
                     }
+                    Some(Ok(_)) if classify && completed => {}
+                    Some(Ok(_)) => source_still_named(item.2)?,
                     _ if classify => item.2.validate_for_other_channel(item.0)?,
                     _ => item.2.validate(item.0)?,
                 }
@@ -332,13 +336,14 @@ impl Cache {
             }
             let result = match &view[at] {
                 Some(known) if !stored => known.clone(),
+                Some(Ok(known)) => source_still_named(item.2).map(|()| known.clone()),
                 _ => {
                     #[cfg(test)]
                     {
                         self.derived += 1;
                     }
                     let fresh = evidence_item(item);
-                    if !stored {
+                    if !stored || fresh.is_ok() {
                         view[at] = Some(fresh.clone());
                     }
                     fresh
@@ -348,6 +353,15 @@ impl Cache {
         }
         Ok(registrations)
     }
+}
+
+/// The part of a stored barrier's validation that reads outside the snapshot: the ticket's source
+/// file must still be the one named, as `Source::validate` checks it inside `evidence_item`.
+#[cfg(unix)]
+fn source_still_named(settlement: &native::Settlement) -> Result<(), String> {
+    let ticket = &settlement.ticket;
+    let source = ticket.source.as_ref().ok_or("barrier source missing")?;
+    source.validate(&ticket.key)
 }
 
 #[cfg(all(test, unix))]

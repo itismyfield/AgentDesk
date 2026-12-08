@@ -71,9 +71,9 @@ impl Scope {
         &self,
         store: &ChannelStore,
         history: &Option<Stamp>,
-        observations: &mut context_observation::Observations,
+        (observations, shared): (&mut context_observation::Observations, &mut Shared),
     ) -> bool {
-        self.same_inputs(store, history, observations)
+        self.same_inputs(store, history, (observations, shared))
             && self
                 .retry_at
                 .is_none_or(|at| tokio::time::Instant::now() < at)
@@ -83,25 +83,54 @@ impl Scope {
         &self,
         store: &ChannelStore,
         history: &Option<Stamp>,
-        observations: &mut context_observation::Observations,
+        (observations, shared): (&mut context_observation::Observations, &mut Shared),
     ) -> bool {
         let cursor = store.cursor(&self.origin.record.source);
         self.history_stamp == *history
-            && self.binding_stamp
-                == crate::services::tui_prompt_dedupe::binding_events::log_path(
-                    store.init().channel,
-                )
-                .ok()
-                .flatten()
-                .as_deref()
-                .and_then(generation::fingerprint)
-            && self.observed_native == generation::fingerprint(&self.origin.record.source.path)
+            && self.binding_stamp == shared.binding(store)
+            && self.observed_native == shared.native(&self.origin.record.source.path)
             && self.through == cursor.map_or(0, |c| c.captured_through)
             && self.prefix == cursor.map_or("", |c| c.prefix_hash.as_str())
             && self
                 .executions
                 .iter()
                 .all(|(p, observed)| !observed.changed && observations.stamp(p) == observed.stamp)
+    }
+}
+
+fn binding_stamp(store: &ChannelStore) -> Option<Fingerprint> {
+    crate::services::tui_prompt_dedupe::binding_events::log_path(store.init().channel)
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(generation::fingerprint)
+}
+
+/// The binding log and native source stamps every kept scope of one refresh compares, each
+/// taken once per refresh rather than once per scope. As with context stamps, a zero inode
+/// cannot detect replacement and is taken again.
+#[derive(Default)]
+struct Shared {
+    binding: Option<Option<Fingerprint>>,
+    native: HashMap<PathBuf, Option<Fingerprint>>,
+}
+
+impl Shared {
+    fn binding(&mut self, store: &ChannelStore) -> Option<Fingerprint> {
+        self.binding
+            .get_or_insert_with(|| binding_stamp(store))
+            .clone()
+    }
+
+    fn native(&mut self, path: &Path) -> Option<Fingerprint> {
+        if let Some(kept) = self.native.get(path) {
+            return kept.clone();
+        }
+        let stamp = generation::fingerprint(path);
+        if stamp.as_ref().is_none_or(|stamp| stamp.ino != 0) {
+            self.native.insert(path.to_path_buf(), stamp.clone());
+        }
+        stamp
     }
 }
 
@@ -167,12 +196,11 @@ impl Batch {
         let mut snapshot = None;
         let mut native = HashMap::new();
         let mut observations = context_observation::Observations::default();
-        for evidence in store.ledger().input_notices().evidence.values() {
-            if store.ledger().input_notices().settled.contains_key(&(
-                evidence.record.source.clone(),
-                evidence.record.start,
-                evidence.record.end,
-            )) {
+        let mut shared = Shared::default();
+        let notices = store.ledger().input_notices();
+        // Evidence is keyed by its own record, so the settled lookup needs no copied source.
+        for (id, evidence) in &notices.evidence {
+            if notices.settled.contains_key(id) {
                 continue;
             }
             if evidence.unit_key.as_ref().is_some_and(|key| {
@@ -195,7 +223,8 @@ impl Batch {
                 continue;
             }
             if let Some(at) = previous.iter().position(|s| {
-                same_scope(&s.origin, origin) && s.current(store, &before, &mut observations)
+                same_scope(&s.origin, origin)
+                    && s.current(store, &before, (&mut observations, &mut shared))
             }) {
                 self.scopes.push(previous.swap_remove(at));
                 continue;
@@ -204,7 +233,7 @@ impl Batch {
             let repeats = previous
                 .iter()
                 .find(|s| same_scope(&s.origin, origin) && s.retry_at.is_some())
-                .filter(|s| s.same_inputs(store, &before, &mut observations))
+                .filter(|s| s.same_inputs(store, &before, (&mut observations, &mut shared)))
                 .map_or(0, |s| s.repeats.saturating_add(1));
             let snapshot = snapshot.get_or_insert_with(|| {
                 #[cfg(any(test, feature = "test-support"))]
@@ -268,13 +297,7 @@ impl Batch {
                 origin: origin.clone(),
                 executions,
                 history_stamp: before.clone(),
-                binding_stamp: crate::services::tui_prompt_dedupe::binding_events::log_path(
-                    store.init().channel,
-                )
-                .ok()
-                .flatten()
-                .as_deref()
-                .and_then(generation::fingerprint),
+                binding_stamp: binding_stamp(store),
                 observed_native,
                 prefix: store
                     .cursor(&origin.record.source)
