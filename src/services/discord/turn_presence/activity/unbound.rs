@@ -464,28 +464,21 @@ pub fn decide_unbound(
         Scope::HerdrHistorical => Some(Absence::HerdrHistorical),
         Scope::LocalInventory | Scope::LocalNameless | Scope::HistoricalInventory => None,
     };
+    // A Herdr channel's absence is Herdr's own read; a tmux listing, or its failure, says
+    // nothing about where that channel's sessions run.
+    if let Some(absence) = hosted {
+        return Verdict::Absent(absence);
+    }
     let names = match inventory {
         Inventory::Sessions(names) => names.as_slice(),
         Inventory::Empty(_) => &[],
-        Inventory::ProbeFailed(_) => {
-            let trace = candidates.names.iter().any(|c| {
-                matches!(c.origin, Origin::Binding(_) | Origin::Inflight)
-                    || owners.get(&c.name).is_some_and(Option::is_some)
-            });
-            return match (hosted, trace) {
-                (Some(absence), false) => Verdict::Absent(absence),
-                _ => Verdict::Hold("probe_failed"),
-            };
-        }
+        Inventory::ProbeFailed(_) => return Verdict::Hold("probe_failed"),
     };
     if names.iter().any(|name| {
         candidates.names.iter().any(|c| c.name == *name)
             || owners.get(name) == Some(&Some(candidates.channel))
     }) {
         return Verdict::Hold("watcher_unbound");
-    }
-    if let Some(absence) = hosted {
-        return Verdict::Absent(absence);
     }
     // Only a name in this provider's tmux namespace can be this channel's session under a name
     // its own evidence lacks; a session it names or owns already held above.
