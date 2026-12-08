@@ -23,15 +23,15 @@ async function servedEntry(win: Window): Promise<string | null> {
   }
 }
 
-/** The page the checks act on, whether one of its stylesheets failed, and the check now running. */
+/** The page the checks act on, whether one of its stylesheets failed, the check now running and the one asked after. */
 interface Page {
   win: Window;
   styleFailed: boolean;
   check: Check | null;
+  followUp: Check | null;
 }
 interface Check {
   sameBuild: boolean;
-  retryQueued: boolean;
 }
 let installed: Page | null = null;
 
@@ -58,22 +58,24 @@ async function reloadIfRedeployed(win: Window, check: Check): Promise<boolean> {
 }
 
 /**
- * One check runs at a time; a "Try again" while it runs lets it reload this build too, and gets a full check of its
- * own if that one ends without reloading.
+ * One check runs at a time; a "Try again" while it runs lets it reload this build too. A request that arrives while
+ * it runs gets one full check of its own if that one ends without reloading.
  */
 function startCheck(page: Page, sameBuild: boolean): void {
   if (page.check) {
     page.check.sameBuild ||= sameBuild;
-    page.check.retryQueued ||= sameBuild;
+    page.followUp = sameBuild ? { sameBuild } : (page.followUp ?? { sameBuild });
     return;
   }
-  const check = { sameBuild, retryQueued: false };
+  const check = { sameBuild };
   page.check = check;
   void reloadIfRedeployed(page.win, check)
     .catch(() => false)
     .then((reloaded) => {
+      const next = page.followUp;
       page.check = null;
-      if (!reloaded && check.retryQueued) startCheck(page, true);
+      page.followUp = null;
+      if (!reloaded && next) startCheck(page, next.sameBuild);
     });
 }
 
@@ -83,7 +85,7 @@ function startCheck(page: Page, sameBuild: boolean): void {
  * until the reload picks up the new build.
  */
 export function installStaleChunkReload(win: Window = window): void {
-  const page: Page = { win, styleFailed: false, check: null };
+  const page: Page = { win, styleFailed: false, check: null, followUp: null };
   installed = page;
   const markStyleFailure = (event: Event) => {
     if (event.target instanceof Element && event.target.matches('link[rel="stylesheet"]')) page.styleFailed = true;
@@ -143,8 +145,7 @@ export function retryFailedRoutes(): () => void {
  */
 export function cancelRouteRetry(): void {
   routeVisit += 1;
-  if (installed?.check) {
-    installed.check.sameBuild = false;
-    installed.check.retryQueued = false;
-  }
+  if (!installed) return;
+  installed.followUp = null;
+  if (installed.check) installed.check.sameBuild = false;
 }

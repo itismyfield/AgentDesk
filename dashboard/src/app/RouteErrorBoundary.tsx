@@ -31,6 +31,10 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
     if (this.state.error) this.setState({ error: null });
   }
 
+  componentWillUnmount() {
+    cancelRouteRetry();
+  }
+
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error("RouteErrorBoundary:", error, info);
   }

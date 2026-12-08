@@ -240,4 +240,21 @@ describe("installStaleChunkReload", () => {
     expect(page.fetch).toHaveBeenCalledTimes(MAX_ATTEMPTS);
     expect(page.reload).not.toHaveBeenCalled();
   });
+
+  it.each([["index-b.js", 1], ["index-a.js", 0]])(
+    "a route that also fails after leaving the retried one gets a check of its own (serving %s reloads %i times)",
+    async (served, reloads) => {
+      serve(...Array<string>(MAX_ATTEMPTS - 1).fill("offline"), "held");
+      const page = openPage("index-a.js");
+      page.failStylesheet();
+      const view = await showRoute(page.missingChunk, page.missingChunk);
+      await view.retry();
+      await view.open(1);
+      serve(served as string);
+      page.release();
+      await vi.runAllTimersAsync();
+      expect(page.fetch).toHaveBeenCalledTimes(MAX_ATTEMPTS + 1);
+      expect(page.reload).toHaveBeenCalledTimes(reloads as number);
+    },
+  );
 });
