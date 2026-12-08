@@ -27,7 +27,11 @@ async function servedEntry(win: Window): Promise<string | null> {
 interface Page {
   win: Window;
   styleFailed: boolean;
-  check: { sameBuild: boolean } | null;
+  check: Check | null;
+}
+interface Check {
+  sameBuild: boolean;
+  retryQueued: boolean;
 }
 let installed: Page | null = null;
 
@@ -36,33 +40,41 @@ let installed: Page | null = null;
  * (or a network blip) leaves the error on screen instead of reloading. Keep asking while index.html can't be read.
  * The stored target allows one reload per build; this build reloads only for a user's "Try again" (`sameBuild`).
  */
-async function reloadIfRedeployed(win: Window, check: { sameBuild: boolean }): Promise<void> {
+async function reloadIfRedeployed(win: Window, check: Check): Promise<boolean> {
   let latest = await servedEntry(win);
   for (let attempt = 1; !latest && attempt < MAX_ATTEMPTS; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
     latest = await servedEntry(win);
   }
-  if (!latest) return;
+  if (!latest) return false;
   if (latest === entryUrl(win.document, win.location.href)) {
     if (check.sameBuild) win.location.reload();
-    return;
+    return check.sameBuild;
   }
-  if (win.sessionStorage.getItem(RELOADED_TO_KEY) === latest) return;
+  if (win.sessionStorage.getItem(RELOADED_TO_KEY) === latest) return false;
   win.sessionStorage.setItem(RELOADED_TO_KEY, latest);
   win.location.reload();
+  return true;
 }
 
-/** One check runs at a time; a "Try again" while it runs lets it reload this build too. */
+/**
+ * One check runs at a time; a "Try again" while it runs lets it reload this build too, and gets a full check of its
+ * own if that one ends without reloading.
+ */
 function startCheck(page: Page, sameBuild: boolean): void {
   if (page.check) {
     page.check.sameBuild ||= sameBuild;
+    page.check.retryQueued ||= sameBuild;
     return;
   }
-  const check = { sameBuild };
+  const check = { sameBuild, retryQueued: false };
   page.check = check;
-  void reloadIfRedeployed(page.win, check).finally(() => {
-    page.check = null;
-  });
+  void reloadIfRedeployed(page.win, check)
+    .catch(() => false)
+    .then((reloaded) => {
+      page.check = null;
+      if (!reloaded && check.retryQueued) startCheck(page, true);
+    });
 }
 
 /**

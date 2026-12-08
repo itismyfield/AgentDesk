@@ -7,8 +7,8 @@ import { MAX_ATTEMPTS, installStaleChunkReload, lazyRoute } from "./staleChunkRe
 
 const indexHtml = (entry: string) => `<!doctype html><html><head><script type="module" crossorigin src="/assets/${entry}"></script></head></html>`;
 
-// Successive answers of /index.html: a build's entry file, "missing" while a deploy swaps dist, or "offline".
-// The last answer repeats.
+// Successive answers of /index.html: a build's entry file, "missing" while a deploy swaps dist, "offline", or "held"
+// (answers "missing" once the page releases it). The last answer repeats.
 let answers: string[] = [];
 const serve = (...next: string[]) => {
   answers = next;
@@ -18,10 +18,12 @@ const serve = (...next: string[]) => {
 // sessionStorage, which survives reloads.
 function openPage(running: string, storage = new Map<string, string>()) {
   const reload = vi.fn();
+  let release = () => {};
   const fetch = vi.fn(async () => {
     const answer = answers.length > 1 ? answers.shift()! : answers[0];
+    if (answer === "held") await new Promise<void>((resolve) => (release = resolve));
     if (answer === "offline") throw new TypeError("Failed to fetch");
-    if (answer === "missing") return { ok: false, text: async () => "Not Found" };
+    if (answer === "missing" || answer === "held") return { ok: false, text: async () => "Not Found" };
     return { ok: true, text: async () => indexHtml(answer) };
   });
   const win = Object.assign(new EventTarget(), {
@@ -47,7 +49,7 @@ function openPage(running: string, storage = new Map<string, string>()) {
     link.rel = "stylesheet";
     link.dispatchEvent(new Event("error"));
   };
-  return { reload, fetch, storage, openMissingRoute, missingChunk, failStylesheet };
+  return { reload, fetch, storage, openMissingRoute, missingChunk, failStylesheet, release: () => release() };
 }
 
 const mounted: Root[] = [];
@@ -209,6 +211,19 @@ describe("installStaleChunkReload", () => {
     expect(page.fetch).toHaveBeenCalledTimes(MAX_ATTEMPTS);
     serve("missing", "index-b.js");
     await view.retry();
+    expect(page.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("a Try again during the last pending automatic check still recovers when that check fails", async () => {
+    serve(...Array<string>(MAX_ATTEMPTS - 1).fill("offline"), "held");
+    const page = openPage("index-a.js");
+    page.failStylesheet();
+    const view = await showRoute(page.missingChunk);
+    serve("index-b.js");
+    await view.retry();
+    page.release();
+    await vi.runAllTimersAsync();
+    expect(page.fetch).toHaveBeenCalledTimes(MAX_ATTEMPTS + 1);
     expect(page.reload).toHaveBeenCalledTimes(1);
   });
 });
