@@ -341,7 +341,7 @@ mod tests {
             assert!(!remove_session_files(profile.path(), Some(SESSION), cwd.path()).unwrap());
             assert!(db.exists());
         }
-        let (profile, db) = profile_with(None, Some(&[ours.clone()]));
+        let (profile, db) = profile_with(None, Some(std::slice::from_ref(&ours)));
         assert!(remove_session_files(profile.path(), Some(SESSION), cwd.path()).unwrap());
         assert!(!db.exists());
 
