@@ -135,8 +135,6 @@ async fn owner_bootstrap_pg_snapshot_precedes_restore_for_all_runtime_roles() {
 /// and a channel admitted while idle is still observed on the very next tick.
 #[tokio::test]
 async fn i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg() {
-    use tracing::Instrument as _;
-    use tracing::instrument::WithSubscriber as _;
     if !cutover::test_override::isolated_binding_case(concat!(
         module_path!(),
         "::i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg"
@@ -145,8 +143,7 @@ async fn i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg(
     }
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = await_within(TestPostgresDb::create(), WAIT_CAP).await;
-    let migrated = await_within(db.connect_and_migrate(), WAIT_CAP).await;
-    let pool = pg_census::test_access::census_pool(&db.database_url, 4).await;
+    let pool = await_within(db.connect_and_migrate(), WAIT_CAP).await;
     let (local, remote, fresh) = (73_368_201u64, 73_368_202u64, 73_368_203u64);
     await_within(
         execution::tests::admission(&pool, "claude", local, "mac-a"),
@@ -169,23 +166,21 @@ async fn i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg(
     let channels = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
     let provider = ProviderKind::Claude;
     let view = |channel| cutover::boot_snapshot().unwrap().execution(channel);
-    let (census, acquires) = pg_census::test_access::acquire_census();
-    let tick = || {
-        refresh(&provider, Some(&pool))
-            .instrument(pg_census::path("owner_cleanup.execution_refresh"))
-            .with_subscriber(census.clone())
-    };
+    // Every per-channel owner read (one REPEATABLE READ tx) counts one refresh attempt.
+    let reads = || pg_census::health_json(Some(&pool))["owner_refresh"]["attempts"].as_u64();
+    let tick = || refresh(&provider, Some(&pool));
     await_within(tick(), WAIT_CAP).await;
     assert!(view(local).unwrap().permit.is_ok(), "local owner admitted");
 
-    let before = acquires("owner_cleanup.execution_refresh");
+    let before = reads().expect("owner refresh census");
+    assert!(before >= 3, "the first tick reads every channel");
     for _ in 0..10 {
         await_within(tick(), WAIT_CAP).await;
     }
-    let idle = acquires("owner_cleanup.execution_refresh") - before;
-    assert!(
-        idle <= 10,
-        "10 idle ticks over 3 channels borrowed {idle} connections"
+    let idle = reads().unwrap() - before;
+    assert_eq!(
+        idle, 0,
+        "10 idle ticks over 3 channels opened per-channel reads"
     );
     assert!(view(local).unwrap().permit.is_ok());
     assert_eq!(
@@ -204,7 +199,6 @@ async fn i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg(
 
     drop(channels);
     await_within(pool.close(), WAIT_CAP).await;
-    await_within(migrated.close(), WAIT_CAP).await;
     await_within(db.drop(), WAIT_CAP).await;
     assert_eq!(
         admitted
