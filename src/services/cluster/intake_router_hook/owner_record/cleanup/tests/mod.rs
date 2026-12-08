@@ -188,6 +188,49 @@ async fn advance_pending_admits_first_held_after_empty_pass_pg() {
 }
 
 #[tokio::test]
+async fn held_replan_avoids_duplicate_custody_lock_pg() {
+    use crate::db::intake_outbox;
+    use crate::logging::pg_census::tests::count_statements;
+    use owner_record::{plan, snapshot};
+
+    const CHANNEL: &str = "73369210";
+    const TARGET: &str = "mac-b";
+    let f = snapshot::tests::Fixture::new(CHANNEL).await;
+    sqlx::query("UPDATE worker_nodes SET last_heartbeat_at=NOW()-INTERVAL '10 minutes' WHERE instance_id='mac-a'")
+        .execute(&f.pool).await.unwrap();
+    let payload = output::tests::payload(CHANNEL, "7336921001", TARGET);
+    intake_outbox::insert_pending(&f.pool, &payload, 1, None)
+        .await
+        .unwrap();
+    let id = OwnerIdentity::new("claude", CHANNEL);
+    let mut context = f.context();
+    context.gateway = Some(TARGET.into());
+    let observed = f.observe(&id, &context).await;
+    let held = custody::stage(
+        &f.pool,
+        custody::StageRequest {
+            payload: &output::tests::payload(CHANNEL, "7336921002", TARGET),
+            home_revision: observed.raw_revision,
+            wait_generation: None,
+            grace_seconds: 0,
+        },
+    )
+    .await
+    .unwrap();
+    let (head, statements) = count_statements(plan::replan_held(&f.pool, &id, &context)).await;
+    let (delivery, saved) = head.unwrap().expect("the held head is re-planned");
+    let mut tx = f.pool.begin().await.unwrap();
+    let stored = plan::read_on_tx(&mut tx, &id, held).await.unwrap();
+    tx.commit().await.unwrap();
+    f.finish().await;
+    assert_eq!(
+        (delivery, saved.target.as_str(), stored.as_ref()),
+        (held, TARGET, Some(&saved))
+    );
+    assert_eq!(statements, 11, "one custody lock guards the re-plan");
+}
+
+#[tokio::test]
 async fn owner_cleanup_protected_pending_preserves_body_and_reuses_deadline_for_next_input_pg() {
     use crate::db::{intake_outbox, replay_disposition::write};
     use crate::services::cluster::intake_router_hook::owner_record::input_start;
