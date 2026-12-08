@@ -2554,6 +2554,70 @@ mod tests {
         }
     }
 
+    #[test]
+    fn restored_reader_emits_provider_error_once_after_repeated_defer() {
+        use super::{RestoredOutput, SessionLiveness};
+        use crate::services::provider::CancelToken;
+        use crate::test_support::wait::{WAIT_CAP, join_within};
+        use std::io::Write;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, mpsc};
+
+        const ERROR_RECORD: &str =
+            r#"{"type":"result","is_error":true,"result":"provider rejected the turn"}"#;
+        let transcript = tempfile::NamedTempFile::new().unwrap();
+        let path = transcript.path().to_owned();
+        let (tx, rx) = mpsc::channel();
+        let reader = RestoredOutput {
+            provider: ProviderKind::Claude,
+            runtime_kind: RuntimeHandoffKind::ClaudeTui,
+            output_path: path.display().to_string(),
+            input_fifo_path: None,
+            session_name: "restored-reader-error".into(),
+            session_id: None,
+        };
+        let task = std::thread::spawn(move || {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let token = Arc::new(CancelToken::new());
+            reader.stream(tx, token.clone(), 0, move || {
+                match calls.fetch_add(1, Ordering::Relaxed) {
+                    0 | 4 => SessionLiveness::Missing,
+                    3 => {
+                        let mut file = std::fs::OpenOptions::new()
+                            .append(true)
+                            .open(&path)
+                            .unwrap();
+                        writeln!(file, "{ERROR_RECORD}").unwrap();
+                        SessionLiveness::ProbeFailed
+                    }
+                    1 | 2 | 5..=7 => SessionLiveness::ProbeFailed,
+                    8 => {
+                        token.cancelled.store(true, Ordering::Release);
+                        SessionLiveness::Alive
+                    }
+                    _ => panic!("unexpected extra host observation"),
+                }
+            });
+        });
+        join_within(task, WAIT_CAP);
+
+        let frames: Vec<_> = rx.try_iter().collect();
+        let errors: Vec<_> = frames
+            .iter()
+            .filter_map(|frame| match frame {
+                StreamMessage::Error {
+                    message, stdout, ..
+                } => Some((message.as_str(), stdout.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors, [("provider rejected the turn", ERROR_RECORD)]);
+        assert!(!frames.iter().any(|frame| matches!(
+            frame,
+            StreamMessage::Done { result, .. } if result == "__session_died_retry__"
+        )));
+    }
+
     fn generic_recovery_runtime_ready(
         shared: &std::sync::Arc<super::SharedData>,
         provider: &ProviderKind,
