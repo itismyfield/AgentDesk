@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use super::{BootSessionHosts, with_boot, with_boot_migration};
 
-const DEFAULT_IDLE_WORKSPACE_MINUTES: u64 = 60;
+const DEFAULT_IDLE_WORKSPACE_MINUTES: u64 = 360;
 
 #[derive(Clone, Copy, Debug)]
 pub struct IdleCleanupThreshold(u64);

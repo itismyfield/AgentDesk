@@ -88,7 +88,7 @@ pub struct HerdrSection {
     /// Discord channel id to endpoint key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub channels: BTreeMap<String, String>,
-    /// Close owned workspaces after this many idle minutes. Defaults to 60.
+    /// Idle cleanup threshold in minutes for workspaces and sessions. Defaults to 360.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_workspace_minutes: Option<u64>,
 }
