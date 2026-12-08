@@ -283,7 +283,7 @@ fn a_clear_discarded_late_held_original_never_returns_on_verified_clear_pg() {
 }
 
 #[test]
-fn a_pending_clear_without_a_transcript_waits_for_queue_eligible_completion_pg() {
+fn an_idle_herdr_front_waits_for_queue_eligible_turn_completion_pg() {
     use crate::services::discord::queue_io::{self, cancel_backstop_test_support};
 
     let fx = Fixture::new("busy-idle-active-release", None);
