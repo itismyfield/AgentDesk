@@ -618,18 +618,37 @@ mod tests {
                 "{width} banner is chrome, not a modal"
             );
         }
-        // No record of this submit in the transcript: the existing receipt window ends unconfirmed.
+        // The submit's own receipt window settles it: unconfirmed until its frame is recorded.
+        use crate::services::claude_tui::busy_inject::{ReceiptError, await_receipt, frame};
+        let _runtime = crate::config::TestRuntimeRootGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let transcript = dir.path().join("transcript.jsonl");
         std::fs::write(&transcript, "").unwrap();
-        let receipt = crate::services::claude_tui::busy_inject::await_receipt(
-            (&transcript, 0, "i8081-nonce", "[User: test]\nquestion"),
-            std::time::Instant::now() + Duration::from_millis(50),
-            Duration::from_millis(10),
-        );
+        let nonce = "a8081b01";
+        let text = frame("discord", "8081", "ann", nonce, "question");
+        let session = format!("mcp-banner-{}", uuid::Uuid::new_v4());
+        crate::services::tui_input::human_frame::history::register(
+            ("claude", &session, nonce, "8081"),
+            &transcript,
+            0,
+            &text,
+        )
+        .unwrap();
+        let window = || std::time::Instant::now() + Duration::from_millis(50);
+        let poll = Duration::from_millis(10);
         assert_eq!(
-            receipt,
-            Err(crate::services::claude_tui::busy_inject::ReceiptError::NotObserved)
+            await_receipt((&transcript, 0, nonce, &text), window(), poll),
+            Err(ReceiptError::NotObserved)
+        );
+        let record = serde_json::json!({"type": "user", "message": {"content": text}});
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        std::io::Write::write_all(&mut file, format!("{record}\n").as_bytes()).unwrap();
+        assert_eq!(
+            await_receipt((&transcript, 0, nonce, &text), window(), poll),
+            Ok(())
         );
     }
 
