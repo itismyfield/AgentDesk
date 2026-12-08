@@ -96,7 +96,7 @@ async fn restore_and_hold(
     // P1-1: Restore dispatch_role_overrides from queue snapshots
     for (thread_channel_id, alt_channel_id) in &restored_overrides {
         if !matches!(
-            resolve_runtime_channel_binding_status(http, *thread_channel_id).await,
+            resolve_runtime_channel_binding_status(http, provider, *thread_channel_id).await,
             RuntimeChannelBindingStatus::Owned
         ) {
             continue;
@@ -111,7 +111,7 @@ async fn restore_and_hold(
             continue;
         };
         if !matches!(
-            resolve_runtime_channel_binding_status(http, marker.channel_id).await,
+            resolve_runtime_channel_binding_status(http, provider, marker.channel_id).await,
             RuntimeChannelBindingStatus::Owned
         ) {
             continue;
@@ -136,7 +136,7 @@ async fn restore_and_hold(
         let mut skipped_persist_error = 0usize;
         for (channel_id, items) in restored_queues {
             if !matches!(
-                resolve_runtime_channel_binding_status(http, channel_id).await,
+                resolve_runtime_channel_binding_status(http, provider, channel_id).await,
                 RuntimeChannelBindingStatus::Owned
             ) {
                 skipped_unowned += items.len();
@@ -233,7 +233,7 @@ async fn restore_and_hold(
         let mut skipped_persist_error = 0usize;
         for marker in restored_dispatch_markers {
             if !matches!(
-                resolve_runtime_channel_binding_status(http, marker.channel_id).await,
+                resolve_runtime_channel_binding_status(http, provider, marker.channel_id).await,
                 RuntimeChannelBindingStatus::Owned
             ) {
                 skipped_unowned += 1;

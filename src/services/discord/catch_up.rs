@@ -180,12 +180,10 @@ fn insert_configured_catch_up_candidate(
 fn collect_catch_up_channel_candidates(
     dir: &Path,
     provider: &ProviderKind,
+    bindings: Vec<RegisteredChannelBinding>,
 ) -> BTreeMap<u64, CatchUpChannelCandidate> {
-    let (candidates, configured_added) = collect_catch_up_channel_candidates_with_bindings(
-        dir,
-        provider,
-        settings::list_registered_channel_bindings(),
-    );
+    let (candidates, configured_added) =
+        collect_catch_up_channel_candidates_with_bindings(dir, provider, bindings);
     if configured_added > 0 {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(
@@ -447,15 +445,88 @@ struct SweepContext<'a, A: CatchUpDiscordApi + ?Sized> {
     scan_instant: Instant,
     max_age: std::time::Duration,
     current_bot_user_id: Option<u64>,
+    foreign_channels: HashSet<u64>,
 }
 
+#[derive(Default)]
 struct SweepState {
+    unowned_channels: HashSet<ChannelId>,
+    // Phase two reuses retry budgets consumed in phase one.
     consumed_retry_states_this_cycle: HashMap<ChannelId, CatchUpRetryState>,
+    // An incomplete Recent scan blocks later settlement across the unread gap.
     incomplete_recent_channels: HashSet<ChannelId>,
     ttl_retired_channels: HashSet<ChannelId>,
     // Open barriers bound phase 2's durable write and every retry cursor.
     open_barriers: HashMap<ChannelId, RetainedBarrier>,
     phase1_read_through: HashMap<ChannelId, u64>,
+}
+
+fn insert_retry_candidates<A: CatchUpDiscordApi + ?Sized>(
+    deps: &CatchUpDeps<'_, A>,
+    foreign_channels: &HashSet<u64>,
+    candidates: &mut BTreeMap<u64, CatchUpChannelCandidate>,
+) {
+    let CatchUpDeps {
+        shared,
+        retry_checkpoints,
+        pending_retry_channels,
+        ..
+    } = *deps;
+    for channel_id in retry_checkpoints
+        .keys()
+        .copied()
+        .chain(pending_retry_channels.iter().copied())
+        .chain(
+            shared
+                .catch_up_retry_pending
+                .iter()
+                .filter(|entry| entry.is_exhausted_hold())
+                .map(|entry| *entry.key()),
+        )
+        .chain(
+            shared
+                .catch_up_scan_in_progress
+                .iter()
+                .filter(|slot| slot.1.is_some())
+                .map(|slot| *slot.key()),
+        )
+    {
+        if o_threads::has_foreign_owner(foreign_channels, channel_id) {
+            continue;
+        }
+        candidates
+            .entry(channel_id.get())
+            .or_insert_with(|| CatchUpChannelCandidate {
+                channel_id,
+                fallback_name: None,
+                checkpoint_path: None,
+                disk_checkpoint: None,
+            });
+    }
+}
+
+fn retire_unowned_candidate(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    candidate: &CatchUpChannelCandidate,
+    mut channel_scan: retry_state::CatchUpChannelScan<'_>,
+) {
+    channel_scan.discard_retry();
+    let channel_id = candidate.channel_id;
+    shared.last_message_ids.remove(&channel_id);
+    shared.catch_up_retry_pending.remove(&channel_id);
+    scan_progress::remove(provider, channel_id);
+    let canonical_path = runtime_store::last_message_root().map(|root| {
+        root.join(provider.as_str())
+            .join(format!("{channel_id}.txt"))
+    });
+    if let Some(path) = candidate
+        .checkpoint_path
+        .as_deref()
+        .or(canonical_path.as_deref())
+    {
+        let _ = fs::remove_file(path);
+    }
 }
 
 async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_, A>) {
@@ -496,50 +567,23 @@ async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_,
         tracing::info!("  [{ts}] 🧹 catch-up: pruned {pruned} stale checkpoint(s) (>10min old)");
     }
 
-    let mut candidates = collect_catch_up_channel_candidates(&dir, provider);
-    for channel_id in retry_checkpoints
-        .keys()
-        .copied()
-        .chain(pending_retry_channels.iter().copied())
-        .chain(
-            shared
-                .catch_up_retry_pending
-                .iter()
-                .filter(|entry| entry.is_exhausted_hold())
-                .map(|entry| *entry.key()),
-        )
-        .chain(
-            shared
-                .catch_up_scan_in_progress
-                .iter()
-                .filter(|slot| slot.1.is_some())
-                .map(|slot| *slot.key()),
-        )
-    {
-        candidates
-            .entry(channel_id.get())
-            .or_insert_with(|| CatchUpChannelCandidate {
-                channel_id,
-                fallback_name: None,
-                checkpoint_path: None,
-                disk_checkpoint: None,
-            });
-    }
-    o_threads::collect(api, shared, provider, &mut candidates).await;
+    let bindings = settings::list_registered_channel_bindings();
+    let foreign_channels = channels_owned_by_other_providers(&bindings, provider.as_str());
+    let mut candidates = collect_catch_up_channel_candidates(&dir, provider, bindings);
+    insert_retry_candidates(&deps, &foreign_channels, &mut candidates);
+    candidates.retain(|_, candidate| {
+        if !o_threads::has_foreign_owner(&foreign_channels, candidate.channel_id) {
+            return true;
+        }
+        if let Some(scan) = try_channel_scan(shared, candidate.channel_id, None) {
+            retire_unowned_candidate(shared, provider, candidate, scan);
+        }
+        false
+    });
+    o_threads::collect(api, shared, provider, &foreign_channels, &mut candidates).await;
     if candidates.is_empty() {
         return;
     }
-
-    // #4156: phase-1 CONSUMES (removes) each channel's pending retry entry
-    // before scanning, so by the time phase-2 runs later in the same cycle the
-    // Deferred budget no longer lives in the pending map. Stash the consumed
-    // state per channel here so phase-2's re-arm can recover the accumulated
-    // budget instead of resetting it to 1 (which would leave phase-2-origin
-    // defers in an unbounded, unlogged re-arm cycle).
-    let consumed_retry_states_this_cycle: HashMap<ChannelId, CatchUpRetryState> = HashMap::new();
-    // Phase 2 must not bypass an incomplete unbounded Recent scan and persist a
-    // newer recovery across the same unknown lower gap.
-    let incomplete_recent_channels: HashSet<ChannelId> = HashSet::new();
 
     let context = SweepContext {
         deps: CatchUpDeps {
@@ -554,14 +598,9 @@ async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_,
         scan_instant,
         max_age,
         current_bot_user_id,
+        foreign_channels,
     };
-    let mut state = SweepState {
-        consumed_retry_states_this_cycle,
-        incomplete_recent_channels,
-        ttl_retired_channels: HashSet::new(),
-        open_barriers: HashMap::new(),
-        phase1_read_through: HashMap::new(),
-    };
+    let mut state = SweepState::default();
     phase1_sweep::run(&context, &candidates, &mut state).await;
     phase2_sweep::run(&context, &candidates, &mut state).await;
     let SweepState {
@@ -660,6 +699,7 @@ mod catch_up_recovery_tests {
 
         async fn resolve_runtime_channel_binding_status(
             &self,
+            _provider: &ProviderKind,
             _channel_id: ChannelId,
         ) -> RuntimeChannelBindingStatus {
             self.binding_status

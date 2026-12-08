@@ -38,7 +38,12 @@ async fn prepare_gateway(f: &Fixture) {
         "the native gateway must pass provider routing"
     );
     assert_eq!(
-        crate::services::discord::resolve_runtime_channel_binding_status(&ctx.http, channel,).await,
+        crate::services::discord::resolve_runtime_channel_binding_status(
+            &ctx.http,
+            &ProviderKind::Claude,
+            channel
+        )
+        .await,
         crate::services::discord::RuntimeChannelBindingStatus::Owned
     );
     assert!(

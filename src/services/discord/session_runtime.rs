@@ -132,7 +132,8 @@ pub async fn auto_restore_session_with_dm_hint(
     dm_hint: Option<bool>,
 ) {
     if matches!(
-        resolve_runtime_channel_binding_status(&serenity_ctx.http, channel_id).await,
+        resolve_runtime_channel_binding_status(&serenity_ctx.http, &shared.provider, channel_id)
+            .await,
         RuntimeChannelBindingStatus::Unowned
     ) {
         return;
