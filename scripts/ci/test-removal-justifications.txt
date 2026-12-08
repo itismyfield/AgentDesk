@@ -3078,6 +3078,7 @@ agentdesk ke_services_test_host::claude_first_input::fresh_readiness_exhaustion_
 agentdesk ke_services_test_host::claude_first_input::fresh_submit_held_never_retries_or_writes_payload | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk ke_services_test_host::claude_herdr_first_input::clear_before_actual_claude_herdr_submit_sends_no_keys | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk ke_services_test_host::codex_herdr_first_input_pg::clear_before_actual_codex_herdr_submit_sends_no_keys_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+agentdesk krx_config_tests::skill_sync_shipped_tree_tests::shipped_skills_tree_links_nothing_and_revives_no_stale_link | removed | Renamed to shipped_skills_tree_syncs_only_declared_global_links to verify the shipped manifest's link policy while preserving the existing link checks.
 agentdesk krx_config_unix_tests::environment_tests::claude_login_tmux_is_visible_and_absent_session_is_not_a_probe_error | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk krx_config_unix_tests::environment_tests::instance_other_declarations_remain_json_only | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk krx_config_unix_tests::environment_tests::keychain_admission_uses_login_home_for_presence | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
