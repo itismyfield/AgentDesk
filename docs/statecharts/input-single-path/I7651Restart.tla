@@ -77,8 +77,9 @@ DropInput ==
     /\ observer' = [CB EXCEPT !.pending = FALSE]
     /\ UNCHANGED <<ObserverLegacy, restartNotices, boots, bodyProbe>>
 
-(* One tick finds a backlog past grace. These actions neither settle the exact
-   episode nor consume the waiting input; the sweep and owner drive do that. *)
+(* One tick finds a Claude/Codex TUI backlog past grace. These actions neither
+   settle the exact episode nor consume the waiting input; the sweep and owner
+   drive do that. A legacy tmux wrapper turn keeps its reattach and is not modelled. *)
 ProbeTick ==
     /\ bodyProbe = "ready" /\ CB.row
     /\ bodyProbe' = "stalled"

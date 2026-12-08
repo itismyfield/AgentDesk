@@ -5,6 +5,8 @@ use futures::future::BoxFuture;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AxisBSite {
+    #[cfg(unix)]
+    ProbeAutoHealReattach,
     WatchdogStaleIdle,
     WatchdogExplicitBackground,
     #[cfg(unix)]

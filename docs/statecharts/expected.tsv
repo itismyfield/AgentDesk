@@ -851,6 +851,7 @@ input-single-path/HumanHoldBoundTargetRowPane.cfg	HumanHoldBound	-	-
 input-single-path/HumanHoldBoundTargetRunLive.cfg	HumanHoldBound	-	-
 input-single-path/HumanHoldBoundTargetRunning.cfg	HumanHoldBound	-	-
 input-single-path/I7651RestartAfter.cfg	I7651Restart	-	-
+input-single-path/I7651RestartBeforeD22.cfg	I7651Restart	NoProbeBodyReattach	-
 input-single-path/I7651RestartBlindRetry.cfg	I7651Restart	ClosedNoticeWasDelivered,NoticeAtMostOnce	-
 input-single-path/I7651RestartDecisive.cfg	I7651Restart	-	-
 input-single-path/I7651RestartDeleteOnly.cfg	I7651Restart	ClosedNoticeWasDelivered	-

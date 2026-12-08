@@ -138,6 +138,11 @@ async fn probe_does_not_reattach_retired_body_watcher() {
                 .is_some(),
             "{provider:?}: the dispatcher must admit the stalled backlog"
         );
+        assert_eq!(
+            super::retired_body_reattach::test_support::take(channel),
+            0,
+            "{provider:?}: a TUI body turn must not request ProbeAutoHeal ReattachWatcher"
+        );
         // Before D22, the reattach response either counted as applied or cooled the lane down.
         let next_attempt = shared
             .redrive_attempt_decision(&provider, channel, redrive_observation(&snapshot), now + 1)

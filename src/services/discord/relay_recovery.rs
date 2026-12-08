@@ -107,6 +107,9 @@ fn axis_b_site_for_apply(
         (RelayRecoveryApplySource::StallWatchdog, RelayRecoveryActionKind::ReattachWatcher) => {
             Some(AxisBSite::RelayDeadReattach)
         }
+        (RelayRecoveryApplySource::ProbeAutoHeal, RelayRecoveryActionKind::ReattachWatcher) => {
+            Some(AxisBSite::ProbeAutoHealReattach)
+        }
         (
             RelayRecoveryApplySource::ProbeAutoHeal,
             RelayRecoveryActionKind::ClearOrphanPendingToken
@@ -127,7 +130,7 @@ fn axis_b_site_for_apply(
 
 /// Whether this automatic apply can reach the pinned rebind branch.
 ///
-/// Automatic reattach reserves the current episode before apply.
+/// Both automatic reattach sources reserve the current episode before apply.
 /// Reservation failure returns before apply, while a successful reservation
 /// supplies the episode that excludes the unpinned legacy retirement arms in
 /// `relay_recovery::apply`. Source labels do not select the apply branch.
@@ -950,6 +953,14 @@ mod axis_b_tests {
             ),
             None,
             "the stall-watchdog apply surface has no pending-queue drain lane"
+        );
+        assert_eq!(
+            axis_b_site_for_apply(
+                RelayRecoveryApplySource::ProbeAutoHeal,
+                RelayRecoveryActionKind::ReattachWatcher,
+            ),
+            Some(AxisBSite::ProbeAutoHealReattach),
+            "redrive reattach is a plan_relay_recovery consumer in design §3.4"
         );
         for action in [
             RelayRecoveryActionKind::ClearStaleThreadProof,
