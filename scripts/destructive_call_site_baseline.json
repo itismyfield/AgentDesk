@@ -376,6 +376,8 @@
         "src/services/discord/placeholder_sweeper.rs": 1,
         "src/services/discord/router/message_handler/tui_followup.rs": 1,
         "src/services/discord/startup_reclaim.rs": 1,
+        "src/services/discord/status_panel_orphan_store.rs": 1,
+        "src/services/discord/subagent_card.rs": 1,
         "src/services/discord/task_notification_delivery/gateway.rs": 1,
         "src/services/discord/tmux_placeholder_suppression/ops.rs": 1,
         "src/services/discord/tmux_watcher.rs": 1,
@@ -395,7 +397,7 @@
         "src/services/discord/turn_bridge/stream_tick/rollover_guard.rs": 2,
         "src/services/discord/turn_bridge/terminal_outcome_delivery.rs": 1,
         "src/services/discord/turn_bridge/terminal_outcome_delivery/recovery_retry.rs": 1,
-        "src/services/dispatches/http_outbound.rs": 1,
+        "src/services/discord_http.rs": 1,
         "src/services/issue_announcements.rs": 1
       }
     },

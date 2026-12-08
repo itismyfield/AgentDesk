@@ -1,10 +1,10 @@
+use adk_engine::services::runtime_registry::AgentHandoffPort;
 use futures::future::BoxFuture;
 use serde_json::Value;
 use sqlx::PgPool;
 
 use super::start_agent_handoff_turn;
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
-use crate::engine::ops::turn_ops::handoff_port::AgentHandoffPort;
 use crate::services::discord::health::HealthRegistry;
 
 impl AgentHandoffPort for HealthRegistry {

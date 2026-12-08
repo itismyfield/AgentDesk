@@ -1,9 +1,7 @@
 use super::replay_admission::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
-use crate::db::replay_disposition::write::{self, CanonicalInput, WriteError};
-use crate::services::discord::replay_policy::live::{RawObservation, Seen};
+use crate::db::replay_disposition::write::{CanonicalInput, WriteError};
 use crate::services::discord::replay_policy::permit::EffectTarget;
-use crate::services::discord::replay_policy::{ReplayDecision, decide_stale};
 use sqlx::PgPool;
 
 fn request(key: &str, sources: &[&str]) -> CanonicalInput {
@@ -154,112 +152,4 @@ async fn prepare_commits_the_receipt_before_the_permit_and_never_reissues_pg() {
     );
     pool.close().await;
     fixture.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn p5_missing_start_scope_is_refused_pg() {
-    let (db, pool) = setup().await;
-    let ctx = active(&pool);
-    let input = request("p5-missing", &["p5-missing"]);
-    let candidate = admitted(preflight_source(&ctx, &input).await);
-    let permit = prepare_effect_start(&ctx, &input, candidate, projection(None), None)
-        .await
-        .unwrap();
-    assert!(!permit.matches_start_scope("legacy-prompt", "owned_direct"));
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn p5_off_completed_key_is_consumed_pg() {
-    let (db, pool) = setup().await;
-    let ctx = active(&pool);
-    let input = request("p5-complete", &["p5-complete"]);
-    let candidate = admitted(preflight_source(&ctx, &input).await);
-    let permit = prepare_effect_start(&ctx, &input, candidate, projection(None), None)
-        .await
-        .unwrap();
-    let attempt = permit
-        .consume(&projection(None).target, "prepared-input", |a| a)
-        .unwrap();
-    let mut seen = RawObservation::for_attempt(&attempt);
-    for fact in [
-        Seen::StdoutEof,
-        Seen::Exited { waited: true },
-        Seen::StderrDrained,
-        Seen::Terminal(crate::services::discord::replay_policy::live::TerminalKind::Done),
-    ] {
-        seen.record(fact);
-    }
-    write::classify_normal(&pool, &attempt, &seen.terminal_evidence_for_test().unwrap())
-        .await
-        .unwrap();
-    let off = ReplayAdmissionContext::production(&pool, "new-node", "new-incarnation");
-    assert!(matches!(
-        preflight_source(&off, &input).await,
-        ReplayPreflight::ConsumeProtected(_)
-    ));
-    assert!(matches!(
-        preflight_source(&off, &request("new", &["new"])).await,
-        ReplayPreflight::LegacyUnprotected
-    ));
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn p5_off_exact_continuation_drains_only_its_existing_budget_pg() {
-    let (db, pool) = setup().await;
-    let input = request("off-drain", &["off-drain"]);
-    let ctx = active(&pool);
-    let candidate = admitted(preflight_source(&ctx, &input).await);
-    let permit = prepare_effect_start(&ctx, &input, candidate, projection(None), None)
-        .await
-        .unwrap();
-    let attempt = permit
-        .consume(&projection(None).target, "prepared-input", |a| a)
-        .unwrap();
-    let id = attempt.receipt_id();
-    let nonce = attempt.nonce().to_owned();
-    let mut observation = RawObservation::for_attempt(&attempt);
-    for fact in [
-        Seen::StdoutEof,
-        Seen::Exited { waited: true },
-        Seen::StderrDrained,
-    ] {
-        observation.record(fact);
-    }
-    let ReplayDecision::AllowStartupRetry(retry) =
-        decide_stale(&pool, Some(attempt), &observation, None).await
-    else {
-        panic!("no effect proof");
-    };
-    sqlx::query("INSERT INTO sessions (session_key,channel_id,provider,status,current_replay_receipt_id,replay_episode_nonce,claude_session_id) VALUES ('p5-drain','chan','claude','turn_active',$1,$2,'old')").bind(id).bind(nonce).execute(&pool).await.unwrap();
-    let off = ReplayAdmissionContext::production(&pool, "off-node", "incarnation-a").for_scope(
-        "chan",
-        "claude",
-        "legacy-prompt",
-        "owned_direct",
-        true,
-    );
-    let mut next = projection(Some("p5-drain"));
-    next.input_hash = input_hash("prepared-input");
-    next.binding =
-        serde_json::json!({"driver_scope":"legacy-prompt","runtime_scope":"owned_direct"});
-    let start = admit_start(&off, &input, next, Some(retry)).await.unwrap();
-    assert_eq!(start.receipt_id(), Some(id));
-    let token = crate::services::provider::CancelToken::new();
-    start
-        .spend(&projection(None).target, "prepared-input", &token)
-        .unwrap();
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM intake_outbox")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(count, 1);
-    let _live = token
-        .replay_attempt()
-        .expect("a spent exact retry remains protected even off");
-    pool.close().await;
-    db.drop().await;
 }

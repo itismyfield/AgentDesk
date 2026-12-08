@@ -445,7 +445,7 @@ impl HerdrRegistry {
     }
 
     /// Preloaded evidence only; constructing or judging a target performs no store lookup.
-    pub(crate) fn target_with_evidence(
+    pub fn target_with_evidence(
         &self,
         stored: &HostedExecution,
         evidence: ExistingMutationEvidence,

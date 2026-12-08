@@ -204,11 +204,6 @@ pub enum QueueExitTeardownOutcome {
     },
 }
 
-fn is_unknown_message(error: &serenity::Error) -> bool {
-    matches!(error, serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
-        if response.status_code.as_u16() == 404 && response.error.code == 10008)
-}
-
 /// Timer-only HTTP seam; the common pending drain re-gates before calling it.
 /// Unlike the boot deleter, an already-gone message counts as cleared.
 pub struct QueueExitRetryDeleter {
@@ -224,7 +219,7 @@ impl StalePlaceholderDeleter for QueueExitRetryDeleter {
         Box::pin(async move {
             match delete_channel_message(&self.http, channel_id, placeholder_msg_id).await {
                 Ok(()) => Ok(()),
-                Err(error) if is_unknown_message(&error) => Ok(()),
+                Err(error) if super::super::http::is_unknown_message(&error) => Ok(()),
                 Err(error) => Err(format!("{error:?}")),
             }
         })
@@ -260,7 +255,10 @@ pub async fn teardown_exit_body(
         Err(edit_error) => {
             let edit_error = format!("{edit_error:?}");
             let result = delete_channel_message(http, channel, message).await;
-            if let Some(error) = result.err().filter(|error| !is_unknown_message(error)) {
+            if let Some(error) = result
+                .err()
+                .filter(|error| !super::super::http::is_unknown_message(error))
+            {
                 let delete_error = format!("{error:?}");
                 let outcome = QueueExitTeardownOutcome::Parked {
                     edit_error,

@@ -59,15 +59,6 @@ impl IntakeOutboxStatus {
         Self::FailedPostAccept,
     ];
 
-    pub(crate) const fn is_open(self) -> bool {
-        match self {
-            Self::Pending | Self::Claimed | Self::Accepted | Self::Spawned | Self::Dispatched => {
-                true
-            }
-            Self::Unknown | Self::Done | Self::FailedPreAccept | Self::FailedPostAccept => false,
-        }
-    }
-
     pub(crate) const fn operator_retry(self) -> OperatorRetryClass {
         match self {
             Self::Accepted | Self::Spawned => OperatorRetryClass::ForceTerminate,
@@ -116,6 +107,21 @@ mod tests {
     use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
     use std::collections::BTreeSet;
     use std::path::PathBuf;
+
+    impl IntakeOutboxStatus {
+        pub(crate) const fn is_open(self) -> bool {
+            match self {
+                Self::Pending
+                | Self::Claimed
+                | Self::Accepted
+                | Self::Spawned
+                | Self::Dispatched => true,
+                Self::Unknown | Self::Done | Self::FailedPreAccept | Self::FailedPostAccept => {
+                    false
+                }
+            }
+        }
+    }
 
     fn repo_source(path: &str) -> String {
         std::fs::read_to_string(PathBuf::from(crate::runtime_layout::REPO_ROOT).join(path))

@@ -31,7 +31,7 @@ import {
 } from "../src/components/home/homeModel";
 import { CompactBreakdown } from "../src/kit/pro/compact-breakdown";
 import { UsageMeter } from "../src/kit/pro/usage-meter";
-import type { Agent, Department, DispatchedSession, KanbanCard } from "../src/types";
+import type { Agent, DispatchedSession, KanbanCard } from "../src/types";
 import { transformKitSource } from "../scripts/sync-ui-kit.mjs";
 
 vi.mock("../src/api/httpClient", () => ({
@@ -115,7 +115,6 @@ const makeAgent = (id: string, extra: Partial<Agent> = {}): Agent => ({
   id,
   name: id,
   name_ko: id,
-  department_id: null,
   avatar_emoji: "🤖",
   personality: null,
   status: "idle",
@@ -129,7 +128,6 @@ const makeSession = (id: string, extra: Partial<DispatchedSession> = {}): Dispat
   id,
   session_key: `mac-book:tmux:AgentDesk-claude-${id}`,
   name: null,
-  department_id: null,
   linked_agent_id: null,
   provider: "claude",
   model: "claude-opus-4-6",
@@ -201,14 +199,12 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
       makeSession("s-work", { linked_agent_id: "m-working", status: "turn_active", last_seen_at: now - 10_000, session_info: "빌드 중" }),
       makeSession("adk-cc-t1", {
         linked_agent_id: null,
-        department_id: null,
         status: "turn_active",
         last_seen_at: now - 5_000,
         session_info: "코디네이터 레인 실행",
       }),
       makeSession("game-ag", {
         linked_agent_id: null,
-        department_id: null,
         status: "idle",
         last_seen_at: now - 8 * 86_400_000,
       }),
@@ -446,7 +442,6 @@ describe("Slice 1 — TopBar RunningNow, Responsive Shell, inert, Mobile Stats t
     const onNavigate = vi.fn();
     const onNotify = vi.fn();
     const onClose = vi.fn();
-    const departments: Department[] = [{ id: "dev", name: "Dev", name_ko: "개발팀", icon: "💻", color: "#6366f1", description: null, prompt: null, sort_order: 0, created_at: 0 }];
     const cards: KanbanCard[] = [{
       id: "card-8369",
       title: "대시보드 v3 후속 묶음",
@@ -458,7 +453,6 @@ describe("Slice 1 — TopBar RunningNow, Responsive Shell, inert, Mobile Stats t
     await renderWithProviders(
       <CommandPalette
         agents={[makeAgent("ada", { name_ko: "아다" })]}
-        departments={departments}
         sessions={[makeSession("adk-cc-main", { status: "turn_active", session_info: "스웜 조율" })]}
         kanbanCards={cards}
         campaigns={[{ id: "camp-1", title: "릴리스 1124 캠페인", status: "active", updated_at: "2026-11-24T00:00:00Z", nodes: [] } as never]}

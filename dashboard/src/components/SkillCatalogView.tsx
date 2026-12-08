@@ -1,6 +1,5 @@
 import { BookOpen, ChevronRight, Search } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
-import type { SkillTrendPoint } from "../api/analytics";
 import * as api from "../api/client";
 import { localeName } from "../i18n";
 import { Button } from "../kit/free/button-clean";
@@ -8,7 +7,6 @@ import { EmptyState } from "../kit/free/empty-state-clean";
 import { SegmentedControl } from "../kit/free/segmented-control-clean";
 import { TextField } from "../kit/free/text-field-clean";
 import { CompactBreakdown } from "../kit/pro/compact-breakdown";
-import { KpiChart, type KpiChartText } from "../kit/pro/kpi-chart";
 import AgentPersona from "./AgentPersona";
 import { PERSONA } from "./agent-manager/AgentRow";
 import type { Translator } from "./agent-manager/types";
@@ -22,34 +20,14 @@ import {
   plainSkillText,
   skillUsers,
   topSkillItems,
-  trendDayLabel,
   type SkillCategoryId,
 } from "./SkillCatalogModel";
 
-const TREND_DAYS = 30;
-const DAY_MS = 86_400_000;
-const KST_OFFSET_MS = 9 * 3_600_000;
-const quiet = { suppressErrorToast: true };
+const RANKING_DAYS = 30;
 
 const readCatalog = () => api.getSkillCatalog();
 // The catalog holds a few dozen skills, so 50 rows cover every skill called in the window.
 const readRanking = () => api.getSkillRanking("30d", 50);
-const readTrend = () => api.getSkillTrend(TREND_DAYS, quiet);
-
-const toKstDateKey = (ms: number) => new Date(ms + KST_OFFSET_MS).toISOString().slice(0, 10);
-
-function fillSkillTrendKst(points: SkillTrendPoint[], days: number, now = Date.now()): SkillTrendPoint[] {
-  const counts = new Map<string, number>();
-  for (const point of points) {
-    const key = point.day.includes("T") ? toKstDateKey(Date.parse(point.day)) : point.day.slice(0, 10);
-    counts.set(key, (counts.get(key) ?? 0) + point.count);
-  }
-  return Array.from({ length: days }, (_, index) => {
-    const day = toKstDateKey(now - (days - 1 - index) * DAY_MS);
-    return { day, count: counts.get(day) ?? 0 };
-  });
-}
-
 function formatDateShortKst(ts: number | null, isKo: boolean, now = Date.now()): string {
   if (!ts) return isKo ? "기록 없음" : "No record";
   const hours = Math.floor((now - ts) / 3_600_000);
@@ -79,18 +57,7 @@ function useRead<T>(read: () => Promise<T>, attempt: number): Load<T> {
   return result?.attempt === attempt ? result.load : { status: "loading" };
 }
 
-function chartText(tr: Translator): Partial<KpiChartText> {
-  return {
-    guidance: tr("그래프를 누르거나 방향키로 날짜를 고르면 그날 호출 수가 보여요.", "Tap the chart or use the arrow keys to read a day's calls."),
-    increase: tr("증가", "up"),
-    decrease: tr("감소", "down"),
-    plot: (title, count) => tr(`${title}. 좌우 방향키로 ${count}일의 값을 읽어요.`, `${title}. Use the left and right arrow keys to read ${count} days.`),
-    help: () => tr("좌우 방향키로 날짜를 옮기고 Home·End로 처음과 끝을 골라요. Escape를 누르면 상세를 숨겨요.", "Arrow keys move between days; Home and End jump to the ends. Escape hides the details."),
-    noValue: tr("값 없음", "No value"),
-  };
-}
-
-/** Skills tab (read-only): 30-day calls as a chart, the most used skills (a row lists who used it), then the catalog.
+/** Skills tab (read-only): the most used skills (a row lists who used it), then the catalog.
  * Text follows the settings language through `tr`, not the browser. */
 export default function SkillCatalogView({ tr, locale, roster, onOpenAgent }: {
   tr: Translator;
@@ -104,14 +71,11 @@ export default function SkillCatalogView({ tr, locale, roster, onOpenAgent }: {
   const [attempt, setAttempt] = useState(0);
   const catalogLoad = useRead(readCatalog, attempt);
   const rankingLoad = useRead(readRanking, attempt);
-  const trendLoad = useRead(readTrend, attempt);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState<SkillCategoryId>("all");
   const [picked, setPicked] = useState<string | null>(null);
   const label = (id: SkillCategoryId) => tr(SKILL_CATEGORIES[id].ko, SKILL_CATEGORIES[id].en);
 
-  const trend = useMemo(() => (trendLoad.status === "ready" ? fillSkillTrendKst(trendLoad.data, TREND_DAYS) : []), [trendLoad]);
-  const trendTotal = trend.reduce((sum, point) => sum + point.count, 0);
   const ranking = rankingLoad.status === "ready" ? rankingLoad.data : null;
   const top = useMemo(() => topSkillItems(ranking?.overall ?? []), [ranking]);
   const users = useMemo(() => (ranking && picked ? skillUsers(ranking.byAgent, picked, roster.map((entry) => entry.agent)) : []), [picked, ranking, roster]);
@@ -201,56 +165,36 @@ export default function SkillCatalogView({ tr, locale, roster, onOpenAgent }: {
       aside={catalogLoad.status === "loading" ? <Cap>—</Cap> : undefined}
       testId="skills-catalog"
     >
-      <div className="@container border-t border-(--line-soft) px-3 py-3 sm:px-4">
-        <div className="grid min-w-0 grid-cols-1 gap-4 @min-[720px]:grid-cols-2 [&_.aui-compact-breakdown]:max-w-none! [&_.aui-kpi-chart]:max-w-none!">
-          <div data-testid="skills-trend" className="min-w-0">
-            <KpiChart
-              title={tr(`스킬 호출 · ${TREND_DAYS}일`, `Skill calls · ${TREND_DAYS} days`)}
-              value={trendLoad.status === "ready" ? tr(`${trendTotal.toLocaleString()}회`, trendTotal.toLocaleString()) : "—"}
-              labels={trend.map((point) => trendDayLabel(point.day, isKo))}
-              tooltipLabels={trend.map((point) => trendDayLabel(point.day, isKo, true))}
-              series={[{ id: "calls", label: tr("호출", "Calls"), values: trend.map((point) => point.count), color: "var(--aui-accent)" }]}
-              emptyLabel={trendLoad.status === "loading"
-                ? tr("불러오는 중이에요", "Loading")
-                : trendLoad.status === "error"
-                  ? tr("호출 기록을 불러오지 못했어요", "Could not load the calls")
-                  : tr("이 기간에 호출이 없어요", "No calls in this range")}
-              text={chartText(tr)}
-              footer={tr("날짜는 KST 기준이에요(당일은 현재 시각까지 집계). 턴 기록에서 찾은 호출도 세요.", "Dates in KST (UTC+9; today reflects calls so far). Calls found in turn records count too.")}
-            />
-          </div>
-          <div data-testid="skills-top" className="flex min-w-0 flex-col gap-2">
-            <CompactBreakdown
-              items={top.items}
-              title={tr(`많이 쓴 스킬 · ${TREND_DAYS}일`, `Most used · ${TREND_DAYS} days`)}
-              totalLabel={rankingLoad.status === "ready" ? tr(`상위 ${top.items.length}개 합계`, `Top ${top.items.length} sum`) : "—"}
-              format={(value) => (rankingLoad.status === "ready" ? value.toLocaleString() : "—")}
-              onSelect={(id) => setPicked((current) => (current === id ? null : id))}
-              selectedId={picked}
-              hideFooter
-              labels={{
-                list: tr("스킬별 호출과 비중", "Calls and share by skill"),
-                row: (name, value, share) => tr(`${name}, ${value}회, 상위 스킬 호출의 ${share}`, `${name}, ${value} calls, ${share} of the top skills`),
-                summary: (total, amount) => (rankingLoad.status === "ready" ? `${total}: ${amount}` : "—"),
-                empty: rankingLoad.status === "loading"
-                  ? tr("순위를 불러오는 중이에요.", "Loading the ranking.")
-                  : rankingLoad.status === "error"
-                    ? tr("순위를 불러오지 못했어요.", "Could not load the ranking.")
-                    : tr("이 기간에 기록된 호출이 없어요.", "No calls recorded in this range."),
-                selectHint: tr("누르면 이 스킬을 쓴 에이전트가 보여요.", "Shows the agents that used this skill."),
-              }}
-            />
-            {ranking ? (
-              <Cap className="px-1">
-                {tr(
-                  `${TREND_DAYS}일 동안 직접 부른 스킬은 ${top.called}개예요. 순위는 직접 부른 기록만 세서 그래프보다 적을 수 있어요.`,
-                  `${top.called} skills were called directly in ${TREND_DAYS} days. The ranking counts direct calls only, so it can be lower than the chart.`,
-                )}
-              </Cap>
-            ) : null}
-            {drill}
-          </div>
-        </div>
+      <div data-testid="skills-top" className="flex min-w-0 flex-col gap-2 border-t border-(--line-soft) px-3 py-3 sm:px-4 [&_.aui-compact-breakdown]:max-w-none!">
+        <CompactBreakdown
+          items={top.items}
+          title={tr(`많이 쓴 스킬 · ${RANKING_DAYS}일`, `Most used · ${RANKING_DAYS} days`)}
+          totalLabel={rankingLoad.status === "ready" ? tr(`상위 ${top.items.length}개 합계`, `Top ${top.items.length} sum`) : "—"}
+          format={(value) => (rankingLoad.status === "ready" ? value.toLocaleString() : "—")}
+          onSelect={(id) => setPicked((current) => (current === id ? null : id))}
+          selectedId={picked}
+          hideFooter
+          labels={{
+            list: tr("스킬별 호출과 비중", "Calls and share by skill"),
+            row: (name, value, share) => tr(`${name}, ${value}회, 상위 스킬 호출의 ${share}`, `${name}, ${value} calls, ${share} of the top skills`),
+            summary: (total, amount) => (rankingLoad.status === "ready" ? `${total}: ${amount}` : "—"),
+            empty: rankingLoad.status === "loading"
+              ? tr("순위를 불러오는 중이에요.", "Loading the ranking.")
+              : rankingLoad.status === "error"
+                ? tr("순위를 불러오지 못했어요.", "Could not load the ranking.")
+                : tr("이 기간에 기록된 호출이 없어요.", "No calls recorded in this range."),
+            selectHint: tr("누르면 이 스킬을 쓴 에이전트가 보여요.", "Shows the agents that used this skill."),
+          }}
+        />
+        {ranking ? (
+          <Cap className="px-1">
+            {tr(
+              `${RANKING_DAYS}일 동안 직접 부른 스킬은 ${top.called}개예요.`,
+              `${top.called} skills were called directly in ${RANKING_DAYS} days.`,
+            )}
+          </Cap>
+        ) : null}
+        {drill}
       </div>
       <div className="@container border-t border-(--line-soft) px-3 py-3 sm:px-4">
         <div className="grid min-w-0 grid-cols-1 items-center gap-2 @3xl:grid-cols-2">

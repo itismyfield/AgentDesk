@@ -196,7 +196,7 @@ pub(super) fn read(capture: &str) -> Screen {
 /// How an input hold's resolver reads the composer: readability first, then the body.
 #[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum HeldRead {
+pub enum HeldRead {
     /// A turn runs: the footer offers to interrupt it.
     Busy,
     /// No capture, an unknown layout, a stash, an unusual footer or a modal.

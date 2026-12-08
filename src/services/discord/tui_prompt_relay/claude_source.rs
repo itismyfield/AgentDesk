@@ -455,12 +455,19 @@ pub(super) fn resolve_idle_relay_transcript_with_scan_offset(
         initial_scan_offset,
     )?;
 
-    if !allow_watcher_suppression {
-        return Some(transcript_path);
-    }
+    (!allow_watcher_suppression
+        || !watcher_covers_claude_transcript(shared, tmux_session_name, &transcript_path))
+    .then_some(transcript_path)
+}
 
+#[cfg(unix)]
+pub(super) fn watcher_covers_claude_transcript(
+    shared: &SharedData,
+    tmux_session_name: &str,
+    transcript_path: &Path,
+) -> bool {
     // Registration does not retarget a running watcher: compare its own output path.
-    let watcher_covers_current_transcript = shared
+    shared
         .tmux_watchers
         .tmux_session_live_for_relay(tmux_session_name)
         .is_some_and(|live| live)
@@ -468,12 +475,7 @@ pub(super) fn resolve_idle_relay_transcript_with_scan_offset(
         && shared
             .tmux_watchers
             .watcher_output_path(tmux_session_name)
-            .is_some_and(|watcher_path| Path::new(&watcher_path) == transcript_path);
-    if watcher_covers_current_transcript {
-        return None;
-    }
-
-    Some(transcript_path)
+            .is_some_and(|watcher_path| Path::new(&watcher_path) == transcript_path)
 }
 
 #[cfg(unix)]

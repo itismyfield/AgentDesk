@@ -81,7 +81,7 @@ use dispatch_reservation::{
     reconcile_pending_dispatch_marker_before_take_next, record_valve_cleared_pending_dispatch,
     set_pending_user_dispatch, settle_pending_dispatch_on_claim,
 };
-pub use episode_identity::TokenFinish;
+pub use episode_identity::{ReleaseCommit, TokenFinish};
 use episode_identity::{TurnNonceGuard, matching_cancel_token, persist_queue_or_restore};
 use front_requeue::requeue_intervention_front;
 pub use headless_start::{
@@ -1326,12 +1326,7 @@ enum ChannelMailboxMsg {
     /// NEWER turn's token or decrement `global_active`. On mismatch this is a
     /// no-op that returns `removed_token = None`, leaving the live turn intact.
     FinishTurnIfMatches {
-        expected_actor: Option<Arc<CancelToken>>,
-        preserve_queue: bool,
-        expected_user_message_id: MessageId,
-        active_started_before: Option<Instant>,
-        turn_nonce_guard: TurnNonceGuard,
-        persistence: QueuePersistenceContext,
+        request: Box<episode_identity::FinishIfMatches>,
         reply: oneshot::Sender<FinishTurnResult>,
     },
     /// The THREAD-GUARD's exact release with its route withdrawal (`witnessed_release.rs`).
@@ -1353,7 +1348,8 @@ enum ChannelMailboxMsg {
     Clear {
         persistence: QueuePersistenceContext,
         active: clear_channel::ActivePolicy,
-        reply: closed_verdict::VerdictReply<ClearChannelResult>,
+        retry_actor: Option<Arc<CancelToken>>,
+        reply: closed_verdict::VerdictReply<clear_channel::ClearAttempt>,
     },
     /// #2706: drain the intervention queue without touching the active
     /// `cancel_token`. Used by `cancel_turn(force=true)` so the in-memory
@@ -2359,25 +2355,11 @@ fn input_mailbox_step(
             let finish = episode_identity::finish_turn_if_token;
             finish(&mut state, channel_id, expected, persistence, reply);
         }
-        ChannelMailboxMsg::FinishTurnIfMatches {
-            expected_actor,
-            preserve_queue,
-            expected_user_message_id,
-            active_started_before,
-            turn_nonce_guard,
-            persistence,
-            reply,
-        } => {
-            let request = episode_identity::FinishIfMatches {
-                expected_actor,
-                preserve_queue,
-                expected_user_message_id,
-                active_started_before,
-                turn_nonce_guard,
-                persistence,
-            };
+        ChannelMailboxMsg::FinishTurnIfMatches { request, reply } => {
             let answer = |finished, _| _ = reply.send(finished);
-            episode_identity::finish_turn_if_matches(&mut state, channel_id, request, None, answer);
+            episode_identity::finish_turn_if_matches(
+                &mut state, channel_id, *request, None, answer,
+            );
         }
         ChannelMailboxMsg::ReleaseWitnessedEpisode(request) => {
             witnessed_release::answer(&mut state, channel_id, *request);
@@ -2404,9 +2386,17 @@ fn input_mailbox_step(
         ChannelMailboxMsg::Clear {
             persistence,
             active,
+            retry_actor,
             reply,
         } => {
-            clear_channel::dispatch(&mut state, channel_id, persistence, active, reply);
+            clear_channel::dispatch(
+                &mut state,
+                channel_id,
+                persistence,
+                active,
+                retry_actor,
+                reply,
+            );
         }
         ChannelMailboxMsg::PurgeQueue {
             persistence,

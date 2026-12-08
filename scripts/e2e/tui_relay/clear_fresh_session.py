@@ -61,6 +61,8 @@ def run_step(driver, step, *, base_url, channel_id, cell, record):
 def capture(read_json, *, base_url, channel_id, provider, label, record):
     """Capture the channel's observed native ID, refusing incomplete or foreign evidence."""
     selector = urllib.parse.quote(str(channel_id), safe="")
+    sessions = record.get("clear_provider_sessions", {})
+    before_id = sessions.get("before_clear", {}).get("session_id")
     deadline = time.monotonic() + AFTER_CLEAR_CAPTURE_TIMEOUT_S if label == "after_clear" else None
     read_options = {}
     while True:
@@ -70,19 +72,23 @@ def capture(read_json, *, base_url, channel_id, provider, label, record):
                 or payload.get("provider") != provider):
             raise assertions.AssertionError("clear provider-session evidence unavailable or mismatched")
         session_id = payload.get("raw_provider_session_id")
-        try:
-            if (not isinstance(session_id, str) or str(uuid.UUID(session_id)) != session_id
-                    or (deadline is not None and time.monotonic() > deadline)):
-                raise ValueError
-        except ValueError:
-            remaining = deadline - time.monotonic() if deadline is not None else 0
-            # Current-turn completion writes identity after posting the reply.
-            if session_id is None and remaining > 0:
+        remaining = deadline - time.monotonic() if deadline is not None else 0
+        same_as_before = before_id is not None and session_id == before_id
+        if deadline is not None and (session_id is None or same_as_before):
+            # The identity write can lag the Discord reply and leave the old ID visible.
+            if remaining > 0:
                 time.sleep(min(AFTER_CLEAR_CAPTURE_INTERVAL_S, remaining))
                 remaining = deadline - time.monotonic()
                 if remaining > 0:
                     read_options = {"timeout": min(5.0, remaining)}
                     continue
+            if same_as_before:
+                raise assertions.AssertionError("clear still reports the pre-clear native provider session at deadline")
+        try:
+            if (not isinstance(session_id, str) or str(uuid.UUID(session_id)) != session_id
+                    or (deadline is not None and remaining < 0)):
+                raise ValueError
+        except ValueError:
             raise assertions.AssertionError("clear requires an observed native provider session ID") from None
         break
     identity = {"provider": provider, "session_id": session_id}

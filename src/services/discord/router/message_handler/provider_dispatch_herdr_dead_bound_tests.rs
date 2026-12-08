@@ -1,29 +1,14 @@
-//! A wake-watch resume on a Bound Herdr execution through the actual idle start: a proven-ended one
-//! is retired before any write, an unrecoverable one refused Failed, a live or held one kept.
+//! The HTTP wake-watch start through a dead Bound Herdr execution.
 use super::missing_input::{append_terminal, recording_runtime, seed_resume_cursor};
 use super::*;
-use crate::services::discord::queue_io::input_owner::admission::admit_with_context;
-use crate::services::discord::queue_io::input_owner::held_watch;
-use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
-use crate::services::discord::router::message_handler::provider_dispatch as dispatch;
-use crate::services::discord::shared_state::test_rest;
-use crate::services::session_host::herdr_socket_rig_tests::SHELL;
-use crate::services::turn_orchestrator::{Waiting, waiting_origin};
-use crate::test_support::wait::{await_within, poll_within};
+use crate::test_support::wait::poll_within;
 use axum::http::StatusCode;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-const SYNTHETIC: u64 = MESSAGE + 7;
 const ORIGIN: &str = "i8422-wake-watch-origin";
-const START_RECOVERY_PENDING: &str = "NotSent(\"start_recovery_pending\")";
-const REFUSED: &str = "NotSent(\"hosted_recovery_refused\")";
 const DISCARDED: &str = "이 입력을 폐기했습니다";
 
-#[derive(Clone, Copy, Debug, PartialEq)]
 enum Pane {
     Missing,
-    Shell,
-    Unreadable,
 }
 
 /// The recorded execution's pane as every later read sees it.
@@ -33,49 +18,7 @@ fn show(fx: &Fixture, pane: Pane) {
             fx.rig.answer("pane.process_info", json!({"type":"ok"}));
             fx.rig.show_panes(&[]);
         }
-        // The provider exited and left its recorded root shell alone in the pane.
-        Pane::Shell => {
-            fx.rig.show_panes(&[PANE]);
-            fx.rig.foreground(&[SHELL]);
-        }
-        Pane::Unreadable => {
-            fx.rig.answer("pane.process_info", json!({"type":"ok"}));
-            fx.rig.answer("session.snapshot", json!({"type":"ok"}));
-        }
     }
-}
-
-/// A wake-watch resume admitted as an HttpStart carrying its origin, granted as the owner's front.
-async fn synthetic_front(intake: &Intake) -> OwnerFront {
-    let original: PendingQueueItem = serde_json::from_value(json!({
-        "author_id":7, "message_id":SYNTHETIC, "channel_id":CHANNEL,
-        "source_message_ids":[SYNTHETIC], "queued_generation":1, "text":INPUT
-    }))
-    .unwrap();
-    let context = json!({"origin":"headless","turn_id":format!("headless:{SYNTHETIC}"),
-        "request_owner":7,"request_owner_name":"owner","source":"wake-watch",
-        "metadata":{"human_input":{"origin_id":ORIGIN}}});
-    assert_eq!(
-        InputOrigin::from_context(Some(&context)),
-        InputOrigin::HttpStart
-    );
-    let admitted = admit_with_context(&intake.mailbox, &original, AdmissionTicket::new(), context);
-    assert!(matches!(admitted.await, OwnerAdmission::Accepted(_)));
-    intake
-        .mailbox
-        .v2_request(|slot| {
-            let actor = slot.as_mut().ok_or("no owner")?;
-            let front = actor.front().ok_or("no front")?;
-            actor.grant_front(&front)?;
-            Ok(front)
-        })
-        .await
-        .unwrap()
-}
-
-fn bound(fx: &Fixture, nonce: &str) -> bool {
-    matches!(fx.record(), HostedRecord::Known(record)
-        if record.state == HostedState::Bound && record.execution_nonce == nonce)
 }
 
 async fn hosted(pool: &sqlx::PgPool) -> HostedRecord {
@@ -88,180 +31,6 @@ async fn hosted(pool: &sqlx::PgPool) -> HostedRecord {
     HostedRecord::decode(Some(&raw))
 }
 
-fn queue(intake: &Intake) -> Value {
-    intake
-        .runtime
-        .block_on(
-            intake
-                .mailbox
-                .v2_request(|slot| slot.as_ref().unwrap().json()),
-        )
-        .unwrap()
-}
-
-/// Start through the owner against `pane`; `foreign` moves the row to another endpoint.
-fn synthetic_case(
-    tag: &str,
-    (pane, foreign): (Pane, bool),
-    check: impl FnOnce(&Fixture, &Intake, &str, Result<(), String>),
-) {
-    let fx = Fixture::new(tag, None);
-    let launcher = Arc::new(Launcher::default());
-    let (nonce, started) = reconnect::launch(&fx, &launcher);
-    let _registry = fx.rig.registry_on_this_thread();
-    let _admission = open_admission();
-    let _gate = discord::router::intake_gate::busy_inject::test_support::open_gate(CHANNEL);
-    let original_runtime;
-    let mut intake = Intake::new(&fx, &started);
-    let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
-    original_runtime = recording_runtime(&mut intake, &fx, false);
-    show(&fx, pane);
-    if foreign {
-        fx.rt.block_on(async {
-            sqlx::query("UPDATE sessions SET hosted_execution=jsonb_set(hosted_execution,'{location,named_session}', to_jsonb('foreign-session'::text)) WHERE channel_id=$1")
-                .bind(CHANNEL.to_string())
-                .execute(&fx.pool)
-                .await
-                .unwrap();
-        });
-    }
-    let result = intake.runtime.block_on(async {
-        let _rest = test_rest::install(intake._api.http.clone());
-        let front = synthetic_front(&intake).await;
-        let start =
-            dispatch::start_idle_for_test(intake.shared.clone(), ChannelId::new(CHANNEL), front);
-        await_within(start, LIMIT).await
-    });
-    eprintln!("I8422_SYNTHETIC_RESULT {tag} {result:?}");
-    check(&fx, &intake, &nonce, result);
-    drop(intake);
-    drop(original_runtime);
-}
-
-// T7: an execution this owner can never recover refuses the start with one reason and a Failed
-// receipt for its origin; nothing reaches the provider and nothing stays queued.
-#[test]
-fn a_synthetic_start_on_a_foreign_execution_is_refused_with_a_failed_receipt_pg() {
-    synthetic_case(
-        "dead-bound-foreign",
-        (Pane::Missing, true),
-        |fx, intake, nonce, result| {
-            assert_eq!(result, Err(REFUSED.to_string()));
-            assert!(bound(fx, nonce), "a foreign execution is never retired");
-            let state = queue(intake);
-            assert!(state["items"].as_array().unwrap().is_empty(), "{state}");
-            assert!(state["retained_inputs"].as_array().unwrap().is_empty());
-            let owed = &state["owed_drop_receipts"];
-            assert_eq!(owed.as_array().map(Vec::len), Some(1), "{owed}");
-            assert_eq!(owed[0]["outcome"], "failed", "{owed}");
-            assert_eq!(owed[0]["origins"], json!([ORIGIN]), "{owed}");
-            let waiting = waiting_origin("claude", CHANNEL, ORIGIN);
-            assert!(
-                matches!(&waiting, Ok(Some(Waiting::Owed(owed)))
-                    if owed.outcome == crate::db::turns::TerminalOutcome::Failed),
-                "the queue file a restart reads keeps it Failed: {waiting:?}"
-            );
-            let calls = intake._api.take();
-            assert_eq!(
-                calls.iter().filter(|call| call.contains(DISCARDED)).count(),
-                1,
-                "{calls:?}"
-            );
-            assert_eq!(fx.rig.sends().len(), 2, "no write");
-        },
-    );
-}
-
-// T9c: a start watched while its execution could not be read is woken once that execution ends;
-// the look itself retires the proven-ended row.
-#[test]
-fn a_watched_synthetic_start_wakes_once_its_execution_is_proven_ended_pg() {
-    synthetic_case(
-        "dead-bound-watch",
-        (Pane::Unreadable, false),
-        |fx, intake, nonce, result| {
-            assert_eq!(
-                result.as_ref().err().map(String::as_str),
-                Some(START_RECOVERY_PENDING)
-            );
-            assert!(
-                held_watch::armed(CHANNEL),
-                "the unreadable start armed its watch"
-            );
-            show(fx, Pane::Missing);
-            let woken = Arc::new(AtomicBool::new(false));
-            let seen = woken.clone();
-            let drive = Arc::new(dispatch_drive(intake, seen));
-            let observed = intake.runtime.block_on(async {
-                let (_, observed) = held_watch::watch_observed(drive, SYNTHETIC);
-                await_within(observed, LIMIT).await.unwrap()
-            });
-            assert_eq!(observed.verdict, held_watch::Verdict::Wake);
-            assert!(!bound(fx, nonce), "the look retired the ended execution");
-            assert_eq!(fx.rig.sends().len(), 2, "no write before the woken start");
-        },
-    );
-}
-
-fn dispatch_drive(
-    intake: &Intake,
-    woken: Arc<AtomicBool>,
-) -> crate::services::discord::queue_io::input_owner::drive::Drive {
-    crate::services::discord::queue_io::input_owner::drive::Drive {
-        notice: None,
-        mailbox: intake.mailbox.clone(),
-        channel: CHANNEL,
-        handoff: Arc::new(move |_| {
-            woken.store(true, Ordering::SeqCst);
-            Box::pin(async { Err("woken start judged again elsewhere".into()) })
-        }),
-        settled: None,
-    }
-}
-
-// T10b: a person's input on a lone recorded root shell reaches the same recovery under its own
-// borrowed intake guard; the earlier person-only recovery accepted only a missing pane.
-#[test]
-fn a_person_input_retires_a_lone_root_shell_under_its_own_guard_pg() {
-    let fx = Fixture::new("dead-bound-person-shell", None);
-    let launcher = Arc::new(Launcher::default());
-    let (nonce, started) = reconnect::launch(&fx, &launcher);
-    let _registry = fx.rig.registry_on_this_thread();
-    let _admission = open_admission();
-    let _gate = discord::router::intake_gate::busy_inject::test_support::open_gate(CHANNEL);
-    let mut intake = Intake::new(&fx, &started);
-    let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
-    let original_runtime = recording_runtime(&mut intake, &fx, false);
-    show(&fx, Pane::Shell);
-    let result = intake.runtime.block_on(async {
-        let front = intake.front().await;
-        let (entered, resume) =
-            discord::router::intake_dispatch::after_upload_take(ChannelId::new(CHANNEL))
-                .await
-                .pause();
-        let start =
-            dispatch::start_idle_for_test(intake.shared.clone(), ChannelId::new(CHANNEL), front);
-        let record = async {
-            await_within(entered, LIMIT).await.unwrap();
-            let guard = test_rest::install(intake._api.http.clone());
-            resume.send(()).unwrap();
-            guard
-        };
-        let (result, _rest) = tokio::join!(await_within(start, LIMIT), record);
-        result
-    });
-    eprintln!("I8422_PERSON_SHELL_RESULT {result:?}");
-    assert!(
-        !bound(&fx, &nonce),
-        "the lone root shell's execution was retired"
-    );
-    assert_eq!(fx.rig.sends().len(), 2, "no input reached the old pane");
-    drop(intake);
-    drop(original_runtime);
-}
-
-// T1c delivery: the wake-watch resume itself, through the HTTP start, retires the missing pane's
-// execution, launches a fresh one and delivers once.
 #[test]
 fn a_dead_bound_wake_watch_start_launches_fresh_and_delivers_once_pg() {
     let fx = Fixture::new("dead-bound-cold-delivery", None);

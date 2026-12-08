@@ -198,6 +198,7 @@ pub mod services {
     pub mod review_decision;
     pub mod routines;
     pub mod running_binary;
+    pub mod runtime_registry;
     pub mod scheduled_messages;
     pub mod scheduling;
     pub mod session_activity;

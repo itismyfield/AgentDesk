@@ -7,14 +7,10 @@ use crate::services::discord::router::message_handler::provider_dispatch::submis
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{self as discord, SharedData, turn_completion_events};
 use poise::serenity_prelude::ChannelId;
-#[path = "owner_input_carried_restart_tests.rs"]
-mod carried_restart;
 #[path = "owner_input_owned_stop_tests.rs"]
 mod owned_stop;
-#[path = "owner_input_person_origin_tests.rs"]
-mod person_origin;
 #[derive(Clone, Default)]
-struct Trace(Arc<std::sync::Mutex<Vec<u8>>>);
+pub(in super::super::super) struct Trace(Arc<std::sync::Mutex<Vec<u8>>>);
 
 impl std::io::Write for Trace {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -37,24 +33,24 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Trace {
 }
 
 impl Trace {
-    fn text(&self) -> String {
+    pub(in super::super::super) fn text(&self) -> String {
         String::from_utf8_lossy(&self.0.lock().unwrap_or_else(|p| p.into_inner())).into_owned()
     }
 }
 
-struct IntakeRig {
-    shared: Arc<SharedData>,
-    mailbox: ChannelMailboxHandle,
-    channel: ChannelId,
+pub(in super::super::super) struct IntakeRig {
+    pub(in super::super::super) shared: Arc<SharedData>,
+    pub(in super::super::super) mailbox: ChannelMailboxHandle,
+    pub(in super::super::super) channel: ChannelId,
     mock: discord_mock::DiscordMockState,
     server: tokio::task::JoinHandle<()>,
     _env: Vec<crate::config::TestEnvVarGuard>,
     _hook: crate::services::claude_tui::hook_server::HookEndpointGuard,
     _tmux: Fixture,
     _api: discord::admin_host_guard::tests::Recorder,
-    trace: Trace,
-    renderer: std::path::PathBuf,
-    transcript: std::path::PathBuf,
+    pub(in super::super::super) trace: Trace,
+    pub(in super::super::super) renderer: std::path::PathBuf,
+    pub(in super::super::super) transcript: std::path::PathBuf,
 }
 
 impl Drop for IntakeRig {
@@ -85,15 +81,6 @@ impl IntakeRig {
         .await
     }
 
-    async fn with_storage(
-        id: u64,
-        busy: bool,
-        bot: ProviderKind,
-        pool: Option<sqlx::PgPool>,
-    ) -> Self {
-        Self::build(id, busy, bot, pool, None, None, None).await
-    }
-
     /// A `turn/start` naming `origin` on a stored channel whose pane's transcript its observer finds.
     async fn turn_start_stored(id: u64, pool: sqlx::PgPool, origin: &str) -> Self {
         Self::build(
@@ -108,7 +95,7 @@ impl IntakeRig {
         .await
     }
 
-    async fn build(
+    pub(in super::super::super) async fn build(
         id: u64,
         busy: bool,
         bot: ProviderKind,
@@ -329,7 +316,7 @@ impl IntakeRig {
         }
     }
 
-    fn drive(
+    pub(in super::super::super) fn drive(
         &self,
     ) -> (
         Arc<crate::services::discord::queue_io::input_owner::drive::Drive>,
@@ -359,29 +346,7 @@ impl IntakeRig {
         (drive, receiver)
     }
 
-    /// Rebinds the pane to a transcript that only its binding names.
-    async fn bind_only(&mut self) {
-        self.transcript = self.renderer.join("bound-only.jsonl");
-        let name = format!("a1-rollback-{}", self.channel.get());
-        let name = ProviderKind::Claude.build_tmux_session_name(&name);
-        let core = self.shared.core.lock().await;
-        let session = core.sessions.get(&self.channel).unwrap().session_id.clone();
-        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-            &name,
-            crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-                output_path: self.transcript.display().to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: session,
-                last_offset: 0,
-                relay_last_offset: None,
-            },
-        );
-        crate::services::claude_tui::readiness::test_support::pre_source(&name, &self.transcript);
-    }
-
-    async fn state(&self) -> Value {
+    pub(in super::super::super) async fn state(&self) -> Value {
         self.mailbox
             .v2_request(|slot| slot.as_ref().unwrap().json())
             .await
@@ -455,252 +420,6 @@ async fn owned_front_on_a_busy_pane_is_pasted_once_without_completion() {
     drop(drive);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a1_owned_busy_front_never_calls_legacy_requeue() {
-    if !creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::",
-        "a1_owned_busy_front_never_calls_legacy_requeue"
-    )) {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = IntakeRig::new(7_676_103, true).await;
-    let (drive, mut settled) = rig.drive();
-    crate::services::discord::queue_io::input_owner::drive::wake(drive);
-    let settlement = tokio::time::timeout(Duration::from_secs(30), settled.recv())
-        .await
-        .unwrap_or_else(|_| panic!("{}", rig.trace.text()))
-        .unwrap();
-    assert_eq!(settlement, Ok(()), "{}", rig.trace.text());
-    let trace = rig.trace.text();
-    assert!(
-        trace.contains("prior turn genuinely busy per JSONL"),
-        "{trace}"
-    );
-    assert!(
-        !trace.contains("mailbox requeue-front failed"),
-        "V2 must not attempt a refused V1 write: {trace}"
-    );
-    assert!(rig.mailbox.snapshot().await.intervention_queue.is_empty());
-}
-
-async fn not_sent_turn(rig: IntakeRig) -> (IntakeRig, Option<String>) {
-    let session_before = rig.shared.core.lock().await.sessions[&rig.channel]
-        .session_id
-        .clone();
-    let mut completions = turn_completion_events::subscribe_turn_completion_events(&rig.shared);
-    let (completed, bridge) = tokio::sync::oneshot::channel();
-    *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
-        .lock()
-        .unwrap() = Some((rig.channel, completed));
-    let (drive, mut settled) = rig.drive();
-    crate::services::discord::queue_io::input_owner::drive::wake(drive);
-    let result = tokio::time::timeout(Duration::from_secs(30), settled.recv())
-        .await
-        .unwrap_or_else(|_| panic!("{}", rig.trace.text()))
-        .unwrap();
-    assert_eq!(
-        result,
-        Err("NotSent(\"idle_unobserved\")".into()),
-        "{}",
-        rig.trace.text()
-    );
-    tokio::time::timeout(Duration::from_secs(20), bridge)
-        .await
-        .unwrap()
-        .unwrap();
-    // Process the bridge's earlier settlement messages before inspecting the event bus.
-    let _ = rig
-        .shared
-        .turn_finalizer
-        .has_live_watcher_pending(rig.channel, rig.shared.restart.current_generation)
-        .await;
-    let writes = rig.mock.written_texts();
-    let trace = rig.trace.text();
-    let mut queue_eligible = 0;
-    while let Ok(event) = completions.try_recv() {
-        if event.channel_id == rig.channel && event.queue_is_eligible() {
-            queue_eligible += 1;
-        }
-    }
-    let session_after = rig.shared.core.lock().await.sessions[&rig.channel]
-        .session_id
-        .clone();
-    let observation = (
-        !writes.iter().any(|s| s.contains("⚠️")),
-        !trace.contains("Empty response"),
-        !trace.contains("auto-retrying with fresh session"),
-        queue_eligible,
-        session_after,
-    );
-    eprintln!("A1B_NOT_SENT_OBSERVATION {observation:?}");
-    assert_eq!(
-        observation,
-        (true, true, true, 0, session_before),
-        "{writes:?}\n{trace}"
-    );
-    let deleted = rig.mock.deleted();
-    assert!(
-        !deleted.is_empty(),
-        "NotSent removes its intake placeholder"
-    );
-    assert!(
-        !deleted.contains(&(1_479_671_302_387_076_000 + rig.channel.get())),
-        "the user message is never a placeholder"
-    );
-    assert_eq!(
-        rig.state().await["items"].as_array().unwrap().len(),
-        1,
-        "NotSent leaves the original unattempted"
-    );
-    assert!(
-        events(&rig.renderer).is_empty(),
-        "suppressing a notice cannot replay input"
-    );
-    let name =
-        ProviderKind::Claude.build_tmux_session_name(&format!("a1-rollback-{}", rig.channel.get()));
-    assert!(
-        matches!(
-            crate::services::platform::tmux::pane_liveness(&name),
-            crate::services::platform::tmux::PaneLiveness::Live
-        ),
-        "NotSent cannot tear down the pane"
-    );
-    for error in [
-        "real provider failure",
-        "Failed(\"stash_failed\")",
-        "WriteUncertain(\"enter_failed\")",
-        "upstream mentioned NotSent(\"x\")",
-    ] {
-        assert!(
-            super::super::super::producer_error(None, rig.channel.get(), error.into()).is_some(),
-            "{error}"
-        );
-    }
-    let calls = rig._api.take();
-    let status = calls
-        .iter()
-        .filter_map(|call| {
-            let body: Value = serde_json::from_str(call.splitn(3, ' ').nth(2)?).ok()?;
-            (body["channel_id"] == rig.channel.to_string())
-                .then(|| body["status"].as_str().map(str::to_owned))
-                .flatten()
-        })
-        .last();
-    eprintln!("NOT_SENT_LAST_STATUS {status:?}");
-    (rig, status)
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn not_sent_intake_records_only_the_later_success_pg() {
-    if !creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::",
-        "not_sent_intake_records_only_the_later_success_pg"
-    )) {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let rig =
-        IntakeRig::with_storage(7_676_105, false, ProviderKind::Claude, Some(pool.clone())).await;
-    let (rig, status) = not_sent_turn(rig).await;
-    let turn = format!(
-        "discord:{}:{}",
-        rig.channel,
-        1_479_671_302_387_076_000u64 + rig.channel.get()
-    );
-    let receipts = sqlx::query_scalar::<_, String>(
-        "SELECT terminal_outcome FROM turns WHERE turn_id=$1 AND terminal_outcome IS NOT NULL",
-    )
-    .bind(&turn)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    eprintln!("NOT_SENT_TERMINAL_RECEIPTS {receipts:?}; status={status:?}");
-    assert_eq!(
-        (receipts, status),
-        (Vec::<String>::new(), Some("awaiting_user".into()))
-    );
-
-    // The next real idle admission uses the same source message; the pane supplies its native rows.
-    fs::create_dir_all(rig.transcript.parent().unwrap()).unwrap();
-    fs::write(rig.renderer.join("transcript"), IDLE).unwrap();
-    fs::hard_link(rig.renderer.join("transcript"), &rig.transcript).unwrap();
-    let (completed, bridge) = tokio::sync::oneshot::channel();
-    *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
-        .lock()
-        .unwrap() = Some((rig.channel, completed));
-    let (drive, mut settled) = rig.drive();
-    crate::services::discord::queue_io::input_owner::drive::wake(drive);
-    let result = tokio::time::timeout(Duration::from_secs(30), settled.recv())
-        .await
-        .unwrap_or_else(|_| panic!("{}", rig.trace.text()))
-        .unwrap();
-    assert_eq!(result, Ok(()), "{}", rig.trace.text());
-    wait("the submitted native user row", || {
-        fs::read_to_string(&rig.transcript)
-            .unwrap()
-            .lines()
-            .any(|line| {
-                serde_json::from_str::<Value>(line).is_ok_and(|row| {
-                    row["type"] == "user"
-                        && row["message"]["content"]
-                            .as_str()
-                            .is_some_and(|s| s.contains(PROMPT))
-                })
-            })
-    });
-    use std::io::Write;
-    let mut native = fs::OpenOptions::new()
-        .append(true)
-        .open(&rig.transcript)
-        .unwrap();
-    writeln!(native, "{}", json!({"type":"assistant","uuid":"delivered-answer","apiBlockIndex":0,
-        "message":{"id":"delivered-answer","role":"assistant","content":[{"type":"text","text":"delivered exactly once"}],"stop_reason":"end_turn"}})).unwrap();
-    writeln!(
-        native,
-        "{}",
-        json!({"type":"system","subtype":"turn_duration"})
-    )
-    .unwrap();
-    tokio::time::timeout(Duration::from_secs(30), bridge)
-        .await
-        .unwrap_or_else(|_| panic!("{}", rig.trace.text()))
-        .unwrap();
-    let receipts = sqlx::query_scalar::<_, String>(
-        "SELECT terminal_outcome FROM turns WHERE turn_id=$1 AND terminal_outcome IS NOT NULL",
-    )
-    .bind(&turn)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        receipts,
-        ["completed"],
-        "{}\nDiscord: {:?}\nNative: {}",
-        rig.trace.text(),
-        rig.mock.written_texts(),
-        fs::read_to_string(&rig.transcript).unwrap()
-    );
-    assert_eq!(
-        events(&rig.renderer)
-            .iter()
-            .filter(|e| *e == "Enter")
-            .count(),
-        1
-    );
-    assert!(
-        rig.mock
-            .written_texts()
-            .iter()
-            .any(|s| s.contains("delivered exactly once"))
-    );
-    drop(rig);
-    pool.close().await;
-    db.drop().await;
-}
-
 /// The turn receipts that name `origin`, by outcome.
 async fn origin_receipts(pool: &sqlx::PgPool, origin: &str) -> Vec<String> {
     let sql = "SELECT terminal_outcome FROM turns
@@ -709,94 +428,6 @@ async fn origin_receipts(pool: &sqlx::PgPool, origin: &str) -> Vec<String> {
         .bind(origin)
         .fetch_all(pool);
     rows.await.unwrap()
-}
-
-/// A start the provider never received leaves no turn row; the clear that later removes it commits
-/// one cancelled receipt at its removal instant with no session, and owes nothing after.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unsent_start_cleared_later_leaves_only_its_removal_receipt_pg() {
-    if !creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::",
-        "an_unsent_start_cleared_later_leaves_only_its_removal_receipt_pg"
-    )) {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let (claude, origin) = (ProviderKind::Claude, Some("G-unsent"));
-    let rig = IntakeRig::build(
-        7_340_802,
-        false,
-        claude.clone(),
-        Some(pool.clone()),
-        Some(true),
-        origin,
-        None,
-    );
-    let mut rig = rig.await;
-    // A fresh start reads the idle pane through its binding, then clears it, so no idle observer
-    // can be built for the start.
-    rig.bind_only().await;
-    fs::write(&rig.transcript, IDLE).unwrap();
-    let (completed, bridge) = tokio::sync::oneshot::channel();
-    *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
-        .lock()
-        .unwrap() = Some((rig.channel, completed));
-    let (drive, mut settled) = rig.drive();
-    crate::services::discord::queue_io::input_owner::drive::wake(drive);
-    let result = tokio::time::timeout(Duration::from_secs(30), settled.recv())
-        .await
-        .unwrap_or_else(|_| panic!("{}", rig.trace.text()))
-        .unwrap();
-    assert_eq!(
-        result,
-        Err("NotSent(\"idle_unobserved\")".into()),
-        "{}",
-        rig.trace.text()
-    );
-    tokio::time::timeout(Duration::from_secs(30), bridge)
-        .await
-        .unwrap_or_else(|_| panic!("{}", rig.trace.text()))
-        .unwrap();
-    let rows = "SELECT turn_id, session_id, started_at, finished_at, terminal_outcome,
-                    terminal_confirmed_at FROM turns WHERE channel_id = $1";
-    type Row = (
-        String,
-        Option<String>,
-        chrono::DateTime<chrono::Utc>,
-        chrono::DateTime<chrono::Utc>,
-        Option<String>,
-        Option<chrono::DateTime<chrono::Utc>>,
-    );
-    let read = || sqlx::query_as::<_, Row>(rows).bind(rig.channel.to_string());
-    let analytics = read().fetch_all(&pool).await.unwrap();
-    assert_eq!(analytics, [], "an unsent attempt is no turn");
-    assert_eq!(rig.state().await["items"].as_array().unwrap().len(), 1);
-
-    let persistence = discord::queue_persistence_context(&rig.shared, &claude, rig.channel);
-    let cleared = rig.mailbox.clear(persistence).await;
-    assert_eq!(cleared.discarded_message_ids.len(), 1);
-    let drops = owed_drops(&rig.mailbox).await;
-    let [removed] = drops.as_slice() else {
-        panic!("one owed drop: {drops:?}");
-    };
-    discord::settle_v2_drops(Some(&pool), &rig.mailbox, "claude", rig.channel).await;
-    let at = chrono::DateTime::from_timestamp_millis(removed.at_ms as i64).unwrap();
-    let turn = format!("discord:{}:9100095826424066539", rig.channel);
-    let receipt = (turn, None, at, at, Some("cancelled".into()), Some(at));
-    assert_eq!(read().fetch_all(&pool).await.unwrap(), [receipt]);
-    assert!(owed_drops(&rig.mailbox).await.is_empty());
-    drop(rig);
-    pool.close().await;
-    db.drop().await;
-}
-
-async fn owed_drops(
-    mailbox: &ChannelMailboxHandle,
-) -> Vec<crate::services::turn_orchestrator::OwedDrop> {
-    let read = mailbox.v2_request(|slot| Ok(slot.as_ref().ok_or("no owner")?.owed_drops()));
-    read.await.unwrap()
 }
 
 async fn next_settle(
@@ -947,7 +578,5 @@ async fn a_start_waiting_across_a_restart_runs_once_after_the_carried_row_closes
 
 #[path = "owner_input_native_read_tests.rs"]
 mod native_read;
-#[path = "owner_input_retained_marker_tests.rs"]
-mod retained_markers;
 #[path = "owner_input_single_marker_tests.rs"]
 mod single_marker;

@@ -52,19 +52,6 @@ export function getCachedSkillRanking(
   );
 }
 
-export interface SkillTrendPoint {
-  day: string;
-  count: number;
-}
-
-export async function getSkillTrend(days = 30, opts?: RequestOptions): Promise<SkillTrendPoint[]> {
-  const data = await request<{ trend: SkillTrendPoint[] }>(
-    `/api/skills-trend?days=${days}`,
-    opts,
-  );
-  return data.trend;
-}
-
 // ── GitHub Issues ──
 
 export interface GitHubIssue {
@@ -84,10 +71,3 @@ export interface GitHubIssuesResponse {
   repo: string;
   error?: string;
 }
-
-// ── Messages (Chat) ──
-
-// #2050 P2 finding 8 — align ChatMessage with the server contract.
-// `messages.created_at` is a TIMESTAMPTZ serialized as ISO via
-// `created_at::TEXT`, and `before` keyset binds directly into that
-// comparison. Both fields are strings.

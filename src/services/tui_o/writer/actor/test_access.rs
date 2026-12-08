@@ -113,6 +113,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         self.undelivered(asked)
     }
 
+    pub fn transition_queue_debt_for_test(&mut self) -> usize {
+        self.obligations().unwrap().owed
+    }
+
     pub fn read_sources_for_test(&mut self) -> Vec<UnitKey> {
         self.read_sources()
     }

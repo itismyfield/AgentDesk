@@ -110,6 +110,7 @@ pub mod services {
     pub mod codex_tui;
     pub mod cswap;
     pub mod dcserver_singleton;
+    pub mod discord_http;
     pub mod disk_monitor;
     pub mod dispatch_gate;
     pub mod git;

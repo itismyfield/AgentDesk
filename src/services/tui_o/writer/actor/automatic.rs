@@ -1,7 +1,7 @@
 //! Retention adds age and runtime-idle checks to the existing scoped retirement.
 
 use super::transition::Job;
-use crate::services::tui_o::writer::transition_port::PolicyHold;
+use crate::services::tui_o::writer::transition_port::{Hop, Outcome, PolicyHold, Request};
 
 pub(super) async fn ready(job: &mut Job, key: &str) -> Result<(), PolicyHold> {
     let Some(idle) = &job.automatic else {
@@ -67,18 +67,21 @@ pub(super) fn codex_evidence(
 }
 
 /// Completion is recorded by the actor even when the sweep stopped waiting for its reply.
-pub(super) fn log(job: &Job) {
-    if job.automatic.is_none() {
-        return;
-    }
-    let retired: Vec<_> = job
-        .outcomes
+pub(super) fn log(request: &Request, hops: &[Hop]) {
+    let target = hops
         .iter()
-        .filter(|(_, outcome)| {
-            matches!(outcome, super::super::transition_port::Outcome::Retired(_))
-        })
-        .map(|(key, _)| key.as_str())
+        .find(|hop| hop.judged.hop_seq == Some(request.cutoff));
+    let retired: Vec<_> = hops
+        .iter()
+        .filter(|hop| matches!(hop.outcome, Outcome::Retired(_)))
+        .map(|hop| hop.judged.key.as_str())
         .collect();
-    tracing::info!(channel = job.request.channel, count = retired.len(), targets = ?retired,
-        "[tui_o] automatic source retention");
+    tracing::info!(
+        channel = request.channel, job_id = request.job_id, cutoff = request.cutoff,
+        source = target.map(|hop| hop.judged.key.as_str()),
+        verdict = ?target.map(|hop| &hop.judged.verdict),
+        outcome = ?target.map(|hop| &hop.outcome),
+        count = retired.len(), targets = ?retired,
+        "[tui_o] automatic source retention"
+    );
 }
