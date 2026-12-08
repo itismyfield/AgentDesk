@@ -78,11 +78,12 @@ async fn resolve_bound_target(
     resolve_direct_bound_target(bindings, id, provider_override, channel_override)
 }
 
-fn target_error(
+pub(super) fn target_error(
     status: StatusCode,
-    message: impl Into<String>,
+    error: impl AsRef<str>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    (status, Json(json!({"ok": false, "error": message.into()})))
+    let body = json!({"ok": false, "error": error.as_ref()});
+    (status, Json(body))
 }
 
 fn resolve_direct_bound_target(
