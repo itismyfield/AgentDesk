@@ -2,12 +2,14 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::plan::{Seal, Terminal};
 use super::*;
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 use crate::services::tui_o::store::{Initialized, OEra, OStore, StoreConfig, fault};
 use crate::services::tui_o::writer::DeliveryLease;
+use crate::test_support::wait::{WAIT_CAP, await_within};
 use uuid::Uuid;
 
 const fn id(value: u64) -> NonZeroU64 {
@@ -93,7 +95,7 @@ impl Fixture {
 #[derive(Default)]
 struct Wire {
     messages: Mutex<Vec<Evidence>>,
-    calls: std::sync::atomic::AtomicUsize,
+    calls: AtomicUsize,
     next: Mutex<Option<Post>>,
     after_created: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     blocked: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
@@ -105,8 +107,7 @@ impl Transport for Wire {
     }
 
     async fn post(&self, channel: u64, piece: &Piece) -> Post {
-        self.calls
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.calls.fetch_add(1, Ordering::Relaxed);
         let outcome = self.next.lock().unwrap().take();
         if let Some(Post::NotSent(_)) = outcome {
             return outcome.unwrap();
@@ -154,6 +155,10 @@ impl Transport for Wire {
                 correlation: item.correlation.clone(),
             })
             .collect())
+    }
+
+    async fn check_history_access(&self, _channel: u64) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -209,6 +214,38 @@ async fn finish(replay: &mut Replay<'_>, wire: &Wire, effects: &Effects) {
     panic!("delivery did not finish");
 }
 
+async fn reject_first_receipt(
+    fixture: &Fixture,
+    replay: &mut Replay<'_>,
+    wire: &Wire,
+    effects: &Effects,
+) {
+    replay.advance(wire, &Delivery, effects).await.unwrap();
+    let (created, made) = tokio::sync::oneshot::channel();
+    let (resume, blocked) = tokio::sync::oneshot::channel();
+    *wire.after_created.lock().unwrap() = Some(created);
+    *wire.blocked.lock().unwrap() = Some(blocked);
+    let (result, _fault) = await_within(
+        async {
+            tokio::join!(replay.advance(wire, &Delivery, effects), async {
+                made.await.unwrap();
+                let fault = fault::plant(
+                    &fixture.dir(),
+                    fault::Step::Write,
+                    io::ErrorKind::StorageFull,
+                    Some(1),
+                );
+                resume.send(()).unwrap();
+                fault
+            })
+        },
+        WAIT_CAP,
+    )
+    .await;
+    assert!(matches!(result, Err(Error::Store(_))));
+    assert_eq!(replay.confirmed_bytes(), 0);
+}
+
 #[tokio::test]
 async fn receipt_write_rejection_recovers_the_exact_post() {
     let fixture = Fixture::new();
@@ -224,24 +261,7 @@ async fn receipt_write_rejection_recovers_the_exact_post() {
         &plan,
     )
     .unwrap();
-    replay.advance(&wire, &Delivery, &effects).await.unwrap();
-    let (created, made) = tokio::sync::oneshot::channel();
-    let (resume, blocked) = tokio::sync::oneshot::channel();
-    *wire.after_created.lock().unwrap() = Some(created);
-    *wire.blocked.lock().unwrap() = Some(blocked);
-    let (result, _) = tokio::join!(replay.advance(&wire, &Delivery, &effects), async {
-        made.await.unwrap();
-        let fault = fault::plant(
-            &fixture.dir(),
-            fault::Step::Write,
-            io::ErrorKind::StorageFull,
-            Some(1),
-        );
-        resume.send(()).unwrap();
-        fault
-    });
-    assert!(matches!(result, Err(Error::Store(_))));
-    assert_eq!(replay.confirmed_bytes(), 0);
+    reject_first_receipt(&fixture, &mut replay, &wire, &effects).await;
     drop(replay);
     let mut store = fixture.open_store();
     let mut replay = Replay::open(
@@ -254,4 +274,54 @@ async fn receipt_write_rejection_recovers_the_exact_post() {
     .unwrap();
     finish(&mut replay, &wire, &effects).await;
     assert_eq!(wire.messages.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn restart_after_long_send_debt_clear_before_terminal_mirror_does_not_repost() {
+    let mut fixture = Fixture::new();
+    fixture.key.id = id(1 << 63);
+    fixture.lease.key = fixture.key;
+    let plan = fixture.plan(&"long answer\n".repeat(400));
+    assert!(plan.body.len() > 1);
+    let wire = Wire::default();
+    let prior = super::super::confirm::HISTORY_PAGE * super::super::confirm::MAX_PAGES + 1;
+    wire.messages
+        .lock()
+        .unwrap()
+        .extend((0..prior).map(|i| Evidence {
+            id: id(1000 + i as u64),
+            channel: fixture.key.destination.get(),
+            bot: 8,
+            content: "prior Discord message".into(),
+            correlation: None,
+        }));
+    let effects = Effects::default();
+    let mut store = fixture.open_store();
+    let mut replay = Replay::open(
+        &mut store,
+        &fixture.gate,
+        fixture.epoch(),
+        fixture.lease,
+        &plan,
+    )
+    .unwrap();
+    reject_first_receipt(&fixture, &mut replay, &wire, &effects).await;
+    drop(replay);
+    drop(store);
+    let mut store = fixture.open_store();
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let mut replay = Replay::recover(&mut store, &gate, epoch, &plan).unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More,
+        "the first POST must be recovered from Discord history"
+    );
+    let receipts = &replay.journal.state().receipts;
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].message, id(1000 + prior as u64));
+    assert_eq!(receipts[0].bot, id(9));
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+    finish(&mut replay, &wire, &effects).await;
+    assert_eq!(wire.calls.load(Ordering::Relaxed), plan.body.len() + 1);
 }

@@ -452,6 +452,7 @@ AgyHttpFixture == Fix \in {"httpOn", "httpOff"}
 AgyHttpOrigin == agy.ingress = "authenticatedHttp"
 AgyHttpCustody == AgyHttpOn /\ AgyHttpOrigin /\ agy.http.valid /\ agy.http.writer
 AgyOPath == agy.ingress = "discordForeground" \/ AgyHttpCustody
+AgyUnconfirmed == {"overflow", "unreadable", "missing", "conflict", "mismatch"}
 AgyTurn(id, phase) ==
     [id |-> id, phase |-> phase, oldDebt |-> phase = "waiting" /\ Fix # "short",
      ingress |-> "discordForeground", accepted |-> FALSE,
@@ -460,6 +461,7 @@ AgyTurn(id, phase) ==
      remote |-> AgyZero, offset |-> 0, frontier |-> 0, ends |-> 0, effects |-> 0, answers |-> 0,
      applied |-> 0, releases |-> 0, claims |-> 0, kicked |-> FALSE, receiptRejected |-> FALSE,
      authority |-> TRUE, interrupted |-> FALSE, reconcile |-> FALSE,
+     history |-> [source |-> "busy", floor |-> "unset", bot |-> 0, verdict |-> "unread", posts |-> 0],
      rejected |-> FALSE, retried |-> FALSE,
      legacy |-> 0, alarm |-> FALSE, stale |-> FALSE,
      http |-> [valid |-> FALSE, key |-> 0, busy |-> FALSE, writer |-> FALSE,
@@ -474,6 +476,9 @@ AgyInit == /\ LegacyIdle /\ QuietLate
               ELSE IF Fix = "headless"
               THEN \E ingress \in {"routine", "authenticatedHttp"} :
                   agy = [AgyTurn(1, "ready") EXCEPT !.ingress = ingress]
+              ELSE IF Fix = "historyFloor"
+              THEN \E source \in {"busy", "empty", "unreadable"} :
+                  agy = [AgyTurn(1, "waiting") EXCEPT !.history.source = source]
               ELSE agy = AgyTurn(1, "waiting")
 
 AgyLegacyReceipt ==
@@ -563,15 +568,24 @@ AgyPrepare ==
     /\ agy.phase = "delivery" /\ agy.terminal = "done" /\ agy.authority /\ ~agy.discarded
     /\ ~agy.prepared /\ agy.offset < AgyPages
     /\ agy' = [agy EXCEPT !.prepared = TRUE]
+\* The first POST persists the observed floor and author before polling the request.
 AgyPost ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ agy.phase = "delivery" /\ agy.prepared /\ agy.authority /\ agy.offset < AgyPages
     /\ agy.remote[agy.offset + 1] = 0
-    /\ agy' = [agy EXCEPT !.remote[agy.offset + 1] = 1]
+    /\ agy.offset # 0 \/ (agy.history.floor = "unset" /\ agy.history.source # "unreadable")
+    /\ agy' = [agy EXCEPT !.remote[agy.offset + 1] = 1,
+        !.history.floor = IF agy.offset # 0 THEN @
+                          ELSE IF agy.history.source = "empty" THEN "empty" ELSE "latest",
+        !.history.bot = IF agy.offset = 0 THEN 1 ELSE @,
+        !.history.posts = IF agy.offset = 0 THEN @ + 1 ELSE @]
 AgyReceipt ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ agy.phase = "delivery" /\ agy.prepared /\ agy.authority /\ agy.offset < AgyPages
     /\ agy.remote[agy.offset + 1] > 0
+    /\ ~agy.reconcile \/ agy.offset # 0 \/
+        (agy.history.floor \in {"latest", "empty"} /\ agy.history.bot = 1
+            /\ agy.history.verdict = "exact")
     /\ agy' = [agy EXCEPT !.prepared = FALSE, !.reconcile = FALSE, !.offset = @ + 1,
                            !.frontier = IF agy.offset < @ THEN @ ELSE agy.offset + 1]
 AgyRejectReceipt ==
@@ -596,7 +610,12 @@ AgyLoseAuthority ==
 AgyRestore ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ ~agy.authority /\ Mut # "abandon"
-    /\ agy' = [agy EXCEPT !.authority = TRUE]
+    /\ LET first == agy.reconcile /\ agy.offset = 0 /\ agy.history.verdict = "unread"
+           verdicts == IF Fix = "historyFloor" /\ first
+                       THEN AgyUnconfirmed \cup {"exact"} ELSE {"exact"}
+       IN \E verdict \in verdicts :
+           agy' = [agy EXCEPT !.authority = TRUE,
+                               !.history.verdict = IF first THEN verdict ELSE @]
 AgyRejectFinish ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ (AgyCanFinish \/ agy.phase = "finishing") /\ agy.authority /\ ~agy.rejected
@@ -644,7 +663,8 @@ AgyBlindRepost ==
     /\ Mut = "repost" /\ agy.phase = "delivery" /\ agy.prepared
     /\ agy.reconcile /\ agy.authority /\ agy.offset < AgyPages
     /\ agy.remote[agy.offset + 1] = 1
-    /\ agy' = [agy EXCEPT !.remote[agy.offset + 1] = 2]
+    /\ agy' = [agy EXCEPT !.remote[agy.offset + 1] = 2,
+                          !.history.posts = IF agy.offset = 0 THEN @ + 1 ELSE @]
 AgyRepeatDone ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ agy.terminal = "done" /\ agy.spool /\ ~agy.retried /\ agy.offset >= 2
@@ -691,6 +711,14 @@ AgyHttpOffKept == (Fix = "httpOff") => <>(agy.phase = "headlessDone" /\ agy.lega
 AgyNoDuplicate ==
     AgyOPath => /\ agy.legacy = 0
                 /\ \A i \in 1..AgyPages : agy.remote[i] <= 1
+AgyFirstPostHasHistory ==
+    /\ agy.history.source = "unreadable" => agy.remote[1] = 0
+    /\ agy.remote[1] > 0 => agy.history.bot = 1 /\
+           agy.history.floor = (IF agy.history.source = "empty" THEN "empty" ELSE "latest")
+AgyNoRepostWhenUnconfirmed ==
+    agy.history.verdict \in AgyUnconfirmed => agy.history.posts = 1 /\ agy.offset = 0
+AgyFirstReceiptRecovers ==
+    (agy.reconcile /\ agy.offset = 0 /\ agy.history.verdict = "exact") ~> (agy.offset > 0)
 AgyNoSilentLoss ==
     /\ agy.accepted => agy.spool \/ agy.phase = "ended"
     /\ (AgyOPath /\ agy.phase # "waiting") => ~agy.oldDebt

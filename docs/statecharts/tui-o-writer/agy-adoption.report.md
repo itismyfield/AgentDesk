@@ -17,7 +17,7 @@
 | PROPERTY `AgyAcceptedEnds` | 인수한 각 원본이 답, 명시적 실패 또는 사용자 폐기와 함께 결국 1회 종료되고 effect들이 적용된다. 후속 턴의 입장은 이전 턴의 종료를 증명한다. |
 | PROPERTY `AgySecondTurnEnds`, `AgyFailedEnds`, `AgyHeadlessKept` | 두 번째 입력도 종료, Done 없는 실패가 표시되고 종료, opt-out 루틴과 인증된 HTTP가 기존 답을 완료. |
 
-모델의 분할 길이는 1·3개다. `AgyReceipt` 두 번 뒤 `AgyRepeatDone`이 가능하고 세 번째 조각만 남는다. `AgyPost`와 receipt 사이에 권한이 사라질 수 있으며, 재시작한 writer는 Prepared를 유지한다. `AgyFinish`는 CAS, `AgyApplyEnd`의 세 단계는 footer 처리, inflight·lease 정리, 큐 알림을 뜻한다. `AgyRejectFinish`는 CAS 앞과 projection 사이에 한 번 실패할 수 있다. child 종료·실패 관측, authority 회복과 재시도, 검증 가능한 송신 결과, 열린 이전 Legacy receipt에 약한 공정성을 둔다. 정상 Long에서도 spawn 실패와 실행 중 child 소실, 그 전후의 권한 회복을 선택할 수 있다. Clear의 처분은 기존 생성 및 receipt 증거를 보존하고 Prepared를 조사 상태에 남긴다. 후속 입력은 TTL이나 스풀 삭제에 의존하지 않는다.
+모델의 분할 길이는 1·3개다. `AgyReceipt` 두 번 뒤 `AgyRepeatDone`이 가능하고 세 번째 조각만 남는다. `AgyPost`와 receipt 사이에 권한이 사라질 수 있으며, 재시작한 writer는 게시 시도 기록을 유지한다. `AgyFinish`는 CAS, `AgyApplyEnd`의 세 단계는 footer 처리, inflight·lease 정리, 큐 알림을 뜻한다. `AgyRejectFinish`는 CAS 앞과 projection 사이에 한 번 실패할 수 있다. child 종료·실패 관측, authority 회복과 재시도, 검증 가능한 송신 결과, 열린 이전 Legacy receipt에 약한 공정성을 둔다. 정상 Long에서도 spawn 실패와 실행 중 child 소실, 그 전후의 권한 회복을 선택할 수 있다. Clear의 처분은 기존 생성 및 receipt 증거를 보존하고 Prepared를 조사 상태에 남긴다. 후속 입력은 TTL이나 스풀 삭제에 의존하지 않는다.
 
 ## TLC 1.7.4 결과
 
@@ -47,7 +47,7 @@
 
 ## 조각 3에서 추가한 전이
 
-- `AgyRejectReceipt`는 외부 생성 뒤 영수증 저장을 거부한다. 새 owner는 Prepared를 보존해 이미 생성된 조각을 확인하고 연속 오프셋을 진전시킨다.
+- `AgyRejectReceipt`는 외부 생성 뒤 영수증 저장을 거부한다. 새 owner는 게시 시도 기록을 보존해 이미 생성된 조각을 확인하고 연속 오프셋을 진전시킨다.
 - `AgyApplyEnd`는 footer·해제·큐 알림을 적용하고, `AgyAckEnd`는 해당 단계의 완료를 저장한다. 그 사이 종료 저장을 거부하거나 권한을 회수할 수 있다. 큐의 다음 durable claim은 앞선 lease 해제에 의존한다.
 - `WriterAgyDoubleRelease.cfg`는 해제 적용 뒤 저장 거부에서 복원하여 같은 lease 해제를 다시 적용하는 돌연변이다. `AgyEndOnce`가 반례를 검출한다.
 
@@ -81,3 +81,26 @@ cd docs/statecharts/tui-o-writer
 | `WriterAgyHttpMissing.cfg` | 예상 RED. 원본 없는 활성 요청에 거절 응답을 내지 않으면 `AgyHttpDisposition` 위반이다. |
 
 TLC 1.7.4에서 기존 및 신규 `WriterAdoption` cfg 44개가 기대와 일치했다. 바이트·SQL 일치, 운영 watcher의 현재 wire 형식 및 writer 세대 배선은 구현·활성화 증거로 별도 확인한다. [조각 1b 설계](../../design/i8274/slice-1b.md)
+
+## #8339 첫 ACP 출력 POST 확인
+
+`WriterAgyHistoryFloor.cfg`는 Discord 메시지가 이미 1,000건을 넘는 대상, 확인된 빈 이력, 이력 읽기 실패에서 시작한다. 첫 POST는 최신 메시지 ID나 확인된 빈 이력과 bot ID를 시도에 저장한다. 모델은 첫 영수증을 저장한 뒤에도 검증용 기준점 사본과 POST 횟수를 보관한다. 실제 저널은 영수증을 저장할 때 시도 기록을 지운다.
+
+| 전이 | 구현 좌표 |
+|---|---|
+| `AgyPrepare` | `src/services/tui_o/writer/agy_delivery/mod.rs:209`에서 시도를 Prepared로 저장한다. |
+| `AgyPost` | `src/services/tui_o/writer/agy_delivery/mod.rs:211`, `:358`에서 Discord 이력 기준점을 읽는다. `:222`, `:370`에서 기준점 저장을 POST의 첫 poll보다 먼저 실행한다. `src/services/tui_o/store/agy_delivery.rs:79`, `:192`에서 시도와 기준점을 한 레코드로 교체한다. |
+| `AgyReceipt` | `src/services/tui_o/writer/agy_delivery/mod.rs:271`에서 저장된 bot과 기준점을 검사하고, `:303`에서 대상·작성자·상관 키·본문 해시가 일치하는 영수증을 찾는다. `:259`에서 시도 해제와 영수증 추가를 함께 저장한다. |
+| `AgyRejectReceipt` | `src/services/tui_o/store/agy_delivery.rs:192`의 교체 쓰기가 실패하면 호출자가 재개한다. `src/services/tui_o/writer/agy_delivery/agy_delivery_tests.rs:217`에서 Discord 생성 뒤 이 쓰기에 실패를 주입한다. |
+| `AgyLoseAuthority` | `src/services/tui_o/writer/agy_delivery/mod.rs:145`, `:370`에서 현재 epoch를 검사한다. |
+| `AgyRestore` | `src/services/tui_o/writer/agy_delivery/mod.rs:101`에서 저널을 다시 열고 `:242`에서 HandedOff의 확인을 재개한다. `src/services/tui_o/store/agy_delivery.rs:137`에서 저장 형식과 턴의 소유권 키를 검증한다. |
+
+| 진입점 | Discord 이력 기준점까지의 경로 |
+|---|---|
+| Discord 원본 요청 | `src/services/discord/router/intake_dispatch.rs:172`에서 사용자 메시지 ID를 인수한다. 게시 API는 `src/services/tui_o/writer/agy_delivery/mod.rs:90`과 `:139`이며, `src/services/discord/outbound/o_writer_io/agy.rs:38`, `:63`에서 실제 destination을 사용한다. |
+| 합성 요청과 대기 복원 | `src/services/discord/queue_io/input_owner/origin.rs:68`과 `:100`에서 합성 ID를 만들고, `src/services/imsg_reply/agy_input.rs:169`에서 대기 원본을 복원한다. 게시 계획은 `src/services/tui_o/writer/agy_delivery/plan.rs:54`에서 전체 키를 사용하고 Discord 조회는 `src/services/tui_o/writer/agy_delivery/mod.rs:205`에서 destination을 가져온다. |
+| 저널 재개 | 원래 lease가 있는 진입점은 `src/services/tui_o/writer/agy_delivery/mod.rs:90`, 저널만 있는 진입점은 `:101`이다. 둘 다 `src/services/tui_o/store/agy_delivery.rs:108`에서 동일한 레코드를 열고, `src/services/tui_o/writer/agy_delivery/mod.rs:242`에서 저장된 시도를 확인한다. |
+
+Discord 원본과 합성 요청에서 게시 API까지의 운영 연결 및 부팅 시 저널 열거는 후속 S4 작업이다. 모델의 이력 결과는 저장한 경계 뒤 정확한 일치, 한도 초과, 읽기 실패, 일치 없음, 상관 충돌, 식별 정보 불일치로 축약했다. v1 저널과 HTTP 호출 전 HandedOff 절단점은 모델의 이번 검사 범위에서 빠져 있다.
+
+TLC 1.7.4가 고유 상태 1,384개에서 `AgyNoDuplicate`, `AgyFirstPostHasHistory`, `AgyNoRepostWhenUnconfirmed`, `AgyFirstReceiptRecovers`를 통과했다. 생성 그래프는 도구의 500상태 한도를 넘었다. 위 재현 명령에 `--config WriterAgyHistoryFloor.cfg`를 지정하면 전체 검사를 다시 실행할 수 있다.

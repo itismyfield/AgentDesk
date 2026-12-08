@@ -16,6 +16,12 @@ export function state({ agy }) {
       if (agy.discarded) return "사용자 폐기 기록";
       if (agy.alarm) return "실패 안내 기록됨";
       if (agy.offset === 3) return "모든 조각 확인됨";
+      if (agy.prepared && agy.offset === 0) {
+        if (agy.history.source === "unreadable") return "게시 전 이력 확인 보류";
+        if (agy.history.floor === "unset") return "Discord 이력 기준점 확인 중";
+        if (!["unread", "exact"].includes(agy.history.verdict)) return "재게시 없이 영수증 보류";
+        return "첫 POST 영수증 대기";
+      }
       return "본문 분할 게시 중";
     case "finishing": return agy.authority ? "종료 의무 적용 중" : "새 게시 권한 대기";
     case "ended": return agy.spool ? "턴 종료됨" : "정리 완료";
