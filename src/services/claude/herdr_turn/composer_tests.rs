@@ -205,22 +205,15 @@ fn herdr_claude_entry_holds_draft_modal_busy_and_failed_capture_without_paste_or
         TuiInputAction::PasteBuffer("after human draft".into()),
         TuiInputAction::Enter,
     ];
-    crate::services::claude_tui::readiness::test_support::pre_source(
-        logical,
-        &root.path().join("same-transcript.jsonl"),
-    );
-    assert!(
-        matches!(
-            run_ready(
-                logical,
-                &root.path().join("same-transcript.jsonl"),
-                &target,
-                &plan,
-                None
-            ),
-            InputRun::Applied
-        ),
-        "human_finished_actual_send_contract"
+    let path = root.path().join("same-transcript.jsonl");
+    std::fs::write(
+        &path,
+        "{\"type\":\"assistant\",\"message\":{\"content\":\"done\"}}\n{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
+    )
+    .unwrap();
+    assert_eq!(
+        run_ready(logical, &path, &target, &plan, None),
+        InputRun::Applied
     );
     assert_eq!(rig.sends().len(), 2);
 }
@@ -311,10 +304,9 @@ fn herdr_claude_composer_waits_from_busy_to_ready_before_exactly_one_submit() {
         .iter()
         .filter(|request| request["method"] == "pane.read")
         .count();
-    // The unproven first look reads once for an open dialog; admission reads once more.
     assert_eq!(
-        reads, 2,
-        "terminal_signal_admits_while_old_busy_chrome_is_visible"
+        reads, 1,
+        "transcript completion leads to one pre-paste capture"
     );
 }
 
