@@ -146,14 +146,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         }
         let now = self.utc_now();
         let store = self.writer.store();
-        let checkpoint = match store.binding_checkpoint() {
-            Ok(checkpoint) => store.init().binding_floor(checkpoint),
-            Err(error) => {
-                let detail = format!("input notice migration checkpoint: {error:?}");
-                self.writer.stop(WriterAlarm::Halted { detail });
-                return false;
-            }
-        };
+        let read = store.binding_checkpoint().ok().flatten();
+        let checkpoint = store.init().binding_floor(read);
         let channel = self.writer.channel();
         let bound = match self
             .bindings

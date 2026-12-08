@@ -121,7 +121,8 @@ impl GatewayHost {
         )
         .await
         .map_err(|error| format!("shared home read failed: {error}"))?;
-        let fenced = crate::db::o_channel_activation::fenced_rows(pool, &id, &local, prelaunch);
+        let fenced =
+            crate::db::o_channel_activation::fenced_activation_rows(pool, &id, &local, prelaunch);
         let fenced = fenced.await;
         let (hold, rows, queued_bodies) =
             fenced.map_err(|error| format!("activation fence: {error}"))?;

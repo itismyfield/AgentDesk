@@ -97,17 +97,9 @@ async fn read_activation_rows(
     })
 }
 
-/// SHARE conflicts with every intake DML path, including writes made by another node.
+/// SHARE conflicts with every intake DML path, including writes made by another node. For a
+/// `prelaunch` init this instance's unclaimed pending input rows do not block.
 pub async fn fenced_activation_rows(
-    pool: &PgPool,
-    channel_id: &str,
-    local_instance: &str,
-) -> Result<(IntakeFence, ActivationRows, i64), sqlx::Error> {
-    fenced_rows(pool, channel_id, local_instance, false).await
-}
-
-/// `fenced_activation_rows`, where for a `prelaunch` init unclaimed pending input rows do not block.
-pub async fn fenced_rows(
     pool: &PgPool,
     channel_id: &str,
     local_instance: &str,

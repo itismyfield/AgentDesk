@@ -16,13 +16,14 @@ use crate::services::tui_o::shadow::capture::{FileMatch, file_match};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::{ChannelStore, InitSource, OStore};
 use crate::services::tui_o::writer::activation::{self, ActivationFacts};
-use crate::services::tui_o::writer::adoption::{self, logged};
+use crate::services::tui_o::writer::adoption::{self, LegacyView, logged};
 use crate::services::tui_o::writer::binding::{
     BindingEvent, BindingEvents, BindingRecord, BindingTarget,
 };
 use crate::services::tui_o::writer::codex_adoption::scan::{Scanned, scan};
 use crate::services::tui_o::writer::codex_adoption::{Parse, Suffix};
 use crate::services::tui_o::writer::{deferred, late_adopt, renumbered};
+use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
 
 use super::recover::{Recovered, recover_boot};
 
@@ -347,8 +348,7 @@ pub(in crate::services::tui_o::writer) async fn prelaunch<I: HostIo>(
             until_owned(gate).await;
             let detail =
                 match prelaunch_once(io, (channel, provider), store, log, candidate, gate).await {
-                    Ok(true) => return true,
-                    Ok(false) => return false,
+                    Ok(done) => return done,
                     Err(detail) => detail,
                 };
             if candidate.peek() == Adoption::Held {
@@ -380,9 +380,10 @@ async fn prelaunch_once<I: HostIo>(
     let events = events.map_err(|error| format!("binding log: {error}"))?;
     let judged = events.last().map_or(0, |event| event.seq);
     // A pending bind may still name output: only a log binding no source starts O with none.
+    let dead = || only_dead_pending(&*legacy, &events, channel);
     let pinned = match logged(&events) {
-        Ok(_) => Some(legacy_settled(&legacy, events, channel).await?),
-        Err(refused) if refused.hold == adoption::Hold::Binding => return Err(refused.to_string()),
+        Ok(_) => Some(pin_settled(Arc::clone(&legacy), events, channel).await?),
+        Err(r) if r.hold == adoption::Hold::Binding && !dead() => return Err(r.to_string()),
         Err(_) => None,
     };
     let expected = gate.current();
@@ -417,14 +418,15 @@ async fn prelaunch_once<I: HostIo>(
 
 /// The log's sources pinned off the runtime's threads where Legacy delivered them, refused while a
 /// turn is open or its frontier stops short of its cursor; a cleared session's at its end.
-async fn legacy_settled(
-    legacy: &Arc<dyn adoption::LegacyView>,
+async fn pin_settled(
+    legacy: Arc<dyn adoption::LegacyView>,
     events: Vec<BindingEvent>,
     channel: u64,
 ) -> Result<adoption::Snapshot, String> {
     let events = renumbered::first_named(events);
-    let legacy = Arc::clone(legacy);
-    let pinned = tokio::task::spawn_blocking(move || match cleared(&*legacy, &events, channel) {
+    let current = adoption::current(&events);
+    let cleared = current.is_some_and(|(_, tmux)| cleared(&*legacy, &tmux, channel));
+    let pinned = tokio::task::spawn_blocking(move || match cleared {
         true => adoption::pin_at(&*legacy, &events, channel, adoption::At::Cleared),
         false => adoption::pin_late(&*legacy, &events, channel),
     });
@@ -432,19 +434,33 @@ async fn legacy_settled(
     pinned.map_err(|refused| format!("Legacy may still owe output: {refused}"))
 }
 
-/// Whether the current source's Legacy session ended and was cleared, as `!clear` leaves it: pane
-/// gone, generation marker removed and no inflight turn, so nothing it delivered can still move.
-fn cleared(legacy: &dyn adoption::LegacyView, events: &[BindingEvent], channel: u64) -> bool {
-    let Some((_, tmux)) = adoption::current(events) else {
-        return false;
-    };
+/// Whether Legacy's session on `tmux` ended and was cleaned as `!clear` leaves it: pane gone, spawn
+/// markers removed and no inflight turn, so nothing it ran can still write or deliver.
+fn cleared(legacy: &dyn LegacyView, tmux: &str, channel: u64) -> bool {
     #[cfg(unix)]
-    let marked = crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns(&tmux);
+    let marked = {
+        use crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns as generation;
+        let nonce = binding_context::observe_spawn_nonce_marker(tmux);
+        generation(tmux) != 0 || nonce != SpawnNonceMarker::Absent
+    };
     #[cfg(not(unix))]
-    let marked = 1;
+    let marked = true;
     let idle = legacy.late_epoch(channel);
     let idle = idle.is_ok_and(|epoch| epoch.delivery.is_none() && epoch.turn.is_none());
-    marked == 0 && idle && legacy.session_ended(&tmux) == Ok(true)
+    !marked && idle && legacy.session_ended(tmux) == Ok(true)
+}
+
+/// Whether every Pending in `events` is of a cleared session and no bound source holds a byte:
+/// a launch that died before its transcript leaves nothing for O to start at.
+fn only_dead_pending(legacy: &dyn LegacyView, events: &[BindingEvent], channel: u64) -> bool {
+    let empty = |source: &SourceId| std::fs::metadata(&source.path).is_ok_and(|m| m.len() == 0);
+    let dead = |event: &BindingEvent| match &event.record {
+        BindingRecord::Bound { new, .. } if matches!(new, BindingTarget::Pending { .. }) => {
+            cleared(legacy, &event.tmux_session, channel)
+        }
+        _ => crate::services::tui_o::writer::rotation::bound_source(event).is_none_or(empty),
+    };
+    events.iter().all(dead)
 }
 
 /// A gapless log of the channel's own binds, whose last seq a prelaunch init starts above.

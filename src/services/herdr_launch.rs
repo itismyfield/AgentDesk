@@ -97,7 +97,7 @@ pub(crate) fn herdr_canary(channel: u64) -> bool {
 /// Whether a TUI launch of `kind` for `channel` waits for its ready O writer: a Herdr Claude one,
 /// so that writer's init must come before the launch.
 pub fn launch_awaits_o_writer(channel: u64, kind: RuntimeHandoffKind) -> bool {
-    kind == RuntimeHandoffKind::ClaudeTui && configured(channel)
+    kind == RuntimeHandoffKind::ClaudeTui && herdr_configured_for_tui_launch(Some(channel))
 }
 
 /// Read from the boot `session_hosts` section, never from the live config.
