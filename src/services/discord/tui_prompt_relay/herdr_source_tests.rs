@@ -662,3 +662,60 @@ fn a_herdr_launch_then_a_writer_stop_posts_each_result_once_from_the_store_pg() 
     tasks.iter().for_each(tokio::task::JoinHandle::abort);
     polls(2);
 }
+
+// An idle poll of the admitted execution's own live source is not registry drift and adds no tmux
+// body or watcher; a withheld, re-listed or tmux-run pane keeps the drift drop.
+#[test]
+fn an_idle_poll_reads_only_the_admitted_herdr_source_as_no_drift_pg() {
+    use super::super::RelayEmissionKind::{ObservedPrompt, Poll};
+    use crate::services::discord::idle_relay_drift::{DRIFT_TEST_LOCK, should_emit_drift_warn};
+    use poise::serenity_prelude::ChannelId;
+    let herdr = &mut Herdr::new("idle-poll");
+    let _drift = DRIFT_TEST_LOCK.blocking_lock();
+    let a = uuid();
+    herdr.ingress.transcript(&a);
+    let nonce = herdr.launch(&a);
+    let attached = herdr.launched(&nonce, &a, &herdr.pane(&nonce, |_| {}));
+    assert!(matches!(
+        attached,
+        HerdrSourceAttach::Published { bound: true, .. }
+    ));
+    let (channel, logical) = (herdr.channel, herdr.logical().to_owned());
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let hosts = crate::config::session_hosts::force_for_test(None, &[(channel, "test-node")]);
+    let owner = |kind| {
+        let claude = &ProviderKind::Claude;
+        super::super::owner_channel_for_tmux_session(&shared, claude, &logical, kind)
+    };
+    // Whether `poll` counted as drift: the warn limiter suppressed one more than this probe.
+    let drifts = |poll: &dyn Fn()| {
+        let before = should_emit_drift_warn(&logical).suppressed_count;
+        poll();
+        should_emit_drift_warn(&logical).suppressed_count > before + 1
+    };
+    let source_phase = || {
+        let phase = super::super::source_tick::claude_source_phase(&shared);
+        let polled = herdr.rt.block_on(phase);
+        assert!(
+            polled
+                .iter()
+                .all(|candidate| candidate.tmux_session_name != logical)
+        );
+    };
+    assert!(!drifts(&|| (0..3).for_each(|_| source_phase())));
+    let watcher = shared
+        .tmux_watchers
+        .owner_channel_for_tmux_session(&logical);
+    assert_eq!(watcher, None, "no tmux watcher is made for the Herdr pane");
+    assert_eq!(owner(ObservedPrompt), Some(ChannelId::new(channel)));
+    let unrouted = || assert_eq!(owner(Poll), None);
+    withhold_herdr_execution(&logical, Some(&nonce));
+    assert!(drifts(&unrouted), "withheld");
+    dedupe::install_herdr_execution(&logical, "another-execution");
+    admit_herdr_execution(&logical, "another-execution");
+    assert!(drifts(&unrouted), "another execution's listing");
+    dedupe::install_herdr_execution(&logical, &nonce);
+    admit_herdr_execution(&logical, &nonce);
+    drop(hosts);
+    assert!(drifts(&unrouted), "a tmux pane's registry miss");
+}
