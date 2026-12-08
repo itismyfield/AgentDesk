@@ -8,7 +8,7 @@ use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKeyRef, UnitKi
 use crate::services::tui_o::size_estimate::map_bytes;
 
 type Prefix = (u64, ShadowProvider, UnitKind);
-/// Hashed, not ordered: the writer probes every piece per tick and readers collect into sets (#8385).
+/// Hashed, not ordered: the writer probes every piece per tick and readers collect into sets.
 type NativeExclusions = HashMap<String, ExclusionReason>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
