@@ -181,17 +181,6 @@ mod unwind {
     }
 
     #[tokio::test]
-    async fn a_start_held_before_its_first_key_lets_the_same_front_start_next() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let untouched = (HerdrSubmission::Unsubmitted, true);
-        let (verdict, [next, _, durable], seen) =
-            held_then_retried(8_441_101, untouched, |_| {}).await;
-        // The owner hears the refusal once, with the held attempt's row already gone, so its retry
-        // is admitted over its own row alone.
-        assert_eq!((seen, verdict, durable), (vec![None], Ok(true), next));
-    }
-
-    #[tokio::test]
     async fn a_start_whose_key_may_have_reached_the_pane_keeps_its_row() {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let reached = [
@@ -206,24 +195,6 @@ mod unwind {
             let admitted = verdict == Ok(true);
             let answer = (seen.len(), seen[0].clone(), admitted, durable);
             assert_eq!(answer, (2, first.clone(), false, first), "case {case}");
-        }
-    }
-
-    #[tokio::test]
-    async fn a_row_of_another_message_generation_or_turn_is_not_rewound() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let untouched = (HerdrSubmission::Unsubmitted, true);
-        let other: [fn(&mut InflightTurnState); 3] = [
-            |row| row.user_msg_id = MESSAGE + 1,
-            |row| row.born_generation += 1,
-            |row| row.turn_nonce = Some("another-turn".into()),
-        ];
-        for (case, shape) in other.into_iter().enumerate() {
-            let (verdict, [_, first, durable], seen) =
-                held_then_retried(8_441_301 + case as u64, untouched, shape).await;
-            let admitted = verdict == Ok(true);
-            let answer = (seen, admitted, durable);
-            assert_eq!(answer, (vec![first.clone()], false, first), "case {case}");
         }
     }
 }

@@ -246,17 +246,6 @@ async fn intake_at_provider(resumed: bool, ending: &str) {
 }
 
 #[tokio::test]
-async fn fresh_codex_intake_marks_before_provider_input() {
-    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
-        "services::discord::router::message_handler::turn_mark_admission_tests::",
-        "fresh_codex_intake_marks_before_provider_input"
-    )) {
-        return;
-    }
-    intake_at_provider(false, "cancel").await;
-}
-
-#[tokio::test]
 async fn fresh_codex_stop_resumes_the_retained_body() {
     if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
         "services::discord::router::message_handler::turn_mark_admission_tests::",

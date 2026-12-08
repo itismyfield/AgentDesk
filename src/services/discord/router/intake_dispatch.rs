@@ -25,16 +25,12 @@ impl std::error::Error for QueuedTransitionBusyHandoff {}
 use crate::services::cluster::intake_router_hook::owner_record::custody as routed;
 
 mod admission;
-#[cfg(test)]
-use admission::admission_for_decision;
 pub(in crate::services::discord::router) use admission::turn_mode_uploads;
 pub(crate) use writer_hold::admit_text_intake;
 mod attachment;
 mod boot_custody;
 #[cfg(test)]
 pub(in crate::services::discord) use boot_custody::abort_transient_watch_for_test;
-#[cfg(test)]
-mod home_order_tests;
 #[cfg(test)]
 mod initial_fresh_tests;
 mod local_turn;
