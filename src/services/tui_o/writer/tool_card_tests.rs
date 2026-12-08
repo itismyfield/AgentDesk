@@ -110,6 +110,8 @@ fn skill_and_tool_search_rows_show_only_validated_identity() {
         ),
         ("Skill", json!({"skill":"<@123> ghp_abcdef0123456789"})),
         ("ToolSearch", json!({"query":"PRIVATE_QUERY select:Read"})),
+        ("Skill", json!({"skill":"abcdef0123456789abcdef0123456789"})),
+        ("ToolSearch", json!({"query":"select:Read,mcp__srv__"})),
     ]);
     let lines: Vec<_> = card[0].1.lines().collect();
     assert_eq!(
@@ -119,6 +121,8 @@ fn skill_and_tool_search_rows_show_only_validated_identity() {
             "-# ▸ Skill plugin:deploy  ✓",
             "-# ▸ Skill  ✓",
             "-# ▸ ToolSearch  도구 2개 선택  ✓",
+            "-# ▸ Skill  ✓",
+            "-# ▸ ToolSearch  ✓",
             "-# ▸ Skill  ✓",
             "-# ▸ ToolSearch  ✓",
         ],
@@ -211,4 +215,55 @@ fn long_cards_shed_detail_first_without_moving_card_keys() {
     assert!(!out.contains("줄부터"), "{out}");
     assert!(out.ends_with("-# ▸ Skill review-pr  ✓"), "{out}");
     assert_eq!(out.matches("abcdefgh  ✓").count(), 13, "{out}");
+}
+
+#[test]
+fn codex_card_details_keep_secrets_home_paths_and_mentions_hidden() {
+    let (mut derive, _) = enabled(ShadowProvider::Codex);
+    let call = |id: &str, name: &str, args: Value| {
+        record(
+            json!({"type":"response_item","payload":{"type":"function_call","call_id":id,
+            "name":name,"arguments":args.to_string()}}),
+        )
+    };
+    let output = |id: &str| {
+        record(
+            json!({"type":"response_item","payload":{"type":"function_call_output",
+            "call_id":id,"output":"SECRET_RESULT_BODY"}}),
+        )
+    };
+    let mut work = Vec::new();
+    for (id, name, args) in [
+        (
+            "c1",
+            "exec_command",
+            json!({"cmd":"curl -H 'Authorization: Bearer abcdef0123456789abcdef0123456789' /home/alice/notes <@123>"}),
+        ),
+        (
+            "c2",
+            "read_file",
+            json!({"path":"/home/alice/.ssh/id_rsa","offset":20}),
+        ),
+        (
+            "c3",
+            "read_file",
+            json!({"path":"/home/alice/w/<@123>.rs","limit":5}),
+        ),
+    ] {
+        work.extend(derive.derive(&call(id, name, args)));
+        work.extend(derive.derive(&output(id)));
+    }
+    work.extend(derive.derive(&record(
+        json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"t"}}),
+    )));
+    let out = pieces(&work)
+        .into_iter()
+        .map(|piece| piece.1)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(out.contains("[비공개 파일] · 20줄부터"), "{out}");
+    assert!(out.contains("최대 5줄"), "{out}");
+    for leak in ["abcdef0123", "alice", "<@123>", "@1", "SECRET_RESULT_BODY"] {
+        assert!(!out.contains(leak), "{leak}: {out}");
+    }
 }
