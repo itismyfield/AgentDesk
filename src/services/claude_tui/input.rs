@@ -479,7 +479,7 @@ pub fn final_prompt_ready(snapshot: &PromptReadinessSnapshot) -> bool {
         && prompt_marker_confirms_prompt_ready(PromptReadinessKind::Followup, snapshot)
 }
 
-/// Draft and live busy evidence veto this shared renderer used by adjacent UI paths. #8081: an
+/// Draft and live busy evidence veto this shared renderer used by adjacent UI paths. An
 /// MCP auth banner is no veto; the submit's own receipt window settles a dropped prompt unconfirmed.
 fn snapshot_allows_prompt_readiness(snapshot: &PromptReadinessSnapshot) -> bool {
     !snapshot.prompt_draft_detected
@@ -582,7 +582,7 @@ mod tests {
         ));
     }
 
-    // #8081: an MCP auth banner above an empty composer, at full or wrapped narrow width, no longer
+    // An MCP auth banner above an empty composer, at full or wrapped narrow width, no longer
     // holds the first key; the same submit's receipt window settles a dropped prompt unconfirmed.
     #[test]
     fn mcp_banner_does_not_block_prompt_submission() {

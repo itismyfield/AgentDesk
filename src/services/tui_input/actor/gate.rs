@@ -61,7 +61,7 @@ pub(crate) fn own_steering_draft(capture: &str, frame: &str) -> bool {
 fn judge_claude(capture: &str) -> PaneVerdict {
     let plain = strip_ansi_escape_sequences(capture);
     let pane = normalize_prompt_readiness_panel_in_capture(&plain);
-    // #8081: an MCP auth banner is chrome, not a modal; the same submit's receipt decides it.
+    // An MCP auth banner is chrome, not a modal; the same submit's receipt decides it.
     if detect_claude_startup_dialog(&pane).is_some() || claude_submission_modal(&pane) {
         return PaneVerdict::Modal;
     }
