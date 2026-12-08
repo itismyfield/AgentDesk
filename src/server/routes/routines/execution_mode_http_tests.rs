@@ -574,7 +574,9 @@ async fn conditional_routine_quiet_until_pg() {
     let owner = ChannelMailboxRegistry::default().handle(channel);
     owner
         .v2_adopt(
-            root.path().join("quiet-owner.json"),
+            runtime_store::discord_pending_queue_root()
+                .unwrap()
+                .join("quiet-owner.json"),
             "conditional-quiet".into(),
         )
         .await
