@@ -1,6 +1,88 @@
 use super::*;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 
+pub(super) async fn check_rowless_claude_idle_repair() {
+    use crate::services::discord::{health, inflight, mailbox_snapshot};
+    use std::cell::Cell;
+
+    let (_root_guard, _temp) = isolated_agentdesk_root();
+    let provider = ProviderKind::Claude;
+    let (registry, shared) = registry_with_shared(provider.clone()).await;
+    let channel = ChannelId::new(8_081_001);
+    let thread = ChannelId::new(8_081_002);
+    let thread_message = MessageId::new(8_081_012);
+    let session = "AgentDesk-claude-8081-rowless";
+    shared.dispatch.thread_parents.insert(channel, thread);
+    let token = start_test_turn(&shared, channel, MessageId::new(8_081_011)).await;
+    let thread_token = start_test_turn(&shared, thread, thread_message).await;
+    let thread_row = inflight::InflightTurnState::new(
+        provider.clone(),
+        thread.get(),
+        None,
+        1,
+        thread_message.get(),
+        8_081_013,
+        "thread execution".into(),
+        None,
+        Some(session.to_owned()),
+        None,
+        None,
+        0,
+    );
+    inflight::save_inflight_state(&thread_row).expect("save the thread execution's inflight row");
+    let thread_row = inflight::load_inflight_state(&provider, thread.get()).unwrap();
+    assert!(
+        inflight::load_inflight_state_read_only_result(&provider, channel.get())
+            .unwrap()
+            .is_none()
+    );
+    let probe_calls = Cell::new(0);
+    let ready = idle_tmux_repair_ready_for_input_with_pane_probe(
+        &provider,
+        channel.get(),
+        session,
+        |_, _| {
+            probe_calls.set(probe_calls.get() + 1);
+            true
+        },
+    );
+
+    let repair = health::clear_idle_tmux_stale_turn(
+        &registry,
+        provider.as_str(),
+        channel.get(),
+        session,
+        "rowless_claude_idle_repair",
+    )
+    .await;
+    assert!(
+        repair.is_none(),
+        "repair must defer without a candidate row"
+    );
+    let after = inflight::load_inflight_state(&provider, thread.get())
+        .expect("the other execution's inflight row must survive");
+    assert_eq!(after.user_msg_id, thread_message.get());
+    assert_eq!(after.save_generation, thread_row.save_generation);
+    for (owner, expected) in [(channel, token), (thread, thread_token)] {
+        let after = mailbox_snapshot(&shared, owner).await;
+        assert!(
+            after
+                .cancel_token
+                .is_some_and(|current| Arc::ptr_eq(&current, &expected))
+        );
+        assert!(!expected.cancelled.load(Ordering::Relaxed));
+    }
+    assert!(
+        !ready,
+        "a Ready pane alone must not approve rowless Claude recovery"
+    );
+    assert_eq!(
+        probe_calls.get(),
+        0,
+        "rowless Claude must skip the pane probe"
+    );
+}
+
 pub(in crate::services::discord) fn queued(message_id: u64) -> Intervention {
     Intervention {
         author_id: UserId::new(7),
