@@ -11,6 +11,21 @@ pub fn normalize_discord_snowflake(value: Option<&str>) -> Option<&str> {
         .filter(|value| is_discord_snowflake(value))
 }
 
+pub fn parse_owner_id(owner_id: Option<&str>) -> Result<Option<u64>, String> {
+    let Some(value) = owner_id.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+
+    if !(17..=20).contains(&value.len()) || !value.chars().all(|ch| ch.is_ascii_digit()) {
+        return Err("owner_id must be a Discord user id with 17-20 digits".to_string());
+    }
+
+    value
+        .parse::<u64>()
+        .map(Some)
+        .map_err(|_| "owner_id must be a valid Discord user id".to_string())
+}
+
 pub const MAX_DISCORD_RECIPIENT_IDS: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +121,29 @@ mod tests {
         assert_eq!(
             normalize_discord_recipient_ids(&ids),
             Err(DiscordRecipientIdListError::TooMany)
+        );
+    }
+
+    #[test]
+    fn setup_owner_id_has_one_parser() {
+        for source in [
+            include_str!("../cli/init.rs"),
+            include_str!("../services/onboarding/mod.rs"),
+        ] {
+            assert!(!source.contains("fn parse_owner_id("));
+            assert!(source.contains("crate::utils::discord::parse_owner_id"));
+        }
+        assert_eq!(parse_owner_id(None), Ok(None));
+        assert_eq!(parse_owner_id(Some("  ")), Ok(None));
+        assert_eq!(
+            parse_owner_id(Some(" 12345678901234567 ")),
+            Ok(Some(12_345_678_901_234_567))
+        );
+        let digits = "owner_id must be a Discord user id with 17-20 digits".to_string();
+        assert_eq!(parse_owner_id(Some("1234567890123456\u{663}")), Err(digits));
+        assert_eq!(
+            parse_owner_id(Some("18446744073709551616")),
+            Err("owner_id must be a valid Discord user id".to_string())
         );
     }
 }
