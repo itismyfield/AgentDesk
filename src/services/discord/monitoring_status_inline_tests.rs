@@ -6,6 +6,37 @@ use std::sync::Mutex as CaptureMutex;
 
 type Calls = Arc<CaptureMutex<Vec<(Method, String, String, serde_json::Value)>>>;
 
+#[test]
+fn discord_post_error_classifier_has_one_definition() {
+    let sources = [
+        include_str!("monitoring_status.rs"),
+        include_str!("outbound/manual_delivery.rs"),
+        include_str!("http.rs"),
+    ];
+    let definitions = sources
+        .iter()
+        .flat_map(|source| source.lines())
+        .filter(|line| {
+            line.starts_with("fn monitoring_post_error(")
+                || line.starts_with("fn map_serenity_post_error(")
+                || line.starts_with("pub fn classify_discord_post_error(")
+        })
+        .count();
+    assert_eq!(definitions, 1, "one Discord post error classifier");
+
+    use DispatchMessagePostErrorKind::{MessageTooLong, Other};
+    for (detail, kind) in [
+        ("Invalid Form Body: BASE_TYPE_MAX_LENGTH", MessageTooLong),
+        ("Must be 2000 or fewer in LeNgTh", MessageTooLong),
+        ("Invalid Content LENGTH", MessageTooLong),
+        ("Missing Access", Other),
+    ] {
+        let error = super::super::http::classify_discord_post_error(serenity::Error::Other(detail));
+        assert_eq!(error.kind(), kind, "{detail}");
+        assert_eq!(error.to_string(), detail);
+    }
+}
+
 struct Recorder(tokio::task::AbortHandle);
 
 impl Drop for Recorder {
