@@ -220,7 +220,7 @@ pub enum PieceDisposition {
 thread_local! {
     /// `piece` lookups on this thread, for the retry-selection cost test.
     pub static PIECE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// `UnitKey` copies made to look up a latest piece, for the #8385 hot-path test.
+    /// `UnitKey` copies made to look up a latest piece, for the hot-path lookup test.
     static LATEST_KEY_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -240,7 +240,7 @@ pub struct LedgerState {
         BTreeMap<u64, crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     reply_tos: BTreeMap<u64, u64>,
     latest: HashMap<(UnitKey, u32), u64>,
-    /// `latest` by key fingerprint, so a hot-path lookup copies no `UnitKey` (#8385).
+    /// `latest` by key fingerprint, so a hot-path lookup copies no `UnitKey`.
     latest_probe: HashMap<u64, u64>,
     excluded: Exclusions,
     gc: HashMap<SourceId, Vec<(u64, u64)>>,
@@ -325,7 +325,7 @@ impl LedgerState {
             return Some((serial, piece));
         }
         // A fingerprint collision: the exact map still answers.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         LATEST_KEY_CLONES.with(|clones| clones.set(clones.get() + 1));
         let serial = *self.latest.get(&(unit_key.clone(), piece_index))?;
         self.pieces.get(&serial).map(|piece| (serial, piece))
@@ -1003,7 +1003,7 @@ mod tests {
         }
     }
 
-    /// #8385: the writer rescans every piece's exclusion and latest attempt each tick; over a
+    /// The writer rescans every piece's exclusion and latest attempt each tick; over a
     /// large ledger those lookups must copy no key and answer as the replayed history does.
     #[test]
     fn i8385_large_ledger_lookups_copy_no_key_and_match_replay() {
