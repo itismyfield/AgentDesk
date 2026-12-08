@@ -3,12 +3,18 @@
 
 mod actor;
 mod child;
+// Agy-specific ACP rules ported from T3 Code; the resident adapter consumes them.
+pub mod edit_location;
 mod model;
 pub mod plan;
+pub mod protocol;
 #[cfg(unix)]
 pub mod relay;
 mod rpc;
+pub mod session_files;
+pub mod support;
 mod turn;
+pub mod turn_outcome;
 mod wire;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
