@@ -917,10 +917,12 @@ pub fn tool_card_extras(
     let identifier = |raw: &str, extra: &[char]| {
         (1..=48).contains(&raw.len())
             && !raw.starts_with(['-', ':'])
+            && !raw.ends_with(['-', ':', '_', '.'])
+            && !raw.split("__").any(str::is_empty)
             && raw.chars().all(|ch| {
                 ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | ':') || extra.contains(&ch)
             })
-            && redact_token_prefixes(raw) == raw
+            && redact_tokens(raw) == raw
             && !crate::utils::redact::contains_registered_secret(raw)
     };
     let key = tool_key(name);
