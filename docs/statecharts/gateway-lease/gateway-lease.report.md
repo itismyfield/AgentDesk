@@ -172,3 +172,19 @@ as controls, then cancels a recorded turn and checks its terminal spool entry.
 Boot logs include PPID-1 agy print counts before and after recovery and counts
 for unmarked, retired and held cases. The PPID-1 count on deployed nodes remains
 an operational check.
+
+## Keepalive transport loss during an active gateway
+
+```mermaid
+stateDiagram-v2
+    [*] --> Owned
+    Owned --> Unknown: Keepalive socket fails and admission closes
+    Unknown --> Unknown: DB unavailable or holder unverified
+    Unknown --> Unknown: Previous backend PID and start time still hold the lock
+    Unknown --> Unknown: Conflicting holder released before inspection
+    Unknown --> Owned: PostgreSQL grants a fresh session to this gateway runtime
+    Unknown --> Lost: PostgreSQL shows a different holder
+    Lost --> RestartRequested: Self-fence requests a process restart
+```
+
+`run_bot_spawn_gateway_lease_keepalive` in `src/services/discord/runtime_bootstrap/gateway_lease.rs` owns these transitions. In `Unknown`, the writer admission gate is closed and the hosted writer remains in process. A fresh grant reopens the gate and restarts the provisional history tenure for a non-preferred gateway. Only an observed different holder in this recovery path calls `self_fence_gateway`. The voluntary handback also self-fences after releasing the lease. A same-process socket can see EOF before PostgreSQL observes the upstream close, so one failed `pg_try_advisory_lock` cannot identify the holder as a peer.

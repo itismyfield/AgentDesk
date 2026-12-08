@@ -93,6 +93,7 @@ pub(crate) async fn admit_queued_intake(
 ) -> QueuedAdmissionDisposition {
     let owner = (request_owner, request_owner_name);
     let flags = (defer_watcher_resume, wait_for_completion);
+    super::boot_custody::watch_queued_notices(deps, &provider, channel_id, intervention);
     // A Decision original runs once, as PG approved it and while its event is open; the journal
     // is taken here, before any node can start it, and every return to the queue gives it back.
     let pool = deps.shared.pg_pool.as_ref();
@@ -402,6 +403,7 @@ pub(crate) async fn start_owner_front(
     request_owner_name: String,
     owner: super::super::message_handler::OwnerTurn,
 ) -> Result<super::super::IntakeExecution, super::super::super::Error> {
+    super::boot_custody::watch_queued_notices(deps, &provider, channel_id, intervention);
     // start_idle joins each claimed follower's text into this input, so equal text means none.
     if intervention.text == owner.front().1.text
         && turn_completed(deps, channel_id, intervention.message_id).await

@@ -25,12 +25,13 @@ mod retry {
 
     use super::TransientIntake;
     use super::{IntakeDeps, ProviderKind, intake_route, ownership, queue_io};
-    use crate::services::discord::{SharedData, mailbox_snapshot, task_supervisor};
+    use crate::services::discord::{SharedData, task_supervisor};
 
     const NOTICE_AFTER: Duration = Duration::from_secs(30);
     const NOTICE_TEXT: &str =
         "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.";
     const RECHECK: Duration = Duration::from_secs(2);
+    const DISCORD_TIMEOUT: Duration = Duration::from_secs(5);
     type Source = (String, String, ChannelId, MessageId);
     static WATCHING: LazyLock<DashMap<Source, AbortHandle>> = LazyLock::new(DashMap::new);
 
@@ -48,6 +49,7 @@ mod retry {
         Reserved,
         ReservedMarked,
         Posted(u64),
+        Cleared,
     }
 
     fn journal_path(
@@ -128,7 +130,7 @@ mod retry {
         deps: &IntakeDeps<'_>,
         provider: ProviderKind,
         (channel, input): (ChannelId, MessageId),
-        reason: TransientIntake,
+        reason: Option<TransientIntake>,
     ) {
         let shared = deps.shared.clone();
         let http = deps.http.clone();
@@ -141,44 +143,55 @@ mod retry {
         let Entry::Vacant(entry) = WATCHING.entry(key.clone()) else {
             return;
         };
+        let journal = crate::services::tui_input::input_key::is_discord_key(input.get())
+            .then(|| journal_path(&shared, &provider, channel, input))
+            .flatten();
+        if let Some(reason) = reason {
+            tracing::info!(
+                provider = provider.as_str(),
+                channel_id = channel.get(),
+                input_id = input.get(),
+                reason_class = "transient",
+                ?reason,
+                "intake_hold"
+            );
+        } else if !journal.as_deref().is_some_and(Path::exists) {
+            return;
+        }
         let watch = Watch(key);
-        tracing::info!(
-            provider = provider.as_str(),
-            channel_id = channel.get(),
-            input_id = input.get(),
-            reason_class = "transient",
-            ?reason,
-            "intake_hold"
-        );
         let task = task_supervisor::spawn_observed("transient_intake_retry", async move {
             let _watch = watch;
-            retry(shared, provider, channel, input, http).await;
+            retry(shared, provider, (channel, input), http, journal).await;
         });
         entry.insert(task.abort_handle());
     }
 
-    async fn still_pending(shared: &SharedData, channel: ChannelId, input: MessageId) -> bool {
-        let snapshot = mailbox_snapshot(shared, channel).await;
+    async fn still_pending(
+        shared: &SharedData,
+        channel: ChannelId,
+        input: MessageId,
+    ) -> Option<bool> {
+        let mailbox = shared.mailbox_peek(channel)?;
+        let snapshot = mailbox.try_snapshot().await.ok()?;
         if snapshot.v2_queue.is_some() {
-            return shared
-                .mailbox(channel)
+            return mailbox
                 .v2_request(move |owner| {
-                    Ok(owner.as_ref().is_some_and(|owner| {
-                        owner.snapshot.items.iter().any(|item| {
-                            item.message_id == input.get()
-                                || item.source_message_ids.contains(&input.get())
-                        })
+                    let owner = owner.as_ref().ok_or("V2 owner unavailable")?;
+                    Ok(owner.snapshot.items.iter().any(|item| {
+                        item.message_id == input.get()
+                            || item.source_message_ids.contains(&input.get())
                     }))
                 })
                 .await
-                .unwrap_or(false);
+                .ok();
         }
-        snapshot.pending_user_dispatch == Some(input)
-            || snapshot.pending_user_dispatch_source_ids.contains(&input)
-            || snapshot
-                .intervention_queue
-                .iter()
-                .any(|item| item.message_id == input || item.source_message_ids.contains(&input))
+        Some(
+            snapshot.pending_user_dispatch == Some(input)
+                || snapshot.pending_user_dispatch_source_ids.contains(&input)
+                || snapshot.intervention_queue.iter().any(|item| {
+                    item.message_id == input || item.source_message_ids.contains(&input)
+                }),
+        )
     }
 
     async fn ready(shared: &SharedData, provider: &ProviderKind, channel: ChannelId) -> bool {
@@ -207,18 +220,36 @@ mod retry {
     async fn retry(
         shared: Arc<SharedData>,
         provider: ProviderKind,
-        channel: ChannelId,
-        input: MessageId,
+        (channel, input): (ChannelId, MessageId),
         http: Arc<Http>,
+        journal: Option<PathBuf>,
     ) {
         let mut was_ready = false;
-        let journal = crate::services::tui_input::input_key::is_discord_key(input.get())
-            .then(|| journal_path(&shared, &provider, channel, input))
-            .flatten();
         let mut deadline = None;
         let mut noticed = false;
         let mut failed = false;
-        while still_pending(&shared, channel, input).await {
+        loop {
+            match still_pending(&shared, channel, input).await {
+                Some(true) => {}
+                None => {
+                    tokio::time::sleep(RECHECK).await;
+                    continue;
+                }
+                Some(false) => {
+                    let Some(path) = journal.as_deref().filter(|path| path.exists()) else {
+                        return;
+                    };
+                    match clear_notice(path, &http, &shared, channel, input).await {
+                        Ok(true) => return,
+                        Ok(false) => {}
+                        Err(error) => {
+                            tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice cleanup will retry")
+                        }
+                    }
+                    tokio::time::sleep(RECHECK).await;
+                    continue;
+                }
+            }
             let startup_failed = intake_route::startup_failed(provider.as_str(), channel.get());
             if startup_failed && !failed {
                 tracing::warn!(
@@ -264,19 +295,18 @@ mod retry {
                             deadline = Some(
                                 now + NOTICE_AFTER.saturating_sub(Duration::from_millis(elapsed)),
                             );
-                            noticed =
-                                matches!(notice.delivery, Delivery::Reserved | Delivery::Posted(_));
+                            noticed = matches!(
+                                notice.delivery,
+                                Delivery::Reserved | Delivery::Posted(_) | Delivery::Cleared
+                            );
                         }
                         Err(error) => {
                             tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice journal unavailable")
                         }
                     }
                 }
-                if !noticed
-                    && deadline.is_some_and(|deadline| now >= deadline)
-                    && still_pending(&shared, channel, input).await
-                {
-                    match deliver_notice(path, &http, &provider, channel, input).await {
+                if !noticed && deadline.is_some_and(|deadline| now >= deadline) {
+                    match deliver_notice(path, &http, &shared, &provider, channel, input).await {
                         Ok(posted) => noticed = posted,
                         Err(error) => {
                             tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice remains unsettled")
@@ -294,35 +324,38 @@ mod retry {
         }
     }
 
+    async fn lock_send(
+        path: &Path,
+        input: MessageId,
+    ) -> Result<record_lock::DeliveryRecordLock, String> {
+        let send_path = path.with_file_name(format!("{input}.send.json"));
+        tokio::task::spawn_blocking(move || record_lock::lock_record_path(&send_path))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
     async fn deliver_notice(
         path: &Path,
         http: &Http,
+        shared: &SharedData,
         provider: &ProviderKind,
         channel: ChannelId,
         input: MessageId,
     ) -> Result<bool, String> {
         // Hold a separate lock through the history read and POST. Another process must not
         // infer absence while this process is still sending the same reservation.
-        let send_path = path.with_file_name(format!("{input}.send.json"));
-        let _send = tokio::task::spawn_blocking(move || record_lock::lock_record_path(&send_path))
-            .await
-            .map_err(|error| error.to_string())??;
+        let _send = lock_send(path, input).await?;
+        if still_pending(shared, channel, input).await != Some(true) {
+            return Ok(false);
+        }
         let (notice, _) = update_notice(path, |_| false).await?;
         let marker = format!("hold-{input}");
         let delivery = match notice.delivery {
-            Delivery::Reserved | Delivery::Posted(_) => return Ok(true),
-            Delivery::ReservedMarked => {
-                match tokio::time::timeout(
-                    Duration::from_secs(5),
-                    find_notice(http, channel, input, &marker),
-                )
-                .await
-                .map_err(|error| error.to_string())??
-                {
-                    Some(id) => Delivery::Posted(id.get()),
-                    None => Delivery::Waiting,
-                }
-            }
+            Delivery::Reserved | Delivery::Posted(_) | Delivery::Cleared => return Ok(true),
+            Delivery::ReservedMarked => match find_marked_notice(http, channel, input).await? {
+                Some(id) => Delivery::Posted(id.get()),
+                None => Delivery::Waiting,
+            },
             Delivery::Waiting => {
                 // A publication with an unconfirmed directory flush returns an error here.
                 // If its rename stuck, the next tick reconciles Reserved against Discord.
@@ -371,6 +404,66 @@ mod retry {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    async fn clear_notice(
+        path: &Path,
+        http: &Http,
+        shared: &SharedData,
+        channel: ChannelId,
+        input: MessageId,
+    ) -> Result<bool, String> {
+        let _send = lock_send(path, input).await?;
+        if still_pending(shared, channel, input).await != Some(false) {
+            return Ok(false);
+        }
+        let (notice, _) = update_notice(path, |_| false).await?;
+        let posted = match notice.delivery {
+            Delivery::Reserved | Delivery::Cleared => return Ok(true),
+            Delivery::Waiting => None,
+            Delivery::Posted(id) => Some(MessageId::new(id)),
+            Delivery::ReservedMarked => find_marked_notice(http, channel, input).await?,
+        };
+        if let Some(id) = posted {
+            let result = tokio::time::timeout(
+                DISCORD_TIMEOUT,
+                crate::services::discord::http::delete_channel_message(http, channel, id),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+            if let Err(error) = result
+                && !crate::services::discord::http::is_unknown_message(&error)
+            {
+                return Err(error.to_string());
+            }
+            tracing::info!(
+                provider = shared.provider.as_str(),
+                channel_id = channel.get(),
+                input_id = input.get(),
+                notice_id = id.get(),
+                notice_kind = "custody",
+                "intake_notice_cleared"
+            );
+        }
+        update_notice(path, |notice| {
+            notice.delivery = Delivery::Cleared;
+            true
+        })
+        .await?;
+        Ok(true)
+    }
+
+    async fn find_marked_notice(
+        http: &Http,
+        channel: ChannelId,
+        input: MessageId,
+    ) -> Result<Option<MessageId>, String> {
+        tokio::time::timeout(
+            DISCORD_TIMEOUT,
+            find_notice(http, channel, input, &format!("hold-{input}")),
+        )
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     fn certainly_unsent(error: &serenity::Error) -> bool {
@@ -431,8 +524,21 @@ pub(super) fn watch_transient(
         deps,
         submission.provider.clone(),
         (req.channel_id, req.user_msg_id),
-        reason,
+        Some(reason),
     );
+}
+
+/// A recovered queue can drain without taking the transient branch again.
+pub(super) fn watch_queued_notices(
+    deps: &IntakeDeps<'_>,
+    provider: &ProviderKind,
+    channel: poise::serenity_prelude::ChannelId,
+    intervention: &crate::services::turn_orchestrator::Intervention,
+) {
+    for &input in std::iter::once(&intervention.message_id).chain(&intervention.source_message_ids)
+    {
+        retry::start(deps, provider.clone(), (channel, input), None);
+    }
 }
 
 pub(in crate::services::discord) const WRITER_HELD: &str = "NotSent(\"writer_boot_held\")";
@@ -485,7 +591,7 @@ pub(in crate::services::discord) async fn writer_boot_held(
                     &transport.intake_deps(shared),
                     provider.clone(),
                     (poise::serenity_prelude::ChannelId::new(channel), input),
-                    reason,
+                    Some(reason),
                 );
             }
             true
@@ -557,7 +663,7 @@ pub(super) async fn retain_transient(
         submission.request.user_msg_id,
     );
     commit_writer_custody(deps, submission, format!("{reason:?}")).await?;
-    retry::start(deps, provider, source, reason);
+    retry::start(deps, provider, source, Some(reason));
     Ok(())
 }
 
