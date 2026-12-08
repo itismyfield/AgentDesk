@@ -227,6 +227,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "tmux_watcher/terminal_abort_exits.rs": {"edit_channel_message*": 1, "send_channel_message*": 1},
     "tmux_watcher/terminal_direct_fallback.rs": {"send_long_message*": 1},
     "tmux_watcher/terminal_direct_fallback_edit.rs": {"replace_long_message*": 1, "send_long_message*": 1},
+    # W01e-f sends remain for runtimes outside the confirmed Claude/Codex TUI cut.
     "tmux_watcher/terminal_long_chunks.rs": {"deliver_turn_output*": 1, "send_long_message*": 1},
     "tmux_watcher/terminal_send.rs": {"deliver_turn_output*": 1},
     "tui_prompt_relay.rs": {"dispatch_channel_message": 2},
@@ -345,7 +346,7 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "tmux_watcher/terminal_abort_exits.rs": ("1-A-notice", "KEEP_NONBODY"),
     "tmux_watcher/terminal_direct_fallback.rs": ("W01a-c", "COV:W01"),
     "tmux_watcher/terminal_direct_fallback_edit.rs": ("W01a-c", "COV:W01"),
-    "tmux_watcher/terminal_long_chunks.rs": ("W01e-f", "COV:W01"),
+    "tmux_watcher/terminal_long_chunks.rs": ("W01e-f", "KEEP_36"),
     "tmux_watcher/terminal_send.rs": ("W01d", "COV:W01"),
     "tui_prompt_relay.rs": ("W24", "KEEP_NONBODY"),
     "tui_prompt_relay/bridge_gateway.rs": ("W23", "COV:W10"),
@@ -460,6 +461,7 @@ EXPECTED_GATES: dict[str, tuple[str, ...]] = {
         "replace_or_post_after_edit_failure:claim",
     ),
     "src/services/discord/tmux_watcher/terminal_long_chunks.rs": (
+        # The remaining claim is behind the runtime exclusion in terminal_direct_fallback.rs.
         "apply_watcher_long_chunks_legacy:claim",
     ),
     "src/services/discord/tui_prompt_relay/claude_idle_bridge.rs": ("idle_tail_tool_opens:peek",),
@@ -1226,8 +1228,8 @@ def body_probe_snapshot(root: Path, evidence=None, identity=None) -> dict:
         expected = Counter({
             (PRIMITIVE_ROOT + path, primitive): count
             for path, census in CENSUS.items()
-            if census[1] == "CUT_D" or census[1].startswith("COV:")
-            or path in ("footer_view_reconciler/mod.rs", "turn_bridge/headless_delivery.rs")
+            if census[1] in {"CUT_D", "KEEP_36"} or census[1].startswith("COV:")
+            or path == "footer_view_reconciler/mod.rs"
             for primitive, count in EXPECTED_PRIMITIVES[path].items()
         })
         require(measured == expected)
