@@ -554,6 +554,12 @@ async fn conditional_routine_check_drives_actions_with_bounded_output_and_time_p
 #[cfg(unix)]
 #[tokio::test]
 async fn conditional_routine_quiet_until_pg() {
+    check_window_settlement(false).await;
+    check_window_settlement(true).await;
+}
+
+#[cfg(unix)]
+async fn check_window_settlement(empty_response: bool) {
     use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
     use crate::services::discord::{health, runtime_store};
     use crate::services::routines::agent_executor::{
@@ -570,7 +576,7 @@ async fn conditional_routine_quiet_until_pg() {
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "5").unwrap();
     health::runtime_registry::install_owner_actor();
-    let channel = ChannelId::new(78595002);
+    let channel = ChannelId::new(78595002 + u64::from(empty_response));
     let owner = ChannelMailboxRegistry::default().handle(channel);
     owner
         .v2_adopt(
@@ -606,8 +612,8 @@ async fn conditional_routine_quiet_until_pg() {
     "#).unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    sqlx::query("INSERT INTO agents(id, name, provider, discord_channel_cc) VALUES ('quiet-agent', 'Quiet', 'claude', '78595002')")
-        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO agents(id, name, provider, discord_channel_cc) VALUES ('quiet-agent', 'Quiet', 'claude', $1)")
+        .bind(channel.to_string()).execute(&pool).await.unwrap();
     let state = || conditional_state(pool.clone(), root.path());
     let executor = super::helpers::routine_agent_executor(&state()).unwrap();
     let store = super::helpers::routine_store(&state()).unwrap();
@@ -678,26 +684,38 @@ async fn conditional_routine_quiet_until_pg() {
             .await
             .unwrap()
     );
-    assert!(
-        persist_turn_db(
-            Some(&pool),
-            PersistSessionTranscript {
-                turn_id: &turn,
-                session_key: None,
-                channel_id: None,
-                agent_id: Some("quiet-agent"),
-                provider: Some("claude"),
-                dispatch_id: None,
-                user_message: "alert-A",
-                assistant_message: "Alert handled",
-                events: &[],
-                duration_ms: None,
-                turn_started_at_millis: None,
-            }
+    if empty_response {
+        sqlx::query(
+            "INSERT INTO agent_quality_event (source_event_id, correlation_id, event_type, payload)
+                     VALUES ($1, $1, 'turn_error', $2)",
         )
+        .bind(&turn)
+        .bind(json!({"details": {"outcome": "empty_response"}}))
+        .execute(&pool)
         .await
-        .unwrap()
-    );
+        .unwrap();
+    } else {
+        assert!(
+            persist_turn_db(
+                Some(&pool),
+                PersistSessionTranscript {
+                    turn_id: &turn,
+                    session_key: None,
+                    channel_id: None,
+                    agent_id: Some("quiet-agent"),
+                    provider: Some("claude"),
+                    dispatch_id: None,
+                    user_message: "alert-A",
+                    assistant_message: "Alert handled",
+                    events: &[],
+                    duration_ms: None,
+                    turn_started_at_millis: None,
+                }
+            )
+            .await
+            .unwrap()
+        );
+    }
     let settled = OWNER
         .scope(owner, poll_agent_turns(&store, &executor, 10, false))
         .await
@@ -707,18 +725,27 @@ async fn conditional_routine_quiet_until_pg() {
 
     let (status, _, quiet) = run_now("2025-01-06T07:59:59Z").await;
     assert_eq!(status, StatusCode::OK, "{quiet}");
-    assert_eq!(quiet["outcome"]["result_json"]["reason"], "quiet_until");
-    assert_eq!(calls(), 1);
+    let (same_window_reason, same_window_calls, saved_end) = if empty_response {
+        ("same_detection", 2, Value::Null)
+    } else {
+        ("quiet_until", 1, json!("2025-01-06T08:00:00Z"))
+    };
+    assert_eq!(
+        quiet["outcome"]["result_json"]["reason"],
+        same_window_reason
+    );
+    assert_eq!(calls(), same_window_calls);
 
     let reopened = conditional_router(state());
     let (_, _, reloaded) = conditional_request(&reopened, "GET", &path, peer, "").await;
     let checkpoint = &reloaded["routine"]["checkpoint"];
     assert_eq!(checkpoint["seen"], "alert-A");
-    assert_eq!(checkpoint["$adk"]["quiet_until"], "2025-01-06T08:00:00Z");
+    assert_eq!(checkpoint["$adk"]["quiet_until"], saved_end);
+    let after_reload = same_window_calls + usize::from(empty_response);
     for (now, reason, count) in [
-        ("2025-01-06T07:59:59Z", "quiet_until", 1),
-        ("2025-01-06T08:00:00Z", "check_window_closed", 1),
-        ("2025-01-07T00:00:00Z", "same_detection", 2),
+        ("2025-01-06T07:59:59Z", same_window_reason, after_reload),
+        ("2025-01-06T08:00:00Z", "check_window_closed", after_reload),
+        ("2025-01-07T00:00:00Z", "same_detection", after_reload + 1),
     ] {
         let (status, _, result) = CHECK_NOW
             .scope(

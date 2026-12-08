@@ -391,7 +391,7 @@ WindowInit ==
     s = [now |-> 0, quietUntil |-> 0, phase |-> "idle", entry |-> "none",
          seen |-> 0, pending |-> 0, pendingEnd |-> 0, calledAt |-> {},
          quietCheck |-> FALSE, fires |-> [end \in {2, 4} |-> 0],
-         handled |-> <<>>, restarted |-> FALSE]
+         duplicateDetection |-> FALSE, restarted |-> FALSE]
 
 WindowAdvance == s.now < 4 /\ s' = [s EXCEPT !.now = @ + 1]
 
@@ -422,7 +422,12 @@ WindowFail ==
 WindowSettle ==
     /\ s.phase = "submitted"
     /\ s' = [s EXCEPT !.phase = "idle", !.seen = s.pending, !.quietUntil = s.pendingEnd,
-                      !.fires[s.pendingEnd] = @ + 1, !.handled = Append(@, s.pending)]
+                      !.fires[s.pendingEnd] = @ + 1, !.duplicateDetection = @ \/ s.pending = s.seen]
+
+WindowSettleEmpty ==
+    /\ s.phase = "submitted"
+    /\ s' = [s EXCEPT !.phase = "idle", !.seen = s.pending,
+                      !.duplicateDetection = @ \/ s.pending = s.seen]
 
 WindowRestart ==
     /\ ~s.restarted
@@ -430,12 +435,12 @@ WindowRestart ==
 
 WindowNext == WindowAdvance \/ WindowClaim("scheduled") \/ WindowClaim("manual")
               \/ WindowSkip \/ WindowCheck \/ WindowSubmit \/ WindowFail \/ WindowSettle
-              \/ WindowRestart
+              \/ WindowSettleEmpty \/ WindowRestart
 WindowSpec == WindowInit /\ [][WindowNext]_vars
 
 WindowAtMostOneFire == \A end \in {2, 4}: s.fires[end] <= 1
 WindowClosedHasNoCheck == s.calledAt \subseteq {1, 3}
 WindowQuietHasNoCheck == ~s.quietCheck
-WindowConsecutiveIdsFireOnce == \A i \in 2..Len(s.handled): s.handled[i - 1] # s.handled[i]
+WindowConsecutiveIdsFireOnce == ~s.duplicateDetection
 WindowNextAllowsCheck == (s.now = 3 /\ s.quietUntil <= 2 /\ s.phase = "claimed") => ENABLED WindowCheck
 =============================================================================

@@ -24,7 +24,7 @@ pub(in crate::services::routines) fn script_checkpoint(checkpoint: Value) -> Opt
 }
 
 /// The pending checkpoint travels with the Agent run, including owner deferrals and retries.
-/// Only the existing successful transcript settlement publishes it to the routine.
+/// Terminal empty responses save the detection checkpoint without consuming the window.
 pub(in crate::services::routines) fn settled_checkpoint(
     checkpoint: Option<Value>,
     agent_completion: Option<&Value>,
@@ -37,6 +37,7 @@ pub(in crate::services::routines) fn settled_checkpoint(
         Some("session_transcripts" | "session_transcripts_no_reply") => {
             (checkpoint.and_then(script_checkpoint), Some(until))
         }
+        Some("agent_quality_event_terminal") => (checkpoint.and_then(script_checkpoint), None),
         _ => (None, None),
     }
 }
