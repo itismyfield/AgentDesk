@@ -242,7 +242,7 @@ impl NativePrepared {
                 wake = false;
             }
         }
-        publish_hold_bound_notice(shared, outcome)?;
+        publish_hold_bound_notice(&intent.namespace, outcome)?;
         history.ack_native_cleanup(&self.namespace, &ticket, outcome)?;
         let record = history.native_boot_record(&self.namespace, &ticket)?;
         let root = crate::services::discord::runtime_store::runtime_root()
@@ -254,7 +254,7 @@ impl NativePrepared {
 }
 
 pub(in crate::services::discord::turn_finalizer) fn publish_hold_bound_notice(
-    shared: &SharedData,
+    namespace: &str,
     outcome: &Outcome,
 ) -> Result<(), String> {
     if outcome.disposition == Disposition::OperatorReleased
@@ -264,9 +264,14 @@ pub(in crate::services::discord::turn_finalizer) fn publish_hold_bound_notice(
             .and_then(|proof| proof.get("hold_bound_notice"))
     {
         let id = serde_json::from_value(id.clone()).map_err(|error| error.to_string())?;
+        let token_hash = namespace
+            .strip_prefix("claude/")
+            .filter(|token| {
+                std::path::Path::new(token).file_name() == Some(std::ffi::OsStr::new(token))
+            })
+            .ok_or("invalid native hold-bound notice namespace")?;
         crate::services::discord::queue_io::retained_notice::confirm_native_hold_bound(
-            &shared.token_hash,
-            id,
+            token_hash, id,
         )?;
     }
     Ok(())
