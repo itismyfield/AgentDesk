@@ -909,8 +909,9 @@ fn native_read(provider: &ProviderKind, target: &NativeTarget) -> Screen {
         return Screen::Unknown;
     };
     match observe_claude_jsonl_turn_state(&path) {
-        TuiTurnState::Idle | TuiTurnState::Unknown => Screen::Ready,
+        TuiTurnState::Idle => Screen::Ready,
         TuiTurnState::Streaming | TuiTurnState::UserSubmitted => Screen::ActiveTurn,
+        TuiTurnState::Unknown => Screen::Unknown,
     }
 }
 

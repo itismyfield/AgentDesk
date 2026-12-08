@@ -492,7 +492,7 @@ const BACKGROUND_SHELL: &str =
     "  그때 따로 처리할게요.\n\n✻ Worked for 2m 10s · done 5:19 PM · 1 shell\n  still running";
 
 // The daemon restarted under a pane launched before it; nothing after the last hard
-// terminal, no Start of this run. S1 gives it exactly one input on an idle, empty screen only.
+// terminal, no Start of this run. The pinned transcript admits one input after restart.
 #[test]
 fn a_pane_that_outlived_the_restart_takes_one_input_only_on_an_idle_screen() {
     use crate::services::claude_tui::readiness;
@@ -506,11 +506,12 @@ fn a_pane_that_outlived_the_restart_takes_one_input_only_on_an_idle_screen() {
         json!({"type":"system","subtype":"turn_duration","timestamp":old}),
     ];
     let mcp = "✻ Baked for 2s\n\n ⚠ 1 MCP server needs authentication · run /mcp";
-    use crate::services::claude_tui::host_input::InputRefusal::{Unknown, Unproven, Waits};
-    // `None` is admitted; a refusal names what the budget's end saw; a running screen over
-    // unchanged idle bytes is the session's own turn and waits for its end.
+    use crate::services::claude_tui::host_input::InputRefusal::{Unknown, Unproven};
+    // A completed source admits input when the screen is missing or unreadable.
     let cases = [
         ("idle", true, pane("✻ Baked for 2s", ""), None),
+        ("capture unavailable", true, String::new(), None),
+        ("composer unreadable", true, "partial capture".into(), None),
         ("stale MCP auth banner", true, pane(mcp, ""), None),
         ("background shell", true, pane(BACKGROUND_SHELL, ""), None),
         (
@@ -532,13 +533,13 @@ fn a_pane_that_outlived_the_restart_takes_one_input_only_on_an_idle_screen() {
             "MCP banner + hook running",
             true,
             pane(&format!("{mcp}\n{HOOK_RUNNING}"), ""),
-            Some(Waits(readiness::WaitCause::OwnTurn)),
+            None,
         ),
         (
             "MCP banner + turn starting",
             true,
             pane(&format!("{mcp}\n{TURN_STARTING}"), ""),
-            Some(Waits(readiness::WaitCause::OwnTurn)),
+            None,
         ),
         (
             "new incarnation",
@@ -599,7 +600,12 @@ fn a_pane_that_outlived_the_restart_takes_one_input_only_on_an_idle_screen() {
             readiness::observe(&logical, Some(&path)).is_none(),
             "{name}: the shared observe keeps the restart floor"
         );
-        rig.answer("pane.read", json!({"type":"pane_read", "read":{"pane_id":PANE,"source":"recent_unwrapped","text":screen,"revision":1,"truncated":false}}));
+        let reply = if screen.is_empty() {
+            json!({"type":"ok"})
+        } else {
+            json!({"type":"pane_read", "read":{"pane_id":PANE,"source":"recent_unwrapped","text":screen,"revision":1,"truncated":false}})
+        };
+        rig.answer("pane.read", reply);
         let plan = [
             TuiInputAction::PasteBuffer("one original".into()),
             TuiInputAction::Enter,

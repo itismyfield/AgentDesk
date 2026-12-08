@@ -164,6 +164,16 @@ pub fn run_ready(
     )
 }
 
+/// A visible draft or dialog owns the composer until it is cleared.
+pub(super) fn input_blocked(pane: &str) -> bool {
+    dialog_open(pane)
+        || matches!(
+            composer_owner(pane),
+            ComposerOwner::Person | ComposerOwner::AgentDesk
+        )
+        || crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(pane)
+}
+
 /// Readiness comes from the current source; the capture only protects a person's composer.
 pub(crate) fn when_idle(
     session: &str,
@@ -185,35 +195,19 @@ pub(crate) fn when_idle(
             if proof.is_none() && !std::mem::take(&mut first) {
                 return ControlFlow::Continue(());
             }
-            let Some(pane) = capture() else {
-                return ControlFlow::Continue(());
-            };
             first = false;
-            // A covered composer reads Unread and would wait out the budget.
-            if dialog_open(&pane) {
-                dialog.set(true);
-                return ControlFlow::Break(None);
+            if let Some(pane) = capture() {
+                if dialog_open(&pane) {
+                    dialog.set(true);
+                    return ControlFlow::Break(None);
+                }
+                if input_blocked(&pane) {
+                    return ControlFlow::Break(None);
+                }
             }
             let Some(proof) = proof else {
                 return ControlFlow::Continue(());
             };
-            if !readiness::empty_draft(&pane) {
-                match composer_owner(&pane) {
-                    ComposerOwner::Person | ComposerOwner::AgentDesk => {
-                        return ControlFlow::Break(None);
-                    }
-                    ComposerOwner::Unread => return ControlFlow::Continue(()),
-                    ComposerOwner::Empty => (),
-                }
-            }
-            if crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(
-                &pane,
-            ) {
-                return ControlFlow::Break(None);
-            }
-            if proof.restart() && !restored_screen_idle(&pane) {
-                return ControlFlow::Continue(());
-            }
             match readiness::reserve(proof) {
                 Some(reservation) => ControlFlow::Break(Some(reservation)),
                 None => ControlFlow::Continue(()),

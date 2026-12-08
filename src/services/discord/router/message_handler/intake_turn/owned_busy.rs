@@ -341,8 +341,8 @@ pub(super) fn late(
                 front,
                 observation.clone(),
             );
-            if registered.is_err() {
-                hold_late(turn, mailbox, front, &observation);
+            if let Err(reason) = &registered {
+                hold_late(turn, mailbox, front, &observation, reason);
             }
             registered
         }
@@ -354,6 +354,7 @@ fn hold_late(
     mailbox: &ChannelMailboxHandle,
     front: &Front,
     observation: &BusyObservation,
+    reason: &str,
 ) {
     let channel = ChannelId::new(turn.channel_id);
     let at = (
@@ -363,7 +364,7 @@ fn hold_late(
     let probe = recoverable_probe(turn.host, observation, turn.pool, mailbox, Some(front))
         .map(|probe| unwound(turn.provider.clone(), probe, mailbox.clone(), at));
     let handle = tokio::runtime::Handle::current();
-    decided(channel, "hold", SOURCE_HELD, observation);
+    decided(channel, "hold", reason, observation);
     if let Some(shared) = turn.shared {
         handle.block_on(hold(
             (shared, HoldKind::Readiness),
