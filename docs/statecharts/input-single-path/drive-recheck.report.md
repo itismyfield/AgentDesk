@@ -45,11 +45,21 @@ python3 scripts/ci/statecharts_tlc.py --base c7ad3ff2e1f550c4a050067d4c0131257bf
   --jar ~/.cache/tla2tools/tla2tools.jar --jobs 2
 ```
 
-## 조각 A의 타이머 생명주기 모델
+## S4 채널 drive
 
-[InputDriveLifecycle](InputDriveLifecycle.tla)은 조각 B에서 검증할 행동을 별도 명세에 둔다. 수락과 복원은 owner의 실행 요청을 만들고, 단일 runner가 timer를 재무장한다. clear와 retire는 그 timer를 취소한다. 새 owner의 요청은 옛 runner의 종료와 늦은 결과에도 유지된다.
+채널당 한 drive가 mailbox에서 선두 원본과 세대, grant 차단 사유, 기존 due를 읽는다. 외부 wake는 즉시 재판정을 요청하고 backoff를 1초로 되돌린다. 자발 재판정은 1, 2, 5, 10초 간격으로 같은 grant와 claim 경로를 사용한다. 영속 retry wait는 기존 due 또는 관측으로 풀린다. 진행 중인 handoff의 due도 같은 drive에서 처리하며, 일시적인 tick 오류 뒤에는 5초 후 다시 정산한다.
 
-[현재 cfg](InputDriveLifecycleDormant.cfg)는 `Enabled = FALSE`로 시작 상태만 확인한다. 기존 여덟 cfg는 기존 투영을 확인한다. 시작·복원·빈 큐 종료·후속 owner 인계는 조각 B에서 활성 전이, liveness 및 해당 연결 제거 뮤턴트로 검증한다.
+mailbox commit은 drive의 관측을 갱신한다. 선두가 사라지면 이전 watch를 폐기하고 빈 큐에서 drive를 해제한다. actor 퇴역 시 진행 중인 handoff를 정산한 뒤 새 actor의 요청을 받는다. 관측한 보류가 120초 이어지면 원본 세대와 사유를 한 번 경고한다.
+
+| 계약 | 검증 |
+| --- | --- |
+| writer 준비가 조용히 회복하면 선두 원본을 한 번 제출한다 | `held_front_rechecks_without_wake_or_arm` |
+| 외부 wake는 자발 재판정 전에 선두 원본을 깨운다 | `an_external_wake_rechecks_a_held_front_before_the_timer` |
+| writer 교체 중 처리한 보류 효과는 판정에 쓰인 세대에 귀속된다 | `hold_effects_run_once_per_writer_generation_even_when_the_writer_changes_mid_notice` |
+| retry due는 host 준비와 독립적으로 소비된다 | [InputDriveRecheck](InputDriveRecheck.tla)의 `ExactDue`와 `QueueEventuallyDelivered` |
+| 빈 drive가 종료되고 퇴역한 actor의 타이머가 새 actor에 영향을 주지 않는다 | [InputDriveLifecycle](InputDriveLifecycle.tla)의 `EmptyEventuallyStops`, `NoTimerWithoutLiveWork`, `NoForeignRequest` |
+
+Lifecycle의 [Before](InputDriveLifecycleBefore.cfg)는 `ReadyEventuallyJudged`의 반례를, [After](InputDriveLifecycleAfter.cfg)는 재판정을 통한 진행을 검사한다.
 
 ## #8323 외부 Claude 턴
 

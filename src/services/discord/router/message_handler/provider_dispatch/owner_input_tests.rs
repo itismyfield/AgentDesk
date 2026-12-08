@@ -17,10 +17,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub(super) const PROMPT: &str = "owner busy question";
+pub(in super::super) const PROMPT: &str = "owner busy question";
 pub(super) const AUTHOR: &str = "7";
 pub(super) const NAME: &str = "tester";
-const BUSY: &str = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go\"}}\n\
+pub(in super::super) const BUSY: &str = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go\"}}\n\
     {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}]}}\n";
 const IDLE: &str = "{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n";
 /// Short confirm windows; a lock retry list, without which the busy entry never takes the lock.
@@ -807,7 +807,7 @@ fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
 pub(super) mod idle;
 
 #[path = "owner_input_rollback_tests.rs"]
-mod rollback;
+pub(in super::super) mod rollback;
 
 #[path = "owner_start_failure_tests.rs"]
 mod start_failure;
