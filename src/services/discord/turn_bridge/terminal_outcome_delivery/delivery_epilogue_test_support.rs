@@ -362,6 +362,24 @@ pub struct TerminalDeliveryDriver {
 }
 
 impl TerminalDeliveryDriver {
+    #[cfg(all(test, unix))]
+    pub(super) fn isolate_tmux_env(
+        &self,
+        sockets: &std::path::Path,
+    ) -> (
+        crate::config::TestEnvVarGuard,
+        crate::config::TestEnvVarGuard,
+    ) {
+        use crate::config::TestEnvVarGuard;
+
+        let _guard = &self._env_lock;
+        let tmpdir = TestEnvVarGuard::set_path_after_shared_test_env_lock("TMUX_TMPDIR", sockets);
+        let tmux = TestEnvVarGuard::capture_after_shared_test_env_lock("TMUX");
+        // SAFETY: The driver holds the shared test environment lock.
+        unsafe { std::env::remove_var("TMUX") };
+        (tmpdir, tmux)
+    }
+
     #[cfg(all(unix, any(test, feature = "test-support")))]
     pub fn input_fixture(
         &self,

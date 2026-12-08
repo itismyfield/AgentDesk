@@ -228,12 +228,7 @@ async fn a_stopped_turn_on_another_host_keeps_its_inflight_row() {
         let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
         // The legacy stop's tmux reads go to a private socket directory with no server.
         let sockets = tempfile::TempDir::new().unwrap();
-        let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
-        let _tmux = (
-            set("TMUX_TMPDIR", sockets.path()),
-            crate::config::TestEnvVarGuard::capture_after_shared_test_env_lock("TMUX"),
-        );
-        unsafe { std::env::remove_var("TMUX") };
+        let _tmux = driver.isolate_tmux_env(sockets.path());
         driver.inflight.runtime_kind = Some(ClaudeTui);
         crate::services::discord::inflight::save_inflight_state(&driver.inflight)
             .expect("seed the TUI-kind row");
