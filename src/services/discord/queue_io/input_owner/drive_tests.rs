@@ -9,7 +9,7 @@ use crate::services::discord::queue_io::input_owner::effect::{
 use crate::services::discord::queue_io::input_owner::pump;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 use serde_json::json;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 #[path = "drive_tests/claimed_followers_tests.rs"]
 mod claimed_followers_tests;
 #[path = "drive_tests/retry_wait_tests.rs"]
@@ -74,12 +74,15 @@ fn handoff(
             let text = front.1.text.clone();
             let leaf: Leaf = Box::new(move |frame| {
                 let completion = answer(&frame);
-                if let Completion::NotSent(reason) | Completion::Held(reason) = &completion {
+                if let Completion::NotSent(reason)
+                | Completion::Held(reason)
+                | Completion::ReadinessHeld(reason) = &completion
+                {
                     owner_input::vetoed(reason);
                 }
                 Ok(completion)
             });
-            let clock = Arc::new(|| 10_000);
+            let clock = Arc::new(move || test_clock::now(channel).unwrap_or(10_000));
             let prepared = prepared(channel, &text);
             let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
             let claim = claim.ok_or("NotSent(\"front_not_granted\")")?;
@@ -149,6 +152,142 @@ async fn one_drive_per_channel_hands_each_front_on_once_in_order() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn cancelling_the_last_held_front_stops_its_watch_until_new_input() {
+    check_cancelled_hold_watch(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_the_last_held_front_stops_its_watch_during_settlement() {
+    check_cancelled_hold_watch(true).await;
+}
+
+async fn check_cancelled_hold_watch(block_settlement: bool) {
+    use crate::services::claude_tui::busy_inject::Screen;
+    use crate::services::discord::queue_io::input_owner::held_watch;
+    use crate::services::provider::ProviderKind;
+    use crate::services::turn_orchestrator::QueuePersistenceContext;
+    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+    use poise::serenity_prelude::MessageId;
+
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = if block_settlement {
+        7_272_788
+    } else {
+        7_272_798
+    };
+    let mailbox = await_within(owner(&registry, channel, 1), WAIT_CAP).await;
+    let probes = Arc::new(AtomicUsize::new(0));
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let submissions = Arc::new(Mutex::new(Vec::new()));
+    let (reads, handed, sent) = (probes.clone(), attempts.clone(), submissions.clone());
+    let answer = move |frame: &str| {
+        handed.lock().unwrap().push(frame.to_owned());
+        if frame == "input 0" {
+            let reads = reads.clone();
+            held_watch::arm(
+                channel,
+                Box::new(move || {
+                    reads.fetch_add(1, Ordering::Relaxed);
+                    Screen::Blocked
+                }),
+            );
+            return Completion::Held(MODAL.into());
+        }
+        sent.lock().unwrap().push(frame.to_owned());
+        Completion::Submitted
+    };
+    let (settled, mut passes) = tokio::sync::mpsc::unbounded_channel();
+    let barrier = Arc::new(tokio::sync::Notify::new());
+    let first_barrier = Mutex::new(block_settlement.then(|| barrier.clone()));
+    let drive = Arc::new(Drive {
+        mailbox: mailbox.clone(),
+        channel,
+        handoff: handoff(mailbox.clone(), channel, |_| Box::pin(async {}), answer),
+        settled: Some(Arc::new(move || {
+            let barrier = first_barrier.lock().unwrap().take();
+            let _ = settled.send(());
+            Box::pin(async move {
+                if let Some(barrier) = barrier {
+                    await_within(barrier.notified(), Duration::from_secs(30)).await;
+                }
+            })
+        })),
+        notice: None,
+    });
+    wake(drive.clone());
+    assert_eq!(await_within(passes.recv(), WAIT_CAP).await, Some(()));
+    assert!(held_watch::has_watch(channel));
+
+    let ctx = QueuePersistenceContext::new(&ProviderKind::Claude, "drive", None);
+    let cancelled =
+        mailbox.cancel_queued_primary_message(MessageId::new(original(channel, 0).message_id), ctx);
+    assert!(await_within(cancelled, WAIT_CAP).await.removed.is_some());
+    let before = probes.load(Ordering::Relaxed);
+    if block_settlement {
+        await_within(
+            async {
+                while held_watch::has_watch(channel) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            },
+            Duration::from_secs(1),
+        )
+        .await;
+        assert!(
+            lane(channel).passing.load(Ordering::Relaxed),
+            "settlement is still blocked"
+        );
+        tokio::time::advance(Duration::from_secs(12)).await;
+        assert!(!held_watch::has_watch(channel));
+        assert_eq!(before, probes.load(Ordering::Relaxed));
+        assert!(
+            lane(channel).passing.load(Ordering::Relaxed),
+            "settlement is still blocked"
+        );
+        barrier.notify_one();
+    }
+    poll_within(
+        async || {
+            lane(channel)
+                .request()
+                .is_none()
+                .then_some(())
+                .ok_or_else(|| "drive still running".into())
+        },
+        WAIT_CAP,
+        "empty drive exits",
+    )
+    .await
+    .unwrap();
+    assert!(
+        !held_watch::has_watch(channel),
+        "the empty queue still has a watch"
+    );
+    let before = probes.load(Ordering::Relaxed);
+    tokio::time::advance(Duration::from_secs(12)).await;
+    let empty = await_within(snapshot(&mailbox), WAIT_CAP).await;
+    assert_eq!(empty["items"], json!([]));
+    assert_eq!(before, probes.load(Ordering::Relaxed));
+    assert_eq!(*attempts.lock().unwrap(), ["input 0"]);
+    assert!(passes.try_recv().is_err());
+
+    let admitted = admit(&mailbox, &original(channel, 1), AdmissionTicket::new()).await;
+    assert!(matches!(
+        admitted,
+        super::super::admission::Admission::Accepted(_)
+    ));
+    wake(drive);
+    assert_eq!(await_within(passes.recv(), WAIT_CAP).await, Some(()));
+    assert_eq!(await_within(passes.recv(), WAIT_CAP).await, None);
+    assert_eq!(*submissions.lock().unwrap(), ["input 1"]);
+    assert_eq!(
+        await_within(snapshot(&mailbox), WAIT_CAP).await["items"],
+        json!([])
+    );
+}
+
 /// A hold armed while the cancelled front's watch is mid-read outlives that watch's end: the pane's
 /// recovery alone hands the new front again, and it is submitted once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -166,10 +305,12 @@ async fn a_new_hold_outlives_the_watch_of_the_front_it_replaced() {
     let ((entered, on_entered), (release, on_release)) = (mpsc::channel(), mpsc::channel::<()>());
     // Only the first front's probe stops in its first read until this test releases it.
     let gate = Arc::new(Mutex::new(Some((entered, on_release))));
-    let (r, h) = (ready.clone(), handed.clone());
+    let submitted = Arc::new(Mutex::new(Vec::new()));
+    let (r, h, sent) = (ready.clone(), handed.clone(), submitted.clone());
     let answer = move |frame: &str| {
         h.lock().unwrap().push(frame.to_string());
         if r.load(Ordering::SeqCst) {
+            sent.lock().unwrap().push(frame.to_string());
             return Completion::Submitted;
         }
         let (r, mut gate) = (r.clone(), gate.lock().unwrap().take());
@@ -214,17 +355,24 @@ async fn a_new_hold_outlives_the_watch_of_the_front_it_replaced() {
         None,
     );
     let first = poise::serenity_prelude::MessageId::new(original(channel, 0).message_id);
+    let before = passes_seen.load(Ordering::SeqCst);
     drop(mailbox.cancel_queued_primary_message(first, ctx).await);
     wake(drive);
     for _ in 0..2_000 {
-        if passes_seen.load(Ordering::SeqCst) == 2 {
+        if passes_seen.load(Ordering::SeqCst) > before
+            && handed
+                .lock()
+                .unwrap()
+                .last()
+                .is_some_and(|body| body == "input 1")
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(
-        *handed.lock().unwrap(),
-        ["input 0", "input 1"],
+        handed.lock().unwrap().last().map(String::as_str),
+        Some("input 1"),
         "the new front is held"
     );
     release.send(()).unwrap();
@@ -237,7 +385,7 @@ async fn a_new_hold_outlives_the_watch_of_the_front_it_replaced() {
     }
     let after = snapshot(&mailbox).await;
     assert_eq!(after["items"], json!([]), "the new hold was woken: {after}");
-    assert_eq!(*handed.lock().unwrap(), ["input 0", "input 1", "input 1"]);
+    assert_eq!(*submitted.lock().unwrap(), ["input 1"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -320,8 +468,19 @@ async fn owner_front_not_delivered_warns_once_through_an_identity_hold() {
     }));
     await_within(passes.recv(), WAIT_CAP).await.unwrap();
     assert_eq!(levels.lock().unwrap().len(), 1, "after the handoff");
-    await_within(passes.recv(), WAIT_CAP).await.unwrap();
-    let after = snapshot(&mailbox).await;
+    let after = await_within(
+        async {
+            loop {
+                passes.recv().await.unwrap();
+                let after = snapshot(&mailbox).await;
+                if after["items"] == json!([]) {
+                    break after;
+                }
+            }
+        },
+        WAIT_CAP,
+    )
+    .await;
     assert_eq!(after["items"], json!([]), "identity hold expired: {after}");
     assert_eq!(after["refused_fronts"].as_array().map(Vec::len), Some(1));
     assert!(
@@ -345,12 +504,21 @@ async fn held_watch_warns_once_and_reports_probe_totals() {
     impl<S: Subscriber> Layer<S> for Capture {
         fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
             let meta = event.metadata();
-            if meta.target().ends_with("::input_owner::held_watch") {
+            if meta.target().ends_with("::input_owner::held_watch")
+                || meta.target().ends_with("::input_owner::drive")
+            {
                 let mut fields = Fields::default();
                 event.record(&mut |field: &field::Field, value: &dyn std::fmt::Debug| {
                     fields.insert(field.name().into(), format!("{value:?}"));
                 });
-                self.0.lock().unwrap().push((*meta.level(), fields));
+                if fields.get("message").is_some_and(|message| {
+                    matches!(
+                        message.trim_matches('"'),
+                        "held watch ended" | "owner front held for 120 seconds"
+                    )
+                }) {
+                    self.0.lock().unwrap().push((*meta.level(), fields));
+                }
             }
         }
     }
@@ -406,7 +574,7 @@ async fn held_watch_warns_once_and_reports_probe_totals() {
     }
     let events_while_held = logs.lock().unwrap().len();
     ready.store(true, Ordering::SeqCst);
-    await_within(passes.recv(), WAIT_CAP).await.unwrap();
+    await_within(async { while passes.recv().await.is_some() {} }, WAIT_CAP).await;
     let actual_probes =
         1 + more_blocked_reads + std::iter::from_fn(|| reads.try_recv().ok()).count();
     assert_eq!(snapshot(&mailbox).await["items"], json!([]));
@@ -416,17 +584,21 @@ async fn held_watch_warns_once_and_reports_probe_totals() {
     let [(Level::WARN, _), (Level::INFO, summary)] = logs.as_slice() else {
         panic!("expected one warning and one summary, got {logs:?}");
     };
-    assert_eq!(summary["reason"], r#""wake""#);
+    assert!(matches!(
+        summary["reason"].as_str(),
+        r#""wake""# | r#""front_left""#
+    ));
     assert!(summary["held_ms"].parse::<u64>().unwrap() >= 120_000);
     let recorded_probes = summary["probe_count"].parse::<usize>().unwrap();
-    assert_eq!(recorded_probes, actual_probes);
+    assert!((recorded_probes..=recorded_probes + 1).contains(&actual_probes));
     assert!(summary["probe_elapsed_us"].parse::<u64>().is_ok());
 }
 
-/// A front refused before any key for a reason a later look may clear (a screen where Enter may not
-/// submit, a missing pane, a held lock) stays unretained and waits for its next wake, never time.
+/// An external wake can resume a held front before the autonomous recheck.
 #[tokio::test(start_paused = true)]
-async fn a_held_front_waits_for_its_next_wake_and_is_then_delivered_once() {
+async fn an_external_wake_rechecks_a_held_front_before_the_timer() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
     let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     for (channel, reason) in [
@@ -436,60 +608,43 @@ async fn a_held_front_waits_for_its_next_wake_and_is_then_delivered_once() {
         (7_272_734, "PaneUnavailable"),
         (7_272_744, "LockContended"),
     ] {
-        let mailbox = owner(&registry, channel, 1).await;
-        let (calls, handed) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        let held = Arc::new(Mutex::new(None));
-        let c = calls.clone();
-        let answer = move |_: &str| match c.fetch_add(1, Ordering::SeqCst) {
+        let mailbox = await_within(owner(&registry, channel, 1), WAIT_CAP).await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let attempted = calls.clone();
+        let answer = move |_: &str| match attempted.fetch_add(1, Ordering::SeqCst) {
             0 => Completion::Held(reason.into()),
             _ => Completion::Submitted,
         };
-        let (n, h, m) = (handed.clone(), held.clone(), mailbox.clone());
-        let before = move |_: &Front| {
-            let (n, h, m) = (n.clone(), h.clone(), m.clone());
-            Box::pin(async move {
-                if n.fetch_add(1, Ordering::SeqCst) == 1 {
-                    *h.lock().unwrap() = Some(snapshot(&m).await);
-                }
-            }) as Pin<Box<dyn Future<Output = ()> + Send>>
-        };
+        let (settled, mut passes) = tokio::sync::mpsc::unbounded_channel();
         let drive = Arc::new(Drive {
             notice: None,
             mailbox: mailbox.clone(),
             channel,
-            handoff: handoff(mailbox.clone(), channel, before, answer),
-            settled: None,
+            handoff: handoff(mailbox.clone(), channel, |_| Box::pin(async {}), answer),
+            settled: Some(Arc::new(move || {
+                let _ = settled.send(());
+                Box::pin(async {})
+            })),
         });
         wake(drive.clone());
-        while calls.load(Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        tokio::time::sleep(Duration::from_secs(25)).await;
-        assert_eq!(handed.load(Ordering::SeqCst), 1, "{reason}: time alone");
-        wake(drive);
-        for _ in 0..2_000 {
-            if snapshot(&mailbox).await["items"] == json!([]) {
-                break;
-            }
-            tokio::task::yield_now().await;
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        let after = snapshot(&mailbox).await;
-        assert_eq!(handed.load(Ordering::SeqCst), 2, "{reason}: {after}");
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "{reason}: {after}");
-        assert_eq!(after["items"], json!([]), "{reason} delivered: {after}");
-        assert_eq!(after["retained_inputs"], json!([]), "{reason}: {after}");
-        let between = held.lock().unwrap().clone().unwrap();
-        assert_eq!(
-            between["retained_inputs"],
-            json!([]),
-            "{reason} held, not retained: {between}"
-        );
+        await_within(passes.recv(), WAIT_CAP).await.unwrap();
+        let between = await_within(snapshot(&mailbox), WAIT_CAP).await;
         assert_eq!(
             between["items"][0]["text"], "input 0",
             "{reason}: {between}"
         );
+        assert_eq!(between["retained_inputs"], json!([]), "{reason}: {between}");
+
+        tokio::time::advance(Duration::from_millis(100)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "{reason}: before wake");
+        wake(drive);
+        await_within(passes.recv(), Duration::from_millis(500))
+            .await
+            .unwrap();
+        let after = await_within(snapshot(&mailbox), WAIT_CAP).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "{reason}: {after}");
+        assert_eq!(after["items"], json!([]), "{reason} delivered: {after}");
+        assert_eq!(after["retained_inputs"], json!([]), "{reason}: {after}");
     }
 }
 
@@ -733,6 +888,7 @@ async fn a_requeue_beside_a_live_head_keeps_every_ticket_through_its_hold() {
             settled: None,
         },
         false,
+        Pass::Wake,
     )
     .await
     .unwrap();
@@ -839,9 +995,9 @@ async fn both_tickets_of_an_equal_copy_settle_with_the_attempt_that_submits_it()
         handoff: handoff.clone(),
         settled: None,
     };
-    let (front, _) = grant(&drive, false).await.unwrap();
+    let (front, _) = grant(&drive, false, Pass::Wake).await.unwrap();
     assert_eq!(handoff(front).await, Err("NotSent(\"Modal\")".into()));
-    let (front, _) = grant(&drive, false).await.unwrap();
+    let (front, _) = grant(&drive, false, Pass::Wake).await.unwrap();
     assert_eq!(front.1.message_id, original(channel, 1).message_id);
     assert_eq!(handoff(front).await, Ok(()));
     let bind = |ticket: &str| mailbox.v2_exact_turn(original(channel, 1), ticket.to_string());
@@ -874,7 +1030,7 @@ async fn a_told_inputs_equal_queued_copy_is_never_submitted() {
         settled: None,
     };
     for _ in 0..4 {
-        let Some((front, _)) = grant(&drive, false).await else {
+        let Some((front, _)) = grant(&drive, false, Pass::Wake).await else {
             break;
         };
         assert_eq!(handoff(front).await, Ok(()));

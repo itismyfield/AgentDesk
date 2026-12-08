@@ -35,10 +35,32 @@ fn kicks(channel: ChannelId) -> (Arc<AtomicUsize>, impl Drop) {
     (count, hook)
 }
 
-/// Whether the owner holds a grant of its front, which only a drive wake gives.
+/// Whether the drive granted a front, even if its handoff has already settled.
 async fn granted(mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle) -> bool {
-    let read = mailbox.v2_request(|slot| Ok(slot.as_ref().unwrap().front_outstanding()));
+    let read = mailbox.v2_request(|slot| {
+        Ok(slot
+            .as_ref()
+            .is_some_and(|owner| owner.last_grant_number_for_test() != 0))
+    });
     read.await.unwrap()
+}
+
+async fn expect_grant(
+    mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
+    what: &str,
+) {
+    crate::test_support::wait::poll_within(
+        async || {
+            granted(mailbox)
+                .await
+                .then_some(())
+                .ok_or_else(|| "no grant issued".into())
+        },
+        std::time::Duration::from_secs(5),
+        what,
+    )
+    .await
+    .unwrap();
 }
 
 /// An early deferred kick fires nothing at an owned queue, a later schedule is one owner wake, and
@@ -89,10 +111,7 @@ async fn no_backstop_schedules_or_fires_a_kick_at_an_owned_queue() {
     for _ in 0..64 {
         tokio::task::yield_now().await;
     }
-    assert!(
-        granted(&mailbox).await,
-        "a schedule is one direct owner wake"
-    );
+    expect_grant(&mailbox, "a schedule is one direct owner wake").await;
     let wakes = cancel_backstop_test_support::owner_wakes(owned);
     assert_eq!(wakes, 1, "and only one actual owner wake");
     assert!(!arm_slow_idle_queue_backstop_if_queue_nonempty(&shared, &provider, owned, "o").await);
@@ -181,10 +200,7 @@ async fn a_schedule_coalesced_during_the_slow_cycles_kick_wakes_the_new_owner() 
         "the slow cycle kicked once"
     );
     let mailbox = shared.mailbox(channel);
-    assert!(
-        granted(&mailbox).await,
-        "the coalesced schedule woke the owner"
-    );
+    expect_grant(&mailbox, "the coalesced schedule woke the owner").await;
     assert_eq!(cancel_backstop_test_support::owner_wakes(channel), 1);
 }
 
@@ -254,10 +270,8 @@ async fn a_schedule_coalesced_while_the_owner_check_answers_wakes_the_owner_once
         1,
         "the owner check answered once unowned"
     );
-    assert!(
-        granted(&shared.mailbox(channel)).await,
-        "the coalesced schedule woke the owner"
-    );
+    let mailbox = shared.mailbox(channel);
+    expect_grant(&mailbox, "the coalesced schedule woke the owner").await;
     let wakes = cancel_backstop_test_support::owner_wakes(channel);
     assert_eq!(wakes, 1, "one schedule is one actual owner wake");
     assert!(

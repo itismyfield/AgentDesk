@@ -1,3 +1,4 @@
+use adk_runtime::services::discord_http::{HttpOutbound, discord_api_base_url};
 use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
 
@@ -6,7 +7,6 @@ use crate::domain::outbound::{
     DeliveryResult, DiscordOutboundPolicy, OutboundDelivery, OutboundIntent, OutboundTargetKey,
     first_raw_message_id,
 };
-use crate::services::dispatches::http_outbound::HttpOutbound;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IssueAnnouncementDeliveryError {
@@ -362,7 +362,7 @@ pub async fn send_issue_announcement_message(
     let client = HttpOutbound::new(
         reqwest::Client::new(),
         token.to_string(),
-        crate::services::dispatches::discord_delivery::discord_api_base_url(),
+        discord_api_base_url(),
     );
     let channel_id = channel_id.trim();
     let channel_id_num = channel_id.parse::<u64>().map_err(|error| {

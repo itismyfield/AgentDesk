@@ -391,7 +391,8 @@ async fn the_live_owner_wake_hands_the_queued_front_to_the_owner_drive() {
         "text":"owned"}))
         .unwrap();
     let _ = admit(&mailbox, &original, AdmissionTicket::new()).await;
-    let granted = || mailbox.v2_request(|slot| Ok(slot.as_ref().unwrap().front_outstanding()));
+    let granted =
+        || mailbox.v2_request(|slot| Ok(slot.as_ref().unwrap().last_grant_number_for_test() != 0));
     assert!(!granted().await.unwrap(), "no grant before the wake");
     let effects = LiveEffects {
         shared: shared.clone(),
