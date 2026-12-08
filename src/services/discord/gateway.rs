@@ -13,7 +13,8 @@ use super::outbound::message::{
 };
 use super::outbound::policy::DiscordOutboundPolicy;
 use super::outbound::{
-    DiscordOutboundClient, post_serenity_message_with_nonce, shared_outbound_deduper,
+    DiscordOutboundClient, parse_channel_id, post_serenity_message_with_nonce,
+    shared_outbound_deduper,
 };
 use super::shared_state::{PortFuture, QueuedAdmission, QueuedRun};
 use super::turn_bridge::{auto_retry_with_history, release_retry_pending};
@@ -463,15 +464,6 @@ impl DiscordOutboundClient for SerenityTurnOutboundClient {
         .map(|message| message.id.get().to_string())
         .map_err(dispatch_post_error)
     }
-}
-
-fn parse_channel_id(raw: &str) -> Result<ChannelId, DispatchMessagePostError> {
-    raw.parse::<u64>().map(ChannelId::new).map_err(|error| {
-        DispatchMessagePostError::new(
-            DispatchMessagePostErrorKind::Other,
-            format!("invalid Discord channel id {raw}: {error}"),
-        )
-    })
 }
 
 fn dispatch_post_error(error: serenity::Error) -> DispatchMessagePostError {
