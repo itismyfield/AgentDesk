@@ -8,6 +8,9 @@ use serde_json::{Value, json};
 pub(super) const MAX_LINE: usize = 16 << 20;
 
 pub(super) const AUTH_REQUIRED: i64 = -32000;
+/// `agy acp` 1.5.23+ answers an unknown `sessionId` with this instead of -32602.
+pub(super) const RESOURCE_NOT_FOUND: i64 = -32002;
+pub(super) const METHOD_NOT_FOUND: i64 = -32601;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RpcError {
@@ -73,6 +76,9 @@ pub(super) fn rpc_message(error: &RpcError, during: &str) -> String {
     if error.code == AUTH_REQUIRED {
         return "agy 인증이 필요합니다. 이 컴퓨터에서 agy에 직접 로그인한 뒤 다시 보내 주세요."
             .into();
+    }
+    if error.code == RESOURCE_NOT_FOUND {
+        return format!("agy acp {during}: session not found; the message was not delivered");
     }
     format!(
         "agy acp {during} failed ({}): {}",

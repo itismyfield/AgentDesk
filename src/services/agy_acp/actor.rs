@@ -322,7 +322,7 @@ impl Actor {
                     let cancelling = self.turn.as_ref().is_none_or(|o| o.cancelling.is_some());
                     rpc::response(&id, wire::permission_outcome(&params, cancelling))
                 } else {
-                    rpc::error_response(&id, -32601, "not supported by AgentDesk")
+                    rpc::error_response(&id, rpc::METHOD_NOT_FOUND, "not supported by AgentDesk")
                 };
                 self.write(&reply);
             }
@@ -429,7 +429,7 @@ impl Actor {
             Some(session) => {
                 self.write(&rpc::notification(
                     "session/cancel",
-                    serde_json::json!({ "sessionId": session }),
+                    wire::cancel_params(&session),
                 ));
             }
             // Nothing was prompted yet: the input is not written at all.

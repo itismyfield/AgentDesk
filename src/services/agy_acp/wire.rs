@@ -59,9 +59,13 @@ pub(super) fn parse_session_id(result: &Value) -> Result<String, String> {
         .ok_or_else(|| "agy acp session/new returned no sessionId".to_string())
 }
 
-/// `session/prompt`; `session/cancel` takes the same `sessionId` alone.
 pub(super) fn prompt_params(session: &str, text: &str) -> Value {
     json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]})
+}
+
+/// The `session/cancel` notification; agy still answers the open prompt with `cancelled`.
+pub(super) fn cancel_params(session: &str) -> Value {
+    json!({"sessionId": session})
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
