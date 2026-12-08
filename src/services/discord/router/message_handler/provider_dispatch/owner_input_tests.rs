@@ -10,7 +10,7 @@ use crate::services::discord::queue_io::input_owner::admission::{
 use crate::services::discord::queue_io::input_owner::drive::{Drive, Front, Handoff, claim_turn};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
-use crate::services::turn_orchestrator::PendingQueueItem;
+use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -56,7 +56,7 @@ pub(super) struct Rig {
     pub(super) renderer: std::path::PathBuf,
     pub(super) program: std::path::PathBuf,
     pub(super) runtime: tokio::runtime::Runtime,
-    shared: Shared,
+    _registry: ChannelMailboxRegistry,
     pub(super) mailbox: ChannelMailboxHandle,
     ticket: AdmissionTicket,
     pub(super) original: PendingQueueItem,
@@ -138,8 +138,8 @@ pub(super) fn owned(
         .build()
         .unwrap();
     let entered = runtime.enter();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let mailbox = shared.mailbox(poise::serenity_prelude::ChannelId::new(channel));
+    let registry = ChannelMailboxRegistry::default();
+    let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
     let id = 8_000_000_000_000_005_000 + channel % 1000;
     let original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
         "message_id":id,"channel_id":channel,"source_message_ids":[id],
@@ -168,7 +168,7 @@ pub(super) fn owned(
         renderer,
         program,
         runtime,
-        shared,
+        _registry: registry,
         mailbox,
         ticket,
         original,
@@ -747,12 +747,14 @@ fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let rig = &rig("hb-unit", 7_272_596, "normal", view("", false), BUSY);
     running_row(rig, &rig.name);
+    let mut shared = crate::services::discord::make_shared_data_for_tests();
+    Arc::get_mut(&mut shared).unwrap().mailboxes = rig._registry.clone();
     let posts = discord_mock::DiscordMockState::new();
     posts.allow_channel(rig.channel);
     let server = rig.runtime.block_on(async {
         let (rest, gateway, server) = discord_mock::start(posts.clone()).await;
         let ctx = discord_mock::serenity_context(rest, gateway).await;
-        assert!(rig.shared.http.cached_serenity_ctx.set(ctx).is_ok());
+        assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
         server
     });
     let hand = |front: Front| {
@@ -761,7 +763,7 @@ fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
             owner,
             ProviderKind::Claude,
             (rig.channel, front),
-            Some(rig.shared.clone()),
+            Some(shared.clone()),
         );
         rig.runtime.block_on(handed)
     };
@@ -788,7 +790,7 @@ fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
     let (a, b) = (queue(1, "UNIT-A", true), queue(2, "UNIT-B", true));
     let _never_merges = queue(3, "UNIT-C", false);
     let channel = poise::serenity_prelude::ChannelId::new(rig.channel);
-    let notices = pending_queue_file_path(&ProviderKind::Claude, &rig.shared.token_hash, channel)
+    let notices = pending_queue_file_path(&ProviderKind::Claude, &shared.token_hash, channel)
         .unwrap()
         .with_extension("custody-notices");
     fs::create_dir_all(&notices).unwrap();

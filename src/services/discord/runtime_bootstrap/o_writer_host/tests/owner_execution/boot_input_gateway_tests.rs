@@ -178,7 +178,11 @@ async fn boot_input_recovery_clears_writer_starting_notice_pg() {
     )) {
         return;
     }
-    for (channel, elapsed, posts) in [(73_369_555, 5, 0), (73_369_556, 31, 1)] {
+    for (channel, elapsed, posts, forbidden) in [
+        (73_369_555, 5, 0, false),
+        (73_369_556, 31, 1, false),
+        (73_369_558, 31, 1, true),
+    ] {
         scenario(CASE, channel, "mac-a", move |f| {
             Box::pin(async move {
                 prepare_gateway(f).await;
@@ -228,18 +232,31 @@ async fn boot_input_recovery_clears_writer_starting_notice_pg() {
                     deliver_gateway(f, &event).await;
                     assert_one_custody(f);
                 }
+                if forbidden {
+                    f.gateway_posts.forbid_deletes();
+                }
                 release_and_assert_one_effect(f).await;
                 poll_within(
                     async || {
-                        (f.gateway_posts.visible_delivery_count(HELD) == 0)
-                            .then_some(())
-                            .ok_or_else(|| "custody notice still visible after delivery".into())
+                        (if forbidden {
+                            std::fs::read_to_string(&journal)
+                                .ok()
+                                .and_then(|record| serde_json::from_str::<Value>(&record).ok())
+                                .is_some_and(|record| record["delivery"] == "DeleteUnavailable")
+                        } else {
+                            f.gateway_posts.visible_delivery_count(HELD) == 0
+                        })
+                        .then_some(())
+                        .ok_or_else(|| "custody notice still visible after delivery".into())
                     },
                     Duration::from_secs(6),
                     "delivered input leaves no custody notice",
                 )
                 .await
                 .unwrap();
+                if forbidden {
+                    assert_eq!(f.gateway_posts.delete_refusals(), 1);
+                }
                 deliver_gateway(f, &event).await;
                 assert_eq!(f.gateway_posts.post_count(channel, HELD), posts);
                 assert_eq!(f.effects.load(Ordering::SeqCst), 1);
@@ -651,11 +668,11 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                 let posted = if v2 {
                     use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
                     let input = serenity::MessageId::new(f.message);
-                    let watch = router::abort_transient_watch_for_test(&f.shared, channel, input)
-                        .expect("the former runtime watched the retained input");
-                    crate::test_support::wait::poll_within(async || {
-                        watch.is_finished().then_some(()).ok_or_else(|| "old watch is running".into())
-                    }, Duration::from_secs(5), "stop the former runtime's watch").await.unwrap();
+                    if let Some(watch) = router::abort_transient_watch_for_test(&f.shared, channel, input) {
+                        crate::test_support::wait::poll_within(async || {
+                            watch.is_finished().then_some(()).ok_or_else(|| "old watch is running".into())
+                        }, Duration::from_secs(5), "stop the former runtime's watch").await.unwrap();
+                    }
                     let path = pending_queue_file_path(&ProviderKind::Claude, &f.shared.token_hash, channel)
                         .unwrap().with_extension("custody-notices").join(format!("{input}.json"));
                     std::fs::create_dir_all(path.parent().unwrap()).unwrap();

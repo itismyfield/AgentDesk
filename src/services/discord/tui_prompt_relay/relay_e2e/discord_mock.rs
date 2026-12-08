@@ -80,6 +80,8 @@ pub(in crate::services::discord) struct DiscordMockState {
     pub(super) channel_posts: Arc<Mutex<Vec<(u64, String)>>>,
     /// Every message id a `DELETE` named, in order.
     deleted: Arc<Mutex<Vec<u64>>>,
+    delete_refusals: Arc<AtomicUsize>,
+    forbid_deletes: Arc<AtomicBool>,
     /// Messages a single-message `GET` answers until deleted; any other id stays unhandled.
     seeded: Arc<Mutex<std::collections::HashMap<u64, String>>>,
     extra_channels: Arc<Mutex<std::collections::HashSet<u64>>>,
@@ -121,6 +123,8 @@ impl DiscordMockState {
             messages: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
             channel_posts: Arc::new(Mutex::new(Vec::new())),
             deleted: Arc::new(Mutex::new(Vec::new())),
+            delete_refusals: Arc::default(),
+            forbid_deletes: Arc::default(),
             seeded: Arc::new(Mutex::new(std::collections::HashMap::new())),
             extra_channels: Arc::new(Mutex::new(std::collections::HashSet::new())),
             threads: Arc::new(Mutex::new(std::collections::HashMap::new())),
@@ -215,6 +219,14 @@ impl DiscordMockState {
     /// Every message id a `DELETE` named, in order.
     pub(in crate::services::discord) fn deleted(&self) -> Vec<u64> {
         self.deleted.lock().expect("deleted").clone()
+    }
+
+    pub(in crate::services::discord) fn forbid_deletes(&self) {
+        self.forbid_deletes.store(true, Ordering::SeqCst);
+    }
+
+    pub(in crate::services::discord) fn delete_refusals(&self) -> usize {
+        self.delete_refusals.load(Ordering::SeqCst)
     }
 
     pub(in crate::services::discord) fn visible_delivery_count(&self, text: &str) -> usize {
@@ -642,6 +654,14 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         .next()
         .and_then(|id| id.parse::<u64>().ok());
     if method == Method::DELETE && channel_allowed && path.contains("/messages/") {
+        if state.forbid_deletes.load(Ordering::SeqCst) {
+            state.delete_refusals.fetch_add(1, Ordering::SeqCst);
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"message":"Missing Access","code":50001})),
+            )
+                .into_response();
+        }
         state.deleted.lock().expect("deleted").extend(message_id);
         return StatusCode::NO_CONTENT.into_response();
     }
