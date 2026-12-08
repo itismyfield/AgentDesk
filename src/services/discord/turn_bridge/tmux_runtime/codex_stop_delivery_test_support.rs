@@ -13,6 +13,7 @@ use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE,
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events as events};
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use serde_json::json;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -77,7 +78,7 @@ impl Case {
             host: Some("herdr".into()),
             expected_native_session_id: None,
             launch_mode: "fresh".into(),
-            provider_root: None,
+            provider_root: (provider == ProviderKind::Claude).then(|| root.to_path_buf()),
             first_prompt_digest: None,
             source_policy: None,
             resume_start: None,
@@ -115,13 +116,20 @@ impl Case {
         sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, $2, 'idle', 'discord_channel', $3, $4, $5)")
             .bind(format!("{}/{}/{NODE}:{logical}", provider.as_str(), shared.token_hash)).bind(provider.as_str()).bind(&shared.token_hash).bind(channel.to_string()).bind(json!(record)).execute(pool).await.unwrap();
         mark(&logical, Mark::Herdr);
-        let path = root.join(format!("{logical}.jsonl"));
-        let content = if provider == ProviderKind::Claude {
-            format!(
-                "{}\n{}\n",
-                json!({"type":"user","uuid":"turn-a","message":{"role":"user","content":"go"}}),
-                json!({"type":"assistant","message":{"content":[]}})
+        let path = if provider == ProviderKind::Claude {
+            let project = root.join(&logical);
+            std::fs::create_dir(&project).unwrap();
+            std::fs::write(
+                crate::services::tmux_common::session_temp_path(&logical, "spawn_nonce"),
+                &nonce,
             )
+            .unwrap();
+            project.join("parent.jsonl")
+        } else {
+            root.join(format!("{logical}.jsonl"))
+        };
+        let content = if provider == ProviderKind::Claude {
+            format!("{}\n", json!({"type":"mode","sessionId":"parent"}))
         } else {
             format!(
                 "{}\n",
@@ -155,11 +163,36 @@ impl Case {
         };
         let log = root.join(events::BINDING_EVENTS_DIR);
         std::fs::create_dir_all(&log).unwrap();
-        std::fs::write(
-            log.join(format!("{}.log", channel.get())),
-            format!("{}\n", serde_json::to_string(&event).unwrap()),
-        )
-        .unwrap();
+        if let (ProviderKind::Claude, events::BindingTarget::Source(source)) =
+            (&provider, &event.new)
+        {
+            let proposal = events::Proposal {
+                channel_id: channel.get(),
+                provider: "claude",
+                tmux_session: &logical,
+                session_id: Some("parent"),
+                path: path.to_str().unwrap(),
+                replaced: None,
+                cause: events::CauseSource::Launch,
+                hook: None,
+            };
+            assert!(matches!(
+                events::record_verified(&proposal, source).unwrap(),
+                events::Committed::Appended
+            ));
+            writeln!(
+                std::fs::OpenOptions::new().append(true).open(&path).unwrap(),
+                "{}",
+                json!({"type":"user","uuid":"turn-a","sessionId":"parent","timestamp":chrono::Utc::now(),"message":{"role":"user","content":"go"}}),
+            )
+            .unwrap();
+        } else {
+            std::fs::write(
+                log.join(format!("{}.log", channel.get())),
+                format!("{}\n", serde_json::to_string(&event).unwrap()),
+            )
+            .unwrap();
+        }
         dedupe::register_tmux_runtime_binding(
             &logical,
             dedupe::TuiRuntimeBinding {
@@ -218,6 +251,41 @@ impl Case {
             _ => "Ready for input (type message + Enter)",
         };
         self.rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":text,"revision":3,"truncated":false}}));
+    }
+    pub fn append_claude_row(&self, row: serde_json::Value) {
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&self.path)
+            .unwrap();
+        writeln!(file, "{row}").unwrap();
+    }
+
+    pub fn claude_tool_hook(
+        &self,
+        kind: crate::services::claude_tui::hook_server::HookEventKind,
+        id: &str,
+    ) {
+        use crate::services::tui_prompt_dedupe::binding_context as context;
+        let path = context::context_path("claude", &self.record.execution_nonce).unwrap();
+        let envelope = context::HookBindingEnvelope::capture_from_env("claude", |key| {
+            (key == context::CONTEXT_ENV).then(|| path.clone().into_os_string())
+        })
+        .encode()
+        .unwrap();
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(context::BINDING_HEADER, envelope.parse().unwrap());
+        headers.insert(
+            "x-agentdesk-relay-published-at",
+            chrono::Utc::now().to_rfc3339().parse().unwrap(),
+        );
+        crate::services::claude_tui::activity::note_hook(
+            true,
+            &headers,
+            "claude",
+            &kind,
+            &json!({"session_id":"parent","transcript_path":self.path,"tool_use_id":id}),
+            false,
+        );
     }
     pub async fn delivery(&self, reason: &str) -> HerdrDelivery {
         match admit_herdr_command(

@@ -159,6 +159,8 @@ claude-stop/ClaudeStopBefore.cfg	ClaudeStop	ActiveScreenStops,UnreadFooterStops	
 claude-stop/ClaudeStopBlind.cfg	ClaudeStop	NoEscapeOnIdleScreen	-
 claude-stop/ClaudeStopFirstRepair.cfg	ClaudeStop	ActiveScreenStops,NoEscapeOnIdleScreen,UnreadFooterStops,UnreadNeedsFooter	-
 claude-stop/ClaudeStopFixed.cfg	ClaudeStop	-	-
+claude-stop/ClaudeStopForegroundBefore.cfg	ClaudeStop	EscapeNeedsForeground,ForegroundStops	-
+claude-stop/ClaudeStopForegroundFixed.cfg	ClaudeStop	-	-
 claude-stop/ClaudeStopNoScreenFirst.cfg	ClaudeStop	ActiveScreenStops	-
 claude-stop/ClaudeStopNoUnreadFooter.cfg	ClaudeStop	UnreadFooterStops	-
 claude-stop/ClaudeStopOpenTailOnly.cfg	ClaudeStop	ActiveScreenStops	-

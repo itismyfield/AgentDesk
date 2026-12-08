@@ -64,3 +64,62 @@ FirstRepair 최단 반례(첫 수리 리뷰의 P1 두 건):
 차트의 `턴 종료 · 화면 갱신 전` 상태는 식별 읽음·미판독을 한 상태로 묶어 그린다. 그래서 그 상태에서 `!stop 판정` 화살표가 둘로 갈라질 수 있다(미판독 + 스피너만 거절).
 
 [Before 차트](claude-stop-before.chart.mmd), [FirstRepair 차트](claude-stop-first-repair.chart.mmd), [Fixed 차트](claude-stop-fixed.chart.mmd).
+
+## 현재 실행의 전경 증거
+
+위 설정은 이전 화면 정책의 기록이다. `ClaudeStopForegroundBefore.cfg`는 이 레인 기준점 `586163ceedea`의 화면 허가를 모델링한다. `ClaudeStopForegroundFixed.cfg`는 같은 입력에 두 호스트의 공통 활동 판정을 적용한다. 현재 source visit에서 시작한 턴의 `Generating`과 `Tool`을 허가한다. `Submitted`, `Idle`, `Unknown`, 배경 하위 작업만 있는 표본은 거절한다. 화면에서는 초안과 모달을 확인한다. 캡처가 유실되면 전경 관측과 실행 신원으로 판정한다.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Requested
+    Requested: 중지 요청
+    Checking: 현재 실행과 입력 확인
+    Refused: Esc 거절
+    Sent: Esc 전송
+    Requested --> Checking: tmux 초기 허가 또는 Herdr 운영 진입
+    Requested --> Refused: tmux 초기 거절
+    Checking --> Refused: 전경 증거 소실, 초안, 모달 또는 실행 교체
+    Checking --> Sent: 같은 실행의 생성 또는 전경 도구 확인
+    Refused --> [*]
+    Sent --> [*]
+```
+
+### 모델 전이와 코드 좌표
+
+표의 `tmux_runtime/`은 `src/services/discord/turn_bridge/tmux_runtime/`이다.
+
+| 전이 | 코드 |
+|---|---|
+| `ForegroundInit` — 현재 소스와 활동 관측 | `src/services/claude_tui/activity/source.rs:36`, `src/services/claude_tui/activity/mod.rs:277` |
+| `BeginStop` — tmux 초기 허가 또는 Herdr 운영 진입 | `tmux_runtime/claude_stop_delivery.rs:379`, `tmux_runtime/codex_stop_delivery.rs:604` |
+| `LoseForeground` — 완료·배경 전환·미확인 | `src/services/claude_tui/activity/hooks.rs:95`, `src/services/claude_tui/activity/tools.rs:111`, `src/services/claude_tui/activity/mod.rs:105` |
+| `ShowProtectedInput` — 초안·모달 veto | `tmux_runtime/claude_stop_foreground.rs:47`, `tmux_runtime/claude_stop_pane.rs:54` |
+| `ReplaceExecution` — 소스·nonce·턴·generation 교체 veto | `src/services/claude_tui/activity/mod.rs:205`, `src/services/claude_tui/activity/mod.rs:219`, `tmux_runtime/claude_stop_delivery.rs:34`, `tmux_runtime/codex_stop_delivery.rs:829` |
+| `DecideEscape` — 증거 재검증과 키 전달 | `tmux_runtime/claude_stop_foreground.rs:108`, `tmux_runtime/codex_stop_delivery.rs:830`, `tmux_runtime/codex_stop_delivery.rs:848` |
+| `StopDecided` — 판정 종료 | `tmux_runtime/claude_stop_delivery.rs:542`, `tmux_runtime/codex_stop_delivery.rs:881` |
+
+### 운영 진입점 전수표
+
+| 판정 위치 | 전경과 신원 확인 |
+|---|---|
+| tmux 초기 — `tmux_runtime/claude_stop_delivery.rs:379` | 현재 transcript와 전경 관측을 대조한다. 세션 stop은 요청의 채널과 파일 신원도 확인한다. Native turn identity가 있으면 다시 읽는다. `tmux_runtime/claude_stop_foreground.rs:28`, `tmux_runtime/claude_stop_delivery.rs:442` |
+| tmux 전송 직전 — `tmux_runtime/claude_stop_delivery.rs:490` | composer 잠금 아래 같은 소스·턴의 전경을 다시 읽는다. 초안·모달을 거절하고, 토큰 generation과 transcript identity 또는 세션의 open turn을 확인한 뒤 관측을 재검증한다. `tmux_runtime/claude_stop_foreground.rs:92`, `tmux_runtime/claude_stop_delivery.rs:97`, `tmux_runtime/claude_stop_delivery.rs:511`, `tmux_runtime/claude_stop_foreground.rs:108` |
+| Herdr 운영 — `tmux_runtime/codex_stop_delivery.rs:715` | composer 잠금 아래 nonce와 transcript에 묶인 전경을 읽고 화면 veto를 적용한다. Cancel pin 뒤 transcript, 소스, 관측, holder, 취소 스위치를 확인한다. `tmux_runtime/codex_stop_delivery.rs:770`, `tmux_runtime/codex_stop_delivery.rs:787`, `tmux_runtime/codex_stop_delivery.rs:829`, `tmux_runtime/codex_stop_delivery.rs:870` |
+
+### 호스트 키 계약
+
+| 호스트 | `InteractiveSessionHost::send_keys` |
+|---|---|
+| tmux | 명시적 `Escape`를 전달한다. `tmux_runtime/claude_stop_foreground.rs:66`, `src/services/session_host/tmux_host.rs:251` |
+| Herdr | 명시적 `Escape`를 받으면 기존 Cancel pin을 소비해 `esc`를 전송한다. 일반 `InteractiveSessionHost::interrupt`는 Ctrl-C를 보낸다. `src/services/session_host/herdr_registry.rs:96`, `src/services/session_host/herdr_gate.rs:658`, `src/services/session_host/herdr_gate.rs:692`, `src/services/session_host/herdr_host.rs:350` |
+
+### TLC 1.7.4 결과
+
+| 정책 | 위반 | 실행 |
+|---|---|---|
+| 수정 전 `ClaudeStopForegroundBefore` | `ForegroundStops`, `EscapeNeedsForeground` | 3회, 6.0초 |
+| 수정 후 `ClaudeStopForegroundFixed` | 0건. 전경 허가, 전경 필요, 입력 보호, 동일 실행 규칙 통과 | 1회, 2.1초 |
+
+역사적 설정 10개도 기존 기대 결과를 충족했다. 수정 전 반례는 ① 줄바꿈된 화면 → 전경 도구가 있는데 거절, ② 전경이 사라지고 배경 작업과 footer만 남음 → Esc 전송이다. 두 표본은 `claude_stop_uses_current_foreground_evidence`에서 훅과 Herdr 전송 요청으로 확인한다. `tmux_runtime/herdr_stop_pane_tests.rs:376`
+
+재실행은 `TLA2TOOLS=/path/to/tla2tools-1.7.4.jar python3 scripts/ci/statecharts_tlc.py --base 586163ceedea --head HEAD --jobs 2`로 한다. 도표는 여러 화면과 전경 변화를 같은 전이로 묶는다. 모델은 Esc 전송 결정까지 다룬다.

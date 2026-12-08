@@ -46,8 +46,18 @@ impl HerdrTransport for Shared {
     }
 }
 
-/// The endpoint host for reads only: input reaches a pane through its `HerdrTarget` gate.
-pub(crate) struct ReadOnlyHerdrHost(HerdrHost<Shared>);
+/// The endpoint host. An explicitly attached target supplies its pinned key delivery.
+pub(crate) struct EndpointHerdrHost(HerdrHost<Shared>, Option<HerdrTarget>);
+
+impl EndpointHerdrHost {
+    pub(super) fn with_pinned_keys(
+        endpoint: HerdrEndpoint,
+        transport: Arc<dyn HerdrTransport>,
+        target: HerdrTarget,
+    ) -> Self {
+        Self(HerdrHost::new(endpoint, Shared(transport)), Some(target))
+    }
+}
 
 const INPUT_GATED: &str = "herdr_input_goes_through_its_mutation_gate";
 
@@ -57,7 +67,7 @@ fn gated() -> Result<HostMutation, HostError> {
     )))
 }
 
-impl InteractiveSessionHost for ReadOnlyHerdrHost {
+impl InteractiveSessionHost for EndpointHerdrHost {
     fn kind(&self) -> HostKind {
         self.0.kind()
     }
@@ -65,7 +75,7 @@ impl InteractiveSessionHost for ReadOnlyHerdrHost {
     fn capabilities(&self) -> HostCapabilities {
         HostCapabilities {
             send_text: false,
-            send_keys: false,
+            send_keys: self.1.is_some(),
             interrupt: false,
             ..self.0.capabilities()
         }
@@ -83,8 +93,24 @@ impl InteractiveSessionHost for ReadOnlyHerdrHost {
         gated()
     }
 
-    fn send_keys(&self, _: HostSessionRef<'_>, _: &[&str]) -> Result<HostMutation, HostError> {
-        gated()
+    fn send_keys(
+        &self,
+        session: HostSessionRef<'_>,
+        keys: &[&str],
+    ) -> Result<HostMutation, HostError> {
+        match &self.1 {
+            Some(target)
+                if session == HostSessionRef::herdr_pane(target.pane_id())
+                    && keys == ["Escape"] =>
+            {
+                target.send_keys(&[super::HostKey::Escape])
+            }
+            Some(target) => {
+                target.discard_pin();
+                gated()
+            }
+            None => gated(),
+        }
     }
 
     fn interrupt(&self, _: HostSessionRef<'_>) -> Result<HostMutation, HostError> {
@@ -114,7 +140,7 @@ impl InteractiveSessionHost for ReadOnlyHerdrHost {
 struct Registered {
     endpoint: HerdrEndpoint,
     transport: Shared,
-    host: ReadOnlyHerdrHost,
+    host: EndpointHerdrHost,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -359,7 +385,7 @@ impl HerdrRegistry {
         });
     }
 
-    fn host_for_execution(&self, stored: &HostedExecution) -> Option<&ReadOnlyHerdrHost> {
+    fn host_for_execution(&self, stored: &HostedExecution) -> Option<&EndpointHerdrHost> {
         let location = stored.location.as_ref()?;
         self.endpoints.iter().find_map(|entry| {
             super::herdr_gate::on_endpoint(location, &entry.endpoint).then_some(&entry.host)
@@ -511,7 +537,7 @@ impl HerdrRegistry {
 
 impl Registered {
     fn new(endpoint: HerdrEndpoint, transport: Shared) -> Self {
-        let host = ReadOnlyHerdrHost(HerdrHost::new(endpoint.clone(), transport.clone()));
+        let host = EndpointHerdrHost(HerdrHost::new(endpoint.clone(), transport.clone()), None);
         Self {
             endpoint,
             transport,

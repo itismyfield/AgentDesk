@@ -2,6 +2,14 @@
 use super::{ForegroundProcesses, HerdrTarget, Reads, contract, pane_probe};
 
 impl HerdrTarget {
+    pub(crate) fn pinned_key_host(&self) -> impl super::super::InteractiveSessionHost {
+        super::super::herdr_registry::EndpointHerdrHost::with_pinned_keys(
+            self.0.endpoint.clone(),
+            self.0.transport.clone(),
+            self.clone(),
+        )
+    }
+
     /// `None` means a listed tool is in the foreground. An unreported list alone is neutral.
     pub fn hold_bound_capture(&self) -> Result<Option<String>, ()> {
         let pane = &self.0;

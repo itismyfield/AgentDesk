@@ -66,6 +66,17 @@ fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) 
         .enumerate()
     {
         let case = runtime.block_on(Case::new(make, &pool, root.path(), provider, 10 + n as u64));
+        if case.provider == ProviderKind::Claude {
+            case.append_claude_row(json!({
+                "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[
+                    {"type":"tool_use","id":"bash","name":"Bash","input":{}}
+                ]}
+            }));
+            case.claude_tool_hook(
+                crate::services::claude_tui::hook_server::HookEventKind::PreToolUse,
+                "bash",
+            );
+        }
         let _registry = case.rig.registry_on_this_thread();
         check(&case, &fx, &runtime);
     }

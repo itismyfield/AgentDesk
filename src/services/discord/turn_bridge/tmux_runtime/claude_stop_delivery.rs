@@ -8,7 +8,7 @@ use super::interrupt_policy::{
 use super::process_table::{pane_foreground_is_provider_wrapper, write_line_to_wrapper_fifo};
 use super::tmux_runtime_paths;
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
+use crate::services::tui_o::shadow::SourceBinding;
 use crate::services::tui_turn_state::TuiTurnState;
 use std::sync::Arc;
 
@@ -174,6 +174,7 @@ impl ClaudeStopDeliveryDecision {
     }
 }
 
+#[cfg(test)]
 pub(super) fn classify_tui_interrupt_phase(
     structured_state: Option<TuiTurnState>,
     pane_ready: bool,
@@ -231,8 +232,7 @@ pub(super) fn decide_claimed_claude_stop_delivery(
 /// Delivery uses Escape for the interactive TUI or a stream-json interrupt
 /// control request for the wrapper FIFO. A token-local CAS reserves one attempt
 /// and commits only after successful provider I/O; skipped or failed attempts
-/// roll back. Escape requires current active-pane evidence whatever the transcript's tail reads;
-/// a native or session stop rechecks it under the composer lock before writing.
+/// roll back. Escape requires current foreground activity, rechecked under the composer lock.
 pub(super) async fn interrupt_claude_turn_session_preserving(
     token: &Arc<CancelToken>,
     tmux_session: Option<String>,
@@ -283,23 +283,6 @@ pub(super) async fn interrupt_owned_claude_session(
         Some(source),
     )
     .await
-}
-
-/// O's bound transcript as a session stop reads it; `None` once the file is no longer the bound
-/// one, which no pane evidence may stand in for.
-fn owned_source_turn_state(source: &SourceBinding) -> Option<TuiTurnState> {
-    let same_file = || {
-        std::fs::metadata(&source.source.path).is_ok_and(|metadata| {
-            crate::services::tui_o::shadow::capture::file_identity(&metadata)
-                == (source.source.dev, source.source.ino)
-        })
-    };
-    if source.provider != ShadowProvider::Claude || !same_file() {
-        return None;
-    }
-    let state =
-        crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&source.source.path);
-    same_file().then_some(state)
 }
 
 async fn interrupt_observed_claude_session(
@@ -359,11 +342,10 @@ async fn interrupt_observed_claude_session(
         None => None,
     };
 
-    let protected_delivery = expected_identity.is_some() || token.is_none();
     let session_for_probe = session_name.clone();
     let token_for_probe = token.cloned();
     let source_for_probe = owned_source.clone();
-    let probe_result = tokio::task::spawn_blocking(move || {
+    let probe_result = super::claude_stop_foreground::spawn_blocking(move || {
         let is_wrapper = pane_foreground_is_provider_wrapper(&session_for_probe);
         let delivery = claude_turn_interrupt_delivery(is_wrapper);
         let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(
@@ -393,58 +375,37 @@ async fn interrupt_observed_claude_session(
             .as_ref()
             .map(|binding| binding.output_path.clone())
             .unwrap_or(default_output_path);
-        let structured_state = if matches!(delivery, ClaudeTurnInterruptDelivery::TuiEscape) {
-            match binding.as_ref() {
-                Some(binding) => crate::services::tui_turn_state::runtime_binding_turn_state(
-                    &ProviderKind::Claude,
-                    binding,
-                ),
-                None => source_for_probe.as_ref().and_then(owned_source_turn_state),
-            }
-        } else {
-            Some(
-                crate::services::tui_turn_state::observe_claude_jsonl_turn_state(
-                    std::path::Path::new(&output_path),
-                ),
-            )
-        };
         let turn_identity = ClaudeStopTurnIdentity::capture(&output_path);
-        let pane = if matches!(delivery, ClaudeTurnInterruptDelivery::TuiEscape) {
-            crate::services::platform::tmux::capture_pane(&session_for_probe, -160)
-        } else {
-            None
-        };
-        let (pane_ready, pane_active, pane_has_draft) =
-            pane.as_deref().map_or((false, false, false), |pane| {
-                if protected_delivery {
-                    claude_tui_stop_pane_evidence(pane)
-                } else {
-                    let streaming = structured_state == Some(TuiTurnState::Streaming);
-                    super::claude_stop_pane::token_evidence(pane, streaming)
-                }
-            });
-        let phase = match delivery {
-            ClaudeTurnInterruptDelivery::TuiEscape => classify_tui_interrupt_phase(
-                structured_state,
-                pane_ready || pane_has_draft,
-                pane_active,
-            ),
-            ClaudeTurnInterruptDelivery::StreamJsonControlRequest => stream_json_interrupt_phase(
-                structured_state,
-                token_for_probe
-                    .as_ref()
-                    .is_some_and(|token| token.claude_interrupt_submit_pending()),
-            ),
-        };
+        let foreground = (delivery == ClaudeTurnInterruptDelivery::TuiEscape).then(|| {
+            super::claude_stop_foreground::TmuxForegroundProbe::observe(
+                &session_for_probe,
+                output_path.clone(),
+                source_for_probe.as_ref(),
+            )
+        });
+        let structured_state = foreground.is_none().then(|| {
+            crate::services::tui_turn_state::observe_claude_jsonl_turn_state(std::path::Path::new(
+                &output_path,
+            ))
+        });
+        let phase = foreground.as_ref().map_or_else(
+            || {
+                stream_json_interrupt_phase(
+                    structured_state,
+                    token_for_probe
+                        .as_ref()
+                        .is_some_and(|token| token.claude_interrupt_submit_pending()),
+                )
+            },
+            |probe| probe.phase,
+        );
         (
             delivery,
             runtime_kind,
             wrapper_input_fifo_path,
             turn_identity,
             structured_state,
-            pane_ready,
-            pane_active,
-            pane_has_draft,
+            foreground,
             phase,
         )
     })
@@ -456,9 +417,7 @@ async fn interrupt_observed_claude_session(
         wrapper_input_fifo_path,
         turn_identity,
         structured_state,
-        pane_ready,
-        pane_active,
-        pane_has_draft,
+        foreground,
         phase,
     ) = match probe_result {
         Ok(probe) => probe,
@@ -480,32 +439,21 @@ async fn interrupt_observed_claude_session(
         }
     };
 
-    if expected_identity
-        .as_ref()
-        .is_some_and(|expected| !expected.still_current())
-    {
+    if expected_identity.as_ref().is_some_and(|expected| {
+        !expected.still_current()
+            || foreground
+                .as_ref()
+                .is_some_and(|probe| !expected.names_transcript(&probe.path))
+    }) {
         return ProviderTurnInterruptOutcome {
             tmux_session,
             ..super::stop_host::not_sent()
         };
     }
 
-    // An open transcript turn stands in for streaming only while the pane shows no prompt or draft.
-    let pane_idle = pane_ready || pane_has_draft;
-    let phase = if token.is_none()
-        && owned_source.is_none()
-        && structured_state.is_none()
-        && pane_active
-        && !pane_idle
-        && observed_open.as_ref().is_some_and(|open| open())
-    {
-        ClaudeTuiInterruptPhase::ActiveGeneration
-    } else {
-        phase
-    };
     let decision = decide_claimed_claude_stop_delivery(delivery, phase);
     tracing::info!(
-        "claude turn interrupt decision: provider=claude session={} generation={} reason={} mechanism={:?} runtime_kind={} structured_state={} pane_ready={} pane_active={} pane_has_draft={} phase={} decision={}",
+        "claude turn interrupt decision: provider=claude session={} generation={} reason={} mechanism={:?} runtime_kind={} structured_state={} phase={} decision={}",
         session_name,
         expected_generation,
         reason,
@@ -516,9 +464,6 @@ async fn interrupt_observed_claude_session(
         structured_state
             .map(|state| state.as_str())
             .unwrap_or("unavailable"),
-        pane_ready,
-        pane_active,
-        pane_has_draft,
         phase.as_str(),
         decision.as_str()
     );
@@ -541,51 +486,19 @@ async fn interrupt_observed_claude_session(
     let session_for_task = session_name.clone();
     let token_for_task = token.cloned();
     let request_id = format!("agentdesk-interrupt-{}", uuid::Uuid::new_v4());
-    let delivery_result = tokio::task::spawn_blocking(move || {
+    let delivery_result = super::claude_stop_foreground::spawn_blocking(move || {
         let recheck = || {
-            if !protected_delivery || delivery != ClaudeTurnInterruptDelivery::TuiEscape {
-                return Ok(());
-            }
-            let pane = crate::services::platform::tmux::capture_pane(&session_for_task, -160)
-                .ok_or("Claude stop pane unavailable before Escape")?;
-            let (ready, active, draft) = claude_tui_stop_pane_evidence(&pane);
-            let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(
-                &session_for_task,
-            );
-            let structured = match binding.as_ref() {
-                Some(binding) => crate::services::tui_turn_state::runtime_binding_turn_state(
-                    &ProviderKind::Claude,
-                    binding,
-                ),
-                None => owned_source.as_ref().and_then(owned_source_turn_state),
-            };
-            let observed = token_for_task.is_none()
-                && owned_source.is_none()
-                && structured.is_none()
-                && active
-                && !ready
-                && observed_open.as_ref().is_some_and(|open| open());
-            if super::claude_stop_pane::veto(&pane)
-                || draft
-                || (!observed
-                    && classify_tui_interrupt_phase(structured, ready, active)
-                        != ClaudeTuiInterruptPhase::ActiveGeneration)
-            {
-                return Err("Claude stop pane no longer permits Escape".into());
-            }
-            Ok(())
+            foreground.as_ref().map_or(Ok(()), |probe| {
+                probe.recheck(&session_for_task, owned_source.as_ref())
+            })
         };
         let write = || match delivery {
-            ClaudeTurnInterruptDelivery::TuiEscape => match crate::services::session_host::TmuxHost
-                .interrupt_keys(&session_for_task, &["Escape"])
-            {
-                Ok(output) if output.status.success() => Ok(()),
-                Ok(output) => Err(format!(
-                    "tmux send-keys Escape failed: status={}",
-                    output.status
-                )),
-                Err(error) => Err(format!("tmux send-keys Escape error: {error}")),
-            },
+            ClaudeTurnInterruptDelivery::TuiEscape => {
+                super::claude_stop_foreground::send_tmux_escape(
+                    &session_for_task,
+                    foreground.as_ref(),
+                )
+            }
             ClaudeTurnInterruptDelivery::StreamJsonControlRequest => {
                 let Some(input_fifo) = wrapper_input_fifo_path else {
                     return Err("claude wrapper input FIFO unavailable after probe".to_string());

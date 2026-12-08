@@ -6,26 +6,6 @@ use super::*;
 const STREAMING_FOOTER: &str =
     include_str!("../../../../../tests/fixtures/tui_input/claude-2.1.311-c2-busy.txt");
 
-#[derive(Clone, Copy, Debug)]
-enum Transcript {
-    Submitted,
-    Streaming,
-}
-
-fn write_transcript(path: &std::path::Path, transcript: Transcript) {
-    let user = serde_json::json!({"type": "user", "message": {"role": "user", "content": "go"}});
-    let assistant = serde_json::json!({"type": "assistant", "message": {"content": []}});
-    let lines = match transcript {
-        Transcript::Submitted => vec![user],
-        Transcript::Streaming => vec![user, assistant],
-    };
-    let body = lines
-        .iter()
-        .map(|line| format!("{line}\n"))
-        .collect::<String>();
-    std::fs::write(path, body).unwrap();
-}
-
 // A token stop whose pane alone decides shares the draft and modal veto of the other stops.
 #[test]
 fn claude_tui_token_stop_spares_a_draft_and_a_modal_before_the_first_reply() {
@@ -36,7 +16,9 @@ fn claude_tui_token_stop_spares_a_draft_and_a_modal_before_the_first_reply() {
         for (name, pane) in [("draft", &draft), ("modal", &modal)] {
             let session = format!("AgentDesk-claude-token-veto-{name}");
             let (token, path) = generating_turn(&fx, &session);
-            write_transcript(&path, Transcript::Submitted);
+            let user =
+                serde_json::json!({"type": "user", "message": {"role": "user", "content": "go"}});
+            std::fs::write(&path, format!("{user}\n")).unwrap();
             fx.pane(pane);
             let stop =
                 interrupt_claude_turn_session_preserving(&token, Some(session.clone()), "!stop");
@@ -50,13 +32,78 @@ fn claude_tui_token_stop_spares_a_draft_and_a_modal_before_the_first_reply() {
 // whatever the pane shows.
 #[test]
 fn claude_tui_session_stop_refuses_a_replaced_source_under_a_live_pane() {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::tui_o::shadow::{SourceId, capture::file_identity};
+    use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context, binding_events};
+    use std::io::Write;
+
     let fx = Fixture::new();
-    fx.pane(STREAMING_FOOTER);
+    let _dedupe = dedupe::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("parent.jsonl");
-    write_transcript(&path, Transcript::Streaming);
+    let session = "AgentDesk-claude-owned-stop";
+    let channel_id = 1;
+    let project = dir.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let path = project.join("parent.jsonl");
+    std::fs::write(&path, "{\"type\":\"mode\",\"sessionId\":\"parent\"}\n").unwrap();
+    let context = binding_context::PreparedIncarnation::create(binding_context::BindingContext {
+        schema: 1,
+        provider: "claude".into(),
+        created_at: chrono::Utc::now(),
+        execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
+        tmux_session: session.into(),
+        channel_id: Some(channel_id),
+        owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+        host: None,
+        expected_native_session_id: None,
+        launch_mode: "fresh".into(),
+        provider_root: Some(dir.path().to_owned()),
+        first_prompt_digest: None,
+        source_policy: None,
+        resume_start: None,
+    })
+    .unwrap();
+    std::fs::write(
+        crate::services::tmux_common::session_temp_path(session, "spawn_nonce"),
+        &context.context.execution_nonce,
+    )
+    .unwrap();
     let (dev, ino) = file_identity(&std::fs::metadata(&path).unwrap());
+    let _binding_root = super::super::codex_stop_delivery_hook_test_support::TestBindingRoot::enter(
+        Some(dir.path()),
+    );
+    let binding = dedupe::TuiRuntimeBinding {
+        runtime_kind: RuntimeHandoffKind::ClaudeTui,
+        output_path: path.display().to_string(),
+        relay_output_path: None,
+        input_fifo_path: None,
+        session_id: Some("parent".into()),
+        last_offset: 0,
+        relay_last_offset: None,
+    };
+    let source = binding_events::SourceId {
+        session_id: "parent".into(),
+        path: path.clone(),
+        dev,
+        ino,
+    };
+    let proposal = binding_events::Proposal::for_binding_for_test(
+        Some(channel_id),
+        session,
+        &binding,
+        None,
+        binding_events::CauseSource::Launch,
+    )
+    .unwrap();
+    binding_events::record_verified(&proposal, &source).unwrap();
+    dedupe::register_tmux_runtime_binding(session, binding);
+    let mut transcript = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    writeln!(transcript, "{}", serde_json::json!({"type":"user","uuid":"root","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"role":"user","content":"go"}})).unwrap();
+    writeln!(transcript, "{}", serde_json::json!({"type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[]}})).unwrap();
+    fx.pane(STREAMING_FOOTER);
     run(async {
         for (replaced, sent) in [(0, true), (1, false)] {
             let (session_id, path, ino) = ("parent".into(), path.clone(), ino + replaced);
@@ -66,17 +113,22 @@ fn claude_tui_session_stop_refuses_a_replaced_source_under_a_live_pane() {
                 dev,
                 ino,
             };
-            let (channel_id, provider) = (1, ShadowProvider::Claude);
+            let provider = ShadowProvider::Claude;
             let source = SourceBinding {
                 channel_id,
                 provider,
                 source,
             };
-            let session = "AgentDesk-claude-owned-stop".to_owned();
-            let stop = interrupt_owned_claude_session(session, "!stop", Arc::new(|| true), source);
+            let stop = interrupt_owned_claude_session(
+                session.to_owned(),
+                "!stop",
+                Arc::new(|| true),
+                source,
+            );
             assert_eq!(stop.await.sent_keys, sent, "replaced={replaced}");
         }
     });
+    dedupe::clear_tmux_runtime_binding(session);
 }
 
 // A transcript whose 256 KiB tail read starts inside a multi-byte character still yields its turn.

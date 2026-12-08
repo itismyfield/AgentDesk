@@ -181,6 +181,31 @@ impl Snapshot {
         self.try_current_with(|_| true)
     }
 
+    pub(crate) fn foreground_matches(
+        &self,
+        path: &std::path::Path,
+        nonce: Option<&str>,
+        file: Option<(u64, u64)>,
+        channel: Option<u64>,
+    ) -> bool {
+        matches!(self.foreground, Foreground::Generating | Foreground::Tool)
+            && self
+                .source
+                .as_ref()
+                .zip(self.turn.as_ref())
+                .is_some_and(|(source, turn)| {
+                    source.path == path
+                        && turn.at >= source.visit
+                        && nonce.is_none_or(|nonce| nonce == source.nonce)
+                        && file.is_none_or(|file| file == source.file)
+                        && channel.is_none_or(|channel| channel == source.channel)
+                })
+    }
+
+    pub(crate) fn same_turn(&self, other: &Self) -> bool {
+        self.source == other.source && self.turn == other.turn
+    }
+
     /// Revalidate the watcher read and active observation under the same source authority.
     pub fn try_current_for_watcher(
         &self,
