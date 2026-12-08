@@ -86,3 +86,56 @@ its general RestoreDefer also covers real transport failures and kept host guard
 are intentionally not reclassified as absence. T-C (the FIFO race) is unchanged. The new
 specialized model closes only the namespace-confirmed socket-absence counterexample;
 it does not claim every possible deferred restore is fixed.
+
+## 5분 유휴 정리
+
+`TmuxSession.tla`의 `IdleCleanupSpec`은 앞에 있는 지원 거절 행, 사전 분류를 통과한 행과 실행 직전 증명 실패, 기한 경과 후 커서 재개를 모델링한다. TLC가 418개 상태와 882개 전이를 검사했다. 재증명 실패 전이에서 종료 집합의 증가량은 0이다. 분류 전용 HTTP 요청은 종료 집합과 스캔 커서를 바꾸지 않는다.
+
+```mermaid
+stateDiagram-v2
+    [*] --> 대기
+    대기 --> 분류: 5분 tick에서 커서 다음 행 읽기
+    분류 --> 대기: 지원 거절 행 소비
+    분류 --> 제출가능: 실행 노드가 호스트 지원 확인
+    분류 --> 대기: 조회나 분류 중 기한 경과
+    제출가능 --> 대기: 제출 전 기한 경과
+    제출가능 --> 실행: 커서 기록 후 종료 요청
+    대기 --> 조회응답: HTTP 후보 조회
+    조회응답 --> 대기
+    대기 --> 실행: HTTP 종료 요청
+    실행 --> 처리중: 제출 후 스캔 기한 경과
+    실행 --> 보존: 소유권·호스트·활동 재증명 실패
+    처리중 --> 보존: 재증명 실패
+    실행 --> 종료: 재증명 통과
+    처리중 --> 종료: 재증명 통과
+    보존 --> 대기
+    종료 --> 대기
+```
+
+### 진입점과 전이 좌표
+
+| 진입점 | 전이 | 코드 |
+| --- | --- | --- |
+| 리더 5분 tick | 소유 노드 사전 조회 → 원시 페이지 → 실행 노드 분류 | `src/server/policy_tick.rs:221`, `src/server/policy_tick.rs:310`, `src/services/dispatched_sessions/idle_candidates.rs:258`, `src/services/dispatched_sessions/idle_candidates.rs:263`, `src/services/dispatched_sessions/idle_candidates.rs:269` |
+| 리더 5분 tick | 지원 거절 행은 소비만 함 → 지원 행에 후보 예산 적용 → 종료 요청 | `src/services/dispatched_sessions/idle_candidates.rs:278`, `src/services/dispatched_sessions/idle_candidates.rs:282`, `src/services/dispatched_sessions/idle_candidates.rs:286`, `src/services/dispatched_sessions/idle_candidates.rs:299` |
+| 리더 5분 tick | 제출 전 기한 경과는 이전 커서를 유지하고, 제출 후 기한 경과는 제출한 행 다음부터 재개. 스캔 소진 시 커서 초기화 | `src/services/dispatched_sessions/idle_candidates.rs:232`, `src/services/dispatched_sessions/idle_candidates.rs:263`, `src/services/dispatched_sessions/idle_candidates.rs:274`, `src/services/dispatched_sessions/idle_candidates.rs:278`, `src/services/dispatched_sessions/idle_candidates.rs:321` |
+| `POST /api/sessions/idle-cleanup-candidates` | 후보 분류 전용. 원격 소유 노드로 전달한 요청도 같은 입구에서 수신자 fence 확인 | `src/server/routes/domains/runtime.rs:88`, `src/server/routes/dispatched_sessions.rs:133`, `src/services/dispatched_sessions/idle_candidates.rs:86`, `src/services/dispatched_sessions/idle_candidates.rs:159`, `src/services/dispatched_sessions/idle_candidates.rs:172` |
+| `POST /api/sessions/{session_key}/kill-tmux` 및 tick 내부 종료 요청 | 현재 소유자 조회 → 신뢰된 실행 노드에 전달 또는 수신자 fence 확인 → 호스트 재확인 → 로컬 활동 재증명 → 종료 또는 보존 | `src/server/routes/domains/runtime.rs:84`, `src/server/routes/dispatched_sessions.rs:145`, `src/services/dispatched_sessions/tmux_cleanup.rs:44`, `src/services/dispatched_sessions/tmux_cleanup.rs:94`, `src/services/dispatched_sessions/tmux_cleanup.rs:132`, `src/services/dispatched_sessions/tmux_cleanup.rs:308`, `src/services/session_host/idle_cleanup.rs:39` |
+
+### 호스트별 구현
+
+| 호스트 | `idle_cleanup_support` | `cleanup_idle` |
+| --- | --- | --- |
+| tmux | 현재 실행 노드에서 DB 행, 별칭과 마커 판정 통과 시 지원 | 현재 소유권과 활동 재검증을 통과하고 로컬 소스 권한 아래서 증명이 성립할 때만 닫음 |
+| Herdr | 저장 레코드 또는 호스트 마커에서 감지하고 지원 거절. 후보 예산과 종료 대상에서 제외 | 지원 거절. 종료 요청이 직접 들어와도 보존 |
+| 프로세스 또는 분류 불명 | 지원 거절. 후보 예산과 종료 대상에서 제외 | 실행 경계에서도 거절 |
+
+SQL은 저장된 hosted 행, 스레드 및 사전 조회에서 탈락한 소유자를 원시 페이지의 `LIMIT 64` 전에 제외한다. 파일 마커나 별칭으로만 식별되는 행은 실행 노드 분류에서 거절하므로 지원 후보 50개와 종료 시도 3개에 들지 않는다. 시험 `native_idle_tick_skips_unsupported_before_budget_pg`는 오래된 Herdr 마커, 소유 불명 행과 스레드가 앞에 있어도 뒤의 유휴 세션만 한 번 닫는지 확인한다. 기존 `kill_tmux_route_checks_the_host_before_any_probe_or_write_pg`는 사전 분류 뒤 호스트나 소유권이 바뀌는 경우를 검증한다.
+
+모델은 3개 행, 실행 요청 1개와 커서를 다룬다. SQL 페이지 크기, 숫자 예산, 원격 네트워크 지연 및 프로세스 중단 후 재시작은 모델 범위 밖이다. 차트에서 마지막 행을 소비한 뒤 커서를 처음으로 되감는 대기 상태의 자기 전이를 생략했다.
+
+재현 명령은 `docs/statecharts/session-lifecycle`에서 실행한다.
+
+```sh
+~/.codex/skills/statechart/scripts/statechart TmuxSession.tla --config TmuxSessionIdleCleanup.cfg --out "$(mktemp -d)/idle-cleanup"
+```

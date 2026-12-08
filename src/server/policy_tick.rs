@@ -6,9 +6,13 @@ use super::{
     run_leader_epoch_slo_api_friction_kickstart, run_slo_api_friction_aggregation_tick,
     should_run_slo_api_friction_aggregation, stale_sweep_port, try_acquire_pg_singleton_lock,
 };
+use crate::services::{
+    dispatched_sessions::IdleCleanupScan, session_forwarding::ForwardCallerContext,
+};
 
 // Keep policy tick events on the server log target.
 const LOG_TARGET: &str = "agentdesk::server";
+const IDLE_CLEANUP_WORK_TIME: Duration = Duration::from_millis(4800);
 
 /// Fires OnTick30s each tick, OnTick1min every 2nd and OnTick5min every 10th, but a tick that
 /// misses the advisory lock skips all three. Tiers run in turn: a slow one delays the next tick.
@@ -20,11 +24,13 @@ pub(super) async fn policy_tick_loop(
     // `None` only without Discord providers; the cleanup replay then converges its
     // PostgreSQL side and skips the in-memory teardown, as there is no runtime to tear down.
     health_registry: Option<Arc<HealthRegistry>>,
+    config: Arc<crate::config::Config>,
 ) {
     tracing::info!(target: LOG_TARGET, "[policy-tick] 3-tier tick started: 30s / 1min / 5min");
 
     let mut count = 0u64;
     let mut tick_logging = policy_tick_logging::TickLogging::default();
+    let mut idle_cleanup = IdleCleanupScan::default();
     let mut leader_epoch_slo_api_friction_pending = true;
 
     if shutdown
@@ -213,14 +219,14 @@ pub(super) async fn policy_tick_loop(
 
         // ── 5min tier: every 10th tick (300s) ──
         if is_five_min_policy_tick(count) {
-            fire_tick_hook_by_name_with_pg(
-                &engine,
-                pg_pool.as_deref(),
-                &mut tick_logging,
-                "OnTick5min",
-                "5min",
-            )
-            .await;
+            let context = ForwardCallerContext {
+                pg_pool: pg_pool.as_deref().or_else(|| engine.pg_pool()).cloned(),
+                config: crate::config_live_reload::current().unwrap_or_else(|| config.clone()),
+                cluster_instance_id: cluster_runtime
+                    .as_ref()
+                    .map(|runtime| runtime.instance_id().to_owned()),
+            };
+            run_five_min_policy_work(&engine, &context, &mut tick_logging, &mut idle_cleanup).await;
             refresh_memory_health_for_five_min_tick().await;
             cleanup_stale_pending_queue_tmp_files_for_five_min_tick().await;
             if let Some(pool) = pg_pool.as_deref().or_else(|| engine.pg_pool()) {
@@ -299,4 +305,21 @@ pub(super) async fn policy_tick_loop(
             release_pg_singleton_lock(conn, POLICY_TICK_ADVISORY_LOCK_ID, "policy-tick").await;
         }
     }
+}
+
+pub(super) async fn run_five_min_policy_work(
+    engine: &PolicyEngine,
+    context: &ForwardCallerContext,
+    tick_logging: &mut policy_tick_logging::TickLogging,
+    idle_cleanup: &mut IdleCleanupScan,
+) {
+    fire_tick_hook_by_name_with_pg(
+        engine,
+        context.pg_pool_ref(),
+        tick_logging,
+        "OnTick5min",
+        "5min",
+    )
+    .await;
+    idle_cleanup.tick(context, IDLE_CLEANUP_WORK_TIME).await;
 }
