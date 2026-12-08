@@ -396,12 +396,14 @@ impl Actor {
                 let Some(resident) = &mut self.resident else {
                     return;
                 };
+                // The child's model is unknown after a reply that does not confirm it; a new
+                // child reports its options afresh instead of a cache that may be wrong.
                 if !resident.model_options.update(&result) {
-                    self.reject("agy acp model selection returned no configOptions".into());
+                    self.fail_start("agy acp model selection returned no configOptions".into());
                 } else if resident.model_options.applied(&model) {
                     self.prompt();
                 } else {
-                    self.reject(format!(
+                    self.fail_start(format!(
                         "agy acp model selection did not apply model '{model}'"
                     ));
                 }
@@ -428,7 +430,8 @@ impl Actor {
         self.finish(Err(Failure::Start(error)));
     }
 
-    /// A refused model ends only this turn; the resident session stays for the next one.
+    /// A model refused before any write, or an error reply that left it unchanged, ends only
+    /// this turn; the resident session stays for the next one.
     fn reject(&mut self, error: String) {
         self.finish(Err(Failure::Start(error)));
     }

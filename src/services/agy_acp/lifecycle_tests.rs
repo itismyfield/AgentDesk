@@ -107,16 +107,16 @@ fn acp_model_selection_precedes_prompt() {
 fn a_model_reply_that_did_not_apply_the_model_sends_no_prompt() {
     use super::fake_agent::acp_turn_with_model;
 
-    for mode in ["model_keep", "model_empty"] {
+    // `model_lite` reports `flash` for a `flash-lite` write: a listed family is no prefix match.
+    let cases = [
+        ("model_keep", "gemini-3.8-flash"),
+        ("model_empty", "gemini-3.8-flash"),
+        ("model_lite", "gemini-3.8-flash-lite"),
+    ];
+    for (mode, model) in cases {
         let tmp = tempfile::tempdir().unwrap();
         let destination = rand::random();
-        let turn = acp_turn_with_model(
-            destination,
-            tmp.path(),
-            mode,
-            None,
-            Some("gemini-3.8-flash"),
-        );
+        let turn = acp_turn_with_model(destination, tmp.path(), mode, None, Some(model));
         let (result, messages) = join_within(turn, WAIT_CAP);
         let error = result.unwrap_err();
         assert!(error.contains("did not apply"), "{mode}: {error}");
@@ -167,6 +167,42 @@ fn a_refused_model_keeps_the_resident_session_for_the_next_turn() {
     );
     assert!(alive(pid));
     actor_for(destination).send(actor::Event::Shutdown);
+}
+
+#[test]
+fn a_broken_model_reply_leaves_no_cached_model_for_the_next_turn() {
+    use super::fake_agent::acp_turn_with_model;
+
+    for (mode, error) in [
+        ("model_empty", "did not apply"),
+        ("model_missing", "no configOptions"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let destination = rand::random();
+        let broken = acp_turn_with_model(destination, dir, mode, None, Some("gemini-3.8-pro"));
+        let refused = join_within(broken, WAIT_CAP).0.unwrap_err();
+        assert!(refused.contains(error), "{mode}: {refused}");
+
+        std::fs::write(dir.join(format!("{mode}.log.approve")), []).unwrap();
+        let next = acp_turn_with_model(destination, dir, mode, None, Some("gemini-3.8-flash"));
+        let (result, messages) = join_within(next, WAIT_CAP);
+        assert_eq!(result, Ok(()), "{mode}: {messages:?}");
+        // After the broken reply the prompt waits for a fresh session or a new write.
+        let transcript = log(dir, mode);
+        let (_, after) = transcript.split_once("session/set_config_option").unwrap();
+        let (before_prompt, _) = after.split_once("session/prompt").unwrap();
+        assert!(
+            before_prompt.contains("session/new"),
+            "{mode}: {transcript}"
+        );
+        assert_eq!(
+            transcript.matches("session/prompt").count(),
+            1,
+            "{mode}: {transcript}"
+        );
+        actor_for(destination).send(actor::Event::Shutdown);
+    }
 }
 
 #[test]

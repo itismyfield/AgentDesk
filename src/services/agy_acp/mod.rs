@@ -176,7 +176,7 @@ mod fake_agent {
     /// Scripted ACP agent: answers the handshake, then behaves per mode.
     const AGENT: &str = r#"mode=$1; log=$2; echo $$ > "$log.pid"; held=; sid=sess-1
 [ "$mode" = uuid ] && sid=7c9e6679-7425-40de-944b-e07fc1f90ae7
-model_options() { printf '[{"id":"model","name":"Model","type":"select","currentValue":"%s","options":[{"group":"gemini","name":"Gemini","options":[{"value":"gemini-3.8-flash","name":"Flash"}]}]}]' "$1"; }
+model_options() { printf '[{"id":"model","name":"Model","type":"select","currentValue":"%s","options":[{"group":"gemini","name":"Gemini","options":[{"value":"gemini-3.8-flash","name":"Flash"},{"value":"gemini-3.8-flash-lite","name":"Flash Lite"},{"value":"gemini-3.8-pro","name":"Pro"}]}]}]' "$1"; }
 send() { printf '%s\n' "$1"; }
 chunk() { send "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$sid\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}}}"; }
 stop() { send "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":{\"stopReason\":\"$2\"}}"; }
@@ -189,13 +189,21 @@ while IFS= read -r line; do
     [ "$mode" = append ] && cap='{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}'
     send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":$v,\"agentCapabilities\":$cap}}" ;;
   *'"method":"session/new"'*) options=
-    case "$mode" in model*) options=",\"configOptions\":$(model_options default)" ;; esac
+    case "$mode" in
+    model_missing) options=",\"configOptions\":$(model_options gemini-3.8-flash)" ;;
+    model*) options=",\"configOptions\":$(model_options default)" ;;
+    esac
     send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"$sid\"$options}}" ;;
   *'"method":"session/set_config_option"'*) held=$id
     case "$mode" in
     model_keep) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"configOptions\":$(model_options default)}}"; continue ;;
-    model_empty) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"configOptions\":[]}}"; continue ;;
+    model_lite) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"configOptions\":$(model_options gemini-3.8-flash)}}"; continue ;;
     esac
+    # The first write of these modes gets a broken reply; later writes are answered normally.
+    if [ ! -f "$log.broken" ]; then case "$mode" in
+      model_empty) : > "$log.broken"; send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"configOptions\":[]}}"; continue ;;
+      model_missing) : > "$log.broken"; send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}"; continue ;;
+    esac; fi
     send '{"jsonrpc":"2.0","id":"model-barrier","method":"session/request_permission","params":{"sessionId":"sess-1","options":[]}}' ;;
   *'"id":"model-barrier"'*) : > "$log.ready"
     (

@@ -4,7 +4,7 @@
 
 Code reference: `5021d25794` (origin/main). The ACP client does not exist yet, so this is a design model. Its counterexamples are checked against the design and against the T3 Code reference behaviour. They are not replayed against current Rust code. The output side (spool → writer → Discord receipt) stays the contract of [WriterAdoption AgySpec](../tui-o-writer/agy-adoption.report.md); in this model it is one receipt-guarded `Settle` step.
 
-Design: [`docs/design/i8339/agy-acp.design.md`](../../design/i8339/agy-acp.design.md). Model SHA256 `e765958e18db7f46e3ef23e27486779944c5c3820b86d9243232ee770be1bc29`. The slice 1 code coordinate of each transition is in [Transitions and code](#transitions-and-code).
+Design: [`docs/design/i8339/agy-acp.design.md`](../../design/i8339/agy-acp.design.md). Model SHA256 `2a34e220eaac21b917603230e43634faa5687d4eefcf21e90686843ec85b70e1`. The slice 1 code coordinate of each transition is in [Transitions and code](#transitions-and-code).
 
 ## Scope
 

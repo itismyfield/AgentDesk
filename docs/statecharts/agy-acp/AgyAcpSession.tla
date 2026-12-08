@@ -78,12 +78,12 @@ VARIABLES running,     \* AgentDesk process is up
           reloadLeft,  \* budget for one config reload that turns the switch off
           switched,    \* an input went to `agy --print` while the ACP child was up
           crashLeft, dieLeft, stopLeft, clearLeft, refuseLeft, steerFailLeft, forceLeft,
-          modelPhase,  \* per input: "none" | "pending" | "confirmed" | "ended"
+          modelPhase,  \* per input: "none" | "pending" | "confirmed" | "refused" | "broken" | "cancelled"
           lateModel,   \* response classes discarded at the model write boundary
           modelReq,    \* per input: its model write's [id, inc] (NoReq before the write)
           confirmedBy, \* per input: the [id, inc] of the reply that confirmed it
           pendingModel, \* model writes still awaiting their reply on the live child
-          modelReplies, \* replies agy wrote; each may arrive at any later time
+          modelReplies, \* replies agy wrote and the actor has not read; each arrives once, later
           childInc,    \* incarnation of the latest spawned child
           childWrites  \* request ids the latest child has used
 
@@ -533,22 +533,34 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 \* First prompts with an explicit selection requiring a write. Two inputs model both a
 \* fresh session and the next turn on its resident child. Each child numbers its requests
 \* from 1, so a write's id alone repeats across children; a reply carries the id and the
-\* incarnation of the child that wrote it. With Fence the actor keys pending writes by
-\* (incarnation, id), drops them when the child stops, and confirms a write only from the
-\* reply to that write; without Fence (mutant) any successful reply confirms it.
+\* incarnation of the child that wrote it. agy answers each write once, with one of three
+\* replies: the model applied, an error (the model stays), or a broken reply (no or empty
+\* configOptions, or a current value that is not the requested model). The actor reads each
+\* reply line once. With Fence it keys pending writes by (incarnation, id), drops them when
+\* the child stops, and acts on a reply only for its own pending write; without Fence
+\* (mutant) any applied reply confirms the pending write.
 \*
-\* Entry points                                     | Code (src/services/agy_acp)
-\* Actor request starts the turn                    | mod.rs run_turn, actor.rs Actor::start
-\* Fresh session uses setup options, resident cache | actor.rs Actor::answered (NewSession), Actor::start
-\* Live config update refreshes the cache           | actor.rs Actor::receive (config_option_update)
-\* RequestModel sends a validated explicit value    | actor.rs Actor::select_model, model.rs ModelOptions::selection
-\* ConfirmModel: the reply to this write applied it | actor.rs Actor::receive, Actor::answered (SetModel), model.rs ModelOptions::applied
-\* RejectModel: an error or unapplied reply         | actor.rs Actor::answered (SetModel), Actor::reject
-\* EndModel unavailable: refused before any write   | actor.rs Actor::select_model, Actor::reject
-\* EndModel cancelled: a pending write stops child  | actor.rs Actor::cancel, Actor::stop_child
-\* DiscardModelReply: another incarnation or id     | actor.rs Actor::handle (Line), Actor::receive
-\* SendPrompt writes the input                      | actor.rs Actor::prompt
-\* Spawn starts a new incarnation                   | actor.rs Actor::start (incarnation += 1)
+\* Entry point                                            | Code
+\* Human ACP dispatch carries the channel model           | src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:202,218,254,260
+\* Recorded `-p`, routine and plain `-p` bypass the actor | src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:220,226,233
+\* Switch off or ineligible turn bypasses the actor       | src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:238,243
+\* Actor request starts the turn                          | src/services/agy_acp/mod.rs:72,97,112 and src/services/agy_acp/actor.rs:197,235
+\* ModelSpawn: a new child is a new incarnation           | src/services/agy_acp/actor.rs:261
+\* Fresh session caches setup options                     | src/services/agy_acp/actor.rs:380
+\* Resident session uses its cached options               | src/services/agy_acp/actor.rs:235
+\* Live config update refreshes the cache                 | src/services/agy_acp/actor.rs:320
+\* Default or already-current model prompts at once       | src/services/agy_acp/model.rs:27,36 and src/services/agy_acp/actor.rs:454
+\* RequestModel validates and writes the value            | src/services/agy_acp/model.rs:22,30,58 and src/services/agy_acp/actor.rs:439,452
+\* Reply read once by (incarnation, id)                   | src/services/agy_acp/actor.rs:209,310
+\* Reply of a turn that no longer owns it ignored         | src/services/agy_acp/actor.rs:389
+\* ConfirmModel: applied reply, then SendPrompt           | src/services/agy_acp/actor.rs:390,403 and src/services/agy_acp/model.rs:47
+\* RejectModel: error reply keeps the child               | src/services/agy_acp/actor.rs:411,435
+\* UnavailableModel: refused before any write             | src/services/agy_acp/model.rs:30 and src/services/agy_acp/actor.rs:455,435
+\* BrokenModel: no, empty or unapplied options            | src/services/agy_acp/actor.rs:401,406,428
+\* CancelModel: pending write stops the child             | src/services/agy_acp/actor.rs:198,199,489,509,518
+\* DiscardModelReply: other incarnation or id             | src/services/agy_acp/actor.rs:209,216,310,519
+\* Turn failure reaches the channel                       | src/services/agy_acp/turn.rs:159
+\* SendPrompt writes the input                            | src/services/agy_acp/actor.rs:459,484
 ModelInput(i) ==
     /\ proc = "up" /\ attached # NoGen /\ open = {} /\ Queued # {}
     /\ i = Min(Queued)
@@ -563,7 +575,8 @@ RequestModel(i) ==
     /\ LET req == [id |-> childWrites + 1, inc |-> childInc]
        IN /\ modelReq' = [modelReq EXCEPT ![i] = req]
           /\ pendingModel' = pendingModel \cup {req}
-          /\ modelReplies' = modelReplies \cup {[id |-> req.id, inc |-> req.inc, applied |-> b] : b \in BOOLEAN}
+          /\ \E kind \in {"applied", "error", "broken"} :
+                 modelReplies' = modelReplies \cup {[id |-> req.id, inc |-> req.inc, kind |-> kind]}
     /\ childWrites' = childWrites + 1
     /\ modelPhase' = [modelPhase EXCEPT ![i] = "pending"]
     /\ UNCHANGED <<running, proc, sessionVars, st, sentCount, turnOf, open, done, outcome,
@@ -573,59 +586,77 @@ RequestModel(i) ==
 Key(r) == [id |-> r.id, inc |-> r.inc]
 \* The actor holds the reply's (incarnation, id) as this input's pending write.
 OwnReply(i, r) == Key(r) = modelReq[i] /\ Key(r) \in pendingModel /\ r.inc = childInc
+\* Reading a reply removes it from the pipe and its id from the pending writes.
+Read(r) ==
+    /\ modelReplies' = modelReplies \ {r}
+    /\ pendingModel' = pendingModel \ {Key(r)}
 
 ConfirmModel(i, r) ==
     /\ ModelInput(i) /\ modelPhase[i] = "pending"
-    /\ r \in modelReplies /\ r.applied
+    /\ r \in modelReplies /\ r.kind = "applied"
     /\ Fence => OwnReply(i, r)
+    /\ Read(r)
     /\ modelPhase' = [modelPhase EXCEPT ![i] = "confirmed"]
     /\ confirmedBy' = [confirmedBy EXCEPT ![i] = Key(r)]
-    /\ pendingModel' = pendingModel \ {Key(r)}
     /\ UNCHANGED <<running, proc, sessionVars, st, sentCount, turnOf, open, done, outcome,
                    posts, refusedIn, cancelReq, cancelSent, zombie, wrongDone, badSend, served,
-                   budgetVars, extraVars, lateModel, modelReq, modelReplies, childInc, childWrites>>
+                   budgetVars, extraVars, lateModel, modelReq, childInc, childWrites>>
 
-\* A refused selection ends only its turn; the resident child and session stay for the next.
-Refuse(i) ==
-    /\ modelPhase' = [modelPhase EXCEPT ![i] = "ended"]
+\* The input's turn ends with a failure (or a cancel); it is never prompted.
+EndTurn(i, result) ==
     /\ st' = [st EXCEPT ![i] = "sent"] /\ turnOf' = [turnOf EXCEPT ![i] = i]
     /\ done' = [done EXCEPT ![i] = TRUE] /\ settlerView' = [settlerView EXCEPT ![i] = TRUE]
-    /\ outcome' = [outcome EXCEPT ![i] = "failure"]
+    /\ outcome' = [outcome EXCEPT ![i] = result]
+
+\* A model refused before any write, or an error reply that left it unchanged, ends only its
+\* turn; the resident child, its session and its option cache stay for the next input.
+Refuse(i) ==
+    /\ modelPhase' = [modelPhase EXCEPT ![i] = "refused"]
+    /\ EndTurn(i, "failure")
     /\ UNCHANGED <<running, proc, sessionVars, sentCount, open, posts, refusedIn,
                    cancelReq, cancelSent, zombie, wrongDone, badSend, served, budgetVars,
                    steerFailed, noticed, orphan, clearedSent, receiptHas, merged, childVars,
-                   pathVars, lateModel, modelReq, confirmedBy, modelReplies, childInc, childWrites>>
+                   pathVars, lateModel, modelReq, confirmedBy, childInc, childWrites>>
 
 RejectModel(i, r) ==
     /\ ModelInput(i) /\ modelPhase[i] = "pending"
-    /\ r \in modelReplies /\ ~r.applied /\ OwnReply(i, r)
-    /\ pendingModel' = pendingModel \ {Key(r)}
+    /\ r \in modelReplies /\ r.kind = "error" /\ OwnReply(i, r)
+    /\ Read(r)
     /\ Refuse(i)
 
 UnavailableModel(i) ==
     /\ ModelInput(i) /\ modelPhase[i] = "none"
-    /\ pendingModel' = pendingModel
+    /\ UNCHANGED <<pendingModel, modelReplies>>
     /\ Refuse(i)
 
-\* A cancel while the write is unanswered stops the child: the write could still apply.
-CancelModel(i) ==
-    /\ ModelInput(i) /\ modelPhase[i] = "pending"
-    /\ modelPhase' = [modelPhase EXCEPT ![i] = "ended"]
-    /\ pendingModel' = {}
+\* The child's model is unknown: after a broken reply, or a cancel while the write is
+\* unanswered. Its child stops, so the next input starts a session that reports its options.
+Stop(i, reason) ==
+    /\ modelPhase' = [modelPhase EXCEPT ![i] = reason]
     /\ proc' = "dead" /\ attached' = NoGen /\ stored' = NoGen /\ curExit' = TRUE
-    /\ st' = [st EXCEPT ![i] = "sent"] /\ turnOf' = [turnOf EXCEPT ![i] = i]
-    /\ done' = [done EXCEPT ![i] = TRUE] /\ settlerView' = [settlerView EXCEPT ![i] = TRUE]
-    /\ outcome' = [outcome EXCEPT ![i] = "cancelled"]
+    /\ EndTurn(i, IF reason = "cancelled" THEN "cancelled" ELSE "failure")
     /\ UNCHANGED <<running, nextGen, clearedGen, loading, sentCount, open, posts, refusedIn,
                    cancelReq, cancelSent, zombie, wrongDone, badSend, served, budgetVars,
                    steerFailed, noticed, orphan, clearedSent, receiptHas, merged, forceReq,
                    forceAsked, intentDue, recorded, oldExits, pathVars, lateModel, modelReq,
-                   confirmedBy, modelReplies, childInc, childWrites>>
+                   confirmedBy, childInc, childWrites>>
+
+BrokenModel(i, r) ==
+    /\ ModelInput(i) /\ modelPhase[i] = "pending"
+    /\ r \in modelReplies /\ r.kind = "broken" /\ OwnReply(i, r)
+    /\ modelReplies' = modelReplies \ {r} /\ pendingModel' = {}
+    /\ Stop(i, "broken")
+
+CancelModel(i) ==
+    /\ ModelInput(i) /\ modelPhase[i] = "pending"
+    /\ pendingModel' = {} /\ modelReplies' = modelReplies
+    /\ Stop(i, "cancelled")
 
 \* A late reply from an earlier child, or one whose id is no longer pending, changes nothing.
 DiscardModelReply(r) ==
     /\ r \in modelReplies
     /\ (Key(r) \notin pendingModel \/ r.inc # childInc)
+    /\ modelReplies' = modelReplies \ {r}
     /\ lateModel' = lateModel \cup
            {IF r.inc = childInc THEN "request"
             ELSE IF \E p \in pendingModel : p.id = r.id THEN "same_id_other_child"
@@ -633,7 +664,7 @@ DiscardModelReply(r) ==
     /\ UNCHANGED <<running, proc, sessionVars, st, sentCount, turnOf, open, done, outcome,
                    posts, refusedIn, cancelReq, cancelSent, zombie, wrongDone, badSend, served,
                    budgetVars, extraVars, modelPhase, modelReq, confirmedBy, pendingModel,
-                   modelReplies, childInc, childWrites>>
+                   childInc, childWrites>>
 
 ModelNext ==
     \/ ModelSpawn
@@ -643,7 +674,7 @@ ModelNext ==
     \/ \E r \in modelReplies : DiscardModelReply(r)
     \/ \E i \in Inputs :
            \/ RequestModel(i) \/ UnavailableModel(i) \/ CancelModel(i)
-           \/ \E r \in modelReplies : ConfirmModel(i, r) \/ RejectModel(i, r)
+           \/ \E r \in modelReplies : ConfirmModel(i, r) \/ RejectModel(i, r) \/ BrokenModel(i, r)
 
 ModelSpec == Init /\ [][ModelNext]_vars
 \* A first prompt goes out only after the reply to its own write, from the child that
@@ -652,10 +683,13 @@ ModelConfirmedBeforePrompt ==
     \A i \in Inputs : sentCount[i] > 0 =>
         /\ modelPhase[i] = "confirmed"
         /\ modelReq[i] # NoReq /\ confirmedBy[i] = modelReq[i]
-\* A refused selection keeps the resident session: only a cancelled write ends the child.
+\* Only a broken reply or a cancelled write ends the child: a refusal keeps the session.
 ModelRefusalKeepsSession ==
-    \A i \in Inputs : modelPhase[i] = "ended" /\ outcome[i] = "failure" /\ proc = "dead" =>
-        \E j \in Inputs : modelPhase[j] = "ended" /\ outcome[j] = "cancelled"
+    proc = "dead" => \E i \in Inputs : modelPhase[i] \in {"broken", "cancelled"}
+\* A broken reply never leaves its child serving the next input with that child's cache.
+NoPromptAfterBrokenReply ==
+    \A i, j \in Inputs : i < j /\ modelPhase[i] = "broken" /\ sentCount[j] > 0
+        => modelReq[j].inc # modelReq[i].inc
 \* Witness (expected to break alone): an earlier child's reply carrying the id of the live
 \* child's pending write was discarded.
 NoStaleModelReply == "same_id_other_child" \notin lateModel

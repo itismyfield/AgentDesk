@@ -27,8 +27,49 @@ impl ModelOptions {
         let Some(model) = model.filter(|model| !model.is_empty() && *model != DEFAULT_MODEL) else {
             return Ok(None);
         };
-        let config = self.config();
-        let mut values = config
+        if self.resolve(model).is_none() {
+            return Err(format!(
+                "Antigravity model '{model}' is unavailable for this Google account. Select an available model."
+            ));
+        }
+        // An advertised current value already confirms the selection.
+        if self.current() == Some(model) {
+            return Ok(None);
+        }
+        Ok(Some(json!({
+            "sessionId": session,
+            "configId": MODEL_CONFIG,
+            "value": model,
+        })))
+    }
+
+    /// Whether the advertised current value is the requested model or the listed value it names.
+    pub(super) fn applied(&self, model: &str) -> bool {
+        self.current()
+            .is_some_and(|current| current == model || self.resolve(model) == Some(current))
+    }
+
+    fn current(&self) -> Option<&str> {
+        self.config()?["currentValue"].as_str()
+    }
+
+    /// The listed value a request names: an exact value first, else the longest listed family
+    /// the request extends with a thinking level (legacy IDs such as `<family>-high`).
+    fn resolve(&self, model: &str) -> Option<&str> {
+        let values = || self.values();
+        values().find(|value| *value == model).or_else(|| {
+            values()
+                .filter(|value| {
+                    model
+                        .strip_prefix(*value)
+                        .is_some_and(|suffix| suffix.starts_with('-'))
+                })
+                .max_by_key(|value| value.len())
+        })
+    }
+
+    fn values(&self) -> impl Iterator<Item = &str> {
+        self.config()
             .and_then(|config| config["options"].as_array())
             .into_iter()
             .flatten()
@@ -42,29 +83,7 @@ impl ModelOptions {
                         .unwrap_or_default()
                 }
             })
-            .filter_map(|option| option["value"].as_str());
-        let available = values.any(|value| names(value, model));
-        if !available {
-            return Err(format!(
-                "Antigravity model '{model}' is unavailable for this Google account. Select an available model."
-            ));
-        }
-        // An advertised current value already confirms the selection.
-        if config.is_some_and(|config| config["currentValue"] == model) {
-            return Ok(None);
-        }
-        Ok(Some(json!({
-            "sessionId": session,
-            "configId": MODEL_CONFIG,
-            "value": model,
-        })))
-    }
-
-    /// Whether the advertised current value is the requested model or the family it names.
-    pub(super) fn applied(&self, model: &str) -> bool {
-        self.config()
-            .and_then(|config| config["currentValue"].as_str())
-            .is_some_and(|current| names(current, model))
+            .filter_map(|option| option["value"].as_str())
     }
 
     fn config(&self) -> Option<&Value> {
@@ -73,12 +92,4 @@ impl ModelOptions {
             .find(|option| option["id"] == MODEL_CONFIG)
             .filter(|option| option["type"] == "select")
     }
-}
-
-/// The agent still accepts legacy IDs with the thinking level appended to a listed family.
-fn names(value: &str, model: &str) -> bool {
-    value == model
-        || model
-            .strip_prefix(value)
-            .is_some_and(|suffix| suffix.starts_with('-'))
 }
