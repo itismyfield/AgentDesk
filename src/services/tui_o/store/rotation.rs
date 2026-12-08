@@ -517,24 +517,41 @@ impl OStore {
         Ok(durable::replace(&path, &bytes)?)
     }
 
-    /// The channel's stored cursors, read without opening the channel; an unreadable cursor is an
-    /// error, never an absent one.
+    /// The channel's stored cursors, read without opening the channel: an init source with no
+    /// cursor file yet stands at its delivery start, as opening it would recover it. An unreadable
+    /// cursor is an error, never an absent one.
     pub fn peek_cursors(&self, channel: u64) -> Result<Vec<super::spool::Cursor>, StoreError> {
         let dir = self.channel_dir(channel);
         let Some(_publication) = super::source_refresh::snapshot(&dir)? else {
             return Ok(Vec::new());
         };
-        let dir = dir.join(super::CURSOR_DIR);
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error.into()),
-        };
         let mut cursors = Vec::new();
-        for entry in entries {
-            let entry = entry?.path();
-            if entry.extension().is_some_and(|ext| ext == "json") {
-                cursors.extend(durable::read_json::<super::spool::Cursor>(&entry)?);
+        match std::fs::read_dir(dir.join(super::CURSOR_DIR)) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry?.path();
+                    if entry.extension().is_some_and(|ext| ext == "json") {
+                        cursors.extend(durable::read_json::<super::spool::Cursor>(&entry)?);
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        let init = self.read_init(channel)?;
+        for source in init.map(|init| init.sources).unwrap_or_default() {
+            let key = source_key(&source.source_id);
+            if !cursors
+                .iter()
+                .any(|cursor| source_key(&cursor.source) == key)
+            {
+                cursors.push(super::spool::Cursor {
+                    source: source.source_id,
+                    captured_through: source.delivery_start,
+                    prefix_hash: source.prefix_hash,
+                    retired: false,
+                    transition_cleanup: None,
+                });
             }
         }
         Ok(cursors)
