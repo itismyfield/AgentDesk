@@ -445,23 +445,76 @@ fn hold_resolve_enter_refused_from_real_reserve_clears_paste_settles_reservation
     READY_WAIT_FOR_TESTS.with(|wait| wait.set(None));
 }
 
-/// A6, A7, A7a: an unreadable composer notices once per hold, retries a failed enqueue, and the
-/// later unconfirmed release reuses that row; the watch wakes when the read changes.
+#[test]
+fn claude_hold_releases_unread_after_notice_and_receipt_window() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .with_writer(Mutex::new(log.reopen().unwrap()))
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+    let _subscriber = tracing::subscriber::set_default(subscriber);
+
+    for (nonce, receipt_elapsed) in [("fresh-unread", false), ("expired-unread", true)] {
+        let mut record = hold(nonce, SendOutcome::InFlight, root.path());
+        if !receipt_elapsed {
+            record.recorded_at = now();
+        }
+        write(&record).unwrap();
+        let fake = Fake::on("no composer");
+        fake.failing_notices.set(1);
+        for _ in 0..UNCLEAR_LIMIT {
+            assert_eq!(resolve("hold-session", nonce, &fake), Ok(Verdict::Kept));
+            assert!(fake.notices.borrow().is_empty());
+            assert!(read(nonce).unwrap().is_some());
+        }
+        let Some(Held::V2(pending)) = read(nonce).unwrap() else {
+            panic!("v2 hold")
+        };
+        assert_eq!(pending.unclear_passes, UNCLEAR_LIMIT);
+        assert!(pending.notice_intent_at.is_some() && pending.notice_enqueued_at.is_none());
+
+        let outcome = resolve("hold-session", nonce, &fake);
+        if receipt_elapsed {
+            assert_eq!(outcome, Ok(Verdict::Clear(Some(Disposition::Unconfirmed))));
+            assert_eq!(read(nonce), Ok(None));
+            assert_eq!(
+                resolve("hold-session", nonce, &fake),
+                Ok(Verdict::Clear(None))
+            );
+        } else {
+            assert_eq!(outcome, Ok(Verdict::Kept));
+            let Some(Held::V2(pending)) = read(nonce).unwrap() else {
+                panic!("v2 hold")
+            };
+            assert!(pending.notice_enqueued_at.is_some());
+        }
+        assert_eq!(*fake.notices.borrow(), [record.hold_id]);
+        assert_eq!(fake.keys.get(), 0);
+    }
+
+    let logs = std::fs::read_to_string(log.path()).unwrap();
+    let warnings: Vec<_> = logs
+        .lines()
+        .filter(|line| line.contains("input hold still in flight"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{logs}");
+    assert!(warnings[0].contains("WARN") && warnings[0].contains("expired-unread"));
+}
+
+/// A pre-noticed hold reuses its notice when the composer becomes readable and empty.
 #[test]
 fn hold_resolve_pre_noticed_inflight_then_empty_unconfirmed_once() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    write(&hold("noticed", SendOutcome::InFlight, root.path())).unwrap();
+    let mut record = hold("noticed", SendOutcome::InFlight, root.path());
+    write(&record).unwrap();
     let fake = Fake::on("no composer");
-    fake.failing_notices.set(1);
-    for _ in 0..2 {
-        assert_eq!(resolve("hold-session", "noticed", &fake), Ok(Verdict::Kept));
-    }
-    let mut seen = None;
-    assert_eq!(
-        judge("hold-session", "noticed", &fake, &mut seen),
-        Ok(Verdict::Kept)
-    );
+    assert_eq!(secure_notice(&mut record, &fake), Ok(true));
+    let seen = basis("noticed", fake.capture());
     let screen = std::sync::Arc::new(std::sync::Mutex::new(Some("no composer".to_owned())));
     let shared = screen.clone();
     let mut probe = watch("noticed".into(), seen, move || {
@@ -515,16 +568,16 @@ fn busy_inject_judges_only_its_own_execution_hold() {
     assert_eq!((read("orphan").unwrap(), fake.keys.get()), (before, 0));
 }
 
-/// A composer that recovers while the pass secures its notice row still wakes the watch the
-/// pass leaves, and the wake survives until taken; the next pass releases and the input goes.
+/// A composer that recovers while the pass secures its notice still wakes the watch left by
+/// a pass inside the receipt window, and the wake survives until taken.
 #[test]
 fn hold_resolve_recovery_during_notice_enqueue_wakes_after_registration() {
-    use crate::services::claude::herdr_turn::composer::when_idle;
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let path = root.path().join("turn.jsonl");
-    crate::services::claude_tui::readiness::test_support::pre_source("hold-session", &path);
-    write(&hold("recovered", SendOutcome::InFlight, &path)).unwrap();
+    let mut record = hold("recovered", SendOutcome::InFlight, &path);
+    record.recorded_at = now();
+    write(&record).unwrap();
     let fake = Fake::on("no composer");
     assert_eq!(
         resolve("hold-session", "recovered", &fake),
@@ -552,17 +605,9 @@ fn hold_resolve_recovery_during_notice_enqueue_wakes_after_registration() {
     );
     *screen.lock().unwrap() = Some("no composer".into());
     assert_eq!(probe(), Screen::Ready, "a wake not yet taken is kept");
-    let released = resolve("hold-session", "recovered", &fake);
-    assert_eq!(released, Ok(Verdict::Clear(Some(Disposition::Unconfirmed))));
-    let sends = Cell::new(0);
-    let send = || {
-        sends.set(sends.get() + 1);
-        InputRun::Applied
-    };
-    let next = when_idle("hold-session", &path, || Some(shown("")), None, send);
-    assert_eq!(next, InputRun::Applied);
     assert_eq!(
-        (fake.notices.borrow().len(), fake.keys.get(), sends.get()),
-        (1, 0, 1)
+        resolve("hold-session", "recovered", &fake),
+        Ok(Verdict::Kept)
     );
+    assert_eq!((fake.notices.borrow().len(), fake.keys.get()), (1, 0));
 }

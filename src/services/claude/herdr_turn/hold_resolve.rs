@@ -4,7 +4,7 @@ use super::hold_record::{self, CleanupPhase, Held, HoldRecord, SendOutcome, Unse
 use crate::services::claude_tui::busy_inject::{HeldRead, Screen, held_read};
 use crate::services::claude_tui::readiness::Reservation;
 use crate::services::claude_tui::source_verify::renumbered_file;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -12,6 +12,7 @@ const PASTE_SETTLE: Duration = Duration::from_secs(2);
 /// Longer than a transcript record takes after an Enter; it never decides "undelivered" alone.
 const RECEIPT: Duration = Duration::from_secs(15);
 const SELF_RETRY: Duration = Duration::from_secs(30);
+const IN_FLIGHT_WARN_AFTER: Duration = Duration::from_secs(60);
 const UNCLEAR_LIMIT: u32 = 2;
 
 /// What a resolver pass may touch: the gated pane and this hold's one notice row.
@@ -73,6 +74,8 @@ struct Memory {
     unsynced: HashMap<String, ()>,
     /// v1 holds cannot be rewritten: their passes and notice row live here.
     v1: HashMap<String, (u32, bool)>,
+    /// Long in-flight holds already logged by this process, by hold ID.
+    warned_in_flight: HashSet<String>,
 }
 static MEMORY: LazyLock<Mutex<Memory>> = LazyLock::new(Mutex::default);
 fn memory() -> MutexGuard<'static, Memory> {
@@ -101,11 +104,7 @@ fn since(at: &str) -> Duration {
 /// The windows run from the write's recorded outcome, or from the hold when none was recorded.
 fn windows(record: &HoldRecord) -> (bool, bool) {
     let elapsed = since(record.outcome_at.as_ref().unwrap_or(&record.recorded_at));
-    let enter_may = matches!(
-        record.send_outcome,
-        SendOutcome::InFlight | SendOutcome::EnterSendFailed
-    );
-    (elapsed >= PASTE_SETTLE, !enter_may || elapsed >= RECEIPT)
+    (elapsed >= PASTE_SETTLE, elapsed >= RECEIPT)
 }
 
 /// One pass over execution `nonce`'s hold; the caller holds the composer lock.
@@ -131,9 +130,26 @@ pub(crate) fn judge(
         return Ok(Verdict::Clear(None));
     };
     let capture = ports.capture();
-    *seen = Some(basis_of(&held, capture.as_deref()));
+    let in_flight_age = long_in_flight_age(&held);
+    *seen = Some(basis_of(&held, capture.as_deref(), in_flight_age.is_some()));
     let mine = |record: &HoldRecord| record.logical_key == logical;
-    if matches!(&held, Held::V2(record) if !mine(record)) || !ports.confirmed() {
+    if let Held::V2(record) = &held {
+        if !mine(record) {
+            return Ok(Verdict::Kept);
+        }
+        if let Some(age) = in_flight_age
+            && memory().warned_in_flight.insert(record.hold_id.clone())
+        {
+            tracing::warn!(
+                logical,
+                nonce,
+                hold_id = %record.hold_id,
+                age_secs = age.as_secs(),
+                "herdr turn: input hold still in flight"
+            );
+        }
+    }
+    if !ports.confirmed() {
         return Ok(Verdict::Kept);
     }
     let read = capture.map_or(HeldRead::Unread, |c| held_read(&c));
@@ -145,13 +161,18 @@ pub(crate) fn judge(
     if delivered(&record) {
         return release(record, Disposition::Delivered);
     }
+    let (settled, receipt_elapsed) = windows(&record);
     if read == HeldRead::Unread {
-        return unclear(record, ports);
+        return unclear(record, receipt_elapsed, ports);
     }
-    let (settled, receipt) = windows(&record);
     if !settled {
         return Ok(Verdict::Kept);
     }
+    let receipt = receipt_elapsed
+        || !matches!(
+            record.send_outcome,
+            SendOutcome::InFlight | SendOutcome::EnterSendFailed
+        );
     match read {
         HeldRead::Empty => empty(record, receipt, ports),
         HeldRead::Text(Some(body))
@@ -163,7 +184,7 @@ pub(crate) fn judge(
                 false => Ok(Verdict::Kept),
             }
         }
-        _ => unclear(record, ports),
+        _ => unclear(record, receipt_elapsed, ports),
     }
 }
 
@@ -215,14 +236,20 @@ fn clean(mut record: HoldRecord, body: &str, ports: &dyn Ports) -> Result<Verdic
     Ok(Verdict::Kept)
 }
 
-/// Rules 3 and 9: count the pass; at the limit secure the hold's one notice row.
-fn unclear(mut record: HoldRecord, ports: &dyn Ports) -> Result<Verdict, String> {
-    record.unclear_passes = (record.unclear_passes + 1).min(UNCLEAR_LIMIT);
-    if record.unclear_passes >= UNCLEAR_LIMIT && record.notice_intent_at.is_none() {
-        record.notice_intent_at = Some(now());
+/// Count unclear passes and secure the notice before releasing with unknown delivery.
+fn unclear(
+    mut record: HoldRecord,
+    receipt_elapsed: bool,
+    ports: &dyn Ports,
+) -> Result<Verdict, String> {
+    if record.unclear_passes < UNCLEAR_LIMIT {
+        record.unclear_passes += 1;
+        hold_record::write(&record)?;
     }
-    hold_record::write(&record)?;
-    if record.notice_intent_at.is_some() {
+    if record.unclear_passes >= UNCLEAR_LIMIT {
+        if receipt_elapsed {
+            return unconfirmed(record, ports);
+        }
         secure_notice(&mut record, ports)?;
     }
     Ok(Verdict::Kept)
@@ -285,7 +312,9 @@ fn release(record: HoldRecord, disposition: Disposition) -> Result<Verdict, Stri
     if let Some(reservation) = entrusted.filter(|_| disposition != Disposition::Delivered) {
         reservation.not_sent();
     }
-    unlink(&record.execution_nonce, disposition)
+    let verdict = unlink(&record.execution_nonce, disposition)?;
+    memory().warned_in_flight.remove(&record.hold_id);
+    Ok(verdict)
 }
 
 fn unlink(nonce: &str, disposition: Disposition) -> Result<Verdict, String> {
@@ -363,14 +392,19 @@ pub(crate) struct Basis {
     read: Option<HeldRead>,
     transcript: Option<u64>,
     windows: (bool, bool, bool),
+    long_in_flight: bool,
 }
 
 fn basis(nonce: &str, capture: Option<String>) -> Option<Basis> {
     let held = hold_record::read(nonce).ok()??;
-    Some(basis_of(&held, capture.as_deref()))
+    Some(basis_of(
+        &held,
+        capture.as_deref(),
+        long_in_flight_age(&held).is_some(),
+    ))
 }
 
-fn basis_of(held: &Held, capture: Option<&str>) -> Basis {
+fn basis_of(held: &Held, capture: Option<&str>, long_in_flight: bool) -> Basis {
     let (transcript, windows) = match held {
         Held::V2(record) => {
             let (settled, receipt) = windows(record);
@@ -385,6 +419,17 @@ fn basis_of(held: &Held, capture: Option<&str>) -> Basis {
         read: capture.map(held_read),
         transcript,
         windows,
+        long_in_flight,
+    }
+}
+
+fn long_in_flight_age(held: &Held) -> Option<Duration> {
+    match held {
+        Held::V2(record) if record.send_outcome == SendOutcome::InFlight => {
+            let age = since(&record.recorded_at);
+            (age >= IN_FLIGHT_WARN_AFTER).then_some(age)
+        }
+        _ => None,
     }
 }
 

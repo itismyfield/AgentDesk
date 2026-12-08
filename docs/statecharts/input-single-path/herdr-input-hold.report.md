@@ -353,6 +353,14 @@ stateDiagram-v2
 
 시험 범주 ⑥ TLC. 기존 `HerdrInputHoldRestartInFlightSend` 설정에 이전 부팅의 전달 증거를 추가했다.
 
+## 판독 불가 보류의 해제
+
+`bounded` 정책에서 판독이 불명확한 v2 보류는 두 번째 판정부터 자기 안내 행을 확보한다. receipt 창 15초가 닫히고 안내 확보가 기록되면 `Bump → Settle("unconfirmed") → Unlink`로 예약을 정산하고 보류를 해제한다. 다음 입력은 별도로 입력창을 확인한다.
+
+TLC에서 `Unreadable`, `RestartUnreadable`, `EnqueueFail`의 `HoldEventuallyReleased`, `UnconfirmedNoticed`, `NoticeAtMostOnce`, `NoPasteOverResidue`가 통과했다. 계속 판독할 수 없는 입력창에서는 `LaterInputStarts`의 반례가 남는다. `Fixed`의 기존 규칙도 모두 통과했다.
+
+시험 범주 ⑥ TLC. 기존 세 설정에서 판독 불가, 재시작, 첫 안내 등록 실패 후의 해제 전이를 확인했다.
+
 ## 한계 (설계 6장 A1~A16로 넘김)
 
 - 판독 가능 관문과 무손실 본문 복원의 정확성(A1·A4), 정착·receipt 창 길이(A3. 개정 5부터 창은 시간만 보며 transcript가 창보다 늦게 와도 "미전달"로 잘못 판정하지 않는다), digest 대조(A5), 해제 단위가 이 입력의 예약만 정산하는 것(A1·A2), owner scope 안 감시 등록(A8), `NotDurable` 재시도(A9), 재시작 뒤 `recovery` 울타리(A12), 지움 키와 사람 입력이 같은 순간에 겹치는 경합(A15)과 결과 기록의 원자성(A16)은 가정이며 S1 시험이 증명한다.

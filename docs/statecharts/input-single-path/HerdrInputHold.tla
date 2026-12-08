@@ -23,12 +23,14 @@
 \* the final outcome after InputRun. A crash in between leaves in_flight.
 \* Rev 5: a readable empty composer with no proof either way (rule 7: in_flight or
 \* enter_send_failed) releases as "unconfirmed" after this hold's notice row is secured.
+\* An unclear v2 read can also release as "unconfirmed" after two passes, the
+\* receipt window, and the durable notice. The next input still has to pass its pane gate.
 \* Windows are time only; they do not know whether a transcript record is still coming.
 \* S1 (review 5 P1-1): a hold's one notice row is written once, so its text always says the
 \* hold continues, the original may or may not have gone, and to resend if no reply follows.
 \* Readers: first-input resolve, evidence watch, and the pass after a busy receipt.
 EXTENDS Naturals
-CONSTANTS Policy,    \* "before" (main 934a49997e) | "fixed" (design rev 5)
+CONSTANTS Policy,    \* "before" | "fixed" (design rev 5) | "bounded" (unclear release)
           Scenario,
           Ends,      \* the execution ends while the later input waits (row end/terminate)
           Restart,   \* one dcserver restart: hold records survive, process memory does not
@@ -98,6 +100,7 @@ Init == IF Legacy
                                                !.reserved = TRUE]
 
 Live == h.up /\ ~h.ended
+Resolving == Policy \in {"fixed", "bounded"}
 \* The write holds the composer lock from resolve through the outcome record (A16). Without
 \* it (mutant NoWriteLock) the resolver cannot tell a live write from a dead one, so it
 \* measures the windows from the hold record and may judge while the write still runs.
@@ -281,15 +284,25 @@ Keep(r) == [r EXCEPT !.nxt = IF Mutant = "OpaqueFailure"
 Retry(r) == IF Mutant = "NoSelfRetry" THEN FALSE
             ELSE IF Mutant = "StopOnIntent" THEN ~r.intent
             ELSE ~r.enqueued
-\* Undecidable: count durably; at the limit record the notice intent (RecordIntent).
+\* The receipt window is longer than paste settlement, so both are closed at release.
+UnclearReleaseOK(r) == /\ Policy = "bounded" /\ ~Legacy
+                       /\ r.unclear >= UnclearLimit /\ r.enqueued
+                       /\ r.pasteSettled /\ r.receiptSettled
+Settle(r, disp) == [r EXCEPT !.lock = TRUE,
+                             !.reserved = IF Mutant = "NoSettleReservation" THEN @ ELSE FALSE,
+                             !.disposition = disp,
+                             !.origSubmits = IF Mutant = "ResendNoSettle" THEN @ + 1 ELSE @]
+\* Count unclear reads durably. At the limit, secure the notice even if the window is open.
 Bump(r) == LET u == IF r.unclear < UnclearLimit THEN r.unclear + 1 ELSE r.unclear
                k == [Keep(r) EXCEPT !.unclear = u, !.intent = @ \/ u >= UnclearLimit,
                                     !.noticeWhy = IF @ = "none" /\ u >= UnclearLimit
                                                   THEN "held" ELSE @]
-           IN {[k EXCEPT !.trigger = Retry(k)]}
+           IN IF UnclearReleaseOK(k) THEN {Settle(k, "unconfirmed")}
+              ELSE {[k EXCEPT !.trigger = Retry(k)]}
 Unhold(r) == [r EXCEPT !.hold = FALSE, !.lock = FALSE,
-                       !.releasedOnResidue = @ \/ r.stash
-                                             \/ r.composer \in {"ours", "edited"}]
+                       !.releasedOnResidue = @ \/
+                           (/\ (r.stash \/ r.composer \in {"ours", "edited"})
+                            /\ ~(r.disposition = "unconfirmed" /\ UnclearReleaseOK(r)))]
 \* src/services/claude/herdr_turn/hold_resolve.rs:310,320,339.
 DeliveredSeen == \/ /\ Identity = "digest" /\ Mutant # "IgnoreTranscript"
                     /\ h.transcriptFile \in {"same", "earlierBoot"}
@@ -299,16 +312,12 @@ UnsentOK == Identity = "digest" /\ (h.unsentProof \/ Mutant = "ResendNoSettle"
                                      \/ (Mutant = "InFlightAsRefused" /\ InFlight))
 \* Rule 5b's wait: after a clearing record the receipt window must pass first.
 ClearWaitOK == h.cleanup = "none" \/ h.clearReceipt \/ Mutant = "SkipClearReceipt"
-Settle(disp) == [h EXCEPT !.lock = TRUE,
-                          !.reserved = IF Mutant = "NoSettleReservation" THEN @ ELSE FALSE,
-                          !.disposition = disp,
-                          !.origSubmits = IF Mutant = "ResendNoSettle" THEN @ + 1 ELSE @]
 \* The old rule 3 gate: any non-empty composer (draft_sighting != Settled) is held.
 Gated == Shown(h) = "unread"
          \/ (Mutant = "SightingGate" /\ Shown(h) \in {"ours", "edited", "person"})
 \* An unconfirmed release: this hold's notice row first (intent -> enqueue -> record), then
 \* the release unit. A crash anywhere keeps the hold file and resumes after boot.
-ReleaseUnconfirmed == IF h.enqueued THEN {Settle("unconfirmed")}
+ReleaseUnconfirmed == IF h.enqueued THEN {Settle(h, "unconfirmed")}
                       ELSE {[h EXCEPT !.intent = TRUE, !.trigger = TRUE,
                                       !.noticeWhy = IF @ = "none" THEN "unconfirmed" ELSE @]}
 ExactOurs == Shown(h) = "ours" /\ Identity = "digest" /\ (~EnterMayNow \/ ReceiptOK)
@@ -328,10 +337,10 @@ Choices ==
     \* or our confirmed keys); a clearing-phase empty may be a person's Enter -> unconfirmed.
     [] Shown(h) \in {"empty", "unread"} /\ UnsentOK /\ ClearWaitOK ->
            IF h.cleanup = "clearing" /\ Mutant # "LateTranscriptAfterClearReceipt"
-           THEN ReleaseUnconfirmed ELSE {Settle("undelivered")}
+           THEN ReleaseUnconfirmed ELSE {Settle(h, "undelivered")}
     [] Shown(h) = "empty" /\ UnsentOK -> {Keep(h)}
     \* src/services/claude/herdr_turn/hold_resolve.rs:258
-    [] Shown(h) \in {"empty", "unread"} /\ Identity = "legacy" -> {Settle("unknown")}
+    [] Shown(h) \in {"empty", "unread"} /\ Identity = "legacy" -> {Settle(h, "unknown")}
     [] Shown(h) = "empty" /\ ~ReceiptOK -> {Keep(h)}
     \* Rule 7 secures this hold's notice row before release at src/services/claude/herdr_turn/hold_resolve.rs:250.
     [] Shown(h) = "empty" /\ Identity = "digest" /\ Mutant # "InFlightKeep" ->
@@ -350,7 +359,7 @@ Choices ==
 
 \* The next pass needs the armed watch's wake (or a boot); the pass that armed it has ended.
 \* src/services/claude/herdr_turn/first_input.rs:302 and src/services/claude/herdr_turn/hold_resolve.rs:427.
-Resolve == /\ Policy = "fixed" /\ Live /\ h.hold /\ h.trigger /\ ~h.lock /\ ~Writing(h) /\ ~h.arming
+Resolve == /\ Resolving /\ Live /\ h.hold /\ h.trigger /\ ~h.lock /\ ~Writing(h) /\ ~h.arming
            /\ \E n \in Choices : h' = n
 \* src/services/claude/herdr_turn/hold_resolve.rs:291
 Unlink == /\ h.lock /\ h.up
@@ -358,7 +367,7 @@ Unlink == /\ h.lock /\ h.up
 \* EnqueueNotice: part of a resolver pass; outbox dedupe by key; may fail once. The row's text
 \* is fixed when written: one text for every hold (design), or one per first reason (mutant).
 \* src/services/claude/herdr_turn/hold_resolve.rs:240
-EnqueueNotice == /\ Policy = "fixed" /\ Live /\ h.hold /\ h.trigger /\ h.intent
+EnqueueNotice == /\ Resolving /\ Live /\ h.hold /\ h.trigger /\ h.intent
                  /\ Key(h) \notin h.rows
                  /\ \/ h' = [h EXCEPT !.rows = @ \cup {Key(h)}, !.sentFor[h.holdId] = @ + 1,
                                      !.guided[h.holdId] = Mutant # "HeldOnlyNotice"
@@ -369,7 +378,7 @@ EnqueueNotice == /\ Policy = "fixed" /\ Live /\ h.hold /\ h.trigger /\ h.intent
 \* RecordEnqueued: the row for this hold's key exists (new or returned by dedupe). The next
 \* resolver pass ends the self-retry; a pending evidence wake is kept.
 \* src/services/claude/herdr_turn/hold_resolve.rs:244
-RecordEnqueued == /\ Policy = "fixed" /\ Live /\ h.hold /\ h.intent /\ ~h.enqueued
+RecordEnqueued == /\ Resolving /\ Live /\ h.hold /\ h.intent /\ ~h.enqueued
                   /\ Key(h) \in h.rows
                   /\ h' = [h EXCEPT !.enqueued = TRUE]
 

@@ -8,6 +8,30 @@ fn boxed(body: &str, footer: &str) -> String {
     )
 }
 
+#[cfg(unix)]
+#[test]
+fn claude_hold_reads_a_whole_unicode_status_row() {
+    let update = include_str!("../../../../tests/fixtures/tui_input/claude-busy-statusline.ansi");
+    assert_eq!(
+        screen::read(update).stash,
+        screen::Stash::AbsentInRecognizedLayout
+    );
+    assert_eq!(screen::held_read(update), screen::HeldRead::Empty);
+
+    let field = boxed("❯ ", "  ⏵⏵ bypass permissions on (shift+tab to cycle)");
+    let status = format!("{}🚀 更新…", " ".repeat(36));
+    let capture = format!("{status}{field}");
+    assert_eq!(screen::held_read(&capture), screen::HeldRead::Empty);
+    for row in [
+        status.trim_start(),
+        &status[..status.len() - '…'.len_utf8()],
+    ] {
+        let capture = format!("{row}{field}");
+        assert_eq!(screen::read(&capture).stash, screen::Stash::Unknown);
+        assert_eq!(screen::held_read(&capture), screen::HeldRead::Unread);
+    }
+}
+
 #[test]
 fn measured_interrupt_footers_share_the_existing_layout_reader() {
     let streaming = include_str!("../../../../tests/fixtures/tui_input/claude-2.1.311-c2-busy.txt");

@@ -4,6 +4,7 @@
 mod paste_footer;
 
 use crate::services::tmux_common::claude_footer::{self, BYPASS_FOOTER as FOOTER};
+use unicode_width::UnicodeWidthStr;
 
 /// Draft chips whose payload is not measured to survive a stash round trip.
 const UNMEASURED_CHIPS: [&str; 3] = [
@@ -228,10 +229,8 @@ pub(super) fn held_read(capture: &str) -> HeldRead {
             let width = box_bounds(&rows).map_or(0, |(prompt, _)| {
                 rows[prompt - 1].plain.trim_end().chars().count()
             });
-            let short = |line: &String| {
-                line.as_str() == line.trim_end()
-                    && unicode_width::UnicodeWidthStr::width(line.as_str()) + 4 < width
-            };
+            let short =
+                |line: &String| line.as_str() == line.trim_end() && line.width() + 4 < width;
             HeldRead::Text(lines.iter().all(short).then(|| lines.join("\n")))
         }
     }
@@ -353,11 +352,7 @@ fn stash(status: &str, width: usize) -> Stash {
     }
     // A right-aligned row drawn whole: padding on the left, its last cell two columns from the edge.
     let drawn = status.trim_end();
-    // Measured on Claude Code 2.1.309: this effort row uses a one-cell `◉`.
-    let measured_effort = drawn.trim() == "◉ xhigh · /effort";
-    let whole = drawn.starts_with(' ')
-        && (measured_effort || drawn.chars().all(|c| c.is_ascii() || c == '\u{b7}'))
-        && drawn.chars().count() + 2 == width;
+    let whole = drawn.starts_with(' ') && drawn.width() + 2 == width;
     if whole {
         Stash::AbsentInRecognizedLayout
     } else {
