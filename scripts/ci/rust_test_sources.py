@@ -986,6 +986,12 @@ def wait_allowlist(repo_root):
     return _wait_allow_entries().read_tree(repo_root)
 
 
+def parse_wait_allowlist(contents):
+    """(rows in order, problems) of the legacy list text alone; the list merge driver reads it this way."""
+    entries, problems = _wait_allow_entries().parse([(WAIT_ALLOWLIST, contents, False)])
+    return list(entries), problems
+
+
 def _wait_allow_entries():
     try:
         import wait_allow_entries

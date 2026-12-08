@@ -49,8 +49,7 @@ one that would break (change detector, tautology) is not written.
     blocking `Drop`, thread-local destructor or runtime teardown past the cap
     needs its own release. A bare `.join()`/`.recv()` in test code fails
     `scripts/ci/rust_test_sources.py check`; the allowlist
-    `scripts/ci/test_wait_allowlist.txt` plus one file per row in
-    `scripts/ci/test_wait_allowlist.d/` only shrinks (new rows fail against the
+    `scripts/ci/test_wait_allowlist.txt` only shrinks (new rows fail against the
     PR base).
 14. Extend a module's existing test module or `*_tests.rs` file with new cases.
 15. Share mock and fixture structs through the module's existing test support.

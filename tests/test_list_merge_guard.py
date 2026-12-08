@@ -43,7 +43,7 @@ def install_guard(repo):
     scripts = repo.root / "scripts/ci"
     scripts.mkdir(exist_ok=True, parents=True)
     for name in ("list_merge_guard.py", "list_merge.py", "statecharts_tlc.py", "rust_test_sources.py",
-                 "source_guard_rows.py", "nextest_removal.py", "merge_candidate.py"):
+                 "source_guard_rows.py", "nextest_removal.py", "merge_candidate.py", "wait_allow_entries.py"):
         source = ROOT / "scripts/ci" / name
         if source.exists():
             shutil.copyfile(source, scripts / name)
