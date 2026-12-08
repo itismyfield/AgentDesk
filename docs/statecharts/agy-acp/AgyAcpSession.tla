@@ -95,6 +95,13 @@ vars == <<running, proc, attached, stored, nextGen, clearedGen, loading, st, sen
           modelPhase, lateModel, modelReq, confirmedBy, pendingModel, modelReplies, childInc,
           childWrites>>
 
+\* The turn path's variables: the model write state stays out of its fairness subscripts.
+coreVars == <<running, proc, attached, stored, nextGen, clearedGen, loading, st, sentCount, turnOf,
+              open, done, outcome, posts, refusedIn, cancelReq, cancelSent, zombie, wrongDone,
+              badSend, served, steerFailed, noticed, orphan, clearedSent, settlerView, receiptHas,
+              merged, forceReq, forceAsked, intentDue, recorded, curExit, oldExits, crashLeft,
+              dieLeft, stopLeft, clearLeft, refuseLeft, steerFailLeft, forceLeft, cfgOn, pathAcp,
+              reloadLeft, switched>>
 modelVars == <<modelPhase, lateModel, modelReq, confirmedBy, pendingModel, modelReplies,
                childInc, childWrites>>
 NoReq == [id |-> 0, inc |-> 0]
@@ -514,12 +521,12 @@ Next == SendPrompt \/ (CoreNext /\ UNCHANGED modelVars)
 \* agy itself is not assumed to answer (no fairness on AgyResponds or SteerErrored): only
 \* AgentDesk's own steps, the watchdog included, are fair.
 Fairness ==
-    /\ WF_vars(Spawn) /\ WF_vars(NewSession) /\ WF_vars(Reattach) /\ WF_vars(LoadAnswered)
-    /\ WF_vars(SendPrompt) /\ WF_vars(SendCancel) /\ WF_vars(WatchdogKill)
-    /\ WF_vars(ZombieResponse) /\ WF_vars(Boot) /\ WF_vars(CloseAfterTurn)
-    /\ WF_vars(SweepOrphan) /\ WF_vars(SendTerminate) /\ WF_vars(ForceIntent)
-    /\ WF_vars(PrintTurn)
-    /\ \A i \in Inputs : WF_vars(Settle(i))
+    /\ WF_coreVars(Spawn) /\ WF_coreVars(NewSession) /\ WF_coreVars(Reattach) /\ WF_coreVars(LoadAnswered)
+    /\ WF_coreVars(SendPrompt) /\ WF_coreVars(SendCancel) /\ WF_coreVars(WatchdogKill)
+    /\ WF_coreVars(ZombieResponse) /\ WF_coreVars(Boot) /\ WF_coreVars(CloseAfterTurn)
+    /\ WF_coreVars(SweepOrphan) /\ WF_coreVars(SendTerminate) /\ WF_coreVars(ForceIntent)
+    /\ WF_coreVars(PrintTurn)
+    /\ \A i \in Inputs : WF_coreVars(Settle(i))
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 

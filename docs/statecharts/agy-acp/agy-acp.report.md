@@ -4,7 +4,7 @@
 
 Code reference: `5021d25794` (origin/main). The ACP client does not exist yet, so this is a design model. Its counterexamples are checked against the design and against the T3 Code reference behaviour. They are not replayed against current Rust code. The output side (spool → writer → Discord receipt) stays the contract of [WriterAdoption AgySpec](../tui-o-writer/agy-adoption.report.md); in this model it is one receipt-guarded `Settle` step.
 
-Design: [`docs/design/i8339/agy-acp.design.md`](../../design/i8339/agy-acp.design.md). Model SHA256 `125d61229698ee9df626257a11883fa746aa1b4844b9ede162f7fbecc785ceec`. The slice 1 code coordinate of each transition is in [Transitions and code](#transitions-and-code).
+Design: [`docs/design/i8339/agy-acp.design.md`](../../design/i8339/agy-acp.design.md). Model SHA256 `e765958e18db7f46e3ef23e27486779944c5c3820b86d9243232ee770be1bc29`. The slice 1 code coordinate of each transition is in [Transitions and code](#transitions-and-code).
 
 ## Scope
 
@@ -180,6 +180,8 @@ Written against the S3 lane code on `ff261f6c0d` with this change. `ModelSpec` c
 | ModelStaleWitness | Write, cancel, new child, new write with the same id, then the first child's reply arrives | 175 (stopped at the violation) | `NoStaleModelReply` |
 
 The ModelNoFence counterexample: on one child input 1's write is refused, input 2 writes, input 1's earlier successful reply confirms input 2 and its prompt goes out. The witness trace: `RequestModel` (child 1, id 1), `CancelModel`, `ModelSpawn`, `NewSession`, `RequestModel` (child 2, id 1), then the child 1 reply is discarded.
+
+The turn `Spec` keeps its fairness on `coreVars`, the variables it had before this section, so its liveness runs leave the model write state out. All 23 agy-acp configs passed `scripts/ci/statecharts_tlc.py --base origin/main --timeout 1500`; Design, DesignLoad and PerTurn need more than the default 300 s on a 3-job local run.
 
 Code: `Actor::select_model`, `Actor::answered` (`Step::SetModel`), `Actor::reject`, `Actor::cancel` and `Actor::stop_child` in `src/services/agy_acp/actor.rs`; `ModelOptions::selection` and `ModelOptions::applied` in `src/services/agy_acp/model.rs`. Rust tests in `src/services/agy_acp/lifecycle_tests.rs`: `acp_model_selection_precedes_prompt`, `a_model_reply_that_did_not_apply_the_model_sends_no_prompt`, `a_refused_model_keeps_the_resident_session_for_the_next_turn`, `an_earlier_childs_model_reply_never_answers_the_next_childs_write`.
 
