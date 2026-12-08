@@ -994,20 +994,34 @@ async fn a_prelaunch_writer_halts_on_an_old_source_the_log_never_bound() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (f, _hosts, _, _) = prelaunched(CH, |_, _| None, |_, _, _| ()).await;
     assert_prelaunch_init(&f, 0, &[]);
-    let unbound = f.file(
-        "unbound.jsonl",
-        &closed_reply(SESSION, "u", "unbound answer"),
-    );
-    let unbound = source_id_for(SESSION, &unbound).unwrap();
+    const GONE: &str = "90e00000-0000-4000-8000-000000008657";
+    let unbound = f.file("unbound.jsonl", &closed_reply(GONE, "u", "unbound answer"));
     let new = f.file("new.jsonl", &prompted());
-    let new = source_id_for(SESSION, &new).unwrap();
-    let root = f.root().to_owned();
-    f.binds.append(
-        &root,
-        "launch",
-        Some(unbound),
-        p5::BindingTarget::Source(new),
-        p5::BindingCause::Startup,
+    let hook = p5::HookSignal::from_payload_for_test(
+        "session_start",
+        &serde_json::json!({ "source": "startup" }),
+    );
+    let proposal = p5::Proposal {
+        channel_id: CH,
+        provider: "claude",
+        tmux_session: &f.binds.tmux,
+        session_id: Some(SESSION),
+        path: new.to_str().unwrap(),
+        replaced: Some((unbound.to_str().unwrap(), Some(GONE))),
+        cause: p5::CauseSource::Hook(hook.cause_for_test()),
+        hook: Some(&hook),
+    };
+    assert_eq!(
+        p5::record_source(&proposal).unwrap(),
+        p5::Committed::Appended
+    );
+    let log = f.io.bindings(CH, ShadowProvider::Claude);
+    let event = log.binding_events_since(CH, 0).unwrap().pop().unwrap();
+    let names = matches!(&event.record, BindingRecord::Bound { old: Some(old), .. }
+        if old.path == unbound);
+    assert!(
+        names,
+        "the launch's bind names the replaced file as old: {event:?}"
     );
     tokio::time::sleep(std::time::Duration::from_secs(6)).await;
     polls(3).await;
