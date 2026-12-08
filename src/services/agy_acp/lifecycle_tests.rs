@@ -45,6 +45,7 @@ while IFS= read -r line; do
     group|gcancel) sleep 1000 & echo $! > "$log.grandchild"; held=$id ;;
     perm) held=$id; send '{"jsonrpc":"2.0","id":"p","method":"session/request_permission","params":{"options":[{"optionId":"always","kind":"allow_always"},{"optionId":"once","kind":"allow_once"}]}}' ;;
     empty) stop $id end_turn ;;
+    refusal) chunk hello; stop $id refusal ;;
     long) i=0; while [ $i -lt 30 ]; do chunk "line $i of a long answer\\n"; i=$((i+1)); done; stop $id end_turn ;;
     *) chunk hello; stop $id end_turn ;;
     esac ;;
@@ -158,6 +159,24 @@ fn run(
     system: Option<&str>,
     cancel: Option<&CancelToken>,
 ) -> (Result<(), String>, Vec<String>) {
+    let (result, messages) = run_messages(handle, launch, shared, system, cancel);
+    (
+        result,
+        messages
+            .iter()
+            .map(|message| format!("{message:?}"))
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+fn run_messages(
+    handle: &Handle,
+    launch: Launch,
+    shared: Option<&str>,
+    system: Option<&str>,
+    cancel: Option<&CancelToken>,
+) -> (Result<(), String>, Vec<StreamMessage>) {
     let (sender, rx) = channel();
     let (events, _) = channel();
     let request = TurnRequest {
@@ -176,12 +195,7 @@ fn run(
         conversation: None,
     };
     let result = turn::drive(handle, request, outputs);
-    (
-        result,
-        rx.try_iter()
-            .map(|message| format!("{message:?}"))
-            .collect(),
-    )
+    (result, rx.try_iter().collect())
 }
 
 #[cfg(test)]
@@ -287,6 +301,33 @@ fn fake_agent_turns_map_to_the_runner_message_shapes() {
     assert!(
         log(dir, "perm").contains(r#""optionId":"once""#),
         "allow_once is chosen"
+    );
+}
+
+#[test]
+fn refusal_after_text_ends_with_one_account_quota_error() {
+    use crate::services::agent_recovery::detector::has_account_quota_marker;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (result, messages) = run_messages(
+        &actor::spawn(None, QUICK),
+        fake_launch(dir.path(), "refusal"),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(result, Ok(()));
+    let [
+        StreamMessage::Text { content },
+        StreamMessage::Error { message, .. },
+    ] = messages.as_slice()
+    else {
+        panic!("expected text and one error, got {messages:?}");
+    };
+    assert_eq!(content, "hello");
+    assert!(
+        has_account_quota_marker(&message.to_lowercase()),
+        "{message}"
     );
 }
 
