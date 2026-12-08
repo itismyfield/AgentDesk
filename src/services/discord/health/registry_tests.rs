@@ -599,6 +599,21 @@ mod subagent_card_regressions {
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(calls[1].contains("/messages/871491") && calls[1].contains("완료"));
         assert!(calls[2].starts_with("POST") && calls[2].contains("진행 중"));
+        let running = mock.requests_for(channel);
+        let late = task_notification(
+            "2026-12-05T14:08:03.500Z",
+            "late-native",
+            json!({"kind": "task-notification", "producer": "session-task"}),
+            "<status>completed</status><summary>Agent \"Scout\" finished</summary>",
+        );
+        writeln!(parent, "{late}").unwrap();
+        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+        assert_eq!(
+            mock.requests_for(channel),
+            running,
+            "late native notice edited the resumed card"
+        );
+
         notice(
             &mut parent,
             "second-completion",
@@ -607,9 +622,11 @@ mod subagent_card_regressions {
             "failed",
         );
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.successful_requests_for(channel);
-        assert_eq!(calls.len(), 4, "{calls:?}");
-        assert!(calls[3].contains("/messages/871492") && calls[3].contains("실패"));
+        let calls = mock.requests_for(channel);
+        assert_eq!(calls.len(), running.len() + 1, "{calls:?}");
+        let edit = calls.last().unwrap();
+        assert!(edit.starts_with("PATCH") && edit.contains("/messages/871492"));
+        assert!(edit.contains("실패"));
     }
 
     fn notice(file: &mut tempfile::NamedTempFile, uuid: &str, tool: &str, at: &str, status: &str) {
@@ -667,16 +684,7 @@ mod subagent_card_regressions {
 
             let tools = if rollout_first { 5 } else { 3 };
             let finished_at = if rollout_first { FINAL } else { RESUME };
-            let current = if rollout_first {
-                completion("resumed-completion", "resumed", finished_at, tools)
-            } else {
-                task_notification(
-                    finished_at,
-                    "resumed-completion",
-                    json!({"kind": "task-notification", "producer": "session-task"}),
-                    "<status>completed</status><summary>Agent \"Scout\" finished</summary><usage><tool_uses>3</tool_uses></usage>",
-                )
-            };
+            let current = completion("resumed-completion", "resumed", finished_at, tools);
             writeln!(parent, "{current}").unwrap();
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
             let calls = mock.successful_requests_for(channel);
