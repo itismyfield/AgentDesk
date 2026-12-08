@@ -2,7 +2,6 @@ use super::*;
 use crate::services::discord::outbound::{
     completed_turn_ledger, o_delivery_evidence::tests::Fixture,
 };
-use crate::services::discord::recovery_engine::o_settlement_tests::{arm_takeover, reset_takeover};
 
 #[tokio::test]
 async fn i7441b_custody_o_capture_initial_and_late_takeover_uses_original_input() {
@@ -54,12 +53,8 @@ async fn i7441b_custody_o_capture_initial_and_late_takeover_uses_original_input(
         })
         .await;
         assert!(matches!(outcome, Outcome::Deferred { .. }));
-        if late {
-            arm_takeover(
-                f.row.channel_id,
-                crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-            );
-        }
+        let _takeover =
+            late.then(|| crate::services::tui_o::cutover::test_override::force_channels(&selected));
         let n = crate::services::discord::terminal_delivery_custody::drain_for_test(
             |mut payload, checkpoint| {
                 let gateway = crate::services::discord::gateway::DiscordGateway::new(
@@ -95,6 +90,5 @@ async fn i7441b_custody_o_capture_initial_and_late_takeover_uses_original_input(
             .turn_nonce,
             b.turn_nonce
         );
-        reset_takeover();
     }
 }

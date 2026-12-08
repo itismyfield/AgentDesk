@@ -151,18 +151,24 @@ impl InflightTurnState {
         if self.channel_id != destination {
             return BodyClaim::new(destination, None);
         }
-        let session = self.tmux_session_name.as_deref();
-        let kind = if self.runtime_kind_unknown_on_disk {
+        BodyClaim::new(destination, self.body_runtime_kind())
+            .for_turn(self.turn_nonce.as_deref())
+            .for_source(self.output_path.as_deref())
+            .for_tmux_session(self.tmux_session_name.as_deref())
+    }
+
+    pub(in crate::services::discord) fn body_runtime_kind(&self) -> Option<RuntimeHandoffKind> {
+        if self.runtime_kind_unknown_on_disk {
             None
         } else {
             self.runtime_kind.or_else(|| {
-                claude_thread::restored_kind(destination, session, self.session_id.as_deref())
+                claude_thread::restored_kind(
+                    self.channel_id,
+                    self.tmux_session_name.as_deref(),
+                    self.session_id.as_deref(),
+                )
             })
-        };
-        BodyClaim::new(destination, kind)
-            .for_turn(self.turn_nonce.as_deref())
-            .for_source(self.output_path.as_deref())
-            .for_tmux_session(session)
+        }
     }
 }
 

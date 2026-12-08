@@ -97,8 +97,8 @@ class BodyProbeManifestTests(unittest.TestCase):
         source = (ROOT / "src/services/legacy_body_census/manifest.rs").read_text()
         expected = int(re.search(r"EXPECTED_PROBE_ROWS: usize = ([0-9]+);", source)[1])
         census_total = sum(count for path, census in CENSUS.CENSUS.items()
-                           if census[1] == "CUT_D" or census[1].startswith("COV:")
-                           or path in ("footer_view_reconciler/mod.rs", "turn_bridge/headless_delivery.rs")
+                           if census[1] in {"CUT_D", "KEEP_36"} or census[1].startswith("COV:")
+                           or path == "footer_view_reconciler/mod.rs"
                            for count in CENSUS.EXPECTED_PRIMITIVES[path].values())
         self.assertEqual(expected, census_total)
 

@@ -371,7 +371,7 @@ CENSUS: dict[str, tuple[str, ...]] = {
         "turn_bridge/terminal_controller_cutover/o_body.rs",
     ),
     "turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs": ("W11", "CUT_D"),
-    "turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs": ("W13", "CUT_D"),
+    "turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs": ("W13", "KEEP_36"),
     "turn_bridge/terminal_outcome_delivery/recovery_retry.rs": ("W18", "KEEP_NONBODY"),
     "turn_bridge/two_message_panel.rs": ("1-B-panel", "KEEP_NONBODY"),
     "turn_presence/supervisor.rs": ("1-D-notice", "KEEP_NONBODY"),
@@ -1226,8 +1226,8 @@ def body_probe_snapshot(root: Path, evidence=None, identity=None) -> dict:
         expected = Counter({
             (PRIMITIVE_ROOT + path, primitive): count
             for path, census in CENSUS.items()
-            if census[1] == "CUT_D" or census[1].startswith("COV:")
-            or path in ("footer_view_reconciler/mod.rs", "turn_bridge/headless_delivery.rs")
+            if census[1] in {"CUT_D", "KEEP_36"} or census[1].startswith("COV:")
+            or path == "footer_view_reconciler/mod.rs"
             for primitive, count in EXPECTED_PRIMITIVES[path].items()
         })
         require(measured == expected)

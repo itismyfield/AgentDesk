@@ -1,11 +1,14 @@
-//! Durable custody for a detached episode; retries only POST new messages.
+//! Durable custody and settlement for a detached episode.
 
 use super::*;
+use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
+use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::discord::shared_state::health_ports::ChannelRuntimeLookup;
 use crate::services::discord::{
     inflight::{CodexRange, InflightTurnIdentity, RelayOwnerKind, load_inflight_state_read_only},
     outbound::{self, delivery_record as dr},
 };
+use crate::services::tui_o::cutover::{BodySend, BodySite, IdentityError, claim_then_send_at};
 
 /// Settle a receipt or preserve detached output before any publish-only phase.
 pub(super) async fn prepare_receipt_disposition(
@@ -450,10 +453,17 @@ pub(super) async fn resume_with_gateway(
     let provider = ProviderKind::from_str(&snapshot.provider).ok_or("unknown custody provider")?;
     let channel = ChannelId::new(snapshot.channel_id);
     let owner_channel = ChannelId::new(snapshot.watcher_owner_channel_id);
-    use crate::services::discord::outbound::body_census::BodyOffer;
-    // Old custody stores rendered notices and answers in the same optional field.
-    let mut census_offer = if snapshot.full_response.trim().is_empty()
-        && snapshot.delivery_body.is_some()
+    let kind = snapshot.local.body_runtime_kind();
+    let retire_tui_body = matches!(kind, Some(ClaudeTui | CodexTui));
+    let claim = snapshot.local.tui_body_claim(snapshot.channel_id);
+    let mut o_owns_body = match claim.peek_o_owns_tui_output_for_channel() {
+        Ok(true) => true,
+        Ok(false) if kind.is_some() => false,
+        Err(IdentityError::UnselectedTui) if retire_tui_body => false,
+        _ => return Ok(false),
+    };
+    // Older snapshots store rendered notices and answers in the same field.
+    let mut offer = if snapshot.full_response.trim().is_empty() && snapshot.delivery_body.is_some()
     {
         BodyOffer::Unknown
     } else {
@@ -463,7 +473,8 @@ pub(super) async fn resume_with_gateway(
                 .is_empty(),
         )
     };
-    if snapshot.delivery_body.is_none()
+    if !retire_tui_body
+        && snapshot.delivery_body.is_none()
         && snapshot.full_response.trim().is_empty()
         && let Some(notice) = snapshot.empty_recovery_notice.as_deref()
     {
@@ -479,7 +490,7 @@ pub(super) async fn resume_with_gateway(
                 inflight_state: &snapshot.local,
                 full_response: &snapshot.full_response,
             })?;
-        census_offer = BodyOffer::recovered(!recovered.trim().is_empty());
+        offer = BodyOffer::recovered(!recovered.trim().is_empty());
         snapshot.delivery_body = Some(terminal_delivery_response_after_offset(
             &recovered,
             0,
@@ -494,7 +505,7 @@ pub(super) async fn resume_with_gateway(
         )
     });
     let chunks = crate::services::discord::formatting::split_message(&content);
-    if chunks.is_empty() || content.trim().is_empty() {
+    if !retire_tui_body && (chunks.is_empty() || content.trim().is_empty()) {
         return Err("custody has no independently publishable terminal body".into());
     }
     if snapshot.delivery_receipts.len() > chunks.len()
@@ -520,25 +531,12 @@ pub(super) async fn resume_with_gateway(
             full_response: &snapshot.full_response,
         })
     };
-    // O posts this destination's TUI body: settle the custody without posting or recording it.
-    // A held destination identity keeps the custody for a later retry.
-    let claim = snapshot.local.tui_body_claim(snapshot.channel_id);
-    let Ok(o_owns_body) = claim.peek_o_owns_tui_output_for_channel() else {
-        return Ok(false);
-    };
-    #[cfg(unix)]
-    if o_owns_body {
-        super::super::super::outbound::completed_turn_ledger::o_pending::capture(
-            &provider,
-            &snapshot.local,
-        )
-        .await;
-    }
-    let mut delivered = o_owns_body
-        || snapshot.delivery_receipts.len() == chunks.len()
-        || decision() == rowless_receipt::TerminalReceiptDisposition::AlreadyDelivered;
     let mut held_lease = None;
-    if !delivered {
+    if !retire_tui_body
+        && !o_owns_body
+        && snapshot.delivery_receipts.len() != chunks.len()
+        && decision() != rowless_receipt::TerminalReceiptDisposition::AlreadyDelivered
+    {
         // Reuse the row's existing owner contract. A foreign row is never A's
         // owner; the shared lease still protects a concurrent live publisher.
         if load_inflight_state_read_only(&provider, snapshot.local.channel_id).is_some_and(|row| {
@@ -560,22 +558,19 @@ pub(super) async fn resume_with_gateway(
         }
         // Recheck after acquiring; an actor may have completed just before this
         // lease became available. NoRange remains the existing honest exemption.
-        delivered = decision() == rowless_receipt::TerminalReceiptDisposition::AlreadyDelivered;
-        // Only the post itself claims the channel, after every skip above.
-        if !delivered {
-            // Reuse the ordinary chunk formatter and gateway. Persist each
-            // acknowledged prefix before another await, while the SAME source
-            // lease and custody file lock remain held across the whole loop.
-            let census = crate::services::discord::outbound::body_census::BodySource::from_state(
-                &snapshot.local,
-            );
+        if decision() != rowless_receipt::TerminalReceiptDisposition::AlreadyDelivered {
+            // Checkpoint every ACK under the same source lease and custody lock.
+            let census = BodySource::from_state(&snapshot.local);
             let (snap, chunks) = (&mut *snapshot, &chunks);
             let post = move || async move {
                 for chunk in chunks.iter().skip(snap.delivery_receipts.len()) {
-                    let id = crate::services::discord::outbound::body_census::BodySource::inherited()
-                        .observe(crate::services::tui_o::cutover::BodySite::BridgeForeignTerminal,
-                            crate::services::discord::outbound::body_census::BodyOffer::Recovered,
-                            TurnGateway::send_message(gateway, channel, chunk)).await?;
+                    let id = BodySource::inherited()
+                        .observe(
+                            BodySite::BridgeForeignTerminal,
+                            BodyOffer::Recovered,
+                            TurnGateway::send_message(gateway, channel, chunk),
+                        )
+                        .await?;
                     if super::super::headless_delivery::is_synthetic_headless_message_id(id) {
                         return Err("terminal POST returned no real Discord receipt".into());
                     }
@@ -585,38 +580,28 @@ pub(super) async fn resume_with_gateway(
                 }
                 Ok::<(), String>(())
             };
-            #[cfg(all(any(test, feature = "test-support"), unix))]
-            crate::services::discord::recovery_engine::completion_delivery::before_claim();
+            let site = BodySite::BridgeForeignTerminal;
             match census
-                .observe(
-                    crate::services::tui_o::cutover::BodySite::BridgeForeignTerminal,
-                    census_offer,
-                    crate::services::tui_o::cutover::claim_then_send_at(
-                        crate::services::tui_o::cutover::BodySite::BridgeForeignTerminal,
-                        Some(claim),
-                        post,
-                    ),
-                )
+                .observe(site, offer, claim_then_send_at(site, Some(claim), post))
                 .await
             {
-                Ok(crate::services::tui_o::cutover::BodySend::Sent(posted)) => posted?,
-                // O took the channel since the peek: settle the custody as O's.
-                Ok(crate::services::tui_o::cutover::BodySend::OwnedByO) => {
-                    #[cfg(unix)]
-                    super::super::super::outbound::completed_turn_ledger::o_pending::capture(
-                        &provider,
-                        &snapshot.local,
-                    )
-                    .await;
-                }
+                Ok(BodySend::Sent(posted)) => posted?,
+                Ok(BodySend::OwnedByO) => o_owns_body = true,
                 Err(_) => return Ok(false),
             }
         }
-        // Custody never advances a read cursor, clears the foreign row or
-        // adopts its anchor. Drop releases only this held lease.
         held_lease = Some(lease);
     }
+    #[cfg(unix)]
+    if o_owns_body {
+        super::super::super::outbound::completed_turn_ledger::o_pending::capture(
+            &provider,
+            &snapshot.local,
+        )
+        .await;
+    }
     if !o_owns_body
+        && snapshot.delivery_receipts.len() == chunks.len()
         && let Some(admitted) = snapshot.admitted.as_ref()
         && let Some(message_id) = snapshot.delivery_receipts.last()
         && admitted.identity.matches_state(&snapshot.local)
