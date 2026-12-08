@@ -55,8 +55,9 @@ impl Hosting {
     }
 }
 
-/// The spawn marker of a live Claude pane this node hosts under the key's name.
-async fn tmux_nonce(identity: &SessionIdentity) -> Result<String, &'static str> {
+/// The spawn marker of a live Claude pane this node hosts under the key's name, proven only when
+/// its launch context names that pane for `channel` under this server's runtime root.
+async fn tmux_nonce(identity: &SessionIdentity, channel: u64) -> Result<String, &'static str> {
     if identity.provider_from_key.as_deref() != Some(ProviderKind::Claude.as_str())
         || identity.host != crate::services::platform::session_host_label()
     {
@@ -70,7 +71,9 @@ async fn tmux_nonce(identity: &SessionIdentity) -> Result<String, &'static str> 
             return Err(TMUX_NONCE_UNPROVEN);
         }
         match observe_spawn_nonce_marker(&tmux) {
-            SpawnNonceMarker::Known(nonce) => Ok(nonce),
+            SpawnNonceMarker::Known(nonce) if launch_names(&tmux, &nonce, channel).is_ok() => {
+                Ok(nonce)
+            }
             _ => Err(TMUX_NONCE_UNPROVEN),
         }
     })
@@ -99,7 +102,7 @@ pub(crate) async fn target(shared: &SharedData, channel: u64) -> Result<Target, 
             (record.execution_nonce, node)
         }
         Hosting::Tmux(identity) => (
-            tmux_nonce(&identity).await?,
+            tmux_nonce(&identity, channel).await?,
             crate::services::platform::session_host_label(),
         ),
     };
@@ -124,7 +127,7 @@ pub(crate) async fn resolve_context(
             (record.owner.logical_key, record.owner.discord_token_hash)
         }
         Hosting::Tmux(identity) => {
-            tmux_nonce(&identity).await?;
+            tmux_nonce(&identity, target.channel).await?;
             let token = identity.token_hash.unwrap_or_default();
             (identity.tmux_name, token)
         }
@@ -193,18 +196,24 @@ fn owned_here(record: &HostedExecution, target: &Target) -> Result<(), String> {
 /// The launch context and the pane's spawn marker still name the target's execution, launched
 /// for its channel under this server's runtime root.
 fn launched(tmux: &str, target: &Target) -> Result<(), String> {
-    let context = execution_context(ProviderKind::Claude.as_str(), &target.nonce)?;
-    let root = crate::config::runtime_root().map(|root| root.display().to_string());
-    if context.tmux_session != tmux
-        || context.channel_id != Some(target.channel)
-        || root.as_deref() != Some(&context.owner_runtime_root)
-    {
-        return Err("the launch context names another execution".into());
-    }
+    launch_names(tmux, &target.nonce, target.channel)?;
     match observe_spawn_nonce_marker(tmux) {
         SpawnNonceMarker::Known(nonce) if nonce == target.nonce => Ok(()),
         _ => Err("the pane's spawn marker names another execution".into()),
     }
+}
+
+/// The launch context of `nonce` names `tmux` for `channel` under this server's runtime root.
+fn launch_names(tmux: &str, nonce: &str, channel: u64) -> Result<(), String> {
+    let context = execution_context(ProviderKind::Claude.as_str(), nonce)?;
+    let root = crate::config::runtime_root().map(|root| root.display().to_string());
+    if context.tmux_session != tmux
+        || context.channel_id != Some(channel)
+        || root.as_deref() != Some(&context.owner_runtime_root)
+    {
+        return Err("the launch context names another execution".into());
+    }
+    Ok(())
 }
 
 pub(crate) mod automatic;
