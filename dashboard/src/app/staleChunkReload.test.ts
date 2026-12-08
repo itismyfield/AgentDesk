@@ -3,7 +3,7 @@ import { act, createElement, Suspense, type ComponentType } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RouteErrorBoundary } from "./RouteErrorBoundary";
-import { MAX_ATTEMPTS, installStaleChunkReload, lazyRoute } from "./staleChunkReload";
+import { MAX_ATTEMPTS, RETRY_MS, installStaleChunkReload, lazyRoute } from "./staleChunkReload";
 
 const indexHtml = (entry: string) => `<!doctype html><html><head><script type="module" crossorigin src="/assets/${entry}"></script></head></html>`;
 
@@ -70,7 +70,7 @@ async function showRoute(...loads: (() => Promise<{ default: ComponentType }>)[]
     step(() => root.render(createElement(RouteErrorBoundary, { resetKey: `/${index}`, isKo: false, onGoHome() {} }, routes[index])));
   await open(0);
   const retry = () => step(() => container.querySelector<HTMLButtonElement>('[data-testid="route-error-retry"]')!.click());
-  return { container, retry, open };
+  return { container, retry, open, unmount: () => act(async () => root.unmount()) };
 }
 
 describe("installStaleChunkReload", () => {
@@ -257,4 +257,35 @@ describe("installStaleChunkReload", () => {
       expect(page.reload).toHaveBeenCalledTimes(reloads as number);
     },
   );
+
+  it("chunks of one route failing while its check runs share that check's attempts", async () => {
+    serve("missing");
+    const page = openPage("index-a.js");
+    page.openMissingRoute();
+    await vi.advanceTimersByTimeAsync(RETRY_MS * 3);
+    page.openMissingRoute();
+    await vi.runAllTimersAsync();
+    expect(page.fetch).toHaveBeenCalledTimes(MAX_ATTEMPTS);
+  });
+
+  it("a chunk failure landing after the route boundary unmounts does not reload the screen shown instead", async () => {
+    serve(...Array<string>(MAX_ATTEMPTS - 1).fill("offline"), "held");
+    const page = openPage("index-a.js");
+    page.failStylesheet();
+    let failAudit = () => {};
+    const audit = () => new Promise<never>((_, reject) => (failAudit = () => void page.missingChunk().catch(reject)));
+    const view = await showRoute(page.missingChunk, audit);
+    await view.open(1);
+    await view.unmount();
+    failAudit();
+    serve("index-b.js");
+    page.release();
+    await vi.runAllTimersAsync();
+    expect(page.fetch).toHaveBeenCalledTimes(MAX_ATTEMPTS);
+    expect(page.reload).not.toHaveBeenCalled();
+
+    // Signed in again: the next route fails over the network, after the boundary mounted.
+    await showRoute(() => Promise.resolve().then(page.missingChunk));
+    expect(page.reload).toHaveBeenCalledTimes(1);
+  });
 });

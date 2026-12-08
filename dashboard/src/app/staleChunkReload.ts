@@ -23,30 +23,39 @@ async function servedEntry(win: Window): Promise<string | null> {
   }
 }
 
-/** The page the checks act on, whether one of its stylesheets failed, the check now running and the one asked after. */
+/**
+ * The page the checks act on, whether one of its stylesheets failed, the check now running and the one asked after.
+ * `suspended` once no route boundary is mounted (e.g. signed out): nothing may reload the screen shown instead.
+ */
 interface Page {
   win: Window;
   styleFailed: boolean;
+  suspended: boolean;
   check: Check | null;
   followUp: Check | null;
 }
 interface Check {
   sameBuild: boolean;
+  visit: number;
 }
 let installed: Page | null = null;
+let mountedBoundaries = 0;
+// Bumped when the user leaves a route; a failure on the same visit belongs to the check already running.
+let routeVisit = 0;
 
 /**
  * Reload only when the server now serves a different build than this page runs, so a chunk that is really missing
  * (or a network blip) leaves the error on screen instead of reloading. Keep asking while index.html can't be read.
  * The stored target allows one reload per build; this build reloads only for a user's "Try again" (`sameBuild`).
  */
-async function reloadIfRedeployed(win: Window, check: Check): Promise<boolean> {
+async function reloadIfRedeployed(page: Page, check: Check): Promise<boolean> {
+  const { win } = page;
   let latest = await servedEntry(win);
   for (let attempt = 1; !latest && attempt < MAX_ATTEMPTS; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
     latest = await servedEntry(win);
   }
-  if (!latest) return false;
+  if (!latest || page.suspended) return false;
   if (latest === entryUrl(win.document, win.location.href)) {
     if (check.sameBuild) win.location.reload();
     return check.sameBuild;
@@ -62,14 +71,19 @@ async function reloadIfRedeployed(win: Window, check: Check): Promise<boolean> {
  * it runs gets one full check of its own if that one ends without reloading.
  */
 function startCheck(page: Page, sameBuild: boolean): void {
+  if (page.suspended) return;
   if (page.check) {
-    page.check.sameBuild ||= sameBuild;
-    page.followUp = sameBuild ? { sameBuild } : (page.followUp ?? { sameBuild });
+    if (sameBuild) {
+      page.check.sameBuild = true;
+      page.followUp = { sameBuild, visit: routeVisit };
+    } else if (page.check.visit !== routeVisit) {
+      page.followUp ??= { sameBuild, visit: routeVisit };
+    }
     return;
   }
-  const check = { sameBuild };
+  const check = { sameBuild, visit: routeVisit };
   page.check = check;
-  void reloadIfRedeployed(page.win, check)
+  void reloadIfRedeployed(page, check)
     .catch(() => false)
     .then((reloaded) => {
       const next = page.followUp;
@@ -85,7 +99,7 @@ function startCheck(page: Page, sameBuild: boolean): void {
  * until the reload picks up the new build.
  */
 export function installStaleChunkReload(win: Window = window): void {
-  const page: Page = { win, styleFailed: false, check: null, followUp: null };
+  const page: Page = { win, styleFailed: false, suspended: false, check: null, followUp: null };
   installed = page;
   const markStyleFailure = (event: Event) => {
     if (event.target instanceof Element && event.target.matches('link[rel="stylesheet"]')) page.styleFailed = true;
@@ -97,8 +111,6 @@ export function installStaleChunkReload(win: Window = window): void {
 const failedRoutes = new Set<() => void>();
 // Set from a "Try again" click until the boundary has rendered the route again, so only that import may reload.
 let retrying = false;
-// Bumped when the user leaves a failed route, which revokes the reload its retried import was allowed.
-let routeVisit = 0;
 
 /**
  * React.lazy keeps a rejected import for good, so a lazy route swaps in a fresh one when the user retries. Browsers
@@ -148,4 +160,15 @@ export function cancelRouteRetry(): void {
   if (!installed) return;
   installed.followUp = null;
   if (installed.check) installed.check.sameBuild = false;
+}
+
+export function enterRouteBoundary(): void {
+  mountedBoundaries += 1;
+  if (installed) installed.suspended = false;
+}
+
+export function leaveRouteBoundary(): void {
+  cancelRouteRetry();
+  mountedBoundaries = Math.max(0, mountedBoundaries - 1);
+  if (installed && mountedBoundaries === 0) installed.suspended = true;
 }
