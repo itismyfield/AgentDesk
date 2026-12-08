@@ -633,10 +633,17 @@ fn new_launch_renderer(rig: &IntakeRig, label: &str) -> std::path::PathBuf {
     for file in ["before", "after", "empty", "stashed", "own", "mode"] {
         fs::copy(rig.renderer.join(file), target.join(file)).unwrap();
     }
+    fs::write(target.join("native-uuid"), uuid::Uuid::new_v4().to_string()).unwrap();
     let launch = format!(
-        "#!/bin/sh\nexec python3 '{}' '{}'\n",
-        root.join("idle-renderer.py").display(),
-        target.display()
+        "#!/bin/sh\n\
+         while [ \"$#\" -gt 1 ] && [ \"$1\" != --session-id ]; do shift; done\n\
+         [ \"$1\" = --session-id ] || exit 1\n\
+         printf '%s' \"$2\" > '{target}/native-sid'\n\
+         printf '%s/%s.jsonl' '{project}' \"$2\" > '{target}/record-path'\n\
+         exec python3 '{script}' '{target}'\n",
+        target = target.display(),
+        project = rig.transcript.parent().unwrap().display(),
+        script = root.join("idle-renderer.py").display(),
     );
     fs::write(root.join("claude-fixture"), launch).unwrap();
     target
