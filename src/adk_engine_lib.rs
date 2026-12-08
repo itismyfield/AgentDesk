@@ -404,6 +404,7 @@ mod ke_engine_test_host {
         struct MailboxRuntime {
             http: Arc<Http>,
             claude: ChannelMailboxRegistry,
+            codex: ChannelMailboxRegistry,
             antigravity: ChannelMailboxRegistry,
             reservations: AtomicU64,
         }
@@ -434,6 +435,7 @@ mod ke_engine_test_host {
                     let registry = match start.owner_provider {
                         ProviderKind::Antigravity => &self.antigravity,
                         ProviderKind::Claude => &self.claude,
+                        ProviderKind::Codex => &self.codex,
                         provider => panic!("unexpected mailbox provider {provider:?}"),
                     };
                     assert!(
@@ -543,6 +545,7 @@ mod ke_engine_test_host {
                         .build(),
                 ),
                 claude: ChannelMailboxRegistry::default(),
+                codex: ChannelMailboxRegistry::default(),
                 antigravity: ChannelMailboxRegistry::default(),
                 reservations: AtomicU64::new(0),
             });
@@ -675,6 +678,7 @@ mod ke_engine_test_host {
                         .build(),
                 ),
                 claude: ChannelMailboxRegistry::default(),
+                codex: ChannelMailboxRegistry::default(),
                 antigravity: ChannelMailboxRegistry::default(),
                 reservations: AtomicU64::new(0),
             });
@@ -737,6 +741,97 @@ mod ke_engine_test_host {
                 assert!(runtime.antigravity.peek(channel).is_none());
             }
             assert_eq!(writes.load(Relaxed), 0, "no replacement thread was created");
+            server.abort();
+            pool.close().await;
+            db.drop().await;
+        }
+
+        /// Boot sync records one parent for Claude and Codex in both the legacy columns and
+        /// `provider_channels`; a Codex routine's saved thread under it starts on Codex.
+        #[tokio::test(flavor = "current_thread")]
+        async fn a_parent_shared_by_providers_starts_the_chosen_one_pg() {
+            use axum::{Json, Router, http::StatusCode, routing::get};
+
+            let _root = crate::config::TestRuntimeRootGuard::new();
+            let (db, pool, store) =
+                setup(&[("pc", "claude", None, Some("7280"), Some("7280"))]).await;
+            sqlx::query(
+                "UPDATE agents SET provider_channels = '{\"claude\":\"7280\",\"codex\":\"7280\"}' WHERE id = 'pc'",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            let writes = Arc::new(AtomicU64::new(0));
+            let posts = writes.clone();
+            let app = Router::new()
+                .route("/api/v10/channels/{thread}", get(|axum::extract::Path(thread): axum::extract::Path<String>| async move {
+                    Json(json!({"id": thread, "type": 11, "guild_id": "1", "parent_id": "7280",
+                        "name": "routine", "thread_metadata": {"archived": false, "auto_archive_duration": 1440,
+                        "archive_timestamp": "2026-12-08T00:00:00Z", "locked": false}}))
+                }))
+                .fallback(move || async move {
+                    posts.fetch_add(1, Relaxed);
+                    StatusCode::BAD_REQUEST
+                });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let runtime = Arc::new(MailboxRuntime {
+                http: Arc::new(
+                    HttpBuilder::new("test-token")
+                        .proxy(format!("http://{address}"))
+                        .ratelimiter_disabled(true)
+                        .build(),
+                ),
+                claude: ChannelMailboxRegistry::default(),
+                codex: ChannelMailboxRegistry::default(),
+                antigravity: ChannelMailboxRegistry::default(),
+                reservations: AtomicU64::new(0),
+            });
+            let pool = Arc::new(pool);
+            let executor = RoutineAgentExecutor::new(
+                pool.clone(),
+                Some(runtime.clone()),
+                RoutineAgentPorts {
+                    bot_http: Some(runtime.clone()),
+                    failure_admission: runtime.clone(),
+                    owner_input: None,
+                    process: None,
+                    session_controller: RoutineSessionController::new(
+                        pool.clone(),
+                        runtime.clone(),
+                    ),
+                },
+                60,
+            )
+            .with_headless_fresh_agents(true);
+
+            let id = attach(&store, "pc", "fresh", choice("codex", None)).await;
+            store
+                .patch_routine(
+                    &id,
+                    RoutinePatch {
+                        discord_thread_id: Some(Some("7281".into())),
+                        ..RoutinePatch::default()
+                    },
+                )
+                .await
+                .unwrap()
+                .unwrap();
+
+            let outcome = start(&executor, &store, &id).await;
+            assert_eq!(outcome.status, "running", "{outcome:?}");
+            let run = store.list_runs(&id, 1).await.unwrap().pop().unwrap();
+            let result = run.result_json.unwrap();
+            assert_eq!(result["provider"], "codex");
+            assert_eq!(result["parent_channel_id"], "7280");
+            let thread = ChannelId::new(7281);
+            let admitted = runtime.codex.peek(thread).unwrap().snapshot().await;
+            assert!(admitted.active_user_message_id.is_some());
+            assert!(runtime.claude.peek(thread).is_none());
+            assert_eq!(runtime.reservations.load(Relaxed), 1);
+            assert_eq!(writes.load(Relaxed), 0);
             server.abort();
             pool.close().await;
             db.drop().await;
