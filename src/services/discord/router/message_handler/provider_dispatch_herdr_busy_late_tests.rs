@@ -414,11 +414,21 @@ fn an_idle_herdr_front_waits_for_queue_eligible_turn_completion_pg() {
             &intake.shared,
             TurnCompletionEvent::queue_eligible(channel, Some(MESSAGE - 1)),
         );
-        let drained = next_handoff_pass(&mut passes).await;
+        observed.processed(1, LIMIT).await;
         cancel_backstop_test_support::set_owner_wake_for_tests(channel, previous);
-        assert_eq!(drained, Some(Ok(())));
-        assert!(path.exists());
-        assert_eq!(heads.lock().unwrap().len(), 2);
+        crate::test_support::wait::poll_within(
+            async || {
+                if heads.lock().unwrap().len() == 2 && path.exists() {
+                    Ok(())
+                } else {
+                    Err("the first drain has not pasted and pressed Enter")
+                }
+            },
+            LIMIT,
+            "the completion event starts the waiting front",
+        )
+        .await
+        .unwrap();
     });
 }
 

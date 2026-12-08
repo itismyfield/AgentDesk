@@ -272,7 +272,9 @@ async fn executed_native_cleanup_retries_without_a_new_stamp() {
     assert_eq!(saved().outcome.unwrap().disposition, Disposition::Executed);
     assert_eq!(shared.mailbox(channel).has_active_turn().await, Ok(false));
     let port = native_supply::port(channel.get(), shared, capture.bindings.clone());
-    port.inner.retry().await;
+    for _ in 0..3 {
+        port.inner.retry().await;
+    }
     assert!(!saved().cleanup_complete && events.try_recv().is_err());
 
     // Repair only the lock path. The registry, receipt, mailbox and inflight row stay put.
