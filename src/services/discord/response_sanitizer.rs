@@ -3,6 +3,16 @@
 #[path = "subagent_notification_card.rs"]
 pub mod subagent_notification_card;
 
+pub(in crate::services) fn starts_with_xmlish_tag(text: &str, tag: &str) -> bool {
+    let Some(rest) = text.strip_prefix('<') else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix(tag) else {
+        return false;
+    };
+    rest.starts_with('>') || rest.chars().next().is_some_and(char::is_whitespace)
+}
+
 const TUI_IDLE_RESPONSE_CHROME_PREFIXES: &[&str] = &[
     "No response requested.",
     "Continue from where you left off.",
@@ -229,6 +239,17 @@ fn trim_blank_edges(lines: Vec<String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notification_tags_require_a_start_boundary() {
+        let tag = "task-notification";
+        assert!(starts_with_xmlish_tag("<task-notification>", tag));
+        assert!(starts_with_xmlish_tag("<task-notification id='1'>", tag));
+        assert!(starts_with_xmlish_tag("<task-notification\u{2003}>", tag));
+        assert!(!starts_with_xmlish_tag("<task-notification-extra>", tag));
+        assert!(!starts_with_xmlish_tag("<task-notification", tag));
+        assert!(!starts_with_xmlish_tag("See <task-notification>", tag));
+    }
 
     #[test]
     fn strips_legacy_agent_performance_echo_from_existing_sessions() {
