@@ -2373,28 +2373,39 @@ impl RestoredOutput {
             } else {
                 (read(tx.clone()), Vec::new())
             };
+            let recheck = match &result {
+                Ok(ReadOutputResult::SessionDied { .. }) => true,
+                Ok(ReadOutputResult::Completed { .. }) => deferred,
+                _ => false,
+            };
+            let liveness = recheck.then(|| retry_liveness(&observe));
+            // The reader consumed these frames. Forward them before resuming at
+            // the committed offset or sending the confirmed-death retry marker.
+            for frame in held {
+                let _ = tx.send(frame);
+            }
             let handoff = match result {
                 Ok(ReadOutputResult::SessionDied { offset: stopped }) => {
                     offset = stopped;
-                    match retry_liveness(&observe) {
-                        SessionLiveness::Alive => Some(stopped),
-                        SessionLiveness::Missing => {
+                    match liveness {
+                        Some(SessionLiveness::Alive) => Some(stopped),
+                        Some(SessionLiveness::Missing) => {
                             let _ = tx.send(StreamMessage::Done {
                                 result: "__session_died_retry__".to_string(),
                                 session_id: self.session_id,
                             });
                             return;
                         }
-                        SessionLiveness::Unknown | SessionLiveness::ProbeFailed => {
+                        _ => {
                             deferred = true;
                             std::thread::sleep(recovery_retry_backoff(3));
                             continue;
                         }
                     }
                 }
-                Ok(ReadOutputResult::Completed { offset }) => (!deferred
-                    || retry_liveness(&observe) == SessionLiveness::Alive)
-                    .then_some(offset),
+                Ok(ReadOutputResult::Completed { offset }) => {
+                    (!deferred || liveness == Some(SessionLiveness::Alive)).then_some(offset)
+                }
                 Ok(ReadOutputResult::Cancelled { offset }) => (!deferred).then_some(offset),
                 Err(message) => {
                     let _ = tx.send(StreamMessage::Error {
@@ -2406,9 +2417,6 @@ impl RestoredOutput {
                     return;
                 }
             };
-            for frame in held {
-                let _ = tx.send(frame);
-            }
             break handoff;
         };
         if let Some(offset) = handoff_offset {
