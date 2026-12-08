@@ -149,6 +149,43 @@ class InventoryTrackingContractTest(unittest.TestCase):
             self.assertEqual(architecture.read_text(encoding="utf-8"), original)
             self.assertFalse((root / "docs").exists())
 
+    def test_top_level_inventory_refresh_keeps_architecture_stable(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            architecture = root / "ARCHITECTURE.md"
+            _write(root, "ARCHITECTURE.md", "# Architecture\n\n"
+                   "<!-- BEGIN GENERATED: SRC TREE -->\n<!-- END GENERATED: SRC TREE -->\n"
+                   "<!-- BEGIN GENERATED: TOP LEVEL MODULE MAP -->\n"
+                   "<!-- END GENERATED: TOP LEVEL MODULE MAP -->\n")
+            _write(root, "src/alpha.rs", "pub struct Alpha;\n")
+            purposes = {"alpha.rs": "Owns Alpha."}
+            stderr = io.StringIO()
+            stdout = io.StringIO()
+            with (
+                patch.multiple(GEN, REPO_ROOT=root, SRC_ROOT=root / "src",
+                               ARCHITECTURE_DOC=architecture, GENERATED_DOCS_DIR=root / "docs/generated",
+                               GIANT_FILE_REGISTRY_DOC=root / "docs/generated/giants.md",
+                               TOP_LEVEL_MODULE_PURPOSES=purposes),
+                patch.object(GEN, "collect_modules", return_value=[]),
+                patch.object(GEN, "build_giant_registrations", return_value=[]),
+                patch.object(GEN, "generated_route_inventory", return_value="Routes\n"),
+                patch.object(GEN, "collect_workers", return_value=[]),
+                patch.object(sys, "argv", [str(SCRIPT_PATH), "--review-docs-only"]),
+                redirect_stderr(stderr), redirect_stdout(stdout),
+            ):
+                self.assertEqual(GEN.main(), 0)
+                original = architecture.read_bytes()
+                _write(root, "src/beta.rs", "pub struct Beta;\n")
+                self.assertEqual(GEN.main(), 2)
+                self.assertIn("missing descriptions for beta.rs", stderr.getvalue())
+                purposes["beta.rs"] = "Owns Beta."
+                self.assertEqual(GEN.main(), 0)
+                self.assertEqual(architecture.read_bytes(), original)
+                with patch.object(sys, "argv", [str(SCRIPT_PATH), "--top-level-map"]):
+                    self.assertEqual(GEN.main(), 0)
+
+            self.assertIn("| `src/beta.rs` | Owns Beta. |", stdout.getvalue())
+
     def test_independent_module_branches_rebase_without_snapshot_conflict(self) -> None:
         """Exercise the #4724 failure mode with two real branches and a rebase.
 
