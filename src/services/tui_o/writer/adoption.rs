@@ -499,6 +499,8 @@ pub enum At {
     Cursor,
     /// At the source's end, with Legacy's cursor bound on it at or before that end.
     End,
+    /// As `End` for a session `!clear` ended and cleaned, whose last turn may never close.
+    Cleared,
 }
 
 /// Pins every source the channel's `events` bind; the current one starts at Legacy's cursor, after
@@ -579,7 +581,7 @@ fn pin_at_mode(
     let start = match (at, cursor) {
         (At::Cursor, Some(offset)) => offset,
         (At::Cursor, None) => len_of(&current.path).map_err(Refused::retry)?,
-        (At::End, cursor) => {
+        (At::End | At::Cleared, cursor) => {
             let end = len_of(&current.path).map_err(Refused::retry)?;
             if cursor.is_some_and(|offset| offset > end) {
                 return Err(waiting(format!("Legacy's cursor is past {end}")));
@@ -615,7 +617,7 @@ fn pin_at_mode(
         };
         return Err(Refused::new(hold, detail));
     }
-    if turns.open {
+    if turns.open && at != At::Cleared {
         return Err(open());
     }
     if late && turns.undelivered.is_some() {

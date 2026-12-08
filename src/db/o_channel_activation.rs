@@ -62,7 +62,7 @@ pub async fn activation_rows(
     })
 }
 
-/// A prelaunch read skips an input row no worker or owner claimed yet: it is held, never run.
+/// A prelaunch read skips an input row for this instance no worker or owner claimed yet: it is held.
 async fn read_activation_rows(
     connection: &mut PgConnection,
     channel_id: &str,
@@ -73,10 +73,11 @@ async fn read_activation_rows(
         "SELECT COUNT(*) FROM intake_outbox
           WHERE channel_id = $1 AND status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})
             AND NOT ($2::boolean AND status = 'pending' AND claim_owner IS NULL
-                     AND owner_instance_id IS NULL)"
+                     AND owner_instance_id IS NULL AND target_instance_id = $3)"
     )))
     .bind(channel_id)
     .bind(prelaunch)
+    .bind(local_instance)
     .fetch_one(&mut *connection)
     .await?;
     let foreign_sessions: i64 = sqlx::query_scalar(

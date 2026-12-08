@@ -376,9 +376,14 @@ async fn prelaunch_once<I: HostIo>(
     gate: &OwnershipGate,
 ) -> Result<bool, String> {
     let legacy = io.legacy();
-    let pinned = match adoption::holds_output(log, channel) {
-        true => Some(legacy_settled(&legacy, log, channel).await?),
-        false => None,
+    let events = log.binding_events_since(channel, 0);
+    let events = events.map_err(|error| format!("binding log: {error}"))?;
+    let judged = events.last().map_or(0, |event| event.seq);
+    // A pending bind may still name output: only a log binding no source starts O with none.
+    let pinned = match logged(&events) {
+        Ok(_) => Some(legacy_settled(&legacy, events, channel).await?),
+        Err(refused) if refused.hold == adoption::Hold::Binding => return Err(refused.to_string()),
+        Err(_) => None,
     };
     let expected = gate.current();
     let fenced = io.prelaunch_fence(channel, provider).await?;
@@ -390,7 +395,11 @@ async fn prelaunch_once<I: HostIo>(
     let recheck = |pinned: &adoption::Snapshot| pinned.recheck(&*legacy, log, channel);
     let settled = || {
         let sources = pinned.as_ref().map(recheck).transpose()?;
-        Ok((sources.unwrap_or_default(), settled_prefix(log, channel)?))
+        let floor = settled_prefix(log, channel)?;
+        let moved = || format!("the binding log moved past seq {judged}");
+        (floor == judged)
+            .then(|| (sources.unwrap_or_default(), floor))
+            .ok_or_else(moved)
     };
     let activate =
         || activation::activate_prelaunch(store, channel, facts, local, candidate, settled);
@@ -407,17 +416,16 @@ async fn prelaunch_once<I: HostIo>(
 }
 
 /// The log's sources pinned off the runtime's threads where Legacy delivered them, refused while a
-/// turn is open or its frontier stops short of its cursor; a cleared session's at their ends.
-async fn legacy_settled<B: BindingEvents>(
+/// turn is open or its frontier stops short of its cursor; a cleared session's at its end.
+async fn legacy_settled(
     legacy: &Arc<dyn adoption::LegacyView>,
-    log: &B,
+    events: Vec<BindingEvent>,
     channel: u64,
 ) -> Result<adoption::Snapshot, String> {
-    let events = log.binding_events_since(channel, 0);
-    let events = renumbered::first_named(events.map_err(|error| format!("binding log: {error}"))?);
+    let events = renumbered::first_named(events);
     let legacy = Arc::clone(legacy);
     let pinned = tokio::task::spawn_blocking(move || match cleared(&*legacy, &events, channel) {
-        true => adoption::pin_at(&*legacy, &events, channel, adoption::At::End),
+        true => adoption::pin_at(&*legacy, &events, channel, adoption::At::Cleared),
         false => adoption::pin_late(&*legacy, &events, channel),
     });
     let pinned = pinned.await.map_err(|error| format!("pin task: {error}"))?;

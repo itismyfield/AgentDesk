@@ -679,15 +679,10 @@ impl<B: BindingEvents> Sources<B> {
         }
     }
 
-    /// A predecessor a prelaunch init settled: unread, bound at least once and only at or below
-    /// its binding floor, and not `new`'s file, so no successor drain waits on it.
+    /// A predecessor a prelaunch init settled: unread, bound at least once and only at or below the
+    /// init's own floor, which later checkpoints never raise, and not `new`'s file.
     fn prelaunch_predecessor(&self, store: &ChannelStore, old: &SourceId, new: &SourceId) -> bool {
-        let init = store.init();
-        let checkpoint = store
-            .binding_checkpoint()
-            .ok()
-            .filter(|_| init.initial_binding_seq.is_some());
-        let Some(floor) = checkpoint.and_then(|checkpoint| init.binding_floor(checkpoint)) else {
+        let Some(floor) = store.init().binding_floor(None) else {
             return false;
         };
         let log = self.bindings.binding_events_since(self.channel, 0);

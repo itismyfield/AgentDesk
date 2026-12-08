@@ -135,7 +135,8 @@ fn held_with(
                     .filter(|&&channel| snapshot.kind(channel).is_none())
                     .copied(),
             );
-            let reserved = |&&channel: &&u64| prelaunch_in(snapshot, channel);
+            let reserved =
+                |&&channel: &&u64| provider == "claude" && prelaunch_in(snapshot, channel);
             channels.extend(snapshot.channels().iter().filter(reserved).copied());
         }
     });
@@ -165,7 +166,7 @@ fn route_parsed_with(
         )),
         Some(channel) => match super::owned_kind(channel) {
             Some(kind) => judge(provider, channel, kind),
-            None if prelaunch_reserved(channel) => writer_unready(channel),
+            None if provider == "claude" && prelaunch_reserved(channel) => writer_unready(channel),
             None if super::test_override::with_channels(|snapshot| {
                 snapshot
                     .is_some_and(|s| s.channels().contains(&channel) && s.kind(channel).is_none())
@@ -201,10 +202,11 @@ fn prelaunch_in(snapshot: &super::BootChannels, channel: u64) -> bool {
     });
     reserved
         && snapshot.child(channel).is_none()
-        && snapshot.kind(channel) == Some(RuntimeHandoffKind::ClaudeTui)
         && snapshot.hosts_output(channel)
         && matches!(snapshot.site(), super::Site::Home)
-        && crate::services::herdr_launch::tui_launch_host(channel).launch_awaits_o_writer()
+        && (snapshot.kind(channel)).is_some_and(|kind| {
+            crate::services::herdr_launch::launch_awaits_o_writer(channel, kind)
+        })
 }
 
 fn judge_with(

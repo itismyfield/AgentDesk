@@ -94,15 +94,10 @@ pub(crate) fn herdr_canary(channel: u64) -> bool {
     channel == crate::services::codex_tui::canary::CANARY_CHANNEL && configured(channel)
 }
 
-/// The host a TUI launch for `channel` runs on, whose behavior callers read from it.
-pub fn tui_launch_host(
-    channel: u64,
-) -> &'static dyn crate::services::session_host::InteractiveSessionHost {
-    let kind = match configured(channel) {
-        true => HostKind::Herdr,
-        false => HostKind::Tmux,
-    };
-    crate::services::session_host::host_for(kind)
+/// Whether a TUI launch of `kind` for `channel` waits for its ready O writer: a Herdr Claude one,
+/// so that writer's init must come before the launch.
+pub fn launch_awaits_o_writer(channel: u64, kind: RuntimeHandoffKind) -> bool {
+    kind == RuntimeHandoffKind::ClaudeTui && configured(channel)
 }
 
 /// Read from the boot `session_hosts` section, never from the live config.
