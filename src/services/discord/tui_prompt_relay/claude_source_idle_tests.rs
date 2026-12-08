@@ -222,6 +222,126 @@ async fn polls() {
 }
 
 #[test]
+fn idle_keeps_source_and_queued_original_without_reposting_legacy_partial() {
+    use crate::services::discord::{
+        inflight::{self, RelayOwnerKind},
+        queue_io::input_owner::admission::{self, Admission, AdmissionState, AdmissionTicket},
+        queue_persistence_context,
+        recovery_engine::extract_response_from_output_pub,
+        shared_state::test_rest,
+        tui_prompt_relay::synthetic_start::build_tui_direct_synthetic_inflight_state,
+    };
+    use crate::services::turn_orchestrator::{PendingQueueItem, queued_head::v2_queue};
+
+    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
+    let _dedupe = dedupe::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    dedupe::reset_state_for_tests();
+    let _bindings = BindingRoot::at(root.path());
+    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let pane = Pane::new(root.path(), 7_572);
+            let tmux = FakeTmux::install(&pane.tmux);
+            tmux.set_fixture_screen("Ready for input (type message + Enter)\n");
+            let provider = ProviderKind::Claude;
+            assert!(
+                crate::services::provider::tmux_session_fallback_ready_for_input(
+                    &pane.tmux,
+                    &provider,
+                    Some(RuntimeHandoffKind::ClaudeTui),
+                )
+                .is_some_and(crate::services::pane_readiness::FallbackPaneReadiness::is_ready)
+            );
+            let anchor = MessageId::new(10_572);
+            let mut lease = dedupe::ExternalInputRelayLease::unassigned(Some(pane.channel.get()));
+            lease.turn_id = Some("dormant-legacy-partial".into());
+            lease.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
+            let mut row = build_tui_direct_synthetic_inflight_state(
+                provider.clone(),
+                pane.channel,
+                MessageId::new(9_572),
+                Some(anchor),
+                "earlier input",
+                &pane.tmux,
+                Some(&pane.path),
+                0,
+                &lease,
+                RelayOwnerKind::None,
+            );
+            row.turn_nonce = Some("dormant-legacy-nonce".into());
+            row.turn_start_offset = Some(0);
+            row.last_offset = std::fs::metadata(&pane.path).unwrap().len();
+            row.full_response = extract_response_from_output_pub(&pane.path.to_string_lossy(), 0);
+            assert!(
+                row.full_response.contains("A_BODY") && !row.requires_pinned_terminal_recovery()
+            );
+            inflight::save_inflight_state(&row).unwrap();
+
+            let persistence = queue_persistence_context(&pane.shared, &provider, pane.channel);
+            let (queue_path, _) = v2_queue(&persistence, pane.channel).unwrap();
+            let mailbox = pane.shared.mailbox(pane.channel);
+            mailbox
+                .v2_ensure_channel(&persistence, pane.channel)
+                .await
+                .unwrap();
+            let original: PendingQueueItem = serde_json::from_value(serde_json::json!({
+                "author_id": 7, "message_id": 11_572, "channel_id": pane.channel.get(),
+                "source_message_ids": [11_572], "queued_generation": 1, "text": "next original",
+            }))
+            .unwrap();
+            let ticket = AdmissionTicket::new();
+            assert_eq!(
+                admission::admit(&mailbox, &original, ticket.clone()).await,
+                Admission::Accepted(ticket.clone())
+            );
+            let queue_before = std::fs::read(&queue_path).unwrap();
+            let (requests, _http) = test_rest::recording_mock(20_572, pane.channel.get()).await;
+
+            pane.idle().await;
+
+            let writes: Vec<_> = requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(method, _)| matches!(method.as_str(), "PATCH" | "POST"))
+                .cloned()
+                .collect();
+            assert!(
+                writes.is_empty(),
+                "legacy partial made Discord requests: {writes:?}"
+            );
+            let source = source_id_for(&pane.a, &pane.path).unwrap();
+            let events = binding_events::binding_events_since(pane.channel.get(), 0).unwrap();
+            assert_eq!(
+                events.last().unwrap().new,
+                binding_events::BindingTarget::Source(source)
+            );
+            let retained =
+                inflight::load_inflight_state_read_only(&provider, pane.channel.get()).unwrap();
+            assert_eq!(retained.full_response, row.full_response);
+            assert!(!retained.terminal_delivery_completed());
+            assert_eq!(std::fs::read(queue_path).unwrap(), queue_before);
+            let restarted = crate::services::discord::make_shared_data_for_tests();
+            let restored = restarted.mailbox(pane.channel);
+            assert!(
+                restored
+                    .v2_adopt_kept_file(&persistence, pane.channel)
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(
+                admission::status(&restored, &ticket).await.unwrap(),
+                AdmissionState::Committed
+            );
+            dedupe::reset_state_for_tests();
+        });
+}
+
+#[test]
 fn inflight_idle_discovers_a_growing_replacement_and_keeps_its_boundary_pending() {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
