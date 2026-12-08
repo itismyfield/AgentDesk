@@ -292,6 +292,34 @@ p.write_text(json.dumps(data)+'\\n')
         # Each check deletes the file from the worktree; HEAD still has it, so later checks must keep failing.
         for pr_head in (False, False, True):
             self.assertEqual(self.run_regen(expected=1, check=True, pr_head=pr_head)["status"], "DRIFT")
+        # An empty file kept in HEAD is drift too, not equal to the absent one.
+        self.write(entry, "")
+        self.git("add", entry)
+        self.git("commit", "--amend", "-m", "merge that keeps an empty dropped row file")
+        self.assertEqual(self.run_regen(expected=1, check=True)["status"], "DRIFT")
+
+    def test_a_pending_merge_that_already_removed_an_entry_file_regenerates_twice(self) -> None:
+        listed, entry = "scripts/ci/test_wait_allowlist.txt", "scripts/ci/test_wait_allowlist.d/src__a.rs.txt"
+        self.write(listed, "src/b.rs\n")
+        self.write(entry, "src/a.rs\n")
+        self.run_regen()
+        self.git("add", ".")
+        self.git("commit", "-m", "canonical base with a moved row")
+        self.git("branch", "theirs")
+        self.git("switch", "-c", "ours")
+        self.write("docs/architecture/layers.md", "ours layers\n")
+        self.git("commit", "-am", "unrelated")
+        self.git("switch", "theirs")
+        self.git("rm", "-q", entry)
+        self.git("commit", "-m", "a waits with a cap now")
+        self.git("switch", "ours")
+        self.git("merge", "--no-commit", "theirs")
+        for _ in range(2):
+            self.run_regen()
+            self.assertFalse((self.root / entry).exists())
+            self.assertEqual(self.git("ls-files", "--", entry).stdout, "")
+        self.git("commit", "-m", "canonical merge")
+        self.assertEqual(self.run_regen(check=True)["status"], "REGEN_OK")
 
     def test_landing_preserves_reviewed_pins_after_protected_body_changes(self) -> None:
         from scripts import check_legacy_supervision_census as census
@@ -466,6 +494,12 @@ p.write_text(json.dumps(data)+'\\n')
         self.assertEqual(report["status"], "CHECK_FAIL")
         self.assertIn("exit status 9", report["error"])
         self.assertFalse((self.root / "artifacts/1/head.diff").exists())
+
+    def test_a_failed_regeneration_does_not_restore_an_absent_output_as_empty(self) -> None:
+        self.write("scripts/generate_env_reference.py", "raise SystemExit(9)\n")
+        (self.root / "docs/generated/env-reference.md").unlink()
+        self.run_regen(expected=2)
+        self.assertFalse((self.root / "docs/generated/env-reference.md").exists())
 
     def test_check_rejects_drift_against_head_even_after_prior_refresh(self) -> None:
         self.run_regen()

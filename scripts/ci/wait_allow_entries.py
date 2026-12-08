@@ -98,7 +98,7 @@ def read_rev(repo_root, rev):
     return set(parse(sources)[0])
 
 
-def dropped_entry_files(repo_root, parents):
+def dropped_entry_files(repo_root, parents, check_head=False):
     """Entry files of a two-parent merge whose row the merge base had and either parent removed.
     A removal wins as in the list merge driver, so a row moved into a file on one side and dropped on the other goes."""
     if len(parents) != 2:
@@ -110,8 +110,10 @@ def dropped_entry_files(repo_root, parents):
         return []
     had = read_rev(repo_root, bases[0]) or set()
     kept = set.intersection(*((read_rev(repo_root, ref) or set()) for ref in parents))
-    # A file already removed from the worktree but still in HEAD stays listed, so --check sees the drift.
-    in_head = subprocess.run(["git", "-C", str(repo_root), "ls-tree", "--name-only", "HEAD", f"{ENTRY_DIR}/"],
+    # --check judges HEAD, so a file still there counts even after the worktree lost it; a regeneration only
+    # deletes and stages what the worktree or index still holds.
+    listing = ["ls-tree", "--name-only", "HEAD"] if check_head else ["ls-files"]
+    tracked = subprocess.run(["git", "-C", str(repo_root), *listing, "--", f"{ENTRY_DIR}/"],
                              capture_output=True, text=True, check=False).stdout.split()
     return [path for path in (f"{ENTRY_DIR}/{entry_name(row)}" for row in sorted(had - kept))
-            if (repo_root / path).is_file() or path in in_head]
+            if (repo_root / path).is_file() or path in tracked]
