@@ -265,19 +265,10 @@ fn resolved_config_bot_name(config: &Config, token: &str) -> Option<String> {
             .discord
             .bots
             .get(name)
-            .and_then(|bot| resolve_bot_token(name, bot))
+            .and_then(|bot| adk_runtime::credential::resolve_bot_token(name, bot.token.as_deref()))
             .as_deref()
             == Some(token)
     })
-}
-
-fn resolve_bot_token(bot_name: &str, bot: &BotConfig) -> Option<String> {
-    bot.token
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| crate::credential::read_bot_token(bot_name))
 }
 
 fn write_runtime_config(root: &Path, config: &Config) -> Result<(), String> {

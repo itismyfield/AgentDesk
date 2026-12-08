@@ -57,6 +57,15 @@ pub fn read_bot_token(name: &str) -> Option<String> {
     read_trimmed_token(&path)
 }
 
+/// Prefer a nonblank configured token, then try the runtime credential file.
+pub fn resolve_bot_token(name: &str, configured_token: Option<&str>) -> Option<String> {
+    configured_token
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| read_bot_token(name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,6 +102,29 @@ mod tests {
                 Some(val) => unsafe { std::env::set_var(&self.key, val) },
                 None => unsafe { std::env::remove_var(&self.key) },
             }
+        }
+    }
+
+    #[test]
+    fn configured_bot_token_takes_precedence_over_file() {
+        let temp = TempDir::new().expect("create credential test root");
+        let _guard = crate::config::set_agentdesk_root_for_test(temp.path());
+        crate::runtime_layout::ensure_credential_layout(temp.path())
+            .expect("create credential layout");
+        let path = crate::runtime_layout::credential_token_path(temp.path(), "fixture_bot");
+        fs::write(path, "  fixture-file-token\n").expect("write fixture token");
+
+        for (name, configured, expected) in [
+            (
+                "fixture_bot",
+                Some("  fixture-config-token\t"),
+                Some("fixture-config-token"),
+            ),
+            ("fixture_bot", Some(" \t\n"), Some("fixture-file-token")),
+            ("fixture_bot", None, Some("fixture-file-token")),
+            ("missing_bot", None, None),
+        ] {
+            assert_eq!(resolve_bot_token(name, configured).as_deref(), expected);
         }
     }
 
