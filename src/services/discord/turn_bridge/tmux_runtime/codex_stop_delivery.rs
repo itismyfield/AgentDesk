@@ -165,8 +165,6 @@ fn source_matches(
 
 #[path = "codex_stop_idle_evidence.rs"]
 mod idle_evidence;
-#[path = "claude_stop_restored.rs"]
-mod restored;
 
 enum TurnIdentity {
     Claude(ClaudeStopTurnIdentity),
@@ -707,7 +705,12 @@ fn sent_to_claude(
     let _ = state.stop_sent.set(std::time::Instant::now());
     if let Some(submitted_at) = state.turn_start.get().and_then(|start| start.submitted_at) {
         let (logical, transcript) = (logical.to_owned(), transcript.to_owned());
-        restored::spawn(target.clone(), logical, transcript, submitted_at);
+        crate::services::claude::herdr_stop_restored::spawn(
+            target.clone(),
+            logical,
+            transcript,
+            submitted_at,
+        );
     }
 }
 

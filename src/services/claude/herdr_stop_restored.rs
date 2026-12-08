@@ -97,7 +97,7 @@ pub fn run(
 }
 
 /// The best-effort cleanup after a delivered stop, off the stop's own thread.
-pub(super) fn spawn(
+pub fn spawn(
     target: HerdrTarget,
     logical: String,
     transcript: String,
