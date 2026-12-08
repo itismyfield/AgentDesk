@@ -115,13 +115,13 @@ Judge(next) ==
             /\ turn' = next /\ waitMark' = (Fix # "main")
             /\ UNCHANGED <<lp, rowCleared, adopt>>
 
-\* Bridge stream tick and terminal (stream_tick.rs:389-397, terminal_outcome_delivery.rs:440-453).
+\* Terminal delivery (terminal_outcome_delivery.rs:452); D07LiveSpec covers the live tick.
 TerminalBody == /\ Booted /\ turn = "running" /\ Judge("held")
                 /\ Fixed
                 /\ UNCHANGED <<store, oStart, otherCustody, op, dispatchSettled, attempts,
                                 restarts, recovered, rejected, commitWithOther, hturn, hp>>
 
-\* A held row judged again: the live bridge's next tick, or the adoption wake.
+\* Terminal delivery or the adoption wake judges a held row again.
 ReEval == /\ Booted /\ turn = "held" /\ Answer # "held" /\ Judge("held")
           /\ Fixed
           /\ UNCHANGED <<store, oStart, otherCustody, op, dispatchSettled, attempts,
@@ -845,4 +845,41 @@ SwitchPreserve ==
 SwitchStoresPreservedAndBootCompletes ==
     /\ [][SwitchPreserve]_agy
     /\ (agy.boot = "starting") ~> (agy.boot = "running")
+
+\* D07 isolates one live tick with assistant text and an independent O writer.
+\* Pending and owned share a verified pane identity. Non-TUI takes the legacy send path.
+D07Init ==
+    /\ LegacyIdle /\ QuietLate
+    /\ \E mode \in {"pending", "owned", "nonTui"}, anchor \in BOOLEAN :
+        agy = [mode |-> mode, anchor |-> anchor, ticked |-> FALSE,
+               writes |-> {}, confirmed |-> FALSE, posted |-> FALSE]
+
+D07Tick ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ ~agy.ticked
+    /\ \E preview \in {{"preview"}, {"freeze", "rolloverAnchor", "preview"},
+                       {"freeze", "restore", "preview"}, {"blockedReplacement", "preview"}} :
+        LET writes == IF agy.mode = "nonTui"
+                      THEN preview \cup (IF agy.anchor THEN {} ELSE {"anchor"})
+                      ELSE {}
+        IN agy' = [agy EXCEPT !.ticked = TRUE, !.writes = writes,
+                             !.confirmed = "rolloverAnchor" \in writes]
+
+D07Adopt ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.mode = "pending"
+    /\ agy' = [agy EXCEPT !.mode = "owned"]
+
+D07OPost ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.mode = "owned" /\ ~agy.posted
+    /\ agy' = [agy EXCEPT !.posted = TRUE]
+
+D07Next == D07Tick \/ D07Adopt \/ D07OPost \/ UNCHANGED <<vars, lateVars, agy>>
+D07LiveSpec == D07Init /\ [][D07Next]_<<vars, lateVars, agy>>
+    /\ WF_agy(D07Tick) /\ WF_agy(D07OPost)
+
+D07NoTuiBridgeWrites == agy.mode # "nonTui" => agy.writes = {} /\ ~agy.confirmed
+D07OCanPost == (agy.mode = "owned") ~> agy.posted
+D07NonTuiStillStreams == (agy.mode = "nonTui") ~> ("preview" \in agy.writes)
 ====
