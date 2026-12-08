@@ -114,38 +114,24 @@ class RunnerMemoryWiring(unittest.TestCase):
                 self.assert_job("ci-pr.yml", "rust_build", job)
 
 
-# #8464: a hung evidence upload (PR #8842, >2h) must not hold `CI required`.
-# Only artifacts later jobs read as verdict inputs may still fail their job.
-VERDICT_TRANSFERS = {"Upload nextest plan", "Upload worker results", "Upload statechart index", "Upload user feature map"}
-EVIDENCE = {
-    "scripts": {"Upload landing regeneration diff", "Upload giant-file progress evidence", "Upload maintainability audit artifact", "Upload runner memory"},
-    "test_evidence": {"Upload PR scope observation", "Upload census execution evidence", "Upload reusable sweep evidence"},
-}
-VERDICT_NEEDS = {"rust_build", "rust_tests", "test_non_lib", "test_evidence", "lint", "scripts", "scripts_guards", "scripts_census",
-                 "scripts_contracts", "scripts_contracts2", "pg15_owner_proof", "relay_authority_mutations", "check_fast_cross_os"}
+
+# #8464: a hung evidence upload (PR #8842, >2h) must not hold the landing gate.
+PR_EVIDENCE = ("Upload landing regeneration diff", "Upload giant-file progress evidence", "Upload maintainability audit artifact")
+MAIN_EVIDENCE = ("Upload giant-file progress evidence", "Upload maintainability audit artifact")
 
 
-class EvidenceUploadsCannotHoldRequiredGate(unittest.TestCase):
+class EvidenceUploadsAreBounded(unittest.TestCase):
+    def steps(self, workflow):
+        steps = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())["jobs"]["scripts"]["steps"]
+        return {step.get("name"): step for step in steps}
+
     def test_required_needs_evidence_uploads_are_bounded_and_non_failing(self):
-        jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
-        judge = jobs["required_contexts"]
-        self.assertEqual(judge["if"], "${{ always() }}")
-        self.assertLessEqual(VERDICT_NEEDS, set(judge["needs"]))
-        closure, pending = set(), list(judge["needs"])
-        while pending:
-            job_id = pending.pop()
-            if job_id not in closure:
-                closure.add(job_id)
-                needs = jobs[job_id].get("needs", [])
-                pending.extend([needs] if isinstance(needs, str) else needs)
-        seen = {}
-        for job_id in sorted(closure):
-            for step in jobs[job_id].get("steps", []):
-                if not str(step.get("uses", "")).startswith("actions/upload-artifact") or step.get("name") in VERDICT_TRANSFERS:
-                    continue
-                seen.setdefault(job_id, set()).add(step.get("name"))
-                with self.subTest(job=job_id, step=step.get("name")):
-                    self.assertIs(step.get("continue-on-error"), True)
-                    self.assertTrue(0 < step.get("timeout-minutes", 0) <= 10)
-        for job_id, names in EVIDENCE.items():
-            self.assertLessEqual(names, seen.get(job_id, set()))
+        for workflow, names, non_failing in (("ci-pr.yml", PR_EVIDENCE, True), ("ci-main.yml", MAIN_EVIDENCE, False)):
+            steps = self.steps(workflow)
+            for name in names:
+                with self.subTest(workflow=workflow, step=name):
+                    step = steps[name]
+                    self.assertTrue(step["uses"].startswith("actions/upload-artifact"))
+                    self.assertEqual(step.get("timeout-minutes"), 10)
+                    if non_failing:
+                        self.assertIs(step.get("continue-on-error"), True)

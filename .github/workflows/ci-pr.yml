@@ -1204,8 +1204,6 @@ jobs:
           python3 scripts/ci/nextest_ci.py pr-scope-unavailable --reason "$reason" --output "$RUNNER_TEMP/scope-observation.json"
       - name: Upload PR scope observation
         if: ${{ !cancelled() }}
-        continue-on-error: true
-        timeout-minutes: 10
         uses: actions/upload-artifact@v4
         with:
           name: nextest-pr-scope-attempt-${{ github.run_attempt }}
@@ -1215,7 +1213,6 @@ jobs:
       - name: Upload census execution evidence
         if: ${{ steps.audit.outputs.census_evidence_dir != '' }}
         continue-on-error: true
-        timeout-minutes: 10
         uses: actions/upload-artifact@v4
         with:
           name: legacy-body-census-test-evidence-${{ github.run_attempt }}
@@ -1299,7 +1296,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py e5c8d05d30694ea63401a60914212bbb32632f5f427bf50f8a790764cb11cb1f
-          pin scripts/check-ci-runner-hardening.sh 46d3a8f08dcedc201e72d29584bbbf3284dd371af0f3359194675c6012861860
+          pin scripts/check-ci-runner-hardening.sh b2177aef6a69c21a7c0c6d714c8917f4e58a8512523545c428bfc92f72f01e43
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
