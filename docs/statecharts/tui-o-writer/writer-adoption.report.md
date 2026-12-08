@@ -78,3 +78,32 @@ Main's violations are code paths on the baseline. Legacy posts the Deferred turn
 Herdr readiness reads the shared output gate in `src/services/herdr_launch.rs`. tmux reads the gate through `peek_o_owns_tui_output_for_channel_tmux`. Writer recovery in `src/services/tui_o/writer/host/recover.rs` excludes isolated channels from interrupted era repair. A persisted pane thread inherits the kind of its verified parent and stays held when that parent is isolated. AGY recovery in `src/services/discord/runtime_bootstrap/queued_recovery/agy_shadow.rs` skips isolated destinations during discovery, and `BootChannels::agy_target` requires an eligible direct channel or verified parent before replay.
 
 `WriterAdoptionProviderSwitch.cfg` checks boot progress, peer independence, pane readoption and first activation, shadow isolation, and preservation of the two stores.
+
+## W04 완료 푸터 (#7651 D06)
+
+완료 메시지의 저장된 provider, 출처의 binding, 본문 유무가 후속 편집을 결정한다.
+교체 요청도 이전 메시지의 등록 정보를 본다. 모델은 기존 메시지 한 건의 W04 계획과
+전송만 다룬다. 최초 완료 편집, 상태 표시 제거, 미완료 카드의 렌더링과 HTTP 실패는 모델 범위 밖이다.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Registered: 완료 푸터 등록
+    Registered --> Requested: 갱신, 명시적 supersede 또는 후속 완료
+    Requested --> Edited: 기존 편집 허용
+    Requested --> Skipped: 확인된 Claude·Codex TUI 본문
+```
+
+아래 경로는 `src/services/discord/` 기준이다.
+
+| 전이 | Watcher 진입점 | Bridge 진입점 | 공유 계획과 효과 |
+|---|---|---|---|
+| `FooterRegister` | `tmux_watcher/completion_producer.rs:100` → `tmux_watcher/single_message_footer.rs:329,211` | `turn_bridge/completion_postlude.rs:145` → `turn_bridge/single_message_footer.rs:473,275` | `footer_view_reconciler/mod.rs:326,275`에서 출처를 전달하고 `footer_view_reconciler/registry.rs:156,211`에서 등록 |
+| `FooterRequest` 갱신 | `tmux_watcher/loop_poll_prologue.rs:295` → `tmux_watcher/single_message_footer.rs:163,248` | `turn_bridge/stream_tick.rs:385`, `turn_bridge/stream_loop/tool_arms/task_notification.rs:56` → `turn_bridge/single_message_footer.rs:310` | `footer_view_reconciler/mod.rs:459` → `footer_view_reconciler/registry.rs:322` |
+| `FooterRequest` 명시적 supersede | `tmux_watcher/turn_stream_collector.rs:242` → `tmux_watcher/single_message_footer.rs:233` | `turn_bridge/mod.rs:509` → `turn_bridge/single_message_footer.rs:295` | `footer_view_reconciler/mod.rs:425` → `footer_view_reconciler/registry.rs:249,289` |
+| `FooterRequest` 등록 교체 | 위 완료 등록 진입점 | 위 완료 등록 진입점 | `footer_view_reconciler/registry.rs:244`에서 이전 대상을 supersede 계획에 전달 |
+| `FooterEdit` | `footer_view_reconciler/mod.rs:153` | `footer_view_reconciler/mod.rs:146` | `footer_view_reconciler/mod.rs:357,434,478`에서 PATCH, 갱신 결과는 같은 파일 `494`에서 기록 |
+| `FooterSkip` | 위 세 요청에 공통 | 위 세 요청에 공통 | `footer_view_reconciler/registry.rs:28,352,598`에서 편집 계획 생략. `footer_view_reconciler/mod.rs:351,424,466`은 계획이 있을 때만 전송 |
+
+TLC 1.7.4에서 `WriterAdoptionFooterBefore.cfg`는 등록 → 요청 → 본문 PATCH로
+`NoLegacyBodyOnTui` 위반을 재현했다. `WriterAdoptionFooterAfter.cfg`는 같은 불변식,
+`FooterOtherEditsKept`와 `FooterRequestDisposition`을 통과했다.
