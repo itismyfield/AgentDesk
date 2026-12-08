@@ -1296,7 +1296,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py e5c8d05d30694ea63401a60914212bbb32632f5f427bf50f8a790764cb11cb1f
-          pin scripts/check-ci-runner-hardening.sh 648a2cea7879e66d11c78f232459cb7116fb806f31ca1a9d71eaa538e342c023
+          pin scripts/check-ci-runner-hardening.sh 6b4674f6c0ea814a817d426d2b424ba46ca84c2d4e61cdfc732b5ce7e3255cca
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1853,6 +1853,7 @@ jobs:
             --worktree "$worktree" --artifact-dir target/landing-regen
       - name: Upload landing regeneration diff
         if: always()
+        timeout-minutes: 10
         uses: actions/upload-artifact@v4
         with:
           name: landing-regeneration-${{ github.run_attempt }}
@@ -1861,6 +1862,7 @@ jobs:
           retention-days: 14
       - name: Upload giant-file progress evidence
         if: always()
+        timeout-minutes: 10
         uses: actions/upload-artifact@v4
         with:
           path: target/giant-file-progress/evidence.json
@@ -1880,6 +1882,7 @@ jobs:
 
       - name: Upload maintainability audit artifact
         if: always()
+        timeout-minutes: 10
         uses: actions/upload-artifact@v4
         with:
           name: maintainability-audit
