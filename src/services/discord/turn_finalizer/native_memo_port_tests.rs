@@ -5,6 +5,7 @@ use crate::services::tui_o::writer::actor::native_input::{
 };
 use crate::services::tui_o::writer::input_facts::native::{Barrier, Registration, terminal::Tail};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 type Held<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
@@ -239,6 +240,37 @@ async fn a_held_native_offer_resumes_after_turn_owner_returns_pg() {
     rig.close().await;
 }
 
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+impl std::io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Captured {
+    fn subscribe(level: tracing::Level) -> (Self, tracing::subscriber::DefaultGuard) {
+        let logs = Self::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(level)
+            .with_writer(move || writer.clone())
+            .finish();
+        crate::logging::test_capture::pin_callsite_interest();
+        (logs, tracing::subscriber::set_default(subscriber))
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
 #[tokio::test]
 async fn executed_native_cleanup_retries_without_a_new_stamp() {
     use crate::services::discord::inflight;
@@ -272,6 +304,7 @@ async fn executed_native_cleanup_retries_without_a_new_stamp() {
     assert_eq!(saved().outcome.unwrap().disposition, Disposition::Executed);
     assert_eq!(shared.mailbox(channel).has_active_turn().await, Ok(false));
     let port = native_supply::port(channel.get(), shared, capture.bindings.clone());
+    let (logs, _logs) = Captured::subscribe(tracing::Level::INFO);
     for _ in 0..3 {
         port.inner.retry().await;
     }
@@ -286,6 +319,15 @@ async fn executed_native_cleanup_retries_without_a_new_stamp() {
     assert!(saved().cleanup_complete);
     assert!(events.try_recv().unwrap().queue_is_eligible());
     assert!(!row.exists());
+    let logs = logs.text();
+    assert_eq!(
+        logs.lines()
+            .filter(|line| line.contains("native settlement pending")
+                && line.contains("native cleanup deferred"))
+            .count(),
+        1,
+        "unchanged native cleanup deferral must be reported once: {logs}",
+    );
 }
 
 #[tokio::test]
@@ -293,7 +335,6 @@ async fn a_pulled_native_turn_reoffers_then_warns_with_its_last_error_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::discord::{self as discord, inflight, turn_finalizer::watcher_backstop};
     use crate::test_support::wait::{WAIT_CAP, await_within};
-    use std::sync::Mutex;
 
     let mut rig = Rig::new(83850034, false).await;
     let (key, actor) = rig.turn.clone();
@@ -338,27 +379,7 @@ async fn a_pulled_native_turn_reoffers_then_warns_with_its_last_error_pg() {
         false
     ));
 
-    #[derive(Clone, Default)]
-    struct Captured(Arc<Mutex<Vec<u8>>>);
-    impl std::io::Write for Captured {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let logs = Captured::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_ansi(false)
-        .with_max_level(tracing::Level::WARN)
-        .with_writer(move || writer.clone())
-        .finish();
-    crate::logging::test_capture::pin_callsite_interest();
-    let _logs = tracing::subscriber::set_default(subscriber);
+    let (logs, _logs) = Captured::subscribe(tracing::Level::WARN);
     let successor = Arc::new(CancelToken::from_persisted_turn_nonce(
         actor.turn_nonce().map(str::to_owned),
     ));
@@ -390,7 +411,7 @@ async fn a_pulled_native_turn_reoffers_then_warns_with_its_last_error_pg() {
         mailbox.snapshot().await.cancel_token.as_ref().unwrap(),
         &successor
     ));
-    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let logs = logs.text();
     let stalled: Vec<_> = logs
         .lines()
         .filter(|line| line.contains("native_settlement_stalled"))

@@ -176,16 +176,7 @@ impl Seen {
         let registry_busy = result
             .as_ref()
             .is_err_and(|e| Registry::is_native_control_busy(e));
-        if let Some(key) = stamp.executed_live {
-            note_hold(
-                channel,
-                key,
-                result
-                    .as_ref()
-                    .err()
-                    .map_or("native cleanup deferred", String::as_str),
-            );
-        } else if let (Some((observed, _, index, _)), Err(error)) = (&stamp.offer, result)
+        if let (Some((observed, _, index, _)), Err(error)) = (&stamp.offer, result)
             && let Some(owner) = &observed.evidence[*index].ticket.owning_episode
         {
             let key = TurnKey::new(
@@ -303,6 +294,15 @@ impl Port {
             };
             if let Err(error) = &result {
                 tracing::debug!(channel_id = self.channel, %error, "native acknowledgement remains pending");
+            }
+            if let Some(key) = executed
+                && result != Ok(true)
+            {
+                let reason = result
+                    .as_ref()
+                    .err()
+                    .map_or("native cleanup deferred", String::as_str);
+                note_hold(self.channel, key, reason);
             }
             if let Some(stamp) = &stamp {
                 let mut stamp = stamp.clone();
