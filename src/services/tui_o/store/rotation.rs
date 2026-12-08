@@ -517,9 +517,8 @@ impl OStore {
         Ok(durable::replace(&path, &bytes)?)
     }
 
-    /// The channel's stored cursors, read without opening the channel: an init source with no
-    /// cursor file yet stands at its delivery start, as opening it would recover it. An unreadable
-    /// cursor is an error, never an absent one.
+    /// The channel's cursors read without opening it, an init source without a file at its delivery
+    /// start as opening recovers it; an unreadable cursor is an error, never an absent one.
     pub fn peek_cursors(&self, channel: u64) -> Result<Vec<super::spool::Cursor>, StoreError> {
         let dir = self.channel_dir(channel);
         let Some(_publication) = super::source_refresh::snapshot(&dir)? else {
