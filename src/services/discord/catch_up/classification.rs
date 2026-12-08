@@ -1,4 +1,39 @@
 use super::health::UtilityBotUserIdResolution;
+use super::router::{TurnBotIds, TurnMessageRejection, turn_message_rejection};
+
+pub(super) fn catch_up_turn_rejection(
+    message: &poise::serenity_prelude::Message,
+    current_bot_id: Option<u64>,
+    commands: Option<&std::collections::HashSet<String>>,
+    allowed_bot_ids: &[u64],
+    announce: UtilityBotUserIdResolution,
+    notify: UtilityBotUserIdResolution,
+) -> (Option<TurnMessageRejection>, DeferredHumanRejection) {
+    let rejection = turn_message_rejection(
+        message,
+        current_bot_id,
+        commands,
+        TurnBotIds {
+            allowed: allowed_bot_ids,
+            announce: announce.user_id(),
+            notify: notify.user_id(),
+        },
+    );
+    match rejection {
+        Some(TurnMessageRejection::HumanMention {
+            single_target: true,
+        }) if notify == UtilityBotUserIdResolution::Unavailable => {
+            (None, DeferredHumanRejection::Mention)
+        }
+        // An unresolved announce bot may carry a false Discord bot flag.
+        Some(TurnMessageRejection::HumanMention { .. } | TurnMessageRejection::RegisteredSlash)
+            if announce == UtilityBotUserIdResolution::Unavailable =>
+        {
+            (None, DeferredHumanRejection::Sender)
+        }
+        _ => (rejection, DeferredHumanRejection::None),
+    }
+}
 
 /// Messages this bot already answered with a queue-hold notice reply in the scanned history,
 /// possibly from another node on the same bot account; recovering them owes no second notice.
@@ -87,9 +122,17 @@ pub(in crate::services::discord) struct CatchUpMessageView {
     pub message_id: u64,
     pub author_id: u64,
     pub author_is_bot: bool,
-    pub is_processable_kind: bool,
+    pub deferred_human_rejection: DeferredHumanRejection,
     pub age_secs: i64,
     pub trimmed_text: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::services::discord) enum DeferredHumanRejection {
+    #[default]
+    None,
+    Sender,
+    Mention,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,12 +147,11 @@ struct CatchUpDisposition {
     actionable_too_old: bool,
 }
 
-/// Pure phase-1 filter. Sender eligibility, including the output-only notify
-/// identity, is decided before the age gate so non-input automation cannot
+/// Recovery policy for Discord messages that passed the intake gate. Sender eligibility
+/// is decided before the age gate so non-input automation cannot
 /// become recovery work or TooOld/DLQ evidence.
 pub(in crate::services::discord) fn classify_catch_up_message(
     msg: &CatchUpMessageView,
-    bot_user_id: Option<u64>,
     existing_ids: &std::collections::HashSet<u64>,
     settled_ids: &std::collections::HashSet<u64>,
     max_age_secs: i64,
@@ -117,12 +159,6 @@ pub(in crate::services::discord) fn classify_catch_up_message(
     announce_bot_id: Option<u64>,
     notify_bot_id: Option<u64>,
 ) -> CatchUpClassification {
-    if !msg.is_processable_kind {
-        return CatchUpClassification::SystemKind;
-    }
-    if Some(msg.author_id) == bot_user_id {
-        return CatchUpClassification::SelfAuthored;
-    }
     if existing_ids.contains(&msg.message_id) {
         return CatchUpClassification::Duplicate;
     }
@@ -146,7 +182,7 @@ pub(in crate::services::discord) fn classify_catch_up_message(
     }
     // #4564: a confirmed terminal delivery on the durable ledger settles this
     // inbound message. Placed AFTER every sender-eligibility gate
-    // (SystemKind/SelfAuthored/Duplicate/is_restart_gap_notice/Empty/NotAllowed)
+    // (Duplicate/is_restart_gap_notice/Empty/NotAllowed)
     // so ledger consult can never override them (#4443/#4453 invariant), and
     // BEFORE the age gate so an already-answered aged message is Settled rather
     // than TooOld — the #4564 fix. Membership is keyed strictly by `message_id`,
@@ -178,7 +214,6 @@ pub(super) fn too_old_is_actionable(
 #[allow(clippy::too_many_arguments)]
 fn disposition_for_utility_ids(
     msg: &CatchUpMessageView,
-    bot_user_id: Option<u64>,
     existing_ids: &std::collections::HashSet<u64>,
     settled_ids: &std::collections::HashSet<u64>,
     max_age_secs: i64,
@@ -187,9 +222,20 @@ fn disposition_for_utility_ids(
     notify_bot_id: Option<u64>,
     author_is_authorized: bool,
 ) -> CatchUpDisposition {
+    let is_allowed_automation = TurnBotIds {
+        allowed: allowed_bot_ids,
+        announce: announce_bot_id,
+        notify: notify_bot_id,
+    }
+    .is_known_sender(msg.author_id);
+    if msg.deferred_human_rejection == DeferredHumanRejection::Sender && !is_allowed_automation {
+        return CatchUpDisposition {
+            outcome: CatchUpClassification::NotAllowed,
+            actionable_too_old: false,
+        };
+    }
     let mut outcome = classify_catch_up_message(
         msg,
-        bot_user_id,
         existing_ids,
         settled_ids,
         max_age_secs,
@@ -197,8 +243,6 @@ fn disposition_for_utility_ids(
         announce_bot_id,
         notify_bot_id,
     );
-    let is_allowed_automation = allowed_bot_ids.contains(&msg.author_id)
-        || announce_bot_id.is_some_and(|id| id == msg.author_id);
     // TooOld also persists content to the DLQ, so unauthorized humans are excluded.
     if matches!(
         outcome,
@@ -230,6 +274,18 @@ fn decision_for_utility_resolution(
     let announce_bot_id = announce_resolution.user_id();
     let notify_bot_id = notify_resolution.user_id();
     let observed = disposition_for_ids(announce_bot_id, notify_bot_id);
+    if msg.deferred_human_rejection == DeferredHumanRejection::Mention
+        && matches!(
+            observed.outcome,
+            CatchUpClassification::Recover | CatchUpClassification::TooOld
+        )
+    {
+        return if notify_resolution == UtilityBotUserIdResolution::Unavailable {
+            CatchUpClassificationDecision::UtilityIdentityUnavailable
+        } else {
+            CatchUpClassificationDecision::Determinate(CatchUpClassification::NotAllowed)
+        };
+    }
 
     let announce_alternative =
         matches!(announce_resolution, UtilityBotUserIdResolution::Unavailable)
@@ -251,7 +307,6 @@ fn decision_for_utility_resolution(
 #[allow(clippy::too_many_arguments)]
 pub(in crate::services::discord) fn classify_catch_up_message_with_utility_resolution(
     msg: &CatchUpMessageView,
-    bot_user_id: Option<u64>,
     existing_ids: &std::collections::HashSet<u64>,
     settled_ids: &std::collections::HashSet<u64>,
     max_age_secs: i64,
@@ -267,7 +322,6 @@ pub(in crate::services::discord) fn classify_catch_up_message_with_utility_resol
         |announce_bot_id, notify_bot_id| {
             disposition_for_utility_ids(
                 msg,
-                bot_user_id,
                 existing_ids,
                 settled_ids,
                 max_age_secs,

@@ -6,6 +6,7 @@ pub(crate) mod admin_host_guard;
 pub(crate) mod agent_handoff;
 mod previous_provider_session;
 pub(crate) use adk_discord::services::discord::agentdesk_config;
+pub(crate) use adk_discord::services::discord::announce_audit;
 use adk_discord::services::discord::answer_flush_barrier;
 #[cfg(unix)]
 pub(crate) use adk_discord::services::discord::herdr_terminate;
@@ -225,10 +226,6 @@ mod tui_prompt_relay;
 use adk_discord::services::discord::turn_bridge;
 use adk_discord::services::discord::turn_finalizer;
 pub(crate) use adk_runtime::services::discord::replay_policy;
-#[cfg(all(test, unix))]
-pub(crate) use tmux::commit_codex_watcher_restore_for_tests;
-#[cfg(all(test, unix))]
-pub(crate) use tmux::commit_codex_watcher_restore_to_empty_registry_for_tests;
 #[cfg(all(test, unix))]
 pub(crate) use tui_prompt_relay::run_codex_rehydrate_pass_for_tests;
 pub(crate) mod turn_lease;
@@ -489,8 +486,6 @@ use mailbox_ops::mailbox_restart_drain_all;
 use mailbox_ops::mailbox_snapshot;
 use mailbox_ops::mailbox_try_start_turn;
 use mailbox_ops::mailbox_try_start_turn_kinded;
-#[cfg(test)]
-use mailbox_ops::maybe_schedule_catch_up_retry_after_queue_drain;
 pub(crate) use mailbox_ops::record_turn_stop_tombstone;
 
 use adk_discord::services::discord::mailbox_stop;
@@ -517,12 +512,5 @@ use queue_dispatch::kickoff::kickoff_idle_queue_channel;
 use queue_dispatch::kickoff::kickoff_idle_queues;
 
 use discord_io::{check_auth, check_owner, rate_limit_wait, try_handle_pending_dm_reply};
-
-#[cfg(test)]
-pub(crate) use recovery_engine::{codex_rebind_spawn_for_tests, codex_restart_output_for_tests};
-#[cfg(all(test, unix))]
-pub(crate) use tmux::tmux_output_stream::{
-    codex_native_read_for_tests, codex_source_witness_present_for_tests,
-};
 
 pub(super) use adk_discord::services::discord::routine_presentation;

@@ -160,25 +160,32 @@ async fn resolve_session_key_for_clear(
         return Some(key);
     }
 
-    let live_channel_name =
-        channel_id
-            .to_channel(http)
-            .await
-            .ok()
-            .and_then(|channel| match channel {
-                serenity::Channel::Guild(guild_channel) => Some(guild_channel.name),
-                _ => None,
-            });
-    let channel_name = fallback_channel_name_for_clear(
-        live_channel_name.as_deref(),
-        super::super::resolve_thread_parent(http, channel_id).await,
-        channel_id,
-    )?;
-    Some(build_fallback_session_key_for_clear(
-        &shared.token_hash,
-        provider,
-        &channel_name,
-    ))
+    // Retry once across transient Discord lookup failures so selector cleanup still lands.
+    for attempt in 0..2 {
+        let live_channel_name =
+            channel_id
+                .to_channel(http)
+                .await
+                .ok()
+                .and_then(|channel| match channel {
+                    serenity::Channel::Guild(guild_channel) => Some(guild_channel.name),
+                    _ => None,
+                });
+        let thread_parent = super::super::resolve_thread_parent(http, channel_id).await;
+        if let Some(channel_name) =
+            fallback_channel_name_for_clear(live_channel_name.as_deref(), thread_parent, channel_id)
+        {
+            return Some(build_fallback_session_key_for_clear(
+                &shared.token_hash,
+                provider,
+                &channel_name,
+            ));
+        }
+        if attempt == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+    None
 }
 
 fn fallback_channel_name_for_clear(
@@ -603,6 +610,27 @@ pub(in crate::services::discord) async fn clear_channel_session_state_with_sessi
     clear_source: &str,
     explicit_session_key: Option<&str>,
 ) -> anyhow::Result<ClearReport> {
+    clear_channel_session_state_with_audit(
+        http,
+        shared,
+        provider,
+        channel_id,
+        clear_source,
+        explicit_session_key,
+        None,
+    )
+    .await
+}
+
+async fn clear_channel_session_state_with_audit(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: serenity::ChannelId,
+    clear_source: &str,
+    explicit_session_key: Option<&str>,
+    mut audit: Option<&mut clear_audit::ClearAudit<'_>>,
+) -> anyhow::Result<ClearReport> {
     let mut report = ClearReport::default();
     let first_pause = crate::services::tui_o::cutover::pause_codex_first(channel_id.get());
     // A pane effect holding the transition is waited out for the usual window, then overtaken.
@@ -638,10 +666,15 @@ pub(in crate::services::discord) async fn clear_channel_session_state_with_sessi
             channel_id,
             transition_guard.as_ref().ok(),
             &mut report,
+            audit.as_deref_mut(),
         )
         .await
     {
         return Ok(report);
+    }
+    if let Some(audit) = audit.as_deref_mut() {
+        // Stage only in-memory target info before queue discard so a sessions lock cannot block clear.
+        audit.checkpoint(explicit_session_key).await;
     }
     // The clear commits here, in memory: no write below can restore what it discarded.
     let cleared = clear_channel_discarding_catch_up_backlog(shared, provider, channel_id).await;
@@ -684,6 +717,9 @@ pub(in crate::services::discord) async fn clear_channel_session_state_with_sessi
         report.stop_unconfirmed = true;
     }
 
+    if let (Some(audit), Some(session_key)) = (audit.as_deref_mut(), session_key.as_deref()) {
+        audit.record_session_key(session_key).await;
+    }
     match session_key.as_deref() {
         Some(session_key) => {
             clear_teardown::forget_selector(shared, session_key, &mut report).await;
@@ -724,7 +760,6 @@ pub(in crate::services::discord) async fn clear_channel_session_state_with_sessi
     .await;
 
     drop(first_pause);
-    report.session_key = session_key;
     Ok(report)
 }
 

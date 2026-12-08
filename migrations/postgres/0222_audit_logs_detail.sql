@@ -1,1 +1,2 @@
 ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS detail JSONB;
+ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS discord_event_key TEXT UNIQUE;

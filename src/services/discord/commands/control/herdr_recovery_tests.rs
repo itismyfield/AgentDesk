@@ -403,7 +403,7 @@ mod retired_selector {
                 "대화는 초기화했어요.\n대기 메시지 0건을 비웠어요.\n이전 Herdr 실행은 정리하지 못했어요. Herdr execution is admitted"
             );
             let rows: Vec<(String, String, String, serde_json::Value)> = sqlx::query_as(
-                "SELECT entity_type, entity_id, actor, detail - 'audit_id'
+                "SELECT entity_type, entity_id, actor, detail
                  FROM audit_logs WHERE action = 'reset'",
             )
             .fetch_all(&seeded.pool)
@@ -416,8 +416,9 @@ mod retired_selector {
                     seeded.key.clone(),
                     actor.get().to_string(),
                     serde_json::json!({
-                        "channel_id": seeded.channel.to_string(), "session_key": seeded.key,
-                        "command": "!clear", "outcome": "partial",
+                        "channel_id": seeded.channel.get().to_string(),
+                        "command": "!clear",
+                        "outcome": "partial",
                     }),
                 )],
             );
@@ -426,6 +427,69 @@ mod retired_selector {
             assert!(crate::db::dispatched_sessions::provider_resume_fence::load_by_resolved_key_pg(
                 &seeded.pool, &seeded.key,
             ).await.unwrap().is_some());
+
+            // Held clear finish must stay non-blocking and keep session/partial while sessions is locked.
+            let HostedLookup::Found(obs) = load_hosted_execution_pg(
+                &seeded.pool,
+                HostedLookupKey::SessionKey(&seeded.key),
+            )
+            .await
+            else {
+                panic!("expected hosted observation for held session");
+            };
+            assert_eq!(obs.session_key(), Some(seeded.key.as_str()));
+            let locker = crate::db::postgres::connect_test_pool(
+                &seeded.db.database_url,
+                "held clear sessions lock",
+            )
+            .await
+            .unwrap();
+            let mut lock_tx = locker.begin().await.unwrap();
+            sqlx::query("LOCK TABLE sessions IN ACCESS EXCLUSIVE MODE")
+                .execute(&mut *lock_tx)
+                .await
+                .unwrap();
+            let mut held_report = ClearReport::default();
+            held_report.execution = Some(ExecutionCleanup::Held("Herdr execution is admitted".into()));
+            let mut locked_audit = super::super::super::clear_audit::ClearAudit::new(
+                &seeded.pool,
+                seeded.channel,
+                actor,
+                "!clear",
+            );
+            crate::test_support::wait::await_within(
+                async {
+                    locked_audit
+                        .checkpoint_hosted(obs.session_id(), obs.session_key())
+                        .await;
+                    locked_audit.finish(&held_report).await;
+                },
+                std::time::Duration::from_secs(2),
+            )
+            .await;
+            lock_tx.rollback().await.unwrap();
+            locker.close().await;
+            let after_locked: Vec<(String, String, String, serde_json::Value)> = sqlx::query_as(
+                "SELECT entity_type, entity_id, actor, detail
+                 FROM audit_logs WHERE action = 'reset' ORDER BY id",
+            )
+            .fetch_all(&seeded.pool)
+            .await
+            .unwrap();
+            assert_eq!(after_locked.len(), 2);
+            assert_eq!(
+                after_locked[1],
+                (
+                    "session".into(),
+                    seeded.key.clone(),
+                    actor.get().to_string(),
+                    serde_json::json!({
+                        "channel_id": seeded.channel.get().to_string(),
+                        "command": "!clear",
+                        "outcome": "partial",
+                    }),
+                ),
+            );
             seeded.done().await;
         });
     }

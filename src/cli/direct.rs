@@ -341,14 +341,8 @@ pub(crate) async fn cmd_send(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn cmd_send_to_agent(
-    from_agent_id: &str,
-    to_agent_id: &str,
-    message: &str,
-    channel_kind: crate::domain::agent_handoff::AgentHandoffChannelKind,
-    prefix: bool,
-    expect_reply: bool,
+    request: crate::services::discord::agent_handoff::AgentAnnounceRequest<'_>,
     start_turn: bool,
 ) -> Result<(), String> {
     run_command(true, false, |state| async move {
@@ -365,12 +359,12 @@ pub(crate) async fn cmd_send_to_agent(
             let response = crate::services::discord::agent_handoff::start_agent_handoff_turn(
                 registry,
                 pool,
-                from_agent_id,
-                to_agent_id,
-                message,
-                channel_kind,
-                prefix,
-                Some(expect_reply),
+                request.from_agent_id,
+                request.to_agent_id,
+                request.message,
+                request.channel_kind,
+                request.prefix,
+                request.expect_reply,
                 Some("cli:send-to-agent".to_string()),
                 None,
                 None,
@@ -382,12 +376,8 @@ pub(crate) async fn cmd_send_to_agent(
         let response = crate::services::discord::agent_handoff::send_agent_handoff(
             registry,
             pool,
-            from_agent_id,
-            to_agent_id,
-            message,
-            channel_kind,
-            prefix,
-            Some(expect_reply),
+            request,
+            crate::services::discord::announce_audit::AnnounceActor::direct_cli(),
         )
         .await
         .map_err(|error| error.one_line())?;
