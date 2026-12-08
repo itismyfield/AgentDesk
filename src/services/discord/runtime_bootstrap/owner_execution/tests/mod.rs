@@ -131,7 +131,7 @@ async fn owner_bootstrap_pg_snapshot_precedes_restore_for_all_runtime_roles() {
     );
 }
 
-/// #8468: idle refresh ticks share one authority read instead of a transaction per channel,
+/// idle refresh ticks share one authority read instead of a transaction per channel,
 /// and a channel admitted while idle is still observed on the very next tick.
 #[tokio::test]
 async fn i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg() {

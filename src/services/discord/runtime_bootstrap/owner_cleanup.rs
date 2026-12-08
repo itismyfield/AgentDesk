@@ -114,7 +114,7 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
     );
 }
 
-/// #8468: idle control reads back off to every third 2 s tick and yield under pool pressure;
+/// idle control reads back off to every third 2 s tick and yield under pool pressure;
 /// a due row or an in-flight cleanup restores the 2 s cadence.
 fn control_due(idle: &mut u32, busy: bool, pressured: impl FnOnce() -> bool) -> bool {
     const IDLE_PASSES: u32 = 3;
@@ -172,7 +172,7 @@ mod tests {
     use crate::services::cluster::intake_router_hook::owner_record::cleanup::tests::Fixture;
     use crate::services::tui_o::{channel_policy::BootChannels, cutover};
 
-    /// #8468: idle control reads (`advance_pending` + `due`) drop to every third tick; due work
+    /// idle control reads (`advance_pending` + `due`) drop to every third tick; due work
     /// or an in-flight cleanup restores the 2 s cadence, and pool pressure yields the tick.
     #[test]
     fn i8468_idle_owner_control_reads_back_off_and_resume_on_work() {

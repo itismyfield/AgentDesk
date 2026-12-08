@@ -148,7 +148,7 @@ pub async fn db_retention_job(pool: &PgPool, dry_run: bool) -> Result<RetentionR
     Ok(report)
 }
 
-/// #8468: each step commits alone; between steps the weekly sweep waits (bounded) for
+/// each step commits alone; between steps the weekly sweep waits (bounded) for
 /// foreground headroom so it never queues ahead of turn work in a saturated pool.
 async fn yield_to_foreground(pool: &PgPool) {
     for _ in 0..30 {

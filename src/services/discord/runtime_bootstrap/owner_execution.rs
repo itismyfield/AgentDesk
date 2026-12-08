@@ -305,7 +305,7 @@ fn remember_installed(
     }
 }
 
-/// #8468: true when a full read would reproduce the installed view, so idle ticks skip its tx.
+/// true when a full read would reproduce the installed view, so idle ticks skip its tx.
 fn settled(
     snapshot: &crate::services::tui_o::channel_policy::BootChannels,
     provider: &ProviderKind,
