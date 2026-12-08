@@ -193,10 +193,20 @@ mod tests {
         );
     }
 
-    #[test]
-    fn panic_payload_summary_handles_common_payloads() {
-        assert_eq!(panic_payload_summary(&"boom"), "boom");
-        assert_eq!(panic_payload_summary(&"owned".to_string()), "owned");
+    /// #8705 — the finalizer's `contain_panic` must summarize panics exactly
+    /// like the shared observer (`&str`, `String`, non-string payloads).
+    #[tokio::test]
+    async fn panic_payload_summary_matches_finalizer_contain_panic() {
+        use crate::services::discord::turn_finalizer::actor_state::contain_panic;
+        let owned = "owned".to_string();
+        let borrowed = contain_panic::<()>(async { panic!("boom") }).await;
+        let string =
+            contain_panic::<()>(async { std::panic::panic_any("owned".to_string()) }).await;
+        let other = contain_panic::<()>(async { std::panic::panic_any(42_u8) }).await;
+        assert_eq!(borrowed, Err(panic_payload_summary(&"boom")));
+        assert_eq!(string, Err(panic_payload_summary(&owned)));
+        assert_eq!(other, Err(panic_payload_summary(&42_u8)));
+        assert_eq!(borrowed.unwrap_err(), "boom");
     }
 
     #[tokio::test]

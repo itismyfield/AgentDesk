@@ -410,15 +410,7 @@ pub(super) async fn handle_native(
     let _ = ack.send(result);
 }
 
-pub(super) fn panic_payload_summary(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(message) = payload.downcast_ref::<&str>() {
-        return (*message).to_string();
-    }
-    if let Some(message) = payload.downcast_ref::<String>() {
-        return message.clone();
-    }
-    "non-string panic payload".to_string()
-}
+pub(super) use crate::utils::observed_task::panic_payload_summary;
 
 pub async fn contain_panic<T>(future: impl std::future::Future<Output = T>) -> Result<T, String> {
     std::panic::AssertUnwindSafe(future).catch_unwind().await.map_err(|payload| {
