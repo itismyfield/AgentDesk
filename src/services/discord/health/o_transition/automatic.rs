@@ -8,10 +8,6 @@ use chrono::Utc;
 use poise::serenity_prelude::ChannelId;
 
 use super::*;
-use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityKind, resolve_session_row_pg,
-};
-use crate::services::discord::SharedData;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::store::spool::ExecutionEnd;
 use crate::services::tui_o::writer::binding::{BindingEvent, BindingEvents, ChannelBindingLog};
@@ -195,31 +191,6 @@ async fn sweep(registry: &HealthRegistry, provider: &ProviderKind) {
     tracing::info!(provider = provider.as_str(), channels = channel_count, count = stats.targets.len(), targets = ?stats.targets,
         unproven_young = stats.unproven_young, unproven_permanent = stats.unproven_permanent,
         skip_reasons = ?stats.skipped, "[tui_o] automatic retention sweep");
-}
-
-async fn target(shared: &SharedData, channel: u64) -> Option<Target> {
-    let pool = shared.pg_pool.as_ref()?;
-    let id = channel.to_string();
-    let identity = CanonicalSessionIdentity {
-        kind: SessionIdentityKind::DiscordChannel,
-        discord_token_hash: &shared.token_hash,
-        channel_id: &id,
-    };
-    let (_, session_key) = resolve_session_row_pg(pool, None, Some("claude"), Some(identity))
-        .await
-        .ok()??;
-    let key = HostedLookupKey::SessionKey(&session_key);
-    let HostedLookup::Found(row) = load_hosted_execution_pg(pool, key).await else {
-        return None;
-    };
-    let HostedRecord::Known(record) = row.record else {
-        return None;
-    };
-    Some(Target {
-        channel,
-        session_key,
-        nonce: record.execution_nonce,
-    })
 }
 
 async fn send(
@@ -428,7 +399,7 @@ async fn channel_sweep(
         }
         return Ok(());
     }
-    let target = target(&shared, channel).await.ok_or("target_unavailable")?;
+    let target = target(&shared, channel).await?;
     let pool = shared.pg_pool.as_ref().ok_or("pg_unavailable")?;
     let events = tokio::task::spawn_blocking(move || {
         ChannelBindingLog::new(channel, ShadowProvider::Claude).binding_events_since(channel, 0)
@@ -476,7 +447,7 @@ async fn channel_sweep(
             ended_panes.insert(pane);
         }
     }
-    let host = crate::config::session_hosts::local_node().ok_or("local_node_unknown")?;
+    let host = target.node.clone();
     let decisions = {
         let (logical_key, nonce) = (logical_key.clone(), target.nonce.clone());
         tokio::task::spawn_blocking(move || {
