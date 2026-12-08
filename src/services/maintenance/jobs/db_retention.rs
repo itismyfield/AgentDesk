@@ -114,14 +114,23 @@ pub async fn db_retention_job(pool: &PgPool, dry_run: bool) -> Result<RetentionR
 
     // `agent_quality_event` is owned by the hourly observability retention sweep.
     retain_session_transcripts(pool, dry_run, &mut report).await?;
+    yield_to_foreground(pool).await;
     retain_message_outbox(pool, dry_run, &mut report).await?;
+    yield_to_foreground(pool).await;
     queue_and_dispatch::retain_auto_queue_entries(pool, dry_run, &mut report).await?;
+    yield_to_foreground(pool).await;
     queue_and_dispatch::retain_task_dispatches(pool, dry_run, &mut report).await?;
+    yield_to_foreground(pool).await;
     retain_turn_lifecycle_events(pool, dry_run, &mut report).await?;
+    yield_to_foreground(pool).await;
     retain_skill_usage(pool, dry_run, &mut report).await?;
+    yield_to_foreground(pool).await;
     retain_turns(pool, dry_run, &mut report).await?;
+    yield_to_foreground(pool).await;
     record_caps::retain(pool, dry_run, &mut report).await?;
+    yield_to_foreground(pool).await;
     image_retention::retain(pool, dry_run, &mut report).await?;
+    yield_to_foreground(pool).await;
     count_intake_outbox_candidates_bounded(
         pool,
         INTAKE_OUTBOX_COUNT_STATEMENT_TIMEOUT,
@@ -137,6 +146,17 @@ pub async fn db_retention_job(pool: &PgPool, dry_run: bool) -> Result<RetentionR
         "[db_retention] pass complete"
     );
     Ok(report)
+}
+
+/// #8468: each step commits alone; between steps the weekly sweep waits (bounded) for
+/// foreground headroom so it never queues ahead of turn work in a saturated pool.
+async fn yield_to_foreground(pool: &PgPool) {
+    for _ in 0..30 {
+        if !crate::db::postgres::background_should_yield(pool) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
 }
 
 async fn retain_session_transcripts(

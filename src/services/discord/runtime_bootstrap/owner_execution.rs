@@ -232,6 +232,87 @@ async fn read_refresh(
     (observation, pool_wait_us, execution_us)
 }
 
+/// Every PG input of one channel's observation, read for all channels in one statement.
+#[derive(PartialEq)]
+struct Authority {
+    managed: bool,
+    owner: Option<(String, i64)>,
+    binding: Option<serde_json::Value>,
+}
+
+async fn read_authority(
+    read_pool: &sqlx::PgPool,
+    provider: &str,
+    channels: &[u64],
+    local: &str,
+) -> Option<std::collections::HashMap<u64, Authority>> {
+    let ids: Vec<String> = channels.iter().map(u64::to_string).collect();
+    let read = sqlx::query_as::<_, (String, bool, Option<String>, Option<i64>, Option<serde_json::Value>)>(
+        "SELECT c.ch, EXISTS(SELECT 1 FROM intake_outbox x WHERE x.provider=$1 AND x.channel_id=c.ch AND x.routing_receipt_id IS NOT NULL), o.owner_instance_id, o.generation, (SELECT r.replay_preserved #> '{projection,binding}' FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id WHERE d.provider=$1 AND d.channel_id=c.ch AND d.owner_instance_id=$3 AND d.owner_generation=o.generation AND r.replay_preserved #> '{projection,binding}' IS NOT NULL ORDER BY d.id DESC LIMIT 1) FROM UNNEST($2::TEXT[]) AS c(ch) LEFT JOIN LATERAL (SELECT owner_instance_id,generation FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=c.ch AND status='active' LIMIT 1) o ON TRUE",
+    )
+    .bind(provider)
+    .bind(&ids)
+    .bind(local)
+    .fetch_all(read_pool);
+    let Ok(Ok(rows)) = read_with_deadline("owner_cleanup.execution_authority", read).await else {
+        return None;
+    };
+    let rows = rows
+        .into_iter()
+        .filter_map(|(ch, managed, executor, generation, binding)| {
+            let owner = executor.zip(generation);
+            Some((
+                ch.parse().ok()?,
+                Authority {
+                    managed,
+                    owner,
+                    binding,
+                },
+            ))
+        });
+    Some(rows.collect())
+}
+
+/// #8468: true when a full read would reproduce the installed view, so idle ticks skip its tx.
+fn settled(
+    snapshot: &crate::services::tui_o::channel_policy::BootChannels,
+    provider: &ProviderKind,
+    channel: u64,
+    local: &str,
+    shadow: ShadowProvider,
+    authority: &Authority,
+) -> bool {
+    use execution::SessionRef;
+    let view = snapshot.execution(channel);
+    let (true, Some((executor, generation))) = (authority.managed, &authority.owner) else {
+        return !authority.managed && view.is_none();
+    };
+    let Some(view) = view else {
+        return false;
+    };
+    if executor != local {
+        return !view.temporary
+            && view.remote_owner.as_deref() == Some(executor.as_str())
+            && view.permit.as_ref().err()
+                == Some(&format!("channel execution owner is {executor}"));
+    }
+    let Ok(permit) = &view.permit else {
+        return false;
+    };
+    let local_intact = match (&permit.session_ref, &authority.binding) {
+        (SessionRef::Bound(held), Some(binding)) => {
+            held == binding
+                && execution::validate_local(provider.as_str(), channel, local, binding).is_ok()
+        }
+        (SessionRef::Fresh, None) => legacy_present(provider, channel, shadow) == Ok(false),
+        _ => false,
+    };
+    local_intact
+        && permit.executor == local
+        && permit.generation == *generation
+        && permit.gate().current().epoch().is_some()
+}
+
 /// A failed observation pauses admission without discarding the last verified execution.
 pub(super) async fn refresh(provider: &ProviderKind, pool: Option<&sqlx::PgPool>) {
     let Some(snapshot) = cutover::boot_snapshot() else {
@@ -245,8 +326,27 @@ pub(super) async fn refresh(provider: &ProviderKind, pool: Option<&sqlx::PgPool>
     };
     let local =
         super::o_writer_host::local_id(snapshot.configured_id(), Duration::from_secs(10)).await;
-    for channel in snapshot.proactive_channels() {
-        if snapshot.kind(channel) != Some(kind) {
+    let channels: Vec<u64> = snapshot
+        .proactive_channels()
+        .into_iter()
+        .filter(|channel| snapshot.kind(*channel) == Some(kind))
+        .collect();
+    let authority = match (pool, &local) {
+        (Some(pool), Ok(local)) if !channels.is_empty() => {
+            let read_pool = snapshot.execution_read_pool(pool);
+            read_authority(&read_pool, provider.as_str(), &channels, local).await
+        }
+        _ => None,
+    };
+    for channel in channels {
+        if let (Some(authority), Ok(local)) =
+            (authority.as_ref().and_then(|all| all.get(&channel)), &local)
+            && settled(&snapshot, provider, channel, local, shadow, authority)
+        {
+            match snapshot.execution(channel) {
+                Some(view) if view.permit.is_err() => record_hold(provider.as_str(), channel),
+                _ => record_readmission(provider.as_str(), channel),
+            }
             continue;
         }
         let (result, pool_wait_us, execution_us) = match (pool, &local) {
