@@ -1227,10 +1227,14 @@ fn codex_busy_observer(
     let own_turn = crate::services::codex_tui::busy_inject::read_latest_turn(&owner.transcript)
         .and_then(|read| read.turn);
     let rollout = (owner.transcript.as_path(), native.as_deref()?, own_turn);
-    let herdr = matches!(turn.host, TurnHost::Herdr(_));
+    use crate::services::session_host::HostKind;
+    let host = match turn.host {
+        TurnHost::Herdr(_) => HostKind::Herdr,
+        _ => HostKind::Tmux,
+    };
     let (sender, cancel) = (sender.clone(), std::sync::Arc::clone(&turn.cancel));
     crate::services::codex_tui::warm_followup::busy_owner_observer(
-        pane, rollout, herdr, sender, cancel,
+        pane, rollout, host, sender, cancel,
     )
 }
 

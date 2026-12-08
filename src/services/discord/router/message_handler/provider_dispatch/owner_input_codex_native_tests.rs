@@ -42,24 +42,46 @@ fn row(value: Value) -> String {
     format!("{value}\n")
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn http_start_joins_a_native_codex_turn_without_a_mailbox_turn_pg() {
-    if !creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::",
-        "rollback::native_read::codex::http_start_joins_a_native_codex_turn_without_a_mailbox_turn_pg"
-    )) {
-        return;
+fn append(path: &Path, records: &str) {
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    std::io::Write::write_all(&mut file, records.as_bytes()).unwrap();
+}
+
+fn answer(text: &str) -> String {
+    row(
+        json!({"type":"response_item","payload":{"type":"message","role":"assistant",
+        "content":[{"type":"output_text","text":text}]}}),
+    )
+}
+
+fn turn_event(kind: &str, turn: &str, text: Option<&str>) -> String {
+    row(
+        json!({"type":"event_msg","payload":{"type":kind,"turn_id":turn,"root_turn_id":turn,
+        "last_agent_message":text}}),
+    )
+}
+
+/// An HTTP start joins the running native turn; `after_enter` writes the rollout records that follow
+/// the pasted input. Returns every delivered text, directly or through the outbox.
+async fn join_native_turn(
+    (test, channel, origin): (&str, u64, &str),
+    after_enter: impl FnOnce(&str) -> String,
+) -> Option<Vec<String>> {
+    let path =
+        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::";
+    if !creator_child(&format!("{path}rollback::native_read::codex::{test}")) {
+        return None;
     }
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let rig = IntakeRig::build(
-        7_772_221,
+        channel,
         true,
         ProviderKind::Codex,
         Some(pool.clone()),
         Some(false),
-        Some("codex-native-origin"),
+        Some(origin),
         None,
     )
     .await;
@@ -72,16 +94,10 @@ async fn http_start_joins_a_native_codex_turn_without_a_mailbox_turn_pg() {
     .await
     .unwrap();
     discord::inflight::seed_session_row_keyed(&pool, &key, rig.channel.get(), None).await;
-    std::io::Write::write_all(
-        &mut fs::OpenOptions::new()
-            .append(true)
-            .open(&rig.transcript)
-            .unwrap(),
-        row(json!({"type":"event_msg","payload":{"type":"task_started",
-            "turn_id":"native-turn","root_turn_id":"native-turn"}}))
-        .as_bytes(),
-    )
-    .unwrap();
+    append(
+        &rig.transcript,
+        &turn_event("task_started", "native-turn", None),
+    );
     assert_eq!(rig.mailbox.has_active_turn().await, Ok(false));
     let session = || async {
         let core = rig.shared.core.lock().await;
@@ -105,8 +121,6 @@ async fn http_start_joins_a_native_codex_turn_without_a_mailbox_turn_pg() {
     let body = fs::read_to_string(rig.renderer.join("body")).unwrap();
     assert!(body.contains(PROMPT), "{body}");
     assert_eq!(rig.state().await["retained_inputs"], json!([]));
-    // The joined native turn answers and ends; the start's bridge ends on that answer.
-    const ANSWER: &str = "joined native turn answer";
     let outbox = pool.clone();
     let worker = tokio::spawn(async move {
         loop {
@@ -115,23 +129,7 @@ async fn http_start_joins_a_native_codex_turn_without_a_mailbox_turn_pg() {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     });
-    std::io::Write::write_all(
-        &mut fs::OpenOptions::new()
-            .append(true)
-            .open(&rig.transcript)
-            .unwrap(),
-        format!(
-            "{}{}",
-            row(
-                json!({"type":"response_item","payload":{"type":"message","role":"assistant",
-                "content":[{"type":"output_text","text":ANSWER}]}})
-            ),
-            row(json!({"type":"event_msg","payload":{"type":"task_complete",
-                "turn_id":"native-turn","last_agent_message":ANSWER}}))
-        )
-        .as_bytes(),
-    )
-    .unwrap();
+    append(&rig.transcript, &after_enter(&body));
     tokio::time::timeout(Duration::from_secs(90), bridge)
         .await
         .unwrap_or_else(|_| panic!("the joined turn's bridge never ended: {}", rig.trace.text()))
@@ -140,13 +138,14 @@ async fn http_start_joins_a_native_codex_turn_without_a_mailbox_turn_pg() {
     // No stale-resume reset, no second attempt and no empty-answer notice.
     assert_eq!(session().await, before, "{}", rig.trace.text());
     assert_eq!(events(&rig.renderer), ["paste", "Enter"]);
-    // The answer is delivered once, directly or through the outbox, and never a second time.
     let mut written = rig.mock.written_texts();
-    let queued = "SELECT content FROM message_outbox WHERE content LIKE '%' || $1 || '%'";
-    let outbox = sqlx::query_scalar::<_, String>(queued).bind(ANSWER);
-    written.extend(outbox.fetch_all(&pool).await.unwrap());
-    let answers = written.iter().filter(|text| text.contains(ANSWER)).count();
-    assert_eq!(answers, 1, "{written:?}: {}", rig.trace.text());
+    let queued = "SELECT content FROM message_outbox";
+    written.extend(
+        sqlx::query_scalar::<_, String>(queued)
+            .fetch_all(&pool)
+            .await
+            .unwrap(),
+    );
     assert!(
         !rig.trace
             .text()
@@ -154,13 +153,116 @@ async fn http_start_joins_a_native_codex_turn_without_a_mailbox_turn_pg() {
         "{}",
         rig.trace.text()
     );
-    assert_eq!(
-        origin_receipts(&pool, "codex-native-origin").await,
-        ["completed"]
-    );
+    assert_eq!(origin_receipts(&pool, origin).await, ["completed"]);
     drop(rig);
     pool.close().await;
     db.drop().await;
+    Some(written)
+}
+
+fn count(written: &[String], answer: &str) -> usize {
+    written.iter().filter(|text| text.contains(answer)).count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_start_joins_a_native_codex_turn_without_a_mailbox_turn_pg() {
+    const ANSWER: &str = "joined native turn answer";
+    let test = "http_start_joins_a_native_codex_turn_without_a_mailbox_turn_pg";
+    let tail = |_: &str| answer(ANSWER) + &turn_event("task_complete", "native-turn", Some(ANSWER));
+    let Some(written) = join_native_turn((test, 7_772_221, "codex-native-origin"), tail).await
+    else {
+        return;
+    };
+    // The answer is delivered once, directly or through the outbox, and never a second time.
+    assert_eq!(count(&written, ANSWER), 1, "{written:?}");
+}
+
+/// The joined turn ends between paste and Enter, so Enter opens a new turn with the input.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_join_whose_turn_ends_before_enter_answers_from_the_new_turn_pg() {
+    const OLD: &str = "the ended turn's own answer";
+    const NEW: &str = "the new turn's answer to the input";
+    let test = "a_codex_join_whose_turn_ends_before_enter_answers_from_the_new_turn_pg";
+    let tail = |body: &str| {
+        let user = row(
+            json!({"type":"response_item","payload":{"type":"message","role":"user",
+            "content":[{"type":"input_text","text":body}]}}),
+        );
+        [
+            answer(OLD),
+            turn_event("task_complete", "native-turn", Some(OLD)),
+            turn_event("task_started", "input-turn", None),
+            user,
+            answer(NEW),
+            turn_event("task_complete", "input-turn", Some(NEW)),
+        ]
+        .concat()
+    };
+    let Some(written) = join_native_turn((test, 7_772_222, "codex-race-origin"), tail).await else {
+        return;
+    };
+    assert_eq!(count(&written, OLD), 0, "{written:?}");
+    assert_eq!(count(&written, NEW), 1, "{written:?}");
+}
+
+/// A Herdr pane has no same-name tmux session: its joined turn ends on its one Done, with no tmux
+/// readiness wait reporting that session dead.
+#[test]
+fn a_herdr_codex_join_ends_on_one_done_without_a_tmux_death_report() {
+    use crate::services::agent_protocol::StreamMessage;
+    const ANSWER: &str = "herdr joined turn answer";
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let f = Fixture::after_shared_test_env_lock();
+    let workspace = f.root.path().join("herdr-workspace");
+    fs::create_dir(&workspace).unwrap();
+    let sid = uuid::Uuid::new_v4().to_string();
+    let rollout = workspace.join(format!("rollout-2026-12-09T00-00-00-{sid}.jsonl"));
+    fs::write(&rollout, meta(&sid, &workspace)).unwrap();
+    append(&rollout, &turn_event("task_started", "native-turn", None));
+    let pane = "AgentDesk-codex-herdr-join-8818";
+    crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
+        pane,
+        crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
+            runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
+            output_path: rollout.display().to_string(),
+            relay_output_path: None,
+            input_fifo_path: None,
+            session_id: Some(sid.clone()),
+            last_offset: 0,
+            relay_last_offset: None,
+        },
+    );
+    let (sender, received) = std::sync::mpsc::channel();
+    let cancel = Arc::new(crate::services::provider::CancelToken::new());
+    let observe = crate::services::codex_tui::warm_followup::busy_owner_observer(
+        (pane, "[User: herdr (ID: 7) · 0a1b2c3d] hi", 7_772_223),
+        (&rollout, &sid, Some("native-turn".into())),
+        crate::services::session_host::HostKind::Herdr,
+        sender,
+        cancel,
+    )
+    .unwrap();
+    let tail = answer(ANSWER) + &turn_event("task_complete", "native-turn", Some(ANSWER));
+    append(&rollout, &tail);
+    let trace = Trace::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(trace.clone())
+        .finish();
+    let ended = tracing::subscriber::with_default(subscriber, observe);
+    assert_eq!(ended, Ok(()), "{}", trace.text());
+    let done = |message| match message {
+        StreamMessage::Done { result, .. } => Some(result),
+        _ => None,
+    };
+    let dones: Vec<String> = received.try_iter().filter_map(done).collect();
+    assert_eq!(dones.len(), 1, "{dones:?}: {}", trace.text());
+    assert!(dones[0].contains(ANSWER), "{dones:?}");
+    assert!(
+        !trace.text().contains("before becoming input-ready"),
+        "{}",
+        trace.text()
+    );
 }
 
 const SCHEDULED_START: u64 = 1_800_000_000_000;

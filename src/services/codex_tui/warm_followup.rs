@@ -694,7 +694,7 @@ pub fn owner_observer(
 pub fn busy_owner_observer(
     (pane, prompt, channel): (&str, &str, u64),
     (rollout, session_id, own_turn): (&Path, &str, Option<String>),
-    herdr: bool,
+    host: crate::services::session_host::HostKind,
     sender: Sender<StreamMessage>,
     cancel: std::sync::Arc<CancelToken>,
 ) -> Option<Box<dyn FnOnce() -> Result<(), String> + Send>> {
@@ -706,6 +706,7 @@ pub fn busy_owner_observer(
     Some(Box::new(move || {
         let _handoff = handoff;
         // A Herdr pane has no tmux session to probe; its turn's end and the cancel close the read.
+        let herdr = host == crate::services::session_host::HostKind::Herdr;
         let alive = || herdr || host_input::legacy_pane_alive(&pane);
         let tail = super::rollout_tail::tail_idle_rollout_for_tmux;
         let read = tail(
