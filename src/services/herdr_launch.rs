@@ -94,6 +94,18 @@ pub(crate) fn herdr_canary(channel: u64) -> bool {
     channel == crate::services::codex_tui::canary::CANARY_CHANNEL && configured(channel)
 }
 
+/// The host a TUI launch for `channel` runs on, whose behavior callers read from it.
+pub fn tui_launch_host(
+    channel: u64,
+) -> &'static dyn crate::services::session_host::InteractiveSessionHost {
+    let kind = if configured(channel) {
+        HostKind::Herdr
+    } else {
+        HostKind::Tmux
+    };
+    crate::services::session_host::host_for(kind)
+}
+
 /// Read from the boot `session_hosts` section, never from the live config.
 fn configured(channel: u64) -> bool {
     crate::config::session_hosts::herdr_endpoint(channel).is_some()

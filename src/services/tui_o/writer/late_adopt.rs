@@ -150,7 +150,8 @@ async fn attempt<I: HostIo>(
     // A Herdr Claude root launches only once O is ready, so its init comes before any launch.
     let root = candidate.child_surface().is_none()
         && !crate::services::tui_o::cutover::thread_child(channel);
-    if root && crate::services::herdr_launch::herdr_configured_for_tui_launch(Some(channel)) {
+    let host = crate::services::herdr_launch::tui_launch_host(channel);
+    if root && host.launch_awaits_o_writer() {
         let at = (channel, provider);
         return super::host::first_init::prelaunch(io, at, store, log, candidate, gate).await;
     }

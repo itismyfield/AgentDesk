@@ -204,7 +204,7 @@ fn prelaunch_in(snapshot: &super::BootChannels, channel: u64) -> bool {
         && snapshot.kind(channel) == Some(RuntimeHandoffKind::ClaudeTui)
         && snapshot.hosts_output(channel)
         && matches!(snapshot.site(), super::Site::Home)
-        && crate::services::herdr_launch::herdr_configured_for_tui_launch(Some(channel))
+        && crate::services::herdr_launch::tui_launch_host(channel).launch_awaits_o_writer()
 }
 
 fn judge_with(

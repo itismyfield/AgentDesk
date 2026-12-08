@@ -784,7 +784,7 @@ fn assert_prelaunch_init(f: &Reserved, floor: u64) {
     assert_eq!(store.peek_binding_checkpoint(channel).unwrap(), Some(floor));
 }
 
-/// #8657 T1: a new Herdr Claude channel no longer waits for a launch that waits for its writer;
+/// A new Herdr Claude channel no longer waits for a launch that waits for its writer;
 /// the first launch's first output is O's, posted once.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
@@ -809,7 +809,7 @@ async fn a_new_herdr_claude_root_is_ready_before_its_first_launch_and_posts_its_
     );
 }
 
-/// #8657 T2 (wtfw-cc, 원창-qw): after a launch that died before its transcript and a Legacy session
+/// After a launch that died before its transcript and a Legacy session
 /// that answered and ended, a restart starts O above both; the next session's `!clear` bind names
 /// the old transcript, which is neither posted again nor halts, and the new answer posts once.
 #[cfg(unix)]
@@ -849,7 +849,7 @@ async fn a_herdr_claude_root_restarted_after_ended_legacy_sessions_posts_only_ne
     assert!(f.io.alarms.halted().is_empty());
 }
 
-/// #8657 I2: until its prelaunch init a reserved Herdr Claude root's input waits for the writer
+/// Until its prelaunch init a reserved Herdr Claude root's input waits for the writer
 /// instead of running on Legacy, and no worker claims it; a root without Herdr routes as before.
 #[cfg(unix)]
 #[tokio::test]

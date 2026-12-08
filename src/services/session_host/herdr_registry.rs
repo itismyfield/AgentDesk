@@ -58,6 +58,10 @@ fn gated() -> Result<HostMutation, HostError> {
 }
 
 impl InteractiveSessionHost for ReadOnlyHerdrHost {
+    fn launch_awaits_o_writer(&self) -> bool {
+        true
+    }
+
     fn kind(&self) -> HostKind {
         self.0.kind()
     }

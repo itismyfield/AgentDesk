@@ -810,7 +810,7 @@ mod tests {
         assert_eq!(store.read_init(1).unwrap(), Some(init));
     }
 
-    /// #8657 R2-A: a prelaunch init a crash left without era is sealed on the next open and keeps
+    /// A prelaunch init a crash left without era is sealed on the next open and keeps
     /// its floor; a floorless Fresh init stays unsealed, and a v1 init's bytes do not change.
     #[test]
     fn opening_seals_a_prelaunch_init_cut_off_before_its_era_but_not_a_floorless_one() {

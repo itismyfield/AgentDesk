@@ -154,7 +154,7 @@ async fn fenced_rows_preserve_all_open_status_and_legacy_session_predicates_pg()
     Ok(())
 }
 
-/// #8657 P1-A: the prelaunch fence passes over an input row nobody claimed, which waits for the
+/// The prelaunch fence passes over an input row nobody claimed, which waits for the
 /// writer it would otherwise deadlock, yet counts it once claimed; the ordinary fence counts both.
 #[tokio::test]
 async fn prelaunch_fence_skips_only_an_unclaimed_pending_input_row_pg() -> Result<(), sqlx::Error> {
