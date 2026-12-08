@@ -399,6 +399,12 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
     use crate::services::tui_input::human_frame::history::v2::{Registry, native::Disposition};
     use crate::test_support::wait::poll_within;
 
+    let _trace = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::new("warn,agentdesk::services::tui_o=debug,adk_runtime::services::tui_o=debug,agentdesk::services::discord::turn_finalizer=debug"))
+            .with_test_writer()
+            .finish(),
+    );
     let fx = Fixture::new("background-task-queue", None);
     let (_, started) = reconnect::launch(&fx, &Arc::new(Launcher::default()));
     let _registry = fx.rig.registry_on_this_thread();
@@ -440,6 +446,31 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
             "session_id":started.session,"transcript_path":started.path
         }))), 202);
         user_hook(&fx.rig.sends()[before]);
+        let history = Registry::runtime().unwrap();
+        let prefix = std::fs::read_to_string(&started.path).unwrap();
+        let primary_row = prefix.lines().last().unwrap();
+        let primary_value: Value = serde_json::from_str(primary_row).unwrap();
+        let primary_body = primary_value["message"]["content"].as_str().unwrap();
+        let primary_offset = prefix.len() - primary_row.len() - 1;
+        let writer = intake.writer_runtime.as_ref().unwrap();
+        tokio::task::block_in_place(|| writer.block_on(async {
+            crate::services::tui_o::store::wake_writer(CHANNEL);
+            poll_within(async || {
+                let registrations = history.native_classification_registrations().unwrap();
+                if registrations.iter().any(|entry| {
+                    entry.ticket.channel_id == CHANNEL
+                        && entry.ticket.key["identity"]["primary"] == primary_id
+                        && !entry.receipts.is_empty()
+                }) {
+                    Ok(())
+                } else {
+                    let entry = registrations.iter().find(|r| r.ticket.channel_id == CHANNEL);
+                    Err(format!("primary transcript receipt is missing: offset={primary_offset}, hashes={:?}, registration={:?}, writer={}",
+                        crate::services::tui_input::human_frame::history::v2::native::frame_hashes(primary_body),
+                        entry.map(|r| (&r.exact_frame_hash, &r.ticket.source, &r.receipts)), intake.writer_state()))
+                }
+            }, LIMIT, "the primary opens a native run before its Stop record").await
+        })).unwrap();
         let session = &started.session;
         append(&started.path, &[
             json!({"type":"assistant","uuid":uuid(),"sessionId":session,"apiBlockIndex":0,"message":{
@@ -489,8 +520,18 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
         }
         assert_eq!(intake.mailbox.snapshot().await.active_user_message_id, Some(MessageId::new(primary_id)));
 
-        let history = Registry::runtime().unwrap();
-        let settlements = tokio::task::block_in_place(|| intake.writer_runtime.as_ref().unwrap().block_on(async {
+        let transcript = std::fs::read_to_string(&started.path).unwrap();
+        let mut offset = 0;
+        let users: Vec<_> = transcript.split_inclusive('\n').filter_map(|line| {
+            let start = offset;
+            offset += line.len();
+            let row: Value = serde_json::from_str(line).unwrap();
+            let text = row["message"]["content"].as_str()?;
+            (row["type"] == "user").then(|| {
+                (start, row["uuid"].clone(), crate::services::tui_input::human_frame::history::v2::native::frame_hashes(text))
+            })
+        }).collect();
+        let settlements = tokio::task::block_in_place(|| writer.block_on(async {
             crate::services::tui_o::store::wake_writer(CHANNEL);
             poll_within(async || {
                 let registrations = history.native_classification_registrations().unwrap();
@@ -510,11 +551,12 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
                 } else {
                     let registered: Vec<_> = registrations.iter()
                         .filter(|r| r.ticket.channel_id == CHANNEL)
-                        .map(|r| (&r.ticket.key["identity"]["primary"], &r.receipts,
+                        .map(|r| (&r.ticket.key["identity"]["primary"], &r.receipts, &r.exact_frame_hash,
+                            r.ticket.source.as_ref().map(|source| source.offset),
                             history.native_settlement(&r.namespace, &r.ticket)
-                                .map(|saved| (saved.outcome.map(|outcome| outcome.disposition), saved.cleanup_complete))))
+                                .map(|saved| (saved.outcome.map(|outcome| outcome.disposition), saved.cleanup_complete, saved.extra))))
                         .collect();
-                    Err(format!("ranges={ranges:?}, registered={registered:?}, active={:?}, posts={:?}, {}",
+                    Err(format!("ranges={ranges:?}, registered={registered:?}, users={users:?}, active={:?}, posts={:?}, {}",
                         intake.mailbox.snapshot().await.active_user_message_id,
                         intake.posts.to(CHANNEL), intake.writer_state()))
                 }
