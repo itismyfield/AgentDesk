@@ -41,6 +41,13 @@ CONFIG_TIMEOUTS = {
         "eight TLC runs plus fairness validation; keep every rule and state."),
 }
 
+# JVM GC/JIT thread pools scale with host cores; cap them so `--jobs N` TLC runs do not
+# oversubscribe the CPU. (env name, flag, default, minimum: tiered JIT needs two compilers)
+JVM_THREAD_CAPS = (("TLC_GC_THREADS", "-XX:ParallelGCThreads", 1, 1),
+                   ("TLC_JIT_THREADS", "-XX:CICompilerCount", 2, 2))
+JVM_THREAD_FLAGS = [f"{flag}={default}" for _, flag, default, _ in JVM_THREAD_CAPS]
+
+
 # tlc2.output.EC message codes and tlc2.TLC exit codes (tla2tools 1.7.4).
 MSG_INVARIANT_INITIAL = 2107
 MSG_INVARIANT_BEHAVIOR = 2110
@@ -239,7 +246,7 @@ def run_java(java: str, jar: Path, workdir: Path, cfg_name: str, arguments: list
         raise CheckError("timed out")
     jtmp = workdir / f"{cfg_name}.tmp"
     jtmp.mkdir()
-    cmd = [java, "-XX:+UseParallelGC", f"-Djava.io.tmpdir={jtmp}", "-cp", str(jar), *arguments]
+    cmd = [java, "-XX:+UseParallelGC", *JVM_THREAD_FLAGS, f"-Djava.io.tmpdir={jtmp}", "-cp", str(jar), *arguments]
     proc = subprocess.Popen(cmd, cwd=workdir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, start_new_session=True)
     try:
@@ -249,6 +256,17 @@ def run_java(java: str, jar: Path, workdir: Path, cfg_name: str, arguments: list
         proc.communicate()
         raise CheckError("timed out") from None
     return proc.returncode, output
+
+
+def jvm_thread_flags(environ: dict[str, str]) -> list[str]:
+    """Return the JVM thread cap flags; an empty or unset variable keeps the default."""
+    flags = []
+    for name, flag, default, minimum in JVM_THREAD_CAPS:
+        text = environ.get(name, "").strip() or str(default)
+        if not re.fullmatch(r"[0-9]+", text) or int(text) < minimum:
+            raise CheckError(f"{name} must be an integer >= {minimum}, got {text!r}")
+        flags.append(f"{flag}={int(text)}")
+    return flags
 
 
 def run_tlc(java: str, jar: Path, workdir: Path, module: str, cfg_name: str, deadline: float) -> tuple[int, str]:
@@ -540,6 +558,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--jobs must be at least 1")
     if args.shard_count < 1 or not 0 <= args.shard_index < args.shard_count:
         parser.error("--shard-count must be positive and 0 <= --shard-index < --shard-count")
+    global JVM_THREAD_FLAGS
+    try:
+        JVM_THREAD_FLAGS = jvm_thread_flags(dict(os.environ))
+    except CheckError as error:
+        parser.error(str(error))
     root = args.root.resolve()
     wall_started = time.time()
     started = time.monotonic()

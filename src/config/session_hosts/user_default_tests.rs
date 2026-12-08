@@ -1,5 +1,25 @@
 use super::*;
 
+#[test]
+fn idle_cleanup_threshold_is_shared() {
+    use std::time::Duration;
+
+    use crate::config::session_hosts::{force_config_for_test, idle_cleanup_threshold};
+
+    for (configured, expected) in [(None, 360), (Some(90), 90), (Some(0), 0)] {
+        let mut raw = serde_json::json!({"server": {}});
+        if let Some(minutes) = configured {
+            raw["session_hosts"] =
+                serde_json::json!({"herdr": {"idle_workspace_minutes": minutes}});
+        }
+        let config = serde_json::from_value(raw).unwrap();
+        let _boot = force_config_for_test(&config);
+        let threshold = idle_cleanup_threshold();
+        assert_eq!(threshold.idle_for(), Duration::from_secs(expected * 60));
+        assert_eq!(threshold.minutes(), expected);
+    }
+}
+
 fn config(node: &str) -> Config {
     serde_json::from_value(serde_json::json!({
         "server": {},

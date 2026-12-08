@@ -835,7 +835,7 @@ mod tests {
                 };
             });
             var agentdesk = {
-                config: { get: function() { return port; } },
+                config: { get: function(key) { return key === "idle_workspace_minutes" ? "360" : port; } },
                 db: { query: function(sql, params) {
                     if (sql.startsWith("SELECT DISTINCT")) return [{ instance_id: null }];
                     if (sql.indexOf("::bigint") >= 0) return rows.slice(Number(params[params.length - 1]));
@@ -1107,7 +1107,7 @@ mod tests {
                         warn: function(line) { warnings.push(line); },
                         debug: function() {}
                     },
-                    config: {get: function(key) { return key === "server_port" ? 8791 : 45; }},
+                    config: {get: function(key) { return {server_port: 8791, idle_workspace_minutes: "360"}[key] ?? 45; }},
                     pipeline: {
                         getConfig: function() { return {}; },
                         kickoffState: function() { return "requested"; },
@@ -1313,7 +1313,7 @@ mod tests {
                 var agentdesk = {
                     log: {warn: function(line) { warnings.push(line); },
                           debug: function() {}, info: function() {}},
-                    config: {get: function(key) { return key === "server_port" ? port : 45; }},
+                    config: {get: function(key) { return {server_port: port, idle_workspace_minutes: "360"}[key] ?? 45; }},
                     pipeline: {
                         getConfig: function() { return {}; },
                         kickoffState: function() { return "requested"; },
@@ -1356,7 +1356,7 @@ mod tests {
         var warnings = [], errors = [];
         var timeouts = {}, delayed = false;
         var agentdesk = {
-            config: { get: function() { return port; } },
+            config: { get: function(key) { return key === "idle_workspace_minutes" ? "360" : port; } },
             log: {
                 warn: function(line) { warnings.push(line); },
                 error: function(line) { errors.push(line); },
