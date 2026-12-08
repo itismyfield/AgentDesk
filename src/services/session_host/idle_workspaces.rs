@@ -3,21 +3,19 @@ use std::time::Duration;
 use sqlx::PgPool;
 
 use super::herdr_registry;
-use crate::config::session_hosts;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedRecord, HostedState, list_local_herdr_rows_pg, lock_idle_workspace_channel,
 };
 use crate::services::herdr_launch::workspace_marker;
 
-pub fn spawn_for_boot(pool: PgPool) {
+pub fn spawn(pool: PgPool, node: Option<String>, idle_for: Duration) {
     let (Some(node), Some(root), false) = (
-        session_hosts::local_node(),
+        node,
         crate::config::runtime_root(),
         herdr_registry::registry().is_empty(),
     ) else {
         return;
     };
-    let idle_for = session_hosts::idle_cleanup_threshold().idle_for();
     let root = root.display().to_string();
     crate::services::resident_loops::spawn_resident("herdr_idle_workspaces", async move {
         loop {
