@@ -7,6 +7,7 @@ use crate::services::turn_orchestrator::RetryWaitCause;
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 use poise::serenity_prelude::MessageId;
 use std::pin::Pin;
+use std::sync::atomic::AtomicBool;
 
 /// One hold, whatever its error's detail, logs once and keeps its watch, whose end hands on to the
 /// newest probe; a gone watch takes the next one, and A→B→A or a new original is a new hold.
@@ -62,19 +63,23 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
     ];
     let (read, mut reads) = tokio::sync::mpsc::unbounded_channel();
     let held_mailbox = mailbox.clone();
-    let attempt = AtomicUsize::new(0);
+    let step = Arc::new(AtomicUsize::new(0));
+    let scripted = step.clone();
+    let last_armed = AtomicUsize::new(usize::MAX);
     let handoff: Handoff = Arc::new(move |front| {
-        let probe = attempt.fetch_add(1, Ordering::Relaxed);
+        let probe = scripted.load(Ordering::Relaxed);
         let (index, reason) = holds[probe];
         let (mailbox, read) = (held_mailbox.clone(), read.clone());
         // Every refusal leaves its pane's probe, as the real handoff does; each read ends its watch.
-        held_watch::arm(
-            channel,
-            Box::new(move || {
-                let _ = read.send(probe);
-                Screen::Gone
-            }),
-        );
+        if last_armed.swap(probe, Ordering::Relaxed) != probe {
+            held_watch::arm(
+                channel,
+                Box::new(move || {
+                    let _ = read.send(probe);
+                    Screen::Gone
+                }),
+            );
+        }
         Box::pin(async move {
             assert_eq!(front.1.message_id, original(channel, index).message_id);
             let held = mailbox.v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front));
@@ -83,12 +88,13 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
         })
     });
     let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
+    let passed = step.clone();
     let drive = Arc::new(Drive {
         mailbox: mailbox.clone(),
         channel,
         handoff,
         settled: Some(Arc::new(move || {
-            pass.send(()).unwrap();
+            let _ = pass.send(passed.load(Ordering::Relaxed));
             Box::pin(async {})
         })),
         notice: None,
@@ -101,8 +107,13 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
             let cancelled = mailbox.cancel_queued_primary_message(first, ctx);
             assert!(await_within(cancelled, WAIT_CAP).await.removed.is_some());
         }
+        step.store(index, Ordering::Relaxed);
         wake(drive.clone());
-        await_within(passes.recv(), WAIT_CAP).await.unwrap();
+        await_within(
+            async { while passes.recv().await.unwrap() != index {} },
+            WAIT_CAP,
+        )
+        .await;
         after_each_wake.push(warns.load(Ordering::Relaxed));
         if index == 4 {
             assert!(
@@ -206,6 +217,77 @@ async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_driv
     assert_eq!(handed.load(Ordering::SeqCst), 1, "the armed due woke it");
 }
 
+#[tokio::test(start_paused = true)]
+async fn held_front_rechecks_without_wake_or_arm() {
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = 7_272_794;
+    let mailbox = await_within(owner(&registry, channel, 1), WAIT_CAP).await;
+    let ready = Arc::new(AtomicBool::new(false));
+    let (sent, mut sends) = tokio::sync::mpsc::unbounded_channel();
+    let submit = handoff(
+        mailbox.clone(),
+        channel,
+        |_| Box::pin(async {}),
+        move |frame| {
+            sent.send(frame.to_owned()).unwrap();
+            Completion::Submitted
+        },
+    );
+    let writer_ready = ready.clone();
+    let actor = mailbox.clone();
+    let handoff: Handoff = Arc::new(move |front| {
+        if writer_ready.load(Ordering::SeqCst) {
+            return submit(front);
+        }
+        let actor = actor.clone();
+        Box::pin(async move {
+            claim_turn(&actor, front.1.message_id, &front)
+                .await?
+                .expect("writer readiness is checked after the claim");
+            actor
+                .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
+                .await?;
+            Err("NotSent(\"writer_boot_held\")".into())
+        })
+    });
+    let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
+    let drive = Arc::new(Drive {
+        notice: None,
+        mailbox: mailbox.clone(),
+        channel,
+        handoff,
+        settled: Some(Arc::new(move || {
+            let _ = pass.send(());
+            Box::pin(async {})
+        })),
+    });
+    let idle = Arc::downgrade(&drive);
+    wake(drive);
+    assert_eq!(await_within(passes.recv(), WAIT_CAP).await, Some(()));
+    let held = await_within(snapshot(&mailbox), WAIT_CAP).await;
+    assert_eq!(held["items"].as_array().unwrap().len(), 1, "{held}");
+    assert!(!held_watch::has_watch(channel));
+
+    ready.store(true, Ordering::SeqCst);
+    assert_eq!(
+        await_within(sends.recv(), Duration::from_secs(10))
+            .await
+            .as_deref(),
+        Some("input 0")
+    );
+    assert_eq!(await_within(passes.recv(), WAIT_CAP).await, Some(()));
+    assert_eq!(await_within(passes.recv(), WAIT_CAP).await, None);
+    let after = await_within(snapshot(&mailbox), WAIT_CAP).await;
+    assert_eq!(after["items"], json!([]), "{after}");
+    assert!(after["head_injection"].is_null(), "{after}");
+    assert!(
+        idle.upgrade().is_none(),
+        "the empty queue released its drive"
+    );
+    assert!(sends.try_recv().is_err(), "the original was submitted once");
+}
+
 /// Sleeps until `ms` after `start` on the channel's pinned owner clock.
 async fn at(channel: u64, start: u64, ms: u64) {
     let now = test_clock::now(channel).unwrap();
@@ -275,6 +357,7 @@ async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
     let lost = Arc::new(AtomicBool::new(false));
     let (seen, gone) = (reads.clone(), lost.clone());
     let answer = move |_: &str| {
+        let unavailable = gone.load(Ordering::SeqCst);
         let (seen, gone) = (seen.clone(), gone.clone());
         let probe = move || match seen.fetch_add(1, Ordering::SeqCst) {
             _ if gone.load(Ordering::SeqCst) => Screen::Unknown,
@@ -282,7 +365,11 @@ async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
             _ => Screen::Blocked,
         };
         held_watch::arm(channel, Box::new(probe));
-        Completion::Held(MODAL.into())
+        if unavailable {
+            Completion::ReadinessHeld("ScreenUnread".into())
+        } else {
+            Completion::Held(MODAL.into())
+        }
     };
     let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
     let drive = Arc::new(Drive {

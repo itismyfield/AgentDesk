@@ -639,22 +639,28 @@ mod held_once_tests {
     use poise::serenity_prelude::{ChannelId, MessageId};
     use serde_json::json;
     use std::os::unix::fs::MetadataExt;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
     use tokio::sync::Notify;
 
     type Requests = Arc<Mutex<Vec<String>>>;
 
     /// A Discord REST client whose every request is recorded and whose every post fails.
-    async fn failing_rest() -> (Requests, Arc<crate::services::discord::serenity::Http>) {
+    async fn failing_rest(
+        on_first_post: impl FnOnce() + Send + 'static,
+    ) -> (Requests, Arc<crate::services::discord::serenity::Http>) {
         use axum::http::{Method, StatusCode, Uri};
         let requests = Requests::default();
         let seen = requests.clone();
+        let on_first_post = Arc::new(Mutex::new(Some(on_first_post)));
         let app = axum::Router::new().fallback(move |method: Method, uri: Uri| {
             seen.lock()
                 .unwrap()
                 .push(format!("{method} {}", uri.path()));
+            if method == Method::POST
+                && let Some(on_post) = on_first_post.lock().unwrap().take()
+            {
+                on_post();
+            }
             async { StatusCode::INTERNAL_SERVER_ERROR }
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -668,12 +674,22 @@ mod held_once_tests {
     }
 
     #[tokio::test]
-    async fn re_judging_one_hold_reaches_its_notice_and_marker_once() {
+    async fn hold_effects_run_once_per_writer_generation_even_when_the_writer_changes_mid_notice() {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let (channel, message) = (100_000_008_458_300, 100_000_008_458_301_u64);
         // The owner's notice and marker read the channel through the runtime's own mailbox.
         let shared = crate::services::discord::make_shared_data_for_tests();
-        let (requests, http) = failing_rest().await;
+        let readiness = crate::services::tui_o::writer::host::process_readiness();
+        let writer = readiness.claim_for_test(channel);
+        let old_host = readiness.hosted_by(channel).unwrap();
+        let new_writer = Arc::new(Mutex::new(None));
+        let replacement = new_writer.clone();
+        let (requests, http) = failing_rest(move || {
+            drop(writer);
+            *replacement.lock().unwrap() = Some(readiness.claim_for_test(channel));
+            assert_ne!(readiness.hosted_by(channel), Some(old_host));
+        })
+        .await;
         let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
         shared.turn_view_reconciler.record_test_reactions(http);
         let mailbox = shared.mailbox(ChannelId::new(channel));
@@ -706,14 +722,18 @@ mod held_once_tests {
             "Modal",
             "Modal: /tmp/pane-f 6",
         ];
-        let (looks, observed) = (Arc::new(AtomicUsize::new(0)), Arc::new(Notify::new()));
-        let (seen, held, release) = (looks.clone(), mailbox.clone(), observed.clone());
+        let (look, mut looks) = tokio::sync::mpsc::unbounded_channel();
+        let observed = Arc::new(Notify::new());
+        let (held, release) = (mailbox.clone(), observed.clone());
+        let sequence = std::sync::atomic::AtomicUsize::new(0);
         let idle: Handoff = Arc::new(move |front: Front| {
-            let (look, held) = (seen.fetch_add(1, Ordering::SeqCst), held.clone());
+            let index = sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let (look, held) = (look.clone(), held.clone());
             let release = release.clone();
             Box::pin(async move {
-                let Some(hold) = HOLDS.get(look) else {
-                    release.notified().await;
+                let _ = look.send(index);
+                await_within(release.notified(), WAIT_CAP).await;
+                let Some(hold) = HOLDS.get(index) else {
                     let ctx = QueuePersistenceContext::new(&ProviderKind::Codex, "held", None);
                     let id = MessageId::new(front.1.message_id);
                     held.cancel_queued_primary_message(id, ctx).await;
@@ -728,14 +748,9 @@ mod held_once_tests {
         let drive = owner_drive((mailbox.clone(), None), at, idle, Some(shared.clone()));
         // After each look settled: the queue file's inode and bytes, REST requests, reaction ops.
         let mut after = Vec::new();
-        for look in 1..=HOLDS.len() + 1 {
+        for index in 0..=HOLDS.len() {
             drive::wake(drive.clone());
-            let reached = async {
-                while looks.load(Ordering::SeqCst) < look {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            };
-            await_within(reached, WAIT_CAP).await;
+            assert_eq!(await_within(looks.recv(), WAIT_CAP).await, Some(index));
             let file = (
                 std::fs::metadata(&path).unwrap().ino(),
                 std::fs::read(&path).unwrap(),
@@ -746,14 +761,21 @@ mod held_once_tests {
             let marks = marks
                 .filter(|op| op.target.message_id.get() == message)
                 .count();
-            after.push((file, rest, (ops.len(), marks)));
+            after.push((file, rest, (ops.len(), marks), spy::seen(channel)));
+            observed.notify_one();
         }
+        assert!(new_writer.lock().unwrap().is_some());
         assert_eq!(
-            spy::seen(channel),
-            (3, 3),
-            "one notice candidate and marker per hold: Modal, CopyMode, Modal again"
+            after[2].3,
+            (2, 2),
+            "the replacement writer reaches its first notice candidate and marker"
         );
-        let (file, rest, ops) = &after[1];
+        assert_eq!(
+            after[8].3,
+            (4, 4),
+            "one notice candidate and marker per hold"
+        );
+        let (file, rest, ops, _) = &after[1];
         // The first hold claimed its notice durably, tried its post once and added its marker.
         let stored: serde_json::Value = serde_json::from_slice(&file.1).unwrap();
         assert_eq!(stored["items"][0]["queue_notice_claimed"], true, "{stored}");
@@ -761,7 +783,8 @@ mod held_once_tests {
         assert_eq!(posts(rest), 1, "one failed notice post: {rest:?}");
         assert_eq!(ops.1, 1, "the first hold's one 📬 marker");
         // Re-judging that hold published no queue write, sent nothing and touched no reaction.
-        for (look, later) in after[2..=5].iter().enumerate() {
+        let (file, rest, ops, _) = &after[2];
+        for (look, later) in after[3..=5].iter().enumerate() {
             assert_eq!(later.0.0, file.0, "look {}: no publish", look + 2);
             assert_eq!(later.0.1, file.1, "look {}: same bytes", look + 2);
             assert_eq!(later.1, *rest, "look {}: no request", look + 2);
@@ -774,6 +797,5 @@ mod held_once_tests {
         }
         // The failed post is never retried by a later hold either: the claim stays spent.
         assert_eq!(posts(&after[8].1), 1, "{:?}", after[8].1);
-        observed.notify_one();
     }
 }
