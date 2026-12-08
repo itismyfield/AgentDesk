@@ -2,6 +2,7 @@ import { Component, type ErrorInfo, type ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
 import { Desc, KitCard, Well } from "../components/common/KitPrimitives";
 import { Button } from "../kit/free/button-clean";
+import { retryFailedRoutes } from "./staleChunkReload";
 
 interface RouteErrorBoundaryProps {
   resetKey: string;
@@ -32,6 +33,7 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
   }
 
   private handleRetry = () => {
+    retryFailedRoutes();
     this.setState({ error: null });
   };
 

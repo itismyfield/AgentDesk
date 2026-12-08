@@ -1,6 +1,9 @@
 // @vitest-environment happy-dom
+import { act, createElement, Suspense } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_ATTEMPTS, installStaleChunkReload } from "./staleChunkReload";
+import { RouteErrorBoundary } from "./RouteErrorBoundary";
+import { MAX_ATTEMPTS, installStaleChunkReload, lazyRoute } from "./staleChunkReload";
 
 const indexHtml = (entry: string) => `<!doctype html><html><head><script type="module" crossorigin src="/assets/${entry}"></script></head></html>`;
 
@@ -38,7 +41,11 @@ function openPage(running: string, storage = new Map<string, string>()) {
 
 describe("installStaleChunkReload", () => {
   beforeEach(() => vi.useFakeTimers());
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
 
   it("reloads into the new build when a route opened after the deploy is gone", async () => {
     serve("index-b.js");
@@ -108,5 +115,32 @@ describe("installStaleChunkReload", () => {
     await vi.runAllTimersAsync();
     expect(page.fetch).toHaveBeenCalledTimes(MAX_ATTEMPTS);
     expect(page.reload).not.toHaveBeenCalled();
+  });
+
+  it("after the checks give up, one Try again opens the build now served and reloads at most once per tab", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    serve("offline");
+    const page = openPage("index-a.js");
+    const Route = lazyRoute(async () => {
+      page.openMissingRoute();
+      throw new TypeError("Failed to fetch dynamically imported module");
+    });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const step = async (run: () => void) => {
+      await act(async () => run());
+      await vi.runAllTimersAsync();
+    };
+    const route = createElement(Suspense, null, createElement(Route));
+    await step(() => root.render(createElement(RouteErrorBoundary, { resetKey: "/stats", isKo: false, onGoHome() {} }, route)));
+    expect(page.fetch).toHaveBeenCalledTimes(MAX_ATTEMPTS);
+    serve("index-b.js");
+    const retry = () => step(() => container.querySelector<HTMLButtonElement>('[data-testid="route-error-retry"]')!.click());
+    await retry();
+    expect(page.reload).toHaveBeenCalledTimes(1);
+    await retry();
+    expect(page.reload).toHaveBeenCalledTimes(1);
+    await act(async () => root.unmount());
   });
 });

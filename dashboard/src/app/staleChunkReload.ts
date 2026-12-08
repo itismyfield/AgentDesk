@@ -1,3 +1,5 @@
+import { createElement, lazy, type ComponentProps, type ComponentType, type LazyExoticComponent } from "react";
+
 const RELOADED_TO_KEY = "agentdesk.stale-chunk-reloaded-to";
 const ENTRY_SCRIPT = 'script[type="module"][src]';
 // A deploy swaps dist by rename, so index.html can be missing for a moment; keep asking for about half a minute.
@@ -23,8 +25,8 @@ async function servedEntry(win: Window): Promise<string | null> {
 
 /**
  * Reload only when the server now serves a different build than this page runs, so a chunk that is really missing
- * (or a network blip) leaves the error on screen instead of reloading. React.lazy keeps the failed import, so nothing
- * else retries the route: keep asking while index.html can't be read. The stored target allows one reload per build.
+ * (or a network blip) leaves the error on screen instead of reloading. Keep asking while index.html can't be read;
+ * after that only the route's "Try again" imports again. The stored target allows one reload per build.
  */
 async function reloadIfRedeployed(win: Window): Promise<void> {
   let latest = await servedEntry(win);
@@ -51,4 +53,31 @@ export function installStaleChunkReload(win: Window = window): void {
       checking = false;
     });
   });
+}
+
+const failedRoutes = new Set<() => void>();
+
+/**
+ * React.lazy keeps a rejected import for good, so a lazy route swaps in a fresh one when the user retries; the new
+ * import fails through Vite's preloadError again, which reruns the build check above.
+ */
+export function lazyRoute<T extends ComponentType<any>>(load: () => Promise<{ default: T }>): ComponentType<ComponentProps<T>> {
+  const fresh = (): LazyExoticComponent<T> =>
+    lazy(() =>
+      load().catch((error: unknown) => {
+        failedRoutes.add(renew);
+        throw error;
+      }),
+    );
+  let current = fresh();
+  const renew = () => {
+    current = fresh();
+  };
+  return (props: ComponentProps<T>) => createElement(current, props);
+}
+
+/** Makes the next render of every route whose chunk failed to load import it again. */
+export function retryFailedRoutes(): void {
+  for (const renew of failedRoutes) renew();
+  failedRoutes.clear();
 }
