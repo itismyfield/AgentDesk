@@ -388,12 +388,7 @@ fn an_idle_herdr_front_waits_for_queue_eligible_turn_completion_pg() {
         let heads = write_on_enter(&fx, &intake, &session, &path, true);
         let original = queued(&intake).await;
         let (drive, _, mut passes) = actual_drive(&intake);
-        let drive_after_completion = drive.clone();
-        let previous = cancel_backstop_test_support::set_owner_wake_for_tests(
-            channel,
-            Some(Arc::new(move || wake(drive_after_completion.clone()))),
-        );
-        wake(drive);
+        wake(drive.clone());
         let held = next_handoff_pass(&mut passes).await;
         assert_eq!(held, Some(Err("turn_completion_pending".into())));
         assert!(
@@ -407,10 +402,14 @@ fn an_idle_herdr_front_waits_for_queue_eligible_turn_completion_pg() {
             discord::mailbox_finish_turn(&intake.shared, &ProviderKind::Claude, channel).await;
         assert!(released.removed_token.is_some());
         assert!(!path.exists());
-        discord::turn_completion_events::publish_queue_eligible_completion_event(
-            &intake.shared,
+        let previous = cancel_backstop_test_support::set_owner_wake_for_tests(
             channel,
-            Some(MESSAGE - 1),
+            Some(Arc::new(move || wake(drive.clone()))),
+        );
+        use discord::turn_completion_events::{TurnCompletionEvent, publish_turn_completion_event};
+        publish_turn_completion_event(
+            &intake.shared,
+            TurnCompletionEvent::queue_eligible(channel, Some(MESSAGE - 1)),
         );
         let drained = next_handoff_pass(&mut passes).await;
         cancel_backstop_test_support::set_owner_wake_for_tests(channel, previous);
