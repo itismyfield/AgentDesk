@@ -131,11 +131,19 @@ pub fn normalized(text: &str) -> String {
     lines.join("\n").trim_matches('\n').to_owned()
 }
 
-/// A settled stop's transcript file (dev, ino) and the settled range's end.
-type Settled = ((u64, u64), u64);
-type SettledMap = std::collections::HashMap<std::path::PathBuf, Settled>;
+/// A stop admission settled: the transcript file's (dev, ino), the settled range's end and the
+/// stopped turn's own prompt, the input Claude puts back in the composer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settlement {
+    pub file: (u64, u64),
+    pub end: u64,
+    pub prompt: Option<String>,
+}
 
-/// Admitted unanswered stops by transcript.
+type SettledMap = std::collections::HashMap<std::path::PathBuf, Settlement>;
+
+/// Admitted unanswered stops by transcript. Its lock is held across each disk write, so memory
+/// and disk change together and a late write never lands over a newer one.
 static SETTLED: std::sync::LazyLock<std::sync::Mutex<SettledMap>> =
     std::sync::LazyLock::new(Default::default);
 
@@ -165,11 +173,10 @@ fn record_file(key: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// Writes the settlement, or with `None` a record that no settlement stands.
-fn store(key: &std::path::Path, settled: Option<Settled>) {
+fn store(key: &std::path::Path, settled: Option<&Settlement>) {
     let body = match settled {
-        Some((file, end)) => {
-            serde_json::json!({"path": key, "dev": file.0, "ino": file.1, "end": end})
-        }
+        Some(settled) => serde_json::json!({"path": key, "dev": settled.file.0,
+            "ino": settled.file.1, "end": settled.end, "prompt": settled.prompt}),
         None => serde_json::json!({"path": key, "cleared": true}),
     };
     let record = record_file(key);
@@ -180,26 +187,44 @@ fn store(key: &std::path::Path, settled: Option<Settled>) {
     }
 }
 
-fn load(key: &std::path::Path) -> Option<Settled> {
+fn load(key: &std::path::Path) -> Option<Settlement> {
     let text = std::fs::read_to_string(record_file(key)).ok()?;
     let body: serde_json::Value = serde_json::from_str(&text).ok()?;
     let field = |name: &str| body.get(name).and_then(serde_json::Value::as_u64);
     if body.get("path").and_then(serde_json::Value::as_str) != key.to_str() {
         return None;
     }
-    Some(((field("dev")?, field("ino")?), field("end")?))
+    Some(Settlement {
+        file: (field("dev")?, field("ino")?),
+        end: field("end")?,
+        prompt: body
+            .get("prompt")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+    })
 }
 
-fn forget(key: &std::path::Path) {
-    settled_map().remove(key);
+/// Ends the settlement `expected`, read before its turn was seen to move on.
+fn forget(key: &std::path::Path, expected: &Settlement) {
+    let _ = expected;
+    let mut map = settled_map();
+    map.remove(key);
     store(key, None);
 }
 
 /// Admission took a stop that met its turn unanswered: that turn ended at `end` of file `file`.
-pub fn record_settled(path: &std::path::Path, file: (u64, u64), end: u64) {
+pub fn record_settled(
+    path: &std::path::Path,
+    file: (u64, u64),
+    end: u64,
+    prompt: Option<String>,
+) -> Settlement {
     let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    store(&key, Some((file, end)));
-    settled_map().insert(key, (file, end));
+    let settled = Settlement { file, end, prompt };
+    let mut map = settled_map();
+    store(&key, Some(&settled));
+    map.insert(key, settled.clone());
+    settled
 }
 
 /// What the transcript holds after a settled stop's end.
@@ -213,23 +238,30 @@ enum After {
 /// The settled stop's end while the same file holds after it only records that start no turn;
 /// a completed prompt, reply or result after it ends the settlement for good.
 pub fn settled_end(path: &std::path::Path) -> Option<u64> {
+    settled(path).map(|settled| settled.end)
+}
+
+/// The standing settlement of `path`, kept in memory or, after a restart, on disk.
+pub fn settled(path: &std::path::Path) -> Option<Settlement> {
     let key = std::fs::canonicalize(path).ok()?;
-    let cached = settled_map().get(&key).copied();
-    let (file, end) = match cached {
-        Some(settled) => settled,
-        None => {
-            let settled = load(&key)?;
-            settled_map().insert(key.clone(), settled);
-            settled
+    let settled = {
+        let mut map = settled_map();
+        match map.get(&key) {
+            Some(settled) => settled.clone(),
+            None => {
+                let settled = load(&key)?;
+                map.insert(key.clone(), settled.clone());
+                settled
+            }
         }
     };
     let after = (|| {
         let mut opened = std::fs::File::open(&key).ok()?;
         let meta = opened.metadata().ok()?;
-        if file_identity(&meta) != Some(file) || meta.len() < end {
+        if file_identity(&meta) != Some(settled.file) || meta.len() < settled.end {
             return Some(After::Turn);
         }
-        opened.seek(SeekFrom::Start(end)).ok()?;
+        opened.seek(SeekFrom::Start(settled.end)).ok()?;
         let mut after = Vec::new();
         opened.read_to_end(&mut after).ok()?;
         let mut torn = false;
@@ -243,10 +275,10 @@ pub fn settled_end(path: &std::path::Path) -> Option<u64> {
         Some(if torn { After::Torn } else { After::Quiet })
     })();
     match after? {
-        After::Quiet => Some(end),
+        After::Quiet => Some(settled),
         After::Torn => None,
         After::Turn => {
-            forget(&key);
+            forget(&key, &settled);
             None
         }
     }
@@ -410,7 +442,7 @@ mod tests {
 
         use std::os::unix::fs::MetadataExt;
         let meta = std::fs::metadata(&path).unwrap();
-        record_settled(&path, (meta.dev(), meta.ino()), meta.len());
+        record_settled(&path, (meta.dev(), meta.ino()), meta.len(), None);
         // A daemon restart loses what it held in memory; the settlement still stands.
         settled_map().clear();
         assert_eq!(observe_claude_jsonl_turn_state(&path), TuiTurnState::Idle);
@@ -453,7 +485,7 @@ mod tests {
         let prompt = serde_json::json!({"type":"user","message":{"role":"user","content":"멈춰"}});
         append(&path, &[prompt.clone()]);
         let meta = std::fs::metadata(&path).unwrap();
-        record_settled(&path, (meta.dev(), meta.ino()), meta.len());
+        record_settled(&path, (meta.dev(), meta.ino()), meta.len(), None);
         let write = |text: &str| {
             let mut file = std::fs::OpenOptions::new()
                 .append(true)
@@ -477,5 +509,118 @@ mod tests {
         assert_eq!(settled_end(&path), None);
         settled_map().clear();
         assert_eq!(settled_end(&path), None, "the disk record went with it");
+    }
+
+    /// A later turn's settlement outlives a late end of the earlier one: an observer that read
+    /// turn A and only then ends it never erases turn B's settlement, in memory or on disk.
+    #[test]
+    fn a_late_end_of_an_earlier_settlement_never_erases_a_later_one() {
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::set_agentdesk_root_for_test(root.path());
+        let path = root.path().join("two-stops.jsonl");
+        let prompt = |text: &str| serde_json::json!({"type":"user","message":{"role":"user","content":text}});
+        append(&path, &[prompt("[User: a] 하나")]);
+        let meta = std::fs::metadata(&path).unwrap();
+        let file = (meta.dev(), meta.ino());
+        let a = record_settled(&path, file, meta.len(), Some("[User: a] 하나".into()));
+        append(&path, &[prompt("[User: a] 둘")]);
+        let end = std::fs::metadata(&path).unwrap().len();
+        let b = record_settled(&path, file, end, Some("[User: a] 둘".into()));
+
+        let key = std::fs::canonicalize(&path).unwrap();
+        forget(&key, &a);
+        settled_map().clear();
+        assert_eq!(
+            load(&key),
+            Some(b.clone()),
+            "turn B's settlement stays on disk"
+        );
+        assert_eq!(settled(&path), Some(b));
+    }
+
+    /// A settled stop whose own prompt is still in the composer, as when the cleanup could not read
+    /// the pane, does not hold the next input: that exact text is cleared and the input goes in.
+    #[test]
+    fn the_next_input_clears_a_settled_stops_own_prompt_left_in_the_composer() {
+        use serde_json::json;
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::set_agentdesk_root_for_test(root.path());
+        let rig = HerdrRig::start();
+        let _registry = rig.registry_on_this_thread();
+        let context = rig.context(NONCE);
+        rig.run_provider(&context, false);
+        let logical = "unanswered-stop-left-prompt";
+        std::fs::write(
+            crate::services::tmux_common::session_temp_path(logical, "host_kind"),
+            "herdr",
+        )
+        .unwrap();
+        let target = bound_target(&rig, logical);
+        let _admission = crate::services::herdr_admission::force_for_test(
+            crate::services::herdr_admission::Admission::new(
+                true,
+                Some(root.path().join("no-stop")),
+            ),
+        );
+        let wait = &crate::services::claude::herdr_turn::composer::READY_WAIT_FOR_TESTS;
+        wait.with(|budget| budget.set(Some(Duration::from_millis(500))));
+        let border = "─".repeat(52);
+        let screen = |input: &str| {
+            let text = format!(
+                "\n\n{border}\n❯ {input}\n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+            );
+            json!({"type":"pane_read", "read":{"pane_id":PANE, "source":"recent_unwrapped",
+                "text":text, "revision":1, "truncated":false}})
+        };
+        rig.answer("pane.read", screen(""));
+        let plan = [
+            TuiInputAction::PasteBuffer("input".into()),
+            TuiInputAction::Enter,
+        ];
+        let path = root.path().join("left-prompt.jsonl");
+        crate::services::claude_tui::readiness::test_support::pre_source(logical, &path);
+        append(
+            &path,
+            &[
+                json!({"type":"assistant","message":{"content":"done"}}),
+                json!({"type":"system","subtype":"turn_duration"}),
+            ],
+        );
+        assert_eq!(
+            run_ready(logical, &path, &target, &plan, None),
+            InputRun::Applied
+        );
+        let sent = "[User: a] 멈춰";
+        append(
+            &path,
+            &[
+                json!({"type":"user","message":{"role":"user","content":sent}}),
+                json!({"type":"system","subtype":"api_request"}),
+            ],
+        );
+        let meta = std::fs::metadata(&path).unwrap();
+        record_settled(
+            &path,
+            (meta.dev(), meta.ino()),
+            meta.len(),
+            Some(sent.into()),
+        );
+        settled_map().clear();
+
+        rig.answer("pane.read", screen(sent));
+        rig.answer_after_send("pane.read", screen(""));
+        let sends = rig.sends().len();
+        assert_eq!(
+            run_ready(logical, &path, &target, &plan, None),
+            InputRun::Applied
+        );
+        assert_eq!(
+            rig.sends().len(),
+            sends + 3,
+            "the left prompt is cleared, then the input goes in"
+        );
+        wait.with(|budget| budget.set(None));
     }
 }

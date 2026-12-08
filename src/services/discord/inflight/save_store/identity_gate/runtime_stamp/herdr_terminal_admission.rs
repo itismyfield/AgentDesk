@@ -115,9 +115,14 @@ impl HerdrFrame {
                 return Err(self.refuse("file_identity", None, refused));
             }
             let replayed = replay(&self.provider, &mut file, &start, meta.len(), actor);
-            let stopped = replayed.is_none();
-            let replayed =
-                replayed.or_else(|| self.unanswered(&state, &mut file, &start, meta.len()));
+            // A turn a stop met before any reply: its own prompt goes with the settlement.
+            let (replayed, stopped) = match replayed {
+                Some(replayed) => (Some(replayed), None),
+                None => match self.unanswered(&state, &mut file, &start, meta.len()) {
+                    Some((replayed, prompt)) => (Some(replayed), Some(prompt)),
+                    None => (None, None),
+                },
+            };
             let replayed = replayed.ok_or_else(|| self.refuse("replay_missing", None, refused))?;
             if replayed.start != self.source_start {
                 return Err(self.refuse("source_start", Some(&replayed), refused));
@@ -166,11 +171,12 @@ impl HerdrFrame {
             local.tui_terminal_kind = persisted.tui_terminal_kind;
             local.runtime_kind = persisted.runtime_kind;
             local.save_generation = persisted.save_generation;
-            if stopped {
+            if let Some(prompt) = stopped {
                 crate::services::claude::herdr_unanswered_stop::record_settled(
                     &source.path,
                     self.file,
                     self.end,
+                    prompt,
                 );
             }
             Ok(self.kind)
@@ -188,7 +194,7 @@ impl HerdrFrame {
         file: &mut std::fs::File,
         start: &crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart,
         len: u64,
-    ) -> Option<Replayed> {
+    ) -> Option<(Replayed, Option<String>)> {
         use crate::services::claude::herdr_unanswered_stop::read;
         let range = *state.unanswered_stop.get()?;
         if self.provider != ProviderKind::Claude
@@ -199,11 +205,12 @@ impl HerdrFrame {
             return None;
         }
         let turn = read(file, start.submitted_at?, len)?;
-        (turn.start == self.source_start).then_some(Replayed {
+        let replayed = Replayed {
             kind: NativeTerminalKind::Aborted,
             start: turn.start,
             end: self.end,
-        })
+        };
+        (turn.start == self.source_start).then_some((replayed, turn.prompt))
     }
 
     #[cfg(not(unix))]
@@ -213,7 +220,7 @@ impl HerdrFrame {
         _: &mut std::fs::File,
         _: &crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart,
         _: u64,
-    ) -> Option<Replayed> {
+    ) -> Option<(Replayed, Option<String>)> {
         None
     }
 }

@@ -148,24 +148,31 @@ mod tests {
     struct Fake {
         screen: RefCell<Option<String>>,
         keys: Cell<usize>,
+        /// Reads after the keys that still show the old screen.
+        late: Cell<usize>,
     }
 
     impl Fake {
         fn on(screen: Option<String>) -> Self {
             Self {
                 screen: RefCell::new(screen),
-                keys: Cell::new(0),
+                ..Self::default()
             }
         }
     }
 
     impl Composer for Fake {
         fn capture(&self) -> Option<String> {
+            if self.keys.get() > 0 {
+                match self.late.get() {
+                    0 => *self.screen.borrow_mut() = Some(shown("")),
+                    late => self.late.set(late - 1),
+                }
+            }
             self.screen.borrow().clone()
         }
         fn clear(&self, count: usize) -> bool {
             self.keys.set(self.keys.get() + count);
-            *self.screen.borrow_mut() = Some(shown(""));
             true
         }
     }
@@ -271,5 +278,20 @@ mod tests {
             None
         );
         assert_eq!(pane.keys.get(), 0);
+    }
+
+    /// Keys the pane shows a moment late still clear the input; a pane that never shows them
+    /// reads as not cleared, with no second round of keys.
+    #[test]
+    fn keys_the_pane_shows_late_still_clear_the_stopped_input() {
+        let pane = Fake::on(Some(shown(SENT)));
+        pane.late.set(SETTLE_LOOKS as usize - 1);
+        assert_eq!(clear_if_sent(SENT, &pane), Restored::Cleared);
+        assert_eq!(pane.keys.get(), SENT.chars().count());
+
+        let pane = Fake::on(Some(shown(SENT)));
+        pane.late.set(usize::MAX);
+        assert_eq!(clear_if_sent(SENT, &pane), Restored::Uncleared);
+        assert_eq!(pane.keys.get(), SENT.chars().count());
     }
 }
