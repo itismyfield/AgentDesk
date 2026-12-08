@@ -134,9 +134,8 @@ fn bound(name: &str) -> BindingEvent {
     }
 }
 
-// A Herdr channel's disconnected Legacy history is no session beside unrelated orphan tmux; its
-// own name or binding live in tmux, or an unread listing, still holds, and a local history keeps
-// same-provider orphans held.
+// Herdr Legacy history ignores unrelated orphan tmux; own name/binding in tmux, an unread
+// listing, or a local history (same-provider orphans) still holds.
 #[test]
 fn historical_absence_ignores_unrelated_orphan_tmux() {
     let name = ProviderKind::Claude.build_tmux_session_name("s0u-host");
