@@ -632,6 +632,115 @@ mod ke_engine_test_host {
             pool.close().await;
             db.drop().await;
         }
+
+        /// A thread the primary bot cannot read, or one under a parent the agent never
+        /// registered, may belong to the agent's other provider: the run fails before its key.
+        #[tokio::test(flavor = "current_thread")]
+        async fn an_unproven_thread_owner_is_never_replaced_on_another_provider_pg() {
+            use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::get};
+
+            let _root = crate::config::TestRuntimeRootGuard::new();
+            let (db, pool, store) = setup(&[("pc", "claude", None, Some("7270"), None)]).await;
+            sqlx::query(
+                "UPDATE agents SET provider_channels = '{\"antigravity\":\"7271\"}' WHERE id = 'pc'",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            let writes = Arc::new(AtomicU64::new(0));
+            let posts = writes.clone();
+            let app = Router::new()
+                .route("/api/v10/channels/{thread}", get(|axum::extract::Path(thread): axum::extract::Path<String>| async move {
+                    if thread == "7274" {
+                        let body = json!({"message": "Missing Access", "code": 50001});
+                        return (StatusCode::FORBIDDEN, Json(body)).into_response();
+                    }
+                    Json(json!({"id": thread, "type": 12, "guild_id": "1", "parent_id": "7279",
+                        "name": "routine", "thread_metadata": {"archived": false, "auto_archive_duration": 1440,
+                        "archive_timestamp": "2026-12-08T00:00:00Z", "locked": false}})).into_response()
+                }))
+                .fallback(move || async move {
+                    posts.fetch_add(1, Relaxed);
+                    StatusCode::BAD_REQUEST
+                });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let runtime = Arc::new(MailboxRuntime {
+                http: Arc::new(
+                    HttpBuilder::new("test-token")
+                        .proxy(format!("http://{address}"))
+                        .ratelimiter_disabled(true)
+                        .build(),
+                ),
+                claude: ChannelMailboxRegistry::default(),
+                antigravity: ChannelMailboxRegistry::default(),
+                reservations: AtomicU64::new(0),
+            });
+            let pool = Arc::new(pool);
+            let executor = RoutineAgentExecutor::new(
+                pool.clone(),
+                Some(runtime.clone()),
+                RoutineAgentPorts {
+                    bot_http: Some(runtime.clone()),
+                    failure_admission: runtime.clone(),
+                    owner_input: None,
+                    process: None,
+                    session_controller: RoutineSessionController::new(
+                        pool.clone(),
+                        runtime.clone(),
+                    ),
+                },
+                60,
+            )
+            .with_headless_fresh_agents(true);
+
+            for (thread, reason) in [
+                (7274, "fetch saved routine thread 7274"),
+                (7275, "does not own"),
+            ] {
+                let thread_text = thread.to_string();
+                let id = attach(&store, "pc", "persistent", ProviderChoice::default()).await;
+                store
+                    .patch_routine(
+                        &id,
+                        RoutinePatch {
+                            discord_thread_id: Some(Some(thread_text.clone())),
+                            max_retries: Some(2),
+                            ..RoutinePatch::default()
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+
+                let outcome = start(&executor, &store, &id).await;
+                let run = store.list_runs(&id, 1).await.unwrap().pop().unwrap();
+                assert_eq!(run.status, "failed", "{thread} {outcome:?}");
+                let error = run.error.unwrap();
+                assert!(error.contains(reason), "{thread} {error}");
+                assert!(run.turn_id.is_none(), "{thread}");
+                let pinned: Option<String> =
+                    sqlx::query_scalar("SELECT discord_thread_id FROM routines WHERE id = $1")
+                        .bind(&id)
+                        .fetch_one(&*pool)
+                        .await
+                        .unwrap();
+                assert_eq!(pinned.as_deref(), Some(thread_text.as_str()), "{thread}");
+            }
+
+            assert_eq!(runtime.reservations.load(Relaxed), 0);
+            for channel in [7270, 7271, 7274, 7275] {
+                let channel = ChannelId::new(channel);
+                assert!(runtime.claude.peek(channel).is_none());
+                assert!(runtime.antigravity.peek(channel).is_none());
+            }
+            assert_eq!(writes.load(Relaxed), 0, "no replacement thread was created");
+            server.abort();
+            pool.close().await;
+            db.drop().await;
+        }
     }
 }
 
