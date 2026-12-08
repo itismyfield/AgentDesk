@@ -698,8 +698,6 @@ async fn p2_a_full_identity_changes_refuse_but_matching_identity_takes() {
     f.shared.mailboxes.remove_fixture_for_test(f.channel);
 }
 
-mod retry_tests;
-
 #[tokio::test]
 async fn race_lost_owner_returns_original_and_marker_before_exactly_one_execution() {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();

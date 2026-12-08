@@ -435,9 +435,9 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 - `src/services/discord/placeholder_controller.rs`
 - `src/services/discord/router/intake_dispatch/queued/transition_busy_tests.rs`
 - `src/services/discord/router/message_handler/headless_turn/process_mailbox/bridge_tests.rs`
-- `src/services/discord/router/message_handler/headless_turn/process_mailbox/routine_presentation_tests.rs`
+- `src/services/discord/router/message_handler/headless_turn/process_mailbox/routine_presentation_tests.rs` (removed)
 - `src/services/discord/router/message_handler/headless_turn/replay_start.rs`
-- `src/services/discord/router/message_handler/intake_turn/first_key_gate_paths_tests.rs`
+- `src/services/discord/router/message_handler/intake_turn/first_key_gate_paths_tests.rs` (removed)
 - `src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs`
 - `src/services/discord/turn_end_summary.rs`
 - `src/services/discord/turn_end_summary_tests.rs`
