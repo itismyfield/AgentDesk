@@ -1,0 +1,72 @@
+"""Unbounded-wait allowlist rows: the legacy list plus one file per row, read alike from a tree or a git rev.
+
+A row in its own file lets two PRs drop different rows without touching the same file. Each entry file holds
+one repo path and is named after it (`/` becomes `__`, plus `.txt`); `#` comments may not name issue numbers.
+"""
+
+import re
+import subprocess
+
+LIST = "scripts/ci/test_wait_allowlist.txt"
+ENTRY_DIR = "scripts/ci/test_wait_allowlist.d"
+
+
+def entry_name(rel):
+    return rel.replace("/", "__") + ".txt"
+
+
+def parse(sources):
+    """{path: label} and problems of [(label, text, is_entry_file)]; label is the file the row lives in."""
+    entries, problems = {}, []
+    for label, text, is_entry in sources:
+        rows = []
+        for number, line in enumerate(text.splitlines(), 1):
+            row = line.strip()
+            if not row:
+                continue
+            if row.startswith("#"):
+                if re.search(r"#\d+", row):
+                    problems.append(f"{label}:{number} comment names an issue number")
+                continue
+            if row in entries:
+                problems.append(f"{label}:{number} duplicate entry {row}")
+            rows.append(row)
+            entries.setdefault(row, label)
+        name = label.rsplit("/", 1)[-1]
+        if is_entry and (len(rows) != 1 or entry_name(rows[0]) != name):
+            problems.append(f"{label} must hold exactly one path and be named after it ({rows or 'empty'})")
+    return entries, problems
+
+
+def read_tree(repo_root):
+    """Rows of a checkout; an absent list or directory has none."""
+    sources = []
+    if (repo_root / LIST).is_file():
+        sources.append((LIST, (repo_root / LIST).read_text("utf-8"), False))
+    folder = repo_root / ENTRY_DIR
+    if folder.is_dir():
+        sources += [(f"{ENTRY_DIR}/{p.name}", p.read_text("utf-8"), True) for p in sorted(folder.iterdir())]
+    return parse(sources)
+
+
+def read_rev(repo_root, rev):
+    """Row paths at git `rev`; None when neither the list nor the directory exists there (first introduction)."""
+    git = ["git", "-C", str(repo_root)]
+    listed = subprocess.run(git + ["ls-tree", "-r", "--name-only", rev, "--", LIST, ENTRY_DIR],
+                            capture_output=True, text=True, check=False)
+    if listed.returncode:
+        raise ValueError(listed.stderr.strip() or f"git ls-tree {rev} failed")
+    paths = sorted(listed.stdout.split())
+    if not paths:
+        return None
+    blobs = subprocess.run(git + ["cat-file", "--batch"], input="".join(f"{rev}:{p}\n" for p in paths).encode(),
+                           capture_output=True, check=False)
+    if blobs.returncode:
+        raise ValueError(blobs.stderr.decode().strip() or f"git cat-file {rev} failed")
+    sources, out = [], blobs.stdout
+    for path in paths:
+        header, out = out.split(b"\n", 1)
+        size = int(header.split()[2])
+        sources.append((path, out[:size].decode("utf-8"), path != LIST))
+        out = out[size + 1:]
+    return set(parse(sources)[0])
