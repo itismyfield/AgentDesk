@@ -508,7 +508,10 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
             FinalizeContext { clear_inflight: true, ..FinalizeContext::bridge() },
             intake.shared.clone(),
         ).await;
-        assert!(matches!(result, FinalizeOutcome::Finalized { removed_token: Some(_), .. }), "{result:?}");
+        assert!(
+            matches!(result, FinalizeOutcome::Finalized { removed_token: Some(_), .. }),
+            "the finalizer must release the previous turn"
+        );
         observed.processed(1, LIMIT).await;
         cancel_backstop_test_support::set_owner_wake_for_tests(channel, previous);
 
