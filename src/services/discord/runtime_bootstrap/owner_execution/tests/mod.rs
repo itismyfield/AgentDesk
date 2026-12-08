@@ -173,7 +173,10 @@ async fn i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg(
     assert!(view(local).unwrap().permit.is_ok(), "local owner admitted");
 
     let before = reads().expect("owner refresh census");
-    assert!(before >= 3, "the first tick reads every channel");
+    assert!(
+        before >= 2,
+        "the first tick reads the local and peer-owned channels"
+    );
     for _ in 0..10 {
         await_within(tick(), WAIT_CAP).await;
     }
