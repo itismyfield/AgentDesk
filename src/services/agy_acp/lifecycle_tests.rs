@@ -436,6 +436,7 @@ fn fake_agent_turns_map_to_the_runner_message_shapes() {
         log(dir, "perm").contains(r#""optionId":"once""#),
         "allow_once is chosen"
     );
+    super::fake_agent::assert_refusal_account_quota_outcome();
 }
 
 #[test]

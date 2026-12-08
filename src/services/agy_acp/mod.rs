@@ -225,6 +225,7 @@ while IFS= read -r line; do
     group|gcancel) sleep 1000 & echo $! > "$log.grandchild"; held=$id ;;
     perm) held=$id; send '{"jsonrpc":"2.0","id":"p","method":"session/request_permission","params":{"options":[{"optionId":"always","kind":"allow_always"},{"optionId":"once","kind":"allow_once"}]}}' ;;
     empty) stop $id end_turn ;;
+    refusal) chunk hello; stop $id refusal ;;
     long) i=0; while [ $i -lt 30 ]; do chunk "line $i of a long answer\\n"; i=$((i+1)); done; stop $id end_turn ;;
     *) chunk hello; stop $id end_turn ;;
     esac ;;
@@ -269,6 +270,19 @@ done
         cancel: Option<Arc<CancelToken>>,
         model: Option<&str>,
     ) -> std::thread::JoinHandle<(Result<(), String>, Vec<String>)> {
+        acp_turn_map(destination, dir, mode, cancel, model, |message| {
+            format!("{message:?}")
+        })
+    }
+
+    fn acp_turn_map<T: Send + 'static>(
+        destination: u64,
+        dir: &Path,
+        mode: &str,
+        cancel: Option<Arc<CancelToken>>,
+        model: Option<&str>,
+        map_message: fn(StreamMessage) -> T,
+    ) -> std::thread::JoinHandle<(Result<(), String>, Vec<T>)> {
         use crate::services::provider_auth_profile::ProviderAuthOverlay;
         let request = ProviderTurnRequest {
             provider: crate::services::provider::ProviderKind::Antigravity,
@@ -295,12 +309,40 @@ done
                 spool: None,
             };
             let result = run_turn(turn, sender);
-            (
-                result,
-                rx.try_iter()
-                    .map(|message| format!("{message:?}"))
-                    .collect(),
-            )
+            (result, rx.try_iter().map(map_message).collect())
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn assert_refusal_account_quota_outcome() {
+        use crate::services::agent_recovery::detector::has_account_quota_marker;
+        use crate::test_support::wait::{WAIT_CAP, join_within};
+
+        let dir = tempfile::tempdir().unwrap();
+        let destination = rand::random();
+        let turn = acp_turn_map(
+            destination,
+            dir.path(),
+            "refusal",
+            None,
+            None,
+            std::convert::identity,
+        );
+        let (result, messages) = join_within(turn, WAIT_CAP);
+        actor_for(destination).send(actor::Event::Shutdown);
+
+        assert_eq!(result, Ok(()));
+        let [
+            StreamMessage::Text { content },
+            StreamMessage::Error { message, .. },
+        ] = messages.as_slice()
+        else {
+            panic!("expected text and one error, got {messages:?}");
+        };
+        assert_eq!(content, "hello");
+        assert!(
+            has_account_quota_marker(&message.to_lowercase()),
+            "{message}"
+        );
     }
 }
