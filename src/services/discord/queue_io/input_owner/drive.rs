@@ -329,9 +329,9 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             && let Some(kind) = next_pass.take()
         {
             recheck.at = None;
-            let covered = state.as_ref().is_some_and(|state| {
-                state.waits_for_readiness_due || super::held_watch::covers(&drive, state.source)
-            });
+            let covered = state
+                .as_ref()
+                .is_some_and(|state| super::held_watch::covers(&drive, state.source));
             if kind != Pass::Recheck || !covered {
                 lane.passing.store(true, Ordering::Relaxed);
                 pass = Some(Box::pin(run_pass(drive.clone(), kind)));
