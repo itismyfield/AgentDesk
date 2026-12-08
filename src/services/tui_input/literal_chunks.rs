@@ -1,4 +1,4 @@
-pub(super) fn split_literal_chunks(input: &str, max_chars: usize) -> Vec<String> {
+pub(crate) fn split_literal_chunks(input: &str, max_chars: usize) -> Vec<String> {
     if input.is_empty() {
         return Vec::new();
     }
