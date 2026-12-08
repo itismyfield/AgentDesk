@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::routines::action::checkpoint;
 use crate::services::routines::{check_window, run_diagnostics, trigger};
 
 pub async fn execute_claimed_script_run(
@@ -41,7 +42,7 @@ pub async fn execute_claimed_script_run(
     {
         let script = script.clone();
         let clock_override = check_window::clock_override();
-        let previous_quiet_until = check_window::quiet_until(claimed.checkpoint.as_ref());
+        let previous_quiet_until = checkpoint::quiet_until(claimed.checkpoint.as_ref());
         match tokio::task::spawn_blocking(move || {
             let window_end = check_window::allow_check(
                 &script.metadata["check"],
@@ -72,7 +73,7 @@ pub async fn execute_claimed_script_run(
     let checkpoint = claimed
         .checkpoint
         .clone()
-        .and_then(check_window::script_checkpoint);
+        .and_then(checkpoint::script_checkpoint);
     let fresh_context_guaranteed = pre_provider_fresh_context_guaranteed();
     let agent = load_tick_agent_context(store, claimed.agent_id.as_deref()).await?;
     let observations = match store

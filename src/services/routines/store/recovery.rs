@@ -1,6 +1,6 @@
 //! Expired owner runs keep their database claim until the exact owner acknowledges settlement.
 use super::*;
-use crate::services::routines::check_window;
+use crate::services::routines::action::checkpoint;
 
 #[derive(sqlx::FromRow)]
 struct ClosingRun {
@@ -43,7 +43,7 @@ impl RoutineStore {
             .as_ref()
             .filter(|_| close.action == Some("agent") && close.run_status == "succeeded");
         let (mut checkpoint, mut quiet_until) =
-            check_window::settled_checkpoint(close.checkpoint, agent_completion);
+            checkpoint::settled_checkpoint(close.checkpoint, agent_completion);
         let checkpoint_size_error = match checkpoint.as_ref() {
             Some(checkpoint) => checkpoint_size_error(checkpoint, self.max_checkpoint_bytes)?,
             None => None,
@@ -131,7 +131,7 @@ impl RoutineStore {
         let should_update_next_due_at =
             !from_hook && (close.next_due_at.should_update() || scheduled_next_due_at.is_some());
         let checkpoint =
-            check_window::preserve_quiet_until(checkpoint, quiet_until, previous_checkpoint);
+            checkpoint::preserve_quiet_until(checkpoint, quiet_until, previous_checkpoint);
 
         let routine_updated = sqlx::query(
             r#"
