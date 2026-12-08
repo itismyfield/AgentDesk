@@ -120,3 +120,27 @@ async fn body_after_pending_notice_posts_once_when_native_analysis_stops_advanci
     assert!(actor.waiting_incident_for_test().is_none());
     assert_eq!(actor.progress_for_test().notice_pending.count, 1);
 }
+
+/// A body that first reaches delivery after the native analysis already stopped advancing for
+/// longer than the stale limit posts without a reference on that first attempt.
+#[tokio::test(start_paused = true)]
+async fn body_first_attempted_after_analysis_went_stale_posts_on_first_attempt() {
+    let c = Case::new("stale-before-body");
+    let mut actor = c.open();
+    let frame = c.frame();
+    let key = registration(&c.path, &c.logical, "foreign", 8913, false);
+    history::v2::Registry::runtime()
+        .unwrap()
+        .prepare(NAMESPACE, &registered_input(&key, &frame))
+        .unwrap();
+    append(&c.path, &row("pending-late", &frame));
+    let through = std::fs::metadata(&c.path).unwrap().len();
+    let resettle = actor.stalled_native_anchors_for_test(&c.source, through);
+    tokio::time::advance(std::time::Duration::from_secs(11)).await;
+    resettle();
+    append(&c.path, &body("body-late", "late answer"));
+    c.run(&mut actor).await;
+    let posts = c.port.posts.lock().unwrap();
+    let answers = posts.iter().filter(|p| p.contains("late answer")).count();
+    assert_eq!(answers, 1, "{posts:?}");
+}

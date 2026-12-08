@@ -347,6 +347,12 @@ fn legacy_tmux_claude_row_is_targeted_by_its_pane_nonce_and_unproven_is_skipped_
         assert_eq!((target.nonce.as_str(), target.node.as_str()), (nonce.as_str(), node.as_str()));
         let context = super::super::resolve_context(&registry, &pool, &target).await.unwrap();
         assert_eq!((context.tmux.as_str(), context.nonce.as_str()), (tmux, nonce.as_str()));
+        // A readable marker whose launch context is lost proves no execution either.
+        std::fs::write(&marker, "d".repeat(32)).unwrap();
+        assert_eq!(
+            super::super::target(&shared, CHANNEL).await.err(),
+            Some(super::super::TMUX_NONCE_UNPROVEN)
+        );
         std::fs::remove_file(&marker).unwrap();
         assert_eq!(
             super::super::target(&shared, CHANNEL).await.err(),
