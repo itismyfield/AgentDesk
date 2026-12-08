@@ -12,8 +12,8 @@ use crate::services::tui_input::human_frame::history::v2::native::Ticket;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::store::anchor_bindings::AnchorBinding;
 
-/// A source whose analysis has not advanced for this long while a piece waits on it stops holding
-/// pieces; they post without a reference.
+/// A source whose analysis has not advanced for this long stops holding pieces; they post without
+/// a reference from their first delivery attempt.
 const STALE: Duration = Duration::from_secs(10);
 
 /// The stored source and record range a piece was derived from.
@@ -78,10 +78,8 @@ pub(crate) enum Reply {
 
 struct View {
     settled: u64,
-    /// When `settled` last moved forward; a settle or refresh that does not advance keeps it.
+    /// When `settled` last moved forward; a settle that does not advance keeps it.
     advanced_at: Instant,
-    /// The first wait on this view since `advanced_at`; the stale clock runs from the later one.
-    waited_at: Option<Instant>,
     runs: Vec<RunAnchor>,
     /// The analysed coverage and registrations the runs were computed from.
     key: Option<(u64, String)>,
@@ -107,7 +105,6 @@ impl Anchors {
         let view = View {
             settled: 0,
             advanced_at: Instant::now(),
-            waited_at: None,
             runs: Vec::new(),
             key: None,
         };
@@ -124,15 +121,13 @@ impl Anchors {
     ) -> bool {
         let prior = match self.state().views.get(source) {
             Some(view) if view.key.as_ref() == Some(&key) => return true,
-            Some(view) if view.settled >= key.0 => Some((view.advanced_at, view.waited_at)),
+            Some(view) if view.settled >= key.0 => Some(view.advanced_at),
             _ => None,
         };
         let Ok(runs) = runs() else { return false };
-        let (advanced_at, waited_at) = prior.unwrap_or((Instant::now(), None));
         let view = View {
             settled: key.0,
-            advanced_at,
-            waited_at,
+            advanced_at: prior.unwrap_or_else(Instant::now),
             runs,
             key: Some(key),
         };
@@ -165,22 +160,17 @@ impl Anchors {
     }
 
     pub(crate) fn resolve(&self, coord: &Coord) -> Reply {
-        let mut state = self.state();
-        let Some(view) = state.views.get_mut(&coord.source) else {
+        let state = self.state();
+        let Some(view) = state.views.get(&coord.source) else {
             return Reply::Unbound;
         };
         if view.settled < coord.range.end {
-            let since = match view.waited_at {
-                Some(at) if at >= view.advanced_at => at,
-                _ => *view.waited_at.insert(Instant::now()),
-            };
-            return if since.elapsed() < STALE {
+            return if view.advanced_at.elapsed() < STALE {
                 Reply::Wait
             } else {
                 Reply::Unbound
             };
         }
-        let view = &state.views[&coord.source];
         let at = coord.range.start;
         let Some(run) = view
             .runs
