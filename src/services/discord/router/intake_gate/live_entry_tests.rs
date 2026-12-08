@@ -277,6 +277,7 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     assert_eq!(
         crate::services::discord::resolve_runtime_channel_binding_status(
             &transport.ctx.http,
+            &ProviderKind::Claude,
             channel
         )
         .await,
