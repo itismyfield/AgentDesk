@@ -398,9 +398,12 @@ fn an_idle_herdr_front_waits_for_queue_eligible_turn_completion_pg() {
         assert_eq!(state(&intake).await["items"], json!([original]));
         assert!(heads.lock().unwrap().is_empty());
 
+        let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).unwrap();
         let released =
             discord::mailbox_finish_turn(&intake.shared, &ProviderKind::Claude, channel).await;
         assert!(released.removed_token.is_some());
+        let cleared = inflight::clear_inflight_state_for_snapshot(&ProviderKind::Claude, &row);
+        assert_eq!(cleared, inflight::GuardedClearOutcome::Cleared);
         assert!(!path.exists());
         let previous = cancel_backstop_test_support::set_owner_wake_for_tests(
             channel,

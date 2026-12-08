@@ -240,12 +240,18 @@ async fn a_held_native_offer_resumes_after_turn_owner_returns_pg() {
 }
 
 #[tokio::test]
-async fn executed_native_cleanup_retries_without_a_new_stamp_pg() {
+async fn executed_native_cleanup_retries_without_a_new_stamp() {
     use crate::services::discord::inflight;
+    use crate::services::discord::turn_finalizer::terminal_handler::native_supply;
 
-    let mut rig = Rig::new(83850033, false).await;
-    rig.custody().await;
-    let channel = rig.turn.0.channel_id;
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let fixture = Fixture::at(runtime.path().join("runtime/retry.json"), 83850033, true);
+    supply_rows(&fixture, false, true);
+    let shared = b2b_shared(None);
+    let (key, actor) = b2b_active(&fixture, &shared).await;
+    b2b_row(&fixture);
+    supply_register(&fixture, &shared, key, Some(actor)).await;
+    let channel = key.channel_id;
     let row = inflight::inflight_state_path(
         &inflight::inflight_runtime_root().unwrap(),
         &ProviderKind::Claude,
@@ -254,29 +260,30 @@ async fn executed_native_cleanup_retries_without_a_new_stamp_pg() {
     let lock = row.with_extension("json.lock");
     std::fs::remove_file(&lock).unwrap();
     std::fs::create_dir(&lock).unwrap();
-    let mut events = completions(&rig.shared);
-    poll(&mut rig.capture, &rig.port).await;
-    poll(&mut rig.capture, &rig.port).await;
-    assert_eq!(
-        rig.saved().outcome.unwrap().disposition,
-        Disposition::Executed
-    );
-    assert!(!rig.saved().cleanup_complete && events.try_recv().is_err());
-    assert_eq!(
-        rig.shared.mailbox(channel).has_active_turn().await,
-        Ok(false)
-    );
+    let mut events = completions(&shared);
+    let saved = || {
+        fixture
+            .history
+            .native_settlement("native-fixture", &fixture.ticket)
+            .unwrap()
+    };
+    let mut capture = SupplyCapture::new(&fixture, &runtime.path().join("retry-store"), true);
+    capture.poll(&shared).await;
+    assert_eq!(saved().outcome.unwrap().disposition, Disposition::Executed);
+    assert_eq!(shared.mailbox(channel).has_active_turn().await, Ok(false));
+    let port = native_supply::port(channel.get(), shared, capture.bindings.clone());
+    port.inner.retry().await;
+    assert!(!saved().cleanup_complete && events.try_recv().is_err());
 
     // Repair only the lock path. The registry, receipt, mailbox and inflight row stay put.
     std::fs::remove_dir(&lock).unwrap();
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(1)).await;
     tokio::time::resume();
-    poll(&mut rig.capture, &rig.port).await;
-    assert!(rig.saved().cleanup_complete);
+    port.inner.retry().await;
+    assert!(saved().cleanup_complete);
     assert!(events.try_recv().unwrap().queue_is_eligible());
     assert!(!row.exists());
-    rig.close().await;
 }
 
 #[tokio::test]
