@@ -23,10 +23,7 @@ pub struct Holder {
     pub backend_start: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-pub(in crate::services::discord) async fn read_holder(
-    pool: &sqlx::PgPool,
-    key: i64,
-) -> Result<Option<Holder>, sqlx::Error> {
+pub async fn read_holder(pool: &sqlx::PgPool, key: i64) -> Result<Option<Holder>, sqlx::Error> {
     // Prepared transactions can retain a lock without an activity row.
     let query = sqlx::query_as::<_, Holder>(
         "SELECT l.pid, a.client_addr::text AS client_addr, a.backend_start

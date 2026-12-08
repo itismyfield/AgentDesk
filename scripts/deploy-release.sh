@@ -2844,14 +2844,13 @@ _pg_xml_escape() {
     printf '%s' "$s"
 }
 
-_install_pg_tunnel_plist() {
+_render_pg_tunnel_plist() {
     local label_x bin_x config_x root_x
     label_x=$(_pg_xml_escape "$PG_TUNNEL_LABEL") || return 1
     bin_x=$(_pg_xml_escape "$PG_TUNNEL_BIN") || return 1
     config_x=$(_pg_xml_escape "$PG_TUNNEL_CONFIG") || return 1
     root_x=$(_pg_xml_escape "$ADK_REL") || return 1
-    mkdir -p "$HOME/Library/LaunchAgents" || return 1
-    cat > "$PG_TUNNEL_PLIST_PATH.tmp" <<PLIST_EOF || return 1
+    cat <<PLIST_EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -2884,6 +2883,11 @@ _install_pg_tunnel_plist() {
 </dict>
 </plist>
 PLIST_EOF
+}
+
+_install_pg_tunnel_plist() {
+    mkdir -p "$HOME/Library/LaunchAgents" || return 1
+    _render_pg_tunnel_plist > "$PG_TUNNEL_PLIST_PATH.tmp" || return 1
     mv -f "$PG_TUNNEL_PLIST_PATH.tmp" "$PG_TUNNEL_PLIST_PATH" || return 1
 }
 
@@ -3091,6 +3095,15 @@ _migrate_pg_tunnel_before_release_stop() {
         echo "✗ PG tunnel config invalid: $PG_TUNNEL_CONFIG"
         return 1
     }
+
+    if [ -x "$PG_TUNNEL_BIN" ] \
+      && cmp -s "$wrapper_source" "$PG_TUNNEL_BIN" \
+      && cmp -s "$PG_TUNNEL_PLIST_PATH" <(_render_pg_tunnel_plist) \
+      && launchctl print "$PG_TUNNEL_LAUNCHD_DOMAIN/$PG_TUNNEL_LABEL" >/dev/null 2>&1 \
+      && _pg_sql_probe 15432 1; then
+        echo "✓ Existing PG tunnel is unchanged and SQL-ready"
+        return 0
+    fi
 
     probe_port=$((20000 + ($$ % 20000)))
     echo "▸ Proving remote PostgreSQL Unix-socket route on alternate port..."

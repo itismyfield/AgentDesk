@@ -218,7 +218,8 @@ impl AdvisoryLockLease {
             .map_err(|error| format!("{} advisory lock keepalive: {error}", self.label))
     }
 
-    pub(crate) async fn ping(&mut self) -> Result<(), sqlx::Error> {
+    /// Sends the keepalive on the lease session and preserves PostgreSQL's error code.
+    pub async fn ping(&mut self) -> Result<(), sqlx::Error> {
         sqlx::query("SELECT 1")
             .execute(&mut self.conn)
             .await

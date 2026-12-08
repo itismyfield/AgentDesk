@@ -472,7 +472,7 @@ class DeploymentWiringTests(unittest.TestCase):
 
     def test_plist_publish_is_atomic_mv(self):
         block = self._pg_block()
-        self.assertIn('cat > "$PG_TUNNEL_PLIST_PATH.tmp"', block)
+        self.assertIn('_render_pg_tunnel_plist > "$PG_TUNNEL_PLIST_PATH.tmp"', block)
         self.assertIn(
             'mv -f "$PG_TUNNEL_PLIST_PATH.tmp" "$PG_TUNNEL_PLIST_PATH"', block
         )
@@ -591,6 +591,7 @@ class DeploymentWiringTests(unittest.TestCase):
         *,
         fail_probe: bool = False,
         fail_canonical: bool = False,
+        fail_existing_probe: bool = False,
         fail_rollback_readiness: bool = False,
         fail_backup_copy: bool = False,
         fail_kind_snapshot: bool = False,
@@ -605,9 +606,11 @@ class DeploymentWiringTests(unittest.TestCase):
         manual_kind: str = "none",
     ) -> tuple[subprocess.CompletedProcess, Path, Path]:
         fake_bin = home / "fake-bin"
-        fake_bin.mkdir(parents=True)
+        fake_bin.mkdir(parents=True, exist_ok=True)
         event_log = home / "events.log"
         launchctl_log = home / "launchctl.log"
+        for path in (event_log, launchctl_log, home / "probe.ready"):
+            path.unlink(missing_ok=True)
         for name, body in {
             "probe": """#!/usr/bin/env python3
 import os
@@ -664,7 +667,9 @@ exit 1
 """,
             "sleep": "#!/bin/sh\nexec /bin/sleep 0.01\n",
             "psql": """#!/bin/sh
-while [ ! -f "$PROBE_READY" ]; do /bin/sleep 0.01; done
+if [ "${PGPORT:-}" != 15432 ]; then
+  while [ ! -f "$PROBE_READY" ]; do /bin/sleep 0.01; done
+fi
 printf 'psql host=%s hostaddr=%s port=%s user=%s db=%s sslmode=%s timeout=%s passfile=%s\\n' \
   "${PGHOST:-missing}" "${PGHOSTADDR:-missing}" "${PGPORT:-missing}" \
   "${PGUSER:-missing}" "${PGDATABASE:-missing}" "${PGSSLMODE:-missing}" \
@@ -677,6 +682,7 @@ printf 'psql host=%s hostaddr=%s port=%s user=%s db=%s sslmode=%s timeout=%s pas
 [ -n "${PGPASSFILE:-}" ] && [ -s "$PGPASSFILE" ] || exit 85
 case "${PGPORT:-}" in
   15432)
+    if [ "${FAIL_EXISTING_PROBE:-0}" = 1 ] && ! grep -q '^launchctl bootout ' "$EVENT_LOG"; then exit 1; fi
     if [ ! -f "$ROLLBACK_READY" ]; then
       printf 'psql-state canonical\n' >> "$EVENT_LOG"
       [ "${FAIL_CANONICAL:-0}" != 1 ] || exit 1
@@ -721,7 +727,7 @@ exec /bin/cp "$@"
             path.write_text(body, encoding="utf-8")
             path.chmod(0o755)
         repo = home / "repo"
-        (repo / "scripts").mkdir(parents=True)
+        (repo / "scripts").mkdir(parents=True, exist_ok=True)
         wrapper = repo / "scripts/pg_tunnel.sh"
         wrapper.write_text(
             """#!/bin/sh
@@ -770,6 +776,7 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
             f"LAUNCHCTL_LOG={shlex.quote(str(launchctl_log))}\n"
             f"FAIL_PROBE={int(fail_probe)}\n"
             f"FAIL_CANONICAL={int(fail_canonical)}\n"
+            f"export FAIL_EXISTING_PROBE={int(fail_existing_probe)}\n"
             f"FAIL_ROLLBACK_READINESS={int(fail_rollback_readiness)}\n"
             f"FAIL_BACKUP_COPY={int(fail_backup_copy)}\n"
             f"FAIL_KIND_SNAPSHOT={int(fail_kind_snapshot)}\n"
@@ -1726,6 +1733,39 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
             raise AssertionError(f"rollback backup missing: {backup_path}")
         if not (backup_path / "config").is_file():
             raise AssertionError(f"rollback config missing: {backup_path}")
+
+    def test_redeploy_restarts_tunnel_only_when_changed_or_unhealthy(self):
+        for changed in (None, "wrapper", "plist", "probe"):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp) / "home"
+                adk = Path(tmp) / "adk"
+                for sub in ("bin", "config", "logs"):
+                    (adk / sub).mkdir(parents=True)
+                (adk / "config/pg-tunnel.env").write_text(
+                    "PG_TUNNEL_SSH_TARGET=mac-mini\n", encoding="utf-8"
+                )
+                initial, _, _ = self._run_block(adk, home)
+                self.assertEqual(initial.returncode, 0, initial.stdout + initial.stderr)
+                if changed == "wrapper":
+                    with (adk / "bin/pg-tunnel.sh").open("a", encoding="utf-8") as wrapper:
+                        wrapper.write("\n# previous version\n")
+                if changed == "plist":
+                    plist = home / "Library/LaunchAgents/com.agentdesk.pg-tunnel.plist"
+                    with plist.open("a", encoding="utf-8") as installed:
+                        installed.write("\n<!-- previous version -->\n")
+                p, _, event_log = self._run_block(
+                    adk, home, job_loaded=True, fail_existing_probe=changed == "probe"
+                )
+                events = event_log.read_text(encoding="utf-8")
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr + events)
+                self.assertIn("psql-state canonical", events)
+                self.assertIn("release-stop", events)
+                for operation in ("bootout", "bootstrap", "kickstart"):
+                    self.assertEqual(
+                        events.count(f"launchctl {operation} "),
+                        int(changed is not None),
+                        events,
+                    )
 
     def test_success_order_is_remote_sql_then_canonical_sql_then_stop(self):
         with tempfile.TemporaryDirectory() as tmp:
