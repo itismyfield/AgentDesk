@@ -4,7 +4,7 @@ use super::HttpDispatchTransport;
 
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 
-const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
+pub use adk_runtime::services::discord_http::{discord_api_base_url, discord_api_url};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewFollowupKind {
@@ -104,22 +104,6 @@ fn dispatch_delivery_correlation_id(dispatch_id: &str) -> String {
 
 fn dispatch_delivery_semantic_event_id(dispatch_id: &str) -> String {
     format!("dispatch:{dispatch_id}:notify")
-}
-
-pub fn discord_api_base_url() -> String {
-    std::env::var("AGENTDESK_DISCORD_API_BASE_URL")
-        .ok()
-        .map(|value| value.trim().trim_end_matches('/').to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| DISCORD_API_BASE.to_string())
-}
-
-pub fn discord_api_url(base_url: &str, path: &str) -> String {
-    format!(
-        "{}/{}",
-        base_url.trim_end_matches('/'),
-        path.trim_start_matches('/')
-    )
 }
 
 /// #2842 (relay-stability P2): bounded retry budget for transient HTTP 429s on

@@ -1,7 +1,7 @@
 //! Accepted custody preserves the launch barrier; only actual observer evidence may settle it.
 use super::*;
 use crate::services::engine_runtime::health_port::owner_input::{OwnerInput, owner_input_actor};
-use crate::services::engine_runtime::health_port::published_runtime_registry;
+use crate::services::runtime_registry::published_runtime_registry;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 use crate::services::turn_orchestrator::{HeadlessTurnStartOutcome, HeadlessTurnStartStatus};
 

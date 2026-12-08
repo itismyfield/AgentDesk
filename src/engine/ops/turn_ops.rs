@@ -3,11 +3,11 @@ use sqlx::PgPool;
 use std::sync::{Arc, Mutex};
 
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
-use crate::services::engine_runtime::health_port::{
-    RuntimeRegistryPort, published_runtime_registry,
-};
+use crate::services::runtime_registry::{RuntimeRegistryPort, published_runtime_registry};
 
-pub mod handoff_port;
+pub mod handoff_port {
+    pub use crate::services::runtime_registry::AgentHandoffPort;
+}
 // ── Main runtime handle ─────────────────────────────────────────────────────
 //
 // #3587: the policy-engine thread is a plain std::thread with no tokio runtime,

@@ -395,7 +395,7 @@
         "src/services/discord/turn_bridge/stream_tick/rollover_guard.rs": 2,
         "src/services/discord/turn_bridge/terminal_outcome_delivery.rs": 1,
         "src/services/discord/turn_bridge/terminal_outcome_delivery/recovery_retry.rs": 1,
-        "src/services/dispatches/http_outbound.rs": 1,
+        "src/services/discord_http.rs": 1,
         "src/services/issue_announcements.rs": 1
       }
     },
