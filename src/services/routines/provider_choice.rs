@@ -72,15 +72,20 @@ impl AgentProviderChannels {
         self.bindings.resolved_primary_provider_kind()
     }
 
-    /// Resolve the Discord parent against this agent's provider registrations. Conflicting
-    /// bindings prove no owner unless `preferred`'s own channel column holds the parent.
+    /// Resolve the Discord parent against this agent's provider registrations. A parent several
+    /// providers share belongs to `preferred` only when it is one of them.
     pub fn registered_parent(
         &self,
         parent: u64,
         preferred: Option<&ProviderKind>,
     ) -> Option<(ProviderKind, String)> {
         let matches = |channel: &str| channel_snowflake(channel) == Some(parent);
-        let mut owned = None;
+        let mut owners: Vec<(ProviderKind, String)> = Vec::new();
+        let mut own = |provider: ProviderKind, channel: &str| {
+            if !owners.iter().any(|(prior, _)| prior == &provider) {
+                owners.push((provider, channel.trim().to_owned()));
+            }
+        };
         for (name, value) in self
             .configured
             .as_ref()
@@ -91,10 +96,7 @@ impl AgentProviderChannels {
             if let (Ok(provider), Some(channel)) =
                 (parse_provider(name), value.as_str().filter(|c| matches(c)))
             {
-                if owned.as_ref().is_some_and(|(prior, _)| prior != &provider) {
-                    return None;
-                }
-                owned = Some((provider, channel.trim().to_owned()));
+                own(provider, channel);
             }
         }
         if let Some(channel) = self
@@ -103,19 +105,30 @@ impl AgentProviderChannels {
             .into_iter()
             .find(|c| matches(c))
         {
-            let provider = self.bindings.provider_for_channel(matches).or_else(|| {
-                let preferred = preferred?;
-                self.bindings
-                    .provider_specific_channel(preferred)
-                    .filter(|own| matches(own))
-                    .map(|_| preferred.clone())
-            })?;
-            if owned.as_ref().is_some_and(|(prior, _)| prior != &provider) {
-                return None;
+            match self.bindings.provider_for_channel(matches) {
+                Some(provider) => own(provider, &channel),
+                None => {
+                    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+                        if self
+                            .bindings
+                            .provider_specific_channel(&provider)
+                            .is_some_and(|column| matches(&column))
+                        {
+                            own(provider, &channel);
+                        }
+                    }
+                }
             }
-            return owned.or(Some((provider, channel)));
         }
-        owned
+        match owners.len() {
+            1 => owners.pop(),
+            _ => {
+                let preferred = preferred?;
+                owners
+                    .into_iter()
+                    .find(|(provider, _)| provider == preferred)
+            }
+        }
     }
 
     /// More than one provider owns a channel here, so one bot's refusal proves no owner.
