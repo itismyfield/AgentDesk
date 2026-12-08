@@ -272,7 +272,6 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
             <OverlayProvider>
               <WorkspaceProvider
                 initialAgents={[]}
-                initialDepartments={[]}
                 initialSessions={[]}
                 pushNotification={() => ""}
               >
@@ -413,7 +412,6 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
               <OverlayProvider>
                 <WorkspaceProvider
                   initialAgents={[]}
-                  initialDepartments={[]}
                   initialSessions={[]}
                   pushNotification={() => ""}
                 >

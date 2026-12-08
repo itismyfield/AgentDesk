@@ -5,7 +5,7 @@ import { request } from "../api/httpClient";
 import type { RoutineRecord } from "../api/routines";
 import { getServerCampaignSummaries, type ServerCampaignSummary } from "../api/serverCampaigns";
 import { getSettingsConfig } from "../api/settingsRuntime";
-import type { Agent, Department, DispatchedSession, KanbanCard } from "../types";
+import type { Agent, DispatchedSession, KanbanCard } from "../types";
 import { localeName } from "../i18n";
 import { isTestAgent } from "../lib/agentHelpers";
 import { CommandMenu, type CommandMenuCommand, type CommandMenuGroup, type CommandMenuLabels } from "../kit/pro/command-menu";
@@ -34,7 +34,6 @@ interface PaletteRoute {
 
 export interface CommandPaletteProps {
   agents: Agent[];
-  departments?: Department[];
   sessions?: DispatchedSession[];
   kanbanCards?: KanbanCard[];
   campaigns?: Campaign[];
@@ -47,7 +46,6 @@ export interface CommandPaletteProps {
   onNotify?: (message: string, type?: Notification["type"]) => void;
   onClose: () => void;
   routes: PaletteRoute[];
-  departmentRouteId?: string;
 }
 
 const OVERLAY_STYLE = { "--aui-overlay": "var(--th-modal-overlay)" } as CSSProperties;

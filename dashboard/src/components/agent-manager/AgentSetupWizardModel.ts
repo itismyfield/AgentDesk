@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Agent, CliProvider, Department } from "../../types";
+import type { Agent, CliProvider } from "../../types";
 import type { DetailPending } from "./AgentOverlay";
 import type { Translator } from "./types";
 import * as api from "../../api";
@@ -24,7 +24,6 @@ export interface AgentSetupWizardProps {
   sourceAgent?: Agent | null;
   pending?: DetailPending;
   onRetry?: () => void;
-  departments?: Department[];
   locale: string;
   tr: Translator;
   onClose: () => void;
@@ -40,7 +39,6 @@ export function buildDefaultDraft(sourceAgent?: Agent | null): WizardDraft {
     agentId: fallbackId,
     name: sourceAgent ? `${sourceAgent.name} Copy` : "",
     nameKo: sourceAgent?.name_ko ? `${sourceAgent.name_ko} Copy` : "",
-    departmentId: sourceAgent?.department_id ?? "",
     provider: sourceAgent?.cli_provider ?? "codex",
     channelId: "",
     promptTemplatePath:

@@ -62,7 +62,6 @@ const AGENT_ALPHA: Agent = {
   id: "agent-alpha",
   name: "Alpha Agent",
   name_ko: "알파 에이전트",
-  department_id: null,
   cli_provider: "claude",
   avatar_emoji: "🤖",
   personality: null,
@@ -76,7 +75,6 @@ const AGENT_BETA: Agent = {
   id: "agent-beta",
   name: "Beta Agent",
   name_ko: "베타 에이전트",
-  department_id: null,
   cli_provider: "codex",
   avatar_emoji: "🛠️",
   personality: null,
@@ -93,7 +91,6 @@ const ALPHA_SECOND_THREAD_KEY = "codex/discord_fixture01/fixture-host-a:AgentDes
 function makeSession(overrides: Partial<DispatchedSession> & Pick<DispatchedSession, "id" | "session_key">): DispatchedSession {
   return {
     name: overrides.session_key,
-    department_id: null,
     linked_agent_id: null,
     provider: "claude",
     model: null,

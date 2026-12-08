@@ -7,8 +7,6 @@ function normalizeAgent(agent: Agent): Agent {
     ...agent,
     name_ko: agent.name_ko ?? agent.name,
     avatar_emoji: agent.avatar_emoji ?? "",
-    department_name: agent.department_name ?? null,
-    department_name_ko: agent.department_name_ko ?? agent.department_name ?? null,
   };
 }
 
@@ -106,7 +104,6 @@ export interface DuplicateAgentRequest {
   provider?: string;
   name?: string;
   name_ko?: string;
-  department_id?: string | null;
   skills?: string[];
   dry_run?: boolean;
 }

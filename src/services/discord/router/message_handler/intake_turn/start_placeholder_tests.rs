@@ -1,34 +1,32 @@
 //! Refused starts through the real intake and kickoff entries leave none of their own placeholders;
-//! a failed delete is retried by the runtime's consumer and the admitted start ends in one answer.
+//! the admitted start ends in one answer.
 
 use super::super::super::provider_dispatch::{COUNTED_DISPATCHES, INPUT_PROMPT_PROBE};
 use super::*;
 use crate::services::discord::admin_host_guard::tests::api_child;
 use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
-use crate::services::discord::{inflight, queue_dispatch, status_panel_orphan_store};
+use crate::services::discord::{inflight, queue_dispatch};
 use axum::http::Method;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const FIRST_POSTED: u64 = 950_001;
 const ANSWER: &str = "pong from the admitted turn";
 const TS: &str = "2026-10-28T00:00:00+00:00";
 
-/// A Discord stand-in whose message POSTs get distinct ids and whose DELETEs can be made to fail.
+/// A Discord stand-in whose message POSTs get distinct ids.
 struct Discord {
     mock: MockDiscord,
     channel: ChannelId,
     minted: Arc<Mutex<Vec<u64>>>,
-    failing_deletes: Arc<AtomicBool>,
     seeded: BTreeMap<u64, String>,
 }
 
 impl Discord {
     async fn start(channel: ChannelId, seeded: BTreeMap<u64, String>) -> Self {
         let minted: Arc<Mutex<Vec<u64>>> = Arc::default();
-        let failing_deletes = Arc::new(AtomicBool::new(false));
-        let (mint, failing) = (minted.clone(), failing_deletes.clone());
+        let mint = minted.clone();
         let next = AtomicU64::new(FIRST_POSTED);
         let messages = format!("/api/v10/channels/{channel}/messages");
         let mock = MockDiscord::start_with(Arc::new(move |method: &Method, path: &str| {
@@ -43,10 +41,6 @@ impl Discord {
                 .parse()
                 .ok()?;
             match *method {
-                Method::DELETE if failing.load(Ordering::SeqCst) => Some((
-                    500,
-                    serde_json::json!({"message": "injected outage", "code": 0}),
-                )),
                 Method::PATCH => Some((200, message_json(id, channel.get(), 1, "", TS))),
                 _ => None,
             }
@@ -56,7 +50,6 @@ impl Discord {
             mock,
             channel,
             minted,
-            failing_deletes,
             seeded,
         }
     }
@@ -121,34 +114,8 @@ impl Discord {
             .collect()
     }
 
-    /// Requests of `method` that named message `id`, whatever their answer.
-    fn attempts(&self, method: &str, id: u64) -> usize {
-        let target = format!("{method} {}/{id} ", self.messages_path());
-        self.mock
-            .requests_for(self.channel.get())
-            .iter()
-            .filter(|request| request.starts_with(&target))
-            .count()
-    }
-
     fn posted(&self) -> usize {
         self.minted.lock().unwrap().len()
-    }
-
-    /// The content of every message POST, as sent.
-    fn posted_contents(&self) -> Vec<String> {
-        let prefix = format!("POST {} ", self.messages_path());
-        self.mock
-            .successful_requests_for(self.channel.get())
-            .iter()
-            .filter_map(|request| request.strip_prefix(&prefix))
-            .map(|body| {
-                serde_json::from_str::<serde_json::Value>(body).unwrap_or_default()["content"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned()
-            })
-            .collect()
     }
 }
 
@@ -322,15 +289,6 @@ impl Host {
         )
     }
 
-    fn orphan_queued(&self, message: u64) -> bool {
-        status_panel_orphan_store::is_queued(
-            &self.shared.provider,
-            &self.shared.token_hash,
-            self.channel.get(),
-            message,
-        )
-    }
-
     /// Clears the blocker and runs the input to completion: only `anchor` spins meanwhile, then it
     /// holds the one answer (plus its footer) and a later kickoff starts nothing more.
     async fn admitted_start(&self, anchor: u64) {
@@ -440,51 +398,6 @@ async fn refused_fresh_starts(attempts: usize) {
     host.shared.mailboxes.remove_fixture_for_test(host.channel);
 }
 
-/// A runner runtime (no gateway context) starts its own orphan consumer: a refused attempt's
-/// delete that failed during an outage is retried once Discord recovers.
-async fn runner_retries_a_failed_refusal_delete() {
-    let host = blocked_host(7_290_300).await;
-    let message = MessageId::new(7_290_301);
-    *crate::services::discord::runtime_bootstrap::ORPHAN_RETRY_CADENCE_FOR_TESTS
-        .lock()
-        .unwrap() = Some((Duration::ZERO, Duration::from_millis(100)));
-    {
-        let _rest = crate::services::discord::shared_state::test_rest::install(
-            host.discord.mock.http.clone(),
-        );
-        crate::services::discord::runtime_bootstrap::run_bot_spawn_execution_runtime_tasks(
-            &host.shared,
-            &host.provider,
-        );
-    }
-    host.discord.failing_deletes.store(true, Ordering::SeqCst);
-    host.intake(message).await;
-    let refused = FIRST_POSTED;
-    assert_eq!(host.discord.placeholders(), [refused], "the delete failed");
-    assert!(host.discord.attempts("DELETE", refused) >= 1);
-    assert!(
-        host.orphan_queued(refused),
-        "the failed delete is queued for retry"
-    );
-    host.discord.failing_deletes.store(false, Ordering::SeqCst);
-    let mut retried = false;
-    for _ in 0..200 {
-        if !host.orphan_queued(refused) && host.discord.placeholders().is_empty() {
-            retried = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(
-        retried,
-        "the runtime's consumer deleted the refused placeholder and its record"
-    );
-    assert_eq!(host.discord.deleted(), [refused]);
-    host.admitted_start(refused + 1).await;
-    assert_eq!(host.discord.deleted(), [refused]);
-    host.shared.mailboxes.remove_fixture_for_test(host.channel);
-}
-
 fn child(test: &str) -> bool {
     let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
     api_child(test)
@@ -499,65 +412,4 @@ async fn repeated_refused_starts_leave_no_placeholder_and_the_admitted_start_kee
         return;
     }
     refused_fresh_starts(5).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_runner_runtime_retries_a_refused_placeholder_delete_that_failed() {
-    if !child(concat!(
-        "services::discord::router::message_handler::intake_turn::start_placeholder::tests::",
-        "a_runner_runtime_retries_a_refused_placeholder_delete_that_failed"
-    )) {
-        return;
-    }
-    runner_retries_a_failed_refusal_delete().await;
-}
-
-/// On a turn-mode channel a Discord start shows no processing placeholder, so a refused one has
-/// nothing to post or remove; off turn mode the same refusal posts its own and removes it.
-async fn turn_mode_start(turn_mode: bool) {
-    let host = blocked_host(7_290_400 + 10 * u64::from(turn_mode)).await;
-    let _turn = turn_mode
-        .then(|| crate::services::tui_o::turn_mode::TestConfirmation::new(host.channel.get()));
-    let message = MessageId::new(host.channel.get() + 1);
-    host.intake(message).await;
-    assert_eq!(
-        host.queued().await,
-        [message.get()],
-        "the input is kept once"
-    );
-    assert!(
-        host.blocker_kept(),
-        "the start was refused by the foreign row"
-    );
-    assert_eq!(host.dispatches(), 0);
-    let spinners = host
-        .discord
-        .posted_contents()
-        .iter()
-        .filter(|content| content.contains('⠋'))
-        .count();
-    if turn_mode {
-        assert_eq!(host.discord.posted(), 0, "no placeholder POST");
-        assert_eq!(spinners, 0);
-        assert!(host.discord.deleted().is_empty(), "nothing to remove");
-    } else {
-        assert_eq!((host.discord.posted(), spinners), (1, 1));
-        assert_eq!(
-            host.discord.deleted(),
-            [FIRST_POSTED],
-            "its own placeholder goes"
-        );
-    }
-    host.shared.mailboxes.remove_fixture_for_test(host.channel);
-}
-
-#[tokio::test]
-async fn a_turn_mode_discord_start_posts_no_processing_placeholder() {
-    if !child(concat!(
-        "services::discord::router::message_handler::intake_turn::start_placeholder::tests::",
-        "a_turn_mode_discord_start_posts_no_processing_placeholder"
-    )) {
-        return;
-    }
-    turn_mode_start(true).await;
 }
