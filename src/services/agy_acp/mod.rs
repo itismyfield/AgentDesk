@@ -244,7 +244,7 @@ done
         acp_turn_with_model(destination, dir, mode, Some(cancel), None)
     }
 
-    fn acp_turn_with_model(
+    pub(super) fn acp_turn_with_model(
         destination: u64,
         dir: &Path,
         mode: &str,
@@ -284,74 +284,5 @@ done
                     .collect(),
             )
         })
-    }
-
-    #[cfg(test)]
-    pub(super) fn check_model_selection() {
-        use super::lifecycle_tests::{eventually, log};
-        use crate::test_support::wait::{WAIT_CAP, join_within};
-        use serde_json::{Value, json};
-
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path();
-        let model = "gemini-3.8-flash-high";
-        let destination = rand::random();
-        let turn = acp_turn_with_model(destination, dir, "model", None, Some(model));
-        // The permission round trip drains requests written before the model response.
-        let ready = dir.join("model.log.ready");
-        assert!(eventually(WAIT_CAP, || {
-            ready.exists() || log(dir, "model").contains("session/prompt")
-        }));
-        let before = log(dir, "model");
-        assert_eq!(before.matches("session/prompt").count(), 0, "{before}");
-        assert!(ready.exists(), "{before}");
-        let selection = before
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .find(|line| line["method"] == "session/set_config_option")
-            .unwrap();
-        assert_eq!(
-            selection["params"],
-            json!({"sessionId":"sess-1","configId":"model","value":model})
-        );
-
-        std::fs::write(dir.join("model.log.approve"), []).unwrap();
-        let (result, messages) = join_within(turn, WAIT_CAP);
-        assert_eq!(result, Ok(()), "{messages:?}");
-        let after = log(dir, "model");
-        assert_eq!(after.matches("session/prompt").count(), 1, "{after}");
-        assert!(
-            after
-                .split_once("model-approved")
-                .unwrap()
-                .1
-                .contains("session/prompt")
-        );
-        actor_for(destination).send(actor::Event::Shutdown);
-
-        let tmp = tempfile::tempdir().unwrap();
-        let destination = rand::random();
-        let turn = acp_turn_with_model(
-            destination,
-            tmp.path(),
-            "model",
-            None,
-            Some("missing-model"),
-        );
-        let (result, messages) = join_within(turn, WAIT_CAP);
-        assert!(
-            result
-                .unwrap_err()
-                .contains("model 'missing-model' is unavailable")
-        );
-        assert!(messages.is_empty(), "{messages:?}");
-        let transcript = log(tmp.path(), "model");
-        assert!(transcript.contains("session/new"), "{transcript}");
-        assert_eq!(
-            transcript.matches("session/prompt").count(),
-            0,
-            "{transcript}"
-        );
-        actor_for(destination).send(actor::Event::Shutdown);
     }
 }
