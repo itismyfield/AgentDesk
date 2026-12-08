@@ -84,3 +84,131 @@ fn successful_cards_fold_only_identical_optional_summaries() {
         assert_eq!(output.contains("×2"), folded, "{output}");
     }
 }
+
+fn closed_card(calls: Vec<(&str, Value)>) -> Vec<(String, String)> {
+    let (mut derive, _) = enabled(ShadowProvider::Claude);
+    let mut work = Vec::new();
+    for (n, (name, input)) in calls.iter().enumerate() {
+        work.extend(derive.derive(&tool(&format!("x-{n}"), name, input.clone())));
+    }
+    for n in 0..calls.len() {
+        work.extend(derive.derive(&result(&format!("x-{n}"), false)));
+    }
+    work.extend(derive.derive(&body("end", "answer")));
+    pieces(&work)
+}
+
+#[test]
+fn skill_and_tool_search_rows_show_only_validated_identity() {
+    let card = closed_card(vec![
+        ("Skill", json!({"skill":"review-pr","args":"SECRET_ARGS"})),
+        ("Skill", json!({"skill":"plugin:deploy"})),
+        ("Skill", json!({"args":"SECRET_ARGS"})),
+        (
+            "ToolSearch",
+            json!({"query":"select:Read,mcp__srv__get.item"}),
+        ),
+        ("Skill", json!({"skill":"<@123> ghp_abcdef0123456789"})),
+        ("ToolSearch", json!({"query":"PRIVATE_QUERY select:Read"})),
+    ]);
+    let lines: Vec<_> = card[0].1.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "-# ▸ Skill review-pr  ✓",
+            "-# ▸ Skill plugin:deploy  ✓",
+            "-# ▸ Skill  ✓",
+            "-# ▸ ToolSearch  도구 2개 선택  ✓",
+            "-# ▸ Skill  ✓",
+            "-# ▸ ToolSearch  ✓",
+        ],
+        "{}",
+        card[0].1
+    );
+}
+
+#[test]
+fn bash_and_read_details_stay_allowlisted() {
+    let card = closed_card(vec![
+        (
+            "Bash",
+            json!({"command":"curl -s https://h/?token=abc","description":"Fetch status"}),
+        ),
+        (
+            "Bash",
+            json!({"command":"curl -u bob:hunter2 h","description":"password hunter2"}),
+        ),
+        (
+            "Bash",
+            json!({"command":"/opt/x/curl h","description":"Fetch"}),
+        ),
+        (
+            "Read",
+            json!({"file_path":"/work/project/src/lib.rs","offset":20,"limit":80}),
+        ),
+        (
+            "Read",
+            json!({"file_path":"/home/alice/.env","offset":20,"limit":"80"}),
+        ),
+        (
+            "Read",
+            json!({"file_path":"src/a.rs","offset":-1,"limit":1.5}),
+        ),
+        (
+            "Agent",
+            json!({"description":"Find","prompt":"PRIVATE_PROMPT"}),
+        ),
+        ("mcp__srv__get", json!({"q":"MCP_ARG <@123>"})),
+    ]);
+    let out = &card[0].1;
+    let lines: Vec<_> = out.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "-# ▸ Bash  curl · Fetch status  ✓",
+            "-# ▸ Bash  ✓",
+            "-# ▸ Bash  Fetch  ✓",
+            "-# ▸ Read  src/lib.rs · 20줄부터 최대 80줄  ✓",
+            "-# ▸ Read  [비공개 파일] · 20줄부터  ✓",
+            "-# ▸ Read  src/a.rs  ✓",
+            "-# ▸ Task  Find  ✓",
+            "-# ▸ MCP  srv · get  ✓",
+        ],
+        "{out}"
+    );
+}
+
+#[test]
+fn long_cards_shed_detail_first_without_moving_card_keys() {
+    let calls = |extras: bool| {
+        let mut calls: Vec<_> = (0..13)
+            .map(|n| {
+                let path = format!("/work/project/src/{n:02}{}", ".abcdefgh".repeat(12));
+                let mut input = json!({"file_path": path});
+                if extras {
+                    input["offset"] = json!(20);
+                    input["limit"] = json!(80);
+                }
+                ("Read", input)
+            })
+            .collect();
+        let skill = if extras {
+            json!({"skill":"review-pr"})
+        } else {
+            json!({})
+        };
+        calls.push(("Skill", skill));
+        calls
+    };
+    let rich = closed_card(calls(true));
+    let plain = closed_card(calls(false));
+    let keys = |card: &[(String, String)]| card.iter().map(|p| p.0.clone()).collect::<Vec<_>>();
+    assert_eq!(keys(&rich), keys(&plain));
+    let cards = rich.iter().filter(|p| p.0.ends_with("#card")).count();
+    assert_eq!(cards, 1, "{rich:?}");
+    let out = &rich[0].1;
+    assert!(out.encode_utf16().count() <= 1800, "{out}");
+    assert!(!out.contains("줄부터"), "{out}");
+    assert!(out.ends_with("-# ▸ Skill review-pr  ✓"), "{out}");
+    assert_eq!(out.matches("abcdefgh  ✓").count(), 13, "{out}");
+}
