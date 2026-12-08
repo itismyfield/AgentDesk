@@ -3,6 +3,7 @@ use std::path::Path;
 use std::path::PathBuf;
 #[cfg(test)]
 use std::process::Command;
+#[cfg(test)]
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,7 @@ use super::*;
 use crate::services::process::ProcessGroupProbe;
 #[cfg(test)]
 use crate::services::process::{ProcessIdentity, process_group_probe};
+#[cfg(test)]
 use crate::services::provider::CancelToken;
 #[cfg(test)]
 use crate::services::stream_json_cli::codec::{AgyCodec, StreamJsonCodec};
@@ -23,59 +25,17 @@ use crate::test_support::wait::WAIT_CAP;
 #[cfg(test)]
 use crate::test_support::wait::{join_within, recv_within};
 
-/// Scripted ACP agent: answers the handshake, then behaves per mode.
-const AGENT: &str = r#"mode=$1; log=$2; echo $$ > "$log.pid"; held=; sid=sess-1
-[ "$mode" = uuid ] && sid=7c9e6679-7425-40de-944b-e07fc1f90ae7
-send() { printf '%s\n' "$1"; }
-chunk() { send "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$sid\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}}}"; }
-stop() { send "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":{\"stopReason\":\"$2\"}}"; }
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$log"
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  case "$line" in
-  *'"method":"initialize"'*) [ "$mode" = auth ] && { send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"see https://login\"}}"; continue; }
-    v=1; [ "$mode" = v2 ] && v=2; cap='{}'
-    [ "$mode" = append ] && cap='{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}'
-    send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":$v,\"agentCapabilities\":$cap}}" ;;
-  *'"method":"session/new"'*) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"$sid\"}}" ;;
-  *'"method":"session/prompt"'*) case "$mode" in
-    eof) exit 0 ;;
-    hang|cancel) held=$id ;;
-    deaf) exec sleep 1000 ;;
-    group|gcancel) sleep 1000 & echo $! > "$log.grandchild"; held=$id ;;
-    perm) held=$id; send '{"jsonrpc":"2.0","id":"p","method":"session/request_permission","params":{"options":[{"optionId":"always","kind":"allow_always"},{"optionId":"once","kind":"allow_once"}]}}' ;;
-    empty) stop $id end_turn ;;
-    long) i=0; while [ $i -lt 30 ]; do chunk "line $i of a long answer\\n"; i=$((i+1)); done; stop $id end_turn ;;
-    *) chunk hello; stop $id end_turn ;;
-    esac ;;
-  *'"outcome"'*) chunk hello; stop $held end_turn ;;
-  *'"method":"session/cancel"'*) case "$mode" in cancel|gcancel) stop $held cancelled ;; esac ;;
-  esac
-done
-"#;
-
 #[cfg(test)]
 const QUICK: Deadlines = Deadlines {
     inactivity: Duration::from_secs(2),
     cancel: Duration::from_millis(300),
 };
 
-pub fn fake_launch(dir: &Path, mode: &str) -> Launch {
-    let script = dir.join("agent.sh");
-    std::fs::write(&script, AGENT).unwrap();
-    let log = dir.join(format!("{mode}.log"));
-    Launch {
-        program: "/bin/sh".into(),
-        resolution: None,
-        args: vec![
-            script.display().to_string(),
-            mode.into(),
-            log.display().to_string(),
-        ],
-        cwd: dir.into(),
-        env: Vec::new(),
-        unset_env: Vec::new(),
-    }
+pub use super::fake_agent::{acp_turn, fake_launch};
+
+#[test]
+fn acp_model_selection_precedes_prompt() {
+    super::fake_agent::check_model_selection();
 }
 
 pub fn log(dir: &Path, mode: &str) -> String {
@@ -106,48 +66,6 @@ pub fn eventually(cap: Duration, mut done: impl FnMut() -> bool) -> bool {
 
 pub fn alive(pid: u32) -> bool {
     crate::services::process::unix_process_presence(pid) == ProcessGroupProbe::Live
-}
-
-/// A turn on `destination`'s production actor, run as `run_turn` runs it, cancelled by `cancel`.
-pub fn acp_turn(
-    destination: u64,
-    dir: &Path,
-    mode: &str,
-    cancel: std::sync::Arc<CancelToken>,
-) -> std::thread::JoinHandle<(Result<(), String>, Vec<String>)> {
-    use crate::services::provider_auth_profile::ProviderAuthOverlay;
-    let request = ProviderTurnRequest {
-        provider: crate::services::provider::ProviderKind::Antigravity,
-        prompt: "hi".into(),
-        system_prompt: None,
-        tool_policy: Default::default(),
-        model: None,
-        working_directory: dir.into(),
-        session: None,
-        timeout: Duration::ZERO,
-        cancel: Some(cancel),
-        auth_overlay: ProviderAuthOverlay::default_for(
-            crate::services::provider::ProviderKind::Antigravity,
-        ),
-    };
-    let launch = Some(fake_launch(dir, mode));
-    std::thread::spawn(move || {
-        let (sender, rx) = channel();
-        let turn = AcpTurn {
-            destination,
-            request,
-            shared_session: None,
-            launch,
-            spool: None,
-        };
-        let result = run_turn(turn, sender);
-        (
-            result,
-            rx.try_iter()
-                .map(|message| format!("{message:?}"))
-                .collect(),
-        )
-    })
 }
 
 #[cfg(test)]

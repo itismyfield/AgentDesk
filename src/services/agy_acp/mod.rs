@@ -162,3 +162,194 @@ pub fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Laun
         ),
     })
 }
+
+#[cfg(all(any(test, feature = "test-support"), unix))]
+mod fake_agent {
+    use super::*;
+    use crate::services::provider::CancelToken;
+    use std::path::Path;
+    use std::sync::{Arc, mpsc::channel};
+    use std::time::Duration;
+
+    /// Scripted ACP agent: answers the handshake, then behaves per mode.
+    const AGENT: &str = r#"mode=$1; log=$2; echo $$ > "$log.pid"; held=; sid=sess-1
+[ "$mode" = uuid ] && sid=7c9e6679-7425-40de-944b-e07fc1f90ae7
+model_options() { printf '[{"id":"model","name":"Model","type":"select","currentValue":"%s","options":[{"group":"gemini","name":"Gemini","options":[{"value":"gemini-3.8-flash","name":"Flash"}]}]}]' "$1"; }
+send() { printf '%s\n' "$1"; }
+chunk() { send "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$sid\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}}}"; }
+stop() { send "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":{\"stopReason\":\"$2\"}}"; }
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$log"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+  *'"method":"initialize"'*) [ "$mode" = auth ] && { send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"see https://login\"}}"; continue; }
+    v=1; [ "$mode" = v2 ] && v=2; cap='{}'
+    [ "$mode" = append ] && cap='{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}'
+    send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":$v,\"agentCapabilities\":$cap}}" ;;
+  *'"method":"session/new"'*) options=
+    [ "$mode" = model ] && options=",\"configOptions\":$(model_options default)"
+    send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"$sid\"$options}}" ;;
+  *'"method":"session/set_config_option"'*) held=$id
+    send '{"jsonrpc":"2.0","id":"model-barrier","method":"session/request_permission","params":{"sessionId":"sess-1","options":[]}}' ;;
+  *'"id":"model-barrier"'*) : > "$log.ready"
+    (
+      while [ ! -f "$log.approve" ] && [ -f "$log.ready" ]; do sleep 0.02; done
+      [ -f "$log.approve" ] || exit
+      printf 'model-approved\n' >> "$log"
+      send "{\"jsonrpc\":\"2.0\",\"id\":$held,\"result\":{\"configOptions\":$(model_options gemini-3.8-flash)}}"
+    ) & ;;
+  *'"method":"session/prompt"'*) case "$mode" in
+    eof) exit 0 ;;
+    hang|cancel) held=$id ;;
+    deaf) exec sleep 1000 ;;
+    group|gcancel) sleep 1000 & echo $! > "$log.grandchild"; held=$id ;;
+    perm) held=$id; send '{"jsonrpc":"2.0","id":"p","method":"session/request_permission","params":{"options":[{"optionId":"always","kind":"allow_always"},{"optionId":"once","kind":"allow_once"}]}}' ;;
+    empty) stop $id end_turn ;;
+    long) i=0; while [ $i -lt 30 ]; do chunk "line $i of a long answer\\n"; i=$((i+1)); done; stop $id end_turn ;;
+    *) chunk hello; stop $id end_turn ;;
+    esac ;;
+  *'"outcome"'*) chunk hello; stop $held end_turn ;;
+  *'"method":"session/cancel"'*) case "$mode" in cancel|gcancel) stop $held cancelled ;; esac ;;
+  esac
+done
+"#;
+
+    pub fn fake_launch(dir: &Path, mode: &str) -> Launch {
+        let script = dir.join("agent.sh");
+        std::fs::write(&script, AGENT).unwrap();
+        let log = dir.join(format!("{mode}.log"));
+        Launch {
+            program: "/bin/sh".into(),
+            resolution: None,
+            args: vec![
+                script.display().to_string(),
+                mode.into(),
+                log.display().to_string(),
+            ],
+            cwd: dir.into(),
+            env: Vec::new(),
+            unset_env: Vec::new(),
+        }
+    }
+
+    /// A turn on `destination`'s production actor, run as `run_turn` runs it, cancelled by `cancel`.
+    pub fn acp_turn(
+        destination: u64,
+        dir: &Path,
+        mode: &str,
+        cancel: Arc<CancelToken>,
+    ) -> std::thread::JoinHandle<(Result<(), String>, Vec<String>)> {
+        acp_turn_with_model(destination, dir, mode, Some(cancel), None)
+    }
+
+    fn acp_turn_with_model(
+        destination: u64,
+        dir: &Path,
+        mode: &str,
+        cancel: Option<Arc<CancelToken>>,
+        model: Option<&str>,
+    ) -> std::thread::JoinHandle<(Result<(), String>, Vec<String>)> {
+        use crate::services::provider_auth_profile::ProviderAuthOverlay;
+        let request = ProviderTurnRequest {
+            provider: crate::services::provider::ProviderKind::Antigravity,
+            prompt: "hi".into(),
+            system_prompt: None,
+            tool_policy: Default::default(),
+            model: model.map(str::to_owned),
+            working_directory: dir.into(),
+            session: None,
+            timeout: Duration::ZERO,
+            cancel,
+            auth_overlay: ProviderAuthOverlay::default_for(
+                crate::services::provider::ProviderKind::Antigravity,
+            ),
+        };
+        let launch = Some(fake_launch(dir, mode));
+        std::thread::spawn(move || {
+            let (sender, rx) = channel();
+            let turn = AcpTurn {
+                destination,
+                request,
+                shared_session: None,
+                launch,
+                spool: None,
+            };
+            let result = run_turn(turn, sender);
+            (
+                result,
+                rx.try_iter()
+                    .map(|message| format!("{message:?}"))
+                    .collect(),
+            )
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn check_model_selection() {
+        use super::lifecycle_tests::{eventually, log};
+        use crate::test_support::wait::{WAIT_CAP, join_within};
+        use serde_json::{Value, json};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let model = "gemini-3.8-flash-high";
+        let destination = rand::random();
+        let turn = acp_turn_with_model(destination, dir, "model", None, Some(model));
+        // The permission round trip drains requests written before the model response.
+        let ready = dir.join("model.log.ready");
+        assert!(eventually(WAIT_CAP, || {
+            ready.exists() || log(dir, "model").contains("session/prompt")
+        }));
+        let before = log(dir, "model");
+        assert_eq!(before.matches("session/prompt").count(), 0, "{before}");
+        assert!(ready.exists(), "{before}");
+        let selection = before
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|line| line["method"] == "session/set_config_option")
+            .unwrap();
+        assert_eq!(
+            selection["params"],
+            json!({"sessionId":"sess-1","configId":"model","value":model})
+        );
+
+        std::fs::write(dir.join("model.log.approve"), []).unwrap();
+        let (result, messages) = join_within(turn, WAIT_CAP);
+        assert_eq!(result, Ok(()), "{messages:?}");
+        let after = log(dir, "model");
+        assert_eq!(after.matches("session/prompt").count(), 1, "{after}");
+        assert!(
+            after
+                .split_once("model-approved")
+                .unwrap()
+                .1
+                .contains("session/prompt")
+        );
+        actor_for(destination).send(actor::Event::Shutdown);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let destination = rand::random();
+        let turn = acp_turn_with_model(
+            destination,
+            tmp.path(),
+            "model",
+            None,
+            Some("missing-model"),
+        );
+        let (result, messages) = join_within(turn, WAIT_CAP);
+        assert!(
+            result
+                .unwrap_err()
+                .contains("model 'missing-model' is unavailable")
+        );
+        assert!(messages.is_empty(), "{messages:?}");
+        let transcript = log(tmp.path(), "model");
+        assert!(transcript.contains("session/new"), "{transcript}");
+        assert_eq!(
+            transcript.matches("session/prompt").count(),
+            0,
+            "{transcript}"
+        );
+        actor_for(destination).send(actor::Event::Shutdown);
+    }
+}
