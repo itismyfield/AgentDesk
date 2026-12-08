@@ -64,6 +64,7 @@ pub(crate) use adk_runtime::services::discord::org_schema;
 #[cfg(test)]
 pub(crate) mod org_writer;
 pub(crate) use adk_discord::services::discord::outbound;
+mod picker_components;
 use adk_discord::services::discord::placeholder_cleanup;
 use adk_discord::services::discord::placeholder_controller;
 use adk_discord::services::discord::placeholder_live_events;
