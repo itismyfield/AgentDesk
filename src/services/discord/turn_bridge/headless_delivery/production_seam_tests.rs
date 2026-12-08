@@ -3,7 +3,6 @@ use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::turn_bridge::headless_delivery::durable_outbox::{
     enqueue_headless_outbox, enqueue_headless_outbox_with_origin,
 };
-#[cfg(unix)]
 use crate::services::discord::turn_bridge::headless_delivery::outcome::HeadlessDeliveryOutcome;
 use crate::services::discord::turn_bridge::headless_delivery::{
     HeadlessDeliveryArguments, HeadlessDeliveryInputs, assemble_headless_delivery_arguments,
