@@ -175,6 +175,32 @@ class InstanceDeclarationTests(unittest.TestCase):
             with self.assertRaises(InstanceError):
                 validate_profile(refused)
 
+    def test_down_removes_an_agy_acp_root_written_before_its_owner_declaration(self):
+        # Category 1+4: an older head's agy-acp config lacks discord.owner_id; teardown accepts only that difference.
+        selected = agy_profile()
+        selected.update(name="agy-acp", human_user="900042")
+        selected["features"].update(tui_writer=True, tui_turn=False)
+        self.prepare(selected, agy_login=agy_login(self.home))
+        root = self.base / self.instance_id
+        path = root / "config/agentdesk.yaml"
+        declared = read_json(path)
+        legacy = copy.deepcopy(declared)
+        del legacy["discord"]["owner_id"]
+        tampered = copy.deepcopy(legacy)
+        tampered["discord"]["bots"]["antigravity"]["auth"]["allowed_user_ids"] = [900042, 900099]
+        path.write_text(json.dumps(tampered))
+        with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+            validate(self.base, self.instance_id, {}, check_ports=False, check_head=False, teardown=True)
+        result = self.cli("down", "--instance", self.instance_id)
+        self.assertEqual((result.returncode, json.loads(result.stdout)["status"]), (2, "REJECTED"))
+        self.assertTrue(root.exists())
+        path.write_text(json.dumps(legacy))
+        with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+            validate(self.base, self.instance_id, {})  # startup stays strict
+        result = self.cli("down", "--instance", self.instance_id)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(root.exists())
+
     def test_agy_declaration_refuses_foreign_app_or_login_and_an_mcp_login_home(self):
         from scripts.dev_instance.config import BlockedAgyLogin
         login = agy_login(self.home)

@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -199,13 +200,18 @@ def ensure(config, head, *, execute=_execute, pipe=_pipe):
              [script, "credential", "--instance", instance_id, "--name", name], env)
     if json.loads(execute([script, "validate", "--instance", instance_id], 60, env=env))["status"] != "DECLARATION_VALID":
         raise InstanceError("prepared agy instance did not validate")
-    write_json(state / "instance.json", {"head": head, "instance_id": instance_id, "credentials": references})
+    stale = [item for item in current.get("stale_instances", []) if item.get("instance_id") != instance_id]
+    record = {"head": head, "instance_id": instance_id, "credentials": references}
+    write_json(state / "instance.json", {**record, **({"stale_instances": stale} if stale else {})})
     previous = current.get("instance_id")
     if previous and previous != instance_id:
         try:
             execute([script, "down", "--instance", previous], 120, env=env)
-        except (InstanceError, subprocess.SubprocessError):
-            pass  # The old root stays for manual `down`; it cannot start without its own admission.
+        except (InstanceError, subprocess.SubprocessError) as error:
+            # The old root stays for a manual `down` (it cannot start without its own admission); keep it visible.
+            stale.append({"instance_id": previous, "reason": f"{type(error).__name__}: {error}"[:200]})
+            print(f"agy cell: down of previous instance {previous} failed; left for manual cleanup", file=sys.stderr)
+            write_json(state / "instance.json", {**record, "stale_instances": stale})
     return instance_id
 
 

@@ -713,14 +713,26 @@ class AgyRotation(CellFixture):
 
         def execute(argv, timeout, env=None, cwd=None):
             calls.append(argv)
+            if "down" in map(str, argv) and refuse_down:
+                raise InstanceError("instance command failed: down")
             return next((value for key, value in replies.items() if key in map(str, argv)), "")
 
-        config = instance.load_config(self.config)
+        config, refuse_down = instance.load_config(self.config), True
         instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: None)
         (self.root / "profile").write_text('{"name": "agy-acp"}')
         replies["prepare"] = '{"instance_id": "u2"}'
-        self.assertEqual(instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: None), "u2")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.assertEqual(instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: None), "u2")
         self.assertEqual(sum("prepare" in map(str, call) for call in calls), 2)
+        # Category 1: a failed teardown of the previous root stays visible instead of being swallowed.
+        self.assertIn("u1", stderr.getvalue())
+        stale = [{"instance_id": "u1", "reason": "InstanceError: instance command failed: down"}]
+        self.assertEqual(read_json(self.root / "state/instance.json", {})["stale_instances"], stale)
+        (self.root / "profile").write_text('{"name": "agy-headless"}')
+        replies["prepare"], refuse_down = '{"instance_id": "u3"}', False
+        instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: None)
+        self.assertEqual(read_json(self.root / "state/instance.json", {})["stale_instances"], stale)
 
     def test_inspect_expires_the_live_count_of_a_stopped_supervisor(self):
         self.tick(100)
