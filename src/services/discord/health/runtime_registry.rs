@@ -1,8 +1,5 @@
 use std::sync::{Arc, Mutex, Weak};
 
-use adk_engine::services::runtime_registry::{
-    OwnerInputRuntimePort, RuntimeRegistryPort, install_runtime_registry_accessor,
-};
 use futures::future::BoxFuture;
 use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
@@ -11,6 +8,9 @@ use super::HealthRegistry;
 use crate::services::discord::SharedData;
 use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::engine_runtime::health_port::owner_input::install_owner_input_actor;
+use crate::services::engine_runtime::health_port::{
+    OwnerInputRuntimePort, RuntimeRegistryPort, install_runtime_registry_accessor,
+};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 

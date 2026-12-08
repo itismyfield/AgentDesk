@@ -72,7 +72,7 @@ pub fn shared_outbound_deduper() -> &'static OutboundDeduper {
 
 /// Installs the ports engine producers use to reach Discord outbound, before any command runs.
 pub fn install_engine_ports() {
-    crate::services::dispatches::http_outbound::install(
+    adk_runtime::services::discord_http::install(
         transport::engine_http_deliver,
         transport::ENGINE_HTTP_EDIT,
     );
