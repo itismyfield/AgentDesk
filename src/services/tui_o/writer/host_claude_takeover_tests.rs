@@ -919,26 +919,23 @@ async fn a_herdr_claude_root_restarted_after_ended_legacy_sessions_posts_only_ne
     assert!(f.io.alarms.halted().is_empty());
 }
 
-/// A Legacy session `!clear` tore down before the restart, with no delivered frontier this process
-/// can read, starts O at its end: the first input is not held for the writer and posts once.
+/// A Legacy session `!clear` tore down over `legacy` before the restart, with no delivered frontier
+/// this process can read, starts O at its end: the first input is not held and posts once.
 #[cfg(unix)]
-#[tokio::test(start_paused = true)]
-async fn a_herdr_claude_root_restarted_after_a_legacy_clear_takes_its_first_input() {
-    use crate::services::cluster::intake_router_hook::TransientIntake;
+async fn restarted_after_a_legacy_clear(ch: u64, legacy: Vec<u8>) {
     use crate::services::tmux_common::spawn_markers::{
         read_generation_file_mtime_ns, stamp_session_generation_marker,
     };
     use crate::services::tui_o::cutover::intake_route;
-    const CH: u64 = 8_657_007;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = Binds::new(CH).tmux;
+    let tmux = Binds::new(ch).tmux;
     let (f, _hosts, old, _) = prelaunched(
-        CH,
+        ch,
         |root, _| {
             let old = root.join("legacy.jsonl");
-            std::fs::write(&old, closed_reply(SESSION, "old", "old answer")).unwrap();
+            std::fs::write(&old, &legacy).unwrap();
             assert_eq!(
-                hooked(CH, SESSION, &old, "startup"),
+                hooked(ch, SESSION, &old, "startup"),
                 p5::Committed::Appended
             );
             assert!(stamp_session_generation_marker(&tmux).is_some_and(|at| at != 0));
@@ -952,14 +949,60 @@ async fn a_herdr_claude_root_restarted_after_a_legacy_clear_takes_its_first_inpu
     let old = old.unwrap();
     let eof = std::fs::metadata(&old.path).unwrap().len();
     assert_prelaunch_init(&f, 1, &[(old.clone(), eof)]);
-    let route = intake_route::route("claude", CH);
-    let held = intake_route::transient_placement("claude", CH, &route);
-    assert_ne!(held, Some(TransientIntake::WriterStarting), "{route:?}");
-    let _ = hooked(CH, SESSION, &old.path, "resume");
+    crate::services::tui_o::ownership::gate("claude").acquired();
+    let _accepts = intake_route::test_probe::answer_with(|_| true);
+    let route = intake_route::route("claude", ch);
+    let held = intake_route::transient_placement("claude", ch, &route);
+    assert_eq!(held, None, "{route:?}");
+    let _ = hooked(ch, SESSION, &old.path, "resume");
     polls(3).await;
     append(&old.path, &closed_reply(SESSION, "new", "new answer"));
     polls(3).await;
     assert_eq!(f.body_posts(), ["new answer"], "{:?}", f.io.alarms.halted());
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_herdr_claude_root_restarted_after_a_legacy_clear_takes_its_first_input() {
+    restarted_after_a_legacy_clear(8_657_007, closed_reply(SESSION, "old", "old answer")).await;
+}
+
+/// A turn `!clear` cut off before its end record stays open in the transcript for good; the cleared
+/// session still starts O at its end instead of holding the prelaunch init forever.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_herdr_claude_root_restarted_after_a_clear_cut_an_open_turn_takes_its_first_input() {
+    let open = [prompt_in(SESSION, "u-old"), answer("old", "cut off")].concat();
+    restarted_after_a_legacy_clear(8_657_008, open).await;
+}
+
+/// A bound output source followed by a bind still pending holds the prelaunch init: the pending
+/// launch may still name output, so O neither starts with no source nor skips past it.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_prelaunch_init_waits_on_a_pending_bind_after_bound_output() {
+    const CH: u64 = 8_657_009;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (f, _hosts, _, _) = prelaunched(
+        CH,
+        |root, binds| {
+            let old = root.join("legacy.jsonl");
+            std::fs::write(&old, closed_reply(SESSION, "old", "old answer")).unwrap();
+            let old = binds.source(root, "legacy", &old);
+            let pending = p5::BindingTarget::Pending {
+                payload_session_id: "9e4d0000-0000-4000-8000-000000008657".into(),
+                payload_transcript_path: None,
+            };
+            binds.bind(root, "pending-launch", pending);
+            Some(old)
+        },
+        |_, _, _| (),
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    polls(3).await;
+    assert_eq!(reserved_adoption(CH), Adoption::Deferred);
+    assert_eq!(f.harness.store.read_init(CH).unwrap(), None);
 }
 
 /// A bound Legacy session whose direct-input answer Legacy has not delivered holds the prelaunch
@@ -1078,8 +1121,8 @@ async fn a_prelaunch_writer_halts_on_an_old_source_the_log_never_bound() {
     assert!(f.body_posts().is_empty());
 }
 
-/// Until its prelaunch init a reserved Herdr Claude root's input waits for the writer
-/// instead of running on Legacy, and no worker claims it; a root without Herdr routes as before.
+/// Until its prelaunch init a reserved Herdr Claude root's Claude input waits for the writer of a
+/// gateway owner instead of running on Legacy; a lost gateway, Codex or no Herdr does not hold it.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_prelaunch_root_holds_its_input_for_its_writer() {
@@ -1090,8 +1133,17 @@ async fn a_prelaunch_root_holds_its_input_for_its_writer() {
     let hosts = crate::config::session_hosts::force_for_test(None, &[(CH, "local")]);
     let route = intake_route::route("claude", CH);
     assert!(matches!(&route, IntakeRoute::Hold(_)), "{route:?}");
+    let gate = crate::services::tui_o::ownership::gate("claude");
+    gate.lost();
+    assert_eq!(
+        intake_route::transient_placement("claude", CH, &route),
+        None
+    );
+    gate.acquired();
     let reason = intake_route::transient_placement("claude", CH, &route);
     assert_eq!(reason, Some(TransientIntake::WriterStarting));
+    assert_eq!(intake_route::transient_placement("codex", CH, &route), None);
+    assert_ne!(intake_route::route("codex", CH), route);
     assert!(
         intake_route::held_input_channels("claude")
             .await

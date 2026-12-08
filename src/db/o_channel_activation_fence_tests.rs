@@ -154,26 +154,36 @@ async fn fenced_rows_preserve_all_open_status_and_legacy_session_predicates_pg()
     Ok(())
 }
 
-/// The prelaunch fence passes over an input row nobody claimed, which waits for the
-/// writer it would otherwise deadlock, yet counts it once claimed; the ordinary fence counts both.
+/// The prelaunch fence passes over only a pending input row for this instance nobody claimed, which
+/// waits for the writer; another node's row, an owned or a claimed one still blocks it.
 #[tokio::test]
 async fn prelaunch_fence_skips_only_an_unclaimed_pending_input_row_pg() -> Result<(), sqlx::Error> {
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let row = intake(&pool, "7", "pending").await?;
-    let (hold, rows, _) = fenced_rows(&pool, "7", "gateway", true).await?;
-    hold.release().await?;
-    assert_eq!(rows.open_intake, 0);
+    let set = |assignments: &str| {
+        let sql = format!("UPDATE intake_outbox SET {assignments} WHERE id = $1");
+        let pool = pool.clone();
+        async move {
+            let update = sqlx::query(AssertSqlSafe(sql)).bind(row);
+            update.execute(&pool).await.map(drop)
+        }
+    };
+    let prelaunch_open = || async {
+        let (hold, rows, _) = fenced_rows(&pool, "7", "gateway", true).await?;
+        hold.release().await?;
+        Ok::<_, sqlx::Error>(rows.open_intake)
+    };
+    assert_eq!(prelaunch_open().await?, 1, "another node's row blocks");
+    set("target_instance_id = 'gateway'").await?;
+    assert_eq!(prelaunch_open().await?, 0);
     let (hold, rows, _) = fenced_activation_rows(&pool, "7", "gateway").await?;
     hold.release().await?;
     assert_eq!(rows.open_intake, 1);
-    sqlx::query("UPDATE intake_outbox SET claim_owner = 'worker' WHERE id = $1")
-        .bind(row)
-        .execute(&pool)
-        .await?;
-    let (hold, rows, _) = fenced_rows(&pool, "7", "gateway", true).await?;
-    hold.release().await?;
-    assert_eq!(rows.open_intake, 1);
+    set("owner_instance_id = 'other', owner_generation = 1").await?;
+    assert_eq!(prelaunch_open().await?, 1, "an owned row blocks");
+    set("owner_instance_id = NULL, owner_generation = NULL, claim_owner = 'worker'").await?;
+    assert_eq!(prelaunch_open().await?, 1, "a claimed row blocks");
     pool.close().await;
     pg_db.drop().await;
     Ok(())

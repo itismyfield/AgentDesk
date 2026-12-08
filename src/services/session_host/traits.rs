@@ -20,10 +20,6 @@ pub trait InteractiveSessionHost: Send + Sync {
     }
     fn kind(&self) -> HostKind;
     fn capabilities(&self) -> HostCapabilities;
-    /// Whether a TUI launch here waits for the channel's ready O writer, so its init comes first.
-    fn launch_awaits_o_writer(&self) -> bool {
-        matches!(self.kind(), HostKind::Herdr)
-    }
     fn idle_cleanup_support(&self) -> Result<(), &'static str> {
         super::idle_cleanup::support(self.kind(), self.capabilities())
     }
