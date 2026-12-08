@@ -323,9 +323,9 @@ async fn seed_conflicting_alias(pool: &PgPool, primary: &str) {
 
 #[tokio::test]
 async fn native_completion_selector_borrows_one_connection_pg() {
+    use crate::db::dispatched_sessions::rotation_selector::store_provider_selector_pg;
     use crate::db::session_transcripts::record_channel_clear_boundary;
     use crate::logging::pg_census::test_access::{acquire_census, census_pool};
-    use rotation_selector::store_provider_selector_pg;
     use tracing::instrument::WithSubscriber as _;
 
     let (db, pool, old, new, snapshot) = setup().await;

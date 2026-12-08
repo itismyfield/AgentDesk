@@ -721,7 +721,7 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
 fn native_completion_logs_delayed_actor_ack_with_stage_timings() {
     use crate::logging::tests::capture_logs_with_default_filter;
     use crate::services::discord::turn_finalizer::{
-        TurnFinalizer, actor_state::FinalizeMsg, actor_state::handle_native,
+        actor_state::FinalizeMsg, test_support::manual_inbox,
     };
     use crate::test_support::wait::{WAIT_CAP, await_within};
 
@@ -757,12 +757,8 @@ fn native_completion_logs_delayed_actor_ack_with_stage_timings() {
                 .admit(&batch, &batch, 0, target, &f.history, &shared)
                 .await
                 .unwrap();
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-            let finalizer = TurnFinalizer {
-                tx,
-                guarded_finish_residues: Default::default(),
-                native_boot_held: Default::default(),
-            };
+            let (finalizer, mut inbox) = manual_inbox();
+            let actor = shared.turn_finalizer.tx.clone();
             tokio::time::pause();
             let (result, ()) = tokio::join!(
                 await_within(
@@ -770,17 +766,13 @@ fn native_completion_logs_delayed_actor_ack_with_stage_timings() {
                     WAIT_CAP
                 ),
                 async {
-                    let Some(FinalizeMsg::Native {
-                        work,
-                        history,
-                        shared,
-                        ack,
-                    }) = await_within(rx.recv(), WAIT_CAP).await
+                    let Some(msg @ FinalizeMsg::Native { .. }) =
+                        await_within(inbox.recv(), WAIT_CAP).await
                     else {
                         panic!("expected native cleanup request");
                     };
                     tokio::time::advance(Duration::from_secs(5)).await;
-                    handle_native(*work, history, shared, ack, &mut HashMap::new()).await;
+                    assert!(actor.send(msg).is_ok());
                 },
             );
             assert!(result.unwrap());
