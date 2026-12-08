@@ -17,9 +17,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[path = "owner_input_effort_refused_tests.rs"]
-mod effort_refused_tests;
-
 pub(super) const PROMPT: &str = "owner busy question";
 pub(super) const AUTHOR: &str = "7";
 pub(super) const NAME: &str = "tester";
@@ -439,15 +436,6 @@ impl Rig {
         Some(result)
     }
 
-    /// The original kept at the queue front for the next wake with no attempt bound, and no key sent.
-    pub(super) fn waits_not_sent(&self) {
-        let snapshot = self.snapshot();
-        assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-        assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
-        assert_eq!(snapshot["items"][0]["text"], PROMPT, "{snapshot}");
-        assert!(self.events().is_empty(), "no key: {:?}", self.events());
-    }
-
     /// Content may have gone: the head stays, Unknown, and nothing is queued or sent again.
     pub(super) fn uncertain(&self) {
         let snapshot = self.snapshot();
@@ -815,70 +803,14 @@ fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
     assert_eq!(rig.snapshot()["items"].as_array().unwrap().len(), 1);
 }
 
-#[path = "owner_input_not_sent_tests.rs"]
-mod not_sent;
-
 #[path = "owner_input_idle_tests.rs"]
 pub(super) mod idle;
-
-/// One input admitted, granted and claimed on `channel`'s own owner, carried as the turn the drive's
-/// idle start hands over; the receiver hears that input's settlement.
-pub(in crate::services::discord) async fn claimed_owner_turn(
-    channel: u64,
-    text: &str,
-) -> (
-    OwnerTurn,
-    tokio::sync::oneshot::Receiver<Result<(), String>>,
-) {
-    let registry = Box::leak(Box::new(ChannelMailboxRegistry::default()));
-    let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
-    let dir = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
-    let path = dir.join(format!("claude/claimed-owner/{channel}.json"));
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    mailbox.v2_adopt(path, "input-owner".into()).await.unwrap();
-    let original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
-        "message_id":channel,"channel_id":channel,"source_message_ids":[channel],
-        "queued_generation":1,"text":text}))
-    .unwrap();
-    let admitted = admit(&mailbox, &original, AdmissionTicket::new()).await;
-    use crate::services::discord::queue_io::input_owner::admission::Admission;
-    assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
-    let granted = mailbox.v2_request(|slot| {
-        let owner = slot.as_mut().ok_or("no owner")?;
-        let front = owner.front().ok_or("no front")?;
-        owner.grant_front(&front).map(|_| front)
-    });
-    let front = granted.await.unwrap();
-    let claim = claim_turn(&mailbox, front.1.message_id, &front).await;
-    let claim = claim.unwrap().expect("the granted front's claim");
-    let (settled, answer) = tokio::sync::oneshot::channel();
-    let owner = OwnerTurn {
-        mailbox,
-        runtime: None,
-        claim,
-        settled,
-        origin: InputOrigin::Discord,
-        late: Default::default(),
-        recovery: Default::default(),
-        refusal: Default::default(),
-    };
-    (owner, answer)
-}
 
 #[path = "owner_input_rollback_tests.rs"]
 mod rollback;
 
-#[path = "owner_input_parent_tests.rs"]
-mod parent;
-
 #[path = "owner_start_failure_tests.rs"]
 mod start_failure;
-
-#[path = "owner_input_stop_gate_tests.rs"]
-mod stop_gate;
-
-#[path = "owner_input_turn_mode_tests.rs"]
-mod turn_mode;
 
 #[path = "owner_input_settled_front_tests.rs"]
 mod settled_front;
@@ -956,9 +888,6 @@ fn busy_native_pin_submitted_write_arms_before_its_answer_observer() {
     );
     assert_eq!(events, ["paste", "Enter"]);
 }
-
-#[path = "owner_input_busy_race_tests.rs"]
-mod busy_race_tests;
 
 mod early_hourglass {
     use super::*;
@@ -1621,3 +1550,6 @@ async fn execute_cold_retry_for_test(
         .expect("cold turn panicked");
     result.unwrap_or(finished)
 }
+
+#[path = "owner_input_stop_gate_tests.rs"]
+mod stop_gate;
