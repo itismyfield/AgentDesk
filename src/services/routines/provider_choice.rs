@@ -73,8 +73,13 @@ impl AgentProviderChannels {
     }
 
     /// Resolve the actual Discord parent against this agent's provider registrations.
-    /// Conflicting provider bindings cannot prove an owner.
-    pub fn registered_parent(&self, parent: u64) -> Option<(ProviderKind, String)> {
+    /// Conflicting provider bindings cannot prove an owner, except that a `preferred` provider
+    /// whose own channel column holds the parent owns it.
+    pub fn registered_parent(
+        &self,
+        parent: u64,
+        preferred: Option<&ProviderKind>,
+    ) -> Option<(ProviderKind, String)> {
         let matches = |channel: &str| channel_snowflake(channel) == Some(parent);
         let mut owned = None;
         for (name, value) in self
@@ -99,7 +104,13 @@ impl AgentProviderChannels {
             .into_iter()
             .find(|c| matches(c))
         {
-            let provider = self.bindings.provider_for_channel(matches)?;
+            let provider = self.bindings.provider_for_channel(matches).or_else(|| {
+                let preferred = preferred?;
+                self.bindings
+                    .provider_specific_channel(preferred)
+                    .filter(|own| matches(own))
+                    .map(|_| preferred.clone())
+            })?;
             if owned.as_ref().is_some_and(|(prior, _)| prior != &provider) {
                 return None;
             }

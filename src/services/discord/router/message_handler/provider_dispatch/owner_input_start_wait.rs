@@ -56,7 +56,7 @@ async fn routine_provider_mismatch(
     let (provider, _) = AgentProviderChannels::load(pool, agent)
         .await
         .ok()?
-        .registered_parent(parent.get())?;
+        .registered_parent(parent.get(), None)?;
     (provider != shared.provider).then(|| {
         format!(
             "routine thread {channel} provider mismatch: mailbox={} parent={}",

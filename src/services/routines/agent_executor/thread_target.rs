@@ -25,7 +25,7 @@ pub(super) async fn saved_route(
         .ok()
         .filter(|id| *id != 0)
         .map(ChannelId::new)
-        .ok_or_else(|| refused(format!("invalid saved routine thread {saved}")))?;
+        .ok_or_else(|| unusable(format!("invalid saved routine thread {saved}")))?;
     // This bot only reads the thread. Its provider has no bearing on where input goes.
     let chosen = choice
         .provider
@@ -52,17 +52,19 @@ pub(super) async fn saved_route(
             if start_deferral::is_transient(&failure) {
                 failure
             } else {
-                refused(failure.to_string())
+                unusable(failure.to_string())
             }
         })?
         .ok_or_else(|| {
-            refused(format!(
+            unusable(format!(
                 "saved routine thread {thread_id} has no Discord thread parent"
             ))
         })?;
-    let (provider, channel) = channels.registered_parent(parent.get()).ok_or_else(|| {
-        refused(format!("agent {agent_id} does not own a unique provider for routine thread {thread_id} parent {parent}"))
-    })?;
+    let (provider, channel) = channels
+        .registered_parent(parent.get(), reader.as_ref())
+        .ok_or_else(|| {
+            unusable(format!("agent {agent_id} does not own a unique provider for routine thread {thread_id} parent {parent}"))
+        })?;
     if let Some(chosen) = chosen.filter(|chosen| chosen != &provider) {
         return Err(refused(format!(
             "routine thread {thread_id} provider mismatch: chosen={chosen} parent={provider}",
@@ -90,6 +92,27 @@ pub(super) async fn saved_route(
             delivery_bot,
         },
     ))
+}
+
+/// A saved thread this run cannot use: unreadable, not a thread, or under a parent the agent
+/// does not own. The run replaces it with a new thread on its own route.
+#[derive(Debug)]
+pub(super) struct UnusableSavedThread(String);
+
+impl std::fmt::Display for UnusableSavedThread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UnusableSavedThread {}
+
+pub(super) fn is_unusable(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<UnusableSavedThread>().is_some()
+}
+
+fn unusable(message: String) -> anyhow::Error {
+    UnusableSavedThread(message).into()
 }
 
 fn refused(message: String) -> anyhow::Error {

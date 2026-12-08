@@ -88,7 +88,9 @@ impl RoutineAgentExecutor {
         let (route, saved_parent, saved_thread) = match saved {
             Ok(Some((route, parent, thread))) => (route, Some(parent), Ok(Some(thread))),
             Ok(None) => (channels.route(agent_id, &choice)?, None, Ok(None)),
-            Err(error) if start_deferral::is_transient(&error) => {
+            Err(error)
+                if start_deferral::is_transient(&error) || thread_target::is_unusable(&error) =>
+            {
                 (channels.route(agent_id, &choice)?, None, Err(error))
             }
             Err(error) => return Err(error),
@@ -145,17 +147,20 @@ impl RoutineAgentExecutor {
         } else {
             let routine_channel = match saved_thread {
                 Ok(Some(thread)) => Ok(thread),
-                Err(error) if store.run_forbids_primary_fallback(&claimed.run_id).await? => {
+                // A thread that is only unreachable right now is retried, never replaced.
+                Err(error)
+                    if start_deferral::is_transient(&error)
+                        && store.run_forbids_primary_fallback(&claimed.run_id).await? =>
+                {
                     Err(error)
                 }
                 remaining => {
                     if let Err(error) = remaining {
+                        let warning = format!(
+                            "routine saved discord thread reuse failed; creating replacement: {error}"
+                        );
                         let _ = store
-                            .record_discord_log_result(
-                                &claimed.run_id,
-                                "failed",
-                                Some(&error.to_string()),
-                            )
+                            .record_discord_log_result(&claimed.run_id, "failed", Some(&warning))
                             .await;
                     }
                     thread_target::create(
