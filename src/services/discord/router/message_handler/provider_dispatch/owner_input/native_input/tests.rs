@@ -95,12 +95,12 @@ fn first_claude_input_after_clear_reaches_the_new_tmux_execution() {
         WAIT_CAP,
     ));
 
-    let mut registration = Registration::read_as(
+    let mut registration = Registration::observed(
         mailbox.clone(),
         ("claude", InputOrigin::Discord, false),
         (&TurnHost::Tmux, name, None),
         &original,
-        (None, Some(false)),
+        None,
     )
     .unwrap();
     registration.native = Some(Producer::at(shared, key, None));

@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const SYNTHETIC: u64 = MESSAGE + 7;
 const ORIGIN: &str = "i8422-wake-watch-origin";
-const START_WAITS: &str = "NotSent(\"synthetic_waits_idle\")";
+const START_RECOVERY_PENDING: &str = "NotSent(\"start_recovery_pending\")";
 const REFUSED: &str = "NotSent(\"hosted_recovery_refused\")";
 const DISCARDED: &str = "이 입력을 폐기했습니다";
 
@@ -180,7 +180,10 @@ fn a_watched_synthetic_start_wakes_once_its_execution_is_proven_ended_pg() {
         "dead-bound-watch",
         (Pane::Unreadable, false),
         |fx, intake, nonce, result| {
-            assert_eq!(result.as_ref().err().map(String::as_str), Some(START_WAITS));
+            assert_eq!(
+                result.as_ref().err().map(String::as_str),
+                Some(START_RECOVERY_PENDING)
+            );
             assert!(
                 held_watch::armed(CHANNEL),
                 "the unreadable start armed its watch"

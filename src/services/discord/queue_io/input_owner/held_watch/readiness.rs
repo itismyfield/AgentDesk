@@ -35,18 +35,6 @@ pub async fn start_clock(
     }
 }
 
-/// The same judgement for a claimed start's late read, made from its blocking turn thread.
-pub fn start_clock_blocking(
-    mailbox: &ChannelMailboxHandle,
-    channel: u64,
-    front: &Front,
-    cause: Screen,
-) {
-    if pre_key_hold_enabled(channel) {
-        tokio::runtime::Handle::current().block_on(start_clock(mailbox, channel, front, cause));
-    }
-}
-
 /// Why the owner holds the front: Busy admission read neither a busy turn nor an idle proof.
 const CAUSE: &str = "busy_readiness_unproven";
 

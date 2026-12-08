@@ -44,23 +44,32 @@ pub(in crate::services::discord::router::message_handler) fn observe_codex_tui_r
     }
 }
 
-/// The native end of the turn in Codex pane `tmux`, read from the rollout its binding or its
-/// session id names in the pane's own cwd; any other rollout, or none, proves no end.
+/// A running Codex turn's rollout, tied to the pane's binding or its named session in that cwd.
 #[cfg(unix)]
-pub(in crate::services::discord::router::message_handler) fn codex_native_end(
+pub(in crate::services::discord::router::message_handler) fn codex_busy_rollout(
     tmux: &str,
     provider_session_id: Option<&str>,
-) -> crate::services::codex_tui::busy_inject::NativeEnd {
+) -> Option<(String, Option<String>)> {
     use crate::services::codex_tui::busy_inject::{NativeEnd, read_native_end};
+    use crate::services::codex_tui::readiness::Verdict;
     if crate::services::tui_prompt_dedupe::codex_verified_input_blocked(tmux) {
-        return NativeEnd::Unknown;
+        return None;
     }
     let cwd = crate::services::tmux_diagnostics::tmux_session_pane_cwd(tmux);
     let binding = codex_binding(tmux);
-    match select_rollout(cwd.as_deref(), provider_session_id, None, binding.as_ref()) {
-        Rollout::Named(path) => read_native_end(&path),
-        _ => NativeEnd::Unknown,
-    }
+    let Rollout::Named(path) =
+        select_rollout(cwd.as_deref(), provider_session_id, None, binding.as_ref())
+    else {
+        return None;
+    };
+    let active = match codex_verdict(tmux, cwd.as_deref()) {
+        Some(verdict) => matches!(verdict, Verdict::Busy(_)),
+        None => read_native_end(&path) == NativeEnd::Open,
+    };
+    let native = binding
+        .and_then(|binding| binding.session_id)
+        .or_else(|| provider_session_id.map(str::to_owned));
+    active.then(|| (path.display().to_string(), native))
 }
 
 /// The readiness judgment of Codex pane `tmux` whose rollout must belong to `cwd`, or `None` when

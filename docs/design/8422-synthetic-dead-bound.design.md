@@ -16,7 +16,7 @@ retire가 되면 같은 판독이 Ready를 내고, start는 claim한 뒤 새 실
 ## 1. 정체 경로(82b96fa94b)
 
 1. `admit_start`(owner_input.rs:713) → `start::admit_synthetic` → drive → `start_idle`(owner_input.rs:943).
-2. `start_idle`은 `!joins_running_turn()`인 출처(RestartSeed 제외)를 `start_waits`로 보낸다(owner_input.rs:963-971).
+2. `start_idle`은 Discord·iMessage·RestartSeed 외의 출처를 `start_waits`로 보낸다(owner_input.rs:963-971).
 3. `start_waits`(owner_input.rs:770): boot·inflight·rest 검사를 지난 뒤 `start_wait::observe`(owner_input_start_wait.rs:33)를 부른다.
 4. `observe`: Claude는 Bound 행이면 `claude_handoff::observe_busy`(claude_handoff.rs:569) → `busy::observe_herdr` → `Context::read`(busy/herdr.rs:303-306) `!execution_alive() → Reading::held()`.
    Codex는 그보다 먼저 `activity_now`로 조기 반환한다(owner_input_start_wait.rs:67-76). watcher가 없는 채널은 unbound 판독이 Bound 행을 `Hold("hosted_active_or_unknown")`으로 남겨(turn_presence/activity/unbound.rs:319-329) `Activity::Unknown → Screen::Unknown`이 된다. 끝난 rollout의 마지막 턴이 Open이면 Busy를 거쳐 Unknown("open_without_progress")으로 남는 경로도 있다(리뷰 P1-1 근거).
@@ -24,7 +24,7 @@ retire가 되면 같은 판독이 Ready를 내고, start는 claim한 뒤 새 실
 6. held_watch는 2초마다 같은 `observe`를 다시 부른다. Unknown이면 Keep, Gone이면 **wake 없이** End다(held_watch.rs:65-71).
    herdr 판독은 Gone을 내지 않으므로 Keep이 끝없이 이어진다.
 7. hold에는 시간 deadline이 없다(drive.rs:110-114는 held면 watch만 건다).
-   #8212 수리(`OwnerTurn::early` → `recover_or_discard`, owned_busy.rs:99-111, 208-339)는 `joins_running_turn()`인 사람 입력에만 열린다(owned_busy.rs:111).
+   #8212 수리(`OwnerTurn::early` → `recover_or_discard`, owned_busy.rs:99-111, 208-339)는 Discord·iMessage 입력에만 열린다(owned_busy.rs:111).
 
 ## 2. 진입점 전수표
 
@@ -57,7 +57,7 @@ retire가 되면 같은 판독이 Ready를 내고, start는 claim한 뒤 새 실
 | H7 | held_watch.rs:99-160 | watch 루프, `verdict`(:60-66) | WatchLook |
 
 START_WAITS를 돌려주는 곳은 R1·R2·R3·R4·R5 다섯 곳이다(정의 owner_input.rs:1127).
-`target.rs:78/182/200`의 `Route::Held("synthetic_waits_idle")`는 busy=true로 등록된 경우의 다른 판정이고, 이 경로에 해당하지 않는다(코디 추적과 같다).
+#8818 이전에는 busy=true로 등록된 합성 입력에 별도 보류 판정이 있었으며, 이 절에서 분석한 복구 경로와는 별개였다.
 
 ### 2b. Herdr hosted_execution 행을 Bound→Retired로 바꾸는 경로
 
@@ -102,9 +102,9 @@ inflight 행이 없는 채널의 Bound 행을, 사람 입력 없이 자동으로
 | HttpStart(wake-watch 재개·`agents/turn/start`) | headless_turn/admission.rs:111 → owner_input.rs:713, context `origin:"headless"`(start.rs:95) | 탄다. `keyed_to_channel=Some(true)`(owner_input_start_wait.rs:24-30) | **주 대상**: Claude·Codex 모두 죽은 Bound를 retire하고 Cold로 전달 |
 | Routine | routines/agent_executor/owner_input.rs, scheduled_messages/owner_input.rs | 탄다. 채널 키 여부는 `owner_start_takes_channel` | 채널 키면 같은 수리, 아니면 Legacy(변화 없음) |
 | EffortContinue | v2_types/effort_restart.rs:64 | `start_idle`에서는 탄다(owner_drive가 handoff만 건너뛴다, owner_input.rs:235-237) | 같은 수리 |
-| Decision | decision_drain | 탄다(`is_person`이지만 `joins_running_turn=false`, origin.rs:36-38) | 같은 수리. 거절 시 원 event 실패 정산을 지킨다(`NotSent` 반환, decision_drain.rs:172-179) |
+| Decision | decision_drain | 탄다(당시 바쁜 턴에는 참여하지 않음) | 같은 수리. 거절 시 원 event 실패 정산을 지킨다(`NotSent` 반환, decision_drain.rs:172-179) |
 | RestartSeed | restart_seed.rs:95 | 안 탄다(owner_input.rs:964-967 `Wait::Go`, greeting permit이 판정) | 없음. 재시작 뒤 Bound는 S3b-2 범위 |
-| Discord·iMessage(사람) | intake | 안 탄다(`joins_running_turn`, Wait::Go) → claim 뒤 `OwnerTurn::early` | 공통 함수로 바뀐 #8212 경로(Claude만, owned_busy.rs:111). 증명 범위가 Missing→Ended로 넓어지고, transition guard를 borrow한다. Refused 정산도 Completed→Failed로 바뀐다(T10) |
+| Discord·iMessage(사람) | intake | 안 탄다(인터랙티브 메시지, Wait::Go) → claim 뒤 `OwnerTurn::early` | 공통 함수로 바뀐 #8212 경로(Claude만, owned_busy.rs:111). 증명 범위가 Missing→Ended로 넓어지고, transition guard를 borrow한다. Refused 정산도 Completed→Failed로 바뀐다(T10) |
 
 ## 4. 재시작·부팅·incarnation과 인접 소비 경로
 
@@ -180,7 +180,7 @@ giant 규칙: intake_turn.rs(인자 1개)와 owner_input.rs(closure 블록 이�
 
 | # | 시험 | 수정 전 | 수정 후 |
 |---|---|---|---|
-| T1c / T1x | Claude / Codex. Bound + pane Missing + HttpStart(wake-watch context) + 무턴. Codex는 `hosted_active_or_unknown`에서 출발 | `Err(synthetic_waits_idle)`, front held, 행 Bound (RED) | Retired CAS 1, 새 execution nonce, Cold 전달 1 |
+| T1c / T1x | Claude / Codex. Bound + pane Missing + HttpStart(wake-watch context) + 무턴. Codex는 `hosted_active_or_unknown`에서 출발 | 시작 보류 오류, front held, 행 Bound (RED) | Retired CAS 1, 새 execution nonce, Cold 전달 1 |
 | T2c / T2x | 위와 같되 lone root shell | RED | GREEN(Scope::Ended) |
 | T3 | Claude·Codex 살아 있는 idle 실행 | 전달 | 전달, `retire_pg` 0, 행 Bound |
 | T4c / T4x | 살아 있으나 판독 불가(Claude output not ready, Codex `Activity::Unknown` + provider ExactAlive) | watch | watch, retire 0 → 판독 회복 뒤 전달 |

@@ -66,7 +66,7 @@ fn start_behind_row(
         Box::pin(async move {
             if inflight::inflight_state_file_exists(&ProviderKind::Claude, channel) {
                 let _ = looked.send(false);
-                return Err("NotSent(\"synthetic_waits_idle\")".to_string());
+                return Err("NotSent(\"start_recovery_pending\")".to_string());
             }
             let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
             let claim = claim.ok_or("NotSent(\"front_not_granted\")")?;

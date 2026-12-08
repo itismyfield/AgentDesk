@@ -750,18 +750,14 @@ async fn restart_input_case(
         .unwrap()
         .parse::<u64>()
         .unwrap();
-    until(
-        &rig,
-        "B is held by busy native input or the carried row",
-        || {
-            let trace = rig.trace.text();
-            trace
-                .matches("another turn's durable inflight row holds the channel")
-                .count()
-                > foreign_before
-                || trace.contains("synthetic_waits_idle")
-        },
-    )
+    until(&rig, "B is held by the carried row", || {
+        let trace = rig.trace.text();
+        trace
+            .matches("another turn's durable inflight row holds the channel")
+            .count()
+            > foreign_before
+            || trace.contains("start_recovery_pending")
+    })
     .await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {

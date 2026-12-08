@@ -92,18 +92,6 @@ fn a_refused_effort_continuation_loses_every_body_copy_across_restart_pg() {
             relay_last_offset: None,
         },
     );
-    assert!(matches!(
-        native_wait(
-            &ProviderKind::Claude,
-            NativeTarget {
-                tmux: rig.name.clone(),
-                dir: None,
-                session_id: None,
-                own_pane: true
-            }
-        ),
-        Wait::Go
-    ));
     let transcript = rig.transcript();
     let mut owner = rig.registration(
         &ProviderKind::Claude,

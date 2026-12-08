@@ -286,12 +286,12 @@ async fn decision_front_is_journaled_before_its_one_write_pg() {
     let held = Err("NotSent(\"Modal\")".to_string());
     let (busy, busy_calls, journal) = idle(&rig.pool, &row, held.clone());
     let kept = context(&row);
-    let waited = hand_idle(
+    let waited = handoff(
         Some(&rig.pool),
         &rig.mailbox,
         Some(&kept),
         front.clone(),
-        &busy,
+        busy.as_ref(),
     )
     .await;
     assert_eq!(waited, held);
@@ -304,24 +304,24 @@ async fn decision_front_is_journaled_before_its_one_write_pg() {
     assert_eq!(rig.queued_ids().await, [front.1.message_id]);
     // The input is ready: the same original is written once and the event ends delivered.
     let (ready, ready_calls, journal) = idle(&rig.pool, &row, Ok(()));
-    let sent = hand_idle(
+    let sent = handoff(
         Some(&rig.pool),
         &rig.mailbox,
         Some(&kept),
         front.clone(),
-        &ready,
+        ready.as_ref(),
     )
     .await;
     assert_eq!(sent, Ok(()));
     assert_eq!(*journal.lock().unwrap(), ["may_have_sent"]);
     assert_eq!(rig.state(&row).await.0, "delivered");
     // The same selection arrives again: nothing is written and the leftover original leaves.
-    let again = hand_idle(
+    let again = handoff(
         Some(&rig.pool),
         &rig.mailbox,
         Some(&kept),
         front.clone(),
-        &ready,
+        ready.as_ref(),
     )
     .await;
     assert_eq!(again, Err(CLOSED.to_string()));
@@ -340,7 +340,7 @@ async fn decision_front_is_journaled_before_its_one_write_pg() {
     assert_eq!(front.1.message_id, other);
     let (plain, plain_calls, _) = idle(&rig.pool, &row, Ok(()));
     assert_eq!(
-        hand_idle(None, &rig.mailbox, None, front, &plain).await,
+        handoff(None, &rig.mailbox, None, front, plain.as_ref()).await,
         Ok(())
     );
     assert_eq!(plain_calls.load(Ordering::SeqCst), 1);
@@ -401,14 +401,24 @@ async fn decision_front_is_written_only_as_its_event_approved_it_pg() {
     ];
     for (name, kept, front) in cases {
         let (runs, calls, _) = idle(&rig.pool, &row, Ok(()));
-        let refused = hand_idle(Some(&rig.pool), &rig.mailbox, Some(&kept), front, &runs).await;
+        let refused = handoff(Some(&rig.pool), &rig.mailbox, Some(&kept), front, |front| {
+            runs(front)
+        })
+        .await;
         assert!(refused.is_err(), "{name}: {refused:?}");
         assert_eq!(calls.load(Ordering::SeqCst), 0, "{name}: wrote");
         assert_eq!(rig.state(&row).await.0, "normal_wait", "{name}: moved");
     }
     let (runs, calls, _) = idle(&rig.pool, &row, Ok(()));
     let kept = context(&row);
-    let sent = hand_idle(Some(&rig.pool), &rig.mailbox, Some(&kept), genuine, &runs).await;
+    let sent = handoff(
+        Some(&rig.pool),
+        &rig.mailbox,
+        Some(&kept),
+        genuine,
+        runs.as_ref(),
+    )
+    .await;
     assert_eq!(sent, Ok(()));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(rig.state(&row).await.0, "delivered");
@@ -435,7 +445,10 @@ async fn decision_closed_event_is_removed_unrun_and_never_asks_for_a_resend_pg()
         let front: Front = (None, serde_json::from_value(queued).unwrap());
         let (runs, calls, _) = idle(&rig.pool, &row, Ok(()));
         let kept = context(&row);
-        let refused = hand_idle(Some(&rig.pool), &rig.mailbox, Some(&kept), front, &runs).await;
+        let refused = handoff(Some(&rig.pool), &rig.mailbox, Some(&kept), front, |front| {
+            runs(front)
+        })
+        .await;
         assert_eq!(refused, Err(CLOSED.to_string()), "{state}");
         assert_eq!(
             calls.load(Ordering::SeqCst),

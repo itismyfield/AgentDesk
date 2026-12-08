@@ -82,10 +82,10 @@ async fn start_input(rig: &IntakeRig, source: &str, origin: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn held_machine_front_preserves_people_order_while_the_turn_runs_pg() {
+async fn http_start_joins_the_running_turn_before_the_retention_deadline_pg() {
     if !creator_child(concat!(
         "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::person_origin::",
-        "held_machine_front_preserves_people_order_while_the_turn_runs_pg"
+        "http_start_joins_the_running_turn_before_the_retention_deadline_pg"
     )) {
         return;
     }
@@ -95,54 +95,39 @@ async fn held_machine_front_preserves_people_order_while_the_turn_runs_pg() {
     let rig = busy_rig(7_896_412, pool.clone()).await;
     start_input(&rig, "http", "machine-origin").await;
     let (drive, mut settled) = rig.drive();
-    crate::services::discord::queue_io::input_owner::drive::wake(drive.clone());
-    assert_eq!(
-        next_settle(&mut settled, &rig.trace).await,
-        Err("NotSent(\"synthetic_waits_idle\")".into())
+    discord::queue_io::input_owner::drive::wake(drive);
+    assert_eq!(next_settle(&mut settled, &rig.trace).await, Ok(()));
+    assert_eq!(events(&rig.renderer), ["paste", "Enter"]);
+    assert!(
+        fs::read_to_string(rig.renderer.join("body"))
+            .unwrap()
+            .contains(PROMPT)
     );
-    for (message, text) in [(78964121, "첫째 사람 입력"), (78964122, "둘째 사람 입력")]
-    {
-        let original = serde_json::from_value(json!({"author_id":7,"message_id":message,
-            "channel_id":rig.channel.get(),"queued_generation":1,"text":text}))
+
+    // Let the retention deadline pass without ending the running turn.
+    let after_deadline = chrono::Utc::now().timestamp_millis().max(0) as u64 + 660_000;
+    rig.mailbox
+        .v2_request(move |slot| slot.as_mut().unwrap().tick(after_deadline))
+        .await
         .unwrap();
-        assert!(matches!(
-            admission::admit(&rig.mailbox, &original, AdmissionTicket::new()).await,
-            Admission::Accepted(_)
-        ));
-    }
-    crate::services::discord::queue_io::input_owner::drive::wake(drive);
-    assert_eq!(
-        next_settle(&mut settled, &rig.trace).await,
-        Err("NotSent(\"synthetic_waits_idle\")".into())
-    );
-    let state = rig.state().await;
-    assert_eq!(state["items"].as_array().unwrap().len(), 1, "{state}");
-    assert_eq!(state["items"][0]["text"], PROMPT);
-    assert!(state["head_injection"].is_null(), "{state}");
-    assert_eq!(state["retained_inputs"], json!([]));
-    let keys = events(&rig.renderer);
-    assert!(
-        keys.iter()
-            .all(|key| matches!(key.as_str(), "paste" | "Enter" | "C-s"))
-    );
-    let sent: Vec<_> = keys
-        .iter()
-        .filter(|key| key.as_str() != "C-s")
-        .map(String::as_str)
-        .collect();
-    assert_eq!(sent, ["paste", "Enter", "paste", "Enter"]);
-    let transcript = fs::read_to_string(&rig.transcript)
-        .unwrap()
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| serde_json::from_str::<Value>(line).unwrap().to_string())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        transcript.find("첫째 사람 입력").unwrap() < transcript.find("둘째 사람 입력").unwrap(),
-        "{transcript}"
-    );
     assert_eq!(rig.mailbox.has_active_turn().await, Ok(true));
+    let state = rig.state().await;
+    assert_eq!(state["items"], json!([]), "{state}");
+    assert_eq!(state["retained_inputs"], json!([]), "{state}");
+    assert!(state["head_injection"].is_null(), "{state}");
+    let owed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM message_outbox WHERE source = 'retained_input_notice'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(owed, 0);
+    assert!(
+        rig.mock
+            .written_texts()
+            .iter()
+            .all(|text| !text.contains("원문을 보관했습니다"))
+    );
     drop(rig);
     pool.close().await;
     db.drop().await;

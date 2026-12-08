@@ -9,7 +9,7 @@ mod nameless_gate;
 pub(super) use codex_observation::observe_codex_tui_rollout_state_for_cwd_with_sessions;
 #[cfg(unix)]
 pub(super) use codex_observation::{
-    codex_native_end, codex_verdict, observe_codex_tui_rollout_state_for_cwd,
+    codex_busy_rollout, codex_verdict, observe_codex_tui_rollout_state_for_cwd,
 };
 pub(in crate::services::discord) use nameless_gate::hosted_tui_promote_readiness_blocked;
 

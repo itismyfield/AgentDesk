@@ -73,10 +73,6 @@ pub fn route(
     if execution == Execution::RemoteTui {
         return Some(Route::Held("remote_placement"));
     }
-    // Machine starts and Decisions complete on their own turn; people join the one running.
-    if !origin.joins_running_turn() && phase == Phase::Busy {
-        return Some(Route::Held("synthetic_waits_idle"));
-    }
     Some(match (provider, host, phase) {
         ("claude" | "codex", "tmux" | "herdr", Phase::Absent) => Route::Cold,
         ("claude", "tmux" | "herdr", Phase::Busy) => Route::ClaudeBusy,
@@ -93,55 +89,25 @@ pub fn route(
 mod tests {
     use super::*;
 
-    /// A start or routine waits on any busy pane; only a Discord front joins a running turn.
     #[test]
-    fn a_synthetic_origin_is_held_on_every_busy_pane() {
-        for origin in [InputOrigin::HttpStart, InputOrigin::Routine] {
-            for (provider, host) in [
-                ("claude", "tmux"),
-                ("claude", "herdr"),
-                ("codex", "tmux"),
-                ("codex", "herdr"),
+    fn synthetic_origins_join_busy_panes() {
+        for origin in [
+            InputOrigin::HttpStart,
+            InputOrigin::Routine,
+            InputOrigin::Decision,
+        ] {
+            for (provider, host, expected) in [
+                ("claude", "tmux", Route::ClaudeBusy),
+                ("claude", "herdr", Route::ClaudeBusy),
+                ("codex", "tmux", Route::CodexBusy),
+                ("codex", "herdr", Route::CodexHerdrBusy),
             ] {
-                let held = route(Execution::LocalTui, origin, provider, host, Phase::Busy);
                 assert_eq!(
-                    held,
-                    Some(Route::Held("synthetic_waits_idle")),
-                    "{origin:?}"
+                    route(Execution::LocalTui, origin, provider, host, Phase::Busy),
+                    Some(expected),
+                    "{origin:?} {provider} {host}"
                 );
-                let idle = route(Execution::LocalTui, origin, provider, host, Phase::Idle);
-                assert!(!matches!(idle, Some(Route::Held(_))), "{origin:?} {idle:?}");
             }
-        }
-    }
-    /// A Decision is a person's input and still never takes a busy route.
-    #[test]
-    fn a_decision_is_held_on_every_busy_pane_and_runs_on_an_idle_one() {
-        let origin = InputOrigin::Decision;
-        assert!(origin.is_person() && !origin.joins_running_turn());
-        for provider in ["claude", "codex"] {
-            for host in ["tmux", "herdr"] {
-                let route_at = |phase| route(Execution::LocalTui, origin, provider, host, phase);
-                assert_eq!(
-                    route_at(Phase::Busy),
-                    Some(Route::Held("synthetic_waits_idle"))
-                );
-                for phase in [Phase::Idle, Phase::Absent] {
-                    assert_eq!(
-                        route_at(phase),
-                        route(
-                            Execution::LocalTui,
-                            InputOrigin::Discord,
-                            provider,
-                            host,
-                            phase
-                        )
-                    );
-                }
-            }
-        }
-        for origin in [InputOrigin::Discord, InputOrigin::Imessage] {
-            assert!(origin.joins_running_turn(), "{origin:?}");
         }
     }
 

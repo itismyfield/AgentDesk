@@ -135,7 +135,7 @@ async fn seeded(data: &Data) -> (ChannelMailboxHandle, PathBuf) {
                 else if id==900 {(json!({"kind":"rejected","reason":"opaque"}),json!("opaque_unsent"))}
                 else if id==800 {(json!({"kind":"rejected","reason":"start_rejected: fixture"}),Value::Null)}
                 else {(json!({"kind":"rejected","reason":if id==1000 {"known_not_sent: vetoed: InvalidInput"}
-                    else {"known_not_sent: synthetic_waits_idle"}}),json!("known_not_sent"))};
+                    else {"known_not_sent: start_recovery_pending"}}),json!("known_not_sent"))};
             o.snapshot.retained_inputs.push(serde_json::from_value(json!({"input":input,"reason":reason,
                 "disposition":disposition,"notice":{"kind":"retained_retry_required","enqueued":id==700}})).map_err(|e|e.to_string())?);
             o.tick(0)

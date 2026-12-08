@@ -8,7 +8,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 #[cfg(unix)]
-use super::input_owner::drive::{Front, Handoff};
+use super::input_owner::drive::Front;
 use super::input_owner::origin::InputOrigin;
 use crate::db::decisions::{self, AttemptState, SOURCE, Unsettled};
 use crate::services::turn_orchestrator::{
@@ -301,19 +301,19 @@ async fn settle_as(
     }
 }
 
-/// Runs the owner's idle handoff of `front`. A Decision front is first checked against its PG
+/// Runs the owner's handoff of `front`. A Decision front is first checked against its PG
 /// event and journaled: an unapproved or closed one leaves unrun, and the result settles it.
 #[cfg(unix)]
-pub async fn hand_idle(
+pub async fn handoff<F: std::future::Future<Output = Result<(), String>>>(
     pool: Option<&PgPool>,
     mailbox: &ChannelMailboxHandle,
     context: Option<&serde_json::Value>,
     front: Front,
-    idle: &Handoff,
+    write: impl FnOnce(Front) -> F,
 ) -> Result<(), String> {
     use AttemptState::{Closing, Delivered, Failed, MayHaveSent, UnknownClosed};
     let (event_id, origin) = match claim_of(context) {
-        Claim::Other => return idle(front).await,
+        Claim::Other => return write(front).await,
         Claim::Unfounded => return refuse_unapproved(mailbox, &front).await,
         Claim::Event(event_id, origin) => (event_id, origin),
     };
@@ -374,7 +374,7 @@ pub async fn hand_idle(
         }
         Err(_) => return Err(unavailable()),
     }
-    let result = idle(front).await;
+    let result = write(front).await;
     if let Err(error) = settle(pool, Some(mailbox), &row, Some(&result)).await {
         tracing::warn!(%event_id, %error, "decision input left for its next settlement");
     }

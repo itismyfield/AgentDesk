@@ -1,7 +1,7 @@
 //! Exact host observation for a queued start and its held-front watch.
 use super::{
     ChannelId, ChannelMailboxHandle, Front, FrontClaim, ProviderKind, Screen, Shared, TurnHost,
-    Value, claude_handoff, owned_busy::dead_bound, start_target,
+    Value, claude_handoff, owned_busy::dead_bound,
 };
 use crate::services::routines::run_diagnostics::{AgentObservation, observe_agent_start};
 
@@ -124,7 +124,6 @@ pub(super) fn keyed_to_channel(origin: super::InputOrigin) -> Option<bool> {
 pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value) -> Observed {
     use crate::services::claude_tui::host_input::busy::BusyState;
     let origin = super::InputOrigin::from_context(Some(context));
-    // A start apart from the channel's key keeps its native wait and existing typed refusal order.
     let channel_turn = match keyed_to_channel(origin) {
         Some(keyed) => keyed,
         None => {
@@ -159,6 +158,7 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
         matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Bound)
     });
     let host = TurnHost::Herdr(plan);
+    let pane = || super::super::super::headless_turn::owner_start_pane(shared, channel, context);
     let (screen, logical, held_reason) = if *provider != ProviderKind::Claude {
         use crate::services::discord::turn_presence::activity::{Activity, activity_now};
         let screen = match activity_now(shared, provider, channel).await.activity {
@@ -173,8 +173,8 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
         (live_rollout(screen, bound, alive), None, None)
     } else {
         let logical = match bound {
-            true => match start_target(shared, channel, context).await {
-                Ok(Some(target)) => Some(target.tmux),
+            true => match pane().await {
+                Ok(Some((name, _))) => Some(name),
                 _ => return Observed::Native(Screen::Unknown),
             },
             false => None,
@@ -197,8 +197,8 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
     }
     let logical = match logical {
         Some(logical) => logical,
-        None => match start_target(shared, channel, context).await {
-            Ok(Some(target)) => target.tmux,
+        None => match pane().await {
+            Ok(Some((name, _))) => name,
             _ => return Observed::Native(Screen::Unknown),
         },
     };
@@ -270,7 +270,7 @@ pub(super) fn wait(
 ) -> super::Wait {
     let mut said = None;
     let cause = match observed {
-        Observed::Native(Screen::Ready) => return super::Wait::Go,
+        Observed::Native(Screen::Ready | Screen::ActiveTurn) => return super::Wait::Go,
         Observed::Reject(reason) => return super::Wait::Reject(reason),
         Observed::Unrecovered {
             reason,
@@ -293,7 +293,10 @@ pub(super) fn wait(
             {
                 note(channel, reason, *held_reason, &mut said);
             }
-            observed.native().unwrap_or(Screen::Ready)
+            match observed.native() {
+                None | Some(Screen::ActiveTurn) => Screen::Ready,
+                Some(screen) => screen,
+            }
         })
     };
     super::Wait::Watch(cause, Box::new(read))

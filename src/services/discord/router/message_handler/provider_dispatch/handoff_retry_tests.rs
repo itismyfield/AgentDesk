@@ -516,7 +516,7 @@ mod clock_tests {
     //! A Decision start waiting before any reserve behind a durable external row keeps its delay
     //! clock unless a live turn holds the channel; with the staged policy off the wait times nothing.
     use super::super::super::super::owner_drive_for_test as owner_drive;
-    use super::{CancelToken, ChannelId, PendingQueueItem, ProviderKind};
+    use super::{ChannelId, PendingQueueItem, ProviderKind};
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
     use crate::services::discord::inflight::{InflightTurnState, TurnSource, save_inflight_state};
     use crate::services::discord::queue_io::input_owner::admission::{
@@ -526,10 +526,10 @@ mod clock_tests {
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     use serde_json::json;
 
-    const START_WAITS: &str = "NotSent(\"synthetic_waits_idle\")";
+    const START_RECOVERY_PENDING: &str = "NotSent(\"start_recovery_pending\")";
 
     /// Seeds the channel's durable row: a prior process's Herdr row AgentDesk started ("prior") or
-    /// did not ("prior-external"), an unreadable file ("unread"), or a live turn's own ("live").
+    /// did not ("prior-external"), or an unreadable file ("unread").
     fn seed(channel: u64, row: &str) {
         if row == "unread" {
             let root = crate::services::discord::runtime_store::discord_inflight_root().unwrap();
@@ -543,10 +543,8 @@ mod clock_tests {
         if row != "prior" {
             state.turn_source = TurnSource::ExternalInput;
         }
-        if row != "live" {
-            state.born_generation = 0;
-            state.hosted_execution_nonce = Some("prior".into());
-        }
+        state.born_generation = 0;
+        state.hosted_execution_nonce = Some("prior".into());
         save_inflight_state(&state).unwrap();
     }
 
@@ -562,9 +560,6 @@ mod clock_tests {
             (8_459_271_u64, "prior", true, Some(EARLIER)),
             (8_459_272, "unread", true, Some("start_unproven")),
             (8_459_273, "prior-external", true, Some(EARLIER)),
-            (8_459_274, "live", true, None),
-            (8_459_275, "live", false, Some(EARLIER)),
-            (8_459_276, "active", true, None),
         ] {
             let _switch = on.then(|| force_pre_key_hold_for_test(channel));
             let mailbox = registry.handle(ChannelId::new(channel));
@@ -578,14 +573,7 @@ mod clock_tests {
             let ticket = AdmissionTicket::new();
             let admitted = admit_with_context(&mailbox, &original, ticket, context.clone()).await;
             assert!(matches!(admitted, Admission::Accepted(_)), "{row}");
-            if row == "active" {
-                use poise::serenity_prelude::{MessageId, UserId};
-                let (token, by) = (std::sync::Arc::new(CancelToken::new()), UserId::new(7));
-                let live = mailbox.restore_active_turn(token, by, MessageId::new(9));
-                live.await;
-            } else {
-                seed(channel, row);
-            }
+            seed(channel, row);
             // Every row but the unread one was already timed by an earlier unproven wait.
             if kept != Some("start_unproven") {
                 let earlier = mailbox.v2_request(|slot| {
@@ -607,7 +595,11 @@ mod clock_tests {
                     Ok(front)
                 });
                 let result = (drive.handoff)(front.await.unwrap()).await;
-                assert_eq!(result, Err(START_WAITS.to_string()), "{row} pass {pass}");
+                assert_eq!(
+                    result,
+                    Err(START_RECOVERY_PENDING.to_string()),
+                    "{row} pass {pass}"
+                );
                 let state = mailbox.v2_request(|slot| slot.as_ref().unwrap().json());
                 let state = state.await.unwrap();
                 let holds = state["readiness_holds"]

@@ -57,3 +57,23 @@ fn bound_codex_herdr(
         .filter(|native| !native.trim().is_empty())?;
     Some((binding.output_path, Some(native)))
 }
+
+/// A Codex pane with its own open turn when no mailbox turn supplies an inflight source.
+pub(super) fn running_codex(
+    host: &TurnHost,
+    session: &str,
+    native: Option<&str>,
+    tmux_live: bool,
+) -> Option<(String, Option<String>)> {
+    use crate::services::codex_tui::busy_inject::{NativeEnd, read_native_end};
+    match host {
+        TurnHost::Tmux if tmux_live => {
+            super::super::super::tui_followup::codex_busy_rollout(session, native)
+        }
+        TurnHost::Herdr(_) => {
+            let source = bound_codex_herdr(&ProviderKind::Codex, host, session)?;
+            (read_native_end(std::path::Path::new(&source.0)) == NativeEnd::Open).then_some(source)
+        }
+        _ => None,
+    }
+}
