@@ -490,7 +490,8 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
         assert_eq!(intake.mailbox.snapshot().await.active_user_message_id, Some(MessageId::new(primary_id)));
 
         let history = Registry::runtime().unwrap();
-        let settlements = tokio::task::block_in_place(|| intake.writer_runtime.as_ref().unwrap().block_on(
+        let settlements = tokio::task::block_in_place(|| intake.writer_runtime.as_ref().unwrap().block_on(async {
+            crate::services::tui_o::store::wake_writer(CHANNEL);
             poll_within(async || {
                 let registrations = history.native_classification_registrations().unwrap();
                 let ranges = [primary_id, MESSAGE, MESSAGE + 1].map(|message| {
@@ -507,10 +508,18 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
                 {
                     Ok([first, second, third])
                 } else {
-                    Err(format!("waiting for all three native receipts and cleanup: {ranges:?}"))
+                    let registered: Vec<_> = registrations.iter()
+                        .filter(|r| r.ticket.channel_id == CHANNEL)
+                        .map(|r| (&r.ticket.key["identity"]["primary"], &r.receipts,
+                            history.native_settlement(&r.namespace, &r.ticket)
+                                .map(|saved| (saved.outcome.map(|outcome| outcome.disposition), saved.cleanup_complete))))
+                        .collect();
+                    Err(format!("ranges={ranges:?}, registered={registered:?}, active={:?}, posts={:?}, {}",
+                        intake.mailbox.snapshot().await.active_user_message_id,
+                        intake.posts.to(CHANNEL), intake.writer_state()))
                 }
-            }, LIMIT, "the writer settles all inputs and releases the old lease")
-        )).unwrap();
+            }, LIMIT, "the writer settles all inputs and releases the old lease").await
+        })).unwrap();
         assert!(settlements.windows(2).all(|pair| pair[0][1] <= pair[1][0]));
         for n in 1..=3 {
             let body = format!("HTTP session answered {n}");
