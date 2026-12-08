@@ -276,7 +276,7 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
         let notices = staged(&drive) && drive.notice.is_some();
         let mut state = super::recovery::drive_state(&drive.mailbox, notices).await;
         let source = state.as_ref().map(|state| state.source);
-        if pass.is_none() && source.is_none() {
+        if source.is_none() {
             use super::held_watch::{self, Verdict};
             let expired = if let Some((message, generation)) = recheck.source {
                 held_watch::readiness_refused(&drive, message, Some(generation)).await
@@ -288,7 +288,7 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
                 next_pass = next_pass.max(Some(Pass::Due));
             }
         }
-        if pass.is_none() && recheck.source != source {
+        if (pass.is_none() || source.is_none()) && recheck.source != source {
             let current_hold = held
                 .as_ref()
                 .is_some_and(|(front, _)| Some(*front) == source);
@@ -461,7 +461,21 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
             tracing::warn!(channel_id = drive.channel, %error, "owner front not delivered");
         }
         if let Some((source, _)) = &held_front {
-            super::held_watch::rewatch(drive.clone(), *source, repeated);
+            let source = *source;
+            let watched = drive.clone();
+            // Register the probe in the same actor turn that checks the held front.
+            let _ =
+                drive
+                    .mailbox
+                    .v2_request(move |slot| {
+                        if slot.as_ref().and_then(|owner| owner.front()).is_some_and(
+                            |(_, front)| (front.message_id, front.queued_generation) == source,
+                        ) {
+                            super::held_watch::rewatch(watched, source, repeated);
+                        }
+                        Ok(())
+                    })
+                    .await;
             break;
         }
         crate::logging::intake_timing::finish_message(message, &result);
