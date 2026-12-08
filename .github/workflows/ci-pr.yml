@@ -911,6 +911,7 @@ jobs:
           name: nextest-plan
           path: ${{ runner.temp }}/nextest
           if-no-files-found: error
+          compression-level: 0
           retention-days: 1
 
   # Lost tests against the comparison base fail unless scripts/ci/test-removal-justifications.txt names them.
