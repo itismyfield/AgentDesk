@@ -11,6 +11,7 @@ sees one package's rustc per phase.
   cold-evidence  join a cold build's archive rows with each archive's runner-memory peak (#8588)
 """
 
+import datetime
 import json
 import os
 from pathlib import Path
@@ -97,10 +98,12 @@ def cmd_archive(ci, args):
         archive = out / f"{stem}.tar.zst"
         argv = ["cargo", "nextest", "archive", "--lib", *selection, "--archive-file", str(archive)]
         _memory_phase(args.memory_phase and f"{args.memory_phase} / {stem}")
-        started = time.monotonic()
+        started, started_at = time.monotonic(), _now()
         code = subprocess.run(argv).returncode
+        # The window lets cold-evidence drop the phase's pre-build `begin` sample.
         row = {"sha": sha, "archive": archive.name, "build": context, "cargo_args": argv[1:], "exit_code": code,
-               "elapsed_seconds": round(time.monotonic() - started, 1)}
+               "elapsed_seconds": round(time.monotonic() - started, 1),
+               "build_started_at": started_at, "build_finished_at": _now()}
         evidence.append(row)
         if code:
             break
@@ -184,6 +187,19 @@ def cmd_run_worker(ci, args):
     return code
 
 
+def _now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def _within(timestamp, started, finished):
+    """A sample taken while the archive Cargo call ran; the sampler and archive share the UTC format."""
+    try:
+        moment = datetime.datetime.fromisoformat(timestamp)
+        return datetime.datetime.fromisoformat(started) < moment <= datetime.datetime.fromisoformat(finished)
+    except (TypeError, ValueError):
+        return False
+
+
 def _gib(value):
     return "unavailable" if value is None else f"{value / 1073741824:.2f} GiB"
 
@@ -192,29 +208,34 @@ def cmd_cold_evidence(ci, args):
     """One verdict per run: every archive built, and each archive phase has a sampled process HWM."""
     archives_path, samples_path = Path(args.archives), Path(args.samples)
     rows = json.loads(archives_path.read_text()) if archives_path.is_file() else []
-    peaks = {}
+    samples = []
     for line in samples_path.read_text().splitlines() if samples_path.is_file() else []:
         try:
-            sample = json.loads(line)
+            samples.append(json.loads(line))
         except ValueError:
             continue  # the sampler may be writing its idle-phase line
-        hwm = sample.get("largest_hwm_bytes")
-        if hwm is not None and hwm >= peaks.get(sample.get("phase"), (-1, None))[0]:
-            peaks[sample["phase"]] = (hwm, sample.get("largest_hwm_process"))
     failures = [error for row in rows for error in row.get("errors", [])]
     built = {row.get("archive"): row for row in rows}
     archives = []
     for stem, _ in archive_groups(Path.cwd()):
         row = built.get(f"{stem}.tar.zst")
-        hwm, process = peaks.get(f"{args.memory_phase} / {stem}", (None, None))
+        phase = f"{args.memory_phase} / {stem}"
+        window = [sample for sample in samples if row and sample.get("phase") == phase
+                  and _within(sample.get("timestamp"), row.get("build_started_at"), row.get("build_finished_at"))]
+        peak = max((s for s in window if s.get("largest_hwm_bytes") is not None),
+                   key=lambda s: s["largest_hwm_bytes"], default={})
+        hwm, process = peak.get("largest_hwm_bytes"), peak.get("largest_hwm_process")
         if row is None:
             failures.append(f"archive_evidence_missing:{stem}")
         elif row["exit_code"]:
             failures.append(f"build_failed:{stem}")
+        elif not window:
+            failures.append(f"build_samples_missing:{stem}")
         elif hwm is None:
             failures.append(f"hwm_evidence_missing:{stem}")
-        archives.append({"archive": stem, "exit_code": row and row["exit_code"], "hwm_bytes": hwm,
-                         "hwm_process": process, "under_limit": None if hwm is None else hwm < HWM_LIMIT_BYTES})
+        archives.append({"archive": stem, "exit_code": row and row["exit_code"], "build_samples": len(window),
+                         "hwm_bytes": hwm, "hwm_process": process,
+                         "under_limit": None if hwm is None else hwm < HWM_LIMIT_BYTES})
     first = rows[0] if rows else {}
     verdict = {"status": "failed" if failures else "measured", "failures": failures, "sha": first.get("sha"),
                "build": first.get("build"), "limit_bytes": HWM_LIMIT_BYTES, "archives": archives}

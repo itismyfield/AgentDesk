@@ -8,7 +8,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 import yaml
 
@@ -146,28 +145,43 @@ class RunnerMemoryWiring(unittest.TestCase):
             temp = Path(temp)
             stale = temp / "cold-target-7-1/debug"
             stale.mkdir(parents=True)  # a rerun on a persistent runner must not inherit it
-            base = {**os.environ, **workflow["env"], **{k: str(v) for k, v in job["env"].items()}, "ADK_CI_COLD_BUILD": "1"}
+            # The caller's shell must not decide what the archive Cargo call sees.
+            caller = {k: v for k, v in os.environ.items() if k not in ("CARGO_TARGET_DIR", "RUSTC_WORKSPACE_WRAPPER")}
+            base = {**caller, **workflow["env"], **{k: str(v) for k, v in job["env"].items()}, "ADK_CI_COLD_BUILD": "1"}
             step_env = {**base, "RUNNER_TEMP": str(temp), "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1",
                         "GITHUB_ENV": str(temp / "env"), **cold["env"]}
             subprocess.run(["bash", "-c", cold["run"]], env=step_env, check=True)
             exported = dict(line.split("=", 1) for line in (temp / "env").read_text().splitlines())
-            for label, env, errors in (("cold", {**base, **exported}, []),
-                                       ("push", {**base, "ADK_CI_COLD_BUILD": ""},
-                                        ["target_dir_not_isolated", "rustc_wrapper_set"])):
-                with self.subTest(path=label), mock.patch.dict(os.environ, env, clear=True):
-                    context = nextest_archives.build_context()
-                    self.assertEqual(context["cold"], label == "cold")
-                    found = nextest_archives.cold_bypass_errors(context)
-                    # Only the push path reads the workspace target, which a developer tree may hold.
-                    self.assertEqual([e for e in found if label == "cold" or e != "target_dir_not_empty"], errors)
             self.assertEqual(exported["CARGO_TARGET_DIR"], str(temp / "cold-target-7-1"))
             self.assertFalse(stale.exists())
 
+            # A stand-in cargo records the environment the real archive call hands its child.
+            (temp / "bin").mkdir()
+            (temp / "bin/cargo").write_text('#!/bin/sh\nprintf "%s %s|%s|%s|%s\\n" "$1" "$2" "${CARGO_TARGET_DIR-unset}" '
+                                            '"${RUSTC_WRAPPER-unset}" "${RUSTC_WORKSPACE_WRAPPER-unset}" >> "$FAKE_CARGO_LOG"\nexit 3\n')
+            (temp / "bin/cargo").chmod(0o755)
+            for label, env, seen in (("cold", {**base, **exported}, f"{temp / 'cold-target-7-1'}||"),
+                                     ("push", {**base, "ADK_CI_COLD_BUILD": ""}, "unset|sccache|unset")):
+                with self.subTest(path=label):
+                    log = temp / f"{label}.log"
+                    rc = subprocess.run([sys.executable, "scripts/ci/nextest_ci.py", "archive", "--output", str(temp / label),
+                                         "--workspace-remap", str(ROOT)], cwd=ROOT, capture_output=True,
+                                        env={**env, "PATH": f"{temp / 'bin'}:{env['PATH']}", "FAKE_CARGO_LOG": str(log)}).returncode
+                    self.assertEqual(rc, 3)
+                    self.assertEqual(log.read_text().splitlines(), [f"nextest archive|{seen}"])
+                    row, = json.loads((temp / label / "archives.json").read_text())
+                    self.assertEqual(row["build"]["cold"], label == "cold")
+
             stems = [stem for stem, _ in nextest_archives.archive_groups(ROOT)]
-            rows = [{"sha": "abc", "archive": f"{stem}.tar.zst", "exit_code": 0, "build": {"cold": True}} for stem in stems]
+            at = lambda second: f"2026-12-09T00:00:{second:02d}.000000+00:00"  # noqa: E731
+            rows = [{"sha": "abc", "archive": f"{stem}.tar.zst", "exit_code": 0, "build": {"cold": True},
+                     "build_started_at": at(10), "build_finished_at": at(40)} for stem in stems]
             (temp / "archives.json").write_text(json.dumps(rows))
-            samples = [{"phase": f"Archive, list and plan / {stem}", "largest_hwm_bytes": 2 ** 30 * (i + 1),
-                        "largest_hwm_process": {"crate": stem}} for i, stem in enumerate(stems)]
+            # `begin` samples the host before Cargo starts; its largest process is not the build's.
+            begins = [{"phase": f"Archive, list and plan / {stem}", "timestamp": at(5), "largest_hwm_bytes": 20 * 2 ** 30,
+                       "largest_hwm_process": {"name": "other"}} for stem in stems]
+            builds = [{"phase": f"Archive, list and plan / {stem}", "timestamp": at(20), "largest_hwm_bytes": 2 ** 30 * (i + 1),
+                       "largest_hwm_process": {"crate": stem}} for i, stem in enumerate(stems)]
 
             def verdict(lines):
                 (temp / "samples.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines) + "{partial")
@@ -177,8 +191,9 @@ class RunnerMemoryWiring(unittest.TestCase):
                                     cwd=ROOT, env={**os.environ, "GITHUB_STEP_SUMMARY": ""}, capture_output=True).returncode
                 return rc, json.loads((temp / "out.json").read_text())
 
-            rc, measured = verdict(samples)
+            rc, measured = verdict(begins + builds)
             self.assertEqual((rc, measured["status"], measured["sha"]), (0, "measured", "abc"))
-            self.assertEqual([a["hwm_bytes"] for a in measured["archives"]], [s["largest_hwm_bytes"] for s in samples])
-            rc, missing = verdict(samples[:-1])
-            self.assertEqual((rc, missing["failures"]), (1, [f"hwm_evidence_missing:{stems[-1]}"]))
+            self.assertEqual([a["hwm_bytes"] for a in measured["archives"]], [s["largest_hwm_bytes"] for s in builds])
+            rc, missing = verdict(begins + builds[:-1])
+            self.assertEqual((rc, missing["failures"]), (1, [f"build_samples_missing:{stems[-1]}"]))
+            self.assertEqual((missing["archives"][-1]["hwm_bytes"], missing["archives"][-1]["under_limit"]), (None, None))
