@@ -755,7 +755,7 @@ fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
         let (rest, gateway, server) = discord_mock::start(posts.clone()).await;
         let ctx = discord_mock::serenity_context(rest, gateway).await;
         assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
-        server
+        server.abort_handle()
     });
     let hand = |front: Front| {
         let owner = (rig.mailbox.clone(), None);
