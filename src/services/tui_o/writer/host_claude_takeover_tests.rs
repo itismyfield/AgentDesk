@@ -904,11 +904,12 @@ async fn a_herdr_claude_root_restarted_after_ended_legacy_sessions_posts_only_ne
     let floor = log.binding_events_since(CH, 0).unwrap().last().unwrap().seq;
     assert_prelaunch_init(&f, floor, &[(old.clone(), eof)]);
     let cursors = f.harness.store.peek_cursors(CH).unwrap();
-    let reads = crate::services::tui_o::writer::claude_cursor_continues(&cursors, &old);
+    let at = cursors.iter().find(|cursor| cursor.source == old);
+    let at = at.map(|cursor| cursor.captured_through);
     assert_eq!(
-        reads,
-        Ok(true),
-        "a resume of the ended session finds O's cursor"
+        at,
+        Some(eof),
+        "a resume of the ended session finds O's cursor at its end"
     );
     let _ = hooked(CH, SESSION, &old.path, "resume");
     polls(3).await;
