@@ -28,9 +28,10 @@ function fixture(rows, configured = [], nodes = []) {
         return [...new Set(data.rows.map(s => s.instance_id))].map(instance_id => ({ instance_id }));
       }
       if (sql.includes("FROM sessions s")) {
+        const excluded = params.slice(1);
         assert.match(sql, /ORDER BY latest.last_seen_at ASC, s.id ASC LIMIT 64$/);
-        if (params.length) assert.match(sql, /BTRIM\(s.instance_id\) NOT IN \(\?(, \?)*\)/);
-        return data.rows.filter(s => !params.includes((s.instance_id || "").trim())).slice(0, 64);
+        if (excluded.length) assert.match(sql, /BTRIM\(s.instance_id\) NOT IN \(\?(, \?)*\)/);
+        return data.rows.filter(s => !excluded.includes((s.instance_id || "").trim())).slice(0, 64);
       }
       return [];
     },
@@ -88,7 +89,7 @@ test("excluded owners do not fill the 50-row window or spend the three-kill budg
   assert.equal(f.state.httpPosts.length, 3);
   assert.ok(f.state.httpPosts.every(p => /idle-6[012]/.test(p.url)));
   const query = f.state.queries.find(q => q.sql.startsWith("SELECT s.session_key"));
-  assert.deepEqual(query.params, ["offline"]);
+  assert.deepEqual([...query.params], ["360", "offline"]);
 });
 
 test("local, ownerless and non-cluster sessions retain their existing cleanup behavior", () => {
@@ -107,7 +108,7 @@ test("owner IDs are bound as SQL data, including quotes and SQL-looking text", (
   const f = fixture([row(owner), row("leader", 1)]);
   f.policy._section_O();
   const query = f.state.queries.find(q => q.sql.startsWith("SELECT s.session_key"));
-  assert.deepEqual(query.params, [owner]);
+  assert.deepEqual([...query.params], ["360", owner]);
   assert.ok(!query.sql.includes(owner));
   assert.equal(f.state.httpPosts.length, 1);
 });
