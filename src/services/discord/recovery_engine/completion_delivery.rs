@@ -169,10 +169,15 @@ pub async fn relay_captured_recovery_terminal_notice_with_gateway(
         }
         Err(_) => return RecoveryRelayOutcome::TransientFailure.into(),
     }
+    let pinned = state.requires_pinned_terminal_recovery();
+    // Only O posts a confirmed TUI answer: an unpinned one is kept without a send or receipt.
+    if !pinned && confirmed_tui(state) {
+        return RecoveryRelayOutcome::TransientFailure.into();
+    }
     #[cfg(all(any(test, feature = "test-support"), unix))]
     before_claim();
     let claim = carries_body(state, text).then(|| recovery_body_claim(state, state.channel_id));
-    if !state.requires_pinned_terminal_recovery() {
+    if !pinned {
         let relay = relay_recovery_terminal_notice_with_capture(
             http, shared, provider, state, text, true, claim,
         );
@@ -294,6 +299,14 @@ fn recovery_body_claim(
     destination: u64,
 ) -> BodyClaim<'static> {
     state.tui_body_claim(destination)
+}
+
+fn confirmed_tui(state: &super::inflight::InflightTurnState) -> bool {
+    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
+    matches!(
+        state.own_channel_kind(state.channel_id),
+        Some(ClaudeTui | CodexTui)
+    )
 }
 
 fn o_owns_recovery_body(

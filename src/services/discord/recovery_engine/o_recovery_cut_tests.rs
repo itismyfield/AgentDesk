@@ -421,6 +421,41 @@ async fn o_delegated_captured_recovery_range_is_consumed_without_send() {
                 .any(|content| content.contains(BODY)),
             "an unlisted channel keeps relaying the captured range"
         );
+
+        // A confirmed TUI row O has not taken keeps its answer unsent; once O owns the channel the
+        // same restart settlement consumes the range and removes the row that holds the next input.
+        for (channel, kind) in [
+            (9_425_013, RuntimeHandoffKind::ClaudeTui),
+            (9_425_014, RuntimeHandoffKind::CodexTui),
+        ] {
+            let recorder = start(channel).await;
+            inflight::save_inflight_state(&recovery_state(channel, channel + 9, kind)).unwrap();
+            for owned in [false, true] {
+                let _o = owned.then(|| force_channels(&[(channel, kind)]));
+                let state = inflight::load_inflight_state(&ProviderKind::Claude, channel).unwrap();
+                let (http, shared, row) = (&recorder.http, &shared, &state);
+                let relay = |text: String| async move {
+                    relay_captured_recovery_terminal_notice(
+                        http,
+                        shared,
+                        &ProviderKind::Claude,
+                        row,
+                        &text,
+                    )
+                    .await
+                };
+                let settle = super::idle_captured_response::settle_ready_without_output;
+                assert!(settle(&shared, &ProviderKind::Claude, &state, relay).await);
+                assert!(
+                    recorder.calls().is_empty(),
+                    "{kind:?}: no body POST or PATCH"
+                );
+                assert!(no_delivery_record(channel), "{kind:?}: no body receipt");
+                let kept = inflight::load_inflight_state(&ProviderKind::Claude, channel);
+                assert_eq!(kept.is_some(), !owned, "{kind:?} owned={owned}");
+                assert!(kept.is_none_or(|row| !row.terminal_delivery_completed()));
+            }
+        }
     })
     .await;
 }
