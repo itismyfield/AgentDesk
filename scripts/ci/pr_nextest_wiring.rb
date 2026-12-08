@@ -148,7 +148,7 @@ module PrNextestWiring
       "test_evidence" => {
         "label" => "nextest evidence job", "name" => "Rust tests evidence",
         "needs" => %w[changes rust_build rust_scope rust_tests], "if" => EVIDENCE_GATE, "runs_on" => "ubuntu-latest",
-        "job_timeout_minutes" => 15, "job_sha256" => "f43c194b67ea0a53ac04a5fcab598e7f15370a229f09f01586028dde469fe6f8", "require_debug_env" => false,
+        "job_timeout_minutes" => 15, "job_sha256" => "a544ac7ea214c05ddf05c133cd2351111a191117104056d40f5b7e494b63c471", "require_debug_env" => false,
         "cargo_steps" => {
           "Audit worker results" => {
             "commands" => [

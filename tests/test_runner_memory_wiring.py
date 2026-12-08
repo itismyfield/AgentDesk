@@ -112,3 +112,40 @@ class RunnerMemoryWiring(unittest.TestCase):
             next(s for s in job["steps"] if s.get("name") == name)[field] = replacement
             with self.subTest(mutation=name), self.assertRaises(AssertionError):
                 self.assert_job("ci-pr.yml", "rust_build", job)
+
+
+# #8464: a hung evidence upload (PR #8842, >2h) must not hold `CI required`.
+# Only artifacts later jobs read as verdict inputs may still fail their job.
+VERDICT_TRANSFERS = {"Upload nextest plan", "Upload worker results", "Upload statechart index", "Upload user feature map"}
+EVIDENCE = {
+    "scripts": {"Upload landing regeneration diff", "Upload giant-file progress evidence", "Upload maintainability audit artifact", "Upload runner memory"},
+    "test_evidence": {"Upload PR scope observation", "Upload census execution evidence", "Upload reusable sweep evidence"},
+}
+VERDICT_NEEDS = {"rust_build", "rust_tests", "test_non_lib", "test_evidence", "lint", "scripts", "scripts_guards", "scripts_census",
+                 "scripts_contracts", "scripts_contracts2", "pg15_owner_proof", "relay_authority_mutations", "check_fast_cross_os"}
+
+
+class EvidenceUploadsCannotHoldRequiredGate(unittest.TestCase):
+    def test_required_needs_evidence_uploads_are_bounded_and_non_failing(self):
+        jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
+        judge = jobs["required_contexts"]
+        self.assertEqual(judge["if"], "${{ always() }}")
+        self.assertLessEqual(VERDICT_NEEDS, set(judge["needs"]))
+        closure, pending = set(), list(judge["needs"])
+        while pending:
+            job_id = pending.pop()
+            if job_id not in closure:
+                closure.add(job_id)
+                needs = jobs[job_id].get("needs", [])
+                pending.extend([needs] if isinstance(needs, str) else needs)
+        seen = {}
+        for job_id in sorted(closure):
+            for step in jobs[job_id].get("steps", []):
+                if not str(step.get("uses", "")).startswith("actions/upload-artifact") or step.get("name") in VERDICT_TRANSFERS:
+                    continue
+                seen.setdefault(job_id, set()).add(step.get("name"))
+                with self.subTest(job=job_id, step=step.get("name")):
+                    self.assertIs(step.get("continue-on-error"), True)
+                    self.assertTrue(0 < step.get("timeout-minutes", 0) <= 10)
+        for job_id, names in EVIDENCE.items():
+            self.assertLessEqual(names, seen.get(job_id, set()))
