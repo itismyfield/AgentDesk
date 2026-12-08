@@ -95,6 +95,8 @@ export function installStaleChunkReload(win: Window = window): void {
 const failedRoutes = new Set<() => void>();
 // Set from a "Try again" click until the boundary has rendered the route again, so only that import may reload.
 let retrying = false;
+// Bumped when the user leaves a failed route, which revokes the reload its retried import was allowed.
+let routeVisit = 0;
 
 /**
  * React.lazy keeps a rejected import for good, so a lazy route swaps in a fresh one when the user retries. Browsers
@@ -103,10 +105,10 @@ let retrying = false;
 export function lazyRoute<T extends ComponentType<any>>(load: () => Promise<{ default: T }>): ComponentType<ComponentProps<T>> {
   const fresh = (): LazyExoticComponent<T> =>
     lazy(() => {
-      const asked = retrying;
+      const asked = retrying ? routeVisit : -1;
       return load().catch((error: unknown) => {
         failedRoutes.add(renew);
-        if (asked && installed) startCheck(installed, true);
+        if (asked === routeVisit && installed) startCheck(installed, true);
         throw error;
       });
     });
@@ -133,4 +135,16 @@ export function retryFailedRoutes(): () => void {
   return () => {
     retrying = false;
   };
+}
+
+/**
+ * Leaving the route drops a pending "Try again": the screen opened next must not reload this build. A check still
+ * running keeps reloading into a new build.
+ */
+export function cancelRouteRetry(): void {
+  routeVisit += 1;
+  if (installed?.check) {
+    installed.check.sameBuild = false;
+    installed.check.retryQueued = false;
+  }
 }

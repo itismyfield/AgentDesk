@@ -226,4 +226,18 @@ describe("installStaleChunkReload", () => {
     expect(page.fetch).toHaveBeenCalledTimes(MAX_ATTEMPTS + 1);
     expect(page.reload).toHaveBeenCalledTimes(1);
   });
+
+  it("leaving the failed route drops its pending Try again so the screen opened next is not reloaded", async () => {
+    serve(...Array<string>(MAX_ATTEMPTS - 1).fill("offline"), "held");
+    const page = openPage("index-a.js");
+    page.failStylesheet();
+    const view = await showRoute(page.missingChunk, async () => ({ default: () => createElement("p") }));
+    await view.retry();
+    await view.open(1);
+    serve("index-a.js");
+    page.release();
+    await vi.runAllTimersAsync();
+    expect(page.fetch).toHaveBeenCalledTimes(MAX_ATTEMPTS);
+    expect(page.reload).not.toHaveBeenCalled();
+  });
 });
