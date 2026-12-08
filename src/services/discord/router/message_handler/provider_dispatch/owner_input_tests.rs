@@ -787,10 +787,7 @@ fn retained_unconfirmed_input_keeps_its_custody_notice_until_settled() {
                 .first()
                 .ok_or("not retained")?;
             assert!(entry.owed_to_owner());
-            Ok(AttemptRef {
-                identity: entry.input.identity.clone(),
-                attempt: entry.input.attempt.clone().ok_or("no attempt")?,
-            })
+            AttemptRef::of(&entry.input).ok_or("no attempt".to_string())
         }))
         .unwrap();
     assert_eq!(rig.snapshot()["items"], json!([]));

@@ -7,6 +7,13 @@ use std::sync::{
 };
 
 impl AttemptRef {
+    /// The attempt an input carries, when it has been named.
+    pub fn of(input: &InputAttempt) -> Option<Self> {
+        Some(Self {
+            identity: input.identity.clone(),
+            attempt: input.attempt.clone()?,
+        })
+    }
     pub(super) fn matches(&self, input: &InputAttempt) -> bool {
         self.identity == input.identity && input.attempt.as_ref() == Some(&self.attempt)
     }

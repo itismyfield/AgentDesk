@@ -372,7 +372,7 @@ impl Owner {
 impl RetainedInput {
     /// An enqueued notice ends ownership for retry-required known/opaque unsent, disposition-free
     /// unconfirmed, or cleared disposition-free unconfirmed evidence; other inputs remain owed.
-    pub(crate) fn owed_to_owner(&self) -> bool {
+    pub fn owed_to_owner(&self) -> bool {
         !(self.notice.enqueued
             && (matches!(
                 (&self.disposition, self.notice.kind.as_str()),
