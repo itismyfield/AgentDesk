@@ -20,7 +20,7 @@ pub(in crate::services::discord) async fn replace_with_restart_marker(
 ) -> bool {
     if !reclaim_continuations(http, channel_id, message_id, shared).await {
         tracing::warn!(
-            channel = channel_id.get(),
+            channel_id = channel_id.get(),
             message = message_id.get(),
             "restart marker waits for leftover continuation cleanup"
         );
@@ -36,14 +36,14 @@ pub(in crate::services::discord) async fn replace_with_restart_marker(
         Err(error) => error,
     };
     if !edit_definitely_rejected(&error) {
-        tracing::warn!(channel = channel_id.get(), message = message_id.get(), %error, "restart marker edit outcome unknown; not resending");
+        tracing::warn!(channel_id = channel_id.get(), message = message_id.get(), %error, "restart marker edit outcome unknown; not resending");
         return true;
     }
     rate_limit_wait(shared, channel_id).await;
     match crate::services::discord::http::send_channel_message(http, channel_id, marker).await {
         Ok(_) => true,
         Err(error) => {
-            tracing::warn!(channel = channel_id.get(), %error, "restart marker repost after rejected edit failed");
+            tracing::warn!(channel_id = channel_id.get(), %error, "restart marker repost after rejected edit failed");
             false
         }
     }

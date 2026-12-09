@@ -313,7 +313,7 @@ pub async fn start_restart_handoff_from_state(
                     .await;
                 if !matches!(relay, Ok(BodySend::Sent(Ok(_)))) {
                     tracing::warn!(
-                        channel = channel_id.get(),
+                        channel_id = channel_id.get(),
                         "agy restart handoff notice failed; preserving inflight for retry"
                     );
                     return false;
