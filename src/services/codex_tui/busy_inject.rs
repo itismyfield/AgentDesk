@@ -14,8 +14,8 @@ pub use crate::services::claude_tui::busy_inject::Pane;
 use crate::services::claude_tui::busy_inject::{MAX_INPUT_BYTES, at_offsets, frame};
 use crate::services::claude_tui::owner_input;
 pub use rollout::{
-    Landing, NativeEnd, TurnVerdict, await_landing, read_latest_turn, read_native_end, read_turn,
-    read_turn_detail, submitted,
+    Landing, NativeEnd, TurnVerdict, await_landing, await_landing_within, read_latest_turn,
+    read_native_end, read_turn, read_turn_detail, submitted,
 };
 
 /// Why nothing reached the pane; the caller may queue the input instead.

@@ -265,6 +265,47 @@ fn a_herdr_codex_join_ends_on_one_done_without_a_tmux_death_report() {
     );
 }
 
+/// `await_landing_within` on `records` with no stop, or `None` when it has not returned in 5s.
+fn landing_of(
+    records: &str,
+    own: Option<&str>,
+    limits: (Duration, Duration),
+) -> Option<(Option<String>, u64)> {
+    let dir = tempfile::tempdir().unwrap();
+    let rollout = dir.path().join("rollout.jsonl");
+    fs::write(&rollout, records).unwrap();
+    let own = own.map(str::to_owned);
+    let (sent, landed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let wait = crate::services::codex_tui::busy_inject::await_landing_within;
+        let _ = sent.send(wait(
+            &rollout,
+            (own, 0),
+            "[User: x (ID: 7) · 0a1b2c3d]",
+            || false,
+            limits,
+        ));
+    });
+    landed.recv_timeout(Duration::from_secs(5)).ok()
+}
+
+/// A Herdr pane never reads dead: a turn that writes neither the input nor its end still frees the read.
+#[test]
+fn a_landing_wait_with_no_record_and_no_end_returns_by_its_overall_limit() {
+    let limits = (Duration::from_secs(60), Duration::from_millis(300));
+    let records = turn_event("task_started", "native-turn", None);
+    let landing = landing_of(&records, Some("native-turn"), limits);
+    assert_eq!(landing, Some((Some("native-turn".into()), 0)));
+}
+
+/// With no joined turn known, a named turn's end still starts the grace.
+#[test]
+fn a_landing_wait_with_no_own_turn_ends_on_a_named_turn_end() {
+    let limits = (Duration::from_millis(100), Duration::from_secs(60));
+    let records = turn_event("task_complete", "A", Some("done"));
+    assert_eq!(landing_of(&records, None, limits), Some((None, 0)));
+}
+
 const SCHEDULED_START: u64 = 1_800_000_000_000;
 
 fn scheduled_queue(channel: u64) -> (std::path::PathBuf, String) {

@@ -599,9 +599,20 @@ const LANDING_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 /// With no record of it before a stop or the grace, the joined turn from `offset`.
 pub fn await_landing(
     path: &Path,
+    own: Landing,
+    header: &str,
+    stop: impl FnMut() -> bool,
+) -> Landing {
+    await_landing_within(path, own, header, stop, (LANDING_GRACE, LANDING_GRACE))
+}
+
+/// [`await_landing`] with its grace after the joined turn's end and its overall wait.
+pub fn await_landing_within(
+    path: &Path,
     (own, offset): Landing,
     header: &str,
     mut stop: impl FnMut() -> bool,
+    (grace, _total): (std::time::Duration, std::time::Duration),
 ) -> Landing {
     let mut ended_at = None;
     loop {
@@ -610,7 +621,7 @@ pub fn await_landing(
             Err(false) => ended_at = None,
             Err(true) => {
                 let since = ended_at.get_or_insert_with(std::time::Instant::now);
-                if since.elapsed() >= LANDING_GRACE {
+                if since.elapsed() >= grace {
                     break;
                 }
             }
