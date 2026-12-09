@@ -212,37 +212,46 @@ fn warn_scanned(scanned: &HoldRecord) {
 /// Backspaces per key batch; each batch is one pane write.
 const CLEAR_BATCH: usize = 32;
 
-/// Clears our expired frame by batches, each after a capture of exactly the text it shortens;
-/// only our own text still shown keeps the hold, and every part keys may leave is recorded first.
+/// Only a prefix with a complete user header can survive as ownership evidence.
+fn framed_prefix(text: &str) -> bool {
+    text.lines()
+        .next()
+        .and_then(|row| row.strip_prefix("[User: "))
+        .and_then(|header| header.split_once(']'))
+        .is_some_and(|(name, _)| !name.trim().is_empty())
+}
+
+/// Clears an expired frame in batches, checking the exact body before each write.
 fn own_frame_gone(record: &mut HoldRecord, ports: &dyn Ports) -> Result<bool, String> {
-    use crate::services::claude_tui::busy_inject::{modal, typed_body};
+    use crate::services::claude_tui::busy_inject::{interrupt_footer, modal, typed_body};
     if !record.screen_exact {
         return Ok(true);
     }
     // The screen drops trailing blanks, so a prefix is compared and recorded without them.
     let digest = |text: &str| hold_record::sha256_hex(text.trim_end().as_bytes());
     let ours = |seen: &str, record: &HoldRecord| {
-        let seen = digest(seen);
-        (seen == record.frame_sha256).then(|| None).or_else(|| {
-            (record.residue.iter())
-                .find(|(left, _)| *left == seen)
+        let hash = digest(seen);
+        (hash == record.frame_sha256).then_some(None).or_else(|| {
+            if !framed_prefix(seen) {
+                return None;
+            }
+            record
+                .residue
+                .iter()
+                .find(|(left, _)| *left == hash)
                 .map(|(_, chars)| Some(*chars))
         })
     };
-    // A modal or a running turn takes no key: `Err` keeps the hold for a later pass.
+    // A modal or busy footer suppresses cleanup keys; expiry still releases the hold.
     let read = || {
         let capture = ports.capture()?;
-        let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(&capture);
-        let busy = crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(&plain);
-        Some(match busy || modal(&capture) {
-            true => Err(()),
-            false => Ok(typed_body(&capture)),
-        })
+        if modal(&capture) || interrupt_footer(&capture) {
+            return None;
+        }
+        typed_body(&capture)
     };
-    let seen = match read() {
-        Some(Err(())) => return Ok(false),
-        Some(Ok(Some(seen))) => seen,
-        _ => return Ok(true),
+    let Some(seen) = read() else {
+        return Ok(true);
     };
     let Some(left) = ours(&seen, record) else {
         return Ok(true);
@@ -254,9 +263,9 @@ fn own_frame_gone(record: &mut HoldRecord, ports: &dyn Ports) -> Result<bool, St
         let count = text.chars().count();
         let batch = count.min(CLEAR_BATCH);
         let next: String = text.chars().take(count - batch).collect();
-        // Recorded before the keys, so a restart after they land still owns what they leave.
+        // A crash at the write can recover a framed prefix; a short fragment stays local.
         let part = (digest(&next), count - batch);
-        let added = count > batch && !record.residue.contains(&part);
+        let added = framed_prefix(&next) && !record.residue.contains(&part);
         if added {
             record.residue.push(part.clone());
             hold_record::write(record)?;
@@ -274,11 +283,9 @@ fn own_frame_gone(record: &mut HoldRecord, ports: &dyn Ports) -> Result<bool, St
             return Ok(false);
         }
         match read() {
-            Some(Ok(Some(seen)))
-                if !text.trim_end().is_empty() && seen.trim_end() == text.trim_end() => {}
-            Some(Err(())) => return Ok(false),
+            Some(seen) if !text.trim_end().is_empty() && seen.trim_end() == text.trim_end() => {}
             seen => {
-                let shown = matches!(&seen, Some(Ok(Some(seen))) if ours(seen, record).is_some());
+                let shown = seen.is_some_and(|seen| ours(&seen, record).is_some());
                 return Ok(!shown);
             }
         }

@@ -117,10 +117,15 @@ pub(in crate::services::claude_tui) fn parkable(capture: &str) -> bool {
         return false;
     };
     let width = rows[prompt - 1].plain.trim_end().chars().count();
-    let stashed = prompt
-        .checked_sub(2)
-        .is_some_and(|status| stash(&rows[status].plain, width) == Stash::Present);
-    !stashed && matches!(composer(&rows[prompt..bottom]), Composer::Text(_))
+    let unavailable = prompt.checked_sub(2).is_some_and(|status| {
+        let row = &rows[status].plain;
+        match stash(row, width) {
+            Stash::Present => true,
+            Stash::Unknown => row.trim_end().ends_with(" · /effort"),
+            Stash::AbsentInRecognizedLayout => false,
+        }
+    });
+    !unavailable && matches!(composer(&rows[prompt..bottom]), Composer::Text(_))
 }
 
 /// Unknown never triggers C-s: a faint or incomplete field may hide an old stash toggle.
@@ -222,7 +227,9 @@ pub(super) fn typed_body(capture: &str) -> Option<String> {
     let Composer::Text(lines) = screen.composer else {
         return None;
     };
-    if screen.stash != Stash::AbsentInRecognizedLayout {
+    if screen.stash != Stash::AbsentInRecognizedLayout
+        && (screen.footer != Footer::Normal || shows_stash(capture))
+    {
         return None;
     }
     let rows: Vec<Row> = capture.lines().map(row).collect();
@@ -235,6 +242,15 @@ pub(super) fn typed_body(capture: &str) -> Option<String> {
         .iter()
         .all(short)
         .then(|| body.join("\n").trim_end().to_owned())
+}
+
+pub(crate) fn interrupt_footer(capture: &str) -> bool {
+    let rows: Vec<Row> = capture.lines().map(row).collect();
+    box_bounds(&rows).is_some_and(|(_, bottom)| {
+        rows[bottom + 1..]
+            .iter()
+            .any(|row| claude_footer::bypass_interrupt(&row.plain) == Some(true))
+    })
 }
 
 pub(super) fn modal(capture: &str) -> bool {

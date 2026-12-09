@@ -190,11 +190,7 @@ fn run(
         let park = match super::super::readiness::idle::before_paste(&pane, stash_allowed) {
             Ok(park) => park,
             Err(veto) => {
-                if veto == busy_inject::Veto::Modal {
-                    super::super::readiness::watch_modal(session, None);
-                } else {
-                    super::super::readiness::watch_current(session, None);
-                }
+                super::super::readiness::watch_current(session, None);
                 modal.set(veto == busy_inject::Veto::Modal);
                 return refused(Refusal::NotReady);
             }

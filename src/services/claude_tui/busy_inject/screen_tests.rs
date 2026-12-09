@@ -51,6 +51,7 @@ fn an_unmeasured_effort_row_never_proves_a_parkable_draft() {
     let footer = "  ⏵⏵ bypass permissions on (shift+tab to cycle)";
     let capture = format!("{:>44}{}", "◆ medium · /effort", boxed("❯ draft", footer));
     assert_eq!(screen::read(&capture).stash, screen::Stash::Unknown);
+    assert!(!screen::parkable(&capture));
     assert_ne!(
         super::ownership::draft_sighting(&capture),
         crate::services::claude_tui::composer_lock::DraftSighting::PersonDraft

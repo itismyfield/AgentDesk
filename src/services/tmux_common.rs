@@ -798,21 +798,11 @@ fn tmux_recent_forward_lines_show_claude_tui_active_work(lines: &[&str]) -> bool
 fn tmux_recent_forward_lines_show_claude_tui_active_work_without_spinner(lines: &[&str]) -> bool {
     lines.iter().any(|line| {
         let line = trim_prompt_line(line);
-        let lower = line.to_ascii_lowercase();
-        lower.contains("current work")
-            // NOTE: neither the footer context-usage bar (`🤖 Model │ ██░░ │ NN%`)
-            // nor the completed-thinking summary line (`✻ Churned for 4m 56s`) is a
-            // running signal — both render in IDLE/ready states too. #3051 keyed
-            // active-work on the `██` run, which flipped a ready prompt with >20%
-            // context usage to not-ready; the running vs. idle distinction is
-            // instead carried by the footer (`Tools: 0 done` = freshly-started, no
-            // tools yet) handled in `..._show_idle_suggestion_chrome`, plus the
-            // explicit interrupt/status chrome above.
-            || (line.starts_with('⏺')
-                && ((line.contains("Running ") && line.contains("command"))
-                    || line.contains("Searching for ")
-                    || line.contains("Reading ")
-                    || line.contains("Editing ")))
+        line.starts_with('⏺')
+            && ((line.contains("Running ") && line.contains("command"))
+                || line.contains("Searching for ")
+                || line.contains("Reading ")
+                || line.contains("Editing "))
     })
 }
 

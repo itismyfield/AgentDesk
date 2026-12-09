@@ -412,6 +412,8 @@ pub fn typed_body(capture: &str) -> Option<String> {
     screen::typed_body(capture)
 }
 
+pub(crate) use screen::interrupt_footer;
+
 /// One read of a held pane by the owned entry's own screen check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {

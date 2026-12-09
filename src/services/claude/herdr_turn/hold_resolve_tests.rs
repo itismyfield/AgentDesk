@@ -16,9 +16,7 @@ struct Fake {
     /// Batch results in order; an exhausted script applies every batch.
     keys: RefCell<VecDeque<Keys>>,
     crash_before_keys: bool,
-    /// The hold whose file each batch finds on disk as its keys go out.
-    watched: String,
-    at_keys: RefCell<Vec<HoldRecord>>,
+    crash_after_keys: bool,
 }
 
 impl Ports for Fake {
@@ -27,14 +25,15 @@ impl Ports for Fake {
     }
 
     fn capture(&self) -> Option<String> {
+        assert!(
+            !self.crash_after_keys || self.cleared.borrow().is_empty(),
+            "interrupted after applying keys"
+        );
         self.screens.borrow_mut().pop_front().flatten()
     }
 
     fn clear(&self, count: usize) -> Keys {
         assert!(!self.crash_before_keys, "interrupted before sending keys");
-        if let Ok(Some(Held::V2(record))) = read(&self.watched) {
-            self.at_keys.borrow_mut().push(*record);
-        }
         self.cleared.borrow_mut().push(count);
         self.keys.borrow_mut().pop_front().unwrap_or(Keys::Applied)
     }
@@ -299,9 +298,9 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let path = root.path().join("transcript.jsonl");
     std::fs::write(&path, "").unwrap();
-    const LONG: &str = "[User: a] this frame is forty chars long";
+    const LONG: &str = "[User: a] this frame is long enough to split";
     let unread = Some("✻ Baked for 2s\n\nloading".to_owned());
-    let prefix = &LONG[..8];
+    let prefix = &LONG[..LONG.len() - CLEAR_BATCH];
     let undelivered = Ok(Verdict::Clear(Some(Disposition::Undelivered)));
     let (applied, refused, unknown) = (Keys::Applied, Keys::Refused, Keys::Unknown);
     let start = |nonce: &str, frame: &str, screens: Vec<Option<String>>, keys: Vec<Keys>| {
@@ -322,7 +321,7 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
         vec![],
     );
     assert_eq!(resolve("hold-session", "whole", &fake), undelivered);
-    assert_eq!(*fake.cleared.borrow(), [32, 8]);
+    assert_eq!(*fake.cleared.borrow(), [32, 12]);
 
     let fake = start(
         "partial",
@@ -336,7 +335,7 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
         .borrow_mut()
         .extend([screen(prefix), screen("")]);
     assert_eq!(resolve("hold-session", "partial", &fake), undelivered);
-    assert_eq!(*fake.cleared.borrow(), [32, 8, 8]);
+    assert_eq!(*fake.cleared.borrow(), [32, 12, 12]);
 
     // The first batch leaves a prefix ending in a blank.
     let blank = format!("[User: a] keep {}", "x".repeat(32));
@@ -350,11 +349,10 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
     assert_eq!(resolve("hold-session", "blank", &fake), undelivered);
     assert_eq!(*fake.cleared.borrow(), [32, kept.chars().count()]);
 
-    // A refused first batch applied nothing: a person's new `[` is no prefix of ours.
-    let short = format!("[User: a] {}", "y".repeat(23));
-    let fake = start("refused", &short, vec![screen(&short)], vec![refused]);
+    // A refused first batch leaves no ownership evidence for its planned prefix.
+    let fake = start("refused", LONG, vec![screen(LONG)], vec![refused]);
     assert_eq!(resolve("hold-session", "refused", &fake), Ok(Verdict::Kept));
-    fake.screens.borrow_mut().push_back(screen("["));
+    fake.screens.borrow_mut().push_back(screen(prefix));
     assert_eq!(resolve("hold-session", "refused", &fake), undelivered);
     assert_eq!(*fake.cleared.borrow(), [32]);
 
@@ -384,7 +382,7 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
     assert!(matches!(read("stuck"), Ok(Some(Held::V2(_)))));
     (fake.screens.borrow_mut()).extend([screen(LONG), screen(prefix), screen("")]);
     assert_eq!(resolve("hold-session", "stuck", &fake), undelivered);
-    assert_eq!(*fake.cleared.borrow(), [32, 32, 8]);
+    assert_eq!(*fake.cleared.borrow(), [32, 32, 12]);
 
     // Keys sent with no answer may have landed; the part they would leave is still ours.
     let long = format!("[User: a] {}", "z".repeat(55));
@@ -422,16 +420,25 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
     assert_eq!(*fake.cleared.borrow(), [32, 32, 26]);
 
     // A restart right after keys landed finds the part they leave already recorded.
-    let mut fake = start("restarted", &wide, vec![screen(&wide)], vec![]);
-    fake.watched = "restarted".into();
-    assert_eq!(resolve("hold-session", "restarted", &fake), undelivered);
-    let at_keys = fake.at_keys.borrow_mut().remove(0);
-    write(&at_keys).unwrap();
-    (fake.screens.borrow_mut()).extend([part(58), part(26), screen("")]);
-    assert_eq!(resolve("hold-session", "restarted", &fake), undelivered);
-    assert_eq!(*fake.cleared.borrow(), [32, 32, 26]);
+    let mut interrupted = start("restarted", &wide, vec![screen(&wide)], vec![]);
+    interrupted.crash_after_keys = true;
+    let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        resolve("hold-session", "restarted", &interrupted)
+    }));
+    assert!(crash.is_err());
+    assert_eq!(*interrupted.cleared.borrow(), [32]);
+    let restarted = Fake {
+        screens: RefCell::new([part(58), part(26), screen("")].into()),
+        ..Fake::default()
+    };
+    assert_eq!(
+        resolve("hold-session", "restarted", &restarted),
+        undelivered
+    );
+    assert_eq!(*restarted.cleared.borrow(), [32, 26]);
+    assert_eq!(read("restarted"), Ok(None));
 
-    // A modal or a running turn over our frame takes no key, and the hold waits.
+    // A modal or a running turn takes no cleanup keys; the expired hold releases.
     let shown = screen(FRAME).unwrap();
     let blocked = [
         format!("Do you want to proceed?\n  Enter to confirm · Esc to cancel\n{shown}"),
@@ -444,11 +451,11 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
         let fake = start(nonce, FRAME, vec![Some(capture)], vec![]);
         assert_eq!(
             resolve("hold-session", nonce, &fake),
-            Ok(Verdict::Kept),
+            undelivered,
             "{nonce}"
         );
         assert!(fake.cleared.borrow().is_empty(), "{nonce}");
-        assert!(matches!(read(nonce), Ok(Some(Held::V2(_)))), "{nonce}");
+        assert_eq!(read(nonce), Ok(None), "{nonce}");
     }
 }
 

@@ -76,8 +76,7 @@ pub struct HoldRecord {
     pub(crate) unclear_passes: u32,
     pub(crate) notice_intent_at: Option<String>,
     pub(crate) notice_enqueued_at: Option<String>,
-    /// Each part clearing keys may have left of our frame: its digest without trailing blanks and
-    /// its length in characters, never the text.
+    /// Recoverable framed prefixes, stored as digests without trailing blanks and character counts.
     #[serde(default)]
     pub(crate) residue: Vec<(String, usize)>,
 }

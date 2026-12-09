@@ -20,6 +20,8 @@
 \*                   and never reads (two holds, one execution nonce).
 \*   "personSubmits" after our exact read a person presses Enter on our text before our keys.
 \*   "unreadAfterKeys" the pane reads our text, then never reads its composer after our keys.
+\*   "expiryScreen" varies the composer text and live chrome at receipt expiry.
+\*   "expiryRestart" crashes before a short batch or after a batch leaves a framed prefix.
 \* Rev 4: a v2 hold starts as send_outcome=in_flight before the first key; the write records
 \* the final outcome after InputRun. A crash in between leaves in_flight.
 \* Rev 5: a readable empty composer with no proof either way (rule 7: in_flight or
@@ -74,8 +76,8 @@ Recorded(landed, pasted) ==
            readable |-> Scenario # "unreadable",
            blind |-> FALSE,
            screenCase |-> "plain",
-           clearReady |-> FALSE,
-           prefixRecorded |-> FALSE,
+           clearReady |-> FALSE,             \* exact batch plan (memory)
+           prefixRecorded |-> FALSE,         \* framed prefix digest (durable)
            person |-> "none",
            pasteSettled |-> FALSE, receiptSettled |-> FALSE,
            origSubmits |-> IF landed = "pending" THEN 1 ELSE 0,
@@ -239,7 +241,6 @@ StartBefore == /\ Policy = "before" /\ Live /\ ~Busy(h) /\ ~Writing(h)
                                  !.nxt = IF h.nxt = "refused" THEN "retained" ELSE "refused"]
 \* The transcript policy reads the screen only for a draft it can see: an unread one is no veto.
 NoDraftSeen == Existing(h) = "empty" \/ (Policy = "transcript" /\ Existing(h) = "unread")
-               \/ h.screenCase = "effort"
 \* src/services/claude/herdr_turn/composer.rs `when_idle`
 Paste == /\ Live /\ ~Busy(h) /\ ~CleanupBlocked(h) /\ ~Writing(h) /\ h.nxt \in {"queued", "held"}
          /\ ~h.hold /\ ~h.reserved /\ ~h.lock /\ NoDraftSeen
@@ -337,8 +338,8 @@ ReleaseUnconfirmed == IF h.enqueued THEN {Settle("unconfirmed")}
                                       !.noticeWhy = IF @ = "none" THEN "unconfirmed" ELSE @]}
 ExactOurs == Shown(h) = "ours" /\ Identity = "digest" /\ (~EnterMayNow \/ ReceiptOK)
 
-\* The transcript resolver decides on the transcript alone. Expiry records its notice, then clears
-\* our exact readable text before unlinking; an unread composer never keeps the hold.
+\* Expiry records its notice, then clears exact readable text while the composer can take keys.
+\* Framed prefixes survive a restart; a short prefix can be read back only within the batch loop.
 \* src/services/claude/herdr_turn/hold_resolve.rs `judge`, `own_frame_gone`.
 ReceiptChoices ==
   CASE DeliveredSeen -> {Unhold([h EXCEPT !.disposition = "delivered"])}
@@ -346,16 +347,15 @@ ReceiptChoices ==
     [] ~h.receiptSettled \/ ~PasteOK -> {Keep(h)}
     [] ~h.enqueued -> {[h EXCEPT !.intent = TRUE, !.trigger = TRUE,
                                  !.noticeWhy = "unconfirmed"]}
-    [] CleanupBlocked(h) \/ h.screenCase = "currentWork" -> {Keep(h)}
-    [] h.screenCase = "effort" -> {Settle("undelivered")}
+    [] CleanupBlocked(h) -> {Settle("undelivered")}
     [] ExactOurs /\ Scenario = "expiryRestart" ->
-           IF ~h.clearReady THEN {[h EXCEPT !.clearReady = TRUE, !.prefixRecorded = TRUE]}
-           ELSE IF h.screenCase = "framedPrefix" THEN
-                  {[h EXCEPT !.composer = "prefix", !.keysSent = TRUE, !.clearReady = FALSE]}
-                ELSE {h}
-    [] h.prefixRecorded /\ h.composer \in {"prefix", "bracket"} ->
-           {[h EXCEPT !.composer = "empty", !.keysSent = TRUE,
-                      !.humanDeleted = @ \/ h.composer = "bracket"]}
+           IF ~h.clearReady THEN
+                {[h EXCEPT !.clearReady = TRUE, !.prefixRecorded = h.screenCase = "framedPrefix"]}
+           ELSE {[h EXCEPT !.composer = IF h.prefixRecorded THEN "prefix" ELSE "shortResidue",
+                           !.keysSent = TRUE, !.clearReady = FALSE]}
+    [] (h.prefixRecorded /\ h.composer = "prefix")
+       \/ (h.keysSent /\ h.composer = "shortResidue") ->
+           {[h EXCEPT !.composer = "empty", !.keysSent = TRUE]}
     \* Keys only after a read of our exact text; the next pass reads the composer again.
     [] ExactOurs /\ Mutant # "NoResidueClear" ->
            {[h EXCEPT !.composer = "empty", !.keysSent = TRUE,
@@ -448,7 +448,7 @@ Fairness == /\ WF_vars(Render) /\ WF_vars(PasteWindow) /\ WF_vars(ReceiptWindow)
 Spec == Init /\ [][Next]_vars /\ Fairness
 
 \* ---------------- rules ----------------
-TypeOK == /\ h.composer \in {"empty", "ours", "edited", "person", "prefix", "bracket"}
+TypeOK == /\ h.composer \in {"empty", "ours", "edited", "person", "prefix", "shortResidue", "bracket"}
           /\ h.landed \in {"no", "pending", "yes"}
           /\ h.transcriptFile \in TranscriptFiles /\ h.frameMatches \in BOOLEAN
           /\ h.nxt \in {"queued", "held", "refused", "retained", "submitted"}
@@ -461,6 +461,7 @@ NoPasteOverResidue == ~h.merged
 NoHumanTextDeleted == ~h.humanDeleted
 NoReleaseOnResidue == ~h.releasedOnResidue
 CleanupKeysStayInComposer == CleanupBlocked(h) => ~h.keysSent
+IdleScreenLaterInputStarts == (h.screenCase \in {"currentWork", "effort"}) ~> (h.nxt = "submitted")
 RestartedPrefixCleared == (h.screenCase = "framedPrefix" /\ h.restarts = 1)
                           ~> (~h.hold /\ h.nxt = "submitted")
 ReceiptExpiryNoticed == (Policy = "transcript" /\ h.disposition = "undelivered")
