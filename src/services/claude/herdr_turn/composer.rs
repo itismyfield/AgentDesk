@@ -191,16 +191,17 @@ pub(crate) fn when_idle(
             if proof.is_none() && !std::mem::take(&mut first) {
                 return ControlFlow::Continue(());
             }
-            let Some(pane) = capture() else {
-                // An unread screen never holds the input after a settled stop: its source is idle.
-                let settled = || crate::services::claude::herdr_unanswered_stop::settled_end(path);
-                return match proof.filter(|_| settled().is_some()) {
-                    Some(proof) => readiness::reserve(proof)
-                        .map_or(ControlFlow::Continue(()), |held| {
-                            ControlFlow::Break(Some(held))
-                        }),
-                    None => ControlFlow::Continue(()),
-                };
+            let pane = capture();
+            let proof = match proof {
+                Some(proof) if unread_after_settled_stop(path, pane.as_deref()) => {
+                    return readiness::reserve(proof).map_or(ControlFlow::Continue(()), |held| {
+                        ControlFlow::Break(Some(held))
+                    });
+                }
+                proof => proof,
+            };
+            let Some(pane) = pane else {
+                return ControlFlow::Continue(());
             };
             first = false;
             // A covered composer reads Unread and would wait out the budget.
@@ -283,6 +284,20 @@ pub(crate) fn when_idle(
         }
         _ => InputRun::Refused(InputRefusal::Unknown),
     }
+}
+
+/// After a settled stop a screen that cannot be read, absent or an unparsable composer under no
+/// dialog, is no reason to hold: the transcript already proves the session idle.
+pub(crate) fn unread_after_settled_stop(path: &std::path::Path, pane: Option<&str>) -> bool {
+    let unread = pane.is_none_or(|pane| {
+        !crate::services::claude_tui::readiness::empty_draft(pane)
+            && matches!(composer_owner(pane), ComposerOwner::Unread)
+            && !dialog_open(pane)
+            && !crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(
+                pane,
+            )
+    });
+    unread && crate::services::claude::herdr_unanswered_stop::settled_end(path).is_some()
 }
 
 /// Whether an unproven wait saw the session's own turn: its transcript moved, or its screen shows a
