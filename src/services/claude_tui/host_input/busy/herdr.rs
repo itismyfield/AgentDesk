@@ -54,21 +54,15 @@ impl Adapter {
         if let Err(reason) = owner_input::bind_writer(writer) {
             return Err(BusyReport::refused(reason));
         }
-        let Some(capture) = self.target.capture_ansi(-80) else {
-            return Err(BusyReport::not_sent(
-                Veto::PaneUnavailable,
-                self.observation.as_ref().map(BusyObservation::probe),
-            ));
-        };
-        if busy_inject::modal(&capture) {
-            if let Some(observation) = self.observation.as_ref() {
-                return Err(BusyReport::not_sent(Veto::Modal, Some(observation.probe())));
-            }
+        // A failed read is no veto: the transcript decides readiness and the receipt the result.
+        let capture = self.target.capture_ansi(-80);
+        if capture.as_deref().is_some_and(busy_inject::modal) {
+            // The watch wakes only once the modal is gone, as the retry re-reads it.
+            let mut ready = self.observation.as_ref().map(BusyObservation::probe);
             let target = self.target.clone();
             let probe = move || match target.capture_ansi(-80) {
-                Some(capture) if !busy_inject::modal(&capture) => Screen::Ready,
-                Some(_) => Screen::Blocked,
-                None => Screen::Unknown,
+                Some(capture) if busy_inject::modal(&capture) => Screen::Blocked,
+                _ => ready.as_mut().map_or(Screen::Ready, |ready| ready()),
             };
             return Err(BusyReport::not_sent(Veto::Modal, Some(Box::new(probe))));
         }
@@ -92,7 +86,8 @@ impl Adapter {
         if owner_input::ready_payload().is_err() {
             return Err(withdrawn(request));
         }
-        let park = busy_inject::draft_sighting(&capture) == DraftSighting::PersonDraft;
+        let park =
+            capture.as_deref().map(busy_inject::draft_sighting) == Some(DraftSighting::PersonDraft);
         if let Some(observation) = self.observation.as_ref()
             && !observation.admits(request)
         {

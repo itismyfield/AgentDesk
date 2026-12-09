@@ -733,8 +733,10 @@ input-single-path/HerdrIdleMetaWideFixed.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaWideLimit.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrInputHoldBefore.cfg	HerdrInputHold	-	HoldEventuallyReleased,HoldReleasedOrNoticed,LaterInputStarts,ReadableOursCleaned
 input-single-path/HerdrInputHoldBeforeEnds.cfg	HerdrInputHold	-	LaterInputStarts
-input-single-path/HerdrInputHoldEnqueueFail.cfg	HerdrInputHold	-	HoldEventuallyReleased,LaterInputStarts
+input-single-path/HerdrInputHoldEnqueueFail.cfg	HerdrInputHold	NoPasteOverResidue	-
 input-single-path/HerdrInputHoldEnterSendFail.cfg	HerdrInputHold	-	-
+input-single-path/HerdrInputHoldExpiryRestart.cfg	HerdrInputHold	-	-
+input-single-path/HerdrInputHoldExpiryScreen.cfg	HerdrInputHold	-	-
 input-single-path/HerdrInputHoldFixed.cfg	HerdrInputHold	-	-
 input-single-path/HerdrInputHoldLegacy.cfg	HerdrInputHold	-	HoldEventuallyReleased,LaterInputStarts
 input-single-path/HerdrInputHoldLoadSpike.cfg	HerdrInputHold	-	-
@@ -743,7 +745,9 @@ input-single-path/HerdrInputHoldMutFreshBasis.cfg	HerdrInputHold	-	HoldEventuall
 input-single-path/HerdrInputHoldMutHeldOnlyNotice.cfg	HerdrInputHold	UnconfirmedNoticeGuides	-
 input-single-path/HerdrInputHoldMutInFlightAsRefused.cfg	HerdrInputHold	UndeliveredIsTrue	-
 input-single-path/HerdrInputHoldMutInFlightKeep.cfg	HerdrInputHold	-	HoldEventuallyReleased,LaterInputStarts
+input-single-path/HerdrInputHoldMutKeepOnUnreadAfterKeys.cfg	HerdrInputHold	-	HoldEventuallyReleased,LaterInputStarts
 input-single-path/HerdrInputHoldMutLateTranscriptAfterClearReceipt.cfg	HerdrInputHold	UndeliveredIsTrue	-
+input-single-path/HerdrInputHoldMutNoResidueClear.cfg	HerdrInputHold	NoReleaseOnResidue	LaterInputStarts
 input-single-path/HerdrInputHoldMutNoSelfRetry.cfg	HerdrInputHold	-	HoldEventuallyReleased,HoldReleasedOrNoticed,LaterInputStarts
 input-single-path/HerdrInputHoldMutNoSettleReservation.cfg	HerdrInputHold	-	LaterInputStarts
 input-single-path/HerdrInputHoldMutNoWriteLock.cfg	HerdrInputHold	NoPasteOverResidue,NoReleaseOnResidue,OriginalNotOvertaken	LaterInputStarts
@@ -768,10 +772,12 @@ input-single-path/HerdrInputHoldRestartInFlight.cfg	HerdrInputHold	-	-
 input-single-path/HerdrInputHoldRestartInFlightPaste.cfg	HerdrInputHold	-	-
 input-single-path/HerdrInputHoldRestartInFlightSend.cfg	HerdrInputHold	-	-
 input-single-path/HerdrInputHoldRestartInFlightTwice.cfg	HerdrInputHold	-	-
-input-single-path/HerdrInputHoldRestartUnreadable.cfg	HerdrInputHold	-	HoldEventuallyReleased,LaterInputStarts
+input-single-path/HerdrInputHoldRestartUnreadable.cfg	HerdrInputHold	NoPasteOverResidue	-
 input-single-path/HerdrInputHoldSecondHold.cfg	HerdrInputHold	-	-
 input-single-path/HerdrInputHoldStashOther.cfg	HerdrInputHold	-	-
-input-single-path/HerdrInputHoldUnreadable.cfg	HerdrInputHold	-	HoldEventuallyReleased,LaterInputStarts
+input-single-path/HerdrInputHoldTranscriptResidue.cfg	HerdrInputHold	-	-
+input-single-path/HerdrInputHoldTranscriptUnreadAfterKeys.cfg	HerdrInputHold	-	-
+input-single-path/HerdrInputHoldUnreadable.cfg	HerdrInputHold	NoPasteOverResidue	-
 input-single-path/HerdrSyntheticStartBefore.cfg	HerdrSyntheticStart	-	OwnedStartDelivered,SyntheticSettles
 input-single-path/HerdrSyntheticStartBeforeCodex.cfg	HerdrSyntheticStart	-	OwnedStartDelivered,SyntheticSettles
 input-single-path/HerdrSyntheticStartBeforeForeign.cfg	HerdrSyntheticStart	-	OwnedStartDelivered,SyntheticSettles
