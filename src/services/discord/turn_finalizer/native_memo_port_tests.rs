@@ -5,6 +5,7 @@ use crate::services::tui_o::writer::actor::native_input::{
 };
 use crate::services::tui_o::writer::input_facts::native::{Barrier, Registration, terminal::Tail};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 type Held<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
@@ -239,6 +240,237 @@ async fn a_held_native_offer_resumes_after_turn_owner_returns_pg() {
     rig.close().await;
 }
 
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+impl std::io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Captured {
+    fn subscribe(level: tracing::Level) -> (Self, tracing::subscriber::DefaultGuard) {
+        let logs = Self::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(level)
+            .with_writer(move || writer.clone())
+            .finish();
+        crate::logging::test_capture::pin_callsite_interest();
+        (logs, tracing::subscriber::set_default(subscriber))
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn executed_native_cleanup_retries_without_a_new_stamp() {
+    use crate::services::discord::inflight;
+    use crate::services::discord::turn_finalizer::terminal_handler::native_supply;
+    use crate::services::tui_input::human_frame::history::v2::Registry;
+    use crate::services::tui_o::shadow::capture::Fingerprint;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let fixture = Fixture::at(runtime.path().join("runtime/retry.json"), 83850033, true);
+    supply_rows(&fixture, false, true);
+    let shared = b2b_shared(None);
+    let (key, actor) = b2b_active(&fixture, &shared).await;
+    b2b_row(&fixture);
+    supply_register(&fixture, &shared, key, Some(actor.clone())).await;
+    let channel = key.channel_id;
+    let mailbox = shared.mailbox(channel);
+    let row = inflight::inflight_state_path(
+        &inflight::inflight_runtime_root().unwrap(),
+        &ProviderKind::Claude,
+        channel.get(),
+    );
+
+    // A separate control registry lets the drive read its result while the mailbox's
+    // exact release contends on a real registry lock.
+    let control_path = runtime.path().join("runtime/retry-control.json");
+    let control = Registry::at(control_path.clone());
+    let prepared = NativePrepared::capture(
+        &fixture.history,
+        "native-fixture",
+        fixture.ticket.clone(),
+        key,
+        Some(actor.clone()),
+        &shared,
+    )
+    .await
+    .unwrap();
+    prepared.install_control(&control, &shared).await.unwrap();
+    let lock = std::fs::File::create(control_path.with_extension("lock")).unwrap();
+    lock.try_lock().unwrap();
+
+    let mut events = completions(&shared);
+    let mut capture = SupplyCapture::new(&fixture, &runtime.path().join("retry-store"), true);
+    await_within(capture.poll(&shared), WAIT_CAP).await;
+    let saved = || {
+        fixture
+            .history
+            .native_boot_record("native-fixture", &fixture.ticket)
+            .unwrap()
+    };
+    assert_eq!(
+        saved().settlement.outcome.unwrap().disposition,
+        Disposition::Executed
+    );
+    assert_eq!(mailbox.has_active_turn().await, Ok(true));
+    lock.unlock().unwrap();
+    control.adopt_native_records(&[saved()]).unwrap();
+    lock.try_lock().unwrap();
+
+    let (logs, _logs) = Captured::subscribe(tracing::Level::INFO);
+    let port = || native_supply::port(channel.get(), shared.clone(), capture.bindings.clone());
+    tokio::time::pause();
+    // A reopened port retries immediately. The same deferral should produce only one INFO.
+    await_within(port().inner.retry(), WAIT_CAP).await;
+    let kept = port();
+    let attempted_at = Instant::now();
+    await_within(kept.inner.retry(), WAIT_CAP).await;
+    assert_eq!(mailbox.has_active_turn().await, Ok(true));
+    assert!(!saved().settlement.cleanup_complete && events.try_recv().is_err());
+
+    let stamp = || {
+        (
+            fixture.history.native_classification_revision().unwrap(),
+            Fingerprint::of(&std::fs::metadata(&row).unwrap()).unwrap(),
+        )
+    };
+    let held_stamp = stamp();
+    lock.unlock().unwrap();
+    assert_eq!(stamp(), held_stamp);
+    assert!(Arc::ptr_eq(
+        &mailbox.cancel_token().await.unwrap().unwrap(),
+        &actor
+    ));
+
+    tokio::time::advance(Duration::from_millis(750)).await;
+    await_within(kept.inner.retry(), WAIT_CAP).await;
+    assert_eq!(
+        mailbox.has_active_turn().await,
+        Ok(false),
+        "the exact mailbox lease must release at the 750ms retry",
+    );
+    assert!(attempted_at.elapsed() < Duration::from_secs(1));
+    assert!(saved().settlement.cleanup_complete);
+    assert!(events.try_recv().unwrap().queue_is_eligible());
+    assert!(!row.exists());
+    let logs = logs.text();
+    assert_eq!(
+        logs.lines()
+            .filter(|line| line.contains("native settlement pending")
+                && line.contains("native cleanup deferred"))
+            .count(),
+        1,
+        "unchanged native cleanup deferral must be reported once: {logs}",
+    );
+}
+
+#[tokio::test]
+async fn a_pulled_native_turn_reoffers_then_warns_with_its_last_error_pg() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::discord::{self as discord, inflight, turn_finalizer::watcher_backstop};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let mut rig = Rig::new(83850034, false).await;
+    let (key, actor) = rig.turn.clone();
+    let channel = key.channel_id;
+    let mut row =
+        inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get()).unwrap();
+    row.runtime_kind = Some(ClaudeTui);
+    row.last_offset = std::fs::metadata(row.output_path.as_deref().unwrap())
+        .unwrap()
+        .len();
+    inflight::save_inflight_state(&row).unwrap();
+    let session = row.tmux_session_name.clone().unwrap();
+    crate::services::tmux_common::write_tmux_runtime_kind_marker(&session, ClaudeTui).unwrap();
+    rig.shared.tmux_watchers.insert(
+        channel,
+        discord::TmuxWatcherHandle {
+            tmux_session_name: session,
+            output_path: row.output_path.unwrap(),
+            paused: Arc::default(),
+            resume_offset: Arc::default(),
+            cancel: Arc::default(),
+            pause_epoch: Arc::default(),
+            turn_delivered: Arc::default(),
+            last_heartbeat_ts_ms: Arc::new(discord::tmux_watcher_now_ms().into()),
+        },
+    );
+    rig.shared
+        .tmux_relay_coord(channel)
+        .confirmed_end_offset
+        .store(row.last_offset, Ordering::Release);
+    rig.custody().await;
+    rig.shared.turn_finalizer.register_start(
+        key,
+        ProviderKind::Claude,
+        RelayOwnerKind::Watcher,
+        &rig.shared,
+    );
+    assert!(watcher_backstop::watcher_backstop_turn_is_terminal(
+        &rig.shared,
+        key,
+        &ProviderKind::Claude,
+        false
+    ));
+
+    let (logs, _logs) = Captured::subscribe(tracing::Level::WARN);
+    let successor = Arc::new(CancelToken::from_persisted_turn_nonce(
+        actor.turn_nonce().map(str::to_owned),
+    ));
+    let mailbox = rig.shared.mailbox(channel);
+    mailbox
+        .restore_active_turn(
+            successor.clone(),
+            serenity::model::id::UserId::new(7),
+            serenity::model::id::MessageId::new(key.user_msg_id),
+        )
+        .await;
+    let mut events = completions(&rig.shared);
+    poll(&mut rig.capture, &rig.port).await;
+    let rejects = || rig.counted.rejected_offers.load(Ordering::SeqCst);
+    assert_eq!(rejects(), 1);
+    tokio::time::pause();
+    for seconds in [2, 15, 1, 1, 1, 2] {
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        tokio::task::yield_now().await;
+        await_within(poll(&mut rig.capture, &rig.port), WAIT_CAP).await;
+    }
+    tokio::time::resume();
+    assert!(
+        rejects() > 1,
+        "the unchanged offer was retried after pull-in"
+    );
+    assert!(rig.saved().outcome.is_none() && events.try_recv().is_err());
+    assert!(Arc::ptr_eq(
+        mailbox.snapshot().await.cancel_token.as_ref().unwrap(),
+        &successor
+    ));
+    let logs = logs.text();
+    let stalled: Vec<_> = logs
+        .lines()
+        .filter(|line| line.contains("native_settlement_stalled"))
+        .collect();
+    assert_eq!(stalled.len(), 1, "{logs}");
+    assert!(
+        stalled[0].contains("native primary episode/actor mismatch"),
+        "{logs}"
+    );
+    rig.close().await;
+}
+
 #[tokio::test]
 async fn a_cut_source_submits_nothing_until_a_reopened_seed_reads_new_rows_pg() {
     use sha2::Digest;
@@ -349,4 +581,55 @@ async fn a_refused_boot_record_is_tried_once_until_its_input_changes_pg() {
     assert_eq!(saved().unwrap().disposition, Disposition::Executed);
     pool.close().await;
     db.drop().await;
+}
+
+/// The real port names an idle registry by one generation, so a seed's fingerprint memo holds,
+/// and a history write is a new generation on the very next snapshot.
+#[tokio::test]
+async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
+    use crate::services::discord::turn_finalizer::terminal_handler::native_supply;
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let path = runtime.path().join("runtime/generation.json");
+    let f = Fixture::at(path.clone(), 83850061, true);
+    supply_rows(&f, false, true);
+    let shared = b2b_shared(None);
+    let (key, actor) = b2b_active(&f, &shared).await;
+    b2b_row(&f);
+    supply_register(&f, &shared, key, Some(actor)).await;
+    let capture = SupplyCapture::new(&f, &runtime.path().join("generation-store"), true);
+    let port = native_supply::port(
+        f.ticket.channel_id,
+        shared.clone(),
+        capture.bindings.clone(),
+    );
+    let s = f.ticket.source.as_ref().unwrap();
+    let origin = NoticeOrigin {
+        record: crate::services::tui_o::shadow::SourceRange {
+            source: SourceId {
+                session_id: s.session_id.clone(),
+                path: s.transcript.clone(),
+                dev: s.file[0],
+                ino: s.file[1],
+            },
+            start: 0,
+            end: 0,
+        },
+        logical_session: "fixture-pane".into(),
+        binding_seq: 1,
+        execution_nonce: "incarnation-1".into(),
+    };
+    let idle = port.inner.snapshot(origin.clone()).await.unwrap();
+    assert!(!idle.registry_revisions.is_empty() && !idle.registrations.is_empty());
+    for _ in 0..3 {
+        let again = port.inner.snapshot(origin.clone()).await.unwrap();
+        assert_eq!(again.registry_revisions, idle.registry_revisions);
+    }
+    let known = Some(idle.registry_revisions.as_slice());
+    let unchanged = port.inner.snapshot_since(origin.clone(), known).await;
+    assert!(unchanged.unwrap().is_none());
+
+    Fixture::at(path, 83850062, true);
+    let moved = port.inner.snapshot_since(origin.clone(), known).await;
+    let moved = moved.unwrap().expect("a write is a new generation");
+    assert_ne!(moved.registry_revisions, idle.registry_revisions);
 }

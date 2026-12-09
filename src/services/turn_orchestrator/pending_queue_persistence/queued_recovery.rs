@@ -59,8 +59,7 @@ pub fn load_pending_queues_checked(
                 }
                 items
             }
-            // Only retained inputs no owner owes leave this file input-free; any other V2 file
-            // keeps its quarantine report as before.
+            // Read-only inspection can recognize terminal history without rewriting the ledger.
             SnapshotRead::ReadOnlyV2(ref v2)
                 if (!v2.retained_inputs.is_empty()
                     || !v2.refused_inputs.is_empty()

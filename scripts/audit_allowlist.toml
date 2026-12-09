@@ -102,6 +102,9 @@ git_subprocess_callsites = [
 # exempt by path rule already. Baseline cleared in #1440 - new violations
 # should be removed from production sources rather than allowlisted.
 legacy_sqlite_refs = [
+    # Read-only queries of the external agy CLI's own session database, not AgentDesk storage.
+    "src/services/agy_acp/session_files.rs",
+    "src/services/agy_acp/turn_outcome.rs",
 ]
 
 # Source-of-truth alias writes: runtime_layout is already exempt.

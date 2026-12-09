@@ -115,7 +115,8 @@ class RetainedQueueIdle(unittest.TestCase):
                                      '"selected":{"recovery":null,"feedback":null,"wip":null}}',
                     "has_reply_boundary": False, "merge_consecutive": False, "channel_id": 940000000050001,
                     "channel_name": None, "override_channel_id": None}
-        entry = {"input": {"identity": {"primary": source["message_id"]}, "original": original, "phase": "reserved",
+        identity = {"primary": source["message_id"], "queued_generation": 553, "sources": [source]}
+        entry = {"input": {"identity": identity, "original": original, "phase": "reserved",
                            "attempt": None, "payload": None, "confirmation_deadline_ms": None},
                  "reason": {"kind": "rejected", "reason": "start_rejected: herdr launch current_session: fixture",
                             "start_failure": {"kind": "opaque", "failures": 5}},

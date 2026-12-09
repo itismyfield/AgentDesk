@@ -110,3 +110,83 @@ async fn unplaced_pending_or_foreign_owner_or_inflight_still_holds_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+/// A live binding to `name` for this channel at `seq`.
+fn bound(name: &str, seq: u64) -> BindingEvent {
+    use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
+    let source = SourceId {
+        session_id: "s0u".into(),
+        path: "/adk/s0u.jsonl".into(),
+        dev: 1,
+        ino: 1,
+    };
+    BindingEvent {
+        seq,
+        channel_id: CHANNEL,
+        provider: ShadowProvider::Claude,
+        tmux_session: name.into(),
+        execution_nonce: "n1".into(),
+        record: BindingRecord::Resolved {
+            resolves_seq: 1,
+            source,
+        },
+        committed_at: chrono::Utc::now(),
+    }
+}
+
+// Herdr Legacy history ignores unrelated orphan tmux; own name/binding in tmux, an unread
+// listing, or a local history (any AgentDesk orphan, cross-runtime) still holds.
+#[test]
+fn historical_absence_ignores_unrelated_orphan_tmux() {
+    let name = ProviderKind::Claude.build_tmux_session_name("s0u-host");
+    let named = candidates(Some("s0u-host"), &[], vec![], None);
+    let binding = candidates(Some("s0u-host"), &[], vec![bound(&name, 1)], None);
+    let decide = |names: &Result<Candidates, String>, result: Scope, inventory: Inventory| {
+        let host = HostScope {
+            channel: CHANNEL,
+            provider: ProviderKind::Claude,
+            name: name.clone(),
+            result,
+        };
+        decide_unbound(names.clone(), host, &inventory, &BTreeMap::new())
+    };
+    let live = |name: &str| Inventory::Sessions(vec![name.into()]);
+    let codex = ProviderKind::Codex.build_tmux_session_name("orphan");
+    let claude = ProviderKind::Claude.build_tmux_session_name("orphan");
+    let failed = || Inventory::ProbeFailed("tmux timed out".into());
+    for names in [&named, &binding] {
+        let herdr = |inventory| decide(names, Scope::HerdrHistorical, inventory);
+        let absent = Verdict::Absent(Absence::HerdrHistorical);
+        assert_eq!(herdr(live(&codex)), absent);
+        assert_eq!(herdr(live(&claude)), absent);
+        assert_eq!(herdr(live(&name)), Verdict::Hold("watcher_unbound"));
+        assert_eq!(herdr(failed()), Verdict::Hold("probe_failed"));
+    }
+    let local = |inventory| decide(&named, Scope::HistoricalInventory, inventory);
+    for orphan in [&codex, &claude] {
+        assert_eq!(local(live(orphan)), Verdict::Hold("owner_unresolved"));
+    }
+}
+
+// A Herdr Legacy history still holds while a tmux an earlier binding of its channel named runs.
+#[test]
+fn historical_absence_holds_on_earlier_binding_tmux() {
+    let old = ProviderKind::Claude.build_tmux_session_name("s0u-old");
+    let name = ProviderKind::Claude.build_tmux_session_name("s0u-host");
+    let orphan = ProviderKind::Claude.build_tmux_session_name("orphan");
+    let events = vec![bound(&old, 1), bound(&name, 2)];
+    let decide = |live: Vec<String>| {
+        let host = HostScope {
+            channel: CHANNEL,
+            provider: ProviderKind::Claude,
+            name: name.clone(),
+            result: Scope::HerdrHistorical,
+        };
+        let names = candidates(Some("s0u-host"), &[], events.clone(), None);
+        decide_unbound(names, host, &Inventory::Sessions(live), &BTreeMap::new())
+    };
+    let held = decide(vec![orphan.clone(), old.clone()]);
+    assert_eq!(held, Verdict::Hold("owner_unresolved"));
+    let absent = Verdict::Absent(Absence::HerdrHistorical);
+    assert_eq!(decide(vec![orphan]), absent);
+}

@@ -31,6 +31,7 @@ use sha2::{Digest, Sha256};
 
 use crate::app_state::AppState;
 use crate::error::{AppError, AppResult};
+use crate::utils::discord::parse_owner_id;
 
 const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
 const ONBOARDING_DRAFT_VERSION: u8 = 1;
@@ -1226,21 +1227,6 @@ mod secondary_command_provider_tests {
             );
         }
     }
-}
-
-fn parse_owner_id(owner_id: Option<&str>) -> Result<Option<u64>, String> {
-    let Some(value) = owner_id.map(str::trim).filter(|value| !value.is_empty()) else {
-        return Ok(None);
-    };
-
-    if !(17..=20).contains(&value.len()) || !value.chars().all(|ch| ch.is_ascii_digit()) {
-        return Err("owner_id must be a Discord user id with 17-20 digits".to_string());
-    }
-
-    value
-        .parse::<u64>()
-        .map(Some)
-        .map_err(|_| "owner_id must be a valid Discord user id".to_string())
 }
 
 fn upsert_command_bot(

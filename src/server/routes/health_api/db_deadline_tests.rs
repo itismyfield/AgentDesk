@@ -587,6 +587,8 @@ async fn health_handler_parallel_db_preserves_complete_results() {
             assert!(body.get("active_session_audit").is_none(), "{body}");
             assert_eq!(mailbox_rows(&body).len(), channels.len(), "{body}");
             for row in mailbox_rows(&body) {
+                assert!(row.get("tmux_present").is_none(), "{row}");
+                assert!(row.get("process_present").is_none(), "{row}");
                 assert!(row["session_lookup_error"].is_null(), "{row}");
                 assert_eq!(row["session_record_present"], false, "{row}");
             }
