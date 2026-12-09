@@ -716,7 +716,7 @@ pub fn busy_owner_observer(
         // A Herdr pane has no tmux session to probe; its turn's end and the cancel close the read.
         let alive = || !tmux || host_input::legacy_pane_alive(&pane);
         let stop = || cancel_requested(Some(cancel.as_ref())) || !alive();
-        let landing = super::busy_inject::await_landing(&rollout, (start, own_turn), &header, stop);
+        let landing = super::busy_inject::await_landing(&rollout, (own_turn, start), &header, stop);
         let (own_turn, start) = landing;
         let tail = super::rollout_tail::tail_idle_rollout_for_tmux;
         let read = tail(

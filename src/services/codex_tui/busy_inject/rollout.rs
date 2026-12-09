@@ -599,7 +599,7 @@ const LANDING_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 /// With no record of it before a stop or the grace, the joined turn from `offset`.
 pub fn await_landing(
     path: &Path,
-    (offset, own): Landing,
+    (own, offset): Landing,
     header: &str,
     mut stop: impl FnMut() -> bool,
 ) -> Landing {
