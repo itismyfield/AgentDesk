@@ -464,6 +464,7 @@ async fn cgb2_fixture_reaps_after_sigkill_within_600_seconds() {
     verify_cgb2_fixture_teardown(true).await;
 }
 
+#[cfg(test)]
 async fn verify_cgb2_fixture_teardown(full_lifetime: bool) {
     use crate::test_support::wait::{await_within, poll_within};
     use std::os::unix::process::ExitStatusExt;
