@@ -81,7 +81,9 @@ async fn reclaim_continuations(
 mod tests {
     use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::discord::inflight::{self, InflightTurnState};
-    use crate::services::discord::recovery_engine::o_cut_recorder::start_rejecting_edits;
+    use crate::services::discord::recovery_engine::o_cut_recorder::{
+        start_rejecting_edits, start_rejecting_foreign_edits,
+    };
     use crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root;
     use crate::services::provider::ProviderKind;
     use poise::serenity_prelude::{ChannelId, MessageId};
@@ -160,5 +162,29 @@ mod tests {
             assert!(inflight::load_inflight_state(&ProviderKind::Codex, CHANNEL).is_none());
         })
         .await;
+    }
+
+    /// A 403/50005 edit (anchor authored by another bot) is a definite non-delivery, so the
+    /// marker is posted fresh instead of the row closing with no notice.
+    #[tokio::test(flavor = "current_thread")]
+    async fn foreign_author_restart_marker_edit_reposts_once() {
+        const CHANNEL: u64 = 9_425_072;
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let recorder = start_rejecting_foreign_edits(CHANNEL).await;
+        let marker = crate::services::discord::turn_bridge::stale_inflight_message("");
+        let cleared = super::replace_with_restart_marker(
+            &recorder.http,
+            ChannelId::new(CHANNEL),
+            MessageId::new(9_425_912),
+            &marker,
+            &shared,
+        )
+        .await;
+        assert!(cleared, "{:?}", recorder.calls());
+        assert_eq!(
+            recorder.contents(),
+            [marker.clone(), marker],
+            "rejected edit, then one post"
+        );
     }
 }
