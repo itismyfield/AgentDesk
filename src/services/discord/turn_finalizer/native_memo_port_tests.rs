@@ -479,7 +479,7 @@ async fn a_pulled_native_turn_reoffers_then_warns_with_its_last_error_pg() {
     rig.close().await;
 }
 
-/// #8691: a soft-stopped turn (background work alive) whose native settlement never lands kept
+/// A soft-stopped turn (background work alive) whose native settlement never lands kept
 /// its lease after the re-offers, so the next person input waited on `turn_completion_pending`.
 #[tokio::test]
 async fn a_stalled_native_settlement_releases_its_own_actor_lease_pg() {
