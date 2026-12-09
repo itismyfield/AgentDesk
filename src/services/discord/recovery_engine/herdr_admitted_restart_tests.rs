@@ -157,7 +157,7 @@ async fn an_undelivered_terminal_stays_until_a_later_boot_delivers_it() {
     );
 }
 
-/// #7651 W31: an un-adopted TUI Completed whose stored answer reads exactly like the stop notice
+/// An un-adopted TUI Completed whose stored answer reads exactly like the stop notice
 /// shows only the bodyless neutral notice, settles, and frees the queue its row held.
 #[tokio::test(flavor = "current_thread")]
 async fn an_unadopted_completed_settles_without_its_body_and_frees_the_queue() {
