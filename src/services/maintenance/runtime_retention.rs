@@ -43,10 +43,8 @@ pub fn archive(path: &Path, age: Duration, reason: &str) -> io::Result<()> {
     let slot = scoped.join(uuid::Uuid::new_v4().to_string());
     fs::create_dir(&slot)?;
     let destination = slot.join(name);
-    if let Err(error) = fs::rename(path, &destination) {
-        let _ = fs::remove_dir(slot);
-        return Err(error);
-    }
+    // A failed rename leaves only an empty slot under archive/, which no sweep scans.
+    fs::rename(path, &destination)?;
     tracing::info!(
         path = %path.display(),
         archive = %destination.display(),
