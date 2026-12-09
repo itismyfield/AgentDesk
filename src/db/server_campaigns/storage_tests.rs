@@ -1069,6 +1069,17 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         ),
         (223, &["index:idx_intake_outbox_execution_authority"]),
         (224, &["index:idx_sessions_legacy_identity"]),
+        (
+            225,
+            &[
+                "validated_constraint:public.auto_queue_entries:auto_queue_entries_status_check",
+                "validated_constraint:public.auto_queue_runs:auto_queue_runs_status_check",
+                "validated_constraint:public.message_outbox:message_outbox_status_check",
+                "validated_constraint:public.dispatch_outbox:dispatch_outbox_status_check",
+                "validated_constraint:public.routines:routines_status_check",
+                "validated_constraint:public.routine_runs:routine_runs_status_check",
+            ],
+        ),
     ];
     assert_eq!(
         expected

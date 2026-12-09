@@ -11,7 +11,7 @@
 | `GET` | `/api/agents` | `agents_crud::list_agents` | `src/server/routes/agents_crud.rs:388` | `src/server/routes/domains/agents.rs:16` |
 | `POST` | `/api/agents` | `agents_crud::create_agent` | `src/server/routes/agents_crud.rs:426` | `src/server/routes/domains/agents.rs:16` |
 | `GET` | `/api/agents/diag/{identifier}` | `agents::agent_diag` | `src/server/routes/agents.rs:150` | `src/server/routes/domains/agents.rs:21` |
-| `POST` | `/api/agents/setup` | `agents_setup::setup_agent` | `src/server/routes/agents_setup.rs:112` | `src/server/routes/domains/agents.rs:20` |
+| `POST` | `/api/agents/setup` | `agents_setup::setup_agent` | `src/server/routes/agents_setup.rs:204` | `src/server/routes/domains/agents.rs:20` |
 | `DELETE` | `/api/agents/{id}` | `agents_crud::delete_agent` | `src/server/routes/agents_crud.rs:907` | `src/server/routes/domains/agents.rs:22` |
 | `GET` | `/api/agents/{id}` | `agents_crud::get_agent` | `src/server/routes/agents_crud.rs:403` | `src/server/routes/domains/agents.rs:22` |
 | `PATCH` | `/api/agents/{id}` | `agents_crud::update_agent` | `src/server/routes/agents_crud.rs:492` | `src/server/routes/domains/agents.rs:22` |
@@ -191,13 +191,13 @@
 | `GET` | `/api/messages` | `messages::list_messages` | `src/server/routes/messages.rs:47` | `src/server/routes/domains/ops.rs:150` |
 | `POST` | `/api/messages` | `messages::create_message` | `src/server/routes/messages.rs:57` | `src/server/routes/domains/ops.rs:150` |
 | `GET` | `/api/onboarding/channels` | `onboarding::channels` | `src/server/routes/onboarding.rs:33` | `src/server/routes/domains/onboarding.rs:24` |
-| `POST` | `/api/onboarding/channels` | `onboarding::channels_post` | `src/server/routes/onboarding.rs:40` | `src/server/routes/domains/onboarding.rs:24` |
-| `POST` | `/api/onboarding/check-provider` | `onboarding::check_provider` | `src/server/routes/onboarding.rs:54` | `src/server/routes/domains/onboarding.rs:29` |
-| `POST` | `/api/onboarding/complete` | `onboarding::complete` | `src/server/routes/onboarding.rs:47` | `src/server/routes/domains/onboarding.rs:28` |
+| `POST` | `/api/onboarding/channels` | `onboarding::channels_post` | `src/server/routes/onboarding.rs:39` | `src/server/routes/domains/onboarding.rs:24` |
+| `POST` | `/api/onboarding/check-provider` | `onboarding::check_provider` | `src/server/routes/onboarding.rs:52` | `src/server/routes/domains/onboarding.rs:29` |
+| `POST` | `/api/onboarding/complete` | `onboarding::complete` | `src/server/routes/onboarding.rs:45` | `src/server/routes/domains/onboarding.rs:28` |
 | `DELETE` | `/api/onboarding/draft` | `onboarding::draft_delete` | `src/server/routes/onboarding.rs:25` | `src/server/routes/domains/onboarding.rs:14` |
 | `GET` | `/api/onboarding/draft` | `onboarding::draft_get` | `src/server/routes/onboarding.rs:15` | `src/server/routes/domains/onboarding.rs:14` |
 | `PUT` | `/api/onboarding/draft` | `onboarding::draft_put` | `src/server/routes/onboarding.rs:19` | `src/server/routes/domains/onboarding.rs:14` |
-| `POST` | `/api/onboarding/generate-prompt` | `onboarding::generate_prompt` | `src/server/routes/onboarding.rs:58` | `src/server/routes/domains/onboarding.rs:33` |
+| `POST` | `/api/onboarding/generate-prompt` | `onboarding::generate_prompt` | `src/server/routes/onboarding.rs:56` | `src/server/routes/domains/onboarding.rs:33` |
 | `GET` | `/api/onboarding/status` | `onboarding::status` | `src/server/routes/onboarding.rs:11` | `src/server/routes/domains/onboarding.rs:13` |
 | `POST` | `/api/onboarding/validate-token` | `onboarding::validate_token` | `src/server/routes/onboarding.rs:29` | `src/server/routes/domains/onboarding.rs:20` |
 | `GET` | `/api/pipeline/cards/{card_id}` | `pipeline::get_card_pipeline` | `src/server/routes/pipeline.rs:144` | `src/server/routes/domains/ops.rs:111` |

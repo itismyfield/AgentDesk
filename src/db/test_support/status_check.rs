@@ -1,6 +1,6 @@
 use sqlx::{AssertSqlSafe, PgPool};
 
-/// Runs `sql` with `<table>_status_check` lifted and re-adds the same NOT VALID definition,
+/// Runs `sql` with `<table>_status_check` lifted and re-adds the definition as NOT VALID,
 /// leaving a row an older binary could have written before the check existed.
 pub async fn execute_with_status_check_lifted(pool: &PgPool, table: &str, sql: &str) {
     let name = format!("{table}_status_check");
@@ -13,7 +13,12 @@ pub async fn execute_with_status_check_lifted(pool: &PgPool, table: &str, sql: &
     .fetch_one(&mut *tx)
     .await
     .unwrap();
-    assert!(definition.ends_with("NOT VALID"), "{name}: {definition}");
+    assert!(definition.starts_with("CHECK ("), "{name}: {definition}");
+    let definition = if definition.ends_with(" NOT VALID") {
+        definition
+    } else {
+        format!("{definition} NOT VALID")
+    };
     sqlx::query(AssertSqlSafe(format!(
         "ALTER TABLE {table} DROP CONSTRAINT {name}"
     )))
