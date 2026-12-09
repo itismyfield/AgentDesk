@@ -11,7 +11,7 @@ from pathlib import Path
 
 import yaml
 
-from .config import (HERDR_CONFIG, build_config, build_org, check_agy_login_home, declared_hosts, provider_home,
+from .config import (HERDR_CONFIG, build_config, build_org, check_agy_login_home, check_claude_slot, declared_hosts, provider_home,
                      validate_agy_login, validate_claude_login, claude_runtime_path)
 from .files import (InstanceError, LAYOUT_DIRS, create_layout, instance_root, read_regular_text,
                     safe_absolute, validate_tree, write_private_json, write_private_text)
@@ -187,6 +187,8 @@ def child_environment(manifest, ambient):
         raise InstanceError("child environment differs from its declaration")
     if "agy_login" in manifest:
         check_agy_login_home(manifest["agy_login"])
+    if "claude_login" in manifest:
+        check_claude_slot(manifest["claude_login"])
     environment = {"PATH": claude_runtime_path(safe_absolute(manifest["worktree"]), "claude_login" in manifest),
                    "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
     flags = validate_profile(manifest["profile"])
@@ -228,13 +230,16 @@ def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_por
     root = instance_root(base, instance_id)
     if claude_login is not None:
         claude_login = _claude_login_for_root(claude_login, root)
+        check_claude_slot(claude_login)
+    seeded = claude_login is not None and claude_login["mode"] != "test_slot"
+    if seeded:
         claude_login["config_dir"] = str(provider_home(root, "claude"))
     head = worktree_identity(worktree)
     manifest = declared_manifest(base, instance_id, worktree, head, profile,
                                  allocate_port(api_port, API_PORTS), allocate_port(pg_port, PG_PORTS), claude_login, agy_login)
     safe_absolute(base).mkdir(mode=0o700, parents=True, exist_ok=True)
     create_layout(root)
-    if claude_login is not None:
+    if seeded:
         write_private_json(root, provider_home(root, "claude").relative_to(root) / ".claude.json",
                            {"hasCompletedOnboarding": True, "theme": "dark",
                             "projects": {str(root / "workspaces/claude"): {"hasTrustDialogAccepted": True}}})

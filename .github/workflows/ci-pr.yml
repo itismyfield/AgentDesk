@@ -1298,7 +1298,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py e5c8d05d30694ea63401a60914212bbb32632f5f427bf50f8a790764cb11cb1f
-          pin scripts/check-ci-runner-hardening.sh c614c8d4d77011c098dc8ea863c52366f29ae4265e39023ba3719144a7c0eafd
+          pin scripts/check-ci-runner-hardening.sh 5d209862229af10ab8ce65e1a5edaf89788ce155de4e9b45ad24af382b9bc9d0
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
