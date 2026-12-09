@@ -192,8 +192,7 @@ pub(super) async fn handle_delivery_epilogue(
                     Some(outcome) if outcome.failure_reason().is_some() => outcome,
                     _ => crate::services::scheduled_messages::turn_completion::ScheduledTurnOutcome::EmptyResponse,
                 };
-                inflight_state.scheduled.set_outcome(Some(outcome));
-                crate::services::discord::scheduled_turn::settle(pool, inflight_state, Some(outcome)).await;
+                crate::services::discord::scheduled_turn::settle_retired(pool, inflight_state, outcome).await;
             }
             crate::services::observability::emit_relay_delivery(
                 provider.as_str(), channel_id.get(), dispatch_id.as_deref(), adk_session_key.as_deref(),

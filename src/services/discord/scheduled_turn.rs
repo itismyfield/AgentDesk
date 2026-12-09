@@ -230,6 +230,16 @@ pub async fn settle(
     Some(record_with_retry(|| turn_completion::record(pool, &turn_id, outcome)).await)
 }
 
+/// Record a retired-body turn's `outcome`.
+pub async fn settle_retired(
+    pool: Option<&PgPool>,
+    state: &mut InflightTurnState,
+    outcome: ScheduledTurnOutcome,
+) {
+    state.scheduled.set_outcome(Some(outcome));
+    settle(pool, state, Some(outcome)).await;
+}
+
 /// The outcome a recovered row settles with: the one stored at its delivery
 /// commit, or the answer's own classification for an unmarked row.
 pub(in crate::services::discord) fn recovered_outcome(

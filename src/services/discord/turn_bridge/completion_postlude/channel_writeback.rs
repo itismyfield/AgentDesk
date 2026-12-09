@@ -609,4 +609,61 @@ mod tests {
             Some("new-provider-session")
         );
     }
+
+    #[tokio::test]
+    async fn retired_long_body_outcome_lost_to_db_outage_is_recorded_by_postlude_pg() {
+        use crate::services::discord::scheduled_turn::{ScheduledTurnMark, settle, settle_retired};
+        use crate::services::scheduled_messages::turn_completion::tests::{
+            launch_agent_delivery, stored_outcome,
+        };
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let turn = "retired-long-turn";
+        launch_agent_delivery(&pool, "retired-long", turn, false, "push_raw").await;
+        let outage = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(200))
+            .connect_lazy("postgres://agentdesk@127.0.0.1:1/unreachable")
+            .unwrap();
+        let body = "x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 10);
+        let mut inflight = crate::services::discord::inflight::InflightTurnState::new(
+            crate::services::provider::ProviderKind::Claude,
+            51,
+            None,
+            7,
+            52,
+            53,
+            "scheduled prompt".into(),
+            None,
+            None,
+            None,
+            None,
+            0,
+        );
+        inflight.scheduled = ScheduledTurnMark::Scheduled {
+            turn_id: turn.into(),
+            isolated: false,
+            outcome: None,
+        };
+        inflight.full_response = body.clone();
+        settle_retired(
+            Some(&outage),
+            &mut inflight,
+            ScheduledTurnOutcome::EmptyResponse,
+        )
+        .await;
+        let completion = ScheduledCompletion {
+            answer_committed: false,
+            empty_response: false,
+            full_response: &body,
+            transcript_events: &[],
+            provider_failure: false,
+        };
+        settle(Some(&pool), &inflight, completion.outcome(&inflight)).await;
+        assert_eq!(
+            stored_outcome(&pool, turn).await.as_deref(),
+            Some("empty_response")
+        );
+        pool.close().await;
+        db.drop().await;
+    }
 }
