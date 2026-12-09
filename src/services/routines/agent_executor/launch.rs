@@ -77,9 +77,12 @@ impl RoutineAgentExecutor {
         let channels = AgentProviderChannels::load(&self.pool, agent_id).await?;
         let saved = if !headless && dm_user_id.is_none() {
             match claimed.discord_thread_id.as_deref() {
-                Some(id) => thread_target::saved_route(bot_http, agent_id, &channels, &choice, id)
-                    .await
-                    .map(Some),
+                Some(id) => {
+                    let fallback = attempt_kind == "fallback";
+                    thread_target::saved_route(bot_http, agent_id, &channels, &choice, id, fallback)
+                        .await
+                        .map(Some)
+                }
                 None => Ok(None),
             }
         } else {

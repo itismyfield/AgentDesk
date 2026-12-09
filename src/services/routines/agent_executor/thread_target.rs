@@ -18,6 +18,7 @@ pub(super) async fn saved_route(
     channels: &AgentProviderChannels,
     choice: &ProviderChoice,
     saved: &str,
+    fallback: bool,
 ) -> Result<(ProviderRoute, ChannelId, RoutineThreadTarget)> {
     let thread_id = saved
         .trim()
@@ -65,11 +66,13 @@ pub(super) async fn saved_route(
                 "saved routine thread {thread_id} has no Discord thread parent"
             ))
         })?;
-    // A readable thread under a parent no provider provably owns is never replaced.
+    // A readable thread under a parent this agent does not own is never replaced, except by a
+    // fallback agent: the parent then belongs to the agent it stands in for.
     let (provider, channel) = channels
         .registered_parent(parent.get(), reader.as_ref())
         .ok_or_else(|| {
-            refused(format!("agent {agent_id} does not own a unique provider for routine thread {thread_id} parent {parent}"))
+            let message = format!("agent {agent_id} does not own a unique provider for routine thread {thread_id} parent {parent}");
+            if fallback { unusable(message) } else { refused(message) }
         })?;
     if let Some(chosen) = chosen.filter(|chosen| chosen != &provider) {
         return Err(refused(format!(
