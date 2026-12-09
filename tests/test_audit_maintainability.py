@@ -1127,7 +1127,7 @@ class DiscordChannelStorePathCheck(unittest.TestCase):
     def test_channel_store_path_defined_once(self) -> None:
         discord = REPO_ROOT / "src" / "services" / "discord"
         definers = sorted(
-            str(path.relative_to(REPO_ROOT))
+            path.relative_to(REPO_ROOT).as_posix()
             for path in discord.rglob("*.rs")
             if "fn channel_file_path_in_root(" in path.read_text(encoding="utf-8")
         )
