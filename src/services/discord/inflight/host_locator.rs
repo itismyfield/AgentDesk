@@ -178,6 +178,17 @@ impl InflightTurnState {
             .for_tmux_session(session)
     }
 
+    /// The runtime kind recorded or restored for the row's own channel; `None` when unknown.
+    pub(in crate::services::discord) fn own_channel_kind(
+        &self,
+        destination: u64,
+    ) -> Option<RuntimeHandoffKind> {
+        if self.process_thread_scope(destination).is_some() {
+            return None;
+        }
+        self.body_runtime_kind_for(destination)
+    }
+
     pub(in crate::services::discord) fn body_runtime_kind(&self) -> Option<RuntimeHandoffKind> {
         self.body_runtime_kind_for(self.channel_id)
     }

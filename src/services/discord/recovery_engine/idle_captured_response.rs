@@ -487,6 +487,17 @@ pub async fn retire_captured_ready_response<F, Fut>(
             }
         }
     }
+    // A marked row is the only evidence of its receipt: it stays until the receipt commits.
+    if let Some(stamp) = committed.terminal_receipt
+        && !super::receipt_settle::record_or_stamp(
+            shared.pg_pool.as_ref(),
+            committed,
+            stamp.outcome,
+        )
+        .await
+    {
+        return;
+    }
     // Finalization awaited other actors. Compare the committed anchor, nonce,
     // generation and identity again under the canonical row lock before removal.
     inflight::clear_inflight_state_for_snapshot(provider, committed);
