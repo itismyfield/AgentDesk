@@ -410,6 +410,34 @@ async fn migration_approves_matching_remote_mirror_mapping() {
     }
 }
 
+// A remote user_default endpoint has no local socket path; the Bound row keeps the remote one.
+#[test]
+fn migration_remote_user_default_logical_socket_matches_bound_remote_row() {
+    use EndpointMode::{LegacyDedicated as Legacy, UserDefault as User};
+    let HostedRecord::Known(mut bound) = located(HostedState::Bound) else {
+        unreachable!();
+    };
+    bound.location.as_mut().unwrap().socket_addr = "/Users/remote/herdr.sock".into();
+    for (node, socket, mode, blocked) in [
+        ("mirror-node", "", User, false),
+        ("test-node", "", User, true),
+        ("mirror-node", "/fixture/herdr.sock", User, true),
+        ("mirror-node", "", Legacy, true),
+    ] {
+        let mut new = remap(fixture(), socket);
+        new.local_node = Some(node.into());
+        new.config.herdr.endpoints.get_mut("one").unwrap().mode = mode;
+        let mut old = new.clone();
+        unmapped(&mut old);
+        let row = row(HostedRecord::Known(bound.clone()));
+        assert_eq!(
+            blocks(&row, &old, &new),
+            blocked,
+            "{node} {socket} {mode:?}"
+        );
+    }
+}
+
 // Removing only a channel's mapping lets its Bound local Claude execution return to tmux on its
 // first turn; any other row, or any other change to the endpoint it runs on, still refuses.
 #[tokio::test]
