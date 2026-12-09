@@ -87,17 +87,17 @@ pub trait TurnGateway: Send + Sync {
         TurnGateway::send_message(self, channel_id, content)
     }
 
-    /// A fixed nonce lets Discord drop a replay whose first response was lost.
+    /// Send guidance with a Discord nonce when the gateway supports it.
     fn send_notice_with_nonce<'a>(
         &'a self,
-        channel_id: ChannelId,
-        content: &'a str,
+        _channel_id: ChannelId,
+        _content: &'a str,
         _nonce: &'a str,
     ) -> GatewayFuture<'a, Result<MessageId, ClassifiedOutboundPostError>> {
-        Box::pin(async move {
-            TurnGateway::send_message(self, channel_id, content)
-                .await
-                .map_err(ClassifiedOutboundPostError::Transient)
+        Box::pin(async {
+            Err(ClassifiedOutboundPostError::Permanent(
+                "gateway does not support posting a notice with a nonce".into(),
+            ))
         })
     }
 
