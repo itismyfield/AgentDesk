@@ -73,7 +73,11 @@ pub struct OperatorRelease {
     pub observed_before: Instant,
     pub hold_bound_receipt: Option<(std::path::PathBuf, uuid::Uuid)>,
     pub clear_outcome: Arc<OnceLock<inflight::GuardedClearOutcome>>,
+    /// Set for a stalled native turn: re-proves it terminal right before the receipt and CAS.
+    pub native_stall: Option<StallCheck>,
 }
+
+pub type StallCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 
 impl std::fmt::Debug for OperatorRelease {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -239,7 +243,7 @@ pub async fn release_on(
     channel: ChannelId,
     request: ReleaseRequest,
 ) -> Result<serde_json::Value, LeaseError> {
-    release_on_actor(shared, provider, channel, request, None, None).await
+    release_on_actor(shared, provider, channel, request, None, (None, None)).await
 }
 
 #[cfg(unix)]
@@ -278,17 +282,25 @@ pub async fn release_stalled_native(
     {
         return Err("lease is not the stalled native custody actor".into());
     }
+    let (check_shared, check_provider) = (shared.clone(), provider.clone());
+    let still_terminal: StallCheck = Arc::new(move || {
+        super::watcher_backstop_turn_is_terminal(&check_shared, key, &check_provider, false)
+    });
+    if !still_terminal() {
+        return Err("stalled native turn is no longer proven terminal".into());
+    }
     let request = ReleaseRequest {
         expected: lease.identity,
         reason: "native_stall_release".into(),
     };
+    let mailbox = Some(&lease.mailbox);
     release_on_actor(
         shared,
         provider,
         channel,
         request,
-        Some(&lease.mailbox),
-        None,
+        mailbox,
+        (None, Some(still_terminal)),
     )
     .await
 }
@@ -317,7 +329,7 @@ pub async fn release_for_hold_bound(
         channel,
         request,
         Some(mailbox),
-        Some((receipt, notice_id)),
+        (Some((receipt, notice_id)), None),
     )
     .await
     .map_err(|error| error.to_string())?;
@@ -330,7 +342,10 @@ async fn release_on_actor(
     channel: ChannelId,
     request: ReleaseRequest,
     mailbox: Option<&ChannelMailboxHandle>,
-    hold_bound_receipt: Option<(std::path::PathBuf, uuid::Uuid)>,
+    (hold_bound_receipt, native_stall): (
+        Option<(std::path::PathBuf, uuid::Uuid)>,
+        Option<StallCheck>,
+    ),
 ) -> Result<serde_json::Value, LeaseError> {
     if request.reason.trim().is_empty() {
         return Err("operator reason is required".into());
@@ -385,6 +400,7 @@ async fn release_on_actor(
         hold_bound_receipt,
         observed_before: Instant::now(),
         clear_outcome: clear_outcome.clone(),
+        native_stall,
     }));
     match shared
         .turn_finalizer
@@ -487,6 +503,14 @@ impl OperatorRelease {
         let handle = observed.mailbox;
         if strict && !is_current_actor(shared, key.channel_id, &handle) {
             return None;
+        }
+        #[cfg(unix)]
+        if let Some(still_terminal) = &self.native_stall {
+            use crate::services::tui_input::human_frame::history::v2::native::Disposition;
+            // Late output cancels the release; the receipt commits before the row can clear.
+            let row = row.as_ref().filter(|_| still_terminal())?;
+            let receipt = super::terminal_handler::record_native_terminal;
+            receipt(shared, row, &Disposition::OperatorReleased).await?;
         }
         let commit = self.hold_bound_commit(provider, key, row.as_ref());
         let result = handle

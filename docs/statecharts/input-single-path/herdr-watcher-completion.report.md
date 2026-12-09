@@ -89,14 +89,17 @@ suffix=After
 
 `soft_stop_hook_summary`로 끝났지만 백그라운드 작업이 남은 Claude Herdr 턴은 watcher terminal이 native custody로 미뤄지고(`turn_finalizer/terminal_handler.rs:73–83`), native 정산이 오지 않으면 strict probe 두 번 뒤 native 재제안 세 번을 거쳐 `native_settlement_stalled`에서 deadline을 지운 채 lease를 계속 쥐었다(`turn_finalizer/reconcile.rs:395–413`). 다음 사람 입력은 `owned_busy.rs:48–56`의 `turn_completion_pending`으로 `QueueEligible`만 기다리므로 120초 보류와 #8430 상한까지 갔다.
 
-수리: 정체 지점에서 strict 재확인(`watcher_backstop_turn_is_terminal(.., false)`)이 여전히 Done이고, mailbox lease가 native custody에 등록된 바로 그 actor·message id·episode nonce일 때만 기존 operator release CAS(`operator_release.rs`의 `release_stalled_native` → `release_on_actor`)로 lease를 놓는다(`reconcile.rs:108–140`). inflight 행 정리와 `QueueEligible`은 operator release와 native control 정산 경로가 그대로 맡는다. 같은 nonce로 복원된 다른 actor(재시작 successor)는 놓지 않는다.
+수리: 정체 지점에서 strict 재확인(`watcher_backstop_turn_is_terminal(.., false)`)이 여전히 Done이고, mailbox lease가 native custody에 등록된 바로 그 actor·message id·episode nonce일 때만 기존 operator release CAS(`operator_release.rs`의 `release_stalled_native` → `release_on_actor`)로 lease를 놓는다(`reconcile.rs:108–140`). inflight 행 정리와 `QueueEligible`은 operator release와 native control 정산 경로가 그대로 맡는다. 같은 nonce로 복원된 다른 actor(재시작 successor)는 놓지 않는다. 해제는 mailbox CAS 직전(`OperatorRelease::claim`, `operator_release.rs:506–513`)에 strict 재확인을 한 번 더 하고, 같은 턴이 그 뒤 출력을 이어 쓰면(`PausedLive`) 놓지 않는다. 같은 지점에서 inflight 행을 지우기 전에 `turns` 종료 영수증(`OperatorReleased` → `failed`)을 `record_native_terminal`로 먼저 기록하고, 기록이 보류되면 해제하지 않는다. history 잠금 경합(`HISTORY_BUSY`) 같은 거절은 deadline을 지우지 않고 1·2·4·8초 백오프로 재시도한다(`reconcile.rs:406–419`). 상한 8초는 strict probe 창(`GATE_BACKSTOP`)을 넘지 않는다.
 
 | 진입점 | 모델 값 또는 전이 | 코드 |
 | --- | --- | --- |
 | watcher terminal의 native 유예 | `NativeDeferred`: `frame = Submitted`가 `TerminalAvailable`이 아님 | `terminal_handler.rs:73–83` |
 | strict probe와 재제안 소진 | `ProbeBackstop` → `KeepNativeCustody` (`deadline = NativeCustody`) | `reconcile.rs:330–413` |
-| 정체 lease 해제 | `NativeStallRelease` (`deadline = NativeReleased`), actor 일치 조건 | `reconcile.rs:108–140`, `operator_release.rs:262–286` |
-| 보류된 사람 입력 | `OwnerHoldsFront` → `OwnerDeliversFront` | `owned_busy.rs:48–56`, `owner_input.rs:313–330` |
+| 정체 lease 해제와 재시도 | `NativeStallRelease` (`deadline = NativeReleased`), actor 일치 조건 | `reconcile.rs:108–140,404–419`, `operator_release.rs:262–306,506–513` |
+| 보류된 사람 입력(완료 대기) | `OwnerHoldsFront` → `OwnerDeliversFront` | `owned_busy.rs:48–56`, `owner_input.rs:313–330` |
+| 화면 판독 Held 보류(기존, 이번 범위 밖) | 이 모델 밖. `Held` 판독은 `hold_start`로 front를 잡고 watch가 다시 판독한다 | `claude_tui/host_input/busy/herdr/observation.rs:14–18`(`OutputNotReady`·`CaptureUnreadable`·`Modal`), `owned_busy.rs:73–99`(`source_hold` → `hold`), `owned_busy.rs:479–495`(`hold`의 `hold_start`·readiness). #8818·#8081로 인계한다 |
+
+이번 변경이 추가한 화면 판독 기반 보류 분기는 0개다. 바뀐 곳은 finalizer의 정체 해제(`reconcile.rs`, `operator_release.rs`)뿐이고 `owned_busy.rs`와 `observation.rs`는 base와 같다.
 
 | cfg (`HerdrWatcherCompletion…`) | 이전/이후 | 실제 탈락 규칙 |
 | --- | --- | --- |

@@ -404,10 +404,17 @@ pub async fn reconcile(
                 entry.watcher_backstop_deadline = Some(now + Duration::from_secs(1));
                 TurnFinalizer::reoffer_native(ledger_key.channel_id.get());
             } else {
-                entry.watcher_backstop_deadline = None;
-                tracing::warn!(channel_id = ledger_key.channel_id.get(), user_msg_id = ledger_key.user_msg_id,
-                    generation = ledger_key.generation, attempts, reason = %TurnFinalizer::native_hold_reason(ledger_key),
-                    event = "native_settlement_stalled", "native settlement stalled");
+                let retries = attempts - REOFFERS;
+                if retries == 0 {
+                    tracing::warn!(channel_id = ledger_key.channel_id.get(), user_msg_id = ledger_key.user_msg_id,
+                        generation = ledger_key.generation, attempts, reason = %TurnFinalizer::native_hold_reason(ledger_key),
+                        event = "native_settlement_stalled", "native settlement stalled");
+                }
+                // A refused or contended release retries; the cap stays under the probe horizon.
+                let backoff = Duration::from_secs(1 << retries.min(3)).min(GATE_BACKSTOP);
+                entry.watcher_backstop_terminal_streak =
+                    entry.watcher_backstop_terminal_streak.saturating_add(1);
+                entry.watcher_backstop_deadline = Some(now + backoff);
                 release_stalled(shared, entry, turn_key, &provider);
             }
             continue;

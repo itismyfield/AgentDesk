@@ -481,13 +481,15 @@ async fn a_pulled_native_turn_reoffers_then_warns_with_its_last_error_pg() {
 
 /// A soft-stopped turn (background work alive) whose native settlement never lands kept
 /// its lease after the re-offers, so the next person input waited on `turn_completion_pending`.
+/// A contended history lock only delays the release, and the turn's receipt lands first.
 #[tokio::test]
 async fn a_stalled_native_settlement_releases_its_own_actor_lease_pg() {
     use crate::services::discord::inflight;
     use crate::test_support::wait::{WAIT_CAP, await_within};
 
     let rig = proven_terminal_watcher_turn(83850038).await;
-    let channel = rig.turn.0.channel_id;
+    let (key, _) = rig.turn.clone();
+    let channel = key.channel_id;
     let row = inflight::inflight_state_path(
         &inflight::inflight_runtime_root().unwrap(),
         &ProviderKind::Claude,
@@ -495,6 +497,15 @@ async fn a_stalled_native_settlement_releases_its_own_actor_lease_pg() {
     );
     let mailbox = rig.shared.mailbox(channel);
     let mut events = completions(&rig.shared);
+    let (logs, _logs) = Captured::subscribe(tracing::Level::INFO);
+    let history_lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(rig.runtime.path().join("runtime/kept-port.lock"))
+        .unwrap();
+    history_lock.try_lock().unwrap();
     // The native port is never driven: its settlement stalls with the custody actor in place.
     tokio::time::pause();
     for seconds in [2, 15, 1, 1, 1, 2] {
@@ -502,16 +513,32 @@ async fn a_stalled_native_settlement_releases_its_own_actor_lease_pg() {
         tokio::task::yield_now().await;
     }
     tokio::time::resume();
-    let released = await_within(
-        async {
-            while mailbox.snapshot().await.cancel_token.is_some() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        },
-        WAIT_CAP,
+    let attempted = async {
+        while !logs.text().contains("stalled native turn lease release") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    await_within(attempted, WAIT_CAP).await;
+    assert!(
+        mailbox.snapshot().await.cancel_token.is_some(),
+        "a contended history lock refuses the release: {}",
+        logs.text()
     );
-    released.await;
+    drop(history_lock);
+    let released = async {
+        while mailbox.snapshot().await.cancel_token.is_some() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    await_within(released, WAIT_CAP).await;
     assert!(!row.exists(), "the stalled turn's inflight row is cleared");
+    let outcome: Option<String> =
+        sqlx::query_scalar("SELECT terminal_outcome FROM turns WHERE turn_id = $1")
+            .bind(format!("discord:{}:{}", channel, key.user_msg_id))
+            .fetch_one(&rig.pool)
+            .await
+            .unwrap();
+    assert_eq!(outcome.as_deref(), Some("failed"));
     // The release publishes MailboxReleased first; the held front wakes on QueueEligible.
     loop {
         let event = await_within(events.recv(), WAIT_CAP).await.unwrap();
@@ -519,6 +546,39 @@ async fn a_stalled_native_settlement_releases_its_own_actor_lease_pg() {
             break;
         }
     }
+    rig.close().await;
+}
+
+/// Output the same turn writes after its last terminal proof keeps the stalled lease.
+#[tokio::test]
+async fn late_output_after_the_stall_proof_keeps_the_lease_pg() {
+    use crate::services::discord::{inflight, turn_finalizer::operator_release};
+    use std::io::Write;
+
+    let rig = proven_terminal_watcher_turn(83850039).await;
+    let (key, actor) = rig.turn.clone();
+    let channel = key.channel_id;
+    let row =
+        inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get()).unwrap();
+    let mut transcript = std::fs::OpenOptions::new()
+        .append(true)
+        .open(row.output_path.as_deref().unwrap())
+        .unwrap();
+    let late = serde_json::json!({
+        "type": "assistant",
+        "sessionId": row.session_id,
+        "message": {"role": "assistant", "content": [{"type": "text", "text": "late"}],
+                    "stop_reason": null},
+    });
+    writeln!(transcript, "{late}").unwrap();
+    let release = operator_release::release_stalled_native;
+    let refused = release(&rig.shared, &ProviderKind::Claude, key, &actor).await;
+    assert!(refused.is_err(), "{refused:?}");
+    let held = rig.shared.mailbox(channel).snapshot().await.cancel_token;
+    assert!(held.is_some_and(|held| Arc::ptr_eq(&held, &actor)));
+    assert!(
+        inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get()).is_some()
+    );
     rig.close().await;
 }
 
