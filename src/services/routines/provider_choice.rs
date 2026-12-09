@@ -107,15 +107,17 @@ impl AgentProviderChannels {
         {
             match self.bindings.provider_for_channel(matches) {
                 Some(provider) => own(provider, &channel),
+                // Only explicit provider columns count; a legacy primary never stands in for one.
                 None => {
-                    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-                        if self
-                            .bindings
-                            .provider_specific_channel(&provider)
-                            .is_some_and(|column| matches(&column))
-                        {
-                            own(provider, &channel);
-                        }
+                    let bindings = &self.bindings;
+                    let column = |value: &Option<String>| value.as_deref().is_some_and(&matches);
+                    if column(&bindings.discord_channel_cc) {
+                        own(ProviderKind::Claude, &channel);
+                    }
+                    if column(&bindings.discord_channel_cdx)
+                        || column(&bindings.discord_channel_alt)
+                    {
+                        own(ProviderKind::Codex, &channel);
                     }
                 }
             }
