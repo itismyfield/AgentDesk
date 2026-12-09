@@ -222,7 +222,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "auth": {
                 "allowed_channel_ids": ids,
                 "allowed_bot_ids": [int(profile["bots"]["driver"])],
-                "allowed_user_ids": [],
+                "allowed_user_ids": [int(profile["human_user"])] if "human_user" in profile else [],
                 "allow_all_users": False,
             },
         }
@@ -231,7 +231,8 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "host": "127.0.0.1", "port": api_port,
             "allow_insecure_nonloopback_bind": False,
         },
-        "discord": {"bots": bots},
+        # Remote human input needs an explicit owner as well as the allow list (`author_allowed_for_human_input`).
+        "discord": {"bots": bots, **({"owner_id": int(profile["human_user"])} if "human_user" in profile else {})},
         "agents": agents,
         "providers": {
             provider: {"runtime": runtime_mode(provider), "transcript_homes": []}
