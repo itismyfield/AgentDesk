@@ -117,7 +117,7 @@ SELF_TEST_INPUTS: dict[str, tuple[str, ...]] = {
         "tests/test_high_risk_recovery_path_filter.py",
         "docs/ci/release-gates.md",
     ),
-    "PG tunnel supervisor and retired relay cleanup tests": SCRIPT_TEST_INPUTS,
+    "PG tunnel supervisor tests": SCRIPT_TEST_INPUTS,
     "Session anchor CLI tests": SCRIPT_TEST_INPUTS,
     "Build token fairness tests (#5968)": SCRIPT_TEST_INPUTS,
     "Shell test suites (tests/*.sh)": (

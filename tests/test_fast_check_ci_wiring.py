@@ -310,6 +310,14 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertEqual(eval_expression(mode, {**context, "vars.ADK_CI_WORKER_MODE": "wsl"}), "hosted")
         self.assertEqual(eval_expression(mode, {**trusted, "vars.ADK_CI_WORKER_MODE": ""}), "mixed")
 
+    def test_pr_nextest_plan_upload_does_not_recompress_archive(self) -> None:
+        steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["rust_build"]["steps"]
+        upload = next(step for step in steps if step.get("name") == "Upload nextest plan")
+        self.assertEqual(upload["uses"], "actions/upload-artifact@v4")
+        self.assertEqual(upload["with"]["name"], "nextest-plan")
+        self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/nextest")
+        self.assertEqual(upload["with"].get("compression-level"), 0)
+
     def test_pr_nextest_connection_matches_the_runner_postgres_port(self) -> None:
         action = yaml.safe_load((REPO_ROOT / PR_NEXTEST_SETUP).read_text(encoding="utf-8"))
         setup = next(step["run"] for step in action["runs"]["steps"]

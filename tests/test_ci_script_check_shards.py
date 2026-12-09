@@ -255,6 +255,48 @@ class GiantDeadlineReporterRegistration(unittest.TestCase):
                 self.assertEqual(set(outcomes), {"ok"})
 
 
+RETIRED_WATCHDOG_SUITE = "tests/test_deploy_retired_relay_watchdog_6597.sh"
+SHELL_SUITES_CHECK = "Shell test suites (tests/*.sh)"
+
+
+def contracts_blocks(script: Path) -> dict[str, str]:
+    """Every contracts block body, keyed by title; nested `fi` lines stay in the body."""
+    blocks, title, body = {}, None, []
+    for line in script.read_text(encoding="utf-8").splitlines() + ["if run_check end"]:
+        if line.startswith("if run_check "):
+            if title is not None:
+                while body and body[-1].strip() in ("", "fi"):
+                    if body.pop().strip() == "fi":
+                        break
+                blocks[title] = "\n".join(body)
+            match = re.fullmatch(r'if run_check contracts "(.+)"; then', line)
+            title, body = (match.group(1) if match else None), []
+        elif title is not None:
+            body.append(line)
+    return blocks
+
+
+class RetiredRelayWatchdogRunsOnce(unittest.TestCase):
+    """#8464: the contracts shard must execute the retired watchdog suite exactly once."""
+
+    def test_contracts_blocks_execute_retired_watchdog_suite_once(self) -> None:
+        blocks = contracts_blocks(SCRIPT)
+        chosen = [body for title, body in blocks.items()
+                  if title == SHELL_SUITES_CHECK or RETIRED_WATCHDOG_SUITE in body]
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "bash.log"
+            stub = f'bash() {{ printf "%s\\n" "$1" >> "{log}"; }}\n'
+            for body in chosen:
+                done = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-euo", "pipefail", "-c", stub + body],
+                    cwd=REPO_ROOT, env=clean_env(PYTHON="true"), capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            runs = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        self.assertEqual(runs.count(RETIRED_WATCHDOG_SUITE), 1, runs)
+        self.assertIn(RETIRED_WATCHDOG_SUITE, blocks[SHELL_SUITES_CHECK].split("required_shell_suites=(", 1)[1].split(")", 1)[0])
+
+
 class ScriptChecksJudgeAggregation(unittest.TestCase):
     """Replay the workflow's judge step for Script checks against upstream shard results."""
 

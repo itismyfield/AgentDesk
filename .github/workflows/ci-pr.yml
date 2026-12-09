@@ -911,6 +911,7 @@ jobs:
           name: nextest-plan
           path: ${{ runner.temp }}/nextest
           if-no-files-found: error
+          compression-level: 0
           retention-days: 1
 
   # Lost tests against the comparison base fail unless scripts/ci/test-removal-justifications.txt names them.
@@ -1296,7 +1297,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py e5c8d05d30694ea63401a60914212bbb32632f5f427bf50f8a790764cb11cb1f
-          pin scripts/check-ci-runner-hardening.sh f3f77bc51d0f8e39f77fa6ba82405ea2f2fe4e2a87a5768fe5a49da32402888c
+          pin scripts/check-ci-runner-hardening.sh 35606568f094577360d0199c9d7a7228d5d75a21b9766b0fba86a040857fd683
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
