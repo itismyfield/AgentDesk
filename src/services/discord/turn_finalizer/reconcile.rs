@@ -105,6 +105,40 @@ async fn run_backstop_finalize(
     }
 }
 
+/// A proven-terminal turn whose native settlement stalled releases only its custody actor's lease.
+#[cfg(unix)]
+fn release_stalled(
+    shared: &Arc<SharedData>,
+    entry: &LedgerEntry,
+    turn_key: TurnKey,
+    provider: &ProviderKind,
+) {
+    let mut actors = entry
+        .native_inputs
+        .values()
+        .map(|input| input.actor.clone());
+    let Some(Some(actor)) = actors.next() else {
+        return;
+    };
+    if actors.any(|other| !other.is_some_and(|other| Arc::ptr_eq(&other, &actor)))
+        || !watcher_backstop_turn_is_terminal(shared, turn_key, provider, false)
+    {
+        return;
+    }
+    let (shared, provider) = (shared.clone(), provider.clone());
+    tokio::spawn(async move {
+        let release = operator_release::release_stalled_native;
+        let result = release(&shared, &provider, turn_key, &actor).await;
+        tracing::info!(
+            channel_id = turn_key.channel_id.get(),
+            user_msg_id = turn_key.user_msg_id,
+            result = ?result.map(|response| response["status"].clone()),
+            event = "native_stall_release",
+            "stalled native turn lease release"
+        );
+    });
+}
+
 /// Consume identity-guarded finalize misses without ever converting a stale
 /// terminal into channel-scoped release authority.
 ///
@@ -374,6 +408,7 @@ pub async fn reconcile(
                 tracing::warn!(channel_id = ledger_key.channel_id.get(), user_msg_id = ledger_key.user_msg_id,
                     generation = ledger_key.generation, attempts, reason = %TurnFinalizer::native_hold_reason(ledger_key),
                     event = "native_settlement_stalled", "native settlement stalled");
+                release_stalled(shared, entry, turn_key, &provider);
             }
             continue;
         }

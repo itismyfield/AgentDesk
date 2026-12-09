@@ -259,6 +259,40 @@ pub async fn identity_for_hold_bound(
     Ok(lease)
 }
 
+/// Releases the lease of a proven-terminal turn whose native settlement stalled, only while the
+/// mailbox still holds the exact actor its native custody registered for this episode.
+#[cfg(unix)]
+pub async fn release_stalled_native(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    key: TurnKey,
+    actor: &Arc<CancelToken>,
+) -> Result<serde_json::Value, LeaseError> {
+    let channel = key.channel_id;
+    let Some(lease) = active_lease(shared, provider, channel, None).await? else {
+        return Ok(serde_json::json!({"released": false, "status": "already_released"}));
+    };
+    if !Arc::ptr_eq(&lease.token, actor)
+        || lease.identity.user_message_id != key.user_msg_id
+        || !key.matches_episode_nonce(Some(&lease.identity.turn_nonce))
+    {
+        return Err("lease is not the stalled native custody actor".into());
+    }
+    let request = ReleaseRequest {
+        expected: lease.identity,
+        reason: "native_stall_release".into(),
+    };
+    release_on_actor(
+        shared,
+        provider,
+        channel,
+        request,
+        Some(&lease.mailbox),
+        None,
+    )
+    .await
+}
+
 #[cfg(unix)]
 pub async fn release_for_hold_bound(
     shared: &Arc<SharedData>,

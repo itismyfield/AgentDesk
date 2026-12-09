@@ -84,3 +84,25 @@ suffix=After
   --view "$scratch_dir/input-single-path/herdr-watcher-completion.view.mjs" \
   --out "$(mktemp -d)"
 ```
+
+## native settlement 정체 (#8691)
+
+`soft_stop_hook_summary`로 끝났지만 백그라운드 작업이 남은 Claude Herdr 턴은 watcher terminal이 native custody로 미뤄지고(`turn_finalizer/terminal_handler.rs:73–83`), native 정산이 오지 않으면 strict probe 두 번 뒤 native 재제안 세 번을 거쳐 `native_settlement_stalled`에서 deadline을 지운 채 lease를 계속 쥐었다(`turn_finalizer/reconcile.rs:395–413`). 다음 사람 입력은 `owned_busy.rs:48–56`의 `turn_completion_pending`으로 `QueueEligible`만 기다리므로 120초 보류와 #8430 상한까지 갔다.
+
+수리: 정체 지점에서 strict 재확인(`watcher_backstop_turn_is_terminal(.., false)`)이 여전히 Done이고, mailbox lease가 native custody에 등록된 바로 그 actor·message id·episode nonce일 때만 기존 operator release CAS(`operator_release.rs`의 `release_stalled_native` → `release_on_actor`)로 lease를 놓는다(`reconcile.rs:108–140`). inflight 행 정리와 `QueueEligible`은 operator release와 native control 정산 경로가 그대로 맡는다. 같은 nonce로 복원된 다른 actor(재시작 successor)는 놓지 않는다.
+
+| 진입점 | 모델 값 또는 전이 | 코드 |
+| --- | --- | --- |
+| watcher terminal의 native 유예 | `NativeDeferred`: `frame = Submitted`가 `TerminalAvailable`이 아님 | `terminal_handler.rs:73–83` |
+| strict probe와 재제안 소진 | `ProbeBackstop` → `KeepNativeCustody` (`deadline = NativeCustody`) | `reconcile.rs:330–413` |
+| 정체 lease 해제 | `NativeStallRelease` (`deadline = NativeReleased`), actor 일치 조건 | `reconcile.rs:108–140`, `operator_release.rs:262–286` |
+| 보류된 사람 입력 | `OwnerHoldsFront` → `OwnerDeliversFront` | `owned_busy.rs:48–56`, `owner_input.rs:313–330` |
+
+| cfg (`HerdrWatcherCompletion…`) | 이전/이후 | 실제 탈락 규칙 |
+| --- | --- | --- |
+| `NativeStallBefore.cfg` | 정체 lease 유지(현재 main) RED | `HeldEventuallyDelivered` |
+| `NativeStallAfter.cfg` | 같은 actor 해제 GREEN | 없음 |
+| `NativeStallSuccessor.cfg` | successor actor 경계 GREEN | 없음 |
+| `NativeStallIgnoreActor.cfg` | actor 확인을 뺀 뮤턴트 RED | `SuccessorKeepsLease` |
+
+기존 5 cfg를 포함한 9 cfg를 TLC 1.7.4 저장소 checker로 27.8초에 확인했다(9/9 기대 결과, exit 0). 정체 시나리오는 strict 재확인이 계속 Done인 사고 조건(화면 Idle, transcript 종료)만 다루며, strict 실패의 재연장 경로는 기존 cfg가 다룬다.
