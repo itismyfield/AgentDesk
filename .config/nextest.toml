@@ -54,10 +54,7 @@ filter = '''
     (binary_id(=adk-runtime) & (
         test(/^services::task_completion_v1::/) |
         test(=config::config_path::tests::config_file_paths_are_built_only_by_the_resolver)
-    )) |
-    (binary_id(=adk-discord) &
-        test(=services::discord::tmux::watcher_lifecycle::n4d2_boundary_tests::n4d2_dormant_census_counts_actual_production_callers)
-    )
+    ))
 ))
 '''
 test-group = "shared-fixture"

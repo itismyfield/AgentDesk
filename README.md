@@ -691,7 +691,6 @@ AgentDesk exposes 270 REST API endpoints. Key groups:
 | `/api/dispatches` | CRUD + cancel | Task assignment tracking |
 | `/api/queue` | Generate, dispatch-next, reorder, status, slots | Batch-phased work queuing |
 | `/api/sessions` | List, update, cleanup | Agent runtime sessions |
-| `/api/departments` | CRUD + ordering | Department management |
 | `/api/pipeline` | Stages, config, graphs, card history | Pipeline configuration |
 | `/api/settings` | Company + config/runtime subroutes | Platform configuration surfaces |
 | `/api/github` | Repo sync, dashboard views, issue actions | GitHub integration |

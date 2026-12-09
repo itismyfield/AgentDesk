@@ -434,29 +434,30 @@ pub(super) fn reduce(
     if unmatched_dequeue {
         return Err("native FIFO is missing its enqueue".into());
     }
-    let fingerprint = registrations_fingerprint(registrations)?;
-    Ok(Analysis {
-        evidence: results
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, result)| {
-                (!ambiguous[i] && barriers[i].is_none())
-                    .then_some(result)
-                    .flatten()
-                    .and_then(|evidence| terminal::seal(registered[i], evidence))
-            })
-            .collect(),
-        barriers: barriers
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, proof)| proof.filter(|_| registered[i].candidate))
-            .map(|mut proof| {
-                proof.through = through;
-                proof.registrations_fingerprint = fingerprint.clone();
-                proof
-            })
-            .collect(),
-    })
+    let evidence = results
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, result)| {
+            (!ambiguous[i] && barriers[i].is_none())
+                .then_some(result)
+                .flatten()
+                .and_then(|evidence| terminal::seal(registered[i], evidence))
+        })
+        .collect();
+    let mut barriers: Vec<_> = barriers
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, proof)| proof.filter(|_| registered[i].candidate))
+        .collect();
+    // Only a barrier carries the fingerprint, so an analysis without one hashes nothing.
+    if !barriers.is_empty() {
+        let fingerprint = registrations_fingerprint(registrations)?;
+        for proof in &mut barriers {
+            proof.through = through;
+            proof.registrations_fingerprint = fingerprint.clone();
+        }
+    }
+    Ok(Analysis { evidence, barriers })
 }
 
 fn settle_removed(

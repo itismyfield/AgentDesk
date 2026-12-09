@@ -96,6 +96,8 @@ class BodyProbeManifestTests(unittest.TestCase):
         import re
         source = (ROOT / "src/services/legacy_body_census/manifest.rs").read_text()
         expected = int(re.search(r"EXPECTED_PROBE_ROWS: usize = ([0-9]+);", source)[1])
+        snapshot = CENSUS.body_probe_snapshot(ROOT)
+        self.assertIsNone(snapshot["error"])
         manifest = json.loads((ROOT / "scripts/tui_o_body_probes.json").read_text())
         self.assertEqual(expected, len(manifest["probes"]))
 
