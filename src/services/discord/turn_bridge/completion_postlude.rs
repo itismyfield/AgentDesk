@@ -923,14 +923,14 @@ pub(super) async fn run_completion_postlude(
         // #2838 (relay-stability P0-1): detect the missing-answer vector
         // (root causes #1b / #4). We are about to clear inflight (not
         // preserving, no delegated owner). If a non-empty full_response was
-        // never committed to Discord on a NORMAL turn — excluding the
-        // intentional cancelled / prompt-too-long paths, which deliver a
-        // [Stopped]/notice via status_panel_terminal_committed rather than
-        // terminal_delivery_committed — the generated answer is being
+        // never committed on a normal turn — excluding intentional non-body
+        // paths that settle via status_panel_terminal_committed (cancelled,
+        // prompt-too-long, retired legacy TUI long body) — the answer is
         // destroyed with no retry. Each increment is a leaked answer.
         if !cancelled
             && !is_prompt_too_long
             && !terminal_delivery_committed
+            && !status_panel_terminal_committed
             && !inflight_state.full_response.trim().is_empty()
         {
             crate::services::observability::metrics::record_relay_uncommitted_inflight_cleared(

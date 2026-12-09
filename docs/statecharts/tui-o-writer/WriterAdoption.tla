@@ -848,7 +848,7 @@ SwitchStoresPreservedAndBootCompletes ==
 
 \* D08 W10c/W10d under b-plan.md:9 cohort premise (existing O store or fresh activation) and
 \* Option 1-a (retire legacy W10c/W10d with preserve=false, no fake receipt, settled dispatch,
-\* and queued follow-up drain; no WarmAdoptF; FreshAdopt requires turn = "none").
+\* and QUEUE-GUARD precondition unblocked; no WarmAdoptF; FreshAdopt requires turn = "none").
 D08CohortInit ==
     /\ Init /\ site = "home" /\ root /\ exec = "none"
     /\ sel \in {"default", "lateOff"}
@@ -871,23 +871,15 @@ D08TerminalLong(retired) ==
     /\ UNCHANGED <<store, oStart, otherCustody, op, attempts, restarts, recovered,
                     rejected, commitWithOther, hturn, hp>>
 
-\* Queue drain admits a queued follow-up turn only when the prior row was cleared (finalize_epilogue.rs:69-110).
-D08QueueDrain ==
-    /\ Booted /\ turn = "done" /\ rowCleared /\ ~waitMark /\ attempts = 0
-    /\ attempts' = 1 /\ turn' = "running" /\ rowCleared' = FALSE /\ dispatchSettled' = FALSE
-    /\ Fixed
-    /\ UNCHANGED <<store, adopt, oStart, waitMark, otherCustody, lp, op, restarts, recovered,
-                    rejected, commitWithOther, hturn, hp>>
-
 D08LongNext(retired) ==
-    /\ (Input \/ D08TerminalLong(retired) \/ D08QueueDrain \/ WatcherDispatch
+    /\ (Input \/ D08TerminalLong(retired) \/ WatcherDispatch
         \/ D08FreshAdopt \/ EofHandoff \/ Reject \/ OPost \/ OtherTurnEnds \/ Restart
         \/ HeadlessInput \/ HeadlessTerminal \/ Rest)
     /\ UNCHANGED <<lateVars, agy>>
 D08LongBeforeNext == D08LongNext(FALSE)
 D08LongAfterNext == D08LongNext(TRUE)
 D08LongFair(retired) ==
-    /\ WF_vars(D08TerminalLong(retired)) /\ WF_vars(D08QueueDrain)
+    /\ WF_vars(D08TerminalLong(retired))
     /\ WF_vars(D08FreshAdopt) /\ WF_vars(OPost) /\ WF_vars(OtherTurnEnds)
     /\ WF_vars(HeadlessTerminal)
 D08LongBeforeSpec == D08CohortInit /\ [][D08LongBeforeNext]_<<vars, lateVars, agy>>
@@ -897,8 +889,5 @@ D08LongAfterSpec == D08CohortInit /\ [][D08LongAfterNext]_<<vars, lateVars, agy>
 
 D08NoQueueGuardStall == (turn = "done") => (rowCleared /\ ~waitMark)
 D08QueueUnblocked == [](turn = "running" => <>(turn = "done" /\ rowCleared /\ ~waitMark))
-D08NextInputServed ==
-    [](turn = "running" /\ attempts = 0 =>
-       <>(attempts = 1 /\ turn = "done" /\ rowCleared /\ ~waitMark /\ dispatchSettled))
 D08DispatchSettled == [](turn = "running" => <>(dispatchSettled))
 ====

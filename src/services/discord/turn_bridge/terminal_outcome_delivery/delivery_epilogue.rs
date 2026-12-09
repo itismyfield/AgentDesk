@@ -181,6 +181,25 @@ pub(super) async fn handle_delivery_epilogue(
                     response_sent_offset,
                 },
             );
+        } else if legacy_body_retired {
+            if !cancelled && !waiting && ordinary && !ctx.already_receipted
+                && !preserve_inflight_for_cleanup_retry && inflight_state.scheduled.may_settle()
+                && !super::super::should_suppress_headless_delivery_for_cancel(Some(ctx.cancel_token))
+            {
+                let outcome = match crate::services::scheduled_messages::turn_completion::classify(
+                    &full_response, ctx.transcript_terminal_error, ctx.provider_failure,
+                ) {
+                    Some(outcome) if outcome.failure_reason().is_some() => outcome,
+                    _ => crate::services::scheduled_messages::turn_completion::ScheduledTurnOutcome::EmptyResponse,
+                };
+                inflight_state.scheduled.set_outcome(Some(outcome));
+                crate::services::discord::scheduled_turn::settle(pool, inflight_state, Some(outcome)).await;
+            }
+            crate::services::observability::emit_relay_delivery(
+                provider.as_str(), channel_id.get(), dispatch_id.as_deref(), adk_session_key.as_deref(),
+                Some(turn_id.as_str()), optional_durable_current_msg_id_from_detached(current_msg_id),
+                "turn_bridge", "retired_tui_long_body", None, None, false, Some("legacy W10c/W10d retired"),
+            );
         }
         if delivery_settled {
             let placeholder = legacy_body_retired
