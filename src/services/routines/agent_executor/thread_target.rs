@@ -145,7 +145,7 @@ pub(super) async fn create(
         create_routine_thread(bot_http, provider_name, agent_id, parent_channel_id, &title).await?;
     let thread_id_string = thread_id.get().to_string();
     let saved = store
-        .update_run_discord_thread_id(&claimed.run_id, &thread_id_string)
+        .update_run_discord_thread_id(&claimed.run_id, &thread_id_string, agent_id)
         .await;
     if !matches!(saved, Ok(true)) {
         let message = format!("routine discord thread {thread_id} not saved: {saved:?}");

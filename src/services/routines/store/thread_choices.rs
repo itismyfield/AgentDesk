@@ -40,10 +40,12 @@ impl RoutineStore {
     }
 
     /// A late start can replace its own thread after PATCH, but cannot give it to the new choice.
+    /// A thread made by another agent, such as a fallback, pins only the run.
     pub async fn update_run_discord_thread_id(
         &self,
         run_id: &str,
         thread_id: &str,
+        agent_id: &str,
     ) -> Result<bool> {
         let thread = thread_id.trim();
         if thread.is_empty() {
@@ -61,7 +63,7 @@ impl RoutineStore {
              ), routine AS (
                 UPDATE routines r SET discord_thread_id = $2, updated_at = NOW()
                 FROM pinned WHERE r.id = pinned.routine_id AND r.in_flight_run_id = $1
-                  AND r.status <> 'detached'
+                  AND r.status <> 'detached' AND r.agent_id IS NOT DISTINCT FROM $3::text
                   AND (pinned.run_spec IS NULL OR (
                       r.agent_id IS NOT DISTINCT FROM pinned.run_spec ->> 'agent_id'
                       AND r.provider IS NOT DISTINCT FROM pinned.run_spec ->> 'provider'))
@@ -69,6 +71,7 @@ impl RoutineStore {
         )
         .bind(run_id)
         .bind(thread)
+        .bind(agent_id)
         .fetch_one(&*self.pool)
         .await
         .map_err(|error| anyhow!("save routine run {run_id} thread: {error}"))
