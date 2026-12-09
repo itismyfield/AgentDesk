@@ -2,8 +2,7 @@
 //!
 //! Introduced by #1070. Complements the heavier SQL-backed event path already
 //! in `observability::mod` by providing a lock-light ring buffer suitable for
-//! very cheap hot-path writes and quick inspection via
-//! `/api/analytics/observability`.
+//! very cheap hot-path writes and in-process inspection via `recent`.
 //!
 //! The buffer is bounded (`MAX_EVENTS`) — the oldest event is dropped when full.
 //! A background task (spawned by `ensure_flusher`) flushes new events to

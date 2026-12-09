@@ -159,16 +159,19 @@ impl NativePrepared {
         });
     }
 
+    fn control_settlement(&self) -> Result<Option<(super::Settlement, Intent)>, String> {
+        self.history
+            .try_native_control_settlement(&self.namespace, &self.ticket.key, |ticket| {
+                self.check_bound_ticket(ticket)
+            })
+    }
+
     async fn settle_control(
         &self,
         shared: &Arc<SharedData>,
         history: &Registry,
     ) -> Result<Option<bool>, String> {
-        let Some((settlement, intent)) =
-            history.try_native_control_settlement(&self.namespace, &self.ticket.key, |ticket| {
-                self.check_bound_ticket(ticket)
-            })?
-        else {
+        let Some((settlement, intent)) = self.control_settlement()? else {
             return Ok(None);
         };
         let ticket = settlement.ticket;
@@ -244,6 +247,13 @@ impl NativePrepared {
                 wake = false;
             }
         }
+        if wake {
+            wake = !shared
+                .mailbox(self.key.channel_id)
+                .has_active_turn()
+                .await
+                .unwrap_or(true);
+        }
         publish_hold_bound_notice(&intent.namespace, outcome)?;
         history.try_ack_native_cleanup(&self.namespace, &ticket, outcome)?;
         let record = history.try_native_boot_record(&self.namespace, &ticket)?;
@@ -283,18 +293,37 @@ pub async fn reconcile(entry: &mut LedgerEntry, shared: &Arc<SharedData>) {
     if entry.completion_admission.native_input != Some(false) || entry.native_inputs.is_empty() {
         return;
     }
-    let mut wake = true;
-    for input in entry.native_inputs.values() {
-        match input.settle_control(shared, &input.history).await {
-            Ok(Some(allowed)) => wake &= allowed,
+    let wake = match &entry.native_control {
+        Some(task) if !task.is_finished() => return,
+        Some(_) => match entry
+            .native_control
+            .take()
+            .expect("native control task")
+            .await
+        {
+            Ok(Some(wake)) => wake,
             Ok(None) => return,
-            Err(error) if Registry::is_native_control_busy(&error) => return,
             Err(error) => {
-                tracing::warn!(%error, "native control debt retained");
+                tracing::warn!(%error, "native control task failed; durable work retained");
                 return;
             }
+        },
+        None => {
+            if !entry
+                .native_inputs
+                .values()
+                .any(|input| matches!(input.control_settlement(), Ok(Some(_))))
+            {
+                return;
+            }
+            let shared = shared.clone();
+            let inputs: Vec<_> = entry.native_inputs.values().cloned().collect();
+            entry.native_control = Some(tokio::spawn(async move {
+                settle_controls(&shared, &inputs).await
+            }));
+            return;
         }
-    }
+    };
     entry.completion_admission.native_input = Some(true);
     entry.completion_admission.note_mailbox_released();
     entry.phase = Phase::Finalized;
@@ -304,4 +333,20 @@ pub async fn reconcile(entry: &mut LedgerEntry, shared: &Arc<SharedData>) {
     } else {
         entry.completion_admission.queue_eligible_published = true;
     }
+}
+
+async fn settle_controls(shared: &Arc<SharedData>, inputs: &[NativePrepared]) -> Option<bool> {
+    let mut wake = true;
+    for input in inputs {
+        match input.settle_control(shared, &input.history).await {
+            Ok(Some(allowed)) => wake &= allowed,
+            Ok(None) => return None,
+            Err(error) if Registry::is_native_control_busy(&error) => return None,
+            Err(error) => {
+                tracing::warn!(%error, "native control debt retained");
+                return None;
+            }
+        }
+    }
+    Some(wake)
 }
