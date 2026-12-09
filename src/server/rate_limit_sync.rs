@@ -160,15 +160,14 @@ async fn sync_antigravity_rate_limits_loop(pg_pool: &PgPool) {
     let mut warned_of_failure = false;
     loop {
         interval.tick().await;
-        // Hosts without an Antigravity agent never spawn `agy` (it writes into the instance HOME).
-        if !crate::config::runtime_config_optional().is_some_and(|c| config_uses_antigravity(&c)) {
-            continue;
-        }
-        let result = async {
+        let Some(result) = antigravity_usage_tick(|| async {
             let command = tokio::task::spawn_blocking(antigravity_usage_command).await??;
             fetch_antigravity_usage(command, ANTIGRAVITY_USAGE_TIMEOUT).await
-        }
-        .await;
+        })
+        .await
+        else {
+            continue;
+        };
         match cache_antigravity_usage(pg_pool, result).await {
             Ok(()) => warned_of_failure = false,
             Err(error) if !warned_of_failure => {
@@ -178,6 +177,22 @@ async fn sync_antigravity_rate_limits_loop(pg_pool: &PgPool) {
             Err(_) => {}
         }
     }
+}
+
+/// One collection pass; hosts without an Antigravity agent never spawn `agy` (it writes into HOME).
+async fn antigravity_usage_tick<F: std::future::Future<Output = anyhow::Result<Buckets>>>(
+    fetch: impl FnOnce() -> F,
+) -> Option<anyhow::Result<Buckets>> {
+    if !antigravity_usage_enabled() {
+        return None;
+    }
+    Some(fetch().await)
+}
+
+/// Both agent sources count: agentdesk.yaml `agents` and org.yaml agents/channel bindings.
+fn antigravity_usage_enabled() -> bool {
+    crate::config::runtime_config_optional().is_some_and(|c| config_uses_antigravity(&c))
+        || crate::services::discord::org_schema::org_binds_provider(&ProviderKind::Antigravity)
 }
 
 /// True when an agent's default provider or a channel binding resolves to Antigravity.
@@ -488,6 +503,59 @@ mod tests {
         assert!(uses(
             "[{id: a, name: A, provider: claude, channels: {antigravity: '2'}}]"
         ));
+    }
+
+    fn claude_only_host() -> crate::config::snapshot_reader_support::Fixture {
+        let fixture = crate::config::snapshot_reader_support::Fixture::new();
+        fixture.write("agents: [{id: a, name: A, provider: claude, channels: {claude: '1'}}]");
+        fixture
+    }
+
+    fn agy_usage_spawns() -> usize {
+        let spawns = std::sync::atomic::AtomicUsize::new(0);
+        let tick = super::antigravity_usage_tick(|| async {
+            spawns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Vec::new())
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        runtime.unwrap().block_on(tick);
+        spawns.into_inner()
+    }
+
+    #[test]
+    fn org_yaml_antigravity_agent_enables_agy_usage() {
+        crate::config::snapshot_reader_support::isolated(|| {
+            let host = claude_only_host();
+            let org = host.root().join("config/org.yaml");
+            let agent = "agents: {ag: {display_name: AG, provider: antigravity}}";
+            std::fs::write(
+                &org,
+                format!("version: 1\n{agent}\nchannels: {{by_id: {{'2': {{agent: ag}}}}}}\n"),
+            )
+            .unwrap();
+            assert_eq!(agy_usage_spawns(), 1);
+            let binding = "channels: {by_name: {mappings: {lab: {agent: ag, provider: agy}}}}";
+            std::fs::write(
+                &org,
+                format!("version: 1\nagents: {{ag: {{display_name: AG}}}}\n{binding}\n"),
+            )
+            .unwrap();
+            assert_eq!(agy_usage_spawns(), 1);
+        });
+    }
+
+    #[test]
+    fn claude_codex_only_host_never_spawns_agy() {
+        crate::config::snapshot_reader_support::isolated(|| {
+            let host = claude_only_host();
+            let org = host.root().join("config/org.yaml");
+            std::fs::write(
+                &org,
+                "version: 1\nagents: {cx: {display_name: CX, provider: codex}}\n",
+            )
+            .unwrap();
+            assert_eq!(agy_usage_spawns(), 0);
+        });
     }
 
     #[tokio::test]
