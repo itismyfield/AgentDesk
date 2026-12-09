@@ -558,7 +558,7 @@ unless script_check_commands == ["./scripts/ci-script-checks.sh"]
   exit 1
 end
 
-# #5308: the external step runs the writer-wiring checker, its unittest, and
+# #5308: the external step runs the writer-wiring checker and its unittest.
 writer_wiring_steps = Array(script_checks_job["steps"]).select do |step|
   step.is_a?(Hash) && step["name"] == "Protect writer gate aggregate wiring (#5308)"
 end
@@ -583,7 +583,6 @@ end
 expected_writer_wiring_commands = [
   "python3 scripts/check_writer_gate_ci_wiring.py",
   "python3 -m unittest tests.test_writer_gate_ci_wiring",
-  "scripts/check-ci-runner-hardening.sh",
 ]
 unless writer_wiring_commands == expected_writer_wiring_commands
   warn "#{path}: writer gate aggregate wiring step must retain the exact external protection command list"

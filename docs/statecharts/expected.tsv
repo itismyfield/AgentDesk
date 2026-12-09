@@ -854,6 +854,7 @@ input-single-path/HumanHoldBoundTargetRowPane.cfg	HumanHoldBound	-	-
 input-single-path/HumanHoldBoundTargetRunLive.cfg	HumanHoldBound	-	-
 input-single-path/HumanHoldBoundTargetRunning.cfg	HumanHoldBound	-	-
 input-single-path/I7651RestartAfter.cfg	I7651Restart	-	-
+input-single-path/I7651RestartBeforeD22.cfg	I7651Restart	NoProbeBodyReattach	-
 input-single-path/I7651RestartBlindRetry.cfg	I7651Restart	ClosedNoticeWasDelivered,NoticeAtMostOnce	-
 input-single-path/I7651RestartDecisive.cfg	I7651Restart	-	-
 input-single-path/I7651RestartDeleteOnly.cfg	I7651Restart	ClosedNoticeWasDelivered	-
@@ -1759,6 +1760,8 @@ session-activity/ActivityPhysicalRace.cfg	SessionActivity	NoEscUnlessGenerationO
 session-activity/ActivityPhysicalRaceCurrent.cfg	SessionActivity	NoEscUnlessGenerationOrForegroundTool	-
 session-activity/ActivityProposed.cfg	SessionActivity	-	-
 session-activity/ActivityRestart.cfg	SessionActivity	-	-
+session-activity/ActivityRowlessRepairAfter.cfg	SessionActivity	-	-
+session-activity/ActivityRowlessRepairBefore.cfg	SessionActivity	NoRowlessPaneApproval	EventuallyDeferRowlessRepair
 session-activity/ActivityStopWitness.cfg	SessionActivity	NeverEscape	-
 session-activity/ActivitySubmitted.cfg	SessionActivity	-	-
 session-activity/ActivityToolPair.cfg	SessionActivity	-	-

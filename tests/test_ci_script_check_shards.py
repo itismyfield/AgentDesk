@@ -115,6 +115,22 @@ class ScriptCheckShardOwnership(unittest.TestCase):
     def test_every_check_is_owned_by_a_shard_that_a_main_job_runs(self) -> None:
         self.assert_shards_cover_every_check_once(MAIN_WORKFLOW)
 
+    def test_pr_script_checks_run_runner_hardening_once_in_guards(self) -> None:
+        invocation = re.compile(
+            r"^[ \t]*(?:bash[ \t]+)?(?:\./)?scripts/check-ci-runner-hardening\.sh(?=[ \t]|$)",
+            re.MULTILINE,
+        )
+        jobs = load_jobs()
+        explicit = sum(
+            len(invocation.findall(step.get("run", "")))
+            for job_id in SHARD_JOBS
+            for step in jobs[job_id]["steps"]
+        )
+        aggregate = len(invocation.findall(SCRIPT.read_text(encoding="utf-8")))
+        self.assertEqual(explicit + aggregate, 1, f"{explicit} explicit, {aggregate} in aggregate")
+        guards = check_block(SCRIPT, "guards", "CI runner hardening guard")
+        self.assertEqual(len(invocation.findall(guards)), 1)
+
     def assert_shards_cover_every_check_once(self, workflow: Path) -> None:
         shards = workflow_shards(load_jobs(workflow))
         self.assertEqual(shards, SHARD_JOBS)
@@ -210,9 +226,9 @@ GIANT_DEADLINE_CHECK = "Giant deadline warning reporter contract"
 GIANT_DEADLINE_ACS = [f"c1_{number:02d}" for number in range(1, 14)]
 
 
-def check_block(script: Path, title: str) -> str:
+def check_block(script: Path, shard: str, title: str) -> str:
     lines = script.read_text(encoding="utf-8").splitlines()
-    start = lines.index(f'if run_check contracts "{title}"; then') + 1
+    start = lines.index(f'if run_check {shard} "{title}"; then') + 1
     return "\n".join(lines[start:lines.index("fi", start)])
 
 
@@ -224,7 +240,7 @@ class GiantDeadlineReporterRegistration(unittest.TestCase):
 
     def test_registered_block_runs_every_acceptance_test_unskipped(self) -> None:
         done = subprocess.run(
-            ["bash", "--noprofile", "--norc", "-euo", "pipefail", "-c", check_block(SCRIPT, GIANT_DEADLINE_CHECK)],
+            ["bash", "--noprofile", "--norc", "-euo", "pipefail", "-c", check_block(SCRIPT, "contracts", GIANT_DEADLINE_CHECK)],
             cwd=REPO_ROOT, env=clean_env(PYTHON=sys.executable), capture_output=True, text=True, timeout=300,
         )
         output = done.stdout + done.stderr
