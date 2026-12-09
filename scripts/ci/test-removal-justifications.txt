@@ -1976,6 +1976,7 @@ adk-runtime services::claude::session_handoff::tests::an_unobserved_earlier_exec
 adk-runtime services::claude::session_handoff::tests::only_an_applied_run_is_a_sent_exit | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::claude::session_handoff::tests::only_the_own_resumed_start_of_an_execution_counts | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::claude::simple_timeout_2387_tests::timeout_drain_prefers_late_result_when_child_pid_snapshot_is_none | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+adk-runtime services::claude::tui_session_launch::herdr_env_tests::herdr_launch_child_loses_the_herdr_pane_env_while_tmux_keeps_its_launch_env | removed | renamed to herdr_launch_child_keeps_pane_identity_while_tmux_keeps_its_launch_env: the Herdr provider now keeps HERDR_ENV and HERDR_PANE_ID so it reports to its own pane (#8897)
 adk-runtime services::claude::tui_session_launch::herdr_off_tests::claude_launch_entry_stays_on_tmux_and_starts_no_herdr_preparation | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::claude::tui_session_launch::prepared::tests::forced_fresh_reports_substitution | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::claude_tui::input::tests::mcp_auth_cold_boot_welcome_is_not_ready_but_normal_composer_is | removed | #8081 stops MCP auth banners from vetoing prompt readiness; a dropped submit is settled by its own receipt window. mcp_banner_does_not_block_prompt_submission covers the new contract.
@@ -2241,6 +2242,7 @@ adk-runtime services::provider_auth::tests::parse_env_assignment_key_rejects_com
 adk-runtime services::provider_auth::tests::qwen_settings_credential_source_reads_env_block_and_model_providers | removed | #8466 C: The Qwen credential reader is retired
 adk-runtime services::provider_auth_profile::tests::opencode_empty_home_creates_xdg_children_only | removed | opencode provider retired (#8466 C): the OpenCode XDG profile home layout was deleted
 adk-runtime services::session_backend::terminal_usage::tests::extract_turn_analytics_adopts_qwen_terminal_usage | removed | #8466 C: The Qwen wrapper is retired. The watcher still covers nested terminal usage
+adk-runtime services::session_host::herdr::pane_probe::tests::probe_refuses_a_provider_that_sees_herdr_pane_variables | removed | renamed to pane_checks_allow_identity_and_reject_other_herdr_variables: the probe now admits the pane identity keys and still refuses every other Herdr variable (#8897)
 adk-runtime services::stream_json_cli::codec::tests::grok_messages_codec_emits_init_and_done | removed | #8466 C: The Grok wire codec is retired
 adk-runtime services::stream_json_cli::codec::tests::grok_messages_codec_preserves_terminal_error | removed | #8466 C: The Grok wire codec is retired
 adk-runtime services::stream_json_cli::codec::tests::grok_messages_codec_rejects_clean_eof_after_init | removed | #8466 C: The Grok wire codec is retired
