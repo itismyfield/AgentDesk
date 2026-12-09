@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
+use crate::services::discord::gateway::ClassifiedOutboundPostError;
 use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::discord::shared_state::health_ports::ChannelRuntimeLookup;
 use crate::services::discord::{
@@ -474,11 +475,23 @@ pub(super) async fn resume_with_gateway(
         Err(IdentityError::UnselectedTui) if tui => false,
         _ => return Ok(false),
     };
-    // A TUI answer is never recovered here, but its empty-response guidance still goes out.
+    // An empty TUI snapshot gets guidance only when its captured source has no answer either.
     if tui
         && snapshot.delivery_body.is_none()
         && snapshot.full_response.trim().is_empty()
         && let Some(notice) = snapshot.empty_recovery_notice.clone()
+        && rowless_receipt::recover_empty_body(rowless_receipt::ReceiptDecisionInput {
+            provider: &provider,
+            channel_id: channel,
+            current_msg_id: MessageId::new(snapshot.old_anchor),
+            watcher_owner_channel_id: owner_channel,
+            entry_was_rowless: true,
+            codex_tui_terminal_range: snapshot.admitted.as_ref(),
+            tmux_last_offset: snapshot.tmux_last_offset,
+            inflight_state: &snapshot.local,
+            full_response: &snapshot.full_response,
+        })
+        .is_ok_and(|answer| answer.trim().is_empty())
     {
         (snapshot.delivery_body, snapshot.notice) = (Some(notice), true);
     }
@@ -555,6 +568,7 @@ pub(super) async fn resume_with_gateway(
         })
     };
     let mut held_lease = None;
+    let mut notice_refused = false;
     if !retire_tui_body
         && !o_owns_body
         && snapshot.delivery_receipts.len() != chunks.len()
@@ -586,14 +600,35 @@ pub(super) async fn resume_with_gateway(
             let census = BodySource::from_state(&snapshot.local);
             let (snap, chunks) = (&mut *snapshot, &chunks);
             let post = move || async move {
-                for chunk in chunks.iter().skip(snap.delivery_receipts.len()) {
-                    let id = BodySource::inherited()
-                        .observe(
-                            BodySite::BridgeForeignTerminal,
-                            BodyOffer::Recovered,
-                            TurnGateway::send_message(gateway, channel, chunk),
-                        )
-                        .await?;
+                for (index, chunk) in chunks.iter().enumerate().skip(snap.delivery_receipts.len()) {
+                    let id = if tui_notice {
+                        let nonce = notice_nonce(snap, index);
+                        match BodySource::inherited()
+                            .observe(
+                                BodySite::BridgeForeignTerminal,
+                                BodyOffer::NonBody,
+                                gateway.send_notice_with_nonce(channel, chunk, &nonce),
+                            )
+                            .await
+                        {
+                            Ok(id) => id,
+                            Err(ClassifiedOutboundPostError::Transient(error)) => {
+                                return Err(error);
+                            }
+                            Err(ClassifiedOutboundPostError::Permanent(error)) => {
+                                tracing::warn!(channel = channel.get(), %error, "terminal guidance refused");
+                                return Ok(true);
+                            }
+                        }
+                    } else {
+                        BodySource::inherited()
+                            .observe(
+                                BodySite::BridgeForeignTerminal,
+                                BodyOffer::Recovered,
+                                TurnGateway::send_message(gateway, channel, chunk),
+                            )
+                            .await?
+                    };
                     if super::super::headless_delivery::is_synthetic_headless_message_id(id) {
                         return Err("terminal POST returned no real Discord receipt".into());
                     }
@@ -601,7 +636,7 @@ pub(super) async fn resume_with_gateway(
                     let value = serde_json::to_value(&*snap).map_err(|e| e.to_string())?;
                     checkpoint.persist(&value)?;
                 }
-                Ok::<(), String>(())
+                Ok::<bool, String>(false)
             };
             let site = BodySite::BridgeForeignTerminal;
             match census
@@ -613,7 +648,7 @@ pub(super) async fn resume_with_gateway(
                 )
                 .await
             {
-                Ok(BodySend::Sent(posted)) => posted?,
+                Ok(BodySend::Sent(posted)) => notice_refused = posted?,
                 Ok(BodySend::OwnedByO) => o_owns_body = true,
                 Err(_) => return Ok(false),
             }
@@ -628,10 +663,12 @@ pub(super) async fn resume_with_gateway(
         )
         .await;
     }
-    // A partial ACK is no proof for the whole source: archive the record instead of deleting it.
-    snapshot.archive_on_settle = retire_tui_body
-        && !snapshot.delivery_receipts.is_empty()
-        && snapshot.delivery_receipts.len() < chunks.len();
+    // A partial ACK is no proof for the whole source, and a refused notice never retries:
+    // archive either record instead of deleting it or holding the channel.
+    snapshot.archive_on_settle = notice_refused
+        || retire_tui_body
+            && !snapshot.delivery_receipts.is_empty()
+            && snapshot.delivery_receipts.len() < chunks.len();
     if !o_owns_body
         && !tui_notice
         && snapshot.delivery_receipts.len() == chunks.len()
@@ -704,6 +741,19 @@ pub(super) async fn resume_with_gateway(
         status
             .is_some_and(|status| matches!(status.as_str(), "completed" | "failed" | "cancelled")),
     )
+}
+
+/// The same custody chunk always carries the same Discord nonce across restarts.
+fn notice_nonce(snapshot: &RetrySnapshot, index: usize) -> String {
+    use sha2::{Digest, Sha256};
+    let key = format!(
+        "{}:{}:{}:{index}",
+        snapshot.channel_id,
+        snapshot.old_anchor,
+        snapshot.local.turn_nonce.as_deref().unwrap_or_default()
+    );
+    let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
+    format!("adkft{}", &digest[..20])
 }
 
 /// Render the existing cancellation/restart terminal body independently of its

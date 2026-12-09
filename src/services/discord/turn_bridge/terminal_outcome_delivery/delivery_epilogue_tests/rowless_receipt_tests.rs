@@ -471,11 +471,9 @@ async fn retired_tui_custody_archives_partial_ack_without_full_receipt() {
     }
 }
 
-/// Context-overflow guidance parked at a foreign anchor still reaches a TUI channel.
-#[tokio::test]
-async fn foreign_anchor_tui_prompt_too_long_guidance_is_posted() {
-    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 1);
+/// Parks context-overflow guidance for a TUI turn at a foreign anchor.
+async fn park_tui_guidance(behaviour: ReplaceBehaviour) -> TerminalDeliveryDriver {
+    let driver = TerminalDeliveryDriver::new(behaviour, 1);
     let (mut ctx, state, _) = receipt_parts(&driver, ProviderKind::Codex);
     let held = bridge_delivery_lease_for_inflight(
         &driver.shared,
@@ -497,6 +495,14 @@ async fn foreign_anchor_tui_prompt_too_long_guidance_is_posted() {
     ));
     run_postlude(&driver, output, false, false).await;
     drop(held);
+    driver
+}
+
+/// Context-overflow guidance parked at a foreign anchor still reaches a TUI channel.
+#[tokio::test]
+async fn foreign_anchor_tui_prompt_too_long_guidance_is_posted() {
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let driver = park_tui_guidance(ReplaceBehaviour::Edited).await;
     assert_eq!(drain_custody(&driver).await.unwrap(), 1);
     assert_eq!(
         driver.completed_publications(),
@@ -513,6 +519,67 @@ async fn foreign_anchor_tui_prompt_too_long_guidance_is_posted() {
         driver.observations()
     );
     assert!(custody_records(&driver).is_empty());
+}
+
+/// A restart that lost the POST response replays the guidance under the same Discord nonce.
+#[tokio::test]
+async fn foreign_anchor_tui_guidance_replay_reuses_its_nonce() {
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let driver = park_tui_guidance(ReplaceBehaviour::Edited).await;
+    let crashed = crate::services::discord::terminal_delivery_custody::drain_for_test(
+        |payload, checkpoint| {
+            let (shared, gateway) = (driver.shared.clone(), driver.gateway.clone());
+            async move {
+                let mut posted = payload.clone();
+                let _ = super::super::foreign_terminal_handoff::resume_payload_with_gateway(
+                    &shared,
+                    gateway.as_ref(),
+                    &mut posted,
+                    &checkpoint,
+                )
+                .await;
+                // The process died before the message id reached the record.
+                (
+                    payload,
+                    Err("crashed before the ACK was recorded".to_string()),
+                )
+            }
+        },
+    )
+    .await;
+    assert!(crashed.is_err());
+    assert_eq!(custody_records(&driver).len(), 1);
+    assert_eq!(drain_custody(&driver).await.unwrap(), 1);
+    let nonces = driver.notice_nonces.lock().unwrap().clone();
+    assert_eq!(nonces.len(), 2, "{nonces:?}");
+    assert!(
+        nonces[0].starts_with("adkft") && nonces[0].len() <= 25,
+        "{nonces:?}"
+    );
+    assert_eq!(
+        nonces[0], nonces[1],
+        "Discord dedupes the replay only by its nonce"
+    );
+}
+
+/// A notice Discord permanently refuses settles; its record is archived and frees the channel.
+#[tokio::test]
+async fn foreign_anchor_tui_guidance_refused_settles_without_holding_channel() {
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let driver = park_tui_guidance(ReplaceBehaviour::ForbiddenNotice).await;
+    assert_eq!(drain_custody(&driver).await.unwrap(), 1);
+    assert_eq!(driver.completed_publications(), 0);
+    assert!(custody_records(&driver).is_empty());
+    assert_eq!(
+        crate::services::discord::terminal_delivery_custody::retains_channel(DRIVER_CHANNEL_ID),
+        Ok(false),
+        "the next input and host start must not wait on a refused notice"
+    );
+    let archive = driver
+        ._temp
+        .path()
+        .join("runtime/discord_terminal_delivery_custody/archived");
+    assert_eq!(std::fs::read_dir(archive).unwrap().count(), 1);
 }
 
 fn assert_no_completed_signal(

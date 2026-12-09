@@ -1,5 +1,8 @@
 use super::*;
-use crate::services::discord::{formatting::ReplaceLongMessageOutcome, gateway::GatewayFuture};
+use crate::services::discord::{
+    formatting::ReplaceLongMessageOutcome,
+    gateway::{ClassifiedOutboundPostError, GatewayFuture},
+};
 use crate::services::tui_o::channel_policy::SinkOp;
 use std::{
     future::Future,
@@ -121,6 +124,8 @@ pub enum ReplaceBehaviour {
     Failed,
     FailedPost,
     FailSecondPostOnce,
+    /// Discord permanently refuses every notice POST (e.g. missing permissions).
+    ForbiddenNotice,
     /// Unwinds inside the production publish call to exercise rollback on drop.
     PanicMidPublish,
 }
@@ -161,6 +166,7 @@ pub struct DriverGateway {
     pub yields_per_call: usize,
     /// When set, each send, edit or replace is checked against the watched adoption on entry.
     pub check: Arc<std::sync::OnceLock<crate::services::tui_o::channel_policy::BodyCheck>>,
+    pub notice_nonces: Arc<Mutex<Vec<String>>>,
 }
 
 impl DriverGateway {
@@ -197,16 +203,18 @@ impl TurnGateway for DriverGateway {
         #[cfg(unix)]
         let census = self.published_census.clone();
         let body = _content.to_owned();
-        let failed = self.replace == ReplaceBehaviour::FailedPost
-            || (self.replace == ReplaceBehaviour::FailSecondPostOnce
-                && self
-                    .observations
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter(|o| o.call == DriverCall::Send)
-                    .count()
-                    == 2);
+        let failed = matches!(
+            self.replace,
+            ReplaceBehaviour::FailedPost | ReplaceBehaviour::ForbiddenNotice
+        ) || (self.replace == ReplaceBehaviour::FailSecondPostOnce
+            && self
+                .observations
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|o| o.call == DriverCall::Send)
+                .count()
+                == 2);
         Box::pin(async move {
             Yields(yields).await;
             if failed {
@@ -221,6 +229,25 @@ impl TurnGateway for DriverGateway {
             bodies.lock().unwrap().push(body);
             Ok(MessageId::new(DRIVER_FALLBACK_ANCHOR_MSG_ID + index as u64))
         })
+    }
+
+    fn send_notice_with_nonce<'a>(
+        &'a self,
+        channel_id: ChannelId,
+        content: &'a str,
+        nonce: &'a str,
+    ) -> GatewayFuture<'a, Result<MessageId, ClassifiedOutboundPostError>> {
+        self.notice_nonces.lock().unwrap().push(nonce.to_owned());
+        if self.replace == ReplaceBehaviour::ForbiddenNotice {
+            self.observe(DriverCall::Send, content);
+            return Box::pin(async {
+                Err(ClassifiedOutboundPostError::Permanent(
+                    "403 Missing Permissions".into(),
+                ))
+            });
+        }
+        let sent = TurnGateway::send_message(self, channel_id, content);
+        Box::pin(async move { sent.await.map_err(ClassifiedOutboundPostError::Transient) })
     }
 
     fn edit_message<'a>(
@@ -266,7 +293,9 @@ impl TurnGateway for DriverGateway {
         Box::pin(async move {
             Yields(yields).await;
             match behaviour {
-                ReplaceBehaviour::Edited | ReplaceBehaviour::FailSecondPostOnce => {
+                ReplaceBehaviour::Edited
+                | ReplaceBehaviour::FailSecondPostOnce
+                | ReplaceBehaviour::ForbiddenNotice => {
                     completed.fetch_add(1, Ordering::Release);
                     bodies.lock().unwrap().push(body);
                     Ok(ReplaceLongMessageOutcome::EditedOriginal)
@@ -353,6 +382,7 @@ pub struct TerminalDeliveryDriver {
     pub completed_publications: Arc<AtomicUsize>,
     pub published_bodies: Arc<Mutex<Vec<String>>>,
     pub body_check: Arc<std::sync::OnceLock<crate::services::tui_o::channel_policy::BodyCheck>>,
+    pub notice_nonces: Arc<Mutex<Vec<String>>>,
     pub inflight: InflightTurnState,
     pub body: String,
     pub _temp: tempfile::TempDir,
@@ -452,6 +482,7 @@ impl TerminalDeliveryDriver {
         let completed_publications = Arc::new(AtomicUsize::new(0));
         let published_bodies = Arc::new(Mutex::new(Vec::new()));
         let body_check = Arc::new(std::sync::OnceLock::new());
+        let notice_nonces = Arc::new(Mutex::new(Vec::new()));
         #[cfg(unix)]
         let published_census = Arc::new(Mutex::new(Vec::new()));
         let gateway: Arc<dyn TurnGateway> = Arc::new(DriverGateway {
@@ -466,6 +497,7 @@ impl TerminalDeliveryDriver {
             replace,
             yields_per_call,
             check: body_check.clone(),
+            notice_nonces: notice_nonces.clone(),
         });
 
         Self {
@@ -478,6 +510,7 @@ impl TerminalDeliveryDriver {
             completed_publications,
             published_bodies,
             body_check,
+            notice_nonces,
             inflight,
             body: DRIVER_BODY.to_string(),
             _temp: temp,
