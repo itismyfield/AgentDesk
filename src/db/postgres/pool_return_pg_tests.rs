@@ -248,7 +248,7 @@ async fn returned_connection_disposition_pg() {
                     connection.ping().await.unwrap();
                 }
             }
-            "stall" => proxy.stall("BEGIN; ROLLBACK;"),
+            "stall" => proxy.stall("pool return state"),
             _ => {}
         }
         writer.0.lock().unwrap().clear();
