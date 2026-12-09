@@ -51,8 +51,8 @@ async fn onboarding_status_is_accepted_by_migrated_constraint_pg() {
     fixture.drop().await;
 }
 
-/// Bot tokens stay out of kv_meta: completion clears legacy plaintext rows, and
-/// the saved command token is read back from the owner-only credential file.
+/// Bot tokens stay out of kv_meta: completion clears legacy plaintext rows, and the
+/// saved command token is the one completion wrote, ahead of an older credential file.
 #[tokio::test(flavor = "current_thread")]
 async fn onboarding_bot_tokens_never_rest_in_kv_meta_pg() {
     let root = tempfile::tempdir().expect("runtime root");
@@ -94,6 +94,21 @@ async fn onboarding_bot_tokens_never_rest_in_kv_meta_pg() {
     assert_eq!(
         super::super::channel::saved_onboarding_bot_token().as_deref(),
         Some("file-command-token")
+    );
+    super::super::write_agentdesk_discord_config(
+        root.path(),
+        "guild-1",
+        "rotated-command-token",
+        "codex",
+        None,
+        None,
+        None,
+    )
+    .expect("write completion discord config");
+    assert_eq!(
+        super::super::channel::saved_onboarding_bot_token().as_deref(),
+        Some("rotated-command-token"),
+        "a re-onboarded command token must win over the older credential file"
     );
 
     pool.close().await;

@@ -241,18 +241,17 @@ async fn load_channels(token: Option<String>) -> AppResult<(StatusCode, Json<ser
 }
 
 pub(super) fn saved_onboarding_bot_token() -> Option<String> {
-    crate::credential::read_bot_token("command").or_else(|| {
-        crate::config::runtime_root()
-            .as_ref()
-            .and_then(|root| load_onboarding_config(root).ok())
-            .and_then(|config| {
-                config
-                    .discord
-                    .bots
-                    .get("command")
-                    .and_then(|bot| bot.token.clone())
-            })
-    })
+    let configured = crate::config::runtime_root()
+        .as_ref()
+        .and_then(|root| load_onboarding_config(root).ok())
+        .and_then(|config| {
+            config
+                .discord
+                .bots
+                .get("command")
+                .and_then(|bot| bot.token.clone())
+        });
+    crate::credential::resolve_bot_token("command", configured.as_deref())
 }
 
 /// GET /api/onboarding/channels
