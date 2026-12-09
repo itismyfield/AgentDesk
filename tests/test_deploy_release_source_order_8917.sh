@@ -69,7 +69,9 @@ if [ -z "$region" ]; then
 else
     setup_root backup-fresh
     printf '{"repo_head":"old"}\n' >"$LIVE"
+    export REL_BINARY_BACKUP_FRESH=1
     eval "$region"
+    unset REL_BINARY_BACKUP_FRESH
     if [ "$(record_head "$LIVE.prev")" = old ] && [ "$RELEASE_SOURCE_ROLLBACK_RECORD" = "$LIVE.prev" ]; then
         pass "live record copied beside .prev"
     else
@@ -83,6 +85,14 @@ else
         pass "a kept .prev keeps its own record"
     else
         fail "kept record replaced by '$(record_head "$LIVE.prev")'"
+    fi
+    setup_root backup-kept-unpaired
+    printf '{"repo_head":"failed-forward"}\n' >"$LIVE"
+    eval "$region"
+    if [ ! -e "$LIVE.prev" ]; then
+        pass "a kept .prev without its record never adopts the live record"
+    else
+        fail "kept .prev adopted the live record '$(record_head "$LIVE.prev")'"
     fi
 fi
 

@@ -1313,7 +1313,7 @@ _rollback_release_binary() {
         echo "✗ Rollback stop was not confirmed — backup preserved; manual intervention required" >&2
         return 0
     fi
-    local refused=0
+    local refused=0 record_failed=0
     # The stopped binary may have created the child floor after the first check: judged again.
     if _rollback_would_revert_o_child_store; then
         echo "🛑 ROLLBACK REFUSED — an O child store floor appeared before the swap"
@@ -1336,9 +1336,12 @@ _rollback_release_binary() {
         fi
         # The release-source record follows the binary back; with no paired copy the new record would lie.
         if [ -f "${RELEASE_SOURCE_ROLLBACK_RECORD:-}" ]; then
-            mv -f "$RELEASE_SOURCE_ROLLBACK_RECORD" "$ADK_REL/runtime/release-source.json" || true
+            mv -f "$RELEASE_SOURCE_ROLLBACK_RECORD" "$ADK_REL/runtime/release-source.json" || record_failed=1
         elif [ "${RELEASE_SOURCE_WRITTEN:-0}" = 1 ]; then
-            rm -f "$ADK_REL/runtime/release-source.json" || true
+            rm -f "$ADK_REL/runtime/release-source.json" || record_failed=1
+        fi
+        if [ "$record_failed" = 1 ]; then
+            echo "⚠ Rollback could not restore $ADK_REL/runtime/release-source.json — it still describes the new binary" >&2
         fi
         chflags uchg "$rel_binary" 2>/dev/null || true
         _restore_policy_generation "$ADK_REL"
@@ -1354,6 +1357,7 @@ _rollback_release_binary() {
             echo "✓ New binary restarted healthy on :${rel_port} — rollback refused"
         else
             echo "✓ Rollback succeeded — release healthy on :${rel_port} with previous binary"
+            [ "$record_failed" = 0 ] || echo "⚠ Rollback left a stale release-source record — fix $ADK_REL/runtime/release-source.json by hand"
         fi
     else
         echo "✗ Rollback restart did not reach healthy state — manual intervention required (logs: ${ADK_REL:-}/logs/)"
@@ -3492,6 +3496,7 @@ elif [ -f "$REL_BINARY" ]; then
     cp -p "$REL_BINARY" "$REL_BINARY_BACKUP.tmp"
     rm -f "$REL_BINARY_BACKUP.source.json" "$ADK_REL/runtime/release-source.json.prev"
     mv -f "$REL_BINARY_BACKUP.tmp" "$REL_BINARY_BACKUP"
+    REL_BINARY_BACKUP_FRESH=1
     if [ -f "$REL_BINARY.source.json" ] \
         && cp -p "$REL_BINARY.source.json" "$REL_BINARY_BACKUP.source.json.tmp"; then
         mv -f "$REL_BINARY_BACKUP.source.json.tmp" "$REL_BINARY_BACKUP.source.json" || true
@@ -3499,10 +3504,9 @@ elif [ -f "$REL_BINARY" ]; then
     rm -f "$REL_BINARY_BACKUP.source.json.tmp" || true
 fi
 # >>> BEGIN release-source backup
-# The live record describes the binary .prev holds; keep it as .prev's pair for guards and rollback.
+# Only a fresh .prev is the binary the live record describes; a kept .prev without its pair stays unknown.
 RELEASE_SOURCE_ROLLBACK_RECORD="$ADK_REL/runtime/release-source.json.prev"
-if [ -f "$REL_BINARY_BACKUP" ] && [ ! -f "$RELEASE_SOURCE_ROLLBACK_RECORD" ] \
-    && [ -f "$ADK_REL/runtime/release-source.json" ]; then
+if [ "${REL_BINARY_BACKUP_FRESH:-0}" = 1 ] && [ -f "$ADK_REL/runtime/release-source.json" ]; then
     if ! cp -p "$ADK_REL/runtime/release-source.json" "$RELEASE_SOURCE_ROLLBACK_RECORD.tmp" \
         || ! mv -f "$RELEASE_SOURCE_ROLLBACK_RECORD.tmp" "$RELEASE_SOURCE_ROLLBACK_RECORD"; then
         rm -f "$RELEASE_SOURCE_ROLLBACK_RECORD.tmp"
