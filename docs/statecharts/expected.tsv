@@ -2454,6 +2454,7 @@ tui-o-writer/WriterAgyOwnerCutover.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyOwnerDual.cfg	WriterAdoption	AgyChildSingleOwner	-
 tui-o-writer/WriterAgyOwnerLate.cfg	WriterAdoption	AgyRetirementFenced	-
 tui-o-writer/WriterAgyOwnerLost.cfg	WriterAdoption	-	AgyRestartResolvesOwner
+tui-o-writer/WriterAgyOwnerPost.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyOwnerShadow.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyPreview.cfg	WriterAdoption	AgyNoPrematureBody	-
 tui-o-writer/WriterAgyRepost.cfg	WriterAdoption	AgyExactlyOneAnswer,AgyNoDuplicate	-

@@ -476,6 +476,7 @@ LateClaudeEligibleCommits ==
 AgyPages == IF Fix = "short" THEN 1 ELSE 3
 AgyTurnLimit == IF Fix = "two" THEN 2 ELSE 1
 AgyZero == [i \in 1..AgyPages |-> 0]
+AgyNoPostOwner == [i \in 1..AgyPages |-> "none"]
 AgyHttpOn == Fix = "httpOn"
 AgyHttpFixture == Fix \in {"httpOn", "httpOff"}
 AgyHttpOrigin == agy.ingress = "authenticatedHttp"
@@ -488,9 +489,10 @@ AgyTurn(id, phase) ==
      ingress |-> "discordForeground", accepted |-> FALSE,
      deltas |-> 0, terminal |-> "none", spool |-> FALSE,
      prepared |-> FALSE, discarded |-> FALSE, unresolved |-> FALSE,
-     remote |-> AgyZero, offset |-> 0, frontier |-> 0, ends |-> 0, effects |-> 0, answers |-> 0,
+     remote |-> AgyZero, postedBy |-> AgyNoPostOwner,
+     offset |-> 0, frontier |-> 0, ends |-> 0, effects |-> 0, answers |-> 0,
      applied |-> 0, releases |-> 0, claims |-> 0, kicked |-> FALSE, receiptRejected |-> FALSE,
-     authority |-> TRUE, interrupted |-> FALSE, reconcile |-> FALSE,
+     authority |-> TRUE, dbOwner |-> "original", interrupted |-> FALSE, reconcile |-> FALSE,
      history |-> [source |-> "legacy", floor |-> "unset", bot |-> 0,
                   verdict |-> "unread", posts |-> 0, postsAtRestore |-> 0],
      rejected |-> FALSE, retried |-> FALSE,
@@ -606,14 +608,22 @@ AgyHandOff ==
     /\ agy' = [agy EXCEPT
         !.history.floor = IF agy.history.source = "empty" THEN "empty" ELSE "latest",
         !.history.bot = 1]
+AgyDbOwnerCurrent == agy.dbOwner = "original"
 AgyPost ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ agy.phase = "delivery" /\ agy.prepared /\ agy.authority /\ agy.offset < AgyPages
+    /\ AgyDbOwnerCurrent
     /\ agy.remote[agy.offset + 1] = 0
     /\ (AgyHistoryFloor /\ agy.offset = 0) =>
         ~agy.reconcile /\ (agy.history.floor # "unset" \/ Mut = "postWithoutHistory")
     /\ agy' = [agy EXCEPT !.remote[agy.offset + 1] = 1,
+        !.postedBy[agy.offset + 1] = agy.dbOwner,
         !.history.posts = IF agy.offset = 0 THEN @ + 1 ELSE @]
+AgyReplaceDbOwner ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ Fix = "dbOwner" /\ AgyDbOwnerCurrent
+    /\ agy.phase = "delivery" /\ agy.prepared
+    /\ agy' = [agy EXCEPT !.dbOwner = "successor"]
 AgyReceipt ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ agy.phase = "delivery" /\ agy.prepared /\ agy.authority /\ agy.offset < AgyPages
@@ -702,6 +712,7 @@ AgyBlindRepost ==
     /\ agy.reconcile /\ agy.authority /\ agy.offset < AgyPages
     /\ agy.remote[agy.offset + 1] = 1
     /\ agy' = [agy EXCEPT !.remote[agy.offset + 1] = 2,
+                         !.postedBy[agy.offset + 1] = agy.dbOwner,
                           !.history.posts = IF agy.offset = 0 THEN @ + 1 ELSE @]
 AgyRepeatDone ==
     /\ UNCHANGED <<vars, lateVars>>
@@ -717,12 +728,12 @@ AgyPrematurePost ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ Mut = "preview" /\ agy.phase = "running" /\ agy.deltas > 0
     /\ agy.remote[1] = 0
-    /\ agy' = [agy EXCEPT !.remote[1] = 1]
+    /\ agy' = [agy EXCEPT !.remote[1] = 1, !.postedBy[1] = agy.dbOwner]
 AgyRest == UNCHANGED <<agy, vars, lateVars>>
 AgyNext ==
        \/ AgyLegacyReceipt \/ AgyAdopt \/ AgyReserve \/ AgySpawn \/ AgyAppendDelta
        \/ AgyObserveSuccess \/ AgyAppendDone \/ AgyObserveFailure \/ AgyChildFailed \/ AgyDiscard
-       \/ AgyReadSeal \/ AgyPrepare \/ AgyHandOff \/ AgyPost \/ AgyReceipt \/ AgyRejectReceipt
+       \/ AgyReadSeal \/ AgyPrepare \/ AgyHandOff \/ AgyPost \/ AgyReplaceDbOwner \/ AgyReceipt \/ AgyRejectReceipt
        \/ AgyNotifyFailure \/ AgyLoseAuthority \/ AgyRestore \/ AgyRejectFinish \/ AgyFinish
        \/ AgyApplyEnd \/ AgyAckEnd
        \/ AgyArchive \/ AgyNextInput \/ AgyHeadlessAnswer \/ AgyLegacyRace \/ AgyBlindRepost
@@ -749,6 +760,8 @@ AgyHttpOffKept == (Fix = "httpOff") => <>(agy.phase = "headlessDone" /\ agy.lega
 AgyNoDuplicate ==
     AgyOPath => /\ agy.legacy = 0
                 /\ \A i \in 1..AgyPages : agy.remote[i] <= 1
+PostRequiresOwner ==
+    \A i \in 1..AgyPages : agy.remote[i] > 0 => agy.postedBy[i] = "original"
 AgyFirstPostHasHistory ==
     /\ agy.history.source = "unreadable" => agy.history.posts = 0
     /\ agy.history.posts > 0 => agy.history.bot = 1 /\
