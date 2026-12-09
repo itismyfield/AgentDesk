@@ -3,8 +3,8 @@
 //! Split out of `gateway_lease.rs` (#4356): the file crossed the 700-LoC
 //! namespace cap once these gained coverage of self-id resolution.
 
-use super::create_gateway_self_fence_restart_request;
 use super::*;
+use super::{SelfFenceReason, create_gateway_self_fence_restart_request};
 use crate::services::cluster::readiness::ScopedExecutionProbe;
 use crate::services::provider::ProviderKind;
 use serde_json::json;
@@ -199,12 +199,19 @@ async fn gateway_observability_snapshot_timeout_preserves_held_and_budget_pg() {
 
 #[test]
 fn gateway_self_fence_publishes_process_restart_marker() {
+    // A fresh marker logs exactly one success line; a second attempt does not.
+    let (_capture, reader) = observability_capture();
     let root = tempfile::tempdir().expect("restart marker root");
     let nonce = "gateway-self-fence-test";
-    assert!(
-        create_gateway_self_fence_restart_request(root.path(), &ProviderKind::Codex, nonce)
-            .expect("publish gateway self-fence request")
-    );
+    let (codex, reason) = (&ProviderKind::Codex, SelfFenceReason::LeaseHeld);
+    let publish = |n| create_gateway_self_fence_restart_request(root.path(), codex, n, reason);
+    assert!(publish(nonce).expect("publish gateway self-fence request"));
+    assert!(!publish("gateway-self-fence-second").expect("existing marker is valid"));
+    let logs = observability_logs(reader);
+    let published = "restart_pending published reason=gateway_lease_held provider=codex \
+                     nonce=gateway-self-fence-test";
+    assert_eq!(logs.matches(published).count(), 1, "{logs}");
+    assert_eq!(logs.matches("restart_pending published").count(), 1);
     let marker = std::fs::read_to_string(root.path().join("restart_pending"))
         .expect("read canonical restart marker");
     assert!(marker.lines().any(|line| line == format!("nonce={nonce}")));
@@ -658,7 +665,8 @@ async fn gateway_self_fence_keeps_the_execution_owner_and_native_session_pg() {
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let shard_manager = test_shard_manager();
 
-    self_fence_gateway(&shared, &ProviderKind::Claude, &shard_manager).await;
+    let reason = SelfFenceReason::LeaseHeld;
+    self_fence_gateway(&shared, &ProviderKind::Claude, &shard_manager, reason).await;
 
     assert!(
         !shared
@@ -1050,6 +1058,7 @@ mod preferred_holder {
                 root.path(),
                 &ProviderKind::Claude,
                 "test-restart",
+                SelfFenceReason::LeaseHeld,
             )
         };
         let started = tokio::time::Instant::now();
