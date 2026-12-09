@@ -564,7 +564,12 @@ impl RealServer {
         let seen = json_file(&path).unwrap();
         assert_eq!(seen["provider"], self.provider);
         assert_eq!(seen["script"], self.fake.display().to_string());
-        assert_eq!(seen["herdr_env"], json!({}));
+        assert_eq!(seen["herdr_env"]["HERDR_ENV"], "1");
+        assert!(
+            seen["herdr_env"]["HERDR_PANE_ID"]
+                .as_str()
+                .is_some_and(|pane| !pane.is_empty())
+        );
         let context = PathBuf::from(seen["context"].as_str().unwrap())
             .canonicalize()
             .unwrap();

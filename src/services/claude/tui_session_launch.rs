@@ -673,7 +673,7 @@ mod herdr_env_tests {
     }
 
     #[test]
-    fn herdr_launch_child_loses_the_herdr_pane_env_while_tmux_keeps_its_launch_env() {
+    fn herdr_launch_child_keeps_pane_identity_while_tmux_keeps_its_launch_env() {
         crate::config::snapshot_reader_support::isolated(check_claude_launches);
     }
 
@@ -722,6 +722,7 @@ mod herdr_env_tests {
         let id = "11111111-1111-4111-8111-111111111111";
         let system_prompt = "keep this\nexec rm -rf /tmp/never";
         // What Herdr hands every process in the pane (same set through 0.9.5), launch command included.
+        const PANE_ID: &str = "w1:p1";
         const PANE_ENV: [&str; 7] = [
             "HERDR_ENV",
             "HERDR_PANE_ID",
@@ -737,6 +738,8 @@ mod herdr_env_tests {
                 .args(["-c", command])
                 .current_dir(root.path())
                 .envs(PANE_ENV.map(|key| (key, format!("pane-{key}"))))
+                .env("HERDR_ENV", "1")
+                .env("HERDR_PANE_ID", PANE_ID)
                 .env("CHILD_TAG", tag);
             if inherited_mode {
                 child.env(CODE_MODE, "1");
@@ -769,11 +772,12 @@ mod herdr_env_tests {
         assert_eq!(herdr.cwd, root.path());
         let (env, args) = run("herdr", &herdr.command, false);
         assert!(!env.contains_key(CODE_MODE));
-        let leaked: Vec<_> = env.keys().filter(|key| key.starts_with("HERDR_")).collect();
-        assert!(
-            leaked.is_empty(),
-            "Herdr pane variables reached the provider: {leaked:?}"
-        );
+        let herdr_env: Vec<_> = env
+            .iter()
+            .filter(|(key, _)| key.starts_with("HERDR_"))
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        assert_eq!(herdr_env, [("HERDR_ENV", "1"), ("HERDR_PANE_ID", PANE_ID)]);
         let binding = prepared.path.display().to_string();
         assert_eq!(env.get("AGENTDESK_BINDING_CONTEXT"), Some(&binding));
         assert_eq!(
@@ -832,8 +836,8 @@ mod herdr_env_tests {
         assert_eq!(
             kept,
             [
-                "pane-HERDR_ENV",
-                "pane-HERDR_PANE_ID",
+                "1",
+                PANE_ID,
                 "pane-HERDR_BIN_PATH",
                 "/overlay/herdr.sock",
                 "pane-HERDR_TAB_ID",
