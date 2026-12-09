@@ -75,9 +75,7 @@ pub(super) async fn run_completion_postlude(
     let rx_disconnected = state.rx_disconnected;
     let tmux_handed_off = state.tmux_handed_off;
     let bridge_output_owner = state.bridge_output_owner;
-    let (terminal_delivery_committed, legacy_body_retired) =
-        (state.terminal_delivery_committed, state.legacy_body_retired);
-    let delivery_settled = terminal_delivery_committed || legacy_body_retired;
+    let terminal_delivery_committed = state.terminal_delivery_committed;
     let terminal_session_reset_required = state.terminal_session_reset_required;
     let mut transcript_events = state.transcript_events;
     let accumulated_input_tokens = state.accumulated_input_tokens;
@@ -200,7 +198,7 @@ pub(super) async fn run_completion_postlude(
             &shared_owned,
             &inflight_state,
             cancelled,
-            delivery_settled && status_panel_completion_committed,
+            terminal_delivery_committed && status_panel_completion_committed,
             has_queued_turns,
         )
         .await;
@@ -539,7 +537,6 @@ pub(super) async fn run_completion_postlude(
         serde_json::json!({
             "outcome": turn_outcome,
             "terminal_delivery_committed": terminal_delivery_committed,
-            "legacy_body_retired": legacy_body_retired,
             "preserved_for_retry": preserve_inflight_for_cleanup_retry,
             "duration_ms": turn_duration_ms(turn_start),
             "cancelled": cancelled,
@@ -551,7 +548,7 @@ pub(super) async fn run_completion_postlude(
         }),
     );
     let scheduled = channel_writeback::ScheduledCompletion {
-        answer_committed: (should_record_final_turn || legacy_body_retired) && !cancelled,
+        answer_committed: should_record_final_turn && !cancelled,
         empty_response: turn_outcome == "empty_response",
         full_response: &full_response,
         transcript_events: &transcript_events,
@@ -794,7 +791,9 @@ pub(super) async fn run_completion_postlude(
         );
     }
 
-    let synthetic_cleanup_owned = ownership.owns_synthetic_cleanup(delivery_settled).await;
+    let synthetic_cleanup_owned = ownership
+        .owns_synthetic_cleanup(terminal_delivery_committed)
+        .await;
     if !synthetic_cleanup_owned {
         // Durable identity may be unchanged by RecoveryKickoff. Never use the
         // nonce-only row guard after the captured mailbox allocation changed.
@@ -921,21 +920,23 @@ pub(super) async fn run_completion_postlude(
             }
             None => false,
         };
-        // Distinguish intentional retired TUI long bodies from real leaked answers.
+        // #2838 (relay-stability P0-1): detect the missing-answer vector
+        // (root causes #1b / #4). We are about to clear inflight (not
+        // preserving, no delegated owner). If a non-empty full_response was
+        // never committed to Discord on a NORMAL turn — excluding the
+        // intentional cancelled / prompt-too-long paths, which deliver a
+        // [Stopped]/notice via status_panel_terminal_committed rather than
+        // terminal_delivery_committed — the generated answer is being
+        // destroyed with no retry. Each increment is a leaked answer.
         if !cancelled
             && !is_prompt_too_long
             && !terminal_delivery_committed
             && !inflight_state.full_response.trim().is_empty()
         {
-            let (action, detail) = if legacy_body_retired {
-                ("retired_tui_long_body", "legacy W10c/W10d retired")
-            } else {
-                crate::services::observability::metrics::record_relay_uncommitted_inflight_cleared(
-                    channel_id.get(),
-                    provider.as_str(),
-                );
-                ("skip", "inflight cleared with undelivered full_response")
-            };
+            crate::services::observability::metrics::record_relay_uncommitted_inflight_cleared(
+                channel_id.get(),
+                provider.as_str(),
+            );
             crate::services::observability::emit_relay_delivery(
                 provider.as_str(),
                 channel_id.get(),
@@ -944,11 +945,11 @@ pub(super) async fn run_completion_postlude(
                 Some(turn_id.as_str()),
                 optional_durable_current_msg_id_from_detached(current_msg_id),
                 "turn_bridge",
-                action,
+                "skip",
                 None,
                 None,
                 false,
-                Some(detail),
+                Some("inflight cleared with undelivered full_response"),
             );
         }
         // The receipt settles this captured episode only. User IDs (including

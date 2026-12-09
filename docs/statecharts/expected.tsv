@@ -2409,7 +2409,7 @@ tui-o-writer/WriterAbsorbedNoticeW4DropNativeEnd.cfg	WriterAbsorbedNotice	NoEarl
 tui-o-writer/WriterAbsorbedNoticeW4OwnedRemove.cfg	WriterAbsorbedNotice	-	-
 tui-o-writer/WriterAdoptionBudgetMut.cfg	WriterAdoption	RowClearedHasEvidence	-
 tui-o-writer/WriterAdoptionD08LongAfter.cfg	WriterAdoption	NoEarlyDispatch,RowClearedHasEvidence	AdoptionSettles
-tui-o-writer/WriterAdoptionD08LongBefore.cfg	WriterAdoption	NoLegacyBodyOnTui	AdoptionSettles
+tui-o-writer/WriterAdoptionD08LongBefore.cfg	WriterAdoption	AnswerAtMostOnce,NoLegacyBodyOnTui	AdoptionSettles
 tui-o-writer/WriterAdoptionExemptAll.cfg	WriterAdoption	OtherCustodyBlocks	-
 tui-o-writer/WriterAdoptionGateOnly.cfg	WriterAdoption	HeldBodyNotSkipped,RowClearedHasEvidence	HeldTurnAnswered,AdoptionSettles
 tui-o-writer/WriterAdoptionHeadlessMut.cfg	WriterAdoption	HeadlessKept	-

@@ -894,10 +894,6 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
         };
         let mut driver =
             TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0).with_body(body.clone());
-        if let Some(ref api) = api_mock {
-            let port: u16 = api.base.rsplit(':').next().unwrap().parse().unwrap();
-            crate::services::discord::internal_api::init(port, None);
-        }
         let ch = driver.inflight.channel_id;
         let (cand, _boot) = match state_opt {
             Some(st) => {
@@ -925,7 +921,17 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
         driver.gateway =
             terminal_notice_test_gateway(Arc::new(obs::client(&mock)), Arc::clone(&driver.shared));
         let (ctx, state) = driver.parts_for_long_delivery(provider.clone(), end, disp);
-        let out = run_terminal_outcome_delivery(ctx, state).await;
+        let out = if let Some(ref api) = api_mock {
+            let port: u16 = api.base.rsplit(':').next().unwrap().parse().unwrap();
+            crate::services::discord::internal_api::with_scoped_for_tests(
+                port,
+                None,
+                run_terminal_outcome_delivery(ctx, state),
+            )
+            .await
+        } else {
+            run_terminal_outcome_delivery(ctx, state).await
+        };
         let reqs = mock.requests();
         if blocked {
             let del = format!("/messages/{}", driver.inflight.current_msg_id);
@@ -940,7 +946,7 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
             assert!(
                 !out.terminal_delivery_committed
                     && !out.preserves_inflight()
-                    && out.legacy_body_retired()
+                    && out.inflight_state.scheduled.outcome().is_none()
             );
             assert_eq!(out.inflight_state.response_sent_offset, 0);
             if let Some(api) = api_mock {
@@ -959,11 +965,7 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
             }
         } else {
             assert_eq!(reqs.len(), 3, "{provider:?}/{kind:?}/{end:?}");
-            assert!(
-                out.terminal_delivery_committed
-                    && !out.preserves_inflight()
-                    && !out.legacy_body_retired()
-            );
+            assert!(out.terminal_delivery_committed && !out.preserves_inflight());
             if let Some(end) = end {
                 assert_eq!(
                     driver.shared.committed_relay_offset(ChannelId::new(ch)),

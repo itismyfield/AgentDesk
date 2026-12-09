@@ -1066,7 +1066,6 @@ pub async fn run_terminal_outcome_delivery(
         body_held_for_child_writer,
         bridge_skip_holder_owns_inflight,
         terminal_delivery_committed,
-        legacy_body_retired,
         resume_failure_detected,
         auto_retry,
         terminal_empty_response_notice,

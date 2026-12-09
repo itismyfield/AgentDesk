@@ -628,9 +628,6 @@ impl TerminalOutcomeDeliveryOutput {
     pub fn preserves_inflight(&self) -> bool {
         self.preserve_inflight_for_cleanup_retry
     }
-    pub fn legacy_body_retired(&self) -> bool {
-        self.legacy_body_retired
-    }
     pub fn status_panel_terminal_committed(&self) -> bool {
         self.status_panel_terminal_committed
     }

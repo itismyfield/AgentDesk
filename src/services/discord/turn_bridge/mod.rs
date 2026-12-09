@@ -879,8 +879,12 @@ pub fn spawn_turn_bridge_with_pin(
             terminal_outcome_delivery_output.bridge_skip_holder_owns_inflight;
         let terminal_delivery_committed =
             terminal_outcome_delivery_output.terminal_delivery_committed;
-        let legacy_body_retired = terminal_outcome_delivery_output.legacy_body_retired;
         let resume_failure_detected = terminal_outcome_delivery_output.resume_failure_detected;
+        let _terminal_empty_response_notice =
+            terminal_outcome_delivery_output.terminal_empty_response_notice;
+        let _terminal_full_replay_cleanup_msg_ids =
+            terminal_outcome_delivery_output.terminal_full_replay_cleanup_msg_ids;
+        let _response_sent_offset = terminal_outcome_delivery_output.response_sent_offset;
         let turn_start = terminal_outcome_delivery_output.turn_start;
         completion_postlude::run_completion_postlude(
             completion_postlude::CompletionPostludeContext {
@@ -939,7 +943,6 @@ pub fn spawn_turn_bridge_with_pin(
                 tmux_handed_off,
                 bridge_output_owner,
                 terminal_delivery_committed,
-                legacy_body_retired,
                 terminal_session_reset_required,
                 transcript_events,
                 accumulated_input_tokens,
