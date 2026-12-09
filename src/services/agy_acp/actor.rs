@@ -1,7 +1,7 @@
 //! Per-destination actor: owns one `agy acp` child and its session, fences replies by
 //! incarnation, and enforces the inactivity and cancel deadlines.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -116,6 +116,7 @@ struct Resident {
     next_id: u64,
     session: Option<String>,
     system_hash: Option<u64>,
+    executing: HashSet<String>,
     model_options: ModelOptions,
 }
 
@@ -273,6 +274,7 @@ impl Actor {
                     next_id,
                     session,
                     system_hash,
+                    executing: HashSet::new(),
                     model_options: ModelOptions::default(),
                 });
                 self.request(Step::Initialize, "initialize", wire::initialize_params());
@@ -321,8 +323,9 @@ impl Actor {
                 {
                     resident.model_options.update(&params["update"]);
                 }
-                let session = self.resident.as_ref().and_then(|r| r.session.as_deref());
-                let update = session.and_then(|session| wire::parse_update(&params, session));
+                let update = self.resident.as_mut().and_then(|r| {
+                    wire::parse_update(&params, r.session.as_deref()?, &mut r.executing)
+                });
                 match (&self.turn, update) {
                     (_, None | Some(Update::Other)) => {}
                     (Some(open), Some(update)) if open.prompts > 0 => {
@@ -338,7 +341,7 @@ impl Actor {
                     let cancelling = self.turn.as_ref().is_none_or(|o| o.cancelling.is_some());
                     rpc::response(&id, wire::permission_outcome(&params, cancelling))
                 } else {
-                    rpc::error_response(&id, -32601, "not supported by AgentDesk")
+                    rpc::error_response(&id, rpc::METHOD_NOT_FOUND, "not supported by AgentDesk")
                 };
                 self.write(&reply);
             }
@@ -383,8 +386,12 @@ impl Actor {
                 }
                 Err(error) => self.fail_start(error),
             },
-            (Step::Initialize | Step::NewSession, Err(error)) => {
-                self.fail_start(rpc::rpc_message(&error, "handshake"))
+            (step @ (Step::Initialize | Step::NewSession), Err(error)) => {
+                let method = match step {
+                    Step::Initialize => "initialize",
+                    _ => "session/new",
+                };
+                self.fail_start(rpc::rpc_message(&error, method))
             }
             (Step::SetModel { turn }, _) if !self.owns(turn) => {}
             (Step::SetModel { .. }, Ok(result)) => {
@@ -497,7 +504,7 @@ impl Actor {
             Some(session) => {
                 self.write(&rpc::notification(
                     "session/cancel",
-                    serde_json::json!({ "sessionId": session }),
+                    wire::cancel_params(&session),
                 ));
             }
             // Nothing was prompted yet: the input is not written at all.
