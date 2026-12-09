@@ -7,7 +7,7 @@ import sys
 import uuid
 from pathlib import Path
 
-from .config import BlockedAgyLogin, active_claude_login, discover_agy_login
+from .config import BlockedAgyLogin, BlockedClaudeLogin, discover_agy_login, host_claude_login
 from .down import remove
 from .files import BlockedBinary, InstanceError, instance_root, safe_absolute, write_credential
 from .manifest import child_environment, prepare, read_json, validate
@@ -30,7 +30,9 @@ def main(argv=None):
     create.add_argument("--instance", default=None)
     create.add_argument("--api-port", type=int)
     create.add_argument("--pg-port", type=int)
-    create.add_argument("--claude-login", action="store_true", help="Use the active personal Claude login without switching or copying")
+    create.add_argument("--claude-login", action="store_true",
+                        help="macOS: the active personal login; Linux: the dedicated test slot directory")
+    create.add_argument("--claude-slot", type=int, default=2, help="Linux test login slot (2 or 3)")
     create.add_argument("--agy-login", action="store_true", help="Run agy from the dedicated ~/.adk/dev/agy-login home")
     inspect = commands.add_parser("validate")
     inspect.add_argument("--instance", required=True)
@@ -56,7 +58,7 @@ def main(argv=None):
             profile = read_json(Path(args.profile).absolute())
             instance_id = args.instance or str(uuid.uuid4())
             result = prepare(base, instance_id, Path(args.worktree).absolute(), profile, os.environ,
-                             args.api_port, args.pg_port, active_claude_login(Path.home()) if args.claude_login else None,
+                             args.api_port, args.pg_port, host_claude_login(Path.home(), args.claude_slot) if args.claude_login else None,
                              discover_agy_login(Path.home(), instance_root(base, instance_id)) if args.agy_login else None)
         elif args.command == "down":
             result = remove(base, args.instance, os.environ)
@@ -82,6 +84,9 @@ def main(argv=None):
         return 6 if result.get("status") == "HOLD" else 7 if result.get("status") in {"FAILED", "TIMEOUT"} else 0
     except BlockedBinary:
         print(json.dumps({"status": "BLOCKED_BINARY"}))
+        return 4
+    except BlockedClaudeLogin as blocked:
+        print(json.dumps({"status": "BLOCKED", "reason": str(blocked), "login": blocked.login, "live_ready": False}))
         return 4
     except BlockedAgyLogin:
         print(json.dumps({"status": "BLOCKED", "reason": "agy login home MCP state is not empty", "live_ready": False}))

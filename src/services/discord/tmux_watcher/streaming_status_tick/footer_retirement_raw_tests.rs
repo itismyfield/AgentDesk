@@ -251,7 +251,8 @@ fn retired_watcher_rollover_raw_history_keeps_rich_budget_and_visible_progress()
         ] {
             let fx = seed_row(guard.root.path(), case, false, false);
             let mut row = load_inflight_state(&fx.provider, fx.channel.get()).unwrap();
-            row.runtime_kind = Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
+            row.runtime_kind =
+                Some(crate::services::agent_protocol::RuntimeHandoffKind::LegacyTmuxWrapper);
             save_inflight_state(&row).unwrap();
             let shared = six_tool_fixture(crate::config::ToolActivityDisplay::Summary, fx.channel);
             let rec = recorder(fx.channel, true).await;
@@ -309,8 +310,11 @@ fn retired_watcher_rollover_raw_history_keeps_rich_budget_and_visible_progress()
                 body_requests * 2,
                 "every body HTTP request, including restoration, is observed once: case {case}"
             );
-            assert!(rows.iter().all(|row| row["census"]["binding_mode"] == "TUI"
-                && row["census"]["output_class"] == "LegacyBody"));
+            assert!(
+                rows.iter()
+                    .all(|row| row["census"]["binding_mode"] == "NON_TUI"
+                        && row["census"]["output_class"] == "LegacyBody")
+            );
             assert!(
                 rows.iter()
                     .all(|row| !row["census"]["read_source"]["file"].is_null())
@@ -554,6 +558,7 @@ async fn run_tick_with_tools(
         last_status_panel_text: &mut locals.panel_text,
     };
     let mut suppress = StreamingSuppressState {
+        suppress_tui_body: &mut false,
         turn_is_external_input_for_session: &mut locals.external,
         turn_identity_for_panel: &mut locals.pin,
         streaming_suppressed_by_recent_stop: &mut locals.recent_stop,
