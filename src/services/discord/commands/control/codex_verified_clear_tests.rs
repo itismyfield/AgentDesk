@@ -176,6 +176,7 @@ fn codex_verified_clear_ends_the_incarnation_releases_its_pin_and_keeps_owed_out
         .unwrap();
     let channel = fixture.channel();
     let init = Initialized {
+        initial_binding_seq: None,
         policy_parent: None,
         channel: channel.get(),
         sources: vec![],
