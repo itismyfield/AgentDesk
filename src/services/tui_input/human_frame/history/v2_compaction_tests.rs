@@ -375,10 +375,11 @@ fn non_scoped_registration_survives_pruning_on_an_idle_transcript() {
 
 #[test]
 fn retention_prunes_inactive_evidence_while_its_transcript_still_exists() {
+    let _root = TestRuntimeRootGuard::new();
     let dir = tempfile::tempdir().unwrap();
     let transcript = dir.path().join("inactive.jsonl");
     std::fs::write(&transcript, "historical input\n").unwrap();
-    let history = Registry::at(dir.path().join("history.json"));
+    let history = Registry::runtime().unwrap();
     let retired = key(890, &transcript, false);
     history
         .prepare(NS, &input(&retired, &frame("historical input")))
