@@ -225,9 +225,8 @@ fn only_settled_or_abandoned_queue_registrations_are_compacted() {
     assert_eq!(abandoned["registration"]["frame"]["header"], "");
 }
 
-/// Settled evidence whose transcript is gone, idle past the retention window, or never named goes;
-/// a live attempt's transcript, a queue-held input and a recently changed transcript keep theirs,
-/// and a fresh registry answers the kept frames as before.
+/// Gone, idle and path-less settled evidence goes; live, queue-held and fresh transcripts keep
+/// theirs, and a fresh registry answers the kept frames as before.
 #[test]
 fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart() {
     let _root = TestRuntimeRootGuard::new();

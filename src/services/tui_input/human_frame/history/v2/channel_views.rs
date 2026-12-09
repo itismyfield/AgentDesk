@@ -1,6 +1,5 @@
-//! Native evidence results kept per settlement item and revisions kept per channel: a write to one
-//! channel's registrations leaves every other channel's derived results and revision as they were.
-//! Open stored barriers are checked for every channel, so they count in every channel's revision.
+//! Evidence results are kept per item and revisions per channel, so one channel's write leaves the
+//! others' results and revisions; open stored barriers count in every channel's revision.
 use super::*;
 use std::collections::{HashMap, HashSet};
 
@@ -205,8 +204,7 @@ impl Views {
     }
 
     /// `evidence_registrations`, keeping each result its item's content decides; a held stored
-    /// barrier rechecks only its source file. Other channels' completed barriers need only stored
-    /// data.
+    /// barrier rechecks only its source file, another channel's completed one only stored data.
     pub(super) fn evidence(
         &mut self,
         state: &mut Snapshot,

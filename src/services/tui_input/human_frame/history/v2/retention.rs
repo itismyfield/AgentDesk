@@ -1,6 +1,5 @@
-//! Settled evidence is dropped once no reader can meet its transcript rows again: the transcript is
-//! gone, or no live entry reads it and it has not changed for the retention window. A path-less
-//! entry names no transcript, so it goes that long after it was first seen retired.
+//! Settled evidence goes once its transcript is gone, or no live entry reads it and it is idle for
+//! the retention window; a path-less entry goes that long after it was first seen retired.
 use super::*;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime};
