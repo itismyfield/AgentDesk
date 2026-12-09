@@ -73,6 +73,7 @@ pub(in crate::services::discord::tmux::tmux_watcher) struct StatusPanelState<'a>
 }
 
 pub(in crate::services::discord::tmux::tmux_watcher) struct StreamingSuppressState<'a> {
+    pub(in crate::services::discord::tmux::tmux_watcher) suppress_tui_body: &'a mut bool,
     pub(in crate::services::discord::tmux::tmux_watcher) turn_is_external_input_for_session:
         &'a mut bool,
     pub(in crate::services::discord::tmux::tmux_watcher) turn_identity_for_panel:
