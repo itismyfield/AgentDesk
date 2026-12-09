@@ -62,8 +62,8 @@ pub async fn activation_rows(
     })
 }
 
-/// A prelaunch read skips an unclaimed input row for this instance that no other owner stamped: it
-/// is held, by its worker as by the launch.
+/// A prelaunch read skips an unclaimed Claude input row for this instance no other owner stamped:
+/// its worker holds it for the launch. Another provider's row blocks until its worker settles it.
 async fn read_activation_rows(
     connection: &mut PgConnection,
     channel_id: &str,
@@ -74,7 +74,8 @@ async fn read_activation_rows(
         "SELECT COUNT(*) FROM intake_outbox
           WHERE channel_id = $1 AND status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})
             AND NOT ($2::boolean AND status = 'pending' AND claim_owner IS NULL
-                     AND COALESCE(owner_instance_id, $3) = $3 AND target_instance_id = $3)"
+                     AND COALESCE(owner_instance_id, $3) = $3 AND target_instance_id = $3
+                     AND LOWER(BTRIM(provider)) = 'claude')"
     )))
     .bind(channel_id)
     .bind(prelaunch)

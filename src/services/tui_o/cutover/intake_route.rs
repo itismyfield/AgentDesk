@@ -135,7 +135,8 @@ fn held_with(
                     .filter(|&&channel| snapshot.kind(channel).is_none())
                     .copied(),
             );
-            let reserved = |&&channel: &&u64| prelaunch_in(snapshot, channel);
+            let claude = provider_kind(provider) == Some(RuntimeHandoffKind::ClaudeTui);
+            let reserved = |&&channel: &&u64| claude && prelaunch_in(snapshot, channel);
             channels.extend(snapshot.channels().iter().filter(reserved).copied());
         }
     });
@@ -165,7 +166,11 @@ fn route_parsed_with(
         )),
         Some(channel) => match super::owned_kind(channel) {
             Some(kind) => judge(provider, channel, kind),
-            None if prelaunch_reserved(channel) => writer_unready(channel),
+            None if provider_kind(provider) == Some(RuntimeHandoffKind::ClaudeTui)
+                && prelaunch_reserved(channel) =>
+            {
+                writer_unready(channel)
+            }
             None if super::test_override::with_channels(|snapshot| {
                 snapshot
                     .is_some_and(|s| s.channels().contains(&channel) && s.kind(channel).is_none())
