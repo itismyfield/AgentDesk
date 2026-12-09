@@ -407,7 +407,7 @@ mod ke_engine_test_host {
             codex: ChannelMailboxRegistry,
             antigravity: ChannelMailboxRegistry,
             reservations: AtomicU64,
-            unregistered: Option<ProviderKind>,
+            unregistered: std::sync::Mutex<Option<ProviderKind>>,
         }
 
         struct Reservation(u64, String);
@@ -478,7 +478,8 @@ mod ke_engine_test_host {
                 &'a self,
                 provider: &'a ProviderKind,
             ) -> BoxFuture<'a, bool> {
-                Box::pin(async move { self.unregistered.as_ref() != Some(provider) })
+                let registered = self.unregistered.lock().unwrap().as_ref() != Some(provider);
+                Box::pin(async move { registered })
             }
         }
 
@@ -552,7 +553,7 @@ mod ke_engine_test_host {
                 codex: ChannelMailboxRegistry::default(),
                 antigravity: ChannelMailboxRegistry::default(),
                 reservations: AtomicU64::new(0),
-                unregistered: None,
+                unregistered: Default::default(),
             });
             let pool = Arc::new(pool);
             let executor = RoutineAgentExecutor::new(
@@ -686,7 +687,7 @@ mod ke_engine_test_host {
                 codex: ChannelMailboxRegistry::default(),
                 antigravity: ChannelMailboxRegistry::default(),
                 reservations: AtomicU64::new(0),
-                unregistered: None,
+                unregistered: Default::default(),
             });
             let pool = Arc::new(pool);
             let executor = RoutineAgentExecutor::new(
@@ -794,7 +795,7 @@ mod ke_engine_test_host {
                 codex: ChannelMailboxRegistry::default(),
                 antigravity: ChannelMailboxRegistry::default(),
                 reservations: AtomicU64::new(0),
-                unregistered: None,
+                unregistered: Default::default(),
             });
             let pool = Arc::new(pool);
             let executor = RoutineAgentExecutor::new(
@@ -879,7 +880,7 @@ mod ke_engine_test_host {
                 codex: ChannelMailboxRegistry::default(),
                 antigravity: ChannelMailboxRegistry::default(),
                 reservations: AtomicU64::new(0),
-                unregistered: None,
+                unregistered: Default::default(),
             });
             let pool = Arc::new(pool);
             let executor = RoutineAgentExecutor::new(
@@ -970,7 +971,7 @@ mod ke_engine_test_host {
                 codex: ChannelMailboxRegistry::default(),
                 antigravity: ChannelMailboxRegistry::default(),
                 reservations: AtomicU64::new(0),
-                unregistered: None,
+                unregistered: Default::default(),
             });
             let pool = Arc::new(pool);
             let executor = RoutineAgentExecutor::new(
@@ -1059,7 +1060,7 @@ mod ke_engine_test_host {
                     "/api/v10/channels/{thread}",
                     get(
                         move |axum::extract::Path(id): axum::extract::Path<String>| async move {
-                            Json(thread(&id, "7310"))
+                            Json(thread(&id, if id == "7313" { "7312" } else { "7310" }))
                         },
                     ),
                 )
@@ -1088,7 +1089,7 @@ mod ke_engine_test_host {
                 codex: ChannelMailboxRegistry::default(),
                 antigravity: ChannelMailboxRegistry::default(),
                 reservations: AtomicU64::new(0),
-                unregistered: Some(ProviderKind::Codex),
+                unregistered: Some(ProviderKind::Codex).into(),
             });
             let pool = Arc::new(pool);
             let executor = RoutineAgentExecutor::new(
@@ -1154,6 +1155,34 @@ mod ke_engine_test_host {
             }
             assert!(runtime.claude.peek(ChannelId::new(7311)).is_none());
             assert_eq!(runtime.reservations.load(Relaxed), 1);
+            let pinned: Option<String> =
+                sqlx::query_scalar("SELECT discord_thread_id FROM routines WHERE id = $1")
+                    .bind(&id)
+                    .fetch_one(&*pool)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                pinned.as_deref(),
+                Some("7311"),
+                "the fallback's thread pins only its run"
+            );
+            // Codex comes back: the next run starts on the routine's own thread under its parent.
+            assert!(
+                store
+                    .fail_agent_run(&run.id, "fallback ended", None, None)
+                    .await
+                    .unwrap()
+            );
+            *runtime.unregistered.lock().unwrap() = None;
+            let next = start(&executor, &store, &id).await;
+            assert_eq!(next.status, "running", "{next:?}");
+            let resumed = runtime
+                .codex
+                .peek(ChannelId::new(7311))
+                .unwrap()
+                .snapshot()
+                .await;
+            assert!(resumed.active_user_message_id.is_some());
             assert_eq!(creates.load(Relaxed), 1);
             assert_eq!(writes.load(Relaxed), 0);
             server.abort();
