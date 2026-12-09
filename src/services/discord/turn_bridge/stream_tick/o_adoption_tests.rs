@@ -6,16 +6,17 @@ use crate::services::tui_o::cutover::test_override;
 
 const BODY: &str = "ADK-C1A-bridge-tick-body";
 
-/// One real Codex TUI bridge tick, returning its row and bridge-confirmed delivery offset.
+/// One real TUI bridge tick, returning its row and bridge-confirmed delivery offset.
 async fn tick_with(
     shared: Arc<SharedData>,
     channel: ChannelId,
+    (provider, runtime): (ProviderKind, RuntimeHandoffKind),
     (anchor, row_body, full_response, sent): (u64, &str, &str, usize),
     gateway: Arc<CapturingGateway>,
     footer: bool,
 ) -> (InflightTurnState, usize) {
     let mut inflight_state = InflightTurnState::new(
-        ProviderKind::Codex,
+        provider.clone(),
         channel.get(),
         Some("adk-c1a".to_string()),
         7_750_011,
@@ -28,7 +29,7 @@ async fn tick_with(
         None,
         0,
     );
-    inflight_state.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
+    inflight_state.runtime_kind = Some(runtime);
     inflight_state.full_response = row_body.to_string();
     crate::services::discord::inflight::save_inflight_state(&inflight_state).expect("seed row");
     let expected =
@@ -69,7 +70,7 @@ async fn tick_with(
             shared_owned: shared.clone(),
             gateway,
             channel_id: channel,
-            provider: &ProviderKind::Codex,
+            provider: &provider,
             turn_id: "c1a-adoption-tick",
             expected_identity: &expected,
             captured_nonce: actor_nonce.as_deref(),
@@ -137,45 +138,61 @@ async fn tick_with(
     (inflight_state, confirmed)
 }
 
-/// A pending TUI turn gives the bridge neither a body delivery nor a claim to record.
 #[tokio::test(flavor = "current_thread")]
-async fn only_a_tick_that_streams_a_body_ends_a_pending_adoption() {
+async fn tui_tick_updates_status_without_streaming_a_body() {
     let temp = tempfile::TempDir::new().expect("runtime root");
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-    let channel = ChannelId::new(42_593_310);
-    let _candidates =
-        test_override::force_candidates(&[(channel.get(), RuntimeHandoffKind::CodexTui)]);
-    let text = format!("{BODY} followed by more text\n").repeat(100);
-    let check = BodyCheck::watch(channel.get(), BODY);
-    for anchor in [0, 18] {
-        let gateway = Arc::new(CapturingGateway {
-            direct: true,
-            check: Some(check.clone()),
-            ..Default::default()
-        });
-        let (state, confirmed) = tick_with(
-            crate::services::discord::make_shared_data_for_tests(),
-            channel,
-            (anchor, "", &text, 0),
-            gateway.clone(),
+    let cases = [
+        (
+            42_593_309,
+            ProviderKind::Claude,
+            RuntimeHandoffKind::ClaudeTui,
+            true,
+        ),
+        (
+            42_593_310,
+            ProviderKind::Codex,
+            RuntimeHandoffKind::CodexTui,
             false,
-        )
-        .await;
-        assert_eq!(
-            gateway.sends.lock().unwrap().len(),
-            0,
-            "anchor {anchor}: POST"
-        );
-        assert_eq!(
-            gateway.edits.lock().unwrap().len(),
-            0,
-            "anchor {anchor}: edit"
-        );
-        check.assert_settled();
-        assert_eq!(check.adoption(), Adoption::Pending);
-        assert_eq!((state.response_sent_offset, confirmed), (0, 0));
-        assert!(!state.terminal_delivery_committed);
-        assert_eq!(state.full_response, text);
+        ),
+    ];
+    let text = format!("{BODY} followed by more text\n").repeat(100);
+    for (channel, provider, kind, footer) in cases {
+        let _candidates = test_override::force_candidates(&[(channel, kind)]);
+        let check = BodyCheck::watch(channel, BODY);
+        let channel = ChannelId::new(channel);
+        for anchor in [0, 18] {
+            let gateway = Arc::new(CapturingGateway {
+                direct: true,
+                check: Some(check.clone()),
+                ..Default::default()
+            });
+            let (state, confirmed) = tick_with(
+                panel_with_last_tool(channel),
+                channel,
+                (provider.clone(), kind),
+                (anchor, "", &text, 0),
+                gateway.clone(),
+                footer,
+            )
+            .await;
+            assert!(
+                gateway.sends.lock().unwrap().is_empty(),
+                "anchor {anchor}: POST"
+            );
+            let edits = gateway.edits.lock().unwrap();
+            assert!(edits.iter().all(|edit| !edit.contains(BODY)), "body edit");
+            assert_eq!(
+                edits.is_empty(),
+                anchor == 0,
+                "anchor {anchor}: status edit"
+            );
+            check.assert_settled();
+            assert_eq!(check.adoption(), Adoption::Pending);
+            assert_eq!((state.response_sent_offset, confirmed), (0, 0));
+            assert!(!state.terminal_delivery_committed);
+            assert_eq!(state.full_response, text);
+        }
     }
 }
 
@@ -212,6 +229,7 @@ async fn o_cut_persists_response_offset_on_a_utf8_boundary() {
         tick_with(
             panel_with_last_tool(channel),
             channel,
+            (ProviderKind::Codex, RuntimeHandoffKind::CodexTui),
             (18, "é", detached_body, detached_offset),
             gateway,
             true,

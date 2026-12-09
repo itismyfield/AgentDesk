@@ -81,49 +81,55 @@ Herdr readiness reads the shared output gate in `src/services/herdr_launch.rs`. 
 
 ## D07 라이브 브리지 본문
 
-`WriterAdoptionD07.cfg`는 본문이 있는 tick 한 번을 앵커 유무와 함께 탐색한다. O 인수와 게시를 독립된 전이로 두고, 비TUI에서는 짧은 미리보기, rollover 성공, 새 앵커 POST 실패, 출력 가드의 대체 편집을 탐색한다. 모델은 live tick의 게시와 확인에 한정된다. 입력·재시작·종료 영수증은 기존 WriterAdoption 명세의 범위다.
+`WriterAdoptionD07.cfg`는 실행 신원, 인수 상태, 응답 앵커 유무를 독립적으로 고른다. tick은 legacy 본문 송신과 기존 앵커의 상태 edit를 별도로 판정한다. 실행 중인 행이 인수 거절을 일으키면 Pending이 Released가 되고, 본문 게시 권한은 O로 넘어가지 않는다. O가 인수한 뒤 열린 턴은 O가 독립적으로 게시한다. 비TUI는 미리보기와 rollover 결과를 계속 탐색한다.
 
 | 전이 | 실행 조건과 코드 좌표 |
 |---|---|
-| `D07Tick` · 인수 대기 TUI | `src/services/discord/inflight/model.rs:185`의 실행 신원을 `inflight/host_locator.rs:143`에서 판정한다. `turn_bridge/stream_tick.rs:390`의 peek은 인수를 해제하지 않는다. `:395`의 live body 판정이 아래 모든 진입점을 닫고 브리지 전달 오프셋을 진행시키지 않는다. |
-| `D07Tick` · O 소유 TUI | 같은 live body 판정으로 브리지 본문 게시가 0이다. `turn_bridge/stream_tick.rs:398`의 기존 O 소유 분기가 브리지 버퍼를 소비한다. `:419`의 O 상태 패널은 별도 편집이다. |
-| `D07Adopt`, `D07OPost` | `src/services/tui_o/writer/activation.rs:225`의 인수와 `writer/deliver.rs:447`, `:585`의 본문 게시가 live tick과 독립적으로 진행된다. |
-| `D07Tick` · 비TUI | `turn_bridge/stream_tick.rs:395`에서 기존 peek이 Legacy이고 process thread가 아닐 때 진입한다. `:425`의 앵커 조건과 `:473`의 watcher·standby 억제 조건을 거친다. |
+| `D07Start`, `D07Activation` | `src/services/discord/runtime_bootstrap/o_writer_host.rs:359`의 실행 중인 row custody를 `src/services/tui_o/writer/activation.rs:225`에서 판정한다. `:253`에서 거절된 Pending을 Released로 바꾼다. |
+| `D07Tick` · legacy TUI | `src/services/discord/inflight/host_locator.rs:143`에서 저장된 실행 신원 또는 검증된 복원 신원을 읽는다. `turn_bridge/stream_tick.rs:387`의 peek이 legacy를 반환해도 `:395`에서 본문 전송을 닫는다. 상태 edit는 `:400`의 별도 조건을 거친다. |
+| `D07Tick` · O 소유 TUI | `turn_bridge/stream_tick.rs:396`에서 기존 O 소유 분기가 브리지 버퍼를 소비한다. `:411`의 footer 모드는 기존 상태 edit를 허용한다. |
+| `D07OPost` | `src/services/tui_o/writer/deliver.rs:447`, `:585`에서 O가 본문을 게시한다. |
+| `D07Tick` · 비TUI | `turn_bridge/stream_tick.rs:393`의 legacy 판정과 `:482`의 릴레이 억제 조건을 거쳐 기존 미리보기와 rollover로 진입한다. |
 
 `src/services/discord/` 아래 D07 전송 진입점 전수표
 
-| 진입점 | 호출 → Discord 경계 | 인수 대기 TUI | O 소유 TUI | 비TUI |
+| 진입점 | 호출 → Discord 경계 | legacy TUI | O 소유 TUI | 비TUI |
 |---|---|---|---|---|
-| 첫 응답 앵커 POST | `turn_bridge/stream_tick.rs:442` → `turn_bridge/current_message_anchor.rs:128` | 0 | 0 | 앵커가 없고 본문이 있을 때 |
-| 미리보기 edit | `turn_bridge/stream_tick.rs:492` → `turn_bridge/stream_tick/output.rs:411` | 0 | 0 | 기존 edit 권한·간격·claim |
-| rollover freeze edit | `turn_bridge/stream_tick.rs:482` → `turn_bridge/stream_tick/output.rs:159` → `turn_bridge/stream_tick/rollover_guard.rs:33` | 0 | 0 | 기존 분할·출력 가드·claim |
-| rollover 대체 edit | 동일 rollover 호출 → `turn_bridge/stream_tick/rollover_guard.rs:76` | 0 | 0 | 출력 가드가 원문을 차단했을 때 |
+| 첫 응답 앵커 POST | `turn_bridge/stream_tick.rs:451` → `turn_bridge/current_message_anchor.rs:128` | 0 | 0 | 앵커가 없고 본문이 있을 때 |
+| 미리보기 edit | `turn_bridge/stream_tick.rs:501` → `turn_bridge/stream_tick/output.rs:411` | 0 | 0 | 기존 권한·간격·claim |
+| rollover freeze edit | `turn_bridge/stream_tick.rs:491` → `turn_bridge/stream_tick/output.rs:159` → `turn_bridge/stream_tick/rollover_guard.rs:33` | 0 | 0 | 기존 분할·출력 가드·claim |
+| rollover 대체 edit | 같은 rollover 호출 → `turn_bridge/stream_tick/rollover_guard.rs:76` | 0 | 0 | 출력 가드가 원문을 차단했을 때 |
 | rollover 후속 앵커 POST | `turn_bridge/stream_tick/output.rs:191` | 0 | 0 | freeze 성공 및 권한 일치 |
 | rollover 실패 복원 edit | `turn_bridge/stream_tick/output.rs:302` | 0 | 0 | 후속 POST 실패 및 권한·메시지 세대 일치 |
+| 기존 앵커 상태 edit | `turn_bridge/stream_tick.rs:428` → `turn_bridge/stream_tick/o_panel.rs:64` | 앵커가 있고 기존 권한과 간격을 만족할 때 | 기존 footer 모드 | 해당 없음 |
 
-상태 패널과 footer는 `turn_bridge/stream_tick.rs:370`, `:384`, `:419`에서 기존 렌더러를 호출한다. 브리지 본문을 보내지 않는 TUI tick은 첫 본문과의 전송 경쟁을 이유로 상태 갱신을 미루지 않는다.
+별도 패널과 footer의 첫 응답 유예는 `turn_bridge/stream_tick.rs:347`의 기존 조건을 따른다. 상태-only edit에 쓰는 텍스트는 현재 chrome 정책의 처리 중 앵커다.
 
-TLC는 22개 상태에서 `D07NoTuiBridgeWrites`, `D07OCanPost`, `D07NonTuiStillStreams`를 확인했다. 아래 차트는 같은 상태로 돌아오는 전이와 비TUI의 네 가지 미리보기 결과를 합쳐 표시한다.
+| TLC 설정 | 결과 |
+|---|---|
+| `WriterAdoptionD07.cfg` | 176개 상태에서 TUI 브리지 본문 0, 바인딩된 앵커의 상태 edit, 실행 중 인수 제약, O 게시 가능, 비TUI 미리보기 확인 |
+| `WriterAdoptionD07Before.cfg` | 삭제 전 `f6ed5c5ae4`의 반례. legacy TUI 턴 시작 → tick이 본문 경로에 들어가 `D07NoTuiBridgeWrites` 위반 |
+| `WriterAdoptionD07Reviewed.cfg` | 리뷰 대상 `1eba338262`의 반례. 바인딩된 legacy TUI 턴 시작 → 상태 edit 없이 tick을 끝내 `D07StatusAtBoundAnchor` 위반 |
+
+아래 그림은 회전 결과와 실행 신원의 세부 변형을 접고 Discord에서 관찰되는 전이를 표시한다.
 
 ```mermaid
 stateDiagram-v2
-    state "인수 대기 · 본문 도착" as Pending
-    state "인수 대기 · 브리지 게시 0" as PendingTick
-    state "O 소유 · 본문 도착" as Owned
-    state "O 소유 · 브리지 게시 0" as OwnedTick
-    state "O 게시 완료 · tick 대기" as Posted
-    state "O 게시 완료 · 브리지 게시 0" as PostedTick
-    state "비TUI · 본문 도착" as NonTui
-    state "비TUI · 브리지 미리보기" as Preview
+    state "TUI 인수 대기" as Pending
+    state "legacy TUI 실행 중" as Legacy
+    state "legacy TUI · 앵커 상태 갱신" as Chrome
+    state "O 인수 완료" as Owned
+    state "O 소유 턴 실행 중" as Running
+    state "O 본문 게시 완료" as Posted
+    state "비TUI 턴 실행 중" as Other
+    state "비TUI 미리보기 게시" as Preview
     [*] --> Pending
-    [*] --> Owned
-    [*] --> NonTui
-    Pending --> Owned: O 인수 완료
-    Pending --> PendingTick: 브리지 tick
-    PendingTick --> OwnedTick: O 인수 완료
-    Owned --> OwnedTick: 브리지 tick
-    Owned --> Posted: O 본문 게시
-    OwnedTick --> PostedTick: O 본문 게시
-    Posted --> PostedTick: 브리지 tick
-    NonTui --> Preview: 브리지 tick
+    Pending --> Owned: 턴 시작 전에 O 인수
+    Pending --> Legacy: legacy 턴 시작
+    Legacy --> Legacy: 실행 중 인수 거절
+    Legacy --> Chrome: tick이 기존 앵커 상태 갱신
+    Owned --> Running: 턴 시작
+    Running --> Posted: O 본문 게시
+    [*] --> Other
+    Other --> Preview: 브리지 미리보기
 ```

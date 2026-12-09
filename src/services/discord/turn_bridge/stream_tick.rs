@@ -344,13 +344,10 @@ pub(super) async fn run_bridge_stream_tick(
     let indicator = spinner[spin_idx % spinner.len()];
     spin_idx += 1;
 
-    // Defer status edits only while an opening bridge body competes for the send lane.
-    let defer_status_panel_for_first_answer = !inflight_state
-        .has_pane_body_runtime(channel_id.get())
-        && status_panel_edit_defer_for_first_answer(
-            first_answer_relayed,
-            !response_portion_after_offset(&full_response, response_sent_offset).is_empty(),
-        );
+    let defer_status_panel_for_first_answer = status_panel_edit_defer_for_first_answer(
+        first_answer_relayed,
+        !response_portion_after_offset(&full_response, response_sent_offset).is_empty(),
+    );
 
     if (bridge_status_panel_dirty_should_edit_separate_panel(
         status_panel_dirty,
@@ -392,14 +389,26 @@ pub(super) async fn run_bridge_stream_tick(
         inflight_state,
         direct,
     );
-    let bridge_can_stream_body = !inflight_state.has_pane_body_runtime(channel_id.get())
-        && o_body_cut == Ok(false)
-        && inflight_state.routine_presentation.process_thread.is_none();
+    let pane_runtime = inflight_state.has_pane_body_runtime(channel_id.get());
+    let legacy_body_allowed =
+        o_body_cut == Ok(false) && inflight_state.routine_presentation.process_thread.is_none();
+    let bridge_can_stream_body = legacy_body_allowed && !pane_runtime;
     if o_body_cut == Ok(true) {
         response_sent_offset = full_response.len();
         inflight_state.response_sent_offset = inflight_state.full_response.len();
     }
-    if o_body_cut == Ok(true) && single_message_panel_footer_mode {
+    let refresh_legacy_pane_status = pane_runtime
+        && legacy_body_allowed
+        && !done
+        && last_status_edit.elapsed() >= status_interval
+        && durable_current_msg_id_from_detached(current_msg_id) != 0
+        && !inflight_state.routine_presentation.holds_body()
+        && authorize_visible_mutation!("turn_bridge::stream_tick::legacy_pane_status_edit")
+        && !bridge_stream_relay_suppressed(watcher_owns_assistant_relay, standby_relay_owns_output)
+        && long_running_placeholder_active.is_none()
+        && pending_long_running_open_after_state_save.is_none()
+        && pending_long_running_retarget_after_state_save.is_none();
+    if (o_body_cut == Ok(true) && single_message_panel_footer_mode) || refresh_legacy_pane_status {
         let frame = o_panel::status_frame(
             shared_owned.as_ref(),
             channel_id,
