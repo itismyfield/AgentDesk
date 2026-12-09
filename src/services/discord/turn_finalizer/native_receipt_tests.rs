@@ -7,10 +7,10 @@ async fn a_restored_queued_command_opens_the_boot_gate_after_its_turn_ends_pg() 
     use serde_json::json;
     use std::io::Write;
 
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
     for with_enqueue in [false, true] {
         let runtime = crate::config::TestRuntimeRootGuard::new();
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
         let root = runtime.path().join("runtime");
         let f = Fixture::at(
             root.join("injected_frames.json"),
@@ -97,9 +97,9 @@ async fn a_restored_queued_command_opens_the_boot_gate_after_its_turn_ends_pg() 
             inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get()).is_none()
         );
         assert!(native_prepare::boot_ready(&shared, channel).await);
+        pool.close().await;
+        db.drop().await;
     }
-    pool.close().await;
-    db.drop().await;
 }
 
 /// A native completion commits its row's terminal with the origin it consumed, kept through a
