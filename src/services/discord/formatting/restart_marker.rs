@@ -1,4 +1,4 @@
-//! Claude/Codex restart handoff marker (#7651 D21): the dead turn's message becomes the marker
+//! Claude/Codex restart handoff marker: the dead turn's message becomes the marker
 //! alone, at most once, and never carries the turn's partial body.
 
 use std::sync::Arc;
@@ -9,12 +9,8 @@ use serenity::{ChannelId, MessageId};
 use super::*;
 use crate::services::discord::SharedData;
 
-/// Rewrites `message_id` to `marker` and reports whether the dead turn's row may be cleared.
-///
-/// Continuation chunks a previous replace left behind are deleted first; if they cannot be,
-/// the row stays for a retry. Discord rejecting the edit (Unknown Message) means the marker is
-/// not visible, so it is posted fresh. Any other edit error may hide a landed edit and is
-/// not resent, keeping the notice at most once.
+/// Rewrites `message_id` to `marker` (reposting only on Unknown Message) and reports whether
+/// the dead turn's row may be cleared; leftover continuation chunks are deleted first.
 pub(in crate::services::discord) async fn replace_with_restart_marker(
     http: &serenity::Http,
     channel_id: ChannelId,
@@ -90,9 +86,8 @@ mod tests {
     use crate::services::provider::ProviderKind;
     use poise::serenity_prelude::{ChannelId, MessageId};
 
-    /// A Codex handoff whose message Discord rejects (404 Unknown Message) still leaves the marker
-    /// once, as a fresh post, after deleting the continuation chunks an earlier replace left, and
-    /// never shows the saved partial.
+    /// A 404-rejected Codex handoff edit reposts the marker once after reclaiming continuations,
+    /// never showing the saved partial.
     #[tokio::test(flavor = "current_thread")]
     async fn rejected_restart_marker_edit_reposts_once_after_reclaiming_continuations() {
         const CHANNEL: u64 = 9_425_071;
