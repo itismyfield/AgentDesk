@@ -196,9 +196,9 @@ impl<'a> ChannelEpisodeProbe<'a> {
         }
     }
 
-    pub(super) async fn owns_synthetic_cleanup(&self, terminal_delivery_settled: bool) -> bool {
+    pub(super) async fn owns_synthetic_cleanup(&self, terminal_delivery_committed: bool) -> bool {
         !self.require_captured_actor
-            || (terminal_delivery_settled
+            || (terminal_delivery_committed
                 && self
                     .read("completion_synthetic_cleanup")
                     .await

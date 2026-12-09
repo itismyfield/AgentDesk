@@ -29,15 +29,6 @@ pub(in crate::services::discord::turn_bridge) fn bridge_body_claim(
         .direct(can_deliver_directly)
 }
 
-/// Retires confirmed Claude or Codex TUI long answers before W10c/W10d without stalling queue drain.
-pub(in crate::services::discord::turn_bridge) fn retire_long(
-    channel_id: ChannelId,
-    inflight: &InflightTurnState,
-    notice_only: bool,
-) -> bool {
-    !notice_only && inflight.is_confirmed_claude_or_codex_tui(channel_id.get())
-}
-
 /// A bridge body sent under `claim`; O owning the channel or a held identity sent nothing, which
 /// reads as a failed send.
 pub(super) async fn claimed_send<T, F: std::future::Future<Output = Result<T, String>>>(

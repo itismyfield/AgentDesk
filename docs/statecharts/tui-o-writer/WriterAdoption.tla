@@ -1253,9 +1253,8 @@ D07CustodyKeepsOwner ==
 D07OCanPost == (agy.running /\ D07Peek = "owned") ~> agy.posted
 D07NonTuiStillStreams == ~D07Pane ~> ("preview" \in agy.writes)
 
-\* D08 W10c/W10d under b-plan.md:9 cohort premise (existing O store or fresh activation) and
-\* Option 1-a (retire legacy W10c/W10d with preserve=false, no fake receipt, settled dispatch,
-\* and QUEUE-GUARD precondition unblocked; no WarmAdoptF; FreshAdopt requires turn = "none").
+\* D08 W10c/W10d under the existing store or fresh activation cohort premise.
+\* After cutover, a terminal body without O custody leaves the row and dispatch pending.
 D08CohortInit ==
     /\ Init /\ site = "home" /\ root /\ exec = "none"
     /\ sel \in {"default", "lateOff"}
@@ -1265,15 +1264,13 @@ D08FreshAdopt == turn = "none" /\ FreshAdopt
 
 D08TerminalLong(retired) ==
     /\ Booted /\ turn = "running"
+    /\ (Answer = "owned" \/ ~retired)
     /\ IF Answer = "owned"
        THEN /\ rowCleared' = TRUE /\ turn' = "done" /\ waitMark' = FALSE
             /\ dispatchSettled' = TRUE /\ UNCHANGED <<lp, adopt>>
-       ELSE IF ~retired
-       THEN /\ lp' = lp + 1 /\ rowCleared' = TRUE /\ turn' = "done"
+       ELSE /\ lp' = lp + 1 /\ rowCleared' = TRUE /\ turn' = "done"
             /\ waitMark' = FALSE /\ dispatchSettled' = TRUE
             /\ adopt' = IF adopt = "Pending" THEN "Released" ELSE adopt
-       ELSE /\ rowCleared' = TRUE /\ turn' = "done" /\ waitMark' = FALSE
-            /\ dispatchSettled' = TRUE /\ UNCHANGED <<lp, adopt>>
     /\ Fixed
     /\ UNCHANGED <<store, oStart, otherCustody, op, attempts, restarts, recovered,
                     rejected, commitWithOther, hturn, hp>>
@@ -1297,4 +1294,7 @@ D08LongAfterSpec == D08CohortInit /\ [][D08LongAfterNext]_<<vars, lateVars, agy>
 D08NoQueueGuardStall == (turn = "done") => (rowCleared /\ ~waitMark)
 D08QueueUnblocked == [](turn = "running" => <>(turn = "done" /\ rowCleared /\ ~waitMark))
 D08DispatchSettled == [](turn = "running" => <>(dispatchSettled))
+D08OwnedTurnSettles ==
+    (turn = "running" /\ Answer = "owned") ~>
+        (turn = "done" /\ rowCleared /\ ~waitMark /\ dispatchSettled)
 ====

@@ -871,10 +871,7 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
         r#"{"dispatch":{"id":"disp-d08","dispatch_type":"implementation","status":"dispatched"}}"#;
     for (provider, kind, end, state_opt, blocked, disp) in cases {
         let replies = if blocked {
-            let n = 1 + usize::from(disp.is_some());
-            (0..n)
-                .map(|_| obs::reply("204 No Content", &[], ""))
-                .collect()
+            Vec::new()
         } else {
             vec![
                 obs::message(9901),
@@ -942,34 +939,15 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
         };
         let reqs = mock.requests();
         if blocked {
-            let del = format!("/messages/{}", driver.inflight.current_msg_id);
-            let want = 1 + usize::from(disp.is_some());
-            assert!(
-                reqs.len() == want
-                    && reqs.iter().all(|r| r.1.is_empty())
-                    && reqs.last().unwrap().0.ends_with(&del),
-                "{provider:?}: {reqs:?}"
-            );
+            assert!(reqs.is_empty(), "{provider:?}: {reqs:?}");
             assert_eq!(driver.shared.committed_relay_offset(ChannelId::new(ch)), 0);
-            let want_sched = disp.map(|_| {
-                crate::services::scheduled_messages::turn_completion::ScheduledTurnOutcome::EmptyResponse
-            });
-            assert!(
-                !out.terminal_delivery_committed
-                    && !out.preserves_inflight()
-                    && out.scheduled_outcome() == want_sched
-            );
+            assert!(!out.terminal_delivery_committed && out.preserves_inflight());
+            assert!(out.scheduled_outcome().is_none());
             assert_eq!(out.inflight_state.response_sent_offset, 0);
+            assert!(!out.status_panel_terminal_committed());
+            assert!(!out.bridge_should_emit_completion());
             if let Some(api) = api_mock {
-                let ar = api.requests();
-                assert!(
-                    ar.len() == 2
-                        && ar[1].0.ends_with("/api/dispatches/disp-d08")
-                        && String::from_utf8_lossy(&ar[1].1).contains("\"completed\"")
-                );
-                assert!(
-                    out.status_panel_terminal_committed() && !out.bridge_should_emit_completion()
-                );
+                assert!(api.requests().is_empty(), "work dispatch was settled");
             }
             if state_opt == Some(Pending) {
                 assert_eq!(cand.unwrap().peek(), Pending);

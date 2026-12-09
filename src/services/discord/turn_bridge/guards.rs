@@ -85,10 +85,7 @@ impl Drop for CompletionGuard {
             let _ = tx.send(self.completion_signal);
         }
         if self.publish_completed_on_drop
-            && matches!(
-                self.completion_signal,
-                BridgeCompletionSignal::Finalized | BridgeCompletionSignal::LegacyBodyRetired
-            )
+            && self.completion_signal == BridgeCompletionSignal::Finalized
         {
             let _ = self
                 .broadcaster

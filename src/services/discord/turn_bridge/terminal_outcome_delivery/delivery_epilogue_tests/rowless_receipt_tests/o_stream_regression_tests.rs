@@ -685,14 +685,37 @@ async fn i7453_o_done_after_saved_frontier_5311_pg() {
     }
 }
 
-/// A TUI-direct long answer on an unconverted channel retires its legacy body. The retirement
-/// is a settlement, not a receipt, and must still release the synthetic actor.
-async fn retired_long_synthetic_case() {
+/// A TUI-direct answer without an O writer retains its body and queued input for recovery.
+async fn unowned_long_synthetic_case() {
+    use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
+    use crate::services::tui_o::cutover::intake_route::{IntakeRoute, route};
+
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "agents": [{"id": "writer", "name": "Writer", "channels": {
+            "codex": {"id": DRIVER_CHANNEL_ID.to_string(), "runtime": "tui"}
+        }}],
+        "tui_o": {"writer": {"channels": [DRIVER_CHANNEL_ID], "late_adopt": true}}
+    }))
+    .unwrap();
+    let boot = BootChannels::validate(&config)
+        .unwrap()
+        .seeded_for_test(&config, |_, _| {
+            Ok([(DRIVER_CHANNEL_ID, Adoption::Pending)].into())
+        })
+        .unwrap();
+    assert_eq!(
+        boot.candidate(DRIVER_CHANNEL_ID).unwrap().peek(),
+        Adoption::Deferred
+    );
+    let _boot = test_override::force_boot(boot);
+    assert_eq!(route("codex", DRIVER_CHANNEL_ID), IntakeRoute::Unselected);
+
     let mut driver =
         TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0);
     let db = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
-        "agentdesk_i7651_retired_synth",
-        "retired long synthetic actor",
+        "agentdesk_i7651_unowned_synth",
+        "unowned long synthetic actor",
     )
     .await
     .expect("PG required, never skip");
@@ -740,7 +763,7 @@ async fn retired_long_synthetic_case() {
         )
         .await
     );
-    crate::services::discord::increment_global_active(&driver.shared, "retired long synthetic");
+    crate::services::discord::increment_global_active(&driver.shared, "unowned long synthetic");
     let queued = crate::services::turn_orchestrator::Intervention {
         author_id: UserId::new(3),
         author_is_bot: false,
@@ -749,7 +772,7 @@ async fn retired_long_synthetic_case() {
         source_message_ids: vec![MessageId::new(DRIVER_USER_MSG_ID + 70)],
         source_message_queued_generations: Vec::new(),
         source_text_segments: Vec::new(),
-        text: "queued behind the retired long answer".into(),
+        text: "queued behind the unowned long answer".into(),
         mode: crate::services::turn_orchestrator::InterventionMode::Soft,
         created_at: std::time::Instant::now(),
         reply_context: None,
@@ -796,44 +819,26 @@ async fn retired_long_synthetic_case() {
             .unwrap()
             .iter()
             .any(|text| text.contains("long answer")),
-        "retired long body reached the legacy bridge post"
+        "unowned long body reached the legacy bridge post"
     );
     assert_eq!(driver.shared.committed_relay_offset(channel), 0);
-    assert_ne!(
-        signal,
-        BridgeCompletionSignal::Finalized,
-        "fake receipt: {events:?}"
-    );
-    assert_ne!(
-        signal,
-        BridgeCompletionSignal::Unresolved,
-        "retirement left unsettled: {events:?}"
-    );
-    // The synthetic actor is released, its row removed, and the queued input runs once.
-    assert!(
-        mailbox_snapshot(&driver.shared, channel)
-            .await
-            .cancel_token
-            .is_none(),
-        "synthetic actor still holds the mailbox: {events:?}"
-    );
-    assert!(inflight::load_inflight_state(&ProviderKind::Codex, DRIVER_CHANNEL_ID).is_none());
-    assert_eq!(*driver.queued_dispatches.lock().unwrap(), Some(1));
-    assert!(
-        mailbox_snapshot(&driver.shared, channel)
-            .await
-            .intervention_queue
-            .is_empty()
-    );
+    assert_eq!(signal, BridgeCompletionSignal::Unresolved, "{events:?}");
+    let retained = inflight::load_inflight_state(&ProviderKind::Codex, DRIVER_CHANNEL_ID)
+        .expect("the unowned answer must remain recoverable");
+    assert_eq!(retained.full_response.trim(), body.trim());
+    assert!(!retained.terminal_delivery_committed);
+    assert_eq!(*driver.queued_dispatches.lock().unwrap(), Some(0));
+    let mailbox = mailbox_snapshot(&driver.shared, channel).await;
+    assert_eq!(mailbox.intervention_queue.len(), 1);
 }
 
 #[tokio::test]
-async fn i7651_tui_direct_retired_long_releases_synthetic_actor_pg() {
+async fn i7651_tui_direct_unowned_long_preserves_answer_and_queue_pg() {
     let name = concat!(
         module_path!(),
-        "::i7651_tui_direct_retired_long_releases_synthetic_actor_pg"
+        "::i7651_tui_direct_unowned_long_preserves_answer_and_queue_pg"
     );
     if isolated(name, false) {
-        retired_long_synthetic_case().await;
+        unowned_long_synthetic_case().await;
     }
 }

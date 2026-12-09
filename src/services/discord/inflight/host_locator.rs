@@ -141,25 +141,18 @@ impl InflightTurnState {
         Ok(())
     }
 
-    pub(in crate::services::discord) fn destination_runtime_kind(
-        &self,
-        destination: u64,
-    ) -> Option<RuntimeHandoffKind> {
-        if self.process_thread_scope(destination).is_some() {
-            return None;
-        }
-        self.body_runtime_kind_for(destination)
-    }
-
     pub(in crate::services::discord) fn is_confirmed_claude_or_codex_tui(
         &self,
         destination: u64,
     ) -> bool {
         use {ProviderKind as P, RuntimeHandoffKind as K};
+        if self.process_thread_scope(destination).is_some() {
+            return false;
+        }
         matches!(
             (
                 self.provider_kind(),
-                self.destination_runtime_kind(destination)
+                self.body_runtime_kind_for(destination)
             ),
             (Some(P::Claude), Some(K::ClaudeTui)) | (Some(P::Codex), Some(K::CodexTui))
         )

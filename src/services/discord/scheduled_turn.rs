@@ -230,20 +230,6 @@ pub async fn settle(
     Some(record_with_retry(|| turn_completion::record(pool, &turn_id, outcome)).await)
 }
 
-/// Record a retired-body turn's `outcome`; one the store did not take stays on the
-/// row so the completion postlude records it before the row is cleared.
-pub async fn settle_retired(
-    pool: Option<&PgPool>,
-    state: &mut InflightTurnState,
-    outcome: ScheduledTurnOutcome,
-) {
-    let landed = matches!(
-        settle(pool, state, Some(outcome)).await,
-        Some(Settlement::Evidence | Settlement::NotOwned)
-    );
-    state.scheduled.set_outcome((!landed).then_some(outcome));
-}
-
 /// The outcome a recovered row settles with: the one stored at its delivery
 /// commit, or the answer's own classification for an unmarked row.
 pub(in crate::services::discord) fn recovered_outcome(

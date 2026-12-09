@@ -943,7 +943,6 @@ pub fn spawn_turn_bridge_with_pin(
                 tmux_handed_off,
                 bridge_output_owner,
                 terminal_delivery_committed,
-                legacy_body_retired: terminal_outcome_delivery_output.legacy_body_retired,
                 terminal_session_reset_required,
                 transcript_events,
                 accumulated_input_tokens,

@@ -6,8 +6,6 @@ use crate::services::turn_summary_line::Outcome;
 struct Case {
     outcome: Outcome,
     terminal: bool,
-    status_terminal: Option<bool>,
-    preserve: bool,
     emit: bool,
     foreign: bool,
     send_body: bool,
@@ -20,8 +18,6 @@ impl Default for Case {
         Self {
             outcome: Outcome::Completed,
             terminal: true,
-            status_terminal: None,
-            preserve: true,
             emit: true,
             foreign: false,
             send_body: true,
@@ -111,7 +107,7 @@ async fn bridge(
         dispatch_kind: None,
         new_session_id: None,
         new_raw_provider_session_id: None,
-        status_panel_terminal_committed: case.status_terminal.unwrap_or(case.terminal),
+        status_panel_terminal_committed: case.terminal,
         bridge_should_emit_completion: case.emit,
         current_msg_id: MessageId::new(100),
         status_panel_msg_id: case.panel,
@@ -120,7 +116,7 @@ async fn bridge(
         busy_requeue_outcome: None,
         spin_idx: 0,
         status_panel_generation: 0,
-        preserve_inflight_for_cleanup_retry: case.preserve,
+        preserve_inflight_for_cleanup_retry: true,
         body_held_for_child_writer: false,
         tmux_last_offset: None,
         watcher_owner_channel_id: channel,
@@ -133,7 +129,6 @@ async fn bridge(
         tmux_handed_off: false,
         bridge_output_owner: None,
         terminal_delivery_committed: case.terminal,
-        legacy_body_retired: false,
         terminal_session_reset_required: false,
         transcript_events: Vec::new(),
         accumulated_input_tokens: 100,
@@ -207,41 +202,5 @@ async fn real_bridge_postlude_posts_one_terminal_summary_for_all_retired_mode_fl
             assert!(gateway.edited.lock().unwrap().is_empty());
             channel += 1;
         }
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn retired_tui_long_settlement_suppresses_uncommitted_leak_alert() {
-    let _isolation = Isolation::new();
-    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let leaked_count = |ch: u64| {
-        crate::services::observability::metrics::global()
-            .snapshot()
-            .into_iter()
-            .find(|r| r.channel_id == ch && r.provider == "claude")
-            .map_or(0, |r| r.relay_uncommitted_inflight_cleared)
-    };
-    for (ch, status_terminal, want) in [(586_901, true, 0), (586_902, false, 1)] {
-        let before = leaked_count(ch);
-        let case = Case {
-            terminal: false,
-            status_terminal: Some(status_terminal),
-            preserve: false,
-            emit: false,
-            send_body: false,
-            ..Default::default()
-        };
-        bridge(
-            shared(),
-            Arc::new(Gateway::default()),
-            row(ch, 11, "d08"),
-            case,
-        )
-        .await;
-        assert_eq!(
-            leaked_count(ch) - before,
-            want,
-            "status_terminal={status_terminal}"
-        );
     }
 }

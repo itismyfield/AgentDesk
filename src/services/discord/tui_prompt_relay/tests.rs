@@ -839,20 +839,14 @@ fn completion_timeout_is_not_an_ack_and_preserves_anchor() {
                     Ok(Ok(BridgeCompletionSignal::Finalized)),
                     Ok(()),
                 ),
-                // A retired legacy long body settles the turn without a receipt.
-                (
-                    "Ok(Ok(LegacyBodyRetired))",
-                    Ok(Ok(BridgeCompletionSignal::LegacyBodyRetired)),
-                    Ok(()),
-                ),
             ];
             assert_eq!(
                 dispositions
                     .iter()
                     .filter(|(_, _, expected)| expected.is_ok())
                     .count(),
-                2,
-                "expected table invariant: only the two settled dispositions are Ok; production \
+                1,
+                "expected table invariant: exactly one disposition must be Ok; production \
                  detection is handled by the per-arm assertion"
             );
             for (label, completion, expected) in dispositions {

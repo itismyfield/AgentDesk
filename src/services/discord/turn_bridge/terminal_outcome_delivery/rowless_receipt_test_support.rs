@@ -110,7 +110,6 @@ pub async fn run_postlude_for_owner(
         tmux_handed_off: false,
         bridge_output_owner: owner,
         terminal_delivery_committed: output.terminal_delivery_committed,
-        legacy_body_retired: output.legacy_body_retired,
         terminal_session_reset_required: false,
         transcript_events: Vec::new(),
         accumulated_input_tokens: 0,

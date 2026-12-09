@@ -61,8 +61,6 @@ pub(in crate::services::discord::turn_bridge) struct CompletionPostludeState {
     pub(in crate::services::discord::turn_bridge) tmux_handed_off: bool,
     pub(in crate::services::discord::turn_bridge) bridge_output_owner: Option<BridgeOutputOwner>,
     pub(in crate::services::discord::turn_bridge) terminal_delivery_committed: bool,
-    /// Retired legacy TUI long body: settled for actor and row cleanup, but not a receipt.
-    pub(in crate::services::discord::turn_bridge) legacy_body_retired: bool,
     pub(in crate::services::discord::turn_bridge) terminal_session_reset_required: bool,
     pub(in crate::services::discord::turn_bridge) transcript_events: Vec<SessionTranscriptEvent>,
     pub(in crate::services::discord::turn_bridge) accumulated_input_tokens: u64,

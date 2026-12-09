@@ -17,9 +17,6 @@ pub(super) const LIVE_LONG_RUN_HEARTBEAT_INTERVAL: std::time::Duration =
 pub enum BridgeCompletionSignal {
     /// Terminal transport was confirmed. The consumer still checks the durable row.
     Finalized,
-    /// The turn settled by retiring its legacy TUI long body on purpose: nothing was posted
-    /// and no delivery receipt exists, yet the turn is done and its actor and row are released.
-    LegacyBodyRetired,
     /// Terminal delivery remains with a persisted custody obligation.
     DeferredToCustody,
     /// Another relay owns the pending terminal delivery.

@@ -63,7 +63,7 @@ pub(super) mod rowless_receipt;
 pub mod rowless_receipt_test_support;
 
 use crate::services::discord::session_banner::DiscordTurnSessionBanner;
-use terminal_controller_cutover::{bridge_body_claim, bridge_o_body_peek_decision, o_body};
+use terminal_controller_cutover::{bridge_body_claim, bridge_o_body_peek_decision};
 
 const TERMINAL_DELIVERY_LOG_TARGET: &str = module_path!();
 const ANCHORLESS_RECOVERY_NOTICE: &str = "↻ 세션 복구 중... 잠시 후 자동으로 이어갑니다.";
@@ -191,11 +191,13 @@ pub async fn run_terminal_outcome_delivery(
     // (file gone) or a newer turn (identity mismatch) no-ops instead of
     // resurrecting. When the holder FAILS (does not clear), the row is still
     // present + matching, so the bridge refreshes it and retry survives.
+    let mut bridge_skip_holder_owns_inflight = false;
     let (mut claude_tui_busy_requeue_pending, mut auto_retry) = (false, AutoRetry::default());
-    let (mut busy_requeue_outcome, mut completion_footer_terminal_text) = (None, None);
+    let mut busy_requeue_outcome = None;
     let (mut terminal_delivery_committed, mut terminal_body_visible) = (false, false);
-    let (mut bridge_skip_holder_owns_inflight, mut provider_failure) = (false, false);
-    let (mut status_panel_terminal_committed, mut legacy_body_retired) = (false, false);
+    let mut provider_failure = false;
+    let mut status_panel_terminal_committed = false;
+    let mut completion_footer_terminal_text: Option<String> = None;
     // #2161 (Codex round-2 H1): hoisted into the outer scope so the
     // bridge can run the TUI completion gate BEFORE dispatch completion
     // and reuse the same outcome for the visible status-panel emit
@@ -459,8 +461,9 @@ pub async fn run_terminal_outcome_delivery(
         );
         // O posts native answers; the bridge still shows its failure and empty-response notices.
         // These notices are chrome and send without an answer claim.
-        let notice = provider_failure || terminal_empty_response_notice.is_some();
-        let o_notice = notice && direct && o_body_cut == Ok(true);
+        let o_notice = (provider_failure || terminal_empty_response_notice.is_some())
+            && direct
+            && o_body_cut == Ok(true);
         if o_notice && provider_failure {
             delivery_response = full_response.clone();
         }
@@ -586,10 +589,15 @@ pub async fn run_terminal_outcome_delivery(
                 let mut pinned_handled = false;
                 #[cfg(unix)]
                 stream_loop::types::dispatch_pinned_terminal!(shared_owned gateway provider watcher_owner_channel_id inflight_state pinned_range_end admitted channel_id current_msg_id delivery_response bridge_start dispatch_id adk_session_key turn_id long full_response single_message_panel_footer_mode terminal_delivery_committed terminal_body_visible response_sent_offset completion_footer_terminal_text preserve_inflight_for_cleanup_retry bridge_skip_holder_owns_inflight pinned_handled terminal_outcome body_claim);
-                legacy_body_retired = !pinned_handled
+                if !pinned_handled
                     && long
-                    && o_body::retire_long(channel_id, &inflight_state, notice || answerless);
-                if !pinned_handled && long && !legacy_body_retired {
+                    && !(answerless || provider_failure || terminal_empty_response_notice.is_some())
+                    && inflight_state.is_confirmed_claude_or_codex_tui(channel_id.get())
+                {
+                    // The O-owned branch above handles writer custody. Keep this
+                    // answer for recovery while neither terminal path owns it.
+                    preserve_inflight_for_cleanup_retry = true;
+                } else if !pinned_handled && long {
                     let bridge_end = tmux_last_offset.unwrap_or(0);
                     if terminal_controller_cutover::bridge_long_chunks_cutover_decision(
                         can_deliver_directly,
@@ -697,7 +705,7 @@ pub async fn run_terminal_outcome_delivery(
                             )
                             .await;
                     }
-                } else if !pinned_handled && !legacy_body_retired {
+                } else if !pinned_handled {
                     // #3089 A5/#3998 S1-f2: route structurally eligible
                     // short-replace through the controller
                     // (`terminal_controller_cutover`).
@@ -994,7 +1002,6 @@ pub async fn run_terminal_outcome_delivery(
                 #[cfg(unix)]
                 bridge_tui_gate_outcome_early,
                 terminal_delivery_committed,
-                legacy_body_retired,
                 already_receipted,
                 terminal_body_visible,
                 preserve_inflight_for_cleanup_retry,
@@ -1067,7 +1074,6 @@ pub async fn run_terminal_outcome_delivery(
         body_held_for_child_writer,
         bridge_skip_holder_owns_inflight,
         terminal_delivery_committed,
-        legacy_body_retired,
         resume_failure_detected,
         auto_retry,
         terminal_empty_response_notice,

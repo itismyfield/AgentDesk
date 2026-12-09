@@ -2429,7 +2429,7 @@ tui-o-writer/WriterAdoptionBudgetMut.cfg	WriterAdoption	RowClearedHasEvidence	-
 tui-o-writer/WriterAdoptionD07.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionD07Before.cfg	WriterAdoption	D07NoTuiBridgeWrites	-
 tui-o-writer/WriterAdoptionD07Reviewed.cfg	WriterAdoption	D07StatusAtBoundAnchor	-
-tui-o-writer/WriterAdoptionD08LongAfter.cfg	WriterAdoption	NoEarlyDispatch,RowClearedHasEvidence	AdoptionSettles
+tui-o-writer/WriterAdoptionD08LongAfter.cfg	WriterAdoption	-	AdoptionSettles
 tui-o-writer/WriterAdoptionD08LongBefore.cfg	WriterAdoption	NoLegacyBodyOnTui	AdoptionSettles
 tui-o-writer/WriterAdoptionExemptAll.cfg	WriterAdoption	OtherCustodyBlocks	-
 tui-o-writer/WriterAdoptionGateOnly.cfg	WriterAdoption	HeldBodyNotSkipped,RowClearedHasEvidence	HeldTurnAnswered,AdoptionSettles
