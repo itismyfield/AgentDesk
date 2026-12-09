@@ -35,7 +35,6 @@ def parse_relocations(text):
 def read_relocations(root):
     """Read both formats from a checkout."""
     legacy = root / RELOCATIONS
-    directory = root / RELOCATION_DIR
     return parse_relocation_records(legacy.read_text("utf-8") if legacy.is_file() else "",
                                     read_relocation_files(root))
 
