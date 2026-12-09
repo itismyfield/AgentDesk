@@ -286,17 +286,11 @@ pub(crate) fn when_idle(
     }
 }
 
-/// After a settled stop a screen that cannot be read, absent or an unparsable composer under no
-/// dialog, is no reason to hold: the transcript already proves the session idle.
+/// After a settled stop a screen with no composer box to read, absent or broken, is no reason to
+/// hold unless a real dialog covers it; leftover confirm text is not one. A read draft stays held.
 pub(crate) fn unread_after_settled_stop(path: &std::path::Path, pane: Option<&str>) -> bool {
-    let unread = pane.is_none_or(|pane| {
-        !crate::services::claude_tui::readiness::empty_draft(pane)
-            && matches!(composer_owner(pane), ComposerOwner::Unread)
-            && !dialog_open(pane)
-            && !crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(
-                pane,
-            )
-    });
+    use crate::services::claude_tui::busy_inject::composer_unreadable;
+    let unread = pane.is_none_or(|pane| composer_unreadable(pane) && !dialog_open(pane));
     unread && crate::services::claude::herdr_unanswered_stop::settled_end(path).is_some()
 }
 
