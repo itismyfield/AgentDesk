@@ -698,7 +698,12 @@ pub fn busy_owner_observer(
     sender: Sender<StreamMessage>,
     cancel: std::sync::Arc<CancelToken>,
 ) -> Option<Box<dyn FnOnce() -> Result<(), String> + Send>> {
-    crate::services::codex::wire_cancel_token_to_tmux_session(Some(&cancel), pane);
+    let tmux = crate::services::session_host::host_for(host)
+        .capabilities()
+        .post_turn_readiness;
+    if tmux {
+        crate::services::codex::wire_cancel_token_to_tmux_session(Some(&cancel), pane);
+    }
     let start = std::fs::metadata(rollout).ok()?.len();
     let handoff = claim_handoff(pane, prompt, Some(channel));
     let header = prompt
@@ -706,9 +711,6 @@ pub fn busy_owner_observer(
         .next()
         .unwrap_or(prompt)
         .to_owned();
-    let tmux = crate::services::session_host::host_for(host)
-        .capabilities()
-        .post_turn_readiness;
     let pane = pane.to_string();
     let (rollout, session) = (rollout.to_path_buf(), session_id.to_string());
     Some(Box::new(move || {

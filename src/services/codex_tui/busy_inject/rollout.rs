@@ -579,7 +579,7 @@ fn landed(path: &Path, offset: u64, header: &str, own: Option<&str>) -> Result<L
                 ended = false;
             }
             (Some("event_msg"), Some("task_complete" | "turn_aborted"))
-                if id.is_none() || id == turn =>
+                if turn.is_none() || id.is_none() || id == turn =>
             {
                 ended = true;
             }
@@ -594,16 +594,18 @@ pub type Landing = (Option<String>, u64);
 
 /// How long a read waits, once the joined turn ended, for the turn its pasted input opens.
 const LANDING_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+/// The whole wait: a host that never reads dead and a turn that never ends still free the read.
+const LANDING_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Where a pasted input landed: a turn that ends before its Enter leaves the input to the next turn.
-/// With no record of it before a stop or the grace, the joined turn from `offset`.
+/// With no record of it before a stop, the grace or the limit, the joined turn from `offset`.
 pub fn await_landing(
     path: &Path,
     own: Landing,
     header: &str,
     stop: impl FnMut() -> bool,
 ) -> Landing {
-    await_landing_within(path, own, header, stop, (LANDING_GRACE, LANDING_GRACE))
+    await_landing_within(path, own, header, stop, (LANDING_GRACE, LANDING_LIMIT))
 }
 
 /// [`await_landing`] with its grace after the joined turn's end and its overall wait.
@@ -612,9 +614,9 @@ pub fn await_landing_within(
     (own, offset): Landing,
     header: &str,
     mut stop: impl FnMut() -> bool,
-    (grace, _total): (std::time::Duration, std::time::Duration),
+    (grace, limit): (std::time::Duration, std::time::Duration),
 ) -> Landing {
-    let mut ended_at = None;
+    let (mut ended_at, began) = (None, std::time::Instant::now());
     loop {
         match landed(path, offset, header, own.as_deref()) {
             Ok(found) => return found,
@@ -626,7 +628,7 @@ pub fn await_landing_within(
                 }
             }
         }
-        if stop() {
+        if stop() || began.elapsed() >= limit {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
