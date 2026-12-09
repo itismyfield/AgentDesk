@@ -846,4 +846,65 @@ SwitchPreserve ==
 SwitchStoresPreservedAndBootCompletes ==
     /\ [][SwitchPreserve]_agy
     /\ (agy.boot = "starting") ~> (agy.boot = "running")
+
+\* D03: one watcher terminal body with a placeholder, in the W01b/c arm.
+\* Adoption is an external decision. After adoption the existing writer owns progress.
+D03Tui == agy.kind \in {"Claude TUI", "Codex TUI"}
+D03Init ==
+    /\ LegacyIdle /\ QuietLate
+    /\ \E kind \in {"Claude TUI", "Codex TUI", "agy", "legacy wrapper"} :
+       \E owner \in (IF kind \in {"Claude TUI", "Codex TUI"} THEN {"pending", "O"} ELSE {"legacy"}) :
+       agy = [kind |-> kind, owner |-> owner, watcher |-> "offered",
+              edit |-> FALSE, fallback |-> FALSE, legacyReceipt |-> FALSE,
+              postedByO |-> FALSE, oReceipt |-> FALSE, wokeQueue |-> FALSE]
+
+D03Hold ==
+    /\ D03Tui /\ agy.owner = "pending" /\ Fix = "d03After" /\ agy.watcher = "offered"
+    /\ agy' = [agy EXCEPT !.watcher = "held"]
+D03Edit ==
+    /\ agy.watcher = "offered" /\ agy.owner # "O"
+    /\ (~D03Tui \/ Fix = "d03Before")
+    /\ agy' = [agy EXCEPT !.watcher = "editing", !.edit = TRUE]
+D03EditSuccess ==
+    /\ agy.watcher = "editing"
+    /\ agy' = [agy EXCEPT !.watcher = "edited", !.legacyReceipt = TRUE]
+D03EditFailure ==
+    /\ agy.watcher = "editing"
+    /\ agy' = [agy EXCEPT !.watcher = "edit failed"]
+D03PostFallback ==
+    /\ agy.watcher = "edit failed"
+    /\ agy' = [agy EXCEPT !.watcher = "replaced", !.fallback = TRUE, !.legacyReceipt = TRUE]
+D03Adopt ==
+    /\ agy.owner = "pending" /\ agy.watcher \in {"offered", "held"}
+    /\ agy' = [agy EXCEPT !.owner = "O"]
+D03Delegate ==
+    /\ agy.owner = "O" /\ agy.watcher \in {"offered", "held"}
+    /\ agy' = [agy EXCEPT !.watcher = "delegated"]
+D03OPost ==
+    /\ agy.owner = "O" /\ ~agy.postedByO
+    /\ agy' = [agy EXCEPT !.postedByO = TRUE]
+D03OReceipt ==
+    /\ agy.postedByO /\ ~agy.oReceipt
+    /\ agy' = [agy EXCEPT !.oReceipt = TRUE]
+D03Wake ==
+    /\ agy.oReceipt /\ ~agy.wokeQueue
+    /\ agy' = [agy EXCEPT !.wokeQueue = TRUE]
+D03Next ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ (D03Hold \/ D03Edit \/ D03EditSuccess \/ D03EditFailure \/ D03PostFallback
+        \/ D03Adopt \/ D03Delegate \/ D03OPost \/ D03OReceipt \/ D03Wake \/ UNCHANGED agy)
+D03Spec == D03Init /\ [][D03Next]_agy
+    /\ WF_agy(D03Hold \/ D03Edit) /\ WF_agy(D03EditSuccess \/ D03EditFailure)
+    /\ WF_agy(D03PostFallback) /\ WF_agy(D03Delegate)
+    /\ WF_agy(D03OPost) /\ WF_agy(D03OReceipt) /\ WF_agy(D03Wake)
+
+D03NoTuiEdit == D03Tui => ~agy.edit
+D03NoTuiFallback == D03Tui => ~agy.fallback
+D03NoSyntheticReceipt ==
+    /\ agy.legacyReceipt => agy.watcher \in {"edited", "replaced"}
+    /\ agy.oReceipt => agy.postedByO
+    /\ agy.wokeQueue => agy.oReceipt
+D03OwnedEventuallyWakes == (agy.owner = "O") ~> (agy.oReceipt /\ agy.wokeQueue)
+D03NonTuiEventuallyDelivers == (~D03Tui) ~> agy.legacyReceipt
+
 ====

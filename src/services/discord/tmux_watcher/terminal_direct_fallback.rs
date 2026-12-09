@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use super::*;
 
-use crate::services::agent_protocol::TaskNotificationKind;
+use crate::services::agent_protocol::{RuntimeHandoffKind, TaskNotificationKind};
 use crate::services::discord::inflight::{InflightTurnIdentity, InflightTurnState};
 use crate::services::discord::task_notification_delivery as task_delivery;
 use crate::services::discord::turn_finalizer::TurnKey;
@@ -315,6 +315,12 @@ pub(in crate::services::discord) async fn apply_watcher_direct_fallback_send(
                         },
                     )
                     .await;
+                } else if matches!(
+                    body_claim.and_then(BodyClaim::runtime_kind),
+                    Some(RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::CodexTui)
+                ) {
+                    // Leave the range uncommitted until the O writer has delivery evidence.
+                    return false;
                 } else {
                     // Capture the tail continuation chunk (id and text) so the completion
                     // footer re-anchors onto it instead of the edited chunk 0.
@@ -464,47 +470,31 @@ pub(in crate::services::discord) async fn apply_watcher_direct_fallback_send(
                                     "watcher_terminal_relay_fallback_cleanup",
                                 )
                                 .await;
-                                match fallback_placeholder_cleanup_decision(&cleanup) {
-                                            FallbackPlaceholderCleanupDecision::RelayCommitted => {
-                                                *placeholder_msg_id = None;
-                                                *placeholder_from_restored_inflight = false;
-                                                last_edit_text.clear();
-                                                // #3351 r21 mirror: delete committed.
-                                                drop_placeholder_orphan_record(
-                                                    &watcher_provider,
-                                                    &shared,
-                                                    channel_id,
-                                                    msg_id,
-                                                );
-                                            }
-                                            FallbackPlaceholderCleanupDecision::PreserveInflightForCleanupRetry => {
-                                                relay_ok = false;
-                                                *tui_direct_anchor_terminal_body_visible = false;
-                                                let ts = chrono::Local::now().format("%H:%M:%S");
-                                                tracing::warn!(
-                                                    "  [{ts}] ⚠ watcher: terminal response was delivered via fallback send, but stale placeholder cleanup did not commit for channel {} msg {}",
-                                                    channel_id.get(),
-                                                    msg_id.get()
-                                                );
-                                            }
-                                        }
+                                if !cleanup.is_committed() {
+                                    relay_ok = false;
+                                    *tui_direct_anchor_terminal_body_visible = false;
+                                    tracing::warn!(
+                                        channel_id = channel_id.get(),
+                                        message_id = msg_id.get(),
+                                        "watcher: terminal fallback delivered but placeholder cleanup did not commit"
+                                    );
+                                }
                             } else {
+                                tracing::warn!(
+                                    channel_id = channel_id.get(),
+                                    message_id = msg_id.get(),
+                                    "watcher: terminal fallback delivered and original message preserved"
+                                );
+                            }
+                            if relay_ok {
                                 *placeholder_msg_id = None;
                                 *placeholder_from_restored_inflight = false;
                                 last_edit_text.clear();
-                                // #3351 (codex r2 #2): message intentionally preserved
-                                // (#2757) — a stale record must not let a drain delete it.
                                 drop_placeholder_orphan_record(
                                     &watcher_provider,
                                     &shared,
                                     channel_id,
                                     msg_id,
-                                );
-                                let ts = chrono::Local::now().format("%H:%M:%S");
-                                tracing::warn!(
-                                    "  [{ts}] ⚠ watcher: terminal response delivered via fallback send; preserving original msg {} in channel {} because it may contain streamed response content (#2757)",
-                                    msg_id.get(),
-                                    channel_id.get()
                                 );
                             }
                         }
