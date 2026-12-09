@@ -19,12 +19,19 @@ FrameCases == IF Scenario = "Boundaries"
               ELSE ExactCases
 StrictFailures == {"HandleMissing", "Paused", "PausedLive", "Unknown", "DoneWithoutOwnership"}
 PersistentFailures == {"Paused", "PausedLive", "Unknown"}
+\* A native-input turn: the watcher terminal defers to native settlement, which never lands.
+NativeDeferred == Scenario \in {"NativeStall", "NativeStallSuccessor", "LateOutput"}
+\* "NativeHold" leaves the stalled lease; "NativeRelease" releases the exact custody actor's lease.
+ReleasesStall == Mode \in {"NativeRelease", "IgnoreActor"}
+LateOutput == Scenario = "LateOutput"
+Actors == IF Scenario = "NativeStallSuccessor" THEN {"Same", "Successor"} ELSE {"Same"}
 
-Init == \E proof \in FrameCases :
+Init == \E proof \in FrameCases, actor \in Actors :
     st = [host |-> "Busy", source |-> "Prelaunch", proof |-> proof, frame |-> "Unread",
           lease |-> TRUE, priorPosts |-> 0, front |-> "Queued", nextPosts |-> 0,
           probes |-> 0, deadline |-> "Far", recheck |-> "None", wake |-> FALSE,
-          runtime |-> "Live", restarted |-> FALSE]
+          runtime |-> "Live", restarted |-> FALSE, actor |-> actor,
+          outputResumed |-> FALSE, control |-> FALSE, inflight |-> TRUE, receipt |-> "None"]
 
 NativeHandoff ==
     /\ st.runtime = "Live" /\ st.source = "Prelaunch"
@@ -54,19 +61,22 @@ WatcherReadsFrame ==
     /\ st' = [st EXCEPT !.frame = IF FrameHasAuthority THEN "Submitted" ELSE "Rejected"]
 
 ProbeBackstop ==
-    /\ st.runtime = "Live" /\ st.lease /\ st.frame = "Rejected" /\ st.deadline = "Far"
+    /\ st.runtime = "Live" /\ st.lease /\ st.deadline = "Far"
+    /\ \/ st.frame = "Rejected"
+       \/ NativeDeferred /\ st.frame = "Submitted"
     /\ st.priorPosts = 1
     /\ st' = [st EXCEPT !.probes = @ + 1,
                         !.deadline = IF st.probes = 1 THEN "Pulled" ELSE @]
 
+\* The stall scenario's strict recheck keeps proving Done: screen Idle, transcript closed.
 ExtendStrictDeadline ==
-    /\ st.runtime = "Live" /\ st.deadline = "Pulled"
+    /\ ~NativeDeferred /\ st.runtime = "Live" /\ st.deadline = "Pulled"
     /\ \E reason \in StrictFailures :
         st' = [st EXCEPT !.deadline = "Extended1800", !.probes = 0, !.recheck = reason]
 
 \* A successful strict recheck can still leave native custody in charge.
 KeepNativeCustody ==
-    /\ Scenario = "Boundaries" /\ st.runtime = "Live" /\ st.deadline = "Pulled"
+    /\ (Scenario = "Boundaries" \/ NativeDeferred) /\ st.runtime = "Live" /\ st.deadline = "Pulled"
     /\ st' = [st EXCEPT !.deadline = "NativeCustody", !.recheck = "NativeInput"]
 
 NaturalDeadlineRechecks ==
@@ -78,7 +88,34 @@ RetryFarDeadline ==
     /\ st.runtime = "Live" /\ st.deadline = "RetryFar"
     /\ st' = [st EXCEPT !.deadline = "Extended1800"]
 
-TerminalAvailable == st.frame = "Submitted" \/ st.deadline = "BackstopTerminal"
+\* After the native re-offers, the stalled lease is released only for the exact custody actor
+\* and only while the strict recheck still proves the turn Done.
+NativeStallRelease ==
+    /\ ~LateOutput /\ ReleasesStall /\ st.runtime = "Live" /\ st.deadline = "NativeCustody" /\ st.lease
+    /\ st.host = "Idle" /\ st.priorPosts = 1
+    /\ (Mode = "IgnoreActor" \/ st.actor = "Same")
+    /\ st' = [st EXCEPT !.deadline = "NativeReleased"]
+
+ResumeDuringRelease ==
+    /\ LateOutput /\ st.deadline = "NativeCustody" /\ ~st.outputResumed
+    /\ st' = [st EXCEPT !.outputResumed = TRUE, !.deadline = "FinalCheck"]
+
+RefuseRelease ==
+    /\ st.deadline = "FinalCheck"
+    /\ st' = [st EXCEPT !.deadline = "Refused", !.control = (Mode = "AdmitBeforeCheck")]
+
+ReconcileAfterRefusal ==
+    /\ st.deadline = "Refused"
+    /\ st' = [st EXCEPT !.deadline = "Reconciled", !.lease = ~st.control,
+                        !.inflight = ~st.control, !.receipt = IF st.control THEN "Failed" ELSE @]
+
+NativeCompletes ==
+    /\ st.deadline = "Reconciled" /\ st.lease /\ st.inflight /\ ~st.control
+    /\ st' = [st EXCEPT !.deadline = "NativeCompleted", !.lease = FALSE,
+                        !.inflight = FALSE, !.receipt = "Completed", !.wake = TRUE]
+
+TerminalAvailable == \/ st.frame = "Submitted" /\ ~NativeDeferred
+                     \/ st.deadline \in {"BackstopTerminal", "NativeReleased", "NativeCompleted"}
 CanonicalRelease ==
     /\ st.runtime = "Live" /\ TerminalAvailable /\ st.lease /\ st.priorPosts = 1
     /\ st' = [st EXCEPT !.lease = FALSE, !.wake = TRUE]
@@ -104,7 +141,8 @@ RestoreInflight ==
 
 Next == NativeHandoff \/ HostGoesIdle \/ PublishPriorAnswer \/ OwnerHoldsFront \/ WatcherReadsFrame
      \/ ProbeBackstop \/ ExtendStrictDeadline \/ KeepNativeCustody \/ NaturalDeadlineRechecks
-     \/ RetryFarDeadline \/ CanonicalRelease
+     \/ RetryFarDeadline \/ NativeStallRelease \/ CanonicalRelease
+     \/ ResumeDuringRelease \/ RefuseRelease \/ ReconcileAfterRefusal \/ NativeCompletes
      \/ OwnerDeliversFront \/ PublishNextAnswer \/ Restart \/ RestoreInflight
 
 Spec == Init /\ [][Next]_vars
@@ -113,6 +151,9 @@ Spec == Init /\ [][Next]_vars
     /\ WF_vars(ExtendStrictDeadline) /\ WF_vars(NaturalDeadlineRechecks) /\ WF_vars(RetryFarDeadline)
     /\ WF_vars(CanonicalRelease) /\ WF_vars(OwnerDeliversFront)
     /\ WF_vars(PublishNextAnswer) /\ WF_vars(RestoreInflight)
+    /\ WF_vars(KeepNativeCustody /\ NativeDeferred) /\ WF_vars(NativeStallRelease)
+    /\ WF_vars(ResumeDuringRelease) /\ WF_vars(RefuseRelease)
+    /\ WF_vars(ReconcileAfterRefusal) /\ WF_vars(NativeCompletes)
 
 AnswerOnce == /\ st.priorPosts <= 1
               /\ st.nextPosts = (IF st.front = "Answered" THEN 1 ELSE 0)
@@ -121,7 +162,13 @@ ReleaseNeedsTerminal == ~st.lease => TerminalAvailable
 NoSilentLoss == ~(st.host = "Idle" /\ st.priorPosts = 1 /\ st.front = "Held"
                   /\ st.proof \in ExactCases /\ st.deadline \in {"Extended1800", "RetryFar"}
                   /\ st.recheck \in PersistentFailures /\ ~st.wake)
+\* A successor actor restored on the same episode keeps its lease.
+SuccessorKeepsLease == st.actor = "Successor" => st.lease
 HeldEventuallyDelivered == (st.host = "Idle" /\ st.priorPosts = 1 /\ st.front = "Held")
                           ~> st.front \in {"Delivered", "Answered"}
+RefusalKeepsHistory == st.deadline = "Refused" => ~st.control
+ReconcileKeepsLeaseAndRow == st.deadline = "Reconciled" =>
+    st.lease /\ st.inflight /\ st.receipt = "None"
+RefusedTurnEventuallyCompletes == st.deadline = "Refused" ~> st.receipt = "Completed"
 DeliveredEventuallyAnswered == st.front = "Delivered" ~> st.front = "Answered"
 =============================================================================
