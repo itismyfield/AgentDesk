@@ -513,18 +513,12 @@ async fn a_stalled_native_settlement_releases_its_own_actor_lease_pg() {
     released.await;
     assert!(!row.exists(), "the stalled turn's inflight row is cleared");
     // The release publishes MailboxReleased first; the held front wakes on QueueEligible.
-    let woken = async {
-        while let Ok(event) = events.recv().await {
-            if event.channel_id == channel && event.queue_is_eligible() {
-                return true;
-            }
+    loop {
+        let event = await_within(events.recv(), WAIT_CAP).await.unwrap();
+        if event.channel_id == channel && event.queue_is_eligible() {
+            break;
         }
-        false
-    };
-    assert!(
-        await_within(woken, WAIT_CAP).await,
-        "the held front is woken"
-    );
+    }
     rig.close().await;
 }
 
