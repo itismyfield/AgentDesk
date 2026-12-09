@@ -509,7 +509,8 @@ async fn o_delegated_foreign_custody_follows_destination_membership() {
             let observed = driver.published_census.lock().unwrap();
             assert_eq!(observed.len(), posts, "{name}");
             assert_eq!(observed[0]["site"], "W13", "{name}");
-            assert_eq!(observed[0]["binding_mode"], "NON_TUI", "{name}");
+            let mode = if kind.is_some() { "NON_TUI" } else { "UNKNOWN" };
+            assert_eq!(observed[0]["binding_mode"], mode, "{name}");
         }
     }
 }
