@@ -373,25 +373,6 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
     assert_eq!(resolve("hold-session", "restarted", &fake), undelivered);
     assert_eq!(*fake.cleared.borrow(), [32, 32, 26]);
 
-    // A modal or a running turn over our frame takes no key, and the hold waits.
-    let shown = screen(FRAME).unwrap();
-    let blocked = [
-        format!("Do you want to proceed?\n  Enter to confirm · Esc to cancel\n{shown}"),
-        shown.replace(
-            "(shift+tab to cycle)",
-            "(shift+tab to cycle) · esc to interrupt",
-        ),
-    ];
-    for (nonce, capture) in ["modal", "running"].into_iter().zip(blocked) {
-        let fake = start(nonce, FRAME, vec![Some(capture)], vec![]);
-        assert_eq!(
-            resolve("hold-session", nonce, &fake),
-            Ok(Verdict::Kept),
-            "{nonce}"
-        );
-        assert!(fake.cleared.borrow().is_empty(), "{nonce}");
-        assert!(matches!(read(nonce), Ok(Some(Held::V2(_)))), "{nonce}");
-    }
 }
 
 /// A scan that read a long in-flight hold before a pass warned and released it logs nothing more.
@@ -424,4 +405,41 @@ fn claude_hold_scan_after_a_releasing_pass_warns_once() {
         1,
         "{warned}"
     );
+}
+
+#[test]
+fn red_split_blocked_screens_take_no_key() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let path = root.path().join("transcript.jsonl");
+    std::fs::write(&path, "").unwrap();
+    let start = |nonce: &str, frame: &str, screens: Vec<Option<String>>, keys: Vec<Keys>| {
+        let mut record = hold(nonce, SendOutcome::EnterRefused, &path);
+        record.frame_sha256 = hold_record::sha256_hex(frame.as_bytes());
+        write(&record).unwrap();
+        Fake {
+            screens: RefCell::new(screens.into()),
+            keys: RefCell::new(keys.into()),
+            ..Fake::default()
+        }
+    };
+    // A modal or a running turn over our frame takes no key, and the hold waits.
+    let shown = screen(FRAME).unwrap();
+    let blocked = [
+        format!("Do you want to proceed?\n  Enter to confirm · Esc to cancel\n{shown}"),
+        shown.replace(
+            "(shift+tab to cycle)",
+            "(shift+tab to cycle) · esc to interrupt",
+        ),
+    ];
+    for (nonce, capture) in ["modal", "running"].into_iter().zip(blocked) {
+        let fake = start(nonce, FRAME, vec![Some(capture)], vec![]);
+        assert_eq!(
+            resolve("hold-session", nonce, &fake),
+            Ok(Verdict::Kept),
+            "{nonce}"
+        );
+        assert!(fake.cleared.borrow().is_empty(), "{nonce}");
+        assert!(matches!(read(nonce), Ok(Some(Held::V2(_)))), "{nonce}");
+    }
 }

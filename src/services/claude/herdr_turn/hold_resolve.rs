@@ -213,9 +213,9 @@ fn warn_scanned(scanned: &HoldRecord) {
 const CLEAR_BATCH: usize = 32;
 
 /// Clears our expired frame by batches, each after a capture of exactly the text it shortens;
-/// only our own text still shown keeps the hold, and every part keys may leave is recorded first.
+/// only our own text still shown keeps the hold, and every part sent keys may leave is recorded.
 fn own_frame_gone(record: &mut HoldRecord, ports: &dyn Ports) -> Result<bool, String> {
-    use crate::services::claude_tui::busy_inject::{modal, typed_body};
+    use crate::services::claude_tui::busy_inject::typed_body;
     if !record.screen_exact {
         return Ok(true);
     }
@@ -229,20 +229,9 @@ fn own_frame_gone(record: &mut HoldRecord, ports: &dyn Ports) -> Result<bool, St
                 .map(|(_, chars)| Some(*chars))
         })
     };
-    // A modal or a running turn takes no key: `Err` keeps the hold for a later pass.
-    let read = || {
-        let capture = ports.capture()?;
-        let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(&capture);
-        let busy = crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(&plain);
-        Some(match busy || modal(&capture) {
-            true => Err(()),
-            false => Ok(typed_body(&capture)),
-        })
-    };
-    let seen = match read() {
-        Some(Err(())) => return Ok(false),
-        Some(Ok(Some(seen))) => seen,
-        _ => return Ok(true),
+    let read = || ports.capture().as_deref().and_then(typed_body);
+    let Some(seen) = read() else {
+        return Ok(true);
     };
     let Some(left) = ours(&seen, record) else {
         return Ok(true);
@@ -253,34 +242,27 @@ fn own_frame_gone(record: &mut HoldRecord, ports: &dyn Ports) -> Result<bool, St
     loop {
         let count = text.chars().count();
         let batch = count.min(CLEAR_BATCH);
-        let next: String = text.chars().take(count - batch).collect();
-        // Recorded before the keys, so a restart after they land still owns what they leave.
-        let part = (digest(&next), count - batch);
-        let added = count > batch && !record.residue.contains(&part);
-        if added {
-            record.residue.push(part.clone());
-            hold_record::write(record)?;
-        }
         let keys = ports.clear(batch);
         if keys == Keys::Refused {
-            if added {
-                record.residue.retain(|kept| *kept != part);
-                hold_record::write(record)?;
-            }
             return Ok(false);
         }
-        text = next;
+        text = text.chars().take(count - batch).collect();
+        // Keys sent with no answer may have landed, so what they would leave is ours too.
+        if keys == Keys::Unknown && count == batch {
+            return Ok(false);
+        }
+        // Earlier parts stay ours: a batch not applied or not yet drawn leaves one of them shown.
+        let part = (digest(&text), count - batch);
+        if !record.residue.contains(&part) {
+            record.residue.push(part);
+            hold_record::write(record)?;
+        }
         if keys == Keys::Unknown {
             return Ok(false);
         }
         match read() {
-            Some(Ok(Some(seen)))
-                if !text.trim_end().is_empty() && seen.trim_end() == text.trim_end() => {}
-            Some(Err(())) => return Ok(false),
-            seen => {
-                let shown = matches!(&seen, Some(Ok(Some(seen))) if ours(seen, record).is_some());
-                return Ok(!shown);
-            }
+            Some(seen) if !text.trim_end().is_empty() && seen.trim_end() == text.trim_end() => {}
+            seen => return Ok(!seen.is_some_and(|seen| ours(&seen, record).is_some())),
         }
     }
 }
