@@ -208,7 +208,12 @@ fn receipt_cap_on_restore_keeps_an_older_queued_ticket() {
 
     let mut restored = Owner::adopt(path, "s3b".into()).unwrap();
 
-    assert_saved_receipt_cap(&restored.path, &receipts);
+    let saved: SnapshotV2 =
+        serde_json::from_slice(&std::fs::read(&restored.path).unwrap()).unwrap();
+    let expected = receipts[..1]
+        .iter()
+        .chain(&receipts[receipts.len() - 255..]);
+    assert!(saved.admission_receipts.iter().eq(expected));
     assert_eq!(restored.exact_turn(&ticket, &item), Ok(TurnBind::NotArmed));
     assert_eq!(
         Custody::with_ticket(&item, ticket).advance(&mut restored),
@@ -270,6 +275,87 @@ async fn ticket_owner(channel: u64, namespace: &str) -> (ChannelMailboxRegistry,
         .await
         .unwrap();
     (registry, handle)
+}
+
+#[tokio::test]
+async fn receipt_cap_preserves_queued_and_unconfirmed_inputs_across_adoption() {
+    let _root = TestRuntimeRootGuard::new();
+    let channel = 727_383;
+    let namespace = "active-receipts";
+    let (_registry, handle) = ticket_owner(channel, namespace).await;
+    let retained = original(8_000_000_000_000_001_329, "unconfirmed input");
+    let queued = original(8_000_000_000_000_001_330, "queued input");
+    let path = fixture_path(channel);
+    for (input, ticket) in [(&retained, "retained"), (&queued, "queued")] {
+        assert_eq!(
+            handle.v2_admit_ticket(input.clone(), ticket.into()).await,
+            Ok(Admitted::Queued)
+        );
+    }
+    let key = handle
+        .v2_request(|slot| {
+            let owner = slot.as_mut().unwrap();
+            let attempt = serde_json::from_value(json!({"nonce":"unconfirmed","provider":"claude",
+                "target":{"host":"tmux","owner":"cap-pane","root":"/test","execution_nonce":"e"},
+                "source":{"kind":"pre_source"}}))
+            .unwrap();
+            let payload = PreparedPayload {
+                frame: "frame".into(),
+                digest: "digest".into(),
+                attribution: json!({}),
+                followers: Vec::new(),
+            };
+            let key = owner.reserve(attempt, payload)?;
+            drop(owner.arm(&key, 0)?);
+            owner.tick(30_000)?;
+            Ok(key)
+        })
+        .await
+        .unwrap();
+    for n in 0..256 {
+        let withdrawn = original(8_000_000_000_000_002_000 + n, "withdrawn before admission");
+        assert_eq!(
+            handle
+                .settle_routine_input(
+                    (namespace.into(), format!("withdrawn-{n}")),
+                    withdrawn,
+                    json!({"origin":"routine"}),
+                    false,
+                )
+                .await
+                .unwrap(),
+            Disposition::Withdrawn
+        );
+    }
+    drop(handle);
+    drop(_registry);
+
+    let mut restored = Owner::adopt(path, namespace.into()).unwrap();
+    assert_eq!(restored.snapshot.admission_receipts.len(), 256);
+    for (input, raw) in [(&retained, "retained"), (&queued, "queued")] {
+        let ticket = Ticket::new(raw).unwrap();
+        assert!(
+            restored
+                .snapshot
+                .admission_receipts
+                .contains(&ticket.receipt(input)),
+            "{raw}"
+        );
+        assert_eq!(
+            Custody::with_ticket(input, ticket).advance(&mut restored),
+            Ok(Admitted::Duplicate)
+        );
+    }
+    assert_eq!(restored.snapshot.items.len(), 1);
+    assert!(same_original(&restored.snapshot.items[0], &queued));
+    assert_eq!(restored.snapshot.retained_inputs.len(), 1);
+    assert!(same_original(
+        &restored.snapshot.retained_inputs[0].input.original,
+        &retained
+    ));
+    restored.settle(&key, true, 30_001).unwrap();
+    assert!(restored.snapshot.retained_inputs.is_empty());
+    assert_eq!(restored.snapshot.items.len(), 1);
 }
 
 #[tokio::test]

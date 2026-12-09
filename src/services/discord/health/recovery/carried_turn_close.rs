@@ -2,19 +2,19 @@
 //! delivered it: the restored earlier-generation row and episode no owner would otherwise finish.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::{LazyLock, Mutex};
+#[cfg(test)]
 use std::time::Duration;
 
 use super::*;
 use crate::services::discord::inflight::{self, GuardedClearOutcome, InflightTurnState};
+pub(super) use crate::services::discord::recovery_engine::o_delivery_progress::{
+    ODeliveryError, o_delivered_through,
+};
 use crate::services::discord::turn_finalizer::{
     FinalizeContext, SyntheticClaimSnapshot, TerminalEvent, TurnKey,
 };
 use crate::services::discord::turn_presence::activity::{ClosedBoundary, NoBoundary};
-
-/// How long the close waits for the O actor's poll after it asked; O polls every second.
-const OWED_READ_LIMIT: Duration = Duration::from_secs(3);
 
 const ARCHIVE_REASON: &str = "turn-mode-carried-turn";
 
@@ -502,72 +502,6 @@ async fn tell_unverified_close(
     .await
     .map(|_| ())
     .map_err(|error| kept(format!("unverified_close_notice:{error}")))
-}
-
-pub(super) enum ODeliveryError {
-    Pending(String),
-    Unknown(String),
-}
-
-/// O, asked after the native end was read, owes nothing and captured that source through it.
-pub(super) async fn o_delivered_through(
-    channel: ChannelId,
-    path: &Path,
-    end: u64,
-) -> Result<(), ODeliveryError> {
-    let readiness = crate::services::tui_o::writer::host::process_readiness();
-    let Some(owed) = readiness
-        .undelivered_after(channel.get(), OWED_READ_LIMIT)
-        .await
-    else {
-        let hosted = readiness.undelivered(channel.get()).is_some();
-        return Err(ODeliveryError::Unknown(format!(
-            "o_unanswered:hosted={hosted}"
-        )));
-    };
-    let drained = owed.owed == owed.notice_owed
-        && owed.prepared == 0
-        && owed.unsealed == 0
-        && owed.uncaptured == 0
-        && owed.binding_pending == 0
-        && owed.verified_work == 0
-        && owed.posting == 0;
-    if !drained {
-        return Err(ODeliveryError::Pending(format!(
-            "o_owes:owed={} prepared={} unsealed={} uncaptured={} binding_pending={} \
-             verified_work={} posting={} notice_owed={}",
-            owed.owed,
-            owed.prepared,
-            owed.unsealed,
-            owed.uncaptured,
-            owed.binding_pending,
-            owed.verified_work,
-            owed.posting,
-            owed.notice_owed
-        )));
-    }
-    let source = owed
-        .captured
-        .iter()
-        .find(|(captured, _)| same_source(captured, path));
-    match source {
-        Some((_, through)) if *through >= end => Ok(()),
-        Some((_, through)) => Err(ODeliveryError::Pending(format!(
-            "o_capture_behind:{through}<{end}"
-        ))),
-        None => Err(ODeliveryError::Unknown(format!(
-            "o_source_unbound:sources={}",
-            owed.captured.len()
-        ))),
-    }
-}
-
-fn same_source(left: &Path, right: &Path) -> bool {
-    left == right
-        || matches!(
-            (left.canonicalize(), right.canonicalize()),
-            (Ok(left), Ok(right)) if left == right
-        )
 }
 
 #[cfg(test)]

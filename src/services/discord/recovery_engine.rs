@@ -122,6 +122,11 @@ pub mod herdr_before_start_restart;
 #[cfg(unix)]
 #[path = "recovery_engine/herdr_row_end.rs"]
 pub mod herdr_row_end;
+#[cfg(unix)]
+#[path = "recovery_engine/herdr_stale_turn.rs"]
+pub mod herdr_stale_turn;
+#[path = "recovery_engine/o_delivery_progress.rs"]
+pub mod o_delivery_progress;
 #[cfg(all(test, unix))]
 #[path = "recovery_engine/turn_mode_restart_tests.rs"]
 mod turn_mode_restart_tests;

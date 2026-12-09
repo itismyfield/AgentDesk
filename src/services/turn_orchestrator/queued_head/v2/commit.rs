@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::discord::runtime_store;
+use std::collections::HashSet;
 
 const ADMISSION_RECEIPT_CAP: usize = 256;
 
@@ -179,9 +180,58 @@ impl Owner {
 
 impl SnapshotV2 {
     fn cap_admission_receipts(&mut self) -> Vec<String> {
-        let receipts = &mut self.admission_receipts;
-        let overflow = receipts.len().saturating_sub(ADMISSION_RECEIPT_CAP);
-        receipts.drain(..overflow).collect()
+        let mut overflow = self
+            .admission_receipts
+            .len()
+            .saturating_sub(ADMISSION_RECEIPT_CAP);
+        if overflow == 0 && self.unbound_admission_members.is_empty() {
+            return Vec::new();
+        }
+        let retained = self
+            .retained_inputs
+            .iter()
+            .filter(|entry| entry.owed_to_owner());
+        let owned = self
+            .items
+            .iter()
+            .chain(retained.clone().flat_map(|entry| entry.input.members()));
+        let digests: HashSet<_> = owned.map(source_admission::original_digest).collect();
+        self.unbound_admission_members
+            .retain(|_, member| digests.contains(member));
+        let attempts: HashSet<_> = self
+            .head_injection
+            .iter()
+            .chain(retained.map(|entry| &entry.input))
+            .filter_map(|input| input.attempt.as_ref().map(|attempt| &attempt.nonce))
+            .collect();
+        let bound: HashSet<_> = self
+            .admission_binds
+            .iter()
+            .filter_map(|bind| match &bind.at {
+                BindAt::Queued { index, .. } if *index < self.items.len() => Some(&bind.receipt),
+                BindAt::Attempt { attempt, .. } if attempts.contains(&attempt.nonce) => {
+                    Some(&bind.receipt)
+                }
+                _ => None,
+            })
+            .collect();
+        let mut removed = Vec::new();
+        self.admission_receipts.retain(|receipt| {
+            if overflow == 0
+                || bound.contains(receipt)
+                || self.unbound_admission_members.contains_key(receipt)
+                || receipt
+                    .strip_prefix("tk:")
+                    .and_then(|value| value.split_once(':'))
+                    .is_some_and(|(_, digest)| digests.contains(digest))
+            {
+                return true;
+            }
+            overflow -= 1;
+            removed.push(receipt.clone());
+            false
+        });
+        removed
     }
 }
 

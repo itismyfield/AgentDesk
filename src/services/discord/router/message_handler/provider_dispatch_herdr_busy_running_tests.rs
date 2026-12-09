@@ -325,3 +325,90 @@ pub(super) async fn ready_writer(
     .unwrap();
     hosts
 }
+
+#[test]
+fn stale_herdr_turn_releases_only_after_the_pinned_turn_closes_pg() {
+    use crate::services::discord::router::thread_guard_test_api;
+    use std::os::unix::fs::MetadataExt;
+
+    let fx = Fixture::with_root(
+        "stale-turn-release",
+        None,
+        crate::config::TestRuntimeRootGuard::new(),
+    );
+    let launcher = Arc::new(Launcher::default());
+    let (_, started) = reconnect::launch(&fx, &launcher);
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let intake = Intake::with_parked_writer(&fx, &started);
+    let channel = ChannelId::new(CHANNEL);
+    let provider = ProviderKind::Claude;
+    let screen = |text: &str| {
+        fx.rig.answer("pane.read", json!({"type":"pane_read", "read":{
+        "pane_id":PANE, "source":"recent_unwrapped", "text":text, "revision":7, "truncated":false
+    }}))
+    };
+    let record_at = chrono::Utc::now();
+    let ready = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/tui_input/claude-2.1.293-idle.txt"
+    ));
+    let sends = fx.rig.sends().len();
+    intake.runtime.block_on(async {
+        intake.install_holder(&fx, &started).await;
+        let mut row = inflight::load_inflight_state_read_only(&provider, CHANNEL).unwrap();
+        use crate::db::dispatched_sessions::hosted_execution::{
+            HostedLookup, HostedLookupKey, load_hosted_execution_pg,
+        };
+        let key = HostedLookupKey::SessionKey(row.session_key.as_deref().unwrap());
+        let HostedLookup::Found(found) = load_hosted_execution_pg(&fx.pool, key).await else {
+            panic!("hosted row");
+        };
+        let HostedRecord::Known(record) = &found.record else {
+            panic!("bound record")
+        };
+        let before = std::fs::metadata(&started.path).unwrap();
+        row.hosted_record_id = Some(found.session_id());
+        row.hosted_execution_nonce = Some(record.execution_nonce.clone());
+        row.herdr_turn_start = serde_json::from_value(json!({
+            "turn_nonce":row.turn_nonce, "execution_nonce":record.execution_nonce,
+            "source":started.path, "file":[before.dev(), before.ino()], "offset":before.len(),
+            "submitted_at":record_at,
+        }))
+        .unwrap();
+        inflight::save_inflight_state(&row).unwrap();
+        let path = inflight::inflight_state_path(
+            &inflight::inflight_runtime_root().unwrap(),
+            &provider,
+            CHANNEL,
+        );
+        let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        saved["updated_at"] = json!(
+            (chrono::Local::now() - chrono::Duration::minutes(6))
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        );
+        std::fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        let user = json!({"type":"user","timestamp":record_at,"sessionId":started.session,
+            "message":{"role":"user","content":"the already running turn"}});
+        append(&started.path, &[user]);
+        screen(ready);
+        assert!(
+            thread_guard_test_api::queue_guard_active(&intake.shared, &provider, channel).await
+        );
+        let terminal = json!({"type":"result","timestamp":record_at,"sessionId":started.session,
+            "result":""});
+        append(&started.path, &[terminal]);
+        screen("✳ Architecting…");
+        assert!(
+            thread_guard_test_api::queue_guard_active(&intake.shared, &provider, channel).await
+        );
+        screen(ready);
+        assert!(
+            !thread_guard_test_api::queue_guard_active(&intake.shared, &provider, channel).await
+        );
+        assert!(!intake.mailbox.has_active_turn().await.unwrap());
+        assert!(inflight::load_inflight_state_read_only(&provider, CHANNEL).is_none());
+    });
+    assert_eq!(fx.rig.sends().len(), sends);
+}

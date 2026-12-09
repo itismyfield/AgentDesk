@@ -67,4 +67,10 @@ pub trait InteractiveSessionHost: Send + Sync {
         session: HostSessionRef<'_>,
     ) -> Result<Option<PathBuf>, HostError>;
     fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError>;
+
+    /// A complete idle composer reading bracketed by checks of the same hosted execution.
+    #[cfg(unix)]
+    fn stale_turn_idle(&self, _target: &super::HerdrTarget) -> bool {
+        false
+    }
 }
