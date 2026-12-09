@@ -6,7 +6,7 @@ import sys
 from unittest.mock import patch
 from pathlib import Path
 from scripts import check_legacy_supervision_census as guard
-from scripts.rust_lex import StripState, strip_line
+from scripts.rust_lex import RustSource, StripState, strip_line
 
 
 class SkipPromotionTests(unittest.TestCase):
@@ -199,10 +199,15 @@ class SkipPromotionTests(unittest.TestCase):
 
 class RemovedRetiredPathTests(unittest.TestCase):
     INSTALLER = 'src/services/discord/watchers/lifecycle/o_only_install.rs'
-    SYMBOL = re.compile(r'\b(?:install_retired_o_watcher|claim_retired_o_watcher_for_host|o_only_install|OOnlyInstall(?:Request|Outcome|Reason))\b')
+    SYMBOL = re.compile(
+        r'\b(?:restore_retired_o_watchers|RetiredOWatcherRestore|install_mapped_retired_o_watcher'
+        r'|o_only_restore|o_only_retry|record_retired_o_install_outcome|retired_o_install_due'
+        r'|o_install_reason|install_retired_o_watcher|claim_retired_o_watcher_for_host'
+        r'|o_only_install|OOnlyInstall(?:Request|Outcome|Reason))\b'
+    )
 
     def errors(self, raw, code, name):
-        errors = [f'{name}: removed installer symbol {m.group()}' for m in self.SYMBOL.finditer(code)]
+        errors = [f'{name}: removed retired symbol {m.group()}' for m in self.SYMBOL.finditer(code)]
         lines = code.splitlines()
         for match in re.finditer(r'\binclude\s*!\s*\([^;]*?\)|#\[[^\]]*\]', raw, re.S):
             if 'o_only_install' not in match.group():
@@ -222,29 +227,65 @@ class RemovedRetiredPathTests(unittest.TestCase):
             code = '\n'.join(strip_line(line, state) for line in source.splitlines())
             return self.errors(source, code, 'source.rs')
 
-    def test_installer_files_and_symbols_are_physically_removed(self):
-        root = Path.cwd()
-        files, skips = guard.classifier._scan_inputs(root, guard.classifier.PINNED_TEST_ONLY_MODULE_FILES)
+    def retired_symbol_error(self, path, parsed):
+        match = self.SYMBOL.search('\n'.join(parsed.code_lines))
+        if match:
+            return f'{path}: removed retired symbol reintroduced: {match.group()}'
+        return None
+
+    def dormant_report(self, root):
+        classifier = guard.classifier
+        files, skips = classifier._scan_inputs(root, classifier.PINNED_TEST_ONLY_MODULE_FILES)
         for relative in (self.INSTALLER, self.INSTALLER.replace('.rs', '_tests.rs')):
             path = root / relative
             self.assertFalse(path.exists(), relative)
             self.assertNotIn(path, files)
             self.assertNotIn(path, skips)
         self.assertIn(root / 'src/services/discord/watchers/lifecycle/watcher_install_fixture_tests.rs', skips)
-        source = (root / 'src/services/discord/watchers/lifecycle/n4d2_boundary_tests.rs').read_text()
-        census = re.findall(
-            r'fn n4d2_dormant_census_counts_actual_production_callers\(\)\s*\{\s*let script = r#"(.*?)"#;',
-            source, re.S)
-        self.assertEqual(len(census), 1, 'shared dormant census must have exactly one definition')
-        result = subprocess.run([sys.executable, '-c', census[0], str(root)],
-                                capture_output=True, text=True, check=False, timeout=600)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.splitlines(), [
+        pinned = guard.ENTRIES.keys() | guard.PROTECTED.keys()
+        sources = {}
+        for path in files:
+            name = path.relative_to(root).as_posix()
+            parsed = RustSource.read(path)
+            self.assertIsNone(self.retired_symbol_error(name, parsed))
+            sources[name] = (
+                classifier._production_text(path, parsed=parsed)
+                if path not in skips or name in pinned else ''
+            )
+        errors = guard.audit(sources, skips={p.relative_to(root).as_posix() for p in skips})
+        self.assertEqual(errors, [])
+        return '\n'.join((
             'canonical_retired_production_writers=0',
             'removed_retired_install_restore_retry_symbols=0',
             'canonical_retired_condition_unchanged=true',
             'activation_ready=false',
-        ])
+        ))
+
+    def test_installer_files_and_symbols_are_physically_removed(self):
+        report = self.dormant_report(Path.cwd())
+        lines = report.splitlines()
+        self.assertEqual(len(lines), 4)
+        self.assertEqual(lines[0], 'canonical_retired_production_writers=0')
+        self.assertEqual(lines[1], 'removed_retired_install_restore_retry_symbols=0')
+        self.assertEqual(lines[2], 'canonical_retired_condition_unchanged=true')
+        self.assertEqual(lines[3], 'activation_ready=false')
+        print(report)
+
+    def test_dormant_census_rejects_retired_restore_in_test_only_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'restore_tests.rs'
+            prose = '// restore_retired_o_watchers\n'
+            path.write_text(
+                prose + '#[cfg(all(test, target_os = "windows"))]\n'
+                'fn fixture() { restore_retired_o_watchers(); }\n'
+            )
+            error = self.retired_symbol_error(path, RustSource.read(path))
+            self.assertIsNotNone(error)
+            self.assertIn(str(path), error)
+            self.assertIn('restore_retired_o_watchers', error)
+
+            path.write_text(prose)
+            self.assertIsNone(self.retired_symbol_error(path, RustSource.read(path)))
 
     def test_installer_direct_call_function_value_alias_and_reexport_fail(self):
         for source in (

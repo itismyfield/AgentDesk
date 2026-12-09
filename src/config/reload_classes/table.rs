@@ -7,6 +7,8 @@ use super::{Detect, FieldReload, custom, detect, row};
 #[rustfmt::skip]
 pub const FIELDS: &[FieldReload] = &[
     row("decision_gate.enabled", Live, "`src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot)"),
+    row("decision_gate.features.api.enabled", Live, "`src/services/decision_gate/policy.rs` resolve (validated snapshot per decision)"),
+    row("decision_gate.features.api.deadline_ms", Live, "`src/services/decision_gate/policy.rs` resolve (validated snapshot per decision)"),
     row("decision_gate.features.issue_duplicate.enabled", Live, "`src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot)"),
     row("decision_gate.features.issue_duplicate.deadline_ms", Live, "`src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot)"),
     row("decision_gate.features.host_assignment.enabled", Live, "`src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot)"),

@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     body::{Body, to_bytes},
     extract::ConnectInfo,
-    http::{Request, header},
+    http::{Request, StatusCode, header},
 };
 use std::sync::Arc;
 use tower::ServiceExt;

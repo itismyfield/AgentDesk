@@ -144,6 +144,18 @@ async fn start_rejection(
     handle: &ChannelMailboxHandle,
 ) -> Result<Option<String>, String> {
     check_address(input, handle).await?;
+    let original: PendingQueueItem = serde_json::from_value(input.original.clone())
+        .map_err(|error| format!("stored original: {error}"))?;
+    if let Some(reason) = handle
+        .queued_routine_rejection(
+            input.ticket.clone(),
+            original.clone(),
+            input.context.clone(),
+        )
+        .await?
+    {
+        return Ok(Some(reason));
+    }
     if !handle
         .v2_admission_status(input.ticket.clone())
         .await?
@@ -151,8 +163,6 @@ async fn start_rejection(
     {
         return Ok(None);
     }
-    let original = serde_json::from_value(input.original.clone())
-        .map_err(|e| format!("stored original: {e}"))?;
     let context = handle
         .v2_admission_context(original, input.ticket.clone())
         .await?;
