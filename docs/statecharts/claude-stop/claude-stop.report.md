@@ -67,7 +67,7 @@ FirstRepair 최단 반례(첫 수리 리뷰의 P1 두 건):
 
 ## 현재 실행의 전경 증거
 
-위 설정은 이전 화면 정책의 기록이다. `ClaudeStopForegroundBefore.cfg`는 이 레인 기준점 `586163ceedea`의 화면 허가를 모델링한다. `ClaudeStopForegroundFixed.cfg`는 같은 입력에 두 호스트의 공통 활동 판정을 적용한다. 현재 source visit에서 시작한 턴의 `Generating`과 `Tool`을 허가한다. `Submitted`, `Idle`, `Unknown`, 배경 하위 작업만 있는 표본은 거절한다. 화면에서는 초안과 모달을 확인한다. 캡처가 유실되면 전경 관측과 실행 신원으로 판정한다.
+위 설정은 이전 화면 정책의 기록이다. `ClaudeStopForegroundBefore.cfg`는 이 레인 기준점 `586163ceedea`의 화면 허가를 모델링한다. `ClaudeStopForegroundFixed.cfg`는 같은 입력에 두 호스트의 공통 활동 판정을 적용한다. 현재 source visit에서 시작한 턴의 `Generating`과 `Tool`을 허가한다. `Submitted`, `Idle`, `Unknown`, 배경 하위 작업만 있는 표본은 거절한다. 화면에서는 초안과 모달을 확인한다. 캡처가 실패하면 초안·모달을 확인할 수 없으므로 Esc를 보내지 않는다(fail-closed). `ClaudeStopForegroundBlindRead.cfg`는 캡처 실패를 veto 없음으로 읽던 이전 판정을 모델링하며 `EscapeRespectsInput`을 깬다. 전경 도구는 PreToolUse 훅의 30초 임대가 지나도 같은 턴의 `bash_progress` 기록이 5초 안에 이어지면 계속 `Tool`이다. Code Mode `REPL`이 곧바로 반환해도 그 Bash의 진행 기록이 같은 증거가 된다.
 
 ```mermaid
 stateDiagram-v2
@@ -90,12 +90,13 @@ stateDiagram-v2
 
 | 전이 | 코드 |
 |---|---|
-| `ForegroundInit` — 현재 소스와 활동 관측 | `src/services/claude_tui/activity/source.rs:36`, `src/services/claude_tui/activity/mod.rs:277` |
+| `ForegroundInit` — 현재 소스와 활동 관측 | `src/services/claude_tui/activity/source.rs:36`, `src/services/claude_tui/activity/mod.rs:287` |
 | `BeginStop` — tmux 초기 허가 또는 Herdr 운영 진입 | `tmux_runtime/claude_stop_delivery.rs:379`, `tmux_runtime/codex_stop_delivery.rs:604` |
-| `LoseForeground` — 완료·배경 전환·미확인 | `src/services/claude_tui/activity/hooks.rs:95`, `src/services/claude_tui/activity/tools.rs:111`, `src/services/claude_tui/activity/mod.rs:105` |
-| `ShowProtectedInput` — 초안·모달 veto | `tmux_runtime/claude_stop_foreground.rs:47`, `tmux_runtime/claude_stop_pane.rs:54` |
-| `ReplaceExecution` — 소스·nonce·턴·generation 교체 veto | `src/services/claude_tui/activity/mod.rs:205`, `src/services/claude_tui/activity/mod.rs:219`, `tmux_runtime/claude_stop_delivery.rs:34`, `tmux_runtime/codex_stop_delivery.rs:829` |
-| `DecideEscape` — 증거 재검증과 키 전달 | `tmux_runtime/claude_stop_foreground.rs:112`, `tmux_runtime/codex_stop_delivery.rs:830`, `tmux_runtime/codex_stop_delivery.rs:848` |
+| `LoseForeground` — 완료·배경 전환·미확인 | `src/services/claude_tui/activity/hooks.rs:95`, `src/services/claude_tui/activity/tools.rs:115`, `src/services/claude_tui/activity/tools.rs:137`, `src/services/claude_tui/activity/transcript.rs:151`, `src/services/claude_tui/activity/mod.rs:105` |
+| `ShowProtectedInput` — 초안·모달 veto | `tmux_runtime/claude_stop_foreground.rs:48`, `tmux_runtime/claude_stop_pane.rs:54` |
+| `HideProtectedInput` — 캡처 실패가 초안·모달을 가림 | `tmux_runtime/claude_stop_foreground.rs:48`, `tmux_runtime/claude_stop_foreground.rs:83`, `tmux_runtime/codex_stop_delivery.rs:809` |
+| `ReplaceExecution` — 소스·nonce·턴·generation 교체 veto | `src/services/claude_tui/activity/mod.rs:208`, `src/services/claude_tui/activity/mod.rs:227`, `tmux_runtime/claude_stop_delivery.rs:34`, `tmux_runtime/codex_stop_delivery.rs:849` |
+| `DecideEscape` — 증거 재검증과 키 전달 | `tmux_runtime/claude_stop_foreground.rs:114`, `tmux_runtime/codex_stop_delivery.rs:849`, `tmux_runtime/codex_stop_delivery.rs:868` |
 | `StopDecided` — 판정 종료 | `tmux_runtime/claude_stop_delivery.rs:542`, `tmux_runtime/codex_stop_delivery.rs:881` |
 
 ### 운영 진입점 전수표
@@ -118,7 +119,8 @@ stateDiagram-v2
 | 정책 | 위반 | 실행 |
 |---|---|---|
 | 수정 전 `ClaudeStopForegroundBefore` | `ForegroundStops`, `EscapeNeedsForeground` | 3회, 6.0초 |
-| 수정 후 `ClaudeStopForegroundFixed` | 0건. 전경 허가, 전경 필요, 입력 보호, 동일 실행 규칙 통과 | 1회, 2.1초 |
+| 캡처 실패 허가 `ClaudeStopForegroundBlindRead` | `EscapeRespectsInput` | 1회, 2초 미만 |
+| 수정 후 `ClaudeStopForegroundFixed` | 0건. 전경 허가, 전경 필요, 입력 보호(캡처 실패 포함), 동일 실행 규칙 통과 | 1회, 2초 미만 |
 
 역사적 설정 10개도 기존 기대 결과를 충족했다. 수정 전 반례는 ① 줄바꿈된 화면 → 전경 도구가 있는데 거절, ② 전경이 사라지고 배경 작업과 footer만 남음 → Esc 전송이다. 두 표본은 `claude_stop_uses_current_foreground_evidence`에서 훅과 Herdr 전송 요청으로 확인한다. `tmux_runtime/herdr_stop_pane_tests.rs:376`
 

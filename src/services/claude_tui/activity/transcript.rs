@@ -27,6 +27,9 @@ pub(super) struct Frame {
     pub results: HashSet<String>,
     pub terminal: u64,
     pub progress: Option<(u64, DateTime<Utc>)>,
+    /// The latest root `bash_progress` record: a foreground command still running, whether or
+    /// not its tool call (a Code Mode `REPL`) already returned.
+    pub tool_progress: Option<DateTime<Utc>>,
     pub through: u64,
     pub partial: Vec<u8>,
     pub children: super::background::Children,
@@ -61,6 +64,7 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
         results: HashSet::new(),
         terminal: 0,
         progress: None,
+        tool_progress: None,
         through: 0,
         partial: Vec::new(),
         children: Default::default(),
@@ -128,6 +132,7 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
             frame.terminal = offset;
             frame.uses.clear();
             frame.progress = None;
+            frame.tool_progress = None;
             continue;
         }
         if row["type"] == "user" && results.is_empty() && row["isMeta"] != true {
@@ -140,6 +145,14 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
             frame.results.clear();
             frame.terminal = 0;
             frame.progress = None;
+            frame.tool_progress = None;
+        }
+        if row["type"] == "progress"
+            && row["data"]["type"] == "bash_progress"
+            && let (Some(turn), Some(at)) = (&frame.turn, time(&row))
+            && at >= turn.at
+        {
+            frame.tool_progress = Some(frame.tool_progress.map_or(at, |old| old.max(at)));
         }
         for block in results {
             let id = block["tool_use_id"].as_str()?;
@@ -150,6 +163,7 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
         }
         if row["type"] == "assistant" {
             frame.progress = None;
+            frame.tool_progress = None;
             if frame.terminal > 0 {
                 if let Some(turn) = &mut frame.turn {
                     turn.floor = frame.terminal;

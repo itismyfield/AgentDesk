@@ -4,6 +4,8 @@ use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 
 pub(super) const TOOL_LEASE: chrono::Duration = chrono::Duration::seconds(30);
+/// A running foreground command reports progress every second; a few missed beats still count.
+pub(super) const PROGRESS_LEASE: chrono::Duration = chrono::Duration::seconds(5);
 const PAIR_LIMIT: usize = 4096;
 #[derive(Default, Clone, PartialEq, Eq)]
 struct Pair {
@@ -108,6 +110,8 @@ impl Tools {
             self.overflow = false;
         }
     }
+    /// A hook pair's lease ends 30s after its Pre, but a command still reporting progress keeps
+    /// the foreground for as long as it runs.
     pub(super) fn lease_end(&self, frame: &Frame, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         if self.overflow {
             return None;
@@ -123,10 +127,16 @@ impl Tools {
                 (!pair.complete && now >= at && now - at < TOOL_LEASE).then_some(at + TOOL_LEASE)
             })
             .max()
+            .max(progress_end(frame, now))
     }
     pub(super) fn busy(&self, frame: &Frame, now: DateTime<Utc>) -> bool {
         self.lease_end(frame, now).is_some()
     }
+}
+
+fn progress_end(frame: &Frame, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let at = frame.tool_progress?;
+    (frame.turn.is_some() && now >= at && now - at < PROGRESS_LEASE).then_some(at + PROGRESS_LEASE)
 }
 
 #[cfg(test)]
@@ -149,6 +159,7 @@ mod tests {
             results: HashSet::new(),
             terminal: 0,
             progress: None,
+            tool_progress: None,
             through: 200,
             partial: Vec::new(),
             children: Default::default(),
