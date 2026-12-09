@@ -18,12 +18,7 @@ fn old_launch() -> Rig {
 }
 #[cfg(test)]
 fn restored(r: &Rig) -> Option<bool> {
-    observe_restored(&r.session, Some(&r.path)).map(|proof| {
-        matches!(
-            proof.origin,
-            ProofOrigin::RestoredHard | ProofOrigin::RestoredReply
-        )
-    })
+    observe_restored(&r.session, Some(&r.path)).map(|proof| proof.restart())
 }
 
 #[test]

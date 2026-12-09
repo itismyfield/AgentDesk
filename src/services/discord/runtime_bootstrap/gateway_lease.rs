@@ -10,17 +10,19 @@ const DISCORD_GATEWAY_LOCK_PREFIX: u64 = 0x0443_0000_0000_0000;
 const GATEWAY_PREFERENCE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 use super::gateway_lease_recovery::{
     gateway_lease_application_name, preferred_gateway_holds_lease,
-    reap_orphaned_gateway_lease_once, restart_file_nonce, try_create_restart_marker,
+    reap_orphaned_gateway_lease_once, restart_file_nonce,
 };
 use crate::services::discord::catch_up::tenure_gate;
 use crate::services::tui_o::ownership::release_gateway;
 use expiry::{PreferredWaitWarning, gateway_lease_idle_expiry};
 
 mod admission;
+mod self_fence_marker;
 pub(super) use admission::try_acquire_standby_gateway;
 use admission::{
     gateway_execution_available, refresh_gateway_waiter, resolve_self_instance_id_for_preference,
 };
+pub(super) use self_fence_marker::{SelfFenceReason, create_gateway_self_fence_restart_request};
 
 #[path = "gateway_lease_expiry.rs"]
 mod expiry;
@@ -668,27 +670,11 @@ pub(super) async fn run_bot_acquire_gateway_lease(
 ///
 /// Does NOT release the advisory lock — the split-brain caller no longer holds
 /// one, and the yield caller unlocks first so the preferred node can take it.
-fn create_gateway_self_fence_restart_request(
-    root: &std::path::Path,
-    provider: &ProviderKind,
-    nonce: &str,
-) -> Result<bool, String> {
-    let request = format!(
-        "nonce={nonce}\nreason=gateway_lease_self_fence\nprovider={}\n",
-        provider.as_str()
-    );
-    match try_create_restart_marker(root, nonce, &request) {
-        Ok(true) => Ok(true),
-        Ok(false) if restart_file_nonce(root, "restart_pending").is_some() => Ok(false),
-        Ok(false) => Err("existing restart marker has no valid nonce".to_string()),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
 pub(super) async fn self_fence_gateway(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     shard_manager: &Arc<serenity::gateway::ShardManager>,
+    reason: SelfFenceReason,
 ) {
     // A memory-only restart flag is insufficient in cluster mode: after the
     // gateway task returns, dcserver intentionally remains alive as a standby,
@@ -698,7 +684,7 @@ pub(super) async fn self_fence_gateway(
     let restart_request_error = match crate::config::runtime_root() {
         Some(root) => {
             let nonce = uuid::Uuid::new_v4().to_string();
-            create_gateway_self_fence_restart_request(&root, provider, &nonce).err()
+            create_gateway_self_fence_restart_request(&root, provider, &nonce, reason).err()
         }
         None => Some("AgentDesk runtime root is unavailable".to_string()),
     };
@@ -889,7 +875,13 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                                     reply.send(unlocked.map_err(GatewayReleaseError::UnlockFailed));
                             }
                             let (shared, provider) = (&shared_for_lease, &provider_for_lease);
-                            self_fence_gateway(shared, provider, &shard_manager).await;
+                            self_fence_gateway(
+                                shared,
+                                provider,
+                                &shard_manager,
+                                SelfFenceReason::PreferredYield,
+                            )
+                            .await;
                             return;
                         }
                     }
@@ -1013,7 +1005,13 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                     );
                     let (shared, provider) = (&shared_for_lease, &provider_for_lease);
                     gate.lost();
-                    self_fence_gateway(shared, provider, &shard_manager).await;
+                    self_fence_gateway(
+                        shared,
+                        provider,
+                        &shard_manager,
+                        SelfFenceReason::LeaseHeld,
+                    )
+                    .await;
                     return;
                 }
             }

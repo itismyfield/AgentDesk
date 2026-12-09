@@ -59,8 +59,6 @@ impl WorkCache {
                 .ok()
                 .flatten();
         }
-        let history = path().ok().as_deref().and_then(fingerprint);
-        let binding = self.binding.as_deref().and_then(fingerprint);
         let state = store.ledger().input_notices();
         self.records.retain(|id, _| {
             state
@@ -74,13 +72,69 @@ impl WorkCache {
                 .get(id)
                 .is_some_and(|e| !state.terminal(store.ledger(), id, e))
         });
+        let mut selected = HashSet::new();
+        for (id, deps, revision) in self.survey(store, owners) {
+            let kept = self.records.get(id);
+            let same =
+                kept.is_some_and(|kept| kept.dependencies == deps && kept.revision == revision);
+            let unchanged =
+                same && kept.is_some_and(|kept| kept.retry.is_none_or(|at| Instant::now() < at));
+            if !unchanged {
+                let quick_retry = same && kept.is_some_and(|kept| kept.quick_retry);
+                let repeats = kept.filter(|_| same).map_or(0, |kept| kept.repeats);
+                selected.insert(id.clone());
+                self.records.insert(
+                    id.clone(),
+                    Kept {
+                        dependencies: deps,
+                        revision,
+                        retry: None,
+                        quick_retry,
+                        repeats,
+                    },
+                );
+            }
+        }
+        selected
+    }
+
+    /// Whether [`Self::select`] would pick nothing now: each unsettled record waits on its retry or
+    /// on a dependency that has not changed. Reads stamps only and keeps no state.
+    pub(crate) fn waiting(&self, store: &ChannelStore, owners: &Batch) -> bool {
+        if self.binding.is_none() && !store.ledger().input_notices().evidence.is_empty() {
+            return false;
+        }
+        self.survey(store, owners)
+            .into_iter()
+            .all(|(id, deps, revision)| {
+                self.records.get(id).is_some_and(|kept| {
+                    kept.dependencies == deps
+                        && kept.revision == revision
+                        && kept.retry.is_none_or(|at| Instant::now() < at)
+                })
+            })
+    }
+
+    /// Each unsettled record with its dependencies as they are now and its revision.
+    fn survey<'s>(
+        &self,
+        store: &'s ChannelStore,
+        owners: &Batch,
+    ) -> Vec<(&'s RecordId, Dependencies, u64)> {
+        let state = store.ledger().input_notices();
+        let mut open = state
+            .evidence
+            .iter()
+            .filter(|(id, evidence)| !state.terminal(store.ledger(), id, evidence))
+            .peekable();
+        if open.peek().is_none() {
+            return Vec::new();
+        }
+        let history = path().ok().as_deref().and_then(fingerprint);
+        let binding = self.binding.as_deref().and_then(fingerprint);
         let mut fingerprints = super::context_observation::Observations::default();
         let mut sources = HashMap::new();
-        let mut selected = HashSet::new();
-        for (id, evidence) in &state.evidence {
-            if state.terminal(store.ledger(), id, evidence) {
-                continue;
-            }
+        open.map(|(id, _)| {
             let deps = sources.entry(&id.0).or_insert_with(|| {
                 let cursor = store.cursor(&id.0);
                 let contexts = context_dependencies(
@@ -100,37 +154,9 @@ impl WorkCache {
                     contexts,
                 }
             });
-            let revision = state.revision(id);
-            let same = self
-                .records
-                .get(id)
-                .is_some_and(|kept| kept.dependencies == *deps && kept.revision == revision);
-            let quick_retry = same && self.records.get(id).is_some_and(|kept| kept.quick_retry);
-            let repeats = self
-                .records
-                .get(id)
-                .filter(|_| same)
-                .map_or(0, |kept| kept.repeats);
-            let unchanged = same
-                && self
-                    .records
-                    .get(id)
-                    .is_some_and(|kept| kept.retry.is_none_or(|at| Instant::now() < at));
-            if !unchanged {
-                selected.insert(id.clone());
-                self.records.insert(
-                    id.clone(),
-                    Kept {
-                        dependencies: deps.clone(),
-                        revision,
-                        retry: None,
-                        quick_retry,
-                        repeats,
-                    },
-                );
-            }
-        }
-        selected
+            (id, deps.clone(), state.revision(id))
+        })
+        .collect()
     }
 
     pub(crate) fn track_contexts(

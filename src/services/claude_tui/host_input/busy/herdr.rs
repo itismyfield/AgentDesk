@@ -62,10 +62,12 @@ impl Adapter {
         }
         let capture = self.target.capture_ansi(-80);
         if capture.as_deref().is_some_and(busy_inject::modal) {
+            // The watch wakes only once the modal is gone, as the retry re-reads it.
+            let mut ready = self.observation.as_ref().map(BusyObservation::probe);
             let target = self.target.clone();
             let probe = move || match target.capture_ansi(-80) {
                 Some(capture) if busy_inject::modal(&capture) => Screen::Blocked,
-                _ => Screen::Ready,
+                _ => ready.as_mut().map_or(Screen::Ready, |ready| ready()),
             };
             return Err(BusyReport::not_sent(Veto::Modal, Some(Box::new(probe))));
         }
@@ -89,9 +91,8 @@ impl Adapter {
         if owner_input::ready_payload().is_err() {
             return Err(withdrawn(request));
         }
-        let park = capture.as_deref().is_some_and(|capture| {
-            busy_inject::draft_sighting(capture) == DraftSighting::PersonDraft
-        });
+        let park =
+            capture.as_deref().map(busy_inject::draft_sighting) == Some(DraftSighting::PersonDraft);
         if let Some(observation) = self.observation.as_ref()
             && !observation.admits(request)
         {

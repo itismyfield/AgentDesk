@@ -85,6 +85,14 @@ pub(super) fn fingerprint(source: &SourceId) -> Option<Fingerprint> {
 }
 
 impl Cache {
+    /// Kept sources and the scanned bytes they hold, as the eviction bound counts them.
+    pub(super) fn size(&self) -> (usize, usize) {
+        #[cfg(unix)]
+        return (self.entries.len(), self.bytes);
+        #[cfg(not(unix))]
+        (0, 0)
+    }
+
     pub(super) fn read(
         &mut self,
         source: &SourceId,

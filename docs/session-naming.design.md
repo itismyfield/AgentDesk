@@ -1206,3 +1206,5 @@ TLA2TOOLS=/tmp/i8119-r2-models/tla2tools.jar JAVA=/opt/homebrew/opt/openjdk@25/b
 
 <!-- doc-path-refs: external imessage-send/ imsg_send.py imsg_inbound.py imsg_fork.py adk-release/ agentdesk-issue-pipeline/ agentdesk-relay-audit/ agentdesk-relay-e2e/ agentdesk-restart/ agentdesk-runtime-ops/ watch-agent-turn/ -->
 <!-- doc-path-refs: proposed src/services/tmux_common/artifact_paths.rs services/session_name_reservations.rs -->
+
+<!-- doc-path-refs: removed policies/timeouts/idle-kill.js -->

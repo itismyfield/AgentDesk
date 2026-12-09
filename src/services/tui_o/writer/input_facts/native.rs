@@ -252,6 +252,16 @@ mod projection {
         error: Option<String>,
     }
     impl Projection {
+        /// Kept facts and an estimate of their bytes, rows and boundaries included.
+        pub fn size(&self) -> (usize, usize) {
+            let heap = self.facts.iter().map(|fact| {
+                fact.row.as_ref().map_or(0, String::len) + size_of_val(fact.boundaries.as_slice())
+            });
+            (
+                self.facts.len(),
+                size_of_val(self.facts.as_slice()) + heap.sum::<usize>(),
+            )
+        }
         /// Only the existing reopen hash pass can publish an authenticated seed.
         pub fn reopen(
             binding: SourceBinding,

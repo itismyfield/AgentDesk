@@ -23,7 +23,7 @@ pub fn owner_first_submit(session: &str) -> bool {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) enum LaunchEffort<'a> {
+pub(crate) enum LaunchEffort<'a> {
     #[default]
     Inherit,
     Level(&'a str),
@@ -31,7 +31,7 @@ pub(super) enum LaunchEffort<'a> {
 }
 
 impl<'a> LaunchEffort<'a> {
-    pub(super) fn parse(value: Option<&'a str>) -> Result<Self, String> {
+    pub(crate) fn parse(value: Option<&'a str>) -> Result<Self, String> {
         match value {
             None => Ok(Self::Inherit),
             Some("ultra") => Ok(Self::Ultra),
@@ -40,7 +40,7 @@ impl<'a> LaunchEffort<'a> {
         }
     }
 
-    pub(super) fn ultracode(self) -> Option<bool> {
+    pub(crate) fn ultracode(self) -> Option<bool> {
         match self {
             Self::Inherit => None,
             Self::Level(_) => Some(false),
@@ -48,13 +48,21 @@ impl<'a> LaunchEffort<'a> {
         }
     }
 
-    pub(super) fn append_args(self, args: &mut Vec<String>) {
+    pub(crate) fn append_args(self, args: &mut Vec<String>) {
         if let Self::Level(level) = self {
             args.extend(["--effort".into(), level.into()]);
         }
     }
 
-    pub(super) fn explicit(self) -> bool {
-        !matches!(self, Self::Inherit)
+    pub(crate) fn append_shell_env(self, output: &mut String) {
+        if !matches!(self, Self::Inherit) {
+            output.push_str("unset CLAUDE_CODE_EFFORT_LEVEL\n");
+        }
+    }
+
+    pub(crate) fn apply_command_env(self, command: &mut std::process::Command) {
+        if !matches!(self, Self::Inherit) {
+            command.env_remove("CLAUDE_CODE_EFFORT_LEVEL");
+        }
     }
 }

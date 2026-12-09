@@ -556,11 +556,21 @@ pub fn release_hold(nonce: &str) -> HoldRelease {
 /// Unlinks the same validated nonce path for ordinary and durable hold release.
 pub fn unlink_hold(nonce: &str) -> Result<(PathBuf, bool), String> {
     let path = hold_path(nonce)?;
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok((path, true)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((path, false)),
+    unlink_path(&path).map(|removed| (path, removed))
+}
+
+/// Removes one hold-owned file; an absent file is already removed.
+pub(crate) fn unlink_path(path: &Path) -> Result<bool, String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error.to_string()),
     }
+}
+
+/// Logs, once per process, every input hold still in flight past its warning age.
+pub fn warn_long_in_flight_holds() {
+    hold_resolve::warn_long_in_flight();
 }
 
 /// Each held nonce and when its hold was recorded, from a v1 time or a v2 record.
@@ -981,6 +991,7 @@ use live_reader::read_to_provider_terminal;
 pub use retry_probe::take as take_retry_probe;
 pub mod start_offset;
 mod terminal_replay;
+pub use terminal_replay::closed_own_turn;
 pub use terminal_replay::{
     EndedTurn, Terminal, TurnOutput, TurnRead, closed_turn_read, ended_turn, ended_turn_read,
     replay_herdr_turn,

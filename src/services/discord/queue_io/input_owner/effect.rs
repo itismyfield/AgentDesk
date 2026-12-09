@@ -240,8 +240,11 @@ fn held(hold: &crate::services::claude_tui::input::PreparationHold) -> Completio
         Some(Unproven::Retained | Unproven::Lost) => {
             Completion::NotSent(format!("unproven: {hold:?}"))
         }
-        None if hold.reason
-            == crate::services::claude_tui::input::PreparationHold::COLD_PANE_UNOBSERVED =>
+        None if matches!(
+            hold.reason,
+            crate::services::claude_tui::input::PreparationHold::HERDR_SCREEN_UNPROVEN
+                | crate::services::claude_tui::input::PreparationHold::COLD_PANE_UNOBSERVED
+        ) =>
         {
             Completion::ReadinessHeld(format!("held: {hold:?}"))
         }

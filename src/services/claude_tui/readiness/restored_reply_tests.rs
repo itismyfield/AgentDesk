@@ -89,7 +89,7 @@ fn restored_reply_recovers_without_start_or_new_activity_and_reserves_once() {
     let r = pinned();
     assert!(!r.ready());
     let proof = candidate(&r).expect("the current launch's pinned reply recovers its lost proof");
-    assert!(proof.origin == ProofOrigin::RestoredReply);
+    assert!(proof.origin == ProofOrigin::RestoredReply && proof.restart());
     assert!(
         !r.ready(),
         "restoration never clears the shared restart floor"

@@ -251,11 +251,23 @@ fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
     let mut seen = watched(&r.session, None);
     r.append(json!({"type":"ai-title"}));
     assert_eq!(seen.expired(idle), Expiry::Requiet);
+    // A blank screen shows no turn, so an unread screen no longer holds; a running footer does.
     let blank = || Some(" \n".to_owned());
     assert_eq!(
         seen.expired(blank),
+        Expiry::Unproven(Unproven::Refused),
+        "a blank screen shows no turn"
+    );
+    let running = || {
+        Some(format!(
+            "✻ Thinking… (3s · esc to interrupt)\n{}",
+            view("", false)
+        ))
+    };
+    assert_eq!(
+        seen.expired(running),
         Expiry::Waits(WaitCause::Screen),
-        "a blank screen is not read"
+        "a running turn on screen waits"
     );
     let mut relaunch = r.ctx.clone();
     relaunch.execution_nonce = uuid::Uuid::new_v4().simple().to_string();

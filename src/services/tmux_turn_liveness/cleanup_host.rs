@@ -144,17 +144,6 @@ async fn legacy_row_if_found_pg(
     }
 }
 
-/// Confirms the row a full primary or alias session key names is a legacy tmux row.
-pub(crate) async fn confirm_legacy_tmux_key_pg(
-    pool: &PgPool,
-    session_key: &str,
-) -> Result<(), CleanupHostRefusal> {
-    legacy_row_if_found_pg(pool, HostedLookupKey::SessionKey(session_key))
-        .await?
-        .map(|_| ())
-        .ok_or(CleanupHostRefusal::RowMissing)
-}
-
 /// Checks the channel's canonical row first; `session_key` names the tmux session only
 /// after that, and its row must be the canonical one when both exist.
 pub async fn confirm_legacy_tmux_channel_pg(

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::AppState;
 use super::auth::HumanInputCaller;
+use super::respond::{POOL_UNAVAILABLE, Reply, fail, ok};
 use crate::db::agents::AgentChannelBindings;
 use crate::services::agents::input_result::{
     FinalAnswer, InputResult, MAX_ORIGIN_ID_LEN, OriginChannel, final_answer, lookup,
@@ -25,33 +26,27 @@ pub struct InputResultQuery {
     origin_id: Option<String>,
 }
 
-type RouteResponse = (StatusCode, Json<Value>);
-
-fn failure(status: StatusCode, error: &str) -> RouteResponse {
-    (status, Json(json!({"ok": false, "error": error})))
-}
-
 /// The caller extractor answers before any lookup, exactly as on the human-input route.
 pub async fn input_result(
     _caller: HumanInputCaller,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(query): Query<InputResultQuery>,
-) -> RouteResponse {
+) -> Reply {
     let origin = query.origin_id.as_deref().map(str::trim).unwrap_or("");
     if origin.is_empty() {
-        return failure(StatusCode::BAD_REQUEST, "origin_id_required");
+        return fail(StatusCode::BAD_REQUEST, "origin_id_required");
     }
     if origin.len() > MAX_ORIGIN_ID_LEN {
-        return failure(StatusCode::BAD_REQUEST, "origin_id_too_long");
+        return fail(StatusCode::BAD_REQUEST, "origin_id_too_long");
     }
     let Some(pool) = state.pg_pool_ref() else {
-        return failure(StatusCode::SERVICE_UNAVAILABLE, "postgres pool unavailable");
+        return fail(StatusCode::SERVICE_UNAVAILABLE, POOL_UNAVAILABLE);
     };
     let bindings = match crate::db::agents::load_agent_channel_bindings_pg(pool, &id).await {
         Ok(Some(bindings)) => bindings,
-        Ok(None) => return failure(StatusCode::NOT_FOUND, "agent_not_found"),
-        Err(_) => return failure(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable"),
+        Ok(None) => return fail(StatusCode::NOT_FOUND, "agent_not_found"),
+        Err(_) => return fail(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable"),
     };
     match lookup(pool, &id, origin, &origin_channels(&bindings)).await {
         Ok(Some(result)) => {
@@ -60,13 +55,10 @@ pub async fn input_result(
                 _ => Ok(None),
             };
             match answer {
-                Ok(answer) => (
-                    StatusCode::OK,
-                    Json(result_body(&id, origin, result, answer)),
-                ),
+                Ok(answer) => ok(result_body(&id, origin, result, answer)),
                 Err(error) => {
                     tracing::warn!(agent_id = %id, %error, "input result answer read failed");
-                    failure(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable")
+                    fail(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable")
                 }
             }
         }
@@ -76,7 +68,7 @@ pub async fn input_result(
         ),
         Err(error) => {
             tracing::warn!(agent_id = %id, %error, "input result lookup failed");
-            failure(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable")
+            fail(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable")
         }
     }
 }

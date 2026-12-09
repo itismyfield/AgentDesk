@@ -86,7 +86,7 @@ PR_SCRIPTS_RUNNER = (
 )
 PR_SCRIPT_TOOLS_SETUP = (
     "if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; "
-    "then sudo apt-get install -y shellcheck zsh; fi"
+    "then (sudo apt-get update || sudo apt-get update) && sudo apt-get install -y shellcheck zsh; fi"
 )
 PR_NEXTEST_WIRING = "scripts/ci/pr_nextest_wiring.rb"
 PR_NEXTEST_WORKER = "scripts/ci/nextest-pr-worker.sh"
@@ -285,6 +285,16 @@ def just_recipe_commands(justfile: str, recipe_name: str) -> tuple[str, ...]:
 
 
 class FastCheckCiWiringTests(unittest.TestCase):
+    def test_pr_script_tool_install_retries_apt_update_once(self) -> None:
+        jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        for job_id in ("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2"):
+            with self.subTest(job=job_id):
+                commands = [
+                    step["run"] for step in jobs[job_id]["steps"]
+                    if step.get("name") == "Install shellcheck"
+                ]
+                self.assertEqual(commands, [PR_SCRIPT_TOOLS_SETUP])
+
     def test_pr_runner_variables_keep_fork_pull_requests_hosted(self) -> None:
         pr = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
         hosted = ["ubuntu-latest"]
@@ -2221,7 +2231,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (root / "scripts/ci").mkdir()
             for helper in ("nextest_required.py", "cargo_test_filters.py", "generated_artifact_steps.rb",
                            "main_script_check_shards.rb", "reuse_pr_sweep.py", Path(PR_NEXTEST_WIRING).name, Path(PR_NEXTEST_WORKER).name,
-                           "preinstalled_tools_wiring.rb", "nextest_archives.py"):
+                           "preinstalled_tools_wiring.rb", "nextest_archives.py", "runner-memory.sh"):
                 (root / "scripts/ci" / helper).write_bytes((REPO_ROOT / "scripts/ci" / helper).read_bytes())
             # Workflow fixtures isolate wiring; the real checker has its own declaration tests.
             if nested_checker is not None:

@@ -18,6 +18,7 @@ pub mod campaigns;
 pub mod claude_accounts_api;
 pub mod cluster;
 pub mod cron_api;
+mod decision_api;
 mod decisions;
 #[cfg(test)]
 mod decisions_tests;
@@ -59,6 +60,7 @@ mod queue_api;
 mod queued_inputs_api;
 pub mod receipt;
 mod release_notes;
+mod respond;
 pub mod resume;
 pub mod review_verdict;
 pub mod reviews;

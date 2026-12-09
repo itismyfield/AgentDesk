@@ -140,6 +140,26 @@ impl InflightTurnState {
         Ok(())
     }
 
+    pub(in crate::services::discord) fn has_pane_body_runtime(&self, destination: u64) -> bool {
+        matches!(
+            self.body_runtime_kind_for(destination),
+            Some(RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::CodexTui)
+        )
+    }
+
+    fn body_runtime_kind_for(&self, destination: u64) -> Option<RuntimeHandoffKind> {
+        if self.channel_id != destination || self.runtime_kind_unknown_on_disk {
+            return None;
+        }
+        self.runtime_kind.or_else(|| {
+            claude_thread::restored_kind(
+                destination,
+                self.tmux_session_name.as_deref(),
+                self.session_id.as_deref(),
+            )
+        })
+    }
+
     #[track_caller]
     pub(in crate::services::discord) fn tui_body_claim(
         &self,
@@ -152,17 +172,25 @@ impl InflightTurnState {
             return BodyClaim::new(destination, None);
         }
         let session = self.tmux_session_name.as_deref();
-        let kind = if self.runtime_kind_unknown_on_disk {
-            None
-        } else {
-            self.runtime_kind.or_else(|| {
-                claude_thread::restored_kind(destination, session, self.session_id.as_deref())
-            })
-        };
-        BodyClaim::new(destination, kind)
+        BodyClaim::new(destination, self.body_runtime_kind_for(destination))
             .for_turn(self.turn_nonce.as_deref())
             .for_source(self.output_path.as_deref())
             .for_tmux_session(session)
+    }
+
+    /// The runtime kind recorded or restored for the row's own channel; `None` when unknown.
+    pub(in crate::services::discord) fn own_channel_kind(
+        &self,
+        destination: u64,
+    ) -> Option<RuntimeHandoffKind> {
+        if self.process_thread_scope(destination).is_some() {
+            return None;
+        }
+        self.body_runtime_kind_for(destination)
+    }
+
+    pub(in crate::services::discord) fn body_runtime_kind(&self) -> Option<RuntimeHandoffKind> {
+        self.body_runtime_kind_for(self.channel_id)
     }
 }
 

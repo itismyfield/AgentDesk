@@ -3,77 +3,7 @@
 //! no I/O. All call sites import via `super::*` re-export, so external
 //! consumers see no API change.
 
-use super::{
-    AGENT_QUALITY_EVENT_TYPES, AnalyticsCounterSnapshot, AnalyticsFilters, CounterValues,
-    DEFAULT_COUNTER_LIMIT, MAX_COUNTER_LIMIT,
-};
-
-pub(super) fn counter_snapshot_from_values(
-    provider: &str,
-    channel_id: &str,
-    values: CounterValues,
-    source: &str,
-    snapshot_at: String,
-) -> AnalyticsCounterSnapshot {
-    // #2049 Finding 20: divide by the *actual* observation count and elide the
-    // ratio when no successes/failures observed instead of saturating the
-    // denominator to 1. The previous formulation produced "100% of 0" when
-    // emit_turn_started was lost but emit_turn_finished still fired (race),
-    // which misled the dashboards. Using `successes + failures` as the
-    // denominator keeps the rates self-consistent even when `turn_attempts`
-    // is briefly skewed.
-    let total = values.turn_successes.saturating_add(values.turn_failures);
-    let (success_rate, failure_rate) = if total == 0 {
-        (None, None)
-    } else {
-        let denom = total as f64;
-        (
-            Some(values.turn_successes as f64 / denom),
-            Some(values.turn_failures as f64 / denom),
-        )
-    };
-    AnalyticsCounterSnapshot {
-        provider: provider.to_string(),
-        channel_id: channel_id.to_string(),
-        turn_attempts: values.turn_attempts,
-        guard_fires: values.guard_fires,
-        watcher_replacements: values.watcher_replacements,
-        recovery_fires: values.recovery_fires,
-        turn_successes: values.turn_successes,
-        turn_failures: values.turn_failures,
-        success_rate,
-        failure_rate,
-        snapshot_at,
-        source: source.to_string(),
-    }
-}
-
-pub(super) fn matches_filters(
-    filters: Option<&AnalyticsFilters>,
-    provider: &str,
-    channel_id: &str,
-    event_type: Option<&str>,
-) -> bool {
-    let Some(filters) = filters else {
-        return true;
-    };
-    if let Some(expected) = filters.provider.as_deref()
-        && expected != provider
-    {
-        return false;
-    }
-    if let Some(expected) = filters.channel_id.as_deref()
-        && expected != channel_id
-    {
-        return false;
-    }
-    if let Some(expected) = filters.event_type.as_deref()
-        && event_type != Some(expected)
-    {
-        return false;
-    }
-    true
-}
+use super::AGENT_QUALITY_EVENT_TYPES;
 
 pub(super) fn normalize_string(value: &str) -> Option<String> {
     let trimmed = value.trim();
@@ -86,17 +16,6 @@ pub(super) fn normalize_quality_event_type(value: &str) -> Option<String> {
         .iter()
         .any(|candidate| *candidate == normalized)
         .then_some(normalized)
-}
-
-pub(super) fn normalized_counter_limit(limit: usize) -> usize {
-    match limit {
-        0 => DEFAULT_COUNTER_LIMIT,
-        value => value.min(MAX_COUNTER_LIMIT),
-    }
-}
-
-pub(super) fn now_kst() -> String {
-    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
 pub(super) fn saturating_i64(value: u64) -> i64 {

@@ -60,7 +60,7 @@ class DriverTests(unittest.TestCase):
         self.registrations.append((url, body))
         if url.endswith('/api/kanban-cards'):return {'card': {'id': self.card_id}}
         return {'dispatch': {'id': self.dispatch_id, 'kanban_card_id': self.card_id,
-                             'to_agent_id': body['to_agent_id'], 'dispatch_type': 'scope-assessment',
+                             'to_agent_id': body['to_agent_id'], 'dispatch_type': 'consultation',
                              'status': 'pending'}}
 
     def modules(self):
@@ -272,7 +272,7 @@ class DriverTests(unittest.TestCase):
         base = 'http://127.0.0.1:'+str(self.manifest['api']['port'])
         self.assertEqual([url for url, _ in self.registrations], [base+'/api/kanban-cards', base+'/api/dispatches'])
         self.assertTrue(self.registrations[1][1]['skip_outbox'])
-        self.assertEqual(self.registrations[1][1]['dispatch_type'], 'scope-assessment')
+        self.assertEqual(self.registrations[1][1]['dispatch_type'], 'consultation')
 
     def test_registration_failure_or_bad_reply_prevents_all_discord_send(self):
         for mode in ['card-failure','dispatch-failure','bad-card-shape','bad-dispatch-shape','bad-id','wrong-card','wrong-agent','terminal']:

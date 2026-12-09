@@ -897,7 +897,8 @@ fn named_wait(shared: &Shared, channel: ChannelId, context: &Value) -> Wait {
     Wait::Watch(Screen::Unknown, Box::new(read))
 }
 
-/// A start watches a verified running turn or a pane whose identity cannot be verified.
+/// A start's read of its own pane: a running or unreadable native turn holds it with a watch of
+/// that pane; an idle or gone pane lets it go on.
 fn native_wait(provider: &ProviderKind, target: NativeTarget) -> Wait {
     let provider = provider.clone();
     let read = move || native_read(&provider, &target);
@@ -916,7 +917,7 @@ struct NativeTarget {
 }
 
 /// One read of a start's pane: gone (dead, absent or another account's), a running native turn, an
-/// available one, or unknown when the pane or its transcript identity cannot be verified.
+/// idle one, or unknown when the pane or its transcript cannot be read.
 fn native_read(provider: &ProviderKind, target: &NativeTarget) -> Screen {
     use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
     match crate::services::platform::tmux::pane_liveness(&target.tmux) {
@@ -938,29 +939,17 @@ fn native_read(provider: &ProviderKind, target: &NativeTarget) -> Screen {
     };
     match observe_claude_jsonl_turn_state(&path) {
         TuiTurnState::Idle => Screen::Ready,
-        TuiTurnState::Unknown
-            if crate::services::claude_tui::readiness::observe(&target.tmux, Some(&path))
-                .is_some() =>
-        {
-            Screen::Ready
-        }
-        TuiTurnState::Unknown
-            if target.own_pane
-                && crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(
-                    &target.tmux,
-                )
-                .is_some_and(|binding| {
-                    binding.runtime_kind
-                        == crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui
-                        && binding.session_id.is_some()
-                        && binding.session_id.as_deref() == session_id
-                        && std::path::Path::new(&binding.output_path) == path.as_path()
-                }) =>
-        {
-            Screen::Ready
-        }
-        TuiTurnState::Unknown => Screen::Unknown,
         TuiTurnState::Streaming | TuiTurnState::UserSubmitted => Screen::ActiveTurn,
+        // Session markers with no tool waiting read idle once the composer would take a send.
+        TuiTurnState::Unknown => {
+            use crate::services::claude_tui::input::{
+                final_prompt_ready, prompt_readiness_snapshot,
+            };
+            match final_prompt_ready(&prompt_readiness_snapshot(&target.tmux)) {
+                true => Screen::Ready,
+                false => Screen::Unknown,
+            }
+        }
     }
 }
 
@@ -999,12 +988,7 @@ async fn start_idle(
         .map(|transport| transport.intake_deps(&shared));
     let deps = deps.ok_or("NotSent(\"discord_unavailable\")")?;
     let mailbox = shared.mailbox(channel);
-    // A routine, scheduled or HTTP start keeps its provenance; a user's input keeps none.
-    let kept = match front.0.clone() {
-        Some(ticket) => mailbox.v2_admission_context(front.1.clone(), ticket).await,
-        None => Ok(None),
-    };
-    let kept = kept.map_err(effect::unsent)?;
+    let kept = start_wait::checked_context(&shared, (channel, deps.http), &mailbox, &front).await?;
     preclaim_wait::before_claim(&shared, channel, &front).await?;
     // A start waits unclaimed behind a turn it did not start; that turn's idle wakes the owner.
     let wait = match &kept {

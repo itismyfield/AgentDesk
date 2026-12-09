@@ -1876,6 +1876,74 @@ if sys.argv[1:2] == ["archive"]:
     del _name
 
 
+class UpperArchiveFeatureParity(unittest.TestCase):
+    """Each upper archive enables the root archive's features on every package it shares, so its Cargo
+    call reuses the root build instead of recompiling the shared crates. Read from the manifests and
+    Cargo.lock alone, since script-check runners carry no crate registry."""
+
+    @staticmethod
+    def deps(manifest, sections):
+        tables = [manifest.get(section, {}) for section in sections]
+        tables += [target.get(section, {}) for target in manifest.get("target", {}).values() for section in sections]
+        return [(name, spec if isinstance(spec, dict) else {}) for table in tables for name, spec in table.items()]
+
+    def features(self, members, roots):
+        """Declared features per package, and the packages built, when Cargo builds the root members' tests."""
+        import tomllib
+        enabled, pending, reached = {}, [], set()
+
+        def enable(name, flags):
+            new = set(flags) - enabled.setdefault(name, set())
+            enabled[name] |= new
+            if name in members and (name not in reached or new):
+                reached.add(name)
+                pending.append(name)
+
+        for name in roots:
+            for dep, spec in self.deps(members[name], ("dependencies", "build-dependencies", "dev-dependencies")):
+                enable(dep, spec.get("features", []))
+        while pending:
+            manifest = members[pending.pop()]
+            flags, defs = set(enabled[manifest["package"]["name"]]), manifest.get("features", {})
+            for flag in list(flags):
+                flags |= set(defs.get(flag, []))
+            active = {item.removeprefix("dep:").split("/")[0] for item in flags if "?" not in item}
+            for dep, spec in self.deps(manifest, ("dependencies", "build-dependencies")):
+                if not spec.get("optional") or dep in active:
+                    enable(dep, spec.get("features", []))
+            for item in flags:
+                dep, _, flag = item.replace("?", "").partition("/")
+                if flag and dep in enabled:
+                    enable(dep, [flag])
+        lock = {row["name"]: [dep.split()[0] for dep in row.get("dependencies", [])]
+                for row in tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]}
+        built = set(enabled)
+        frontier = [name for name in enabled if name not in members]
+        while frontier:
+            for dep in lock.get(frontier.pop(), []):
+                if dep not in built:
+                    built.add(dep)
+                    frontier.append(dep)
+        return {name: enabled.get(name, set()) for name in built}
+
+    def test_upper_archives_share_the_root_feature_set(self):
+        import tomllib
+        workspace = tomllib.loads((ROOT / "Cargo.toml").read_text())
+        manifests = [workspace] + [tomllib.loads((ROOT / path / "Cargo.toml").read_text())
+                                   for path in workspace["workspace"]["members"]]
+        members = {manifest["package"]["name"]: manifest for manifest in manifests}
+        _, *uppers = nci.nextest_archives.archive_groups(ROOT)
+        self.assertTrue(uppers)
+        upper_names = {selection[-1] for _, selection in uppers}
+        root = self.features(members, members.keys() - upper_names)
+        for stem, selection in uppers:
+            upper = self.features(members, [selection[-1]])
+            with self.subTest(archive=stem):
+                differing = {name: (sorted(root[name]), sorted(upper[name])) for name in root.keys() & upper.keys()
+                             if root[name] != upper[name]}
+                self.assertEqual(differing, {})
+
+
 class RustSources(unittest.TestCase):
     """The source walker: what a crate root reaches and on which platform each test compiles."""
 

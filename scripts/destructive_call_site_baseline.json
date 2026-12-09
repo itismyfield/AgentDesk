@@ -363,6 +363,7 @@
         "src/services/discord/abandon_request_store.rs": 1,
         "src/services/discord/footer_view_reconciler/mod.rs": 7,
         "src/services/discord/formatting/replace_long_message.rs": 1,
+        "src/services/discord/formatting/restart_marker.rs": 1,
         "src/services/discord/gateway.rs": 2,
         "src/services/discord/gateway/headless_exact.rs": 1,
         "src/services/discord/gateway/outbound_messages.rs": 3,

@@ -73,6 +73,7 @@ pub struct OperatorRelease {
     pub observed_before: Instant,
     pub hold_bound_receipt: Option<(std::path::PathBuf, uuid::Uuid)>,
     pub clear_outcome: Arc<OnceLock<inflight::GuardedClearOutcome>>,
+    pub native_stall: Option<Arc<CancelToken>>,
 }
 
 impl std::fmt::Debug for OperatorRelease {
@@ -239,7 +240,7 @@ pub async fn release_on(
     channel: ChannelId,
     request: ReleaseRequest,
 ) -> Result<serde_json::Value, LeaseError> {
-    release_on_actor(shared, provider, channel, request, None, None).await
+    release_on_actor(shared, provider, channel, request, None, (None, None)).await
 }
 
 #[cfg(unix)]
@@ -257,6 +258,41 @@ pub async fn identity_for_hold_bound(
         let _ = matching_inflight_for_hold_bound(provider, expected)?;
     }
     Ok(lease)
+}
+
+/// Releases the lease of a proven-terminal turn whose native settlement stalled, only while the
+/// mailbox still holds the exact actor its native custody registered for this episode.
+#[cfg(unix)]
+pub async fn release_stalled_native(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    key: TurnKey,
+    actor: &Arc<CancelToken>,
+) -> Result<serde_json::Value, LeaseError> {
+    let channel = key.channel_id;
+    let Some(lease) = active_lease(shared, provider, channel, None).await? else {
+        return Ok(serde_json::json!({"released": false, "status": "already_released"}));
+    };
+    if !Arc::ptr_eq(&lease.token, actor)
+        || lease.identity.user_message_id != key.user_msg_id
+        || !key.matches_episode_nonce(Some(&lease.identity.turn_nonce))
+    {
+        return Err("lease is not the stalled native custody actor".into());
+    }
+    let request = ReleaseRequest {
+        expected: lease.identity,
+        reason: "native_stall_release".into(),
+    };
+    let mailbox = Some(&lease.mailbox);
+    release_on_actor(
+        shared,
+        provider,
+        channel,
+        request,
+        mailbox,
+        (None, Some(actor.clone())),
+    )
+    .await
 }
 
 #[cfg(unix)]
@@ -283,7 +319,7 @@ pub async fn release_for_hold_bound(
         channel,
         request,
         Some(mailbox),
-        Some((receipt, notice_id)),
+        (Some((receipt, notice_id)), None),
     )
     .await
     .map_err(|error| error.to_string())?;
@@ -296,11 +332,16 @@ async fn release_on_actor(
     channel: ChannelId,
     request: ReleaseRequest,
     mailbox: Option<&ChannelMailboxHandle>,
-    hold_bound_receipt: Option<(std::path::PathBuf, uuid::Uuid)>,
+    (hold_bound_receipt, native_stall): (
+        Option<(std::path::PathBuf, uuid::Uuid)>,
+        Option<Arc<CancelToken>>,
+    ),
 ) -> Result<serde_json::Value, LeaseError> {
     if request.reason.trim().is_empty() {
         return Err("operator reason is required".into());
     }
+    // A stalled turn's row clears only after its receipt commits, off this call.
+    let row_after_receipt = native_stall.is_some();
     if request.expected.generation != shared.restart.current_generation {
         return Err("runtime generation changed; inspect again".into());
     }
@@ -318,7 +359,24 @@ async fn release_on_actor(
     if current != request.expected {
         return Err("lease changed; inspect again".into());
     }
-    let _ = matching_inflight_for_actor(provider, &current, mailbox.is_some())?;
+    let row = matching_inflight_for_actor(provider, &current, mailbox.is_some())?;
+    let session = token
+        .tmux_session_name()
+        .or_else(|| row.as_ref().and_then(|row| row.tmux_session_name.clone()));
+    let presence = session.as_deref().and_then(|session| {
+        crate::services::discord::turn_presence::activity::operator_boundary::capture(
+            channel, session,
+        )
+    });
+    let session_key = row.and_then(|row| row.session_key).or_else(|| {
+        session.as_deref().map(|session| {
+            crate::services::discord::adk_session::build_namespaced_session_key(
+                &shared.token_hash,
+                provider,
+                session,
+            )
+        })
+    });
     let provider_preserved = token.turn_nonce() == Some(current.turn_nonce.as_str())
         && (token.herdr_interrupt_state().is_some()
             || token.tmux_session_name().is_some_and(|name| {
@@ -351,6 +409,7 @@ async fn release_on_actor(
         hold_bound_receipt,
         observed_before: Instant::now(),
         clear_outcome: clear_outcome.clone(),
+        native_stall,
     }));
     match shared
         .turn_finalizer
@@ -367,12 +426,26 @@ async fn release_on_actor(
             removed_token: Some(_),
             ..
         } => {
+            if let Some(presence) = presence {
+                presence.commit();
+            }
+            if let (Some(pool), Some(session_key)) =
+                (shared.pg_pool.as_ref(), session_key.as_deref())
+            {
+                crate::db::dispatched_sessions::idle_released_turn_pg(
+                    pool, session_key, provider.as_str(), &current.turn_nonce,
+                ).await.map_err(|error| {
+                    tracing::warn!(%error, channel_id = channel.get(), "released turn session projection failed");
+                    LeaseError::Conflict("lease released but session cleanup failed".into())
+                })?;
+            }
             if !matches!(
                 clear_outcome.get(),
                 Some(
                     inflight::GuardedClearOutcome::Cleared | inflight::GuardedClearOutcome::Missing
                 )
-            ) {
+            ) && !(row_after_receipt && clear_outcome.get().is_none())
+            {
                 return Err(LeaseError::Conflict(format!(
                     "lease released but inflight cleanup is incomplete ({:?}); provider preserved",
                     clear_outcome.get()
@@ -429,7 +502,7 @@ impl OperatorRelease {
     /// Exact mailbox CAS precedes inflight cleanup, notification and audit.
     pub async fn claim(
         &self,
-        shared: &SharedData,
+        shared: &Arc<SharedData>,
         provider: &ProviderKind,
         key: TurnKey,
     ) -> Option<FinishTurnResult> {
@@ -437,7 +510,12 @@ impl OperatorRelease {
             .await
             .ok()
             .flatten()?;
-        if observed.identity != self.request.expected {
+        if observed.identity != self.request.expected
+            || self
+                .native_stall
+                .as_ref()
+                .is_some_and(|actor| !Arc::ptr_eq(actor, &observed.token))
+        {
             return None;
         }
         let strict = self.mailbox.is_some();
@@ -455,8 +533,29 @@ impl OperatorRelease {
             return None;
         }
         let commit = self.hold_bound_commit(provider, key, row.as_ref());
+        #[cfg(unix)]
+        let commit = match &self.native_stall {
+            Some(_) => {
+                let (shared, provider) = (shared.clone(), provider.clone());
+                let still_terminal = move || {
+                    super::watcher_backstop_turn_is_terminal(&shared, key, &provider, false)
+                };
+                row.as_ref().filter(|_| still_terminal())?;
+                #[cfg(any(test, feature = "test-support"))]
+                pause_stall_release().await;
+                Some(crate::services::turn_orchestrator::ReleaseCommit::Verify(
+                    Box::new(move || {
+                        still_terminal()
+                            .then_some(())
+                            .ok_or_else(|| "late output after the stall proof".into())
+                    }),
+                ))
+            }
+            None => commit,
+        };
         let result = handle
             .release_turn_lease_if_matches(
+                observed.token,
                 MessageId::new(key.user_msg_id),
                 self.request.expected.turn_nonce.clone(),
                 self.observed_before,
@@ -473,6 +572,9 @@ impl OperatorRelease {
         }
         result.removed_token.as_ref()?;
         handle.recovery_done().mark_done();
+        if self.native_stall.is_some() {
+            return Some(result);
+        }
         let cleared = if let Some(outcome) = self.clear_outcome.get() {
             *outcome
         } else {
@@ -530,32 +632,50 @@ impl OperatorRelease {
             let nonce = self.request.expected.turn_nonce.clone();
             let outcome = self.clear_outcome.clone();
             let expected = row.map(inflight::InflightTurnIdentity::from_state);
-            Some(crate::services::turn_orchestrator::ReleaseCommit {
-                notice_id,
-                apply: Box::new(move || {
-                    #[cfg(any(test, feature = "test-support"))]
-                    if HOLD_BOUND_COMMIT_INTERRUPT.with(|slot| slot.take())
-                        == Some(key.channel_id.get())
-                    {
-                        return Err("hold-bound commit interrupted after control admission".into());
-                    }
-                    let cleared = inflight::clear_store::identity::commit_hold_bound_release(
-                        &provider,
-                        key.channel_id.get(),
-                        (key.user_msg_id, &nonce),
-                        expected.as_ref(),
-                        &receipt,
-                    )?;
-                    let _ = outcome.set(cleared);
-                    Ok(())
-                }),
-            })
+            Some(
+                crate::services::turn_orchestrator::ReleaseCommit::HoldBound {
+                    notice_id,
+                    apply: Box::new(move || {
+                        #[cfg(any(test, feature = "test-support"))]
+                        if HOLD_BOUND_COMMIT_INTERRUPT.with(|slot| slot.take())
+                            == Some(key.channel_id.get())
+                        {
+                            return Err(
+                                "hold-bound commit interrupted after control admission".into()
+                            );
+                        }
+                        let cleared = inflight::clear_store::identity::commit_hold_bound_release(
+                            &provider,
+                            key.channel_id.get(),
+                            (key.user_msg_id, &nonce),
+                            expected.as_ref(),
+                            &receipt,
+                        )?;
+                        let _ = outcome.set(cleared);
+                        Ok(())
+                    }),
+                },
+            )
         }
         #[cfg(not(unix))]
         {
             let _ = (provider, key, row);
             None
         }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    pub static STALL_RELEASE_PAUSE: std::cell::RefCell<Option<ClaimPause>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(all(unix, any(test, feature = "test-support")))]
+async fn pause_stall_release() {
+    let pause = STALL_RELEASE_PAUSE.with(|slot| slot.borrow().clone());
+    if let Some(pause) = pause {
+        pause.0.notify_one();
+        pause.1.notified().await;
     }
 }
 

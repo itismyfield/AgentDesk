@@ -65,6 +65,7 @@ fn missing_store_with(
     let era = store
         .begin_fixture_era(&[channel], chrono::Utc::now(), |channel| {
             Ok(Initialized {
+                initial_binding_seq: None,
                 policy_parent: None,
                 channel,
                 sources: vec![InitSource {
@@ -354,6 +355,7 @@ async fn fresh_input_after_halt(explicit_clear: bool) {
         let era = store
             .begin_fixture_era(&[channel], chrono::Utc::now(), |channel| {
                 Ok(Initialized {
+                    initial_binding_seq: None,
                     policy_parent: None,
                     channel,
                     sources: vec![InitSource {

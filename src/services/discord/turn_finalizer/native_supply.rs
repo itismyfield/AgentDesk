@@ -204,7 +204,7 @@ impl Port {
         if let Some(known) = known.filter(|known| known.len() == histories.len()) {
             let mut same = true;
             for (history, known) in histories.iter().zip(known) {
-                if history.native_classification_revision()? != *known {
+                if history.native_classification_revision_for_channel(self.channel)? != *known {
                     same = false;
                     break;
                 }

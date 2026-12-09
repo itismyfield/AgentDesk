@@ -124,6 +124,14 @@ pub struct Proof {
     resumed: bool,
     origin: ProofOrigin,
 }
+impl Proof {
+    pub(crate) fn restart(&self) -> bool {
+        matches!(
+            self.origin,
+            ProofOrigin::RestoredHard | ProofOrigin::RestoredReply
+        )
+    }
+}
 pub fn observe(session: &str, path: Option<&Path>) -> Option<Proof> {
     evidence(session, path, None, false)
 }
@@ -818,27 +826,6 @@ pub fn empty_draft(capture: &str) -> bool {
 pub fn watch_draft(session: &str, path: Option<&Path>) {
     watch(session, path, true, None);
 }
-// Current source evidence survives a UI modal; retry only after its focus is released.
-pub(crate) fn watch_modal(session: &str, path: Option<&Path>) {
-    #[cfg(unix)]
-    {
-        let session = session.to_owned();
-        let path = path.map(Path::to_path_buf);
-        super::owner_input::record_preparation_watch(Box::new(move || {
-            if observe(&session, path.as_deref()).is_some()
-                && super::host_input::observe_draft(&session)
-                    .as_deref()
-                    .is_some_and(|capture| !idle::focus_modal(capture))
-            {
-                super::busy_inject::Screen::Ready
-            } else {
-                super::busy_inject::Screen::Unknown
-            }
-        }));
-    }
-    #[cfg(not(unix))]
-    let _ = (session, path);
-}
 pub fn watch_current(session: &str, path: Option<&Path>) {
     watch(session, path, false, None);
 }
@@ -872,11 +859,14 @@ fn watch(
             if let Some(proof) = observe(&session, path)
                 && super::host_input::observe_draft(&session)
                     .as_deref()
-                    .is_some_and(|capture| {
+                    .is_none_or(|capture| {
+                        use super::busy_inject::{ComposerOwner, composer_owner_in_session};
                         !idle::focus_modal(capture)
-                            && (empty_draft(capture)
-                                || (!draft_required
-                                    && super::busy_inject::screen::parkable(capture)))
+                            && (!draft_required
+                                || matches!(
+                                    composer_owner_in_session(&session, capture),
+                                    ComposerOwner::Empty | ComposerOwner::Unread
+                                ))
                     })
                 && turn
                     .as_ref()

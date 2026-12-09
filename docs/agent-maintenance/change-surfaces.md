@@ -2463,7 +2463,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/server/mod.rs`
 - `src/server/routes/agents.rs`
 - `src/server/routes/agents_crud.rs`
-- `src/server/routes/agents_setup.rs`
 - `src/server/routes/health_api.rs`
 - `src/server/routes/kanban.rs`
 - `src/server/routes/resume.rs`
@@ -2485,7 +2484,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/router/message_handler/intake_turn.rs`
 - `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs`
 - `src/services/discord/runtime_bootstrap/gateway_lease.rs`
-- `src/services/discord/status_panel_orphan_store.rs`
 - `src/services/discord/tmux_watcher.rs`
 - `src/services/discord/tui_prompt_relay/rehydration.rs`
 - `src/services/discord/turn_bridge/completion_postlude.rs`
@@ -2499,7 +2497,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`
-- `src/services/platform/tmux.rs`
 - `src/services/routines/agent_executor.rs`
 - `src/services/routines/discord_log.rs`
 - `src/services/session_host/herdr_gate.rs`
