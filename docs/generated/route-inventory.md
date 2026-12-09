@@ -25,7 +25,7 @@
 | `GET` | `/api/agents/{id}/execution-requirements` | `execution_requirements::get` | `src/server/routes/execution_requirements.rs:60` | `src/server/routes/domains/agents.rs:32` |
 | `PUT` | `/api/agents/{id}/execution-requirements` | `execution_requirements::put` | `src/server/routes/execution_requirements.rs:75` | `src/server/routes/domains/agents.rs:32` |
 | `POST` | `/api/agents/{id}/handoff` | `agents::agent_handoff` | `src/server/routes/agents.rs:903` | `src/server/routes/domains/agents.rs:43` |
-| `GET` | `/api/agents/{id}/input-result` | `agents_input_result::input_result` | `src/server/routes/agents_input_result.rs:35` | `src/server/routes/domains/runtime.rs:153` |
+| `GET` | `/api/agents/{id}/input-result` | `agents_input_result::input_result` | `src/server/routes/agents_input_result.rs:32` | `src/server/routes/domains/runtime.rs:153` |
 | `POST` | `/api/agents/{id}/message` | `agents::agent_message` | `src/server/routes/agents/message.rs:27` | `src/server/routes/domains/agents.rs:42` |
 | `GET` | `/api/agents/{id}/prompt-audit` | `prompt_audit::prompt` | `src/server/routes/prompt_audit.rs:120` | `src/server/routes/domains/runtime.rs:161` |
 | `GET` | `/api/agents/{id}/session-evidence` | `super::super::session_evidence::get` | `src/server/routes/session_evidence.rs:12` | `src/server/routes/domains/agents.rs:28` |
@@ -34,7 +34,7 @@
 | `GET` | `/api/agents/{id}/timeline` | `agents::agent_timeline` | `src/server/routes/agents.rs:800` | `src/server/routes/domains/runtime.rs:157` |
 | `GET` | `/api/agents/{id}/transcripts` | `agents::agent_transcripts` | `src/server/routes/agents.rs:823` | `src/server/routes/domains/runtime.rs:152` |
 | `GET` | `/api/agents/{id}/turn` | `agents::agent_turn` | `src/server/routes/agents.rs:510` | `src/server/routes/domains/runtime.rs:145` |
-| `POST` | `/api/agents/{id}/turn/deliver` | `agents_turn_deliver::deliver_turn_input` | `src/server/routes/agents_turn_deliver.rs:138` | `src/server/routes/domains/runtime.rs:147` |
+| `POST` | `/api/agents/{id}/turn/deliver` | `agents_turn_deliver::deliver_turn_input` | `src/server/routes/agents_turn_deliver.rs:135` | `src/server/routes/domains/runtime.rs:147` |
 | `POST` | `/api/agents/{id}/turn/start` | `agents::start_agent_turn` | `src/server/routes/agents.rs:529` | `src/server/routes/domains/runtime.rs:146` |
 | `POST` | `/api/agents/{id}/turn/stop` | `agents::stop_agent_turn` | `src/server/routes/agents_stop.rs:4` | `src/server/routes/domains/runtime.rs:151` |
 | `GET` | `/api/analytics` | `analytics::analytics` | `src/server/routes/analytics.rs:215` | `src/server/routes/domains/analytics.rs:17` |
@@ -88,8 +88,8 @@
 | `POST` | `/api/cluster/test-phase-runs/upsert` | `cluster::upsert_test_phase_run` | `src/server/routes/cluster.rs:370` | `src/server/routes/domains/ops.rs:68` |
 | `GET` | `/api/cron-jobs` | `cron_api::list_cron_jobs` | `src/server/routes/cron_api.rs:156` | `src/server/routes/domains/ops.rs:157` |
 | `POST` | `/api/decision` | `decision_api::decide` | `src/server/routes/decision_api.rs:17` | `src/server/routes/domains/runtime.rs:158` |
-| `POST` | `/api/decisions` | `decisions::ask` | `src/server/routes/decisions.rs:33` | `src/server/routes/domains/runtime.rs:159` |
-| `GET` | `/api/decisions/{id}` | `decisions::show` | `src/server/routes/decisions.rs:78` | `src/server/routes/domains/runtime.rs:160` |
+| `POST` | `/api/decisions` | `decisions::ask` | `src/server/routes/decisions.rs:29` | `src/server/routes/domains/runtime.rs:159` |
+| `GET` | `/api/decisions/{id}` | `decisions::show` | `src/server/routes/decisions.rs:74` | `src/server/routes/domains/runtime.rs:160` |
 | `GET` | `/api/discord/bindings` | `discord::list_bindings` | `src/server/routes/discord.rs:21` | `src/server/routes/domains/integrations.rs:92` |
 | `POST` | `/api/discord/bot-tokens/reload` | `health_api::reload_discord_bot_tokens_handler` | `src/server/routes/health_api.rs:946` | `src/server/routes/domains/ops.rs:37` |
 | `GET` | `/api/discord/channels/{id}` | `discord::channel_info` | `src/server/routes/discord.rs:495` | `src/server/routes/domains/integrations.rs:97` |

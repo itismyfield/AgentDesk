@@ -707,6 +707,10 @@ pub async fn tmux_output_watcher_with_restore(
                 host: &host,
             };
             let terminal_preflight_locals = TerminalPreflightLocals {
+                source_authority: authority_for_decoded_text(
+                    source_authority,
+                    mixed_read_provenance,
+                ),
                 current_offset,
                 single_message_panel_footer_mode,
                 all_data: &all_data,

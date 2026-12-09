@@ -76,16 +76,19 @@ impl Fixture {
     }
 
     fn plan(&self, body: &str) -> Plan {
-        Plan::derive(Seal {
-            key: self.key,
-            last_seq: 8,
-            terminal: Terminal::Done {
-                conversation: self.key.nonce,
-                body: body.into(),
-                sha256: hash(body),
-                split_version: 1,
+        Plan::derive(
+            Seal {
+                key: self.key,
+                last_seq: 8,
+                terminal: Terminal::Done {
+                    conversation: self.key.nonce,
+                    body: body.into(),
+                    sha256: hash(body),
+                    split_version: 1,
+                },
             },
-        })
+            None,
+        )
         .unwrap()
     }
 
