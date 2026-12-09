@@ -237,12 +237,7 @@ pub(super) async fn acquire_as_preferred_gateway(
     shared: &Arc<SharedData>,
     handback_breaker: &mut GatewayHandbackBreaker,
 ) -> Result<GatewayLeaseAttempt, String> {
-    #[cfg(unix)]
-    let mut sigterm = boot_sigterm::watch();
-    #[cfg(unix)]
-    if *sigterm.borrow() {
-        return Ok(GatewayLeaseAttempt::Stopped);
-    }
+
     let diagnostics = &shared.restart.gateway_lease_diagnostics;
     diagnostics.context(
         pool,
@@ -346,12 +341,7 @@ pub(super) async fn acquire_as_preferred_gateway(
                 long_wait.observe(diagnostics, provider);
                 attempts += 1;
                 #[cfg(unix)]
-                tokio::select! {
-                    () = boot_sigterm::signalled(&mut sigterm) => {
-                        return Ok(GatewayLeaseAttempt::Stopped);
-                    }
-                    () = tokio::time::sleep(GATEWAY_PREFERENCE_POLL_INTERVAL) => {}
-                }
+                tokio::time::sleep(GATEWAY_PREFERENCE_POLL_INTERVAL).await;
                 #[cfg(not(unix))]
                 tokio::time::sleep(GATEWAY_PREFERENCE_POLL_INTERVAL).await;
             }
