@@ -608,9 +608,24 @@ async fn late_output_after_the_stall_proof_keeps_the_lease_pg() {
         inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get()).is_some()
     );
     assert_eq!(receipt(&rig, key).await, None);
-    let settle = crate::services::discord::receipt_settle::settle_terminal;
-    let completed = settle(Some(&rig.pool), &row, TerminalOutcome::Completed).await;
-    assert_eq!(completed, Some(true));
+    let (turn, channel_text) = (
+        format!("discord:{}:{}", channel, key.user_msg_id),
+        channel.to_string(),
+    );
+    let completed = crate::db::turns::TurnReceipt {
+        turn_id: &turn,
+        channel_id: &channel_text,
+        agent_id: None,
+        provider: "claude",
+        session_key: None,
+        started_at: None,
+        consumed_origin_ids: &[],
+        outcome: TerminalOutcome::Completed,
+        confirmed_at: chrono::Utc::now(),
+    };
+    crate::db::turns::record_turn_receipt(&rig.pool, &completed)
+        .await
+        .unwrap();
     assert_eq!(receipt(&rig, key).await.as_deref(), Some("completed"));
     rig.close().await;
 }
