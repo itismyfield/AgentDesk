@@ -696,7 +696,7 @@ pub async fn run_terminal_outcome_delivery(
                             )
                             .await;
                     }
-                } else if !pinned_handled {
+                } else if !pinned_handled && !legacy_body_retired {
                     // #3089 A5/#3998 S1-f2: route structurally eligible
                     // short-replace through the controller
                     // (`terminal_controller_cutover`).
