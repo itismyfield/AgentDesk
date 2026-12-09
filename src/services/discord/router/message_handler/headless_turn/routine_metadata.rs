@@ -209,10 +209,15 @@ pub(super) fn routine_metadata_role_binding(
 ) -> Option<settings::RoleBinding> {
     let metadata = valid_routine_metadata(metadata)?;
     let agent_id = routine_metadata_agent_id(Some(metadata))?;
-    let _ = channel_binding;
-    let prompt_file =
-        crate::services::channel_roles::config_projection::default_prompt_path(agent_id)
-            .unwrap_or_default();
+    // The thread (or inherited parent) binding of the same agent carries its prompt_file;
+    // agents whose role prompt lives only there have no IDENTITY.md to fall back to.
+    let prompt_file = channel_binding
+        .filter(|binding| binding.role_id == agent_id && !binding.prompt_file.is_empty())
+        .map(|binding| binding.prompt_file.clone())
+        .or_else(|| {
+            crate::services::channel_roles::config_projection::default_prompt_path(agent_id)
+        })
+        .unwrap_or_default();
 
     Some(settings::RoleBinding {
         role_id: agent_id.to_string(),
