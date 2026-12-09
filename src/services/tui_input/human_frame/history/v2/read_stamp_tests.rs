@@ -427,3 +427,30 @@ fn channel_views_derive_only_the_requested_channel_and_track_new_bytes() {
     assert!(!first_channel.registrations[0].candidate);
     assert_eq!(history.cached.lock().unwrap().derived, 2);
 }
+
+/// A write to one channel's registration leaves another channel's revision and derived results.
+#[test]
+fn another_channels_write_keeps_this_channels_view_and_revision() {
+    let (_runtime, dir) = scratch();
+    let path = dir.path().join("frames.json");
+    let first = Fixture::at(path.clone(), 84710001, true);
+    let second = Fixture::at(path, 84710002, true);
+    let history = &first.history;
+    let derived = || history.cached.lock().unwrap().derived;
+    let view = |channel| history.native_classification_for_channel(channel).unwrap();
+    let before = view(second.ticket.channel_id);
+    assert_eq!(view(first.ticket.channel_id).registrations.len(), 1);
+    let derived_before = derived();
+
+    history.try_native_not_sent(NS, &first.ticket).unwrap();
+    let after = view(second.ticket.channel_id);
+    assert_eq!(after.revision, before.revision, "another channel's write");
+    assert_eq!(
+        serde_json::to_value(&after.registrations).unwrap(),
+        serde_json::to_value(&before.registrations).unwrap()
+    );
+    assert_eq!(derived(), derived_before, "nothing derived again");
+    let changed = view(first.ticket.channel_id);
+    assert!(!changed.registrations[0].candidate);
+    assert_eq!(derived(), derived_before + 1, "only the written item");
+}

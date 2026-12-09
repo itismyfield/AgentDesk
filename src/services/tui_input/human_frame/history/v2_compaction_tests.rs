@@ -224,3 +224,129 @@ fn only_settled_or_abandoned_queue_registrations_are_compacted() {
     let [abandoned] = by_state(collision::ABANDONED).try_into().unwrap();
     assert_eq!(abandoned["registration"]["frame"]["header"], "");
 }
+
+/// Settled evidence whose transcript is gone, idle past the retention window, or never named goes;
+/// a live attempt's transcript, a queue-held input and a recently changed transcript keep theirs,
+/// and a fresh registry answers the kept frames as before.
+#[test]
+fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart() {
+    let _root = TestRuntimeRootGuard::new();
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = |name: &str| {
+        let path = dir.path().join(format!("{name}.jsonl"));
+        std::fs::write(&path, "").unwrap();
+        path
+    };
+    let (held, gone, idle, fresh, queued) = (
+        transcript("held"),
+        transcript("gone"),
+        transcript("idle"),
+        transcript("fresh"),
+        transcript("queued"),
+    );
+    let history = Registry::runtime().unwrap();
+    let frames: Vec<String> = [
+        "live", "shared", "gone", "idle", "fresh", "queued", "pathless",
+    ]
+    .iter()
+    .map(|body| frame(&format!("{body} frame")))
+    .collect();
+    let keys = [
+        key(810, &held, false),
+        key(820, &held, false),
+        key(830, &gone, false),
+        key(840, &idle, false),
+        key(850, &fresh, false),
+        key(860, &queued, false),
+        key(870, &held, true),
+    ];
+    for (k, f) in keys.iter().zip(&frames) {
+        history.prepare(NS, &input(k, f)).unwrap();
+    }
+    let [
+        live,
+        shared,
+        gone_key,
+        idle_key,
+        fresh_key,
+        queued_key,
+        pathless,
+    ] = &keys;
+    history
+        .project(&projection(
+            Some(&input(live, &frames[0])),
+            &[input(queued_key, &frames[5])],
+            &[shared, gone_key, idle_key, fresh_key, pathless],
+        ))
+        .unwrap();
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 60 * 60);
+    for path in [&held, &idle, &queued] {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(past).unwrap();
+    }
+    std::fs::remove_file(&gone).unwrap();
+    let kept = [(live, 0), (shared, 1), (fresh_key, 4), (queued_key, 5)];
+    let answer = |history: &Registry| -> Vec<String> {
+        let mut out: Vec<String> = kept
+            .iter()
+            .map(|(k, at)| {
+                let path = history.source(NS, k).unwrap().transcript;
+                format!(
+                    "registered={} known={}",
+                    history.registered(NS, k, &path, &frames[*at]),
+                    super::super::known(&frames[*at])
+                )
+            })
+            .collect();
+        out.push(format!("person={}", super::super::known(&frame("typed"))));
+        out
+    };
+    let before = answer(&history);
+
+    let pruning = Registry::at(history.path.clone());
+    pruning.transaction(|_| Ok(())).unwrap();
+    let nonces = |raw: &[u8]| -> Vec<String> {
+        let disk: Value = serde_json::from_slice(raw).unwrap();
+        let mut nonces: Vec<String> = disk["live"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(disk["passive"].as_array().unwrap())
+            .map(|p| p["registration"]["key"]["attempt"]["nonce"].to_string())
+            .collect();
+        nonces.sort();
+        nonces
+    };
+    let raw = std::fs::read(&history.path).unwrap();
+    let expected =
+        |ids: &[u64]| -> Vec<String> { ids.iter().map(|id| format!("\"nonce{id}\"")).collect() };
+    assert_eq!(nonces(&raw), expected(&[810, 820, 850, 860, 870]));
+
+    // The path-less entry goes once it has been retired for the retention window.
+    let mut disk: Value = serde_json::from_slice(&raw).unwrap();
+    let old = past
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for p in disk["passive"].as_array_mut().unwrap() {
+        if p["registration"]["key"]["attempt"]["nonce"] == "nonce870" {
+            p["retired_at"] = json!(old);
+        }
+    }
+    std::fs::write(&history.path, disk.to_string()).unwrap();
+    Registry::at(history.path.clone())
+        .transaction(|_| Ok(()))
+        .unwrap();
+    let raw = std::fs::read(&history.path).unwrap();
+    assert_eq!(nonces(&raw), expected(&[810, 820, 850, 860]));
+
+    let reopened = Registry::at(history.path.clone());
+    assert_eq!(
+        answer(&reopened),
+        before,
+        "a restart judges the kept rows alike"
+    );
+    for at in [2, 3, 6] {
+        assert!(!super::super::known(&frames[at]), "{} pruned", frames[at]);
+    }
+}
