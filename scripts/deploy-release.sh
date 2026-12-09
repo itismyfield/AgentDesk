@@ -936,12 +936,11 @@ ${summary}"
 }
 
 _manifest_latest_migration_name() {
-    # Latest postgres migration recorded by the LAST SUCCESSFUL deploy. The
-    # manifest is only rewritten on the success path (after DEPLOY_OK), so during
-    # a failing deploy it still reflects the binary that is now the rollback
-    # target (.prev). Prints the migration filename; returns non-zero when the
-    # manifest or field is absent so the caller can fail closed. See #4348.
-    local manifest="$ADK_REL/runtime/release-source.json"
+    # Latest postgres migration recorded for the rollback target: the live record
+    # until the backup step, then its paired copy, since the new binary's record is
+    # written before it starts. Prints the migration filename; returns non-zero when
+    # the manifest or field is absent so the caller can fail closed. See #4348.
+    local manifest="${RELEASE_SOURCE_ROLLBACK_RECORD:-$ADK_REL/runtime/release-source.json}"
     [ -f "$manifest" ] || return 1
     python3 - "$manifest" <<'PY' 2>/dev/null
 import json
@@ -1020,9 +1019,9 @@ PY
 }
 
 _manifest_o_tui_writer() {
-    # The O writer switch recorded by the last successful deploy, i.e. the build
-    # now at .prev. Non-zero when the manifest or the field is absent.
-    local manifest="$ADK_REL/runtime/release-source.json"
+    # The O writer switch recorded for the build now at .prev. Non-zero when the
+    # manifest or the field is absent.
+    local manifest="${RELEASE_SOURCE_ROLLBACK_RECORD:-$ADK_REL/runtime/release-source.json}"
     [ -f "$manifest" ] || return 1
     python3 - "$manifest" <<'PY' 2>/dev/null
 import json
@@ -1046,7 +1045,7 @@ _rollback_would_revert_o_ledger() {
     for field in o_ledger_operator_resume o_ledger_input_notice o_ledger_scheduled_input_notice; do
         floor="$ADK_REL/o_store/${field#o_ledger_}.floor"
         [ -e "$floor" ] || [ -L "$floor" ] || continue
-        if ! python3 - "$ADK_REL/runtime/release-source.json" "$field" <<'PY' 2>/dev/null
+        if ! python3 - "${RELEASE_SOURCE_ROLLBACK_RECORD:-$ADK_REL/runtime/release-source.json}" "$field" <<'PY' 2>/dev/null
 import json
 import sys
 try:
@@ -1334,6 +1333,12 @@ _rollback_release_binary() {
         # service stopped.
         if [ -f "$rel_backup.source.json" ]; then
             mv -f "$rel_backup.source.json" "$rel_binary.source.json" || true
+        fi
+        # The release-source record follows the binary back; with no paired copy the new record would lie.
+        if [ -f "${RELEASE_SOURCE_ROLLBACK_RECORD:-}" ]; then
+            mv -f "$RELEASE_SOURCE_ROLLBACK_RECORD" "$ADK_REL/runtime/release-source.json" || true
+        elif [ "${RELEASE_SOURCE_WRITTEN:-0}" = 1 ]; then
+            rm -f "$ADK_REL/runtime/release-source.json" || true
         fi
         chflags uchg "$rel_binary" 2>/dev/null || true
         _restore_policy_generation "$ADK_REL"
@@ -3485,7 +3490,7 @@ elif [ -f "$REL_BINARY" ]; then
     # .prev.tmp, which the `[ -f "$REL_BINARY_BACKUP" ]` guard never consumes.
     echo "▸ Backing up current release binary for rollback..."
     cp -p "$REL_BINARY" "$REL_BINARY_BACKUP.tmp"
-    rm -f "$REL_BINARY_BACKUP.source.json"
+    rm -f "$REL_BINARY_BACKUP.source.json" "$ADK_REL/runtime/release-source.json.prev"
     mv -f "$REL_BINARY_BACKUP.tmp" "$REL_BINARY_BACKUP"
     if [ -f "$REL_BINARY.source.json" ] \
         && cp -p "$REL_BINARY.source.json" "$REL_BINARY_BACKUP.source.json.tmp"; then
@@ -3493,6 +3498,17 @@ elif [ -f "$REL_BINARY" ]; then
     fi
     rm -f "$REL_BINARY_BACKUP.source.json.tmp" || true
 fi
+# >>> BEGIN release-source backup
+# The live record describes the binary .prev holds; keep it as .prev's pair for guards and rollback.
+RELEASE_SOURCE_ROLLBACK_RECORD="$ADK_REL/runtime/release-source.json.prev"
+if [ -f "$REL_BINARY_BACKUP" ] && [ ! -f "$RELEASE_SOURCE_ROLLBACK_RECORD" ] \
+    && [ -f "$ADK_REL/runtime/release-source.json" ]; then
+    if ! cp -p "$ADK_REL/runtime/release-source.json" "$RELEASE_SOURCE_ROLLBACK_RECORD.tmp" \
+        || ! mv -f "$RELEASE_SOURCE_ROLLBACK_RECORD.tmp" "$RELEASE_SOURCE_ROLLBACK_RECORD"; then
+        rm -f "$RELEASE_SOURCE_ROLLBACK_RECORD.tmp"
+    fi
+fi
+# <<< END release-source backup
 
 # Resolved once before promotion so the new-binary and rollback health gates
 # accept the same smoke channels; an unreadable config accepts none.
@@ -3682,6 +3698,10 @@ if [ -f "$REL_LAUNCHD_ENV_FILE" ]; then
     sync_launchd_plist_environment_from_file "$HOME/Library/LaunchAgents/$PLIST_REL.plist" "$REL_LAUNCHD_ENV_FILE"
 fi
 
+# The new binary reads its release-source record at boot, so the record must describe it first.
+_write_release_source_manifest
+RELEASE_SOURCE_WRITTEN=1
+
 # Start release
 echo "▸ Starting release..."
 xattr -d com.apple.quarantine "$HOME/Library/LaunchAgents/$PLIST_REL.plist" 2>/dev/null || true
@@ -3794,7 +3814,7 @@ chflags uchg "$REL_BINARY" 2>/dev/null || true
 chflags nouchg "$REL_BINARY_BACKUP" 2>/dev/null || true
 rm -f "$REL_BINARY_BACKUP" 2>/dev/null || true
 if [ ! -e "$REL_BINARY_BACKUP" ]; then
-    rm -f "$REL_BINARY_BACKUP.source.json" 2>/dev/null || true
+    rm -f "$REL_BINARY_BACKUP.source.json" "$RELEASE_SOURCE_ROLLBACK_RECORD" 2>/dev/null || true
 fi
 # Also drop a stray atomic-backup temp, then the policy backup paired with .prev.
 rm -f "$REL_BINARY_BACKUP.tmp" 2>/dev/null || true
@@ -4778,8 +4798,8 @@ _run_post_deploy_smoke_stage() {
     # INVARIANT: the ENTIRE smoke block is fail-open. We are past DEPLOY_OK, so a
     # functional failure must degrade to a loud warning + channel alert + local
     # issue draft and let the script continue. It must NEVER roll back, exit 1,
-    # poison the healthy deploy's exit code, or skip watchdog/PG-tunnel install,
-    # _write_release_source_manifest, or peer verdict handling.
+    # poison the healthy deploy's exit code, or skip watchdog/PG-tunnel install
+    # or peer verdict handling.
     #
     # The smoke function runs from an `if` guard, suspending `set -e` within it;
     # each fallible step is nevertheless explicitly guarded or carries `|| return`.
@@ -4841,8 +4861,6 @@ if [ -f "$WATCHDOG_PLIST_PATH" ] || launchctl list "$WATCHDOG_LABEL" >/dev/null 
     rm -f "$WATCHDOG_PLIST_PATH"
 fi
 # <<< END retired-relay-watchdog cleanup
-
-_write_release_source_manifest
 
 # #5189: the terminal marker is the LAST line this run prints, on every path.
 # It used to be echoed HERE, before the cluster stage, and the polling command this
