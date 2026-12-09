@@ -350,6 +350,46 @@ fn a_landing_wait_returns_by_its_overall_limit_while_the_rollout_keeps_growing()
     assert_eq!(landing, Some((Some("native-turn".into()), 0)));
 }
 
+/// A joined turn that ends just before the overall limit keeps its grace for the next turn's input.
+#[test]
+fn a_landing_wait_keeps_the_grace_of_a_turn_end_seen_just_before_its_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let rollout = dir.path().join("rollout.jsonl");
+    let started = turn_event("task_started", "native-turn", None);
+    let ended = turn_event("task_complete", "native-turn", Some("old"));
+    fs::write(&rollout, &started).unwrap();
+    let writer = rollout.clone();
+    let next = (started.len() + ended.len()) as u64;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(250));
+        append(&writer, &ended);
+        std::thread::sleep(Duration::from_millis(450));
+        let user = row(
+            json!({"type":"response_item","payload":{"type":"message","role":"user",
+            "content":[{"type":"input_text","text":"[User: x (ID: 7) · 0a1b2c3d] hi"}]}}),
+        );
+        append(
+            &writer,
+            &(turn_event("task_started", "input-turn", None) + &user),
+        );
+    });
+    let wait = crate::services::codex_tui::busy_inject::await_landing_within;
+    let limits = (Duration::from_millis(1500), Duration::from_millis(400));
+    let (sent, landed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let own = (Some("native-turn".to_owned()), 0);
+        let _ = sent.send(wait(
+            &rollout,
+            own,
+            "[User: x (ID: 7) · 0a1b2c3d]",
+            || false,
+            limits,
+        ));
+    });
+    let landing = landed.recv_timeout(Duration::from_secs(5)).ok();
+    assert_eq!(landing, Some((Some("input-turn".into()), next)));
+}
+
 /// With no joined turn known, a named turn's end still starts the grace.
 #[test]
 fn a_landing_wait_with_no_own_turn_ends_on_a_named_turn_end() {
