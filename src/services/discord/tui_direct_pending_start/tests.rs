@@ -645,7 +645,6 @@ fn committed_leaked_foreign_row_clears_then_pending_start_claims() {
         let mut stale_state =
             stale_foreign_state(provider.clone(), channel_id, stale_msg, tmux, &stale_output);
         stale_state.turn_nonce = stale_token.turn_nonce().map(str::to_owned);
-        stale_state.terminal_delivery_committed = true;
         stale_state.full_response = "delivered".to_string();
         stale_state.response_sent_offset = stale_state.full_response.len();
         stale_state.last_offset = std::fs::metadata(&stale_output)
@@ -655,6 +654,30 @@ fn committed_leaked_foreign_row_clears_then_pending_start_claims() {
 
         let mut rec = record("claude", channel_id, anchor);
         rec.tmux_session_name = tmux.to_string();
+        let (watcher, watcher_cancel) = test_watcher_handle(tmux, &stale_output);
+        shared.tmux_watchers.insert(channel, watcher);
+        assert!(!demote_stale_foreign_inflight_if_current(&shared, &rec).await);
+        assert!(!watcher_cancel.load(Ordering::Acquire));
+        assert!(!stale_token.cancelled.load(Ordering::Acquire));
+
+        use super::super::outbound::delivery_record::{
+            ExactJsonlSourceIdentity, record_current_pinned_delivery,
+            record_pinned_delivery_metadata,
+        };
+        let mut source = ExactJsonlSourceIdentity {
+            provider: "claude".into(),
+            tmux_session_name: tmux.into(),
+            turn_nonce: "another-episode".into(),
+            range: (0, stale_state.last_offset),
+            generation_mtime_ns: 1,
+            offset_authority_channel_id: channel_id,
+            delivery_channel_id: channel_id,
+        };
+        record_pinned_delivery_metadata(&source, "delivered", stale_msg);
+        assert!(!demote_stale_foreign_inflight_if_current(&shared, &rec).await);
+        source.turn_nonce = stale_token.turn_nonce().unwrap().to_owned();
+        record_current_pinned_delivery(&source, stale_state.current_msg_id).unwrap();
+        record_pinned_delivery_metadata(&source, "delivered", stale_msg);
         persist(&rec).unwrap();
         assert!(pending_synthetic_start_present("claude", channel_id));
 
@@ -783,6 +806,7 @@ fn committed_leaked_foreign_row_clears_then_pending_start_claims() {
             !pending_synthetic_start_present("claude", channel_id),
             "successful fresh claim must release the pending-start gate"
         );
+        assert!(!watcher_cancel.load(Ordering::Acquire));
         reset_present_for_tests();
     });
 }
