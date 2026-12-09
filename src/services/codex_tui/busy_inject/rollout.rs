@@ -594,12 +594,12 @@ pub type Landing = (Option<String>, u64);
 
 /// How long a read waits, once the joined turn ended, for the turn its pasted input opens.
 const LANDING_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
-/// How long a rollout may stay unwritten before the read stops waiting, as the tail's own response
-/// deadline: a host that never reads dead and a stalled turn still free the read.
+/// The whole wait, long enough for a turn written after a quiet stretch: a host that never reads
+/// dead, a stalled turn and a rollout that keeps growing still free the read.
 const LANDING_LIMIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// Where a pasted input landed: a turn that ends before its Enter leaves the input to the next turn.
-/// With no record of it before a stop, the grace or `LANDING_LIMIT` without a write, the joined turn.
+/// With no record of it before a stop, the grace or `LANDING_LIMIT`, the joined turn from `offset`.
 pub fn await_landing(
     path: &Path,
     own: Landing,
@@ -609,7 +609,7 @@ pub fn await_landing(
     await_landing_within(path, own, header, stop, (LANDING_GRACE, LANDING_LIMIT))
 }
 
-/// [`await_landing`] with its grace after the joined turn's end and its wait for a rollout write.
+/// [`await_landing`] with its grace after the joined turn's end and its overall wait.
 pub fn await_landing_within(
     path: &Path,
     (own, offset): Landing,
@@ -617,12 +617,8 @@ pub fn await_landing_within(
     mut stop: impl FnMut() -> bool,
     (grace, limit): (std::time::Duration, std::time::Duration),
 ) -> Landing {
-    let (mut ended_at, mut quiet) = (None, (std::time::Instant::now(), 0));
+    let (mut ended_at, began) = (None, std::time::Instant::now());
     loop {
-        let len = std::fs::metadata(path).map_or(0, |meta| meta.len());
-        if len != quiet.1 {
-            quiet = (std::time::Instant::now(), len);
-        }
         match landed(path, offset, header, own.as_deref()) {
             Ok(found) => return found,
             Err(false) => ended_at = None,
@@ -633,7 +629,7 @@ pub fn await_landing_within(
                 }
             }
         }
-        if stop() || quiet.0.elapsed() >= limit {
+        if stop() || began.elapsed() >= limit {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
