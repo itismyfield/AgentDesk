@@ -210,8 +210,6 @@ pub struct DiscordHealthSnapshot {
     uptime_secs: u64,
     global_active: usize,
     global_finalizing: usize,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    native_active_channels: Vec<String>,
     deferred_hooks: usize,
     queue_depth: usize,
     watcher_count: usize,
@@ -243,6 +241,14 @@ pub struct DiscordHealthSnapshot {
 impl DiscordHealthSnapshot {
     pub fn status(&self) -> HealthStatus {
         self.status
+    }
+
+    /// Adds native restart evidence at the authenticated detail response boundary.
+    pub(crate) fn add_restart_drain_evidence(json: &mut serde_json::Value) {
+        let channels = health_observation::active_native_channels();
+        if !channels.is_empty() {
+            json["native_active_channels"] = serde_json::json!(channels);
+        }
     }
 }
 
@@ -894,11 +900,6 @@ async fn build_health_snapshot_inner(
         uptime_secs,
         global_active,
         global_finalizing,
-        native_active_channels: if include_mailbox_details {
-            health_observation::active_native_channels()
-        } else {
-            Vec::new()
-        },
         deferred_hooks,
         queue_depth,
         watcher_count,

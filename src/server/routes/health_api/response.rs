@@ -26,9 +26,9 @@ pub(super) enum RegistrySnapshot {
 }
 
 impl RegistrySnapshot {
-    fn wire(&self) -> (health::HealthStatus, serde_json::Value) {
+    fn wire(&self, detailed: bool) -> (health::HealthStatus, serde_json::Value) {
         match self {
-            Self::Live(snapshot) => snapshot_wire(snapshot),
+            Self::Live(snapshot) => snapshot_wire(snapshot, detailed),
             #[cfg(test)]
             Self::Injected(json) => (health::HealthStatus::Healthy, json.clone()),
         }
@@ -37,11 +37,13 @@ impl RegistrySnapshot {
 
 fn snapshot_wire(
     snapshot: &health::DiscordHealthSnapshot,
+    detailed: bool,
 ) -> (health::HealthStatus, serde_json::Value) {
-    (
-        snapshot.status(),
-        serde_json::to_value(snapshot).unwrap_or_else(|_| serde_json::json!({})),
-    )
+    let mut json = serde_json::to_value(snapshot).unwrap_or_else(|_| serde_json::json!({}));
+    if detailed {
+        health::DiscordHealthSnapshot::add_restart_drain_evidence(&mut json);
+    }
+    (snapshot.status(), json)
 }
 
 /// The registry arm; `snapshot` runs alongside the initial reads, then the late reads use
@@ -55,7 +57,7 @@ pub(super) async fn registry_response(
 ) -> Response {
     let alongside = async {
         let snapshot = snapshot.await;
-        let wire = snapshot.wire();
+        let wire = snapshot.wire(detailed);
         let late = db_collection::read_late(state, detailed, &wire.1, deadline).await;
         (wire, late)
     };

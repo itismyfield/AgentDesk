@@ -457,7 +457,12 @@ fn restart_drain_waits_for_an_autonomous_claude_turn() {
 
     let (active, ended) = main.block_on(async {
         let _ = shared.mailbox(channel).try_snapshot().await.unwrap();
-        let active = detail(&registry).await.0;
+        let observe_detail = || async {
+            let mut json = detail(&registry).await.0;
+            super::DiscordHealthSnapshot::add_restart_drain_evidence(&mut json);
+            json
+        };
+        let active = observe_detail().await;
         use crate::services::tui_turn_state::{
             observe_claude_jsonl_running_turn_state, observe_claude_jsonl_turn_state,
         };
@@ -468,7 +473,7 @@ fn restart_drain_waits_for_an_autonomous_claude_turn() {
             format!("{native}{{\"type\":\"system\",\"subtype\":\"turn_duration\"}}\n"),
         )
         .unwrap();
-        (active, detail(&registry).await.0)
+        (active, observe_detail().await)
     });
     tui_prompt_dedupe::clear_tmux_runtime_binding(session);
     let output = std::process::Command::new("bash")
