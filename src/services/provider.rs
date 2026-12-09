@@ -463,14 +463,6 @@ impl CancelToken {
         }
     }
 
-    pub(crate) fn set_cancel_source_if_absent(&self, source: impl Into<String>) {
-        let _publication = self
-            .cancellation_publication
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        self.set_cancel_source_if_absent_locked(source);
-    }
-
     fn set_cancel_source_locked(&self, source: impl Into<String>) {
         let label = source.into();
         let classified = CancelSource::classify(&label);
@@ -914,21 +906,6 @@ impl ReadyForInputIdleTracker {
         self.first_ready_at = None;
         self.consecutive_ready_probes = 0;
     }
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn followup_result_from_read_output_result(
-    read_result: ReadOutputResult,
-    session_died_error: impl Into<String>,
-) -> FollowupResult {
-    let session_died_error = session_died_error.into();
-    fold_read_output_result(
-        read_result,
-        |_| FollowupResult::Delivered,
-        |_| FollowupResult::RecreateSession {
-            error: session_died_error,
-        },
-    )
 }
 
 /// Read Codex model context_window from the local CLI cache file.
