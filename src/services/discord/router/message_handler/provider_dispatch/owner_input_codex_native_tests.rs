@@ -315,6 +315,41 @@ fn a_landing_wait_with_no_record_and_no_end_returns_by_its_overall_limit() {
     assert_eq!(landing, Some((Some("native-turn".into()), 0)));
 }
 
+/// Unrelated records that keep growing the rollout never stretch the wait past its overall limit.
+#[test]
+fn a_landing_wait_returns_by_its_overall_limit_while_the_rollout_keeps_growing() {
+    let dir = tempfile::tempdir().unwrap();
+    let rollout = dir.path().join("rollout.jsonl");
+    fs::write(&rollout, turn_event("task_started", "native-turn", None)).unwrap();
+    let (writer, done) = (rollout.clone(), Arc::new(AtomicBool::new(false)));
+    let stop_writes = done.clone();
+    std::thread::spawn(move || {
+        while !stop_writes.load(Ordering::Acquire) {
+            append(
+                &writer,
+                &row(json!({"type":"event_msg","payload":{"type":"token_count"}})),
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let wait = crate::services::codex_tui::busy_inject::await_landing_within;
+    let limits = (Duration::from_secs(60), Duration::from_millis(500));
+    let (sent, landed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let own = (Some("native-turn".to_owned()), 0);
+        let _ = sent.send(wait(
+            &rollout,
+            own,
+            "[User: x (ID: 7) · 0a1b2c3d]",
+            || false,
+            limits,
+        ));
+    });
+    let landing = landed.recv_timeout(Duration::from_secs(5)).ok();
+    done.store(true, Ordering::Release);
+    assert_eq!(landing, Some((Some("native-turn".into()), 0)));
+}
+
 /// With no joined turn known, a named turn's end still starts the grace.
 #[test]
 fn a_landing_wait_with_no_own_turn_ends_on_a_named_turn_end() {
