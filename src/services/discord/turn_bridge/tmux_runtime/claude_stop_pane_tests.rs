@@ -105,7 +105,9 @@ fn claude_tui_session_stop_refuses_a_replaced_source_under_a_live_pane() {
     writeln!(transcript, "{}", serde_json::json!({"type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[]}})).unwrap();
     fx.pane(STREAMING_FOOTER);
     run(async {
-        for (replaced, sent) in [(0, true), (1, false)] {
+        // #8081 review P1-3: an unreadable pane cannot clear the draft and modal vetoes.
+        for (replaced, unread, sent) in [(0, true, false), (0, false, true), (1, false, false)] {
+            fx.reject_capture(unread);
             let (session_id, path, ino) = ("parent".into(), path.clone(), ino + replaced);
             let source = SourceId {
                 session_id,
@@ -125,7 +127,11 @@ fn claude_tui_session_stop_refuses_a_replaced_source_under_a_live_pane() {
                 Arc::new(|| true),
                 source,
             );
-            assert_eq!(stop.await.sent_keys, sent, "replaced={replaced}");
+            assert_eq!(
+                stop.await.sent_keys,
+                sent,
+                "replaced={replaced} unread={unread}"
+            );
         }
     });
     dedupe::clear_tmux_runtime_binding(session);

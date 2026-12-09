@@ -160,12 +160,15 @@ impl Snapshot {
     }
     /// Presence checks the same source and collector revision after the bounded read.
     pub fn current(&self) -> bool {
-        if self.expires.is_some_and(|until| Utc::now() >= until) {
-            return false;
-        }
         let Some(source) = &self.source else {
             return false;
         };
+        if self
+            .expires
+            .is_some_and(|until| clock(&source.session) >= until)
+        {
+            return false;
+        }
         if Source::current(&source.session).as_ref() != Some(source) || source.stamp() != self.stamp
         {
             return false;
@@ -212,7 +215,12 @@ impl Snapshot {
         matches_read: impl FnOnce(&TmuxSourceAuthority<'_>) -> bool,
     ) -> bool {
         self.try_current_with(|authority| {
-            matches_read(authority) && self.expires.is_some_and(|until| Utc::now() < until)
+            matches_read(authority)
+                && self.expires.is_some_and(|until| {
+                    self.source
+                        .as_ref()
+                        .is_some_and(|source| clock(&source.session) < until)
+                })
         })
     }
 
@@ -224,7 +232,9 @@ impl Snapshot {
             return false;
         };
         crate::services::tmux_common::try_with_tmux_source_authority(&source.session, |authority| {
-            if self.expires.is_some_and(|until| Utc::now() >= until)
+            if self
+                .expires
+                .is_some_and(|until| clock(&source.session) >= until)
                 || Source::current_under(authority).as_ref() != Some(source)
                 || source.stamp() != self.stamp
             {
@@ -276,7 +286,37 @@ impl Snapshot {
 }
 pub fn observe(session: &str) -> Snapshot {
     poll::start();
-    observe_at(session, Utc::now())
+    observe_at(session, clock(session))
+}
+
+/// The activity clock; tests move one session's clock forward instead of sleeping past a lease.
+fn clock(session: &str) -> DateTime<Utc> {
+    let now = Utc::now();
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(skew) = CLOCK_SKEW
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session)
+    {
+        return now + *skew;
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    let _ = session;
+    now
+}
+
+#[cfg(any(test, feature = "test-support"))]
+static CLOCK_SKEW: LazyLock<Mutex<HashMap<String, chrono::Duration>>> =
+    LazyLock::new(Default::default);
+
+/// Moves `session`'s activity clock `by` ahead of the wall clock.
+#[cfg(any(test, feature = "test-support"))]
+pub fn advance_clock_for_tests(session: &str, by: chrono::Duration) {
+    *CLOCK_SKEW
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(session.to_owned())
+        .or_insert_with(chrono::Duration::zero) += by;
 }
 fn observe_at(session: &str, now: DateTime<Utc>) -> Snapshot {
     let Some(source) = Source::current(session) else {
@@ -360,7 +400,11 @@ pub fn cached_for_channel(channel: u64) -> Option<Snapshot> {
         return None;
     }
     let state = ledger();
-    let snapshot = make_snapshot(source.clone(), state.entries.get(&source)?, Utc::now());
+    let snapshot = make_snapshot(
+        source.clone(),
+        state.entries.get(&source)?,
+        clock(&source.session),
+    );
     drop(state);
     snapshot.current().then_some(snapshot)
 }
