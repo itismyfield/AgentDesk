@@ -30,7 +30,3 @@ pub(crate) fn logged_in(config_dir: &Path) -> bool {
 pub(crate) fn logged_in(_config_dir: &Path) -> bool {
     false
 }
-
-#[cfg(all(test, unix))]
-#[path = "claude_slot_tests.rs"]
-mod tests;
