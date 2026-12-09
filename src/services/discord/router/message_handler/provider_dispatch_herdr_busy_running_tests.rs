@@ -415,7 +415,11 @@ fn check_stale_release(mode: &str) {
             !thread_guard_test_api::queue_guard_active(&intake.shared, &provider, channel).await,
             "{mode}"
         );
-        assert!(fx.rig.requests()[before..].iter().all(|request| request["method"] != "pane.read"));
+        assert!(
+            fx.rig.requests()[before..]
+                .iter()
+                .all(|request| request["method"] != "pane.read")
+        );
         assert!(!intake.mailbox.has_active_turn().await.unwrap());
         assert!(inflight::load_inflight_state_read_only(&provider, CHANNEL).is_none());
     });

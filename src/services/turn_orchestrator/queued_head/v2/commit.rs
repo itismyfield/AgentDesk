@@ -215,17 +215,28 @@ impl SnapshotV2 {
                 _ => None,
             })
             .collect();
-        let named: HashSet<_> = self.admission_binds.iter().map(|bind| &bind.receipt).collect();
+        let named: HashSet<_> = self
+            .admission_binds
+            .iter()
+            .map(|bind| &bind.receipt)
+            .collect();
         let mut removed = Vec::new();
         self.admission_receipts.retain(|receipt| {
-            if overflow == 0 || bound.contains(receipt) || self.unbound_admission_members.contains_key(receipt) {
+            if overflow == 0
+                || bound.contains(receipt)
+                || self.unbound_admission_members.contains_key(receipt)
+            {
                 return true;
             }
-            let ticket = receipt.strip_prefix("tk:").and_then(|value| value.split_once(':'));
+            let ticket = receipt
+                .strip_prefix("tk:")
+                .and_then(|value| value.split_once(':'));
             // A partitioned ticket can name a larger original than the member still in custody.
             let protects_custody = ticket.is_some_and(|(_, digest)| {
-                digests.contains(digest) || (!digests.is_empty() && !named.contains(receipt)
-                    && !self.routine_withdrawals.contains_key(receipt))
+                digests.contains(digest)
+                    || (!digests.is_empty()
+                        && !named.contains(receipt)
+                        && !self.routine_withdrawals.contains_key(receipt))
             });
             if protects_custody {
                 return true;
