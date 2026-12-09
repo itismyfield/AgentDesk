@@ -199,11 +199,14 @@ pub(super) fn capture_allows(
     pane.is_some_and(|pane| {
         crate::services::claude_tui::readiness::empty_draft(pane)
             || composer_owner(pane) == ComposerOwner::Empty
-    }) || proof.is_some_and(|(session, path, proof)| {
-        proof.restart()
-            || proof.resumed_or_compacted()
-            || crate::services::claude_tui::readiness::observe_terminal_completion(session, path)
-    })
+    }) || (pane.is_none_or(crate::services::claude_tui::busy_inject::composer_unreadable)
+        && proof.is_some_and(|(session, path, proof)| {
+            proof.restart()
+                || proof.resumed_or_compacted()
+                || crate::services::claude_tui::readiness::observe_terminal_completion(
+                    session, path,
+                )
+        }))
 }
 
 /// Readiness comes from the current source; the capture only protects a person's composer.
