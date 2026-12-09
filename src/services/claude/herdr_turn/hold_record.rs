@@ -27,8 +27,6 @@ pub enum UnsentProof {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CleanupPhase {
-    /// An older record's `clearing` or `cleared` still reads; no step acts on the phase.
-    #[serde(alias = "clearing", alias = "cleared")]
     None,
 }
 
