@@ -1760,6 +1760,8 @@ session-activity/ActivityPhysicalRace.cfg	SessionActivity	NoEscUnlessGenerationO
 session-activity/ActivityPhysicalRaceCurrent.cfg	SessionActivity	NoEscUnlessGenerationOrForegroundTool	-
 session-activity/ActivityProposed.cfg	SessionActivity	-	-
 session-activity/ActivityRestart.cfg	SessionActivity	-	-
+session-activity/ActivityRowlessRepairAfter.cfg	SessionActivity	-	-
+session-activity/ActivityRowlessRepairBefore.cfg	SessionActivity	NoRowlessPaneApproval	EventuallyDeferRowlessRepair
 session-activity/ActivityStopWitness.cfg	SessionActivity	NeverEscape	-
 session-activity/ActivitySubmitted.cfg	SessionActivity	-	-
 session-activity/ActivityToolPair.cfg	SessionActivity	-	-
