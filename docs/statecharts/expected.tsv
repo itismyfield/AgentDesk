@@ -368,6 +368,7 @@ herdr-durable-lock/HerdrDurableLockBefore.cfg	HerdrDurableLock	CurrentInodeAcces
 host-migration/HostMigration.cfg	HostMigration	NoDeadlock,RecordMatchesProcesses	-
 host-migration/HostMigrationClean.cfg	HostMigration	-	-
 host-migration/HostMigrationIdOnly.cfg	HostMigration	NoDeadlock	-
+host-migration/HostMigrationMirror.cfg	HostMigration	-	-
 hosted-cleanup/HostedCleanupAfter.cfg	HostedCleanup	-	-
 hosted-cleanup/HostedCleanupAfterGaps.cfg	HostedCleanup	AllAliasesRechecked,BulkLockWaitMarkerNotMissed,ExplicitActivePreserved,LegacyCurrentMarkerSafe	-
 hosted-cleanup/HostedCleanupBefore.cfg	HostedCleanup	-	-
