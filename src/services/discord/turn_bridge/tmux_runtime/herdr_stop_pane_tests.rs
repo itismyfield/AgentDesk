@@ -388,9 +388,11 @@ fn claude_stop_uses_current_foreground_evidence() {
     use crate::services::claude_tui::activity::{self, Background, Foreground};
     use crate::services::claude_tui::hook_server::HookEventKind::{PostToolUse, PreToolUse};
 
+    let unread = HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Unobserved)).reply();
     with_pool(|pool, root, runtime| {
         let mut writes = Vec::new();
         for (n, screen) in [(802, "wrapped"), (803, "background"), (804, "unread")] {
+            let (logs, _capture) = capture_stop_events();
             let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n));
             case.append_claude_row(json!({
                 "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[
@@ -419,10 +421,75 @@ fn claude_stop_uses_current_foreground_evidence() {
             }
             let reply =
                 runtime.block_on(run_slash_stop(&case.shared, &case.provider, case.channel));
+            let text = reply.text();
             runtime.block_on(reply.finish(&case.shared, &case.provider, case.channel));
             writes.push(case.escapes());
+            if screen == "unread" {
+                // Unobserved, not idle: the late stop keeps its retry.
+                assert_eq!(text, unread);
+                assert!(logs.lock().unwrap().iter().any(|event| {
+                    event.contains("herdr_stop_unobserved")
+                        && event.contains(&format!("{:?}", "unread=\"screen\""))
+                }));
+            }
         }
         assert_eq!(writes, [1, 0, 0]);
+    });
+}
+
+// Records the same turn appends while the pane is read keep its Escape; an ended or replaced
+// turn still gets none.
+#[test]
+fn claude_stop_keeps_its_turn_across_records_appended_during_the_pane_read() {
+    use crate::services::claude_tui::hook_server::HookEventKind::PreToolUse;
+    use crate::services::session_host::herdr_socket_rig_tests::HerdrRequest;
+
+    let progress = || json!({"type":"progress","timestamp":chrono::Utc::now(),"sessionId":"parent","data":{"type":"bash_progress","elapsedTimeSeconds":4}});
+    let ended = || json!({"type":"system","subtype":"turn_duration","timestamp":chrono::Utc::now(),"sessionId":"parent"});
+    let next = || json!({"type":"user","uuid":"turn-next","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"role":"user","content":"next"}});
+    let cases: [(&str, fn() -> serde_json::Value, usize); 3] = [
+        ("streaming", progress, 1),
+        ("ended", ended, 0),
+        ("next turn", next, 0),
+    ];
+    with_pool(|pool, root, runtime| {
+        let (mut observed, mut expected) = (Vec::new(), Vec::new());
+        for (n, (name, row, escapes)) in cases.into_iter().enumerate() {
+            let case = runtime.block_on(Case::new(
+                make,
+                pool,
+                root,
+                ProviderKind::Claude,
+                806 + n as u64,
+            ));
+            case.append_claude_row(json!({
+                "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[
+                    {"type":"tool_use","id":"fg","name":"Bash","input":{"command":"sleep 15"}}
+                ]}
+            }));
+            case.claude_tool_hook(PreToolUse, "fg");
+            let _registry = case.rig.registry_on_this_thread();
+            let wrapped = "⏺ Bash(sleep 15)\n  ⎿  Running\n✽ Running a long foreground\n  command… (3s · esc to\n  interrupt)\n─\n❯\n─";
+            case.rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":wrapped,"revision":3,"truncated":false}}));
+            let path = case.path.clone();
+            case.rig.on_reply(move |call| {
+                if matches!(call.request, HerdrRequest::PaneRead { .. }) {
+                    let mut file = std::fs::OpenOptions::new()
+                        .append(true)
+                        .open(&path)
+                        .unwrap();
+                    writeln!(file, "{}", row()).unwrap();
+                }
+            });
+            let reply =
+                runtime.block_on(run_slash_stop(&case.shared, &case.provider, case.channel));
+            case.rig.on_reply(|_| {});
+            let sent = reply.text() == sent();
+            runtime.block_on(reply.finish(&case.shared, &case.provider, case.channel));
+            observed.push((name, case.escapes(), sent));
+            expected.push((name, escapes, escapes == 1));
+        }
+        assert_eq!(observed, expected);
     });
 }
 
