@@ -199,10 +199,51 @@ pub(super) struct RetrySnapshot {
     recovery_retry: bool,
     delivery_receipts: Vec<u64>,
     /// The stored body is a guidance notice, not the turn's answer.
-    #[serde(default)]
-    notice: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notice: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    notice_post_attempted: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     archive_on_settle: bool,
+}
+
+impl RetrySnapshot {
+    fn stored_guidance(&self) -> bool {
+        if let Some(notice) = self.notice {
+            return notice;
+        }
+        let Some(body) = self.delivery_body.as_deref().filter(|_| !self.cancelled) else {
+            return false;
+        };
+        if [
+            empty_response_recovery::empty_response_guidance(true),
+            empty_response_recovery::empty_response_guidance(false),
+            ANCHORLESS_RECOVERY_NOTICE,
+        ]
+        .contains(&body)
+        {
+            return terminal_delivery_response_after_offset(
+                &self.full_response,
+                self.response_sent_offset,
+                None,
+            )
+            .trim()
+            .is_empty();
+        }
+        // Older snapshots rendered context errors with an optional banner and requester mention.
+        let body = body
+            .split_once("\n\n")
+            .filter(|(banner, _)| {
+                crate::services::discord::placeholder_live_events::is_session_panel_banner(banner)
+            })
+            .map_or(body, |(_, rest)| rest);
+        let body = body
+            .strip_prefix("<@")
+            .and_then(|rest| rest.split_once("> "))
+            .filter(|(id, _)| id.parse::<u64>().is_ok())
+            .map_or(body, |(_, rest)| rest);
+        body == prompt_too_long_guidance::render_terminal_guidance(&self.full_response)
+    }
 }
 
 pub(super) struct Handoff<'a> {
@@ -305,7 +346,8 @@ pub(super) async fn preserve_or_publish(ctx: Handoff<'_>) -> Outcome {
         resume_failure: ctx.resume_failure,
         recovery_retry: ctx.recovery_retry,
         delivery_receipts: Vec::new(),
-        notice: ctx.notice,
+        notice: Some(ctx.notice),
+        notice_post_attempted: false,
         archive_on_settle: false,
     };
     // Full captured source/episode/body survive a process restart. Do not replace
@@ -493,9 +535,9 @@ pub(super) async fn resume_with_gateway(
         })
         .is_ok_and(|answer| answer.trim().is_empty())
     {
-        (snapshot.delivery_body, snapshot.notice) = (Some(notice), true);
+        (snapshot.delivery_body, snapshot.notice) = (Some(notice), Some(true));
     }
-    let tui_notice = tui && snapshot.notice;
+    let tui_notice = tui && snapshot.stored_guidance();
     let retire_tui_body = tui && !tui_notice;
     // Older snapshots store rendered notices and answers in the same field.
     let mut offer = if tui_notice {
@@ -571,6 +613,8 @@ pub(super) async fn resume_with_gateway(
     let mut notice_refused = false;
     if !retire_tui_body
         && !o_owns_body
+        && !snapshot.archive_on_settle
+        && !(tui_notice && snapshot.notice_post_attempted)
         && snapshot.delivery_receipts.len() != chunks.len()
         && decision() != rowless_receipt::TerminalReceiptDisposition::AlreadyDelivered
     {
@@ -600,6 +644,15 @@ pub(super) async fn resume_with_gateway(
             let census = BodySource::from_state(&snapshot.local);
             let (snap, chunks) = (&mut *snapshot, &chunks);
             let post = move || async move {
+                if tui_notice {
+                    // An ambiguous POST can outlive Discord's nonce deduplication.
+                    snap.notice_post_attempted = true;
+                    let value = serde_json::to_value(&*snap).map_err(|e| e.to_string())?;
+                    if let Err(error) = checkpoint.persist(&value) {
+                        snap.notice_post_attempted = false;
+                        return Err(error);
+                    }
+                }
                 for (index, chunk) in chunks.iter().enumerate().skip(snap.delivery_receipts.len()) {
                     let id = if tui_notice {
                         let nonce = notice_nonce(snap, index);
@@ -663,12 +716,11 @@ pub(super) async fn resume_with_gateway(
         )
         .await;
     }
-    // A partial ACK is no proof for the whole source, and a refused notice never retries:
-    // archive either record instead of deleting it or holding the channel.
-    snapshot.archive_on_settle = notice_refused
-        || retire_tui_body
-            && !snapshot.delivery_receipts.is_empty()
-            && snapshot.delivery_receipts.len() < chunks.len();
+    // Preserve incomplete publication evidence when settlement releases custody.
+    snapshot.archive_on_settle |= notice_refused
+        || snapshot.delivery_receipts.len() < chunks.len()
+            && ((tui_notice && snapshot.notice_post_attempted)
+                || (retire_tui_body && !snapshot.delivery_receipts.is_empty()));
     if !o_owns_body
         && !tui_notice
         && snapshot.delivery_receipts.len() == chunks.len()
