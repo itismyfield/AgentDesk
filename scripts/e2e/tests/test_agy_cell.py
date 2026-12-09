@@ -272,14 +272,17 @@ E66_KEYS = [f"E-66/{name}" for name in ("T1", "L", "T2", "scenario")]
 REPORT = {"schema_version": 2, "status": "PASS", "transmissions": 3, "instance_id": "i1", "boot_id": "n1", "head": HEAD,
           "binary_sha256": "b" * 64, "profile_hash": "c" * 64, "evidence_paths": ["/evidence/e66.json"],
           "assertions": [{"key": key, "complete": True, "status": "PASS"} for key in E66_KEYS]}
-FAKE_DRIVER = """import json, os, sys
+FAKE_DRIVER = """import json, os, signal, sys
 from pathlib import Path
 root = Path(sys.argv[1])
 with open(root / "calls.jsonl", "a") as out:
     out.write(json.dumps({"argv": sys.argv[2:], "lease": os.environ.get("AGENTDESK_E2E_CHANNEL_LEASE")}) + "\\n")
 reply = json.loads((root / "reply.json").read_text())
 if reply.get("kill_parent"):
-    os.kill(os.getppid(), 9)  # The supervisor dies after this driver already sent its input.
+    # The driver finished sending and releases its copy before crashing the supervisor.
+    os.close(json.loads(os.environ["AGENTDESK_E2E_CHANNEL_LEASE"])["fd"])
+    os.kill(os.getppid(), signal.SIGKILL)
+    sys.exit(0)
 print(json.dumps(reply))
 """
 
@@ -631,8 +634,9 @@ class AgyRotation(CellFixture):
         self.runner["budget"]["agy"]["rolling_requests"] = 9
         self.runner_path.write_text(json.dumps(self.runner))
         self.reply({**REPORT, "kill_parent": True})
-        subprocess.run([sys.executable, "-m", "scripts.e2e.continuous", "--config", str(self.runner_path), "tick"],
-                       cwd=REPO, capture_output=True, timeout=60)
+        crashed = subprocess.run([sys.executable, "-m", "scripts.e2e.continuous", "--config", str(self.runner_path), "tick"],
+                                 cwd=REPO, capture_output=True, timeout=60)
+        self.assertEqual(crashed.returncode, -signal.SIGKILL, crashed.stderr)
         running = [read_json(path, {}) for path in (self.state / "runs").glob("*.json")]
         self.assertEqual([row["result"] for row in running], ["RUNNING"])
         self.reply(REPORT)
@@ -694,7 +698,8 @@ class AgyRotation(CellFixture):
         write_json(record, {"verified": True, "live_ready": False, "nonce": "old", "pid": 4242})
         child = ("import json, sys, time; sys.stdin.readline(); mode, path = sys.argv[1], sys.argv[2]\n"
                  "if mode == 'busy':\n print(json.dumps({'status': 'DEFERRED_BUSY'})); sys.exit(5)\n"
-                 "open(path, 'w').write(json.dumps({'verified': True, 'live_ready': True, 'nonce': 'new', 'pid': 7}))\n"
+                 "with open(path, 'w') as out:\n"
+                 " json.dump({'verified': True, 'live_ready': True, 'nonce': 'new', 'pid': 7}, out)\n"
                  "time.sleep(30)")
         config = instance.load_config(self.config)
         for mode, expected in (("busy", {"status": "DEFERRED_BUSY", "transmissions": 0}), ("live", {"status": "PASS"})):
