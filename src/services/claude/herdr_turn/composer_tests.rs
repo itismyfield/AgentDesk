@@ -304,10 +304,9 @@ fn herdr_claude_composer_waits_from_busy_to_ready_before_exactly_one_submit() {
         .iter()
         .filter(|request| request["method"] == "pane.read")
         .count();
-    // The unproven first look reads once for an open dialog; admission reads once more.
     assert_eq!(
-        reads, 2,
-        "terminal_signal_admits_while_old_busy_chrome_is_visible"
+        reads, 1,
+        "transcript completion leads to one pre-paste capture"
     );
 }
 
@@ -651,20 +650,6 @@ fn a_held_first_input_names_its_wait_and_a_lost_older_source_settles() {
             false,
             pane("✻ Baked for 2s", ""),
             Some(Waits(WaitCause::NoSource)),
-        ),
-        (
-            "dialog while the turn has no proof",
-            false,
-            false,
-            dialog.to_string(),
-            Some(Waits(WaitCause::Modal)),
-        ),
-        (
-            "selector while the turn has no proof",
-            false,
-            false,
-            EFFORT_SELECTOR.to_string(),
-            Some(Waits(WaitCause::Modal)),
         ),
     ];
     for (name, older, bound, screen, refused) in cases {

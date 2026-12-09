@@ -167,36 +167,17 @@ pub(crate) fn when_idle(
     let pre_key_hold = crate::services::claude_tui::owner_input::scope_pre_key_hold_enabled();
     let mut watched = readiness::watched(session, Some(path)).settling_lost_source();
     let mut budget = composer_ready_wait();
-    let held_by_modal = || {
-        let cause = readiness::WaitCause::Modal;
-        tracing::info!(session, ?cause, "herdr composer held under a dialog");
-        InputRun::Refused(InputRefusal::Waits(cause))
-    };
-    let mut first = true;
     // A budget that ends on a transcript that only moved runs the same wait in short windows.
     let reservation = loop {
         match wait_for(cancel, budget, || {
-            let proof = readiness::observe_restored(session, Some(path));
-            // Without a proof only the first look reads the screen, for a dialog already open.
-            if std::mem::take(&mut first)
-                && proof.is_none()
-                && capture().is_some_and(|pane| modal_open(&pane))
-            {
-                return ControlFlow::Break(None);
-            }
-            match proof.and_then(readiness::reserve) {
-                Some(reservation) => ControlFlow::Break(Some(reservation)),
+            match readiness::observe_restored(session, Some(path)).and_then(readiness::reserve) {
+                Some(reservation) => ControlFlow::Break(reservation),
                 None => ControlFlow::Continue(()),
             }
         }) {
-            Ok(Some(reservation)) => break reservation,
-            Ok(None) => return held_by_modal(),
+            Ok(reservation) => break reservation,
             Err(WaitStop::Cancelled) => return InputRun::Cancelled { confirmed: 0 },
             Err(WaitStop::TimedOut) => (),
-        }
-        // A dialog opened during the wait holds before any settlement.
-        if capture().is_some_and(|pane| modal_open(&pane)) {
-            return held_by_modal();
         }
         match watched.expired(&mut capture) {
             Expiry::Requiet => budget = budget.min(readiness::WINDOW),
@@ -219,7 +200,9 @@ pub(crate) fn when_idle(
     if let Some(pane) = capture().filter(|pane| !unread_after_settled_stop(path, Some(pane))) {
         if modal_open(&pane) {
             reservation.not_sent();
-            return held_by_modal();
+            let cause = readiness::WaitCause::Modal;
+            tracing::info!(session, ?cause, "herdr composer held under a dialog");
+            return InputRun::Refused(InputRefusal::Waits(cause));
         }
         if matches!(
             composer_owner(&pane),
