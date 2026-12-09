@@ -203,7 +203,8 @@ function createAgentdeskMock(options) {
       max_review_rounds: 3,
       maxEntryRetries: 3,
       requested_timeout_min: 45,
-      in_progress_stale_min: 120
+      in_progress_stale_min: 120,
+      idle_workspace_minutes: "360"
     },
     settings.config || {}
   );

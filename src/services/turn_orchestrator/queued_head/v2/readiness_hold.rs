@@ -342,7 +342,7 @@ impl Owner {
         }
     }
 
-    /// At the cap, retains the uncapped front's unit unsent and owes one resend notice in one commit.
+    /// At the cap, retains the front's unit unsent and commits the origin receipts and notice intents.
     /// Withdrawing its grant or claim prevents a late writer from reserving and sending a key.
     pub(super) fn retain_capped_front(
         &mut self,
@@ -355,10 +355,23 @@ impl Owner {
             .collect();
         let mut next = self.snapshot.clone();
         next.owe_queued(0..unit.len(), TerminalOutcome::Failed, now);
-        for original in &unit {
+        for (index, original) in unit.iter().enumerate() {
+            let member = refused::refused_member(original);
+            let automatic_start = next.admission_binds.iter().any(|bind| {
+                matches!(&bind.at, BindAt::Queued { index: at, item }
+                    if *at == index && *item == member.fingerprint)
+                    && bind
+                        .context
+                        .as_ref()
+                        .and_then(|c| c.execution.as_ref())
+                        .is_some_and(|context| {
+                            context["origin"] == "headless"
+                                && !ChannelMailboxHandle::person_input(Some(context))
+                        })
+            });
             next.retained_inputs.push(RetainedInput {
                 input: InputAttempt {
-                    identity: sources::identity(original),
+                    identity: member.identity,
                     original: original.clone(),
                     phase: HeadPhase::Reserved,
                     attempt: None,
@@ -378,13 +391,15 @@ impl Owner {
                 disposition: Some(RetainedDisposition::KnownNotSent),
                 notice: NoticeIntent {
                     kind: "retained_retry_required".into(),
-                    enqueued: false,
+                    // The automatic start's failure receipt satisfies its reporting obligation.
+                    enqueued: automatic_start,
                 },
             });
         }
         for bind in &mut next.admission_binds {
             if let BindAt::Queued { index, .. } = &mut bind.at {
                 if *index < unit.len() {
+                    // The receipt still names the retained original and carries its execution context.
                     bind.at = BindAt::Opaque;
                 } else {
                     *index -= unit.len();

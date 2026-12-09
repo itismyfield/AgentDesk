@@ -312,8 +312,6 @@ pub mod services {
         pub mod shared_state;
         pub mod single_message_panel;
         pub mod skills_scan;
-        #[cfg(unix)]
-        pub mod standby_relay;
         pub mod status_panel_orphan_store;
         pub mod status_panel_singleton_store;
         pub mod streaming_finalizer;

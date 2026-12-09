@@ -113,7 +113,6 @@ pub(crate) async fn replan_held(
     context: &snapshot::Context,
 ) -> Result<Option<(i64, Plan)>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    channel_custody_lock::lock(&mut tx, id).await?;
     let fresh = snapshot::read_on_tx(&mut tx, id, context).await?;
     let Some(observed) = build(&fresh)? else {
         return Ok(None);

@@ -173,6 +173,87 @@ fn v2_boot_recovery_uses_shared_retained_ownership_cases() {
 }
 
 #[cfg(unix)]
+#[test]
+fn expired_unattempted_legacy_opaque_recovers_only_with_exact_terminal_proof() {
+    use super::super::pending_queue_persistence as persistence;
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+
+    let _root = TestRuntimeRootGuard::new();
+    let ctx = context();
+    let channel = ChannelId::new(7_962_794);
+    let _policy = force_pre_key_hold_for_test(channel.get());
+    let path = pending_queue_file_path(&ctx.provider, &ctx.token_hash, channel).unwrap();
+    run(async {
+        let registry = ChannelMailboxRegistry::default();
+        let handle = registry.handle(channel);
+        handle
+            .v2_adopt(path.clone(), "legacy-opaque".into())
+            .await
+            .unwrap();
+        let original = serde_json::from_value(item(channel.get(), 100)).unwrap();
+        handle
+            .v2_admit_ticket(original, "old-expiry".into())
+            .await
+            .unwrap();
+        handle
+            .v2_request(|slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let front = owner.front().ok_or("no front")?;
+                owner.keep_episode(&front, 1_000)?;
+                owner.tick(601_000)?;
+                let identity = owner.snapshot.retained_inputs[0].input.identity.clone();
+                owner.attemptless_notice_enqueued(identity)
+            })
+            .await
+            .unwrap();
+    });
+
+    let mut old: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    old["admission_binds"][0]["at"] = json!({"kind":"opaque"});
+    let mut different_original = old.clone();
+    different_original["retained_inputs"][0]["input"]["original"]["text"] = json!("different body");
+    let mut untold = old.clone();
+    untold["retained_inputs"][0]["notice"]["enqueued"] = json!(false);
+    let mut attempted = old.clone();
+    let golden: Value = serde_json::from_str(WRITER_V2_GOLDEN).unwrap();
+    attempted["retained_inputs"][0]["input"]["attempt"] =
+        golden["retained_inputs"][0]["input"]["attempt"].clone();
+    attempted["retained_inputs"][0]["input"]["phase"] = json!("unknown");
+    attempted["retained_inputs"][0]["reason"] = json!({"kind":"unconfirmed"});
+    attempted["retained_inputs"][0]["disposition"] = Value::Null;
+    attempted["retained_inputs"][0]["notice"]["kind"] = json!("unconfirmed");
+    for (case, snapshot, busy) in [
+        ("exact completed retention", old, false),
+        (
+            "opaque with another body under the same identity",
+            different_original,
+            true,
+        ),
+        ("notice still owed", untold, true),
+        ("attempt result unknown", attempted, true),
+    ] {
+        let (path, bytes) = seed(channel.get(), &snapshot);
+        let boot = persistence::load_pending_queues_checked(&ctx.provider, &ctx.token_hash);
+        assert_eq!(
+            boot.quarantined.iter().any(|(c, _)| *c == channel),
+            busy,
+            "{case}"
+        );
+        assert_eq!(boot.v2_idle.contains(&channel), !busy, "{case}");
+        assert_eq!(
+            persistence::v2_channels(&ctx.provider, &ctx.token_hash).contains(&channel),
+            busy,
+            "{case}"
+        );
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            bytes,
+            "{case}: original and receipt stay on disk"
+        );
+    }
+}
+
+#[cfg(unix)]
 const WRITER_V2_GOLDEN: &str = r#"{"version":2,"items":[],"head_injection":null,"retained_inputs":[{"input":{"identity":{"primary":100,"queued_generation":5,"sources":[{"message_id":100,"queued_generation":5}]},"original":{"author_id":7,"author_is_bot":false,"message_id":100,"queued_generation":5,"source_message_ids":[100],"text":"golden original","reply_context":null,"has_reply_boundary":false,"merge_consecutive":false,"channel_id":727290,"channel_name":null,"override_channel_id":null},"phase":"may_have_sent","attempt":{"nonce":"golden-nonce","provider":"codex","target":{"host":"tmux","owner":"golden-pane","root":"/test","execution_nonce":"execution"},"source":{"kind":"existing","session_id":"native","transcript":"/test/rollout","file":[1,2],"offset":20}},"payload":{"frame":"golden frame","digest":"digest","attribution":{}},"confirmation_deadline_ms":30000},"reason":{"kind":"unconfirmed"},"notice":{"kind":"unconfirmed","enqueued":false}}],"terminal_identities":[],"namespace":"golden","admission_sequence":1}"#;
 
 // Keep the fixed writer golden inspectable when optional fields are absent.

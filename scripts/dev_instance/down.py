@@ -229,7 +229,8 @@ def remove(base, instance_id, ambient):
                    if Path(path).exists()}
         tmux = _tmux_witness(root)
         sockets.update(tmux)
-        manifest = validate(base, instance_id, ambient, check_ports=False, live_sockets=sockets, check_head=False, allow_missing_directories=True)
+        manifest = validate(base, instance_id, ambient, check_ports=False, live_sockets=sockets, check_head=False,
+                            allow_missing_directories=True, teardown=True)
         relative_sockets = {Path(path).relative_to(root).parts: token for path, token in sockets.items()}
     except (KeyError, TypeError, AttributeError):
         raise InstanceError("invalid cleanup ownership witness") from None
@@ -252,7 +253,8 @@ def remove(base, instance_id, ambient):
         if (root.parent / keeper.MARKER_NAME).exists() or (root.parent / keeper.MARKER_NAME).is_symlink():
             raise lifecycle.CleanupPending(None)
         _close_tmux(manifest, tmux, deadline)
-        validate(base, instance_id, ambient, check_ports=False, check_head=False, allow_missing_directories=True)
+        validate(base, instance_id, ambient, check_ports=False, check_head=False, allow_missing_directories=True,
+                 teardown=True)
         entries = _scan(descriptor, root=root)
         if (root_identity != _inode(os.stat(root.name, dir_fd=parent, follow_symlinks=False))
                 or root_identity != _inode(os.stat(root, follow_symlinks=False))):
