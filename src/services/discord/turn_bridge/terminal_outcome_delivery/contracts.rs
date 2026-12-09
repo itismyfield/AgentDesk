@@ -112,7 +112,7 @@ pub struct TerminalOutcomeDeliveryOutput {
     pub(in crate::services::discord::turn_bridge) completion_footer_terminal_text: Option<String>,
     pub(in crate::services::discord::turn_bridge) busy_requeue_outcome:
         Option<followup_requeue::FollowupRequeueOutcome>,
-    pub preserve_inflight_for_cleanup_retry: bool,
+    pub(in crate::services::discord::turn_bridge) preserve_inflight_for_cleanup_retry: bool,
     pub(in crate::services::discord::turn_bridge) body_held_for_child_writer: bool,
     pub(in crate::services::discord::turn_bridge) bridge_skip_holder_owns_inflight: bool,
     pub terminal_delivery_committed: bool,

@@ -814,71 +814,125 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
     use crate::services::agent_protocol::RuntimeHandoffKind::{
         ClaudeTui, CodexTui, LegacyTmuxWrapper,
     };
-    use crate::services::discord::outbound::raw_output::test_support as observation;
+    use crate::services::discord::outbound::raw_output::test_support as obs;
     use crate::services::discord::turn_bridge::terminal_outcome_delivery::{
         delivery_epilogue_test_support::{ReplaceBehaviour, TerminalDeliveryDriver},
         run_terminal_outcome_delivery,
     };
-    let long_body = "x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 10);
+    use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
+    let body = "x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 10);
     let cases = [
-        (ProviderKind::Claude, Some(ClaudeTui), Some(128), true),
-        (ProviderKind::Codex, Some(CodexTui), Some(128), true),
-        (ProviderKind::Claude, Some(ClaudeTui), None, true),
-        (ProviderKind::Codex, Some(CodexTui), None, true),
+        (ProviderKind::Claude, Some(ClaudeTui), Some(128), None, true),
+        (ProviderKind::Codex, Some(CodexTui), Some(128), None, true),
+        (ProviderKind::Claude, Some(ClaudeTui), None, None, true),
+        (ProviderKind::Codex, Some(CodexTui), None, None, true),
+        (
+            ProviderKind::Claude,
+            Some(ClaudeTui),
+            Some(128),
+            Some(Adoption::Deferred),
+            true,
+        ),
+        (
+            ProviderKind::Claude,
+            Some(ClaudeTui),
+            None,
+            Some(Adoption::Pending),
+            true,
+        ),
+        (
+            ProviderKind::Claude,
+            Some(ClaudeTui),
+            Some(128),
+            Some(Adoption::Released),
+            true,
+        ),
         (
             ProviderKind::Claude,
             Some(LegacyTmuxWrapper),
             Some(128),
+            None,
             false,
         ),
-        (ProviderKind::Antigravity, None, None, false),
+        (ProviderKind::Antigravity, None, None, None, false),
     ];
-    for (provider, runtime_kind, tmux_last_offset, blocked) in cases {
-        let mock = observation::Mock::start(vec![
-            observation::message(9901),
-            observation::message(9902),
-            observation::reply("204 No Content", &[], ""),
-        ])
-        .await;
-        let mut driver =
-            TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0).with_body(long_body.clone());
-        let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-        driver.inflight.provider = provider.as_str().to_string();
-        driver.inflight.runtime_kind = runtime_kind;
-        driver.inflight.turn_start_offset = tmux_last_offset.map(|_| 10);
-        crate::services::discord::inflight::clear_inflight_state(
-            &ProviderKind::Claude,
-            driver.inflight.channel_id,
-        );
-        crate::services::discord::inflight::save_inflight_state(&driver.inflight).unwrap();
-        driver.gateway =
-            crate::services::discord::tui_prompt_relay::bridge_gateway::terminal_notice_test_gateway(
-                Arc::new(observation::client(&mock)),
-                Arc::clone(&driver.shared),
-            );
-        let channel = ChannelId::new(driver.inflight.channel_id);
-        let (ctx, state) = driver.parts_for_long_delivery(provider.clone(), tmux_last_offset);
-        let output = run_terminal_outcome_delivery(ctx, state).await;
-        if blocked {
-            assert!(
-                mock.requests().is_empty(),
-                "{provider:?}/{runtime_kind:?}/{tmux_last_offset:?}: confirmed TUI must not POST via W10c/W10d"
-            );
-            assert_eq!(driver.shared.committed_relay_offset(channel), 0);
-            assert!(!output.terminal_delivery_committed);
-            assert!(output.preserve_inflight_for_cleanup_retry);
-            assert_eq!(output.inflight_state.response_sent_offset, 0);
+    for (provider, kind, end, state_opt, blocked) in cases {
+        let replies = if blocked {
+            vec![obs::reply("204 No Content", &[], "")]
         } else {
-            assert_eq!(
-                mock.requests().len(),
-                3,
-                "{provider:?}/{runtime_kind:?}/{tmux_last_offset:?}: non-TUI long body keeps current chunk delivery"
+            vec![
+                obs::message(9901),
+                obs::message(9902),
+                obs::reply("204 No Content", &[], ""),
+            ]
+        };
+        let mock = obs::Mock::start(replies).await;
+        let mut driver =
+            TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0).with_body(body.clone());
+        let ch = driver.inflight.channel_id;
+        let (cand, _boot) = match state_opt {
+            Some(st) => {
+                let cfg: crate::config::Config = serde_json::from_value(serde_json::json!({
+                    "server": {}, "agents": [{"id": "d08", "name": "d08", "channels": {"claude": {"id": ch.to_string(), "runtime": "tui"}}}],
+                    "tui_o": {"writer": {"channels": [ch], "late_adopt": st == Adoption::Deferred}}
+                })).unwrap();
+                let seed = if st == Adoption::Deferred {
+                    Adoption::Pending
+                } else {
+                    st
+                };
+                let boot = BootChannels::validate(&cfg)
+                    .unwrap()
+                    .seeded_for_test(&cfg, |_, _| {
+                        Ok(std::collections::BTreeMap::from([(ch, seed)]))
+                    })
+                    .unwrap();
+                let cand = boot.candidate(ch).cloned();
+                assert_eq!(cand.as_ref().unwrap().peek(), st);
+                (
+                    cand,
+                    crate::services::tui_o::cutover::test_override::force_boot(boot),
+                )
+            }
+            None => (
+                None,
+                crate::services::tui_o::cutover::test_override::force_channels(&[]),
+            ),
+        };
+        driver.inflight.provider = provider.as_str().to_string();
+        driver.inflight.runtime_kind = kind;
+        driver.inflight.turn_start_offset = end.map(|_| 10);
+        crate::services::discord::inflight::clear_inflight_state(&ProviderKind::Claude, ch);
+        crate::services::discord::inflight::clear_inflight_state(&provider, ch);
+        crate::services::discord::inflight::save_inflight_state(&driver.inflight).unwrap();
+        driver.gateway = crate::services::discord::tui_prompt_relay::bridge_gateway::terminal_notice_test_gateway(
+            Arc::new(obs::client(&mock)), Arc::clone(&driver.shared),
+        );
+        let (ctx, state) = driver.parts_for_long_delivery(provider.clone(), end);
+        let out = run_terminal_outcome_delivery(ctx, state).await;
+        let reqs = mock.requests();
+        if blocked {
+            let del = format!("/messages/{}", driver.inflight.current_msg_id);
+            assert!(
+                reqs.len() == 1 && reqs[0].0.ends_with(&del) && reqs[0].1.is_empty(),
+                "{provider:?}/{kind:?}/{state_opt:?}: {reqs:?}"
             );
-            assert!(output.terminal_delivery_committed);
-            assert!(!output.preserve_inflight_for_cleanup_retry);
-            if let Some(end) = tmux_last_offset {
-                assert_eq!(driver.shared.committed_relay_offset(channel), end);
+            assert_eq!(driver.shared.committed_relay_offset(ChannelId::new(ch)), 0);
+            assert!(!out.terminal_delivery_committed && !out.preserve_inflight_for_cleanup_retry);
+            assert_eq!(out.inflight_state.response_sent_offset, 0);
+            if state_opt == Some(Adoption::Pending) {
+                assert_eq!(cand.unwrap().peek(), Adoption::Pending);
+            }
+        } else {
+            assert_eq!(reqs.len(), 3, "{provider:?}/{kind:?}/{end:?}");
+            assert!(out.terminal_delivery_committed && !out.preserve_inflight_for_cleanup_retry);
+            if let Some(end) = end {
+                assert_eq!(
+                    driver.shared.committed_relay_offset(ChannelId::new(ch)),
+                    end
+                );
             }
         }
+        crate::services::discord::inflight::clear_inflight_state(&provider, ch);
     }
 }

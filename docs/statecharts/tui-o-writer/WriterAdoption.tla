@@ -115,20 +115,8 @@ Judge(next) ==
             /\ turn' = next /\ waitMark' = (Fix # "main")
             /\ UNCHANGED <<lp, rowCleared, adopt>>
 
-\* Bridge stream tick and terminal (stream_tick.rs:389-397, terminal_outcome_delivery.rs:453,542,591-690).
-\* D08 W10c/W10d: d08LongBefore allows unadopted TUI long bodies to POST via legacy bridge;
-\* d08LongAfter holds confirmed Claude/Codex TUI long bodies in o_body.rs before lease/POST.
-Stage1Base == Fix \in {"stage1", "d08LongBefore", "d08LongAfter"}
-TerminalJudge ==
-    IF Fix = "d08LongBefore" /\ Answer # "owned"
-    THEN /\ lp' = lp + 1 /\ rowCleared' = TRUE /\ turn' = "done" /\ waitMark' = FALSE
-         /\ adopt' = IF adopt = "Pending" THEN "Released" ELSE adopt
-    ELSE IF Fix = "d08LongAfter" /\ Answer # "owned"
-    THEN /\ turn' = "held" /\ waitMark' = TRUE
-         /\ UNCHANGED <<lp, rowCleared, adopt>>
-    ELSE Judge("held")
-
-TerminalBody == /\ Booted /\ turn = "running" /\ TerminalJudge
+\* Bridge stream tick and terminal (stream_tick.rs:389-397, terminal_outcome_delivery.rs:440-453).
+TerminalBody == /\ Booted /\ turn = "running" /\ Judge("held")
                 /\ Fixed
                 /\ UNCHANGED <<store, oStart, otherCustody, op, dispatchSettled, attempts,
                                 restarts, recovered, rejected, commitWithOther, hturn, hp>>
@@ -176,10 +164,10 @@ Commit(start) ==
 FreshAdopt == /\ Booted /\ adopt \in {"Deferred", "Pending"} /\ bound = "fresh" /\ ~Blocked
               /\ Commit("F")
 \* Warm takeover from the Legacy delivery frontier (stage 1 P3a and P3b).
-WarmAdoptF == /\ Stage1Base /\ adopt = "Deferred" /\ bound # "fresh" /\ ~Blocked
+WarmAdoptF == /\ Fix = "stage1" /\ adopt = "Deferred" /\ bound # "fresh" /\ ~Blocked
               /\ Commit("F")
 \* Stale handoff at the end of file (deferred.rs:26-29); not guaranteed to happen.
-EofHandoff == /\ ~Stage1Base /\ adopt = "Deferred" /\ bound = "withOutput" /\ ~Blocked
+EofHandoff == /\ Fix # "stage1" /\ adopt = "Deferred" /\ bound = "withOutput" /\ ~Blocked
               /\ Commit(IF turn = "none" THEN "F" ELSE "EOF")
 
 \* The writer refuses adoption (host.rs:659-678, first_init.rs:79-80, activation.rs:223-225).
@@ -857,4 +845,45 @@ SwitchPreserve ==
 SwitchStoresPreservedAndBootCompletes ==
     /\ [][SwitchPreserve]_agy
     /\ (agy.boot = "starting") ~> (agy.boot = "running")
+
+\* D08 W10c/W10d under b-plan.md:9 cohort premise (existing O store or fresh activation) and
+\* Option 1-a (skip legacy W10c/W10d with preserve=false and no fake receipt; no WarmAdoptF).
+D08CohortInit ==
+    /\ Init /\ site = "home" /\ root /\ exec = "none"
+    /\ sel \in {"default", "lateOff"}
+    /\ (store = "init" \/ (store = "none" /\ bound = "fresh"))
+
+D08TerminalLong(retired) ==
+    /\ Booted /\ turn = "running"
+    /\ IF Answer = "owned"
+       THEN /\ rowCleared' = TRUE /\ turn' = "done" /\ waitMark' = FALSE
+            /\ dispatchSettled' = TRUE /\ UNCHANGED <<lp, adopt>>
+       ELSE IF ~retired
+       THEN /\ lp' = lp + 1 /\ rowCleared' = TRUE /\ turn' = "done"
+            /\ waitMark' = FALSE /\ dispatchSettled' = TRUE
+            /\ adopt' = IF adopt = "Pending" THEN "Released" ELSE adopt
+       ELSE /\ rowCleared' = TRUE /\ turn' = "done" /\ waitMark' = FALSE
+            /\ UNCHANGED <<lp, adopt, dispatchSettled>>
+    /\ Fixed
+    /\ UNCHANGED <<store, oStart, otherCustody, op, attempts, restarts, recovered,
+                    rejected, commitWithOther, hturn, hp>>
+
+D08LongNext(retired) ==
+    /\ (Input \/ D08TerminalLong(retired) \/ FreshAdopt \/ EofHandoff \/ Reject
+        \/ OPost \/ OtherTurnEnds \/ HeadlessInput \/ HeadlessTerminal \/ Rest)
+    /\ UNCHANGED <<lateVars, agy>>
+D08LongBeforeNext == D08LongNext(FALSE)
+D08LongAfterNext == D08LongNext(TRUE)
+D08LongFair(retired) ==
+    /\ WF_vars(D08TerminalLong(retired)) /\ WF_vars(FreshAdopt)
+    /\ WF_vars(OPost) /\ WF_vars(OtherTurnEnds) /\ WF_vars(HeadlessTerminal)
+D08LongBeforeSpec == D08CohortInit /\ [][D08LongBeforeNext]_<<vars, lateVars, agy>>
+                     /\ D08LongFair(FALSE)
+D08LongAfterSpec == D08CohortInit /\ [][D08LongAfterNext]_<<vars, lateVars, agy>>
+                    /\ D08LongFair(TRUE)
+
+D08NoQueueGuardStall == (turn = "done") => (rowCleared /\ ~waitMark)
+D08NoFakeReceipt == dispatchSettled => (lp >= 1 \/ adopt = "Committed")
+D08QueueUnblocked == [](turn = "running" => <>(turn = "done" /\ rowCleared /\ ~waitMark))
+D08CohortAnswered == [](turn = "running" => <>(op = 1 \/ rejected))
 ====

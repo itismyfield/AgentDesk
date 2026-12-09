@@ -1,34 +1,42 @@
-# #7651 D08 Claude·Codex TUI 터미널 긴 답(W10c·W10d) 구 브리지 게시 제거
+# D08 (`#7651`) W10c·W10d 상태 차트 보고서
 
-기준 베이스라인 `37c7c3a367`. `docs/design/i7651/b-plan.md:20`의 D08 가운데 긴 터미널 응답 경로 W10c(`BridgeLongController`)·W10d(`BridgeLongChunks`)에서 확인된 Claude·Codex TUI 본문의 구 브리지 게시를 차단한다. 기존 pinned 분기(W10e), 짧은 답(W10/W10b), 취소·foreign terminal(W11/W13), agy·비TUI 본문, 실패/빈 응답 안내, O receipt 및 큐 완료 경계는 유지한다.
+범위: `docs/design/i7651/b-plan.md:20` D08 중 W10c(`BridgeLongController`)·W10d(`BridgeLongChunks`)에서 확인된 Claude·Codex TUI 긴 답(>2,000자)의 구 브리지 POST를 제거한다. 기존 pinned 분기(W10e), 짧은 답(W10/W10b), 취소·foreign terminal(W11/W13), agy·비TUI 본문, 실패/빈 응답 안내(`notice`), O receipt 및 큐 완료 경계는 유지한다.
 
-## 모델 전이별 코드 좌표
+## 계약 전제 (옵션 1-a)
+- `b-plan.md:9` 코호트 전제(`store = "init" \/ (store = "none" /\ bound = "fresh")`): 삭제를 적용할 코호트는 기존 O store로 재부팅되거나 새 세션이 현행 `FreshAdopt`로 시작한다.
+- 2026-11-17·2026-12-08 사용자 결정 및 `b-plan.md:99`: R1(`WarmAdoptF`)·새 인수 기계는 도입하지 않으며, 채택·전달이 거부된 미전환 TUI 출력은 구경로로 보내지도, `preserve_inflight_for_cleanup_retry = true`로 보관해 `QUEUE-GUARD`에 쌓지도 않는다.
+- 확인된 Claude·Codex TUI 긴 답이 W10c·W10d에 도달하면 durable placeholder만 정리하고 POST·lease·가짜 영수증(`terminal_delivery_committed = true`) 없이 `preserve_inflight_for_cleanup_retry = false`로 종료해 `completion_postlude.rs` 행 정리와 `finalize_epilogue.rs` 대기 큐 drain이 막히지 않게 한다.
+
+## 모델 전이별 코드 좌표 (실존 `main` 전이만 모델링)
 
 | 모델 전이 (`WriterAdoption.tla`) | 코드 좌표 (`file:line`) | 동작 |
 |---|---|---|
-| `Input` | `src/services/discord/router/intake_dispatch.rs:281-294` | TUI 채널 입력 접수 및 턴 시작 |
-| `TerminalBody` (`Answer = "owned"`) | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:453,542-546` | O 소유 확인(`o_body_cut == Ok(true) && !o_notice`) 시 placeholder 정리 및 O 전달 위임 |
-| `TerminalBody` (`d08LongAfter`, `Answer # "owned"`) | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:591-604`, `src/services/discord/turn_bridge/terminal_controller_cutover/o_body.rs:34-70`, `src/services/discord/turn_bridge/terminal_controller_cutover.rs:393-395,607`, `src/services/discord/inflight/host_locator.rs:144-184`, `src/services/tui_o/cutover/channel_gate.rs:213-218` | 확인된 Claude·Codex TUI 긴 답을 W10c/W10d lease·claim·Discord POST 전에 보류(`preserve_inflight_for_cleanup_retry = true`, POST 0, 가짜 전진 기록 0, pending O adoption 무해제) |
-| `FreshAdopt` / `WarmAdoptF` | `src/services/tui_o/writer/late_adopt.rs:182-186`, `src/services/tui_o/writer/host/first_init.rs:66-85` | 보류된 TUI 채널의 O writer 채택 확정(`adopt = "Committed"`) |
+| `D08CohortInit` | `src/services/tui_o/channel_policy.rs:358-396,415-443`, `docs/design/i7651/b-plan.md:9` | home 노드의 선택된 TUI 채널이 기존 O store(`Committed`) 또는 `fresh` 시작(`Deferred`/`Pending`)으로 기동 |
+| `Input` | `src/services/discord/router/intake_dispatch.rs:281-294` | TUI 채널 입력 접수 및 턴 시작(`turn = "running"`) |
+| `D08TerminalLong` (`Answer = "owned"`) | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:453,542-546`, `src/services/discord/turn_bridge/completion_postlude.rs:890-1047`, `src/services/discord/turn_bridge/finalize_epilogue.rs:69-160` | O 소유(`Committed`) 시 placeholder 정리·O 위임·행 정리·큐 진행(`lp = 0`) |
+| `D08TerminalLong(FALSE)` (`Answer = "legacy"`, Before) | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:591-698`, `src/services/discord/turn_bridge/terminal_controller_cutover.rs:375-481,557-659`, `src/services/discord/turn_bridge/terminal_delivery.rs:102-178` | 미채택(`Deferred`/`Pending`/`Released`) TUI 긴 답이 W10c/W10d로 구 브리지 POST(`lp' = lp + 1`) 및 `Pending -> Released` 해제 |
+| `D08TerminalLong(TRUE)` (`Answer = "legacy"`, After) | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:591-604`, `src/services/discord/turn_bridge/terminal_controller_cutover/o_body.rs:33-48`, `src/services/discord/inflight/host_locator.rs:144-180`, `src/services/discord/turn_bridge/completion_postlude.rs:890-1047`, `src/services/discord/turn_bridge/finalize_epilogue.rs:69-160` | 확인된 Claude·Codex TUI 긴 답은 placeholder만 삭제하고 W10c/W10d POST·lease·가짜 영수증 없이 `preserve = false`로 종료(`lp = 0`, `Pending` 무해제, `dispatchSettled` 무변화, 행 정리·큐 비정체) |
+| `FreshAdopt` | `src/services/tui_o/writer/host/first_init.rs:96-104`, `src/services/tui_o/writer/late_adopt.rs:182-186`, `src/services/tui_o/writer/activation.rs:54-64` | `bound = "fresh"` 채널의 실존 O 채택(`adopt = "Committed"`, `oStart = "F"`) |
+| `EofHandoff` | `src/services/tui_o/writer/deferred.rs:27-29,408-490` | `main` 실존 EOF 인계 전이(`bound = "withOutput"` 한정; `WarmAdoptF` 미사용) |
+| `Reject` | `src/services/tui_o/writer/host.rs:596-615`, `src/services/tui_o/writer/host/first_init.rs:81,109,124,128,153`, `src/services/tui_o/writer/late_adopt.rs:182,199,244,328` | O 채택 거절(`adopt = "Released"`, `rejected = TRUE`) |
 | `OPost` | `src/services/tui_o/writer/deliver.rs:595-641`, `src/services/discord/outbound/o_writer_io.rs:23-39` | O writer가 전사 원문에서 답을 게시(`op = 1`) |
-| `ReEval` / 후속 완료·큐 진행 | `src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue.rs:152-360`, `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:1013-1027`, `src/services/discord/queue_dispatch.rs:218-243`, `src/services/discord/relay_recovery_leaked_row_sweep.rs:61-67` | O 소유·전달 증거 확인 뒤 행 정리 및 다음 큐 입력 진행 |
-| `HeadlessTerminal` (비TUI/agy 유지) | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:605-696`, `src/services/discord/turn_bridge/terminal_controller_cutover.rs:375-481,557-659`, `src/services/discord/turn_bridge/terminal_delivery.rs:102-178` | `LegacyTmuxWrapper`·`ProcessBackend`·`Antigravity` 및 실패 안내는 현행 W10c/W10d 전달 유지 |
+| `OtherTurnEnds` | `src/services/discord/relay_recovery_leaked_row_sweep.rs:61-67`, `src/services/discord/queue_dispatch.rs:218-243` | 선행 custody 종료 후 채택/큐 진행 |
+| `HeadlessInput` / `HeadlessTerminal` | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:605-709`, `src/services/discord/turn_bridge/terminal_controller_cutover.rs:375-481,557-659`, `src/services/discord/turn_bridge/terminal_delivery.rs:102-178` | `LegacyTmuxWrapper`·`ProcessBackend`·`Antigravity` 및 `notice`는 기존 W10c/W10d 전달 유지(`hp = 1`) |
 
 ## W10c·W10d 진입점 전수표
 
-| 사이트 | 진입점 (`file:line`) | 대상 판정 | 비TUI / 실패 안내 | 확인된 Claude·Codex TUI 긴 답 |
+| 사이트 | 진입점 (`file:line`) | 대상 판정 | 비TUI / agy / `notice` | 확인된 Claude·Codex TUI 긴 답 |
 |---|---|---|---|---|
-| W10c 상위 분기 | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:596-667` | `hold_confirmed_tui_long_body` → `inflight.is_confirmed_claude_or_codex_tui(channel_id)` | 통과 (`apply_bridge_long_chunks_controller`) | 보류 (`preserve_inflight_for_cleanup_retry = true`, lease 미획득, POST 0) |
-| W10c controller 진입 | `src/services/discord/turn_bridge/terminal_controller_cutover.rs:375,393-395,496` | `o_body::confirmed_tui_long_body_blocked(provider, body_claim)` | 통과 (`deliver_turn_output_with_origin`) | `DeliveryOutcome::Skipped` 반환 → `preserve = true`, POST 0, 전진 기록 0 |
-| W10d 상위 분기 | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:596,668-696` | `hold_confirmed_tui_long_body` | 통과 (`apply_bridge_long_chunks_legacy`) | 보류 (`preserve_inflight_for_cleanup_retry = true`, lease 미획득, POST 0) |
-| W10d legacy 진입 | `src/services/discord/turn_bridge/terminal_controller_cutover.rs:557,607`, `o_body.rs:61-70`, `terminal_delivery.rs:102,157,163` | `o_body::claimed_send` → `confirmed_tui_long_body_blocked(provider, claim)` | 통과 (`send_ordered_long_terminal_response` → `send_ordered_long_terminal_chunks`) | `claim_then_send_at`·`send` 호출 전 `Err` 반환 → `NotDelivered` + `preserve = true`, POST 0 |
+| W10c/W10d 공통 진입 | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:591-604`, `src/services/discord/turn_bridge/terminal_controller_cutover/o_body.rs:33-48`, `src/services/discord/inflight/host_locator.rs:144-180` | `!notice && inflight.is_confirmed_claude_or_codex_tui(channel_id)` | 통과 (`body_claim` 원형 유지) | durable placeholder만 best-effort 삭제 후 즉시 종료(POST 0, lease 0, `terminal_delivery_committed = false`, `preserve_inflight_for_cleanup_retry = false`) |
+| W10c controller | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:605-670`, `src/services/discord/turn_bridge/terminal_controller_cutover.rs:375,496` | 상위 공통 진입 뒤 도달 | `apply_bridge_long_chunks_controller` 실행 | 미도달 |
+| W10d legacy | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:671-709`, `src/services/discord/turn_bridge/terminal_controller_cutover.rs:557`, `src/services/discord/turn_bridge/terminal_delivery.rs:102,168` | 상위 공통 진입 뒤 도달 | `apply_bridge_long_chunks_legacy` → `send_ordered_long_terminal_response` 실행 | 미도달 |
 | W10e (범위 밖) | `src/services/discord/turn_bridge/stream_loop/types.rs:73` | 기존 pinned 경계 유지 | 유지 | 범위 밖(무변경) |
 
 ## TLC 검증 결과 (`scripts/ci/statecharts_tlc.py`)
 
-| cfg | `Fix` | 기대 위반 | 실측 위반 | 판정 |
+| cfg | `Fix` / `SPECIFICATION` | 기대 위반 | 실측 위반 | 판정 |
 |---|---|---|---|---|
-| `tui-o-writer/WriterAdoptionD08LongBefore.cfg` | `"d08LongBefore"` | `NoLegacyBodyOnTui` | `NoLegacyBodyOnTui` | RED 재현 확인 (`expected.tsv` 일치) |
-| `tui-o-writer/WriterAdoptionD08LongAfter.cfg` | `"d08LongAfter"` | `-` | `-` | GREEN (`NoLegacyBodyOnTui`, `AnswerAtMostOnce`, `RowClearedHasEvidence`, `NoEarlyDispatch`, `HeadlessKept`, `HeldTurnAnswered`, `AdoptionSettles`, `RowEventuallySettled` 전부 통과) |
-| `tui-o-writer/WriterAdoptionMain.cfg` | `"main"` | 기존 5건 | 기존 5건 | 기존 기준선 무변화 |
-| `tui-o-writer/WriterAdoptionStage1.cfg` | `"stage1"` | `-` | `-` | 기존 기준선 무변화 |
+| `tui-o-writer/WriterAdoptionD08LongBefore.cfg` | `"main"` / `D08LongBeforeSpec` | `NoLegacyBodyOnTui`, `D08CohortAnswered` | `NoLegacyBodyOnTui`, `D08CohortAnswered` | RED 재현 확인 (`expected.tsv` 일치) |
+| `tui-o-writer/WriterAdoptionD08LongAfter.cfg` | `"main"` / `D08LongAfterSpec` | `-` | `-` | GREEN (`NoLegacyBodyOnTui`, `AnswerAtMostOnce`, `D08NoQueueGuardStall`, `D08NoFakeReceipt`, `OtherCustodyBlocks`, `HeadlessKept`, `D08QueueUnblocked`, `D08CohortAnswered`, `AdoptionSettles`, `RowEventuallySettled` 전부 통과, 189 distinct states) |
+| `tui-o-writer/WriterAdoptionMain.cfg` | `"main"` / `Spec` | 기존 5건 | 기존 5건 | 기준선 무변화 |
+| `tui-o-writer/WriterAdoptionStage1.cfg` | `"stage1"` / `Spec` | `-` | `-` | 기준선 무변화 |

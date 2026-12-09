@@ -209,14 +209,6 @@ impl<'a> BodyClaim<'a> {
         Self { direct, ..self }
     }
 
-    /// Confirmed runtime kind carried by this claim when resolved directly from turn state.
-    pub fn confirmed_runtime_kind(self) -> Option<RuntimeHandoffKind> {
-        match self.kind {
-            KindOf::Known(kind) => kind,
-            KindOf::Tmux(_) | KindOf::ProcessThread(_) => None,
-        }
-    }
-
     fn judge(self, usage: Use) -> Result<BodyClaimed, IdentityError> {
         let channel_id = self.channel_id;
         let (session, process_thread) = match self.kind {
