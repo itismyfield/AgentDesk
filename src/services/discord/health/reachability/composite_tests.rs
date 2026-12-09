@@ -18,6 +18,26 @@ use crate::services::discord::outbound::delivery_record::{
 };
 use crate::services::discord::relay_health::RelayHealthSnapshot;
 
+static RELAY_VERDICT_SOURCE_OVERRIDE: std::sync::Mutex<Option<RelayVerdictSource>> =
+    std::sync::Mutex::new(None);
+
+type RelayVerdictSourceGuard =
+    crate::services::discord::health::test_support::TestOverrideGuard<RelayVerdictSource>;
+
+pub(super) fn relay_verdict_source_override() -> Option<RelayVerdictSource> {
+    RelayVerdictSourceGuard::current(&RELAY_VERDICT_SOURCE_OVERRIDE)
+}
+
+pub(in crate::services::discord) fn set_relay_verdict_source_for_tests(
+    source: RelayVerdictSource,
+) -> RelayVerdictSourceGuard {
+    RelayVerdictSourceGuard::replace(&RELAY_VERDICT_SOURCE_OVERRIDE, source)
+}
+
+fn classify_reachability(inputs: ReachabilityInputs<'_>) -> ReachabilityVerdict {
+    evaluate_reachability(inputs).0
+}
+
 const NOW_MS: u64 = 10_000_000;
 const PROCESS_STARTED_MS: u64 = 9_000_000;
 const GENERATION: i64 = 1_700_491_601;
@@ -420,7 +440,7 @@ fn an_abandoned_ledger_past_its_ttl_expires_out_of_the_health_judgment() {
         "an expired ledger must withdraw from the polarity, not decide it"
     );
 
-    let composed = compose_relay_verdict(verdict, ExternalRelayVerdict::Unknown);
+    let composed = compose_relay_verdict(verdict);
     let mut degraded_reasons = Vec::new();
     let mut expired = Vec::new();
     let mut status = HealthStatus::Healthy;
@@ -473,10 +493,7 @@ fn an_outstanding_obligation_blocks_expiry_of_a_stale_ledger() {
 /// verdict, its reason, its age, and the fact that it abstained.
 #[test]
 fn the_expired_report_publishes_its_age_and_its_abstention() {
-    let composed = compose_relay_verdict(
-        abandoned_ledger_case().classify(),
-        ExternalRelayVerdict::Unknown,
-    );
+    let composed = compose_relay_verdict(abandoned_ledger_case().classify());
     let report = RelayVerdictReport::of(&composed, true);
     assert_eq!(report.verdict, "expired");
     assert_eq!(report.reason, Some("ledger_unobserved_past_ttl"));
@@ -492,7 +509,7 @@ fn the_expired_report_publishes_its_age_and_its_abstention() {
     assert!(!report.manual_redelivery_banned);
 
     // And the pair is not published on anything else.
-    let unexpired = compose_relay_verdict(unexpired_verdict(), ExternalRelayVerdict::Unknown);
+    let unexpired = compose_relay_verdict(unexpired_verdict());
     let unexpired_report = RelayVerdictReport::of(&unexpired, true);
     assert_eq!(unexpired_report.unobserved_for_secs, None);
     assert!(!unexpired_report.health_polarity_abstained);
@@ -882,10 +899,7 @@ fn a_stuck_rowless_turn_keeps_the_manual_redelivery_ban_of_an_equal_rank_transpo
             matches!(verdict, ReachabilityVerdict::TransportUnknown { .. }),
             "{rowless_turn:?}: expected TransportUnknown, got {verdict:?}"
         );
-        let report = RelayVerdictReport::of(
-            &compose_relay_verdict(verdict, ExternalRelayVerdict::Unknown),
-            true,
-        );
+        let report = RelayVerdictReport::of(&compose_relay_verdict(verdict), true);
         assert!(
             report.manual_redelivery_banned,
             "{rowless_turn:?}: /api/health/detail must keep manual_redelivery_banned"
@@ -954,5 +968,170 @@ fn a_rowless_turn_inside_its_grace_takes_the_ladder_a_row_backed_turn_takes() {
         .in_band(),
         ReachabilityVerdict::Reachable,
         "an empty ledger with a growing transcript is the transition window, not a stall"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Goldens: the health-detail wire shape and the destructive-warrant operand
+// ---------------------------------------------------------------------------
+
+/// `/api/health/detail` publishes this object per mailbox. The bytes are pinned
+/// per verdict shape: `decided_by` stays `"in_band"` and `external_lost_blocks`
+/// never appears.
+#[test]
+fn the_reachability_report_wire_bytes_are_pinned_per_verdict_shape() {
+    const COVERAGE: &str = concat!(
+        r#""coverage":{"schema_version":1,"observation_state":"unresolved","#,
+        r#""uncovered_ranges":null,"unproven_ranges":null,"pending_ranges":null,"#,
+        r#""oldest_uncovered_age_secs":null,"oldest_unproven_age_secs":null,"#,
+        r#""oldest_pending_age_secs":null,"age_basis":"first_observed","#,
+        r#""cursor_offset":null,"observed_eof":null,"#,
+        r#""observation_committed_at_epoch_ms":null,"provenance":null}"#,
+    );
+    let cases = [
+        (
+            ReachabilityVerdict::Reachable,
+            false,
+            r#""verdict":"reachable",{C},"decided_by":"in_band","health_polarity_abstained":false,"governs_health_polarity":false,"manual_redelivery_banned":false"#,
+        ),
+        (
+            ReachabilityVerdict::Degraded {
+                oldest_unsatisfied_age_secs: 300,
+                uncovered_ranges: 2,
+            },
+            true,
+            r#""verdict":"degraded",{C},"decided_by":"in_band","oldest_unsatisfied_age_secs":300,"uncovered_ranges":2,"health_polarity_abstained":false,"governs_health_polarity":true,"manual_redelivery_banned":false"#,
+        ),
+        (
+            ReachabilityVerdict::TransportUnknown {
+                since_secs: 700,
+                evidence: TransportUnknownEvidence::RestartBoundaryCrossed,
+            },
+            true,
+            r#""verdict":"transport_unknown",{C},"decided_by":"in_band","oldest_unsatisfied_age_secs":700,"reason":"restart_boundary_crossed","health_polarity_abstained":false,"governs_health_polarity":true,"manual_redelivery_banned":true"#,
+        ),
+        (
+            ReachabilityVerdict::unknown(
+                ReachabilityUnknownReason::RowlessActiveTurn {
+                    incarnation_live_obligations: 2,
+                    uncovered_ranges: 1,
+                    unproven_ranges: 1,
+                },
+                300,
+            ),
+            true,
+            r#""verdict":"unknown",{C},"decided_by":"in_band","oldest_unsatisfied_age_secs":300,"uncovered_ranges":1,"incarnation_live_obligations":2,"unproven_ranges":1,"reason":"rowless_active_turn","health_polarity_abstained":false,"governs_health_polarity":true,"manual_redelivery_banned":false"#,
+        ),
+        (
+            ReachabilityVerdict::Expired {
+                unobserved_for_secs: 660,
+            },
+            true,
+            r#""verdict":"expired",{C},"decided_by":"in_band","reason":"ledger_unobserved_past_ttl","unobserved_for_secs":660,"health_polarity_abstained":true,"governs_health_polarity":true,"manual_redelivery_banned":false"#,
+        ),
+    ];
+    for (verdict, governs, body) in cases {
+        let expected = format!("{{{}}}", body.replace("{C}", COVERAGE));
+        let wire = serde_json::to_string(&RelayVerdictReport::of(
+            &compose_relay_verdict(verdict.clone()),
+            governs,
+        ))
+        .expect("serialize report");
+        assert_eq!(wire, expected, "{verdict:?}");
+    }
+}
+
+/// `snapshot.rs` hands `observe_relay_verdict(..).in_band()` to
+/// `destructive_warrant_bind`, whose `rule` picks PassLedger / RequireEpisode /
+/// Deny from it. Pin that operand for each disk shape so the selection input
+/// cannot drift.
+#[test]
+fn the_destructive_warrant_operand_is_pinned_per_disk_shape() {
+    let shapes: [(
+        u64,
+        Vec<LedgerObligation>,
+        Vec<ConfirmedDeliveryReceipt>,
+        RowlessTurn,
+        ReachabilityVerdict,
+    ); 5] = [
+        (
+            8_705_000_000_000_000_001,
+            Vec::new(),
+            Vec::new(),
+            RowlessTurn::None,
+            ReachabilityVerdict::Reachable,
+        ),
+        (
+            8_705_000_000_000_000_002,
+            one_covered_one_uncovered(),
+            vec![receipt((4_000, 4_400), GENERATION)],
+            RowlessTurn::None,
+            ReachabilityVerdict::Degraded {
+                oldest_unsatisfied_age_secs: ROWLESS_OBLIGATION_AGE_SECS,
+                uncovered_ranges: 1,
+            },
+        ),
+        (
+            8_705_000_000_000_000_003,
+            vec![obligation(4_000, 4_800, 700)],
+            Vec::new(),
+            RowlessTurn::None,
+            ReachabilityVerdict::Unreachable {
+                oldest_unsatisfied_age_secs: 700,
+                uncovered_ranges: 1,
+            },
+        ),
+        (
+            8_705_000_000_000_000_004,
+            vec![obligation(4_000, 4_800, 1_100)],
+            Vec::new(),
+            RowlessTurn::None,
+            ReachabilityVerdict::TransportUnknown {
+                since_secs: 1_100,
+                evidence: TransportUnknownEvidence::RestartBoundaryCrossed,
+            },
+        ),
+        (
+            8_705_000_000_000_000_005,
+            one_covered_one_uncovered(),
+            vec![receipt((4_000, 4_400), GENERATION)],
+            RowlessTurn::OutlivedGrace,
+            ReachabilityVerdict::unknown(
+                ReachabilityUnknownReason::RowlessActiveTurn {
+                    incarnation_live_obligations: 2,
+                    uncovered_ranges: 1,
+                    unproven_ranges: 0,
+                },
+                ROWLESS_OBLIGATION_AGE_SECS,
+            ),
+        ),
+    ];
+    for (channel_id, obligations, confirmed, rowless_turn, expected) in shapes {
+        let observed = observe_rowless_channel(
+            channel_id,
+            obligations,
+            proven_incarnation(),
+            confirmed,
+            rowless_turn,
+        );
+        assert_eq!(*observed.in_band(), expected, "channel {channel_id}");
+        assert_eq!(observed.permits_health(), expected.permits_health());
+    }
+
+    let unowned = observe_relay_verdict(RelayVerdictProbe {
+        provider: None,
+        channel_id: 8_705_000_000_000_000_006,
+        row_output_path: None,
+        registry_output_path: None,
+        pane_idle_confirmed: false,
+        rowless_turn: RowlessTurn::None,
+        placeholder_present: false,
+        executor: ExecutorWitness::Present,
+        now_epoch_ms: NOW_MS,
+        process_started_at_epoch_ms: PROCESS_STARTED_MS,
+    });
+    assert_eq!(
+        *unowned.in_band(),
+        ReachabilityVerdict::unknown(ReachabilityUnknownReason::ProviderUnresolved, 0)
     );
 }

@@ -58,16 +58,11 @@ flock하기 사이에 sidecar를 교체한다. 수정 전에는 반환된 guard�
 
 ## `lock_record_path` 호출 진입점
 
-`src/services/discord/` 기준 직접 호출 21곳이다. 정의, import, re-export는 호출 수에서 제외했다.
+`src/services/discord/` 기준 직접 호출 16곳이다. 정의, import, re-export는 호출 수에서 제외했다.
 
 | 파일과 줄 | 호출하는 경계 |
 | --- | --- |
-| [`health/reachability/ledger.rs:310`](../../../src/services/discord/health/reachability/ledger.rs#L310) | `write_ledger_at` |
-| [`health/reachability/ledger.rs:336`](../../../src/services/discord/health/reachability/ledger.rs#L336) | `bootstrap_ledger_at` |
-| [`health/reachability/ledger.rs:367`](../../../src/services/discord/health/reachability/ledger.rs#L367) | `rebootstrap_ledger_at_if_snapshot_current` |
-| [`health/reachability/ledger.rs:397`](../../../src/services/discord/health/reachability/ledger.rs#L397) | `append_ledger_at` |
-| [`health/reachability/ledger.rs:434`](../../../src/services/discord/health/reachability/ledger.rs#L434) | `record_observation_at` |
-| [`health/reachability/ledger.rs:486`](../../../src/services/discord/health/reachability/ledger.rs#L486) | `retire_ledger_at` |
+| [`health/reachability/ledger.rs:295`](../../../src/services/discord/health/reachability/ledger.rs#L295) | `transact_ledger_at` (bootstrap·rebootstrap·record_observation 공용) |
 | [`inject_disposition.rs:367`](../../../src/services/discord/inject_disposition.rs#L367) | `record_terminal` |
 | [`outbound/completed_turn_ledger.rs:215`](../../../src/services/discord/outbound/completed_turn_ledger.rs#L215) | `mutate_at_with_sync` |
 | [`outbound/completed_turn_ledger/o_pending.rs:188`](../../../src/services/discord/outbound/completed_turn_ledger/o_pending.rs#L188) | `capture_blocking` |

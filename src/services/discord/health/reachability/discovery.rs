@@ -1,37 +1,11 @@
 //! Row-independent transcript resolution — 4987 §-1.3 (#5071 T4-B1).
 //!
-//! The whole point of this file is that it never asks the inflight row where
-//! the transcript is. 4987 §1.3(a) named the structural defect: the observer
-//! shared the observed party's broken coordinate, so `output_path` being wrong
-//! made both the relay and its watchdog wrong in the same direction. The ladder
-//! below resolves the file from coordinates the row does not own, and compares
-//! file **identity** rather than path strings, because #4986 형상1 had one live
-//! file and one ENOENT under names that a string comparison cannot separate.
-//!
-//! Ladder (4987 §-1.3, rank order preserved):
-//!
-//! 1. the watcher registry entry's `output_path` — the value that actually held
-//!    the native transcript in #4986 형상1. T4-B0 exposes it on the binding;
-//!    this slice takes it as a parameter and is therefore independent of B0's
-//!    landing;
-//! 2. `TuiRuntimeBinding` — 4987 §-1.1 R1 accepted that this is **not** an
-//!    independent coordinate (it can fall back to the wrapper), so it is used
-//!    as a resolution source only when rank 1 produced nothing, and otherwise
-//!    only as a comparison operand;
-//! 3. filesystem discovery over caller-supplied roots;
-//! 4. everything failed ⇒ [`ReachabilityUnknownReason::TranscriptUnresolved`],
-//!    which is `Unknown`, which is **not** `Reachable`. Fail-closed is the
-//!    design: 4987 §-1.4 makes discovery failure itself a detection, so a wrong
-//!    resolution cannot silently become GREEN.
-//!
-//! # What this file does NOT do
-//!
-//! It produces no verdict and no derived signal. It returns the comparison it
-//! made as data ([`BindingComparison`]) so T4-B4 can wire
-//! `RowPathUnresolvableWhileRegistryLive` and the snapshot-level divergence
-//! signal without re-statting; deciding what those mean is B4's, not this
-//! slice's. Nothing here reads a clock, so a caller supplies `since_secs` when
-//! it turns a reason into a verdict.
+//! The transcript is resolved from the watcher registry's `output_path`, never
+//! from the inflight row, and compared by file **identity** rather than path
+//! string, because #4986 형상1 had one live file and one ENOENT under names a
+//! string comparison cannot separate. A path that does not resolve is
+//! [`ReachabilityUnknownReason::TranscriptUnresolved`] — `Unknown`, never
+//! `Reachable`. Nothing here reads a clock or produces a verdict.
 
 use std::path::{Path, PathBuf};
 
@@ -50,75 +24,19 @@ pub(in crate::services::discord) struct TranscriptFileId {
 }
 
 /// One stat of a transcript: its identity plus the length observed at that
-/// moment. The length is a separate field precisely because it is not identity;
-/// B2 uses it as the "file is advancing" half of 4987 §-1.4's positive
-/// incarnation-alive evidence.
+/// moment. Length is not identity; it is the "file is advancing" half of the
+/// positive incarnation-alive evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::services::discord) struct TranscriptStat {
     pub(in crate::services::discord) file_id: TranscriptFileId,
     pub(in crate::services::discord) len: u64,
 }
 
-/// Which rung of the §-1.3 ladder produced a resolution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum TranscriptSource {
-    RegistryOutputPath,
-    RuntimeBinding,
-    FilesystemDiscovery,
-}
-
-/// What the rank-2 operand said about the rank-1 winner.
-///
-/// This is recorded, not judged. `Unresolvable` is the shape of #4986 형상1 (a
-/// dead row path beside a live registry path); T4-B4 turns it into the
-/// `RowPathUnresolvableWhileRegistryLive` signal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum BindingComparison {
-    /// No rank-2 path was offered, so no comparison was possible.
-    NotOffered,
-    /// The rank-2 path resolved to the same file. 4987 §-1.3 notes rank 2 is
-    /// only meaningful when it differs from rank 1; this is the "does not
-    /// differ" case.
-    SameFile,
-    /// A rank-2 path was offered but could not be stat'ed while rank 1 could.
-    Unresolvable,
-    /// Rank 2 was itself the resolution, so there was nothing to compare it to.
-    WasTheResolution,
-}
-
-/// A resolved transcript and how it was reached.
+/// The registry transcript the observation task resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::services::discord) struct ResolvedTranscript {
     pub(in crate::services::discord) path: PathBuf,
-    pub(in crate::services::discord) source: TranscriptSource,
     pub(in crate::services::discord) stat: TranscriptStat,
-    pub(in crate::services::discord) binding_comparison: BindingComparison,
-}
-
-/// The outcome of the ladder.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) enum TranscriptResolution {
-    Resolved(ResolvedTranscript),
-    /// Fail-closed. The reason is one of `TranscriptUnresolved` (no rung
-    /// produced a file) or `TranscriptCoordinateDivergence` (two independently
-    /// resolved coordinates named different files).
-    Unresolved(ReachabilityUnknownReason),
-}
-
-/// The coordinates a caller can offer the ladder.
-///
-/// Every field is borrowed and optional: this slice is wired to nothing, so the
-/// caller — the observation task T4-B2 adds — decides which coordinates exist.
-#[derive(Debug, Clone, Copy)]
-pub(in crate::services::discord) struct TranscriptCandidates<'a> {
-    /// Rank 1: the live watcher registry entry's `output_path`.
-    pub(in crate::services::discord) registry_output_path: Option<&'a Path>,
-    /// Rank 2: the `TuiRuntimeBinding` path. Not an independent coordinate.
-    pub(in crate::services::discord) runtime_binding_path: Option<&'a Path>,
-    /// Rank 3: directories to scan for `*.jsonl`, most recently modified wins.
-    /// Scanning is non-recursive and unbounded in entry count; the caller picks
-    /// the roots and therefore owns the cost 4987 §-1.3 flags as "비용·위험 큼".
-    pub(in crate::services::discord) discovery_roots: &'a [PathBuf],
 }
 
 /// Stat one candidate path, returning `None` for anything that is not an
@@ -157,157 +75,14 @@ pub(in crate::services::discord) fn file_id_of(meta: &std::fs::Metadata) -> Tran
     }
 }
 
-/// Walk the 4987 §-1.3 ladder.
-pub(in crate::services::discord) fn resolve_transcript(
-    candidates: TranscriptCandidates<'_>,
-) -> TranscriptResolution {
-    let registry = candidates
-        .registry_output_path
-        .and_then(|path| stat_transcript(path).map(|stat| (path, stat)));
-    let binding = candidates
-        .runtime_binding_path
-        .and_then(|path| stat_transcript(path).map(|stat| (path, stat)));
-
-    match (registry, binding) {
-        (Some((registry_path, registry_stat)), Some((_, binding_stat))) => {
-            if registry_stat.file_id != binding_stat.file_id {
-                // Two coordinates that both resolve, to different files. 4987
-                // §-1.4 counterexample 4 is exactly this with equal sizes, so
-                // the comparison is on identity alone and size cannot mask it.
-                // Fail-closed rather than picking a winner: `Unknown` is
-                // non-GREEN, and guessing here is how an observer adopts the
-                // observed party's wrong coordinate.
-                return TranscriptResolution::Unresolved(
-                    ReachabilityUnknownReason::TranscriptCoordinateDivergence,
-                );
-            }
-            TranscriptResolution::Resolved(ResolvedTranscript {
-                path: registry_path.to_path_buf(),
-                source: TranscriptSource::RegistryOutputPath,
-                stat: registry_stat,
-                binding_comparison: BindingComparison::SameFile,
-            })
-        }
-        (Some((registry_path, registry_stat)), None) => {
-            let binding_comparison = if candidates.runtime_binding_path.is_some() {
-                // A rank-2 path exists but does not resolve while rank 1 does:
-                // the #4986 형상1 shape. Recorded, not judged (T4-B4).
-                BindingComparison::Unresolvable
-            } else {
-                BindingComparison::NotOffered
-            };
-            TranscriptResolution::Resolved(ResolvedTranscript {
-                path: registry_path.to_path_buf(),
-                source: TranscriptSource::RegistryOutputPath,
-                stat: registry_stat,
-                binding_comparison,
-            })
-        }
-        (None, Some((binding_path, binding_stat))) => {
-            TranscriptResolution::Resolved(ResolvedTranscript {
-                path: binding_path.to_path_buf(),
-                source: TranscriptSource::RuntimeBinding,
-                stat: binding_stat,
-                binding_comparison: BindingComparison::WasTheResolution,
-            })
-        }
-        (None, None) => discover_from_roots(candidates.discovery_roots),
-    }
-}
-
-/// Rank 3: the newest `*.jsonl` across the given roots.
-///
-/// Selection is `(mtime, path)` descending, so equal mtimes resolve to the
-/// bytewise-greatest path rather than to readdir order — a tick that flapped
-/// between two same-mtime files would produce a cursor that never advances.
-fn discover_from_roots(roots: &[PathBuf]) -> TranscriptResolution {
-    let mut best: Option<(std::time::SystemTime, PathBuf, TranscriptStat)> = None;
-
-    for root in roots {
-        let Ok(entries) = std::fs::read_dir(root) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let Ok(meta) = std::fs::metadata(&path) else {
-                continue;
-            };
-            if !meta.is_file() {
-                continue;
-            }
-            let Ok(modified) = meta.modified() else {
-                continue;
-            };
-            let stat = TranscriptStat {
-                file_id: file_id_of(&meta),
-                len: meta.len(),
-            };
-            let better = match &best {
-                None => true,
-                Some((best_mtime, best_path, _)) => (modified, &path) > (*best_mtime, best_path),
-            };
-            if better {
-                best = Some((modified, path, stat));
-            }
-        }
-    }
-
-    match best {
-        Some((_, path, stat)) => TranscriptResolution::Resolved(ResolvedTranscript {
-            path,
-            source: TranscriptSource::FilesystemDiscovery,
-            stat,
-            binding_comparison: BindingComparison::NotOffered,
-        }),
-        None => TranscriptResolution::Unresolved(ReachabilityUnknownReason::TranscriptUnresolved),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::io::Write;
-
-    use tempfile::TempDir;
-
-    use super::*;
-
-    fn write(path: &Path, body: &str) {
-        let mut file = fs::File::create(path).expect("create fixture");
-        file.write_all(body.as_bytes()).expect("write fixture");
-    }
-
-    fn candidates<'a>(
-        registry: Option<&'a Path>,
-        binding: Option<&'a Path>,
-        roots: &'a [PathBuf],
-    ) -> TranscriptCandidates<'a> {
-        TranscriptCandidates {
-            registry_output_path: registry,
-            runtime_binding_path: binding,
-            discovery_roots: roots,
-        }
-    }
-
-    /// #4986 형상1's shape: the rank-2 path is dead while rank 1 is live. Rank 1
-    /// still wins, and the fact is recorded for T4-B4 rather than dropped.
-    #[test]
-    fn dead_binding_beside_live_registry_resolves_and_records_unresolvable() {
-        let dir = TempDir::new().expect("tempdir");
-        let registry = dir.path().join("registry.jsonl");
-        let binding = dir.path().join("gone.jsonl");
-        write(&registry, "{\"type\":\"assistant\"}\n");
-
-        let roots: Vec<PathBuf> = Vec::new();
-        let resolution = resolve_transcript(candidates(Some(&registry), Some(&binding), &roots));
-
-        let TranscriptResolution::Resolved(resolved) = resolution else {
-            panic!("expected a resolution, got {resolution:?}");
-        };
-        assert_eq!(resolved.source, TranscriptSource::RegistryOutputPath);
-        assert_eq!(resolved.binding_comparison, BindingComparison::Unresolvable);
-    }
+/// Resolve the watcher registry's `output_path`, fail-closed to
+/// `TranscriptUnresolved` when it is not an existing regular file.
+pub(in crate::services::discord) fn resolve_registry_transcript(
+    path: &Path,
+) -> Result<ResolvedTranscript, ReachabilityUnknownReason> {
+    let stat = stat_transcript(path).ok_or(ReachabilityUnknownReason::TranscriptUnresolved)?;
+    Ok(ResolvedTranscript {
+        path: path.to_path_buf(),
+        stat,
+    })
 }

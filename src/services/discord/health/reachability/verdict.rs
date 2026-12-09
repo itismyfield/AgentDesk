@@ -1,15 +1,8 @@
-//! The `ReachabilityVerdict` type set — 4987 §-1.3b and §4.1 (#5071 T4-B1).
-//! Vocabulary and polarity only: no composition rule, no threshold, no clock
-//! read, no I/O — deferred to T4-B6's `worst(ReachabilityVerdict,
-//! ExternalRelayVerdict)` (gated behind `G-T4`). Polarity: `!= Reachable` ⇒
-//! not GREEN, but the converse doesn't hold — §-1.4 additionally requires
-//! positive incarnation-alive evidence. `TransportUnknown` (§-1.3b, the
-//! POST-succeeded/receipt-write-failed crash window, #4986) is neither health
-//! nor a redelivery warrant — false for both
-//! [`ReachabilityVerdict::permits_health`] and
-//! automatic redelivery — and the only variant that
-//! sets [`ReachabilityVerdict::requires_manual_redelivery_ban_notice`]; 4987
-//! §7.1/I15 denies destructive action to every variant regardless.
+//! The `ReachabilityVerdict` type set — 4987 §-1.3b and §4.1. Vocabulary and
+//! polarity only: no threshold, no clock read, no I/O. `!= Reachable` ⇒ not
+//! GREEN, but `Reachable` additionally needs positive incarnation-alive
+//! evidence (§-1.4). `TransportUnknown` grants neither health nor redelivery and
+//! alone carries the manual-redelivery ban; no variant grants destructive action.
 
 /// The reachability verdict, 4987 §-1.3b (which extends §4.1 with
 /// `TransportUnknown`). Payload fields are the ones 4987 names; they are
@@ -81,53 +74,33 @@ pub(in crate::services::discord) enum NotAliveObligationState {
     WithinGrace,
 }
 
-/// Why the obligation set could not be produced (4987 §4.1). #5071
-/// relay-tail S1 (I-5): `TranscriptUnresolved` means the resolution ladder
-/// and nothing else.
-///
-/// Equality now includes `RowlessActiveTurn`'s counts, so two rowless verdicts
-/// whose coverage differs are no longer `==`. Nothing dedupes on this today; a
-/// future alarm that does must compare the discriminant, not the whole reason.
+/// Why the obligation set could not be produced (4987 §4.1). Equality includes
+/// `RowlessActiveTurn`'s counts; dedupe on the discriminant, not the reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::services::discord) enum ReachabilityUnknownReason {
-    /// Every rank of the 4987 §-1.3 resolution ladder failed to resolve an
-    /// existing coordinate.
+    /// The registry transcript coordinate did not resolve to an existing file.
     TranscriptUnresolved,
     /// No ledger was ever written for this channel — 4987 §-1.4: "not
     /// observed" is not `Reachable`, and no coordinate was ever framed.
     NeverObserved,
-    /// No provider owns this channel; upstream of every rank of the ladder.
+    /// No provider owns this channel, so no coordinate can be located.
     ProviderUnresolved,
     /// The ladder resolved and the incarnation is not witnessed alive (the producer is the unknown here, not the transcript).
     IncarnationNotAliveWitnessed(NotAliveObligationState),
     /// Two independently resolved coordinates name different files, or the
     /// file under an established cursor changed identity.
     TranscriptCoordinateDivergence,
-    /// The mailbox reports an active turn with no inflight row. 4987 §-1.4
-    /// demotes this to an explanatory attribute — no verdict of its own.
+    /// The mailbox reports an active turn with no inflight row, carrying what
+    /// the coverage sweep saw (#5946 O1).
     ///
-    /// Carries what the coverage sweep saw (#5946 O1).
-    ///
-    /// **The scope is the INCARNATION, not the current turn, and these numbers
-    /// cannot isolate one turn from another.** `ObligationExtinction::ReceiptCovered`
-    /// has no producer, so a covered obligation is never subtracted from
-    /// [`super::ledger::ReachabilityLedger::live_obligations`] — the count falls
-    /// only when the incarnation is replaced, and `LedgerIncarnation` carries no
-    /// turn identifier. The receipt side cannot supply one either: the projection
-    /// key in [`crate::services::discord::outbound::receipt_index`] deliberately
-    /// omits `turn_nonce`.
-    ///
-    /// The consequence a consumer must not walk into: from the SECOND turn of an
-    /// incarnation onward, a live turn that has framed nothing yet publishes
-    /// `uncovered_ranges: 0` beside a non-zero `incarnation_live_obligations` —
-    /// byte-for-byte what a turn whose obligations are all covered publishes.
-    /// **Reading that as "this turn's answer landed" retires a turn that has not
-    /// answered**, which is the (b) failure this signal was added to expose. A
-    /// turn-scoped discriminator is NOT implemented; until one exists these are
-    /// telemetry and the reader fails closed.
-    ///
-    /// `permits_health` and the two authorization predicates are unchanged:
-    /// `Unknown` grants nothing whatever the payload says.
+    /// **The counts are INCARNATION-scoped and cannot isolate one turn.** Receipt
+    /// coverage never subtracts from
+    /// [`super::ledger::ReachabilityLedger::live_obligations`], and neither the
+    /// ledger nor the receipt index key carries a turn identifier. From the
+    /// second turn onward, a turn that framed nothing yet and a turn whose
+    /// obligations are all covered both publish `uncovered_ranges: 0`; reading
+    /// that as "this turn's answer landed" retires a turn that has not answered.
+    /// These are telemetry; `Unknown` grants nothing whatever the payload says.
     RowlessActiveTurn {
         /// Obligations the ledger holds for this INCARNATION. The ledger's own
         /// words are "observed and not yet subtracted", not "undelivered":
@@ -151,9 +124,6 @@ pub(in crate::services::discord) enum ReachabilityUnknownReason {
 
 impl ReachabilityVerdict {
     /// Whether this verdict permits a GREEN final health verdict — 4987 §4.1.
-    /// True for `Reachable` only; §-1.4 still requires positive
-    /// incarnation-alive evidence. T4-B6's composed
-    /// `RelayVerdict::permits_health` delegates to this for its in-band arm.
     pub(in crate::services::discord) fn permits_health(&self) -> bool {
         match self {
             Self::Reachable => true,
@@ -197,9 +167,7 @@ impl ReachabilityVerdict {
         }
     }
 
-    /// Build an `Unknown` from a reason produced by the resolution ladder or
-    /// tail reader. `since_secs` comes from the caller — this file reads no
-    /// clock.
+    /// Build an `Unknown`; `since_secs` comes from the caller.
     pub(in crate::services::discord) fn unknown(
         reason: ReachabilityUnknownReason,
         since_secs: u64,

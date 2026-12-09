@@ -141,9 +141,7 @@ fn project(case: &Case, now: u64) -> RelayVerdict {
         now_epoch_ms: now,
         process_started_at_epoch_ms: PROCESS_STARTED_MS,
     });
-    let mut verdict = compose_relay_verdict(in_band, ExternalRelayVerdict::Unknown);
-    verdict.coverage = coverage;
-    verdict
+    RelayVerdict { in_band, coverage }
 }
 
 fn counts(verdict: &RelayVerdict) -> (Option<u32>, Option<u32>, Option<u32>) {

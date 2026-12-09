@@ -32,6 +32,43 @@ fn obligation_record(start: u64, end: u64) -> CanonicalRecord {
     }
 }
 
+/// Overwrite an existing ledger with `ledger` (fixture writer for other tests).
+pub(in crate::services::discord) fn write_ledger_at(
+    path: &Path,
+    ledger: &ReachabilityLedger,
+) -> Result<(), String> {
+    transact_ledger_at(path, || {
+        read_bootstrapped_ledger_at(path)?;
+        Ok((Some(ledger.clone()), ()))
+    })
+}
+
+fn append_ledger_at(
+    path: &Path,
+    records: Vec<CanonicalRecord>,
+    observed_at_epoch_ms: u64,
+) -> Result<Vec<ObligationExtinction>, String> {
+    transact_ledger_at(path, || {
+        let mut ledger = read_bootstrapped_ledger_at(path)?;
+        let extinctions = ledger.append_obligations(records, observed_at_epoch_ms);
+        Ok((Some(ledger), extinctions))
+    })
+}
+
+fn retire_ledger_at(
+    path: &Path,
+    incarnation: LedgerIncarnation,
+    bootstrap_offset: u64,
+) -> Result<(), String> {
+    transact_ledger_at(path, || {
+        let ledger = read_bootstrapped_ledger_at(path)?;
+        Ok((
+            Some(ledger.retire_and_rebootstrap(incarnation, bootstrap_offset)),
+            (),
+        ))
+    })
+}
+
 fn bootstrap_test_ledger(path: &Path) {
     bootstrap_ledger_at(path, incarnation("adk-chan", 42, None, 900), 0).expect("bootstrap ledger");
 }
@@ -54,7 +91,7 @@ fn a_ledger_from_another_schema_version_is_rejected_without_migration() {
 }
 
 /// 4987 I13: an obligation leaves only through a NAMED reason. A superseded
-/// incarnation retires its obligations as `IncarnationRetired` and the count
+/// incarnation retires its obligations onto `retired_incarnation` and the count
 /// survives on the counter — the bytes are gone, the fact that they were never
 /// subtracted is not.
 #[test]

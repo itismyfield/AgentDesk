@@ -1038,8 +1038,6 @@ mod tests {
         compose_relay_verdict, set_relay_verdict_source_for_tests,
     };
     #[cfg(unix)]
-    use crate::services::discord::health::reachability::external_verdict::ExternalRelayVerdict;
-    #[cfg(unix)]
     use crate::services::discord::health::reachability::verdict::{
         ReachabilityUnknownReason, ReachabilityVerdict,
     };
@@ -1327,15 +1325,14 @@ mod tests {
     #[cfg(unix)]
     const POLARITY_CHANNEL: u64 = 4_987_000_000_071;
 
-    /// An `Unknown{TranscriptUnresolved}` composed with a sidecar that said
-    /// nothing: 4987 §4.1's "an unobservable relay is not a healthy one", and
-    /// the plainest verdict that does not permit health.
+    /// An `Unknown{TranscriptUnresolved}`: 4987 §4.1's "an unobservable relay
+    /// is not a healthy one", and the plainest verdict that does not permit health.
     #[cfg(unix)]
     fn not_green() -> RelayVerdict {
-        let composed = compose_relay_verdict(
-            ReachabilityVerdict::unknown(ReachabilityUnknownReason::TranscriptUnresolved, 0),
-            ExternalRelayVerdict::Unknown,
-        );
+        let composed = compose_relay_verdict(ReachabilityVerdict::unknown(
+            ReachabilityUnknownReason::TranscriptUnresolved,
+            0,
+        ));
         assert!(!composed.permits_health());
         composed
     }

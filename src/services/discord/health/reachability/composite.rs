@@ -1,16 +1,7 @@
-//! Relay verdict composition and authority — #5071 T4-B6 (4987 S3).
-//!
-//! Produces a `ReachabilityVerdict` from the durable materials earlier slices
-//! land, folds in the external tier, and hands the product to a consumer.
-//!
-//! * [`classify_reachability`] is Tier A — 4987 §4.1's obligation↔receipt answer.
-//! * [`compose_relay_verdict`] is 4987 §4.3-1's `worst(ReachabilityVerdict,
-//!   ExternalRelayVerdict)`, restricted by §4.3-2 to only worsen.
-//! * [`relay_verdict_source`] is the 4987 §5.1 switch; only `Composite` lets
-//!   the composed verdict change the reported health polarity.
-//!
-//! Destructive admission stays at the `relay_recovery::destructive_warrant_bind`
-//! gate (4987 §7.1 / I15).
+//! Relay verdict authority (#5071 T4-B6): the Tier A obligation↔receipt
+//! verdict, its health-detail report, and the 4987 §5.1 switch under which
+//! only `Composite` lets the verdict change the reported health polarity.
+//! Destructive admission stays at `relay_recovery::destructive_warrant_bind`.
 
 use std::path::Path;
 
@@ -27,7 +18,6 @@ use crate::services::provider::ProviderKind;
 use super::super::session_enrichment::ExecutorWitness;
 use super::coverage::{CoverageProvenanceCounts, CoverageReport};
 use super::divergence::{CoordinateObservation, RowCoordinateDivergence, divergence};
-use super::external_verdict::ExternalRelayVerdict;
 use super::ledger::{LedgerObligation, ReachabilityLedger, ledger_path, read_ledger_snapshot_at};
 use super::ledger_ttl::{EXPIRED_REASON, expired_without_a_producer};
 use super::observation::REACHABILITY_OBSERVATION_INTERVAL_SECS;
@@ -56,41 +46,26 @@ const OBLIGATION_FAIL_BOUND_SECS: u64 = 600;
 pub(in crate::services::discord) const ROWLESS_REACHABILITY_GRACE_SECS: u64 =
     2 * REACHABILITY_OBSERVATION_INTERVAL_SECS;
 
-/// Which tier's claim the composition took.
+/// Which tier decided the verdict. Only the in-band tier remains, so the wire
+/// value is always `"in_band"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(in crate::services::discord) enum RelayVerdictTier {
-    /// Tier A (obligation ↔ receipt), including every case where the external
-    /// tier said nothing or said something no worse.
     InBand,
-    /// Tier B (the retired external input), which reached this only by
-    /// claiming strictly worse than Tier A.
-    External,
 }
 
-/// 4987 §4.3-1's product: `worst(ReachabilityVerdict, ExternalRelayVerdict)`.
-///
-/// Both operands are kept rather than collapsed into one rung: readers need
-/// which tier is responsible, and the in-band variant carries §-1.3b's
-/// manual-redelivery ban notice even when the external tier set the rung.
+/// The Tier A verdict plus the coverage telemetry its sweep produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::services::discord) struct RelayVerdict {
     in_band: ReachabilityVerdict,
-    external: ExternalRelayVerdict,
-    decided_by: RelayVerdictTier,
     coverage: CoverageReport,
 }
 
-/// The shared ladder both tiers project onto. Spelled out per variant instead
-/// of derived from declaration order, so a reordered enum can't silently
-/// reorder the authority. `TransportUnknown` and `Unknown` share a rung —
-/// there is no basis to order "a transport trace" above "an obligation set
-/// we could not produce" without false precision.
+/// Severity rank used to let a rowless-turn `Unknown` yield to a stronger
+/// ladder verdict. Spelled per variant so a reordered enum cannot reorder it.
 fn in_band_rank(verdict: &ReachabilityVerdict) -> u8 {
     match verdict {
-        // `Expired` shares rank 0 with `Reachable`: it claims no loss for the
-        // external tier to outrank, not health — `permits_health` is false for
-        // it, and a stronger external loss claim still degrades it.
+        // `Expired` claims no loss; `permits_health` is still false for it.
         ReachabilityVerdict::Reachable | ReachabilityVerdict::Expired { .. } => 0,
         ReachabilityVerdict::Degraded { .. } => 1,
         ReachabilityVerdict::TransportUnknown { .. } | ReachabilityVerdict::Unknown { .. } => 2,
@@ -98,31 +73,12 @@ fn in_band_rank(verdict: &ReachabilityVerdict) -> u8 {
     }
 }
 
-/// The external tier's claim on the same ladder, or `None` when it made none.
-/// `Unknown` is `None`, not rank 0: 4987 §-1.5 ① wants an unusable sidecar
-/// read to leave the in-band verdict unchanged, not claim "no loss".
-fn external_rank(verdict: ExternalRelayVerdict) -> Option<u8> {
-    match verdict {
-        ExternalRelayVerdict::Unknown => None,
-    }
-}
-
-/// 4987 §4.3-1 / §4.3-2: the external tier displaces the in-band one only on
-/// a STRICTLY higher rank; equal and lower ranks keep Tier A, which is what
-/// makes §4.3-2's "external tier may only worsen" hold. `RelayStallState`
-/// structural signals are not operands here.
+/// Wrap a Tier A verdict with an empty coverage report.
 pub(in crate::services::discord) fn compose_relay_verdict(
     in_band: ReachabilityVerdict,
-    external: ExternalRelayVerdict,
 ) -> RelayVerdict {
-    let decided_by = match external_rank(external) {
-        Some(rank) if rank > in_band_rank(&in_band) => RelayVerdictTier::External,
-        _ => RelayVerdictTier::InBand,
-    };
     RelayVerdict {
         in_band,
-        external,
-        decided_by,
         coverage: CoverageReport::new(None, None),
     }
 }
@@ -132,51 +88,35 @@ impl RelayVerdict {
         &self.in_band
     }
 
-    pub(in crate::services::discord) fn external(&self) -> ExternalRelayVerdict {
-        self.external
-    }
-
     pub(in crate::services::discord) fn decided_by(&self) -> RelayVerdictTier {
-        self.decided_by
+        RelayVerdictTier::InBand
     }
 
-    /// Whether this composed verdict permits a GREEN health polarity (4987
-    /// §4.1): true only when Tier A spelled `Reachable` AND the external tier
-    /// did not displace it — every `Unknown` is false.
+    /// Whether this verdict permits a GREEN health polarity (4987 §4.1).
     pub(in crate::services::discord) fn permits_health(&self) -> bool {
-        matches!(self.decided_by, RelayVerdictTier::InBand) && self.in_band.permits_health()
+        self.in_band.permits_health()
     }
 
-    /// Whether this composed verdict withdraws from the health polarity
-    /// rather than deciding it (#5942): true only when Tier A itself expired
-    /// AND the external tier did not displace it.
+    /// Whether this verdict withdraws from the health polarity rather than
+    /// deciding it (#5942).
     pub(in crate::services::discord) fn abstains_from_health_polarity(&self) -> bool {
-        matches!(self.decided_by, RelayVerdictTier::InBand)
-            && self.in_band.abstains_from_health_polarity()
+        self.in_band.abstains_from_health_polarity()
     }
 
-    /// Whether an alarm for this composed verdict must carry §-1.3b's
-    /// "do not redeliver by hand" notice. Read off the IN-BAND operand even
-    /// when the external tier set the rung — manual redelivery still creates
-    /// the duplicate #4986 refused to create.
+    /// Whether an alarm must carry §-1.3b's "do not redeliver by hand" notice.
     pub(in crate::services::discord) fn requires_manual_redelivery_ban_notice(&self) -> bool {
         self.in_band.requires_manual_redelivery_ban_notice()
     }
 
-    /// The wire spelling of the composed rung, for the health detail surface.
+    /// The wire spelling of the verdict, for the health detail surface.
     pub(in crate::services::discord) fn label(&self) -> &'static str {
-        match self.decided_by {
-            RelayVerdictTier::InBand => match self.in_band {
-                ReachabilityVerdict::Reachable => "reachable",
-                ReachabilityVerdict::Degraded { .. } => "degraded",
-                ReachabilityVerdict::TransportUnknown { .. } => "transport_unknown",
-                ReachabilityVerdict::Unknown { .. } => "unknown",
-                ReachabilityVerdict::Unreachable { .. } => "unreachable",
-                ReachabilityVerdict::Expired { .. } => "expired",
-            },
-            RelayVerdictTier::External => match self.external {
-                ExternalRelayVerdict::Unknown => "unknown",
-            },
+        match self.in_band {
+            ReachabilityVerdict::Reachable => "reachable",
+            ReachabilityVerdict::Degraded { .. } => "degraded",
+            ReachabilityVerdict::TransportUnknown { .. } => "transport_unknown",
+            ReachabilityVerdict::Unknown { .. } => "unknown",
+            ReachabilityVerdict::Unreachable { .. } => "unreachable",
+            ReachabilityVerdict::Expired { .. } => "expired",
         }
     }
 }
@@ -194,29 +134,22 @@ pub(in crate::services::discord) struct RelayVerdictReport {
     pub oldest_unsatisfied_age_secs: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uncovered_ranges: Option<u32>,
-    /// #5946 O1: obligations the ledger holds for the INCARNATION, not for the
-    /// current turn — covered ones are never subtracted, so this only falls
-    /// when the incarnation is replaced. It does NOT separate "this turn's
-    /// obligations are all covered" from "this turn has framed nothing yet";
-    /// see [`ReachabilityUnknownReason::RowlessActiveTurn`] for why no operand
-    /// available here can, and read this as telemetry.
+    /// Incarnation-scoped telemetry; see
+    /// [`ReachabilityUnknownReason::RowlessActiveTurn`] for why it cannot
+    /// speak for the current turn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub incarnation_live_obligations: Option<u32>,
-    /// #5946 O1: covered under a generation key with no additional witness.
-    /// Incarnation-wide, not per-range: a nonce-less incarnation reports every
-    /// covered obligation here and none as covered-and-proven.
+    /// Covered under a generation key with no additional witness; a nonce-less
+    /// incarnation reports every covered obligation here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unproven_ranges: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub external_lost_blocks: Option<u32>,
-    /// #5942: how long an `expired` entry's ledger went without an observation
-    /// commit.
+    /// How long an `expired` entry's ledger went without an observation commit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unobserved_for_secs: Option<u64>,
-    /// #5942: withdrew from the health polarity instead of deciding it —
-    /// separate from `governs_health_polarity` (the §5.1 switch).
+    /// Withdrew from the health polarity instead of deciding it — separate
+    /// from `governs_health_polarity` (the §5.1 switch).
     pub health_polarity_abstained: bool,
     /// Whether this value was allowed to change the health polarity of the
     /// entry it sits on. False under `RelayVerdictSource::Structural` and on a channel O owns.
@@ -287,9 +220,6 @@ impl RelayVerdictReport {
                 since_secs: _,
             } => (None, None, Some(unknown_reason_str(*reason))),
         };
-        let external_lost_blocks = match verdict.external() {
-            ExternalRelayVerdict::Unknown => None,
-        };
         Self {
             verdict: verdict.label(),
             coverage: verdict.coverage.clone(),
@@ -299,7 +229,6 @@ impl RelayVerdictReport {
             incarnation_live_obligations,
             unproven_ranges,
             reason,
-            external_lost_blocks,
             unobserved_for_secs,
             health_polarity_abstained: verdict.abstains_from_health_polarity(),
             governs_health_polarity,
@@ -308,10 +237,8 @@ impl RelayVerdictReport {
     }
 }
 
-/// #5071 relay-tail S1 (I-5): one string per branch, so the published reason
-/// says which branch answered. `receipt_store_unreadable` is spelled by two
-/// branches of `classify_reachability`; the second is unreachable behind an
-/// already-answered guard, kept so a reorder costs a conservative verdict.
+/// One published string per `Unknown` reason, so the report says which branch
+/// answered.
 fn unknown_reason_str(reason: ReachabilityUnknownReason) -> &'static str {
     match reason {
         ReachabilityUnknownReason::TranscriptUnresolved => "transcript_unresolved",
@@ -344,8 +271,8 @@ fn transport_evidence_str(evidence: TransportUnknownEvidence) -> &'static str {
 /// positive incarnation-alive evidence for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::services::discord) enum TranscriptLiveness {
-    /// Every rank of the 4987 §-1.3 resolution ladder failed, or no observation
-    /// has ever run for this channel.
+    /// The registry transcript did not resolve, or no observation has ever
+    /// run for this channel.
     Unresolved,
     /// Resolved to a file of this length. `alive` is 4987 §-1.4's positive
     /// evidence (file grew since last observation, or the pane was confirmed
@@ -380,24 +307,22 @@ impl RowlessTurn {
     }
 }
 
-/// The Tier A materials one composition consumes. Every field is a fact some
-/// earlier slice already produces; nothing here opens a file.
+/// The Tier A materials one classification consumes; nothing here opens a file.
 pub(in crate::services::discord) struct ReachabilityInputs<'a> {
     pub provider: &'a ProviderKind,
-    /// T4-B4's row ↔ independently-resolved coordinate comparison.
+    /// Row ↔ independently-resolved coordinate comparison.
     pub divergence: RowCoordinateDivergence,
     /// The durable ledger for this channel, or `None` when unreadable.
     /// `ledger_present` distinguishes "never written" from "will not parse"
     /// (4987 §-1.4 counterexample 7).
     pub ledger: Option<&'a ReachabilityLedger>,
     pub ledger_present: bool,
-    /// #5942: when the ledger file was last committed, or `None` if that
-    /// could not be established. `None` never expires a ledger.
+    /// When the ledger file was last committed; `None` never expires a ledger.
     pub ledger_observed_at_epoch_ms: Option<u64>,
-    /// #5942: what the caller could establish about this channel's execution
-    /// owner. Only [`ExecutorWitness::Absent`] can expire a ledger.
+    /// The channel's execution owner; only [`ExecutorWitness::Absent`] can
+    /// expire a ledger.
     pub executor: ExecutorWitness,
-    /// T4-B3's receipt projection read.
+    /// The receipt projection read.
     pub receipts: &'a ReceiptIndexRead,
     pub transcript: TranscriptLiveness,
     /// The bounded per-tick read did not see the whole tail.
@@ -418,7 +343,7 @@ struct CoverageSweep {
     /// Ages of obligations no receipt and no frontier covers.
     uncovered_ages_secs: Vec<u64>,
     /// Ages of obligations that ARE covered, but under a generation key with no
-    /// additional witness. See [`classify_reachability`].
+    /// additional witness. See [`classify_with_coverage`].
     unproven_ages_secs: Vec<u64>,
     /// The oldest obligation that could not be retired, whatever the reason.
     oldest_first_observed_at_epoch_ms: Option<u64>,
@@ -433,7 +358,7 @@ pub(super) fn age_secs(now_epoch_ms: u64, first_observed_at_epoch_ms: u64) -> u6
 /// retire byte ranges that no longer exist). `generation_proven` splits
 /// covered obligations in two: a bump failure can let a new incarnation
 /// publish its predecessor's `generation_mtime_ns`, so the spawn-nonce
-/// witness decides retirable vs. held; [`classify_reachability`] caps what a
+/// witness decides retirable vs. held; [`classify_with_coverage`] caps what a
 /// held obligation produces.
 fn sweep_coverage(
     obligations: &[LedgerObligation],
@@ -488,28 +413,17 @@ fn sweep_coverage(
     sweep
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) fn classify_reachability(
-    inputs: ReachabilityInputs<'_>,
-) -> ReachabilityVerdict {
-    evaluate_reachability(inputs).0
-}
-
 fn evaluate_reachability(inputs: ReachabilityInputs<'_>) -> (ReachabilityVerdict, CoverageReport) {
     let mut coverage = CoverageReport::new(inputs.ledger, inputs.ledger_observed_at_epoch_ms);
     let verdict = classify_with_coverage(inputs, &mut coverage);
     (verdict, coverage)
 }
 
-/// Produce the Tier A verdict — 4987 §4.1 / §-1.3b / §-1.4. The `Unknown` arms
-/// run before the obligation ladder, since grading an incomplete obligation
-/// set answers nothing. Actual order: coordinate divergence, store
-/// readability, never-observed, read truncation, ledger expiry, transcript
-/// resolution — only divergence-first is load bearing (it makes every later
-/// operand ambiguous). Rowless-active-turn is the exception: it is graded
-/// against the ladder's own verdict and yields to a strictly stronger one.
-/// #5071 relay-tail S1 (I-5): the `Unknown` arms name what they observed;
-/// `Unknown` permits no health regardless.
+/// Produce the Tier A verdict — 4987 §4.1 / §-1.3b / §-1.4. Arms run in this
+/// order: coordinate divergence, store readability, never-observed, read
+/// truncation, ledger expiry, transcript resolution, then the obligation
+/// ladder. A rowless active turn is graded after the ladder and yields to a
+/// strictly stronger verdict.
 fn classify_with_coverage(
     inputs: ReachabilityInputs<'_>,
     coverage: &mut CoverageReport,
@@ -527,13 +441,11 @@ fn classify_with_coverage(
     }
     let Some(ledger) = inputs.ledger else {
         coverage.observation_state = "never_observed";
-        // Never observed. 4987 §-1.4: not `Reachable`; #5071 relay-tail S1
-        // (I-5): not an unresolved transcript either — no coordinate was framed.
+        // Never observed: not `Reachable`, and not an unresolved transcript
+        // either — no coordinate was ever framed.
         return ReachabilityVerdict::unknown(ReachabilityUnknownReason::NeverObserved, 0);
     };
-    // Every FAULT arm runs before the timer (#5942): a thing that went WRONG
-    // must not be retired by a clock. `read_truncated` is hardcoded `false` at
-    // the production call site today, so this pins an ordering only.
+    // Every fault arm runs before the timer: a clock must not retire a fault.
     if inputs.read_truncated {
         coverage.observation_state = "lagging";
         return ReachabilityVerdict::unknown(ReachabilityUnknownReason::ReadTruncated, 0);
@@ -729,7 +641,6 @@ pub(in crate::services::discord) struct RelayVerdictProbe<'a> {
 }
 
 /// Read the ledger and receipts without mutation or locks.
-/// The retired external input contributes no authority, as when it was absent.
 pub(in crate::services::discord) fn observe_relay_verdict(
     probe: RelayVerdictProbe<'_>,
 ) -> RelayVerdict {
@@ -739,13 +650,11 @@ pub(in crate::services::discord) fn observe_relay_verdict(
     );
 
     let Some(provider) = probe.provider else {
-        // #5071 relay-tail S1 (I-5): no provider owns this channel, so nothing
-        // can even be located — upstream of the resolution ladder, not a
-        // failure of it.
-        return compose_relay_verdict(
-            ReachabilityVerdict::unknown(ReachabilityUnknownReason::ProviderUnresolved, 0),
-            ExternalRelayVerdict::Unknown,
-        );
+        // No provider owns this channel, so nothing can even be located.
+        return compose_relay_verdict(ReachabilityVerdict::unknown(
+            ReachabilityUnknownReason::ProviderUnresolved,
+            0,
+        ));
     };
 
     let ledger_path = ledger_path(provider, probe.channel_id);
@@ -785,9 +694,7 @@ pub(in crate::services::discord) fn observe_relay_verdict(
         process_started_at_epoch_ms: probe.process_started_at_epoch_ms,
     });
 
-    let mut verdict = compose_relay_verdict(in_band, ExternalRelayVerdict::Unknown);
-    verdict.coverage = coverage;
-    verdict
+    RelayVerdict { in_band, coverage }
 }
 
 /// Resolve the registry's transcript and decide 4987 §-1.4's alive question.
@@ -818,12 +725,9 @@ fn transcript_liveness(
     }
 }
 
-/// The only place 4987 §5.1's switch changes a snapshot's polarity (#5071
-/// T4-B6). Under `Structural` this touches neither output — that's what makes
-/// the shadow mode a shadow. One reason per non-green CHANNEL, not per
-/// provider. `Degraded`, never `Unhealthy`: 4987 §4.4 asks a non-`Reachable`
-/// relay to set the degraded flag; taking the process out of HTTP readiness
-/// is authority this switch was not given.
+/// The only place 4987 §5.1's switch changes a snapshot's polarity. Under
+/// `Structural` this touches neither output. One reason per non-green channel,
+/// and `Degraded`, never `Unhealthy`: the switch has no HTTP-readiness authority.
 pub(in crate::services::discord) fn apply_relay_verdict_polarity(
     composite_governs_polarity: bool,
     relay_verdict: &RelayVerdict,
@@ -840,9 +744,8 @@ pub(in crate::services::discord) fn apply_relay_verdict_polarity(
         "relay_verdict_{}_{provider}_{channel_id}",
         relay_verdict.label(),
     );
-    // #5942: an expired entry is recorded, not counted — its own vector, not
-    // `degraded_reasons`, so the channel stays visible without pinning the
-    // node non-GREEN forever.
+    // An expired entry is recorded in its own vector, so the channel stays
+    // visible without pinning the node non-GREEN forever.
     if relay_verdict.abstains_from_health_polarity() {
         expired_relay_ledgers.push(entry);
         return;
@@ -851,16 +754,12 @@ pub(in crate::services::discord) fn apply_relay_verdict_polarity(
     *status = status.worsen(super::super::snapshot::HealthStatus::Degraded);
 }
 
-#[cfg(test)]
-static RELAY_VERDICT_SOURCE_OVERRIDE: std::sync::Mutex<Option<RelayVerdictSource>> =
-    std::sync::Mutex::new(None);
-
 /// The live 4987 §5.1 switch. Same shape as `execution_identity_mode`: a live
 /// `agentdesk.yaml` edit applies on next read without a restart, and an
 /// unreadable config falls back to the compiled default (`Structural`).
 pub(in crate::services::discord) fn relay_verdict_source() -> RelayVerdictSource {
     #[cfg(test)]
-    if let Some(source) = RelayVerdictSourceGuard::current(&RELAY_VERDICT_SOURCE_OVERRIDE) {
+    if let Some(source) = composite_tests::relay_verdict_source_override() {
         return source;
     }
     crate::config_live_reload::current()
@@ -869,16 +768,7 @@ pub(in crate::services::discord) fn relay_verdict_source() -> RelayVerdictSource
 }
 
 #[cfg(test)]
-pub(in crate::services::discord) type RelayVerdictSourceGuard =
-    crate::services::discord::health::test_support::TestOverrideGuard<RelayVerdictSource>;
-
-#[cfg(test)]
-pub(in crate::services::discord) fn set_relay_verdict_source_for_tests(
-    source: RelayVerdictSource,
-) -> RelayVerdictSourceGuard {
-    RelayVerdictSourceGuard::replace(&RELAY_VERDICT_SOURCE_OVERRIDE, source)
-}
-
-#[cfg(test)]
 #[path = "composite_tests.rs"]
 mod composite_tests;
+#[cfg(test)]
+pub(in crate::services::discord) use composite_tests::set_relay_verdict_source_for_tests;

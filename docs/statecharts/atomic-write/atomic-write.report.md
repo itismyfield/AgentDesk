@@ -2,7 +2,7 @@
 
 코드 기준 SHA: `762ee31d48d15cab091fa8fff5c7fa4e8c5c5409` (이동 전).
 
-모델의 bounds는 아래 생산 호출 전수표와 기존 함수의 분기에서 가져왔다. `git grep -n -E '\batomic_write\b' -- src`의 원문을 생산 cfg scanner `ci.rust_test_sources.walk(..., production=True)`와 대조했다. 주석·시험 호출·3개 import는 호출에서 제외한다. 50개 직접 호출과 generation 함수 포인터 등록 1개(실제 호출 :612)를 포함한다. 경로·payload 문자열 자체를 나열하지 않고 기존 파일/첫 쓰기 전 부재/새 bytes와 inflight 경로 일치 여부로 나눈다. 실패 단계는 기존 create_dir_all/create_tmp/write_all/sync_all/rename, errno는 ENOSPC/기타의 관측 분류, 플랫폼은 Unix/Windows뿐이다. 임의 channel 수·queue 수·재시도 상한을 만들지 않았다.
+모델의 bounds는 아래 생산 호출 전수표와 기존 함수의 분기에서 가져왔다. `git grep -n -E '\batomic_write\b' -- src`의 원문을 생산 cfg scanner `ci.rust_test_sources.walk(..., production=True)`와 대조했다. 주석·시험 호출·3개 import는 호출에서 제외한다. 45개 직접 호출과 generation 함수 포인터 등록 1개(실제 호출 :612)를 포함한다. 경로·payload 문자열 자체를 나열하지 않고 기존 파일/첫 쓰기 전 부재/새 bytes와 inflight 경로 일치 여부로 나눈다. 실패 단계는 기존 create_dir_all/create_tmp/write_all/sync_all/rename, errno는 ENOSPC/기타의 관측 분류, 플랫폼은 Unix/Windows뿐이다. 임의 channel 수·queue 수·재시도 상한을 만들지 않았다.
 
 ## 진입점 전수표
 
@@ -19,12 +19,7 @@
 | `src/services/discord/e2e_control.rs:228` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/formatting/rollback_journal.rs:202` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/formatting/rollback_journal.rs:219` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/discord/health/reachability/ledger.rs:313` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/discord/health/reachability/ledger.rs:347` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/discord/health/reachability/ledger.rs:381` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/discord/health/reachability/ledger.rs:401` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/discord/health/reachability/ledger.rs:468` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/discord/health/reachability/ledger.rs:490` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
+| `src/services/discord/health/reachability/ledger.rs:299` | 기존 관측 함수 호출(`transact_ledger_at` 한 곳으로 통합); 이번 consumer 전환 없음 |
 | `src/services/discord/health/recovery/leak_recovery_ledger.rs:267` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/health/stall_liveness/redrive_grace.rs:228` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/inject_disposition.rs:395` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |

@@ -412,8 +412,6 @@ mod tests {
         RelayVerdictReport, compose_relay_verdict,
     };
     #[cfg(unix)]
-    use crate::services::discord::health::reachability::external_verdict::ExternalRelayVerdict;
-    #[cfg(unix)]
     use crate::services::discord::health::reachability::verdict::{
         ReachabilityUnknownReason, ReachabilityVerdict,
     };
@@ -703,13 +701,10 @@ mod tests {
             stall_shadow_verdict: None,
             #[cfg(unix)]
             reachability: RelayVerdictReport::of(
-                &compose_relay_verdict(
-                    ReachabilityVerdict::unknown(
-                        ReachabilityUnknownReason::TranscriptUnresolved,
-                        30,
-                    ),
-                    ExternalRelayVerdict::Unknown,
-                ),
+                &compose_relay_verdict(ReachabilityVerdict::unknown(
+                    ReachabilityUnknownReason::TranscriptUnresolved,
+                    30,
+                )),
                 false,
             ),
             // #5071 relay-tail S1 (I-4): the E2 shape — no coordinate entry

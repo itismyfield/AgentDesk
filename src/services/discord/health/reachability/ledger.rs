@@ -10,14 +10,10 @@
 //! mechanism and no migration** (4987 §5.2). It is a host-local sidecar, NOT
 //! a cluster authority (4987 §-1.5).
 //!
-//! An obligation leaves only through a named [`ObligationExtinction`] (4987
-//! §-1.5 I13) — frontier/cursor advance, structural liveness, and grace
-//! expiry are NOT extinction reasons (the #4986 형상1 conflation). This slice
-//! only produces `IncarnationRetired` and `ClassifiedDrop{Capacity}`;
-//! `ReceiptCovered` has no producer here (the receipt index is T4-B3), so a
-//! live obligation means "not yet subtracted", never "undelivered" — see
-//! [`ReachabilityLedger::live_obligations`]. [`LEDGER_OBLIGATION_CAP`] bounds
-//! otherwise-unbounded growth as a typed `ClassifiedDrop`, never a silent truncation.
+//! Obligations leave the live set only when the incarnation is retired or the
+//! [`LEDGER_OBLIGATION_CAP`] ring evicts them as a typed
+//! [`ObligationExtinction::ClassifiedDrop`]. Receipt coverage never subtracts
+//! one, so a live obligation means "not yet subtracted", never "undelivered".
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -91,15 +87,11 @@ pub(in crate::services::discord) struct LedgerObligation {
     pub first_observed_at_epoch_ms: u64,
 }
 
-/// Why an obligation left the ledger — 4987 §-1.5 I13's typed extinction.
+/// Why an append evicted an obligation (4987 §-1.5 I13's typed extinction).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(in crate::services::discord) enum ObligationExtinction {
-    /// A confirmed AND committed receipt covered the range — the only reason that may promote health to `Reachable`. **No producer in T4-B2** (T4-B3).
-    ReceiptCovered,
     /// Closed for a named non-delivery reason; never counted as delivery.
     ClassifiedDrop { reason: ClassifiedDropReason },
-    /// The incarnation is gone, so its byte offsets name nothing — not evidence it was delivered.
-    IncarnationRetired,
 }
 
 /// The named reasons a `ClassifiedDrop` can carry in this slice.
@@ -165,10 +157,8 @@ impl ReachabilityLedger {
         }
     }
 
-    /// The obligations this ledger currently holds. In T4-B2 this means
-    /// "observed and not yet subtracted", NOT "undelivered" — the receipt
-    /// index lands in T4-B3, so a non-empty result must not be reported as
-    /// a delivery failure.
+    /// The obligations this ledger currently holds: "observed and not yet
+    /// subtracted", NOT "undelivered".
     pub(in crate::services::discord) fn live_obligations(&self) -> &[LedgerObligation] {
         &self.obligations
     }
@@ -292,25 +282,23 @@ pub(in crate::services::discord) fn ledger_file_exists(path: &Path) -> bool {
     path.is_file()
 }
 
-/// flock-guarded atomic write of the whole ledger. Overwrites with exactly
-/// the supplied in-memory snapshot; does not merge another writer's view.
-/// **For read-modify-write transactions, use [`append_ledger_at`] or
-/// [`retire_ledger_at`] instead** — direct use risks lost updates unless the
-/// caller holds a lock over the entire sequence. Only
-/// [`bootstrap_ledger_at`] creates a ledger. The atomic rename means
-/// concurrent lock-free readers always see either the old or new file, never
-/// a partial write.
-pub(in crate::services::discord) fn write_ledger_at(
+/// Run one ledger transaction under the record flock, creating the parent
+/// directory first. A returned `Some(ledger)` is published by one atomic
+/// rename, so lock-free readers see the old or the new file, never a mix.
+fn transact_ledger_at<T>(
     path: &Path,
-    ledger: &ReachabilityLedger,
-) -> Result<(), String> {
+    body: impl FnOnce() -> Result<(Option<ReachabilityLedger>, T), String>,
+) -> Result<T, String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
     let _lock = delivery_record::lock_record_path(path)?;
-    read_bootstrapped_ledger_at(path)?;
-    let data = serde_json::to_string_pretty(ledger).map_err(|error| error.to_string())?;
-    runtime_store::atomic_write(path, &data)
+    let (ledger, output) = body()?;
+    if let Some(ledger) = ledger {
+        let data = serde_json::to_string_pretty(&ledger).map_err(|error| error.to_string())?;
+        runtime_store::atomic_write(path, &data)?;
+    }
+    Ok(output)
 }
 
 fn read_bootstrapped_ledger_at(path: &Path) -> Result<ReachabilityLedger, String> {
@@ -330,21 +318,24 @@ pub(in crate::services::discord) fn bootstrap_ledger_at(
     incarnation: LedgerIncarnation,
     bootstrap_offset: u64,
 ) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let _lock = delivery_record::lock_record_path(path)?;
-    let ledger = if ledger_file_exists(path) {
+    transact_ledger_at(path, || {
+        if !ledger_file_exists(path) {
+            let fresh = ReachabilityLedger::bootstrap(
+                incarnation,
+                bootstrap_offset,
+                LedgerCounters::default(),
+            );
+            return Ok((Some(fresh), ()));
+        }
         let current = read_bootstrapped_ledger_at(path)?;
         if current.binds_to(&incarnation) {
-            return Ok(());
+            return Ok((None, ()));
         }
-        current.retire_and_rebootstrap(incarnation, bootstrap_offset)
-    } else {
-        ReachabilityLedger::bootstrap(incarnation, bootstrap_offset, LedgerCounters::default())
-    };
-    let data = serde_json::to_string_pretty(&ledger).map_err(|error| error.to_string())?;
-    runtime_store::atomic_write(path, &data)
+        Ok((
+            Some(current.retire_and_rebootstrap(incarnation, bootstrap_offset)),
+            (),
+        ))
+    })
 }
 
 /// Re-bootstrap an existing ledger only while the caller's watcher snapshot
@@ -361,45 +352,21 @@ pub(in crate::services::discord) fn rebootstrap_ledger_at_if_snapshot_current<F>
 where
     F: FnOnce() -> Option<LedgerIncarnation>,
 {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let _lock = delivery_record::lock_record_path(path)?;
-    let current = read_bootstrapped_ledger_at(path)?;
-    if current.binds_to(&incarnation) {
-        return Ok(true);
-    }
-
-    // The lock serializes only; authority for this destructive transition
-    // comes from revalidating the live watcher incarnation while held.
-    if revalidate_live_incarnation().as_ref() != Some(&incarnation) {
-        return Ok(false);
-    }
-
-    let ledger = current.retire_and_rebootstrap(incarnation, bootstrap_offset);
-    let data = serde_json::to_string_pretty(&ledger).map_err(|error| error.to_string())?;
-    runtime_store::atomic_write(path, &data)?;
-    Ok(true)
-}
-
-/// flock-guarded read-modify-write: append obligations to the durable
-/// ledger, evicting oldest when capped, and atomically persist. Lock is held
-/// for the entire read → append → write sequence, serializing against
-/// concurrent writers.
-pub(in crate::services::discord) fn append_ledger_at(
-    path: &Path,
-    records: impl IntoIterator<Item = CanonicalRecord>,
-    observed_at_epoch_ms: u64,
-) -> Result<Vec<ObligationExtinction>, String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let _lock = delivery_record::lock_record_path(path)?;
-    let mut ledger = read_bootstrapped_ledger_at(path)?;
-    let extinctions = ledger.append_obligations(records, observed_at_epoch_ms);
-    let data = serde_json::to_string_pretty(&ledger).map_err(|error| error.to_string())?;
-    runtime_store::atomic_write(path, &data)?;
-    Ok(extinctions)
+    transact_ledger_at(path, || {
+        let current = read_bootstrapped_ledger_at(path)?;
+        if current.binds_to(&incarnation) {
+            return Ok((None, true));
+        }
+        // The lock serializes only; authority for this destructive transition
+        // comes from revalidating the live watcher incarnation while held.
+        if revalidate_live_incarnation().as_ref() != Some(&incarnation) {
+            return Ok((None, false));
+        }
+        Ok((
+            Some(current.retire_and_rebootstrap(incarnation, bootstrap_offset)),
+            true,
+        ))
+    })
 }
 
 /// Telemetry only: neither the appended count nor an extinction authorizes
@@ -428,68 +395,50 @@ pub(in crate::services::discord) fn record_observation_at(
     observation_incomplete: bool,
     observed_at_epoch_ms: u64,
 ) -> Result<ObservationCommit, String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let _lock = delivery_record::lock_record_path(path)?;
-    let mut ledger = read_bootstrapped_ledger_at(path)?;
-    if !ledger.binds_to(incarnation) {
-        return Err("ledger incarnation changed during observation".to_string());
-    }
-    if ledger.cursor_offset != expected_cursor {
-        return Err("ledger cursor changed during observation".to_string());
-    }
-    if next_offset < expected_cursor || next_offset > observed_len {
-        return Err("observation cursor is outside the observed transcript".to_string());
-    }
+    transact_ledger_at(path, || {
+        let mut ledger = read_bootstrapped_ledger_at(path)?;
+        if !ledger.binds_to(incarnation) {
+            return Err("ledger incarnation changed during observation".to_string());
+        }
+        if ledger.cursor_offset != expected_cursor {
+            return Err("ledger cursor changed during observation".to_string());
+        }
+        if next_offset < expected_cursor || next_offset > observed_len {
+            return Err("observation cursor is outside the observed transcript".to_string());
+        }
 
-    let records: Vec<_> = records.into_iter().collect();
-    if records.iter().any(|record| {
-        record.generation_mtime_ns != incarnation.generation_mtime_ns
-            || record.identity != incarnation.identity()
-            || record.start < expected_cursor
-            || record.end < record.start
-            || record.end > observed_len
-    }) {
-        return Err("observation record does not bind to the ledger incarnation".to_string());
-    }
+        let records: Vec<_> = records.into_iter().collect();
+        if records.iter().any(|record| {
+            record.generation_mtime_ns != incarnation.generation_mtime_ns
+                || record.identity != incarnation.identity()
+                || record.start < expected_cursor
+                || record.end < record.start
+                || record.end > observed_len
+        }) {
+            return Err("observation record does not bind to the ledger incarnation".to_string());
+        }
 
-    let before = ledger.counters.total_obligations;
-    let extinctions = ledger.append_obligations(records, observed_at_epoch_ms);
-    ledger.cursor_offset = next_offset;
-    ledger.last_observed_len = observed_len;
-    ledger.counters.ticks = ledger.counters.ticks.saturating_add(1);
-    if observation_incomplete {
-        ledger.counters.incomplete_observations =
-            ledger.counters.incomplete_observations.saturating_add(1);
-    }
-    let obligations_appended = ledger.counters.total_obligations.saturating_sub(before) as usize;
-    let data = serde_json::to_string_pretty(&ledger).map_err(|error| error.to_string())?;
-    runtime_store::atomic_write(path, &data)?;
-    Ok(ObservationCommit {
-        obligations_appended,
-        extinctions,
+        let before = ledger.counters.total_obligations;
+        let extinctions = ledger.append_obligations(records, observed_at_epoch_ms);
+        ledger.cursor_offset = next_offset;
+        ledger.last_observed_len = observed_len;
+        ledger.counters.ticks = ledger.counters.ticks.saturating_add(1);
+        if observation_incomplete {
+            ledger.counters.incomplete_observations =
+                ledger.counters.incomplete_observations.saturating_add(1);
+        }
+        let obligations_appended =
+            ledger.counters.total_obligations.saturating_sub(before) as usize;
+        let commit = ObservationCommit {
+            obligations_appended,
+            extinctions,
+        };
+        Ok((Some(ledger), commit))
     })
-}
-
-/// flock-guarded read-modify-write: retire the current incarnation and
-/// rebootstrap for a new one. Lock is held for the entire read → retire →
-/// write sequence, serializing against concurrent writers.
-pub(in crate::services::discord) fn retire_ledger_at(
-    path: &Path,
-    incarnation: LedgerIncarnation,
-    bootstrap_offset: u64,
-) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let _lock = delivery_record::lock_record_path(path)?;
-    let ledger = read_bootstrapped_ledger_at(path)?;
-    let rebootstrapped = ledger.retire_and_rebootstrap(incarnation, bootstrap_offset);
-    let data = serde_json::to_string_pretty(&rebootstrapped).map_err(|error| error.to_string())?;
-    runtime_store::atomic_write(path, &data)
 }
 
 #[cfg(test)]
 #[path = "ledger_tests.rs"]
 mod tests;
+#[cfg(test)]
+pub(in crate::services::discord) use tests::write_ledger_at;
