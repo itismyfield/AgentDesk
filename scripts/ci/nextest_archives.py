@@ -2,14 +2,16 @@
 
 The root package and its member crates stay in one Cargo call, as before. Each upper test package
 (`crates/adk-upper-*`) is archived by a Cargo call of its own: its dev-dependency on the root's
-test-support feature then never unifies into the root lib-test build, and the runner-memory sampler
-sees one package's rustc per phase.
+test-support feature then never unifies into the root lib-test build. The memory sampler records
+one phase per archive when requested.
 
   archive     build and list every archive; write the merged list, the archive arguments for `plan`
               and one evidence row per Cargo call
   run-worker  run one worker config against every archive its plan names; one exit code, one JUnit
+  cold-evidence  join a cold build's archive rows with each archive's runner-memory peak (#8588)
 """
 
+import datetime
 import json
 import os
 from pathlib import Path
@@ -22,6 +24,8 @@ import xml.etree.ElementTree as ET
 ROOT_STEM = "lib-tests"
 UPPER_MANIFESTS = "crates/adk-upper-*/Cargo.toml"
 JUNIT_COUNTS = ("tests", "failures", "errors", "skipped")
+COLD_ENV = "ADK_CI_COLD_BUILD"
+HWM_LIMIT_BYTES = 10 * 1024 ** 3
 
 
 def archive_groups(root):
@@ -39,6 +43,27 @@ def plan_archives(identity):
 def _memory_phase(phase):
     if phase:
         subprocess.run(["bash", "scripts/ci/runner-memory.sh", "begin", phase], check=False)
+
+
+def build_context():
+    """Runner, jobs, profile and compiler-cache bypass the archive Cargo calls inherit."""
+    env = os.environ
+    target = Path(env.get("CARGO_TARGET_DIR") or Path.cwd() / "target")
+    return {"cold": env.get(COLD_ENV) == "1", "runner_environment": env.get("RUNNER_ENVIRONMENT"),
+            "runner_name": env.get("RUNNER_NAME"), "jobs": env.get("CARGO_BUILD_JOBS"),
+            "profile": {key: env.get(key) for key in ("CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG")},
+            "target_dir": str(target), "target_dir_isolated": bool(env.get("CARGO_TARGET_DIR")),
+            "target_dir_empty": not target.is_dir() or not any(target.iterdir()),
+            "rustc_wrapper": env.get("RUSTC_WRAPPER", ""),
+            "rustc_workspace_wrapper": env.get("RUSTC_WORKSPACE_WRAPPER", "")}
+
+
+def cold_bypass_errors(context):
+    """Why a cold measurement could reuse earlier compilation; empty when it cannot."""
+    checks = {"target_dir_not_isolated": context["target_dir_isolated"], "target_dir_not_empty": context["target_dir_empty"],
+              "rustc_wrapper_set": not context["rustc_wrapper"],
+              "rustc_workspace_wrapper_set": not context["rustc_workspace_wrapper"]}
+    return [error for error, passed in checks.items() if not passed]
 
 
 def merge_list(ci, merged, listing):
@@ -62,14 +87,31 @@ def cmd_archive(ci, args):
     if os.environ.get("RUNNER_ENVIRONMENT") == "self-hosted":
         list_env["ADK_CARGO_SLOT_HELD"] = "1"
     merged, evidence, archive_args, code = None, [], [], 0
+    context = build_context()
+    errors = cold_bypass_errors(context) if context["cold"] else []
+    if errors:
+        # A warm cache would understate the peak; record the refusal instead of a measurement.
+        evidence.append({"sha": sha, "archive": None, "build": context, "errors": errors, "exit_code": 2})
+        (out / "archives.json").write_text(json.dumps(evidence, indent=1, sort_keys=True) + "\n")
+        return 2
     for stem, selection in archive_groups(root):
         archive = out / f"{stem}.tar.zst"
         argv = ["cargo", "nextest", "archive", "--lib", *selection, "--archive-file", str(archive)]
         _memory_phase(args.memory_phase and f"{args.memory_phase} / {stem}")
-        started = time.monotonic()
-        code = subprocess.run(argv).returncode
-        row = {"sha": sha, "archive": archive.name, "cargo_args": argv[1:], "exit_code": code,
-               "elapsed_seconds": round(time.monotonic() - started, 1)}
+        started, started_at = time.monotonic(), _now()
+        cargo_session = None
+        if context["cold"]:
+            with subprocess.Popen(argv, start_new_session=True) as cargo:
+                cargo_session = cargo.pid
+                code = cargo.wait()
+        else:
+            code = subprocess.run(argv).returncode
+        # The window lets cold-evidence drop the phase's pre-build `begin` sample.
+        row = {"sha": sha, "archive": archive.name, "build": context, "cargo_args": argv[1:], "exit_code": code,
+               "elapsed_seconds": round(time.monotonic() - started, 1), "build_started_at": started_at,
+               "build_finished_at": _now()}
+        if cargo_session is not None:
+            row["cargo_session"] = cargo_session
         evidence.append(row)
         if code:
             break
@@ -153,6 +195,75 @@ def cmd_run_worker(ci, args):
     return code
 
 
+def _now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def _within(timestamp, started, finished):
+    """A sample taken while the archive Cargo call ran; the sampler and archive share the UTC format."""
+    try:
+        moment = datetime.datetime.fromisoformat(timestamp)
+        return datetime.datetime.fromisoformat(started) < moment <= datetime.datetime.fromisoformat(finished)
+    except (TypeError, ValueError):
+        return False
+
+
+def _gib(value):
+    return "unavailable" if value is None else f"{value / 1073741824:.2f} GiB"
+
+
+def cmd_cold_evidence(ci, args):
+    """One verdict per run: every archive built, and each archive phase has a sampled process HWM."""
+    archives_path, samples_path = Path(args.archives), Path(args.samples)
+    rows = json.loads(archives_path.read_text()) if archives_path.is_file() else []
+    samples = []
+    for line in samples_path.read_text().splitlines() if samples_path.is_file() else []:
+        try:
+            samples.append(json.loads(line))
+        except ValueError:
+            continue  # the sampler may be writing its idle-phase line
+    failures = [error for row in rows for error in row.get("errors", [])]
+    built = {row.get("archive"): row for row in rows}
+    archives = []
+    for stem, _ in archive_groups(Path.cwd()):
+        row = built.get(f"{stem}.tar.zst")
+        phase = f"{args.memory_phase} / {stem}"
+        window = [sample for sample in samples if row and sample.get("phase") == phase
+                  and _within(sample.get("timestamp"), row.get("build_started_at"), row.get("build_finished_at"))]
+        cargo_session = row and row.get("cargo_session")
+        compiled = cargo_session is not None and any(cargo_session in (sample.get("rustc_sessions") or ()) for sample in window)
+        peak = max((s for s in window if s.get("largest_hwm_bytes") is not None),
+                   key=lambda s: s["largest_hwm_bytes"], default={}) if compiled else {}
+        hwm, process = peak.get("largest_hwm_bytes"), peak.get("largest_hwm_process")
+        if row is None:
+            failures.append(f"archive_evidence_missing:{stem}")
+        elif row["exit_code"]:
+            failures.append(f"build_failed:{stem}")
+        elif not window:
+            failures.append(f"build_samples_missing:{stem}")
+        elif not compiled:
+            failures.append(f"compiler_unobserved:{stem}")
+        elif hwm is None:
+            failures.append(f"hwm_evidence_missing:{stem}")
+        archives.append({"archive": stem, "exit_code": row and row["exit_code"], "build_samples": len(window),
+                         "hwm_bytes": hwm, "hwm_process": process,
+                         "under_limit": None if hwm is None else hwm < HWM_LIMIT_BYTES})
+    first = rows[0] if rows else {}
+    verdict = {"status": "failed" if failures else "measured", "failures": failures, "sha": first.get("sha"),
+               "build": first.get("build"), "limit_bytes": HWM_LIMIT_BYTES, "archives": archives}
+    output = Path(args.output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(verdict, indent=1, sort_keys=True) + "\n")
+    lines = [f"### Cold lib-test build: {verdict['status']}", ""] + [
+        f"- {a['archive']}: largest process HWM {_gib(a['hwm_bytes'])}" for a in archives
+    ] + [f"- failure: {failure}" for failure in failures]
+    print("\n".join(lines), flush=True)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            summary.write("\n".join(lines) + "\n")
+    return 1 if failures else 0
+
+
 def register(sub):
     archive = sub.add_parser("archive")
     archive.add_argument("--output", required=True, help="directory for the archives, universe.json and archive-args")
@@ -165,4 +276,9 @@ def register(sub):
     run.add_argument("--record", required=True)
     run.add_argument("--extract-to", required=True)
     run.add_argument("--workspace-remap", default=os.environ.get("GITHUB_WORKSPACE", "."))
-    return {"archive": cmd_archive, "run-worker": cmd_run_worker}
+    cold = sub.add_parser("cold-evidence")
+    cold.add_argument("--archives", required=True, help="archives.json written by archive")
+    cold.add_argument("--samples", required=True, help="runner-memory samples.jsonl")
+    cold.add_argument("--memory-phase", required=True, help="the --memory-phase archive split per Cargo call")
+    cold.add_argument("--output", required=True)
+    return {"archive": cmd_archive, "run-worker": cmd_run_worker, "cold-evidence": cmd_cold_evidence}
