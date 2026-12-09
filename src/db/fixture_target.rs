@@ -153,8 +153,12 @@ pub(super) fn parse_fixture_url(
 }
 
 /// `hostaddr` (URL or ambient `PGHOSTADDR`) is dialed instead of `host` and has no getter.
+/// Role and host are replaced: `to_url_lossy` writes them unescaped and panics on `:`, `/` or `@`.
 fn dials_hostaddr(options: &PgConnectOptions) -> bool {
     options
+        .clone()
+        .username("role")
+        .host("host")
         .to_url_lossy()
         .query_pairs()
         .any(|(key, _)| key == "hostaddr")
