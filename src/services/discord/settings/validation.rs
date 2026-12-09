@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::channel_roles::RegisteredChannelBinding;
+pub use crate::services::channel_roles::list_registered_channel_bindings;
 use crate::services::provider::ProviderRuntimeExt;
 
 pub fn channel_supports_provider(
@@ -192,22 +192,6 @@ pub fn resolve_dispatch_profile(
     channel_name: Option<&str>,
 ) -> Option<super::super::DispatchProfile> {
     agentdesk_config::resolve_dispatch_profile(channel_id, channel_name)
-}
-
-pub fn list_registered_channel_bindings() -> Vec<RegisteredChannelBinding> {
-    let mut merged = std::collections::BTreeMap::<u64, RegisteredChannelBinding>::new();
-
-    if org_schema::org_schema_exists() {
-        for binding in org_schema::list_registered_channel_bindings() {
-            merged.insert(binding.channel_id, binding);
-        }
-    }
-
-    for binding in agentdesk_config::list_registered_channel_bindings() {
-        merged.insert(binding.channel_id, binding);
-    }
-
-    merged.into_values().collect()
 }
 
 use crate::services::channel_roles::resolve_workspace;

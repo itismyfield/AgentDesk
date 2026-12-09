@@ -536,13 +536,6 @@ fn render_cards_table(cards: &[Value]) -> String {
     lines.join("\n")
 }
 
-fn queue_status_count(entries: &[Value], status: &str) -> usize {
-    entries
-        .iter()
-        .filter(|entry| entry.get("status").and_then(Value::as_str) == Some(status))
-        .count()
-}
-
 fn format_queue_entry_ref(entry: &Value) -> String {
     let entry_id = entry.get("id").and_then(Value::as_str).unwrap_or("-");
     let card_id = entry
@@ -573,11 +566,11 @@ fn format_queue_attention_entries(entries: &[Value], status: &str) -> Option<Str
 }
 
 fn render_auto_queue_status_lines(queue_summary: &str, entries: &[Value]) -> Vec<String> {
-    let pending = queue_status_count(entries, "pending");
-    let dispatched = queue_status_count(entries, "dispatched");
-    let done = queue_status_count(entries, "done");
-    let skipped = queue_status_count(entries, "skipped");
-    let failed = queue_status_count(entries, "failed");
+    let pending = super::json_output::count_status(entries, "pending");
+    let dispatched = super::json_output::count_status(entries, "dispatched");
+    let done = super::json_output::count_status(entries, "done");
+    let skipped = super::json_output::count_status(entries, "skipped");
+    let failed = super::json_output::count_status(entries, "failed");
     let mut lines = vec![format!(
         "  Auto-Queue: {queue_summary} | total={} pending={pending} dispatched={dispatched} done={done} failed={failed} skipped={skipped}",
         entries.len(),

@@ -10,6 +10,7 @@ Pair == Scenario = "pair"
 Background == Scenario = "background"
 Race == Scenario = "physical-race"
 Restarting == Scenario = "restart"
+RowlessReadyPane == Scenario = "rowless-ready-pane"
 InitialActual == IF Scenario = "missing" THEN "idle" ELSE IF Pair THEN "tool" ELSE IF Background THEN "idle" ELSE IF Scenario = "submitted" THEN "submitted" ELSE "generation"
 Normalize(a) == IF a \in {"tool", "generation", "submitted"} THEN "busy" ELSE "idle"
 Initial == [mode |-> Mode, actual |-> InitialActual, transcript |-> Normalize(InitialActual),
@@ -23,7 +24,7 @@ Initial == [mode |-> Mode, actual |-> InitialActual, transcript |-> Normalize(In
             oldHook |-> FALSE, restarted |-> FALSE, watcher |-> FALSE,
             stopRead |-> FALSE, stopAllowed |-> FALSE, stopActual |-> "idle", stopEpoch |-> 0, stopProof |-> "unknown", esc |-> FALSE,
             stopSent |-> FALSE, badEvidence |-> FALSE, badPhysical |-> FALSE,
-            cleaned |-> FALSE, badKill |-> FALSE]
+            cleaned |-> FALSE, badKill |-> FALSE, idleRepair |-> "unchecked"]
 vars == <<r>>
 Init == r = Initial
 
@@ -138,6 +139,12 @@ IdleCleanup ==
     /\ r' = [r EXCEPT !.cleaned = TRUE,
                      !.badKill = @ \/ (r.actual # "idle" \/ r.actualBg)]
 
+\* The row lookup yields no structured evidence, and the screen looks Ready.
+\* This action models readiness approval, before any guarded clear or teardown.
+RowlessIdleRepair ==
+    /\ RowlessReadyPane /\ r.idleRepair = "unchecked"
+    /\ r' = [r EXCEPT !.idleRepair = IF Mode = "rowless-pane-fallback" THEN "approved" ELSE "deferred"]
+
 GenerationFinishes ==
     /\ Scenario = "finish" /\ r.actual = "generation"
     /\ r' = [r EXCEPT !.actual = "idle", !.terminalPending = TRUE]
@@ -145,20 +152,25 @@ TerminalArrives ==
     /\ r.terminalPending
     /\ r' = [r EXCEPT !.transcript = "idle", !.terminalPending = FALSE]
 
-Next == UserPromptSubmit \/ LoseSubmit \/ PreToolUse \/ LosePreToolUse \/
+ActivityNext == UserPromptSubmit \/ LoseSubmit \/ PreToolUse \/ LosePreToolUse \/
         ToolFinishes \/ PostToolUse \/ LosePostToolUse \/ ObserveActivity \/
         StopHook \/ Timeout \/ ProgressArrival \/ ProbeChildPresence \/ ObserveExactChildTerminal \/ BackgroundFinishes \/ SubagentStop \/
         OldIncarnationHook \/ Restart \/ WatcherReacquire \/ StopRead \/
         ProviderFinishesBetweenReadAndSend \/ StopSend \/ IdleCleanup \/ GenerationFinishes \/ TerminalArrives
-Fairness == WF_vars(ObserveActivity) /\ WF_vars(ObserveExactChildTerminal) /\ WF_vars(ProbeChildPresence) /\
+Next == IF RowlessReadyPane
+        THEN RowlessIdleRepair \/ (r.idleRepair # "unchecked" /\ UNCHANGED r)
+        ELSE ActivityNext
+ActivityFairness == WF_vars(ObserveActivity) /\ WF_vars(ObserveExactChildTerminal) /\ WF_vars(ProbeChildPresence) /\
             WF_vars(Timeout) /\ WF_vars(ProgressArrival) /\ WF_vars(WatcherReacquire) /\
             WF_vars(ToolFinishes) /\ WF_vars(BackgroundFinishes) /\
             WF_vars(GenerationFinishes) /\ WF_vars(TerminalArrives) /\ WF_vars(Restart) /\ WF_vars(StopRead) /\ WF_vars(StopSend) /\ WF_vars(IdleCleanup)
+Fairness == IF RowlessReadyPane THEN WF_vars(RowlessIdleRepair) ELSE ActivityFairness
 Spec == Init /\ [][Next]_vars /\ Fairness
 TypeOK == r.actual \in {"idle", "submitted", "generation", "tool"} /\
           r.transcript \in {"idle", "busy"} /\ r.observed \in {"unknown", "idle", "busy"} /\
           r.epoch \in 1..2 /\ r.checkedEpoch \in 0..2 /\
-          r.bg \in {"unknown", "pending", "none"}
+          r.bg \in {"unknown", "pending", "none"} /\
+          r.idleRepair \in {"unchecked", "approved", "deferred"}
 NoEscWithoutCurrentEvidence == ~r.badEvidence
 NeverEscape == ~r.esc
 SubagentStopClosesChild == r.subStopped => r.bg = "none"
@@ -173,4 +185,6 @@ EventuallyReacquires == (~Pair /\ ~Background /\ ~Race) => <>(r.watcher)
 BackgroundEventuallySettles == Background => <>[](r.bg = "none")
 MissingEventuallyCleanup == (Scenario = "missing") => <>(r.cleaned)
 NoPresentIdleCleanup == (Proposed /\ Mode # "live-kill" /\ r.presence = "present") => ~r.cleaned
+NoRowlessPaneApproval == RowlessReadyPane => r.idleRepair # "approved"
+EventuallyDeferRowlessRepair == RowlessReadyPane => <>(r.idleRepair = "deferred")
 =============================================================================

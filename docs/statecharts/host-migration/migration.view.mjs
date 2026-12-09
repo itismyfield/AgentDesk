@@ -1,11 +1,19 @@
 // Reader's words for HostMigration.tla: one Claude channel moving tmux -> Herdr and back, keeping
 // its session. "Old tmux Claude" is the tmux Claude the channel ran before the move.
-export const title = "Claude channel moving between tmux and Herdr with the same session, issue 7503";
+export const title = "Claude host migration and mirror boot approval";
 
 const where = (v) => (v.mapping === "herdr" ? "set to Herdr" : "set to tmux");
 const tmux = (v) => (v.tmuxP === "run" ? ", old tmux Claude still runs" : "");
 
 export const state = (v) => {
+  if (typeof v.mirror === "object") {
+    return {
+      pending: "Candidate mapping and an existing Herdr row",
+      approved: "Mapping saved and applied",
+      refused: "Approval refused, previous mapping applied",
+      observed: "Previous mapping shown, approval pending",
+    }[v.mirror.stage];
+  }
   const blocked = v.pending > 0 && !v.named && v.mapping === "tmux" ? ", input waits, channel has no name" : "";
   switch (v.row) {
     case "Legacy":
@@ -28,6 +36,7 @@ export const state = (v) => {
 };
 
 export const group = (v) => {
+  if (typeof v.mirror === "object") return v.mirror.stage === "approved" ? "Herdr" : "Moving";
   if (v.row === "Legacy" || (v.row === "Retired" && v.marker === "tmux" && !v.listed)) return "Tmux";
   if (v.row === "Pending" || v.row === "Bound") return v.herdrP === "run" ? "Herdr" : "Moving";
   return "Moving";
@@ -50,6 +59,10 @@ const labels = {
   TmuxLaunch: "tmux launches with --resume of the same session",
   TmuxServes: "tmux answers the message",
   Done: null,
+  ApproveMirror: "the mirror boots [same bound execution, no hold]",
+  RefuseMirror: "the mirror boots [a row or hold blocks approval]",
+  ObserveMirror: "CLI or doctor reads the current approval",
+  MirrorDone: null,
 };
 
 export const step = (action) => (action in labels ? labels[action] : action);

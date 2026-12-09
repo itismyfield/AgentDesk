@@ -74,8 +74,8 @@ Code replay (line numbers are at the base above):
    (`inflight/removal/boot_reaper.rs:144-162`). The model starts with that retained row.
 2. `platform/tmux.rs:109-121` used to classify tmux's socket ENOENT text as ProbeFailed.
    `session_inventory.rs:340-356` already checks the reported namespace path and lstat.
-3. `recovery_engine/tmux_probe.rs:103-107` maps ProbeFailed to Defer;
-   `restore_inflight.rs:1558-1560` continues without retiring the row.
+3. For a host-aware turn, `restart_execution_alive` in `src/services/discord/recovery_engine.rs` returns no observation on ProbeFailed;
+   `restore_inflight_states` continues without retiring the row.
 4. `runtime_bootstrap/recovery_flush.rs:128` opens intake after the restore passes.
     `create_new_under_lock` in `inflight/save_store.rs` refuses a new turn while the old row still exists.
 5. With confirmed Missing, the existing `restore_inflight.rs:1563-1625` missing-session

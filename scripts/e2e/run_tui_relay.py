@@ -5165,8 +5165,8 @@ def run_assertion(
             return surface_assertions.run(spec, record=record, run_id=run_id, read_api=_read_api_json, window=window)
         except surface_assertions.Unevaluable as error:
             raise HarnessEvidenceError(str(error)) from error
-    if "provider_session_changed" in spec:
-        clear_fresh_session.assert_changed(spec["provider_session_changed"], record=record)
+    if clear_fresh_session.owns_assertion(spec):
+        clear_fresh_session.run_assertion(spec, record=record)
     elif "message_count_between_markers" in spec:
         params = spec["message_count_between_markers"]
         assertions.message_count_between_markers(

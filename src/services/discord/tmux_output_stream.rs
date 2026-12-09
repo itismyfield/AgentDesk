@@ -101,7 +101,7 @@ impl WatcherToolState {
             return;
         }
         *recorded = true;
-        push_transcript_event(
+        SessionTranscriptEvent::append(
             &mut self.transcript_events,
             SessionTranscriptEvent {
                 summary: Some(diagnostic.summary().to_string()),
@@ -370,7 +370,7 @@ fn scan_watcher_lines_for_turn(
                                             }
                                             full_response.push_str(text);
                                             outcome.assistant_text_seen = true;
-                                            push_transcript_event(
+                                            SessionTranscriptEvent::append(
                                                 &mut tool_state.transcript_events,
                                                 SessionTranscriptEvent {
                                                     content: text.to_string(),
@@ -387,7 +387,7 @@ fn scan_watcher_lines_for_turn(
                                         tool_state.record_tool_use(&val, block);
                                     } else if block_type == Some("thinking") {
                                         tool_state.mark_thinking();
-                                        push_transcript_event(
+                                        SessionTranscriptEvent::append(
                                             &mut tool_state.transcript_events,
                                             redacted_thinking_transcript_event(),
                                         );
@@ -429,7 +429,7 @@ fn scan_watcher_lines_for_turn(
                     if tool_state.in_thinking {
                         tool_state.in_thinking = false;
                         tool_state.mark_thinking();
-                        push_transcript_event(
+                        SessionTranscriptEvent::append(
                             &mut tool_state.transcript_events,
                             redacted_thinking_transcript_event(),
                         );
@@ -452,7 +452,7 @@ fn scan_watcher_lines_for_turn(
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
                     let result_str = extract_result_error_text(&val);
-                    push_transcript_event(
+                    SessionTranscriptEvent::append(
                         &mut tool_state.transcript_events,
                         SessionTranscriptEvent {
                             summary: Some(if result_str.trim().is_empty() {

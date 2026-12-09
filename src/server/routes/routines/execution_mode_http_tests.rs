@@ -551,6 +551,228 @@ async fn conditional_routine_check_drives_actions_with_bounded_output_and_time_p
     db.drop().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn conditional_routine_quiet_until_pg() {
+    check_window_settlement(false).await;
+    check_window_settlement(true).await;
+}
+
+#[cfg(unix)]
+async fn check_window_settlement(empty_response: bool) {
+    use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
+    use crate::services::discord::{health, runtime_store};
+    use crate::services::routines::agent_executor::{
+        owner_hook_tests::{OWNER, ReservedStart, STARTS},
+        test_access::bind_observer,
+    };
+    use crate::services::routines::{CHECK_NOW, poll_agent_turns};
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    use poise::serenity_prelude::ChannelId;
+    use std::{cell::RefCell, os::unix::fs::PermissionsExt};
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let generation = runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "5").unwrap();
+    health::runtime_registry::install_owner_actor();
+    let channel = ChannelId::new(78595002 + u64::from(empty_response));
+    let owner = ChannelMailboxRegistry::default().handle(channel);
+    owner
+        .v2_adopt(
+            runtime_store::discord_pending_queue_root()
+                .unwrap()
+                .join("quiet-owner.json"),
+            "conditional-quiet".into(),
+        )
+        .await
+        .unwrap();
+
+    let check = root.path().join("check.sh");
+    std::fs::write(
+        &check,
+        "#!/bin/sh\nprintf 'check\\n' >> calls\nprintf alert-A\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&check, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let calls =
+        || std::fs::read_to_string(root.path().join("calls")).map_or(0, |log| log.lines().count());
+    std::fs::write(root.path().join("quiet.js"), r#"
+        agentdesk.routines.register({
+            name: "quiet", metadata: {check: {entrypoint: "check.sh",
+                window: {days: ["Mon", "Tue"], start: "09:00", end: "17:00"},
+                oncePerWindow: true}},
+            tick(ctx) {
+                if (ctx.trigger?.exitCode !== 0) throw new Error("check failed");
+                const seen = ctx.trigger.stdout;
+                if (seen === ctx.checkpoint?.seen) return {action: "skip", reason: "same_detection"};
+                return {action: "agent", prompt: seen, checkpoint: {seen}};
+            }
+        });
+    "#).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query("INSERT INTO agents(id, name, provider, discord_channel_cc) VALUES ('quiet-agent', 'Quiet', 'claude', $1)")
+        .bind(channel.to_string()).execute(&pool).await.unwrap();
+    let state = || conditional_state(pool.clone(), root.path());
+    let executor = super::helpers::routine_agent_executor(&state()).unwrap();
+    let store = super::helpers::routine_store(&state()).unwrap();
+    let app = conditional_router(state());
+    let peer = "100.64.0.1:1";
+    let (status, _, created) = conditional_request(
+        &app, "POST", "/api/routines", peer,
+        r#"{"script_ref":"quiet.js","agent_id":"quiet-agent","execution_strategy":"persistent","schedule":"@every 3600s","next_due_at":"2000-01-01T00:00:00Z"}"#,
+    ).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let path = format!(
+        "/api/routines/{}",
+        created["routine"]["id"].as_str().unwrap()
+    );
+    let manual = format!("{path}/run-now");
+    let monday = "2025-01-06T00:00:00Z";
+    let run_now = |now: &str| {
+        CHECK_NOW.scope(
+            now.parse().unwrap(),
+            conditional_request(&app, "POST", &manual, peer, ""),
+        )
+    };
+    let loader = RoutineScriptLoader::new().unwrap();
+    loader.load_dir(root.path()).unwrap();
+    let roots = [root.path().into()];
+    let runs = CHECK_NOW
+        .scope(
+            "2025-01-05T00:00:00Z".parse().unwrap(),
+            run_due_tick(&store, &loader, &roots, None, None, 1, false),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        calls(),
+        0,
+        "Sunday in KST must never start the check process"
+    );
+    assert_eq!(runs[0].status, "skipped");
+
+    let turn = health::reserve_headless_agent_turn(channel)
+        .turn_id()
+        .to_string();
+    let (status, _, fired) = OWNER
+        .scope(
+            owner.clone(),
+            STARTS.scope(
+                RefCell::new(
+                    [Some(ReservedStart {
+                        turn_id: turn.clone(),
+                        channel: channel.get(),
+                    })]
+                    .into(),
+                ),
+                run_now(monday),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{fired}");
+    assert_eq!(fired["outcome"]["action"], "agent");
+    assert_eq!(fired["outcome"]["status"], "running");
+    assert_eq!(calls(), 1);
+    let running = store.list_running_agent_runs(10).await.unwrap();
+    assert_eq!(running.len(), 1);
+    assert_eq!(running[0].turn_id.as_deref(), Some(turn.as_str()));
+    owner.v2_arm_head_for_tests("quiet-attempt").await.unwrap();
+    assert!(
+        bind_observer(&store, &running[0], &owner, "quiet-attempt", None)
+            .await
+            .unwrap()
+    );
+    if empty_response {
+        sqlx::query(
+            "INSERT INTO agent_quality_event (source_event_id, correlation_id, event_type, payload)
+                     VALUES ($1, $1, 'turn_error', $2)",
+        )
+        .bind(&turn)
+        .bind(json!({"details": {"outcome": "empty_response"}}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    } else {
+        assert!(
+            persist_turn_db(
+                Some(&pool),
+                PersistSessionTranscript {
+                    turn_id: &turn,
+                    session_key: None,
+                    channel_id: None,
+                    agent_id: Some("quiet-agent"),
+                    provider: Some("claude"),
+                    dispatch_id: None,
+                    user_message: "alert-A",
+                    assistant_message: "Alert handled",
+                    events: &[],
+                    duration_ms: None,
+                    turn_started_at_millis: None,
+                }
+            )
+            .await
+            .unwrap()
+        );
+    }
+    let settled = OWNER
+        .scope(owner, poll_agent_turns(&store, &executor, 10, false))
+        .await
+        .unwrap();
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].status, "succeeded");
+
+    let (status, _, quiet) = run_now("2025-01-06T07:59:59Z").await;
+    assert_eq!(status, StatusCode::OK, "{quiet}");
+    let (same_window_reason, same_window_calls, saved_end) = if empty_response {
+        ("same_detection", 2, Value::Null)
+    } else {
+        ("quiet_until", 1, json!("2025-01-06T08:00:00Z"))
+    };
+    assert_eq!(
+        quiet["outcome"]["result_json"]["reason"],
+        same_window_reason
+    );
+    assert_eq!(calls(), same_window_calls);
+
+    let reopened = conditional_router(state());
+    let (_, _, reloaded) = conditional_request(&reopened, "GET", &path, peer, "").await;
+    let checkpoint = &reloaded["routine"]["checkpoint"];
+    assert_eq!(checkpoint["seen"], "alert-A");
+    assert_eq!(checkpoint["$adk"]["quiet_until"], saved_end);
+    let after_reload = same_window_calls + usize::from(empty_response);
+    for (now, reason, count) in [
+        ("2025-01-06T07:59:59Z", same_window_reason, after_reload),
+        ("2025-01-06T08:00:00Z", "check_window_closed", after_reload),
+        ("2025-01-07T00:00:00Z", "same_detection", after_reload + 1),
+    ] {
+        let (status, _, result) = CHECK_NOW
+            .scope(
+                now.parse().unwrap(),
+                conditional_request(&reopened, "POST", &manual, peer, ""),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["outcome"]["result_json"]["reason"], reason);
+        assert_eq!(calls(), count, "{now}");
+    }
+    let (_, _, history) =
+        conditional_request(&reopened, "GET", &format!("{path}/runs"), peer, "").await;
+    assert_eq!(
+        history["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|run| run["turn_id"].is_string())
+            .count(),
+        1
+    );
+
+    pool.close().await;
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_available_pg() {
     use crate::services::discord::{health, runtime_store};

@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::discord::DiscordSession;
+use crate::services::discord::inflight::{InflightTurnState, save_inflight_state_create_new};
 use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::ChannelId;
 
@@ -81,4 +82,60 @@ async fn status_uses_the_bound_runtime_session_and_transcript() {
     );
     assert!(text.contains("transcript: `있음`"), "{text}");
     assert!(text.contains(&transcript.display().to_string()));
+}
+
+#[tokio::test]
+async fn inflight_report_truncates_session_id_at_utf8_boundary() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let provider = ProviderKind::Claude;
+
+    for (channel_id, session_id, expected_id) in [
+        (
+            648_505,
+            "12345678901234567890한글",
+            "12345678901234567890한...",
+        ),
+        (
+            648_506,
+            "123456789012345678901234",
+            "123456789012345678901234",
+        ),
+        (
+            648_507,
+            "1234567890123456789012345",
+            "123456789012345678901234...",
+        ),
+    ] {
+        let state = InflightTurnState::new(
+            provider.clone(),
+            channel_id,
+            Some("session-id-test".into()),
+            1,
+            2,
+            3,
+            "saved prompt".into(),
+            Some(session_id.into()),
+            None,
+            None,
+            None,
+            42,
+        );
+        save_inflight_state_create_new(&state).expect("save inflight turn");
+
+        let text = build_inflight_report(&shared, &provider, ChannelId::new(channel_id)).await;
+        for line in [
+            "- this channel: `saved`",
+            "- offset: `42`",
+            &format!("- session_id: `{expected_id}`"),
+            "- placeholder_msg: `3`",
+            "- user_text: `saved prompt`",
+        ] {
+            assert!(text.lines().any(|actual| actual == line), "{text}");
+        }
+        assert!(
+            text.contains(&format!("- `session-id-test` (`{channel_id}`)")),
+            "{text}"
+        );
+    }
 }

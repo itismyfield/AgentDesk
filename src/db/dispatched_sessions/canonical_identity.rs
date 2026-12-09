@@ -417,7 +417,7 @@ pub async fn resolve_session_row_pg(
     .await
 }
 
-async fn read_resolved_row<'e>(
+pub(super) async fn read_resolved_row<'e>(
     executor: impl sqlx::Executor<'e, Database = Postgres>,
     session_key: Option<&str>,
     provider: Option<&str>,

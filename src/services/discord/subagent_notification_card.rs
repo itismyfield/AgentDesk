@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use super::super::tui_task_card::{
     strip_terminal_controls, truncate_chars_ascii as truncate_chars,
 };
+use super::starts_with_xmlish_tag;
 
 const PREVIEW_CHARS: usize = 900;
 const PREVIEW_LINES: usize = 8;
@@ -261,16 +262,6 @@ fn strip_leading_user_author_prefix(text: &str) -> Option<String> {
     let tail = rest[close + 1..].trim_start();
     let tail = super::strip_leading_tui_response_chrome(tail);
     starts_with_xmlish_tag(&tail, "subagent_notification").then_some(tail)
-}
-
-fn starts_with_xmlish_tag(text: &str, tag: &str) -> bool {
-    let Some(rest) = text.strip_prefix('<') else {
-        return false;
-    };
-    let Some(rest) = rest.strip_prefix(tag) else {
-        return false;
-    };
-    rest.starts_with('>') || rest.chars().next().is_some_and(char::is_whitespace)
 }
 
 fn format_report(
