@@ -559,9 +559,8 @@ mod tests {
         assert_eq!(settled(&path), Some(b));
     }
 
-    /// After a settled stop a pane with no composer box to read (absent, garbled, or only leftover
-    /// confirm text) holds no input, live or on a held input's recheck; a read person's draft under
-    /// a stash marker stays held with no key sent.
+    /// After a settled stop a screen with no composer box (absent, garbled, leftover confirm text)
+    /// holds no input, live or on recheck; a read draft under a stash marker stays held, keyless.
     #[test]
     fn an_unread_pane_after_a_settled_stop_never_holds_the_next_input() {
         use crate::services::claude_tui::busy_inject::Screen;
