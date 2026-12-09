@@ -2436,6 +2436,8 @@ tui-o-writer/WriterAdoptionD07.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionD07Before.cfg	WriterAdoption	D07NoTuiBridgeWrites	-
 tui-o-writer/WriterAdoptionD07Reviewed.cfg	WriterAdoption	D07StatusAtBoundAnchor	-
 tui-o-writer/WriterAdoptionExemptAll.cfg	WriterAdoption	OtherCustodyBlocks	-
+tui-o-writer/WriterAdoptionFooterAfter.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAdoptionFooterBefore.cfg	WriterAdoption	NoLegacyBodyOnTui	-
 tui-o-writer/WriterAdoptionGateOnly.cfg	WriterAdoption	HeldBodyNotSkipped,RowClearedHasEvidence	HeldTurnAnswered,AdoptionSettles
 tui-o-writer/WriterAdoptionHeadlessMut.cfg	WriterAdoption	HeadlessKept	-
 tui-o-writer/WriterAdoptionMain.cfg	WriterAdoption	NoLegacyBodyOnTui,UnadoptedNotOwned,RowClearedHasEvidence,NoEarlyDispatch	AdoptionSettles

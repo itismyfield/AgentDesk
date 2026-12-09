@@ -241,7 +241,11 @@ Spec == Init /\ [][Next]_<<vars, agy>>
         /\ WF_vars(FreshAdopt) /\ WF_vars(WarmAdoptF) /\ WF_vars(OPost)
         /\ WF_vars(OtherTurnEnds) /\ WF_vars(HeadlessTerminal)
 
-NoLegacyBodyOnTui == lp = 0
+FooterTuiBody == agy.binding = "tui" /\ agy.provider \in {"claude", "codex"} /\ agy.body
+
+NoLegacyBodyOnTui ==
+    /\ lp = 0
+    /\ (Fix \in {"footerBefore", "footerAfter"} => (FooterTuiBody => agy.patch = "none"))
 AnswerAtMostOnce == op + lp <= 1
 UnadoptedNotOwned == store = "none" => Answer # "owned"
 RowClearedHasEvidence == rowCleared => Evidence
@@ -1028,6 +1032,41 @@ SwitchPreserve ==
 SwitchStoresPreservedAndBootCompletes ==
     /\ [][SwitchPreserve]_agy
     /\ (agy.boot = "starting") ~> (agy.boot = "running")
+
+\* W04 plans an edit against the registered target, including when a successor replaces it.
+FooterInit ==
+    /\ LegacyIdle /\ QuietLate
+    /\ agy = [phase |-> "empty", provider |-> "none", binding |-> "unknown",
+               body |-> FALSE, entry |-> "none", request |-> "none", patch |-> "none"]
+
+FooterRegister ==
+    /\ UNCHANGED <<vars, lateVars>> /\ agy.phase = "empty"
+    /\ \E provider \in {"claude", "codex", "other"}, binding \in {"tui", "nonTui", "unknown"},
+          body \in BOOLEAN :
+        agy' = [agy EXCEPT !.phase = "registered", !.provider = provider,
+                           !.binding = binding, !.body = body]
+
+FooterRequest ==
+    /\ UNCHANGED <<vars, lateVars>> /\ agy.phase = "registered"
+    /\ \E entry \in {"watcher", "bridge"}, request \in {"refresh", "supersede", "replace"} :
+        agy' = [agy EXCEPT !.phase = "requested", !.entry = entry, !.request = request]
+
+FooterEdit ==
+    /\ UNCHANGED <<vars, lateVars>> /\ agy.phase = "requested"
+    /\ (Fix = "footerBefore" \/ ~FooterTuiBody)
+    /\ agy' = [agy EXCEPT !.phase = "edited", !.patch = IF agy.body THEN "body" ELSE "status"]
+
+FooterSkip ==
+    /\ UNCHANGED <<vars, lateVars>> /\ agy.phase = "requested"
+    /\ Fix = "footerAfter" /\ FooterTuiBody
+    /\ agy' = [agy EXCEPT !.phase = "skipped"]
+
+FooterDone == agy.phase \in {"edited", "skipped"} /\ UNCHANGED <<vars, lateVars, agy>>
+FooterNext == FooterRegister \/ FooterRequest \/ FooterEdit \/ FooterSkip \/ FooterDone
+FooterSpec == FooterInit /\ [][FooterNext]_agy /\ WF_agy(FooterEdit \/ FooterSkip)
+
+FooterOtherEditsKept == ~FooterTuiBody => agy.phase # "skipped"
+FooterRequestDisposition == (agy.phase = "requested") ~> (agy.phase \in {"edited", "skipped"})
 
 \* W02: one verified, current Claude or Codex TUI frame and one queued input.
 \* lp counts a Legacy preview as one publication even if it spans several messages.
