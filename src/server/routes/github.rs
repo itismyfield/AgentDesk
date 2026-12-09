@@ -726,6 +726,53 @@ Write-Error "unexpected gh args: $Rest"; exit 2
     }
 
     #[tokio::test]
+    async fn create_issue_validation_errors_keep_their_422_bodies() {
+        let cases: [(fn(&mut CreateIssueBody), &str); 5] = [
+            (
+                |b| b.repo = "nope".into(),
+                "repo must be ADK, CH, or owner/repo",
+            ),
+            (|b| b.title = " ".into(), "title is required"),
+            (|b| b.background = String::new(), "background is required"),
+            (|b| b.dod = vec![], "dod must contain at least one item"),
+            (
+                |b| b.block_on = Some(vec![0]),
+                "block_on issue numbers must be positive",
+            ),
+        ];
+        for (edit, error) in cases {
+            let mut body = base_issue_body();
+            edit(&mut body);
+            let (status, Json(response)) = create_issue(State(test_state()), Json(body))
+                .await
+                .expect("validation reply");
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(response, json!({"error": error}));
+        }
+
+        let mut body = base_issue_body();
+        body.title = String::new();
+        body.block_on = Some(vec![9, 9]);
+        body.dry_run = Some(true);
+        let (status, Json(response)) = create_issue(State(test_state()), Json(body))
+            .await
+            .expect("dry-run validation reply");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            response,
+            json!({
+                "dry_run": true,
+                "duplicate_check": {"outcome": "not_run", "reason": "dry_run"},
+                "error": "title is required",
+                "validation_warnings": ["title is required"],
+                "capabilities": issue_create_capabilities(),
+                "unsupported_features": [],
+                "block_on": [9],
+            })
+        );
+    }
+
+    #[tokio::test]
     async fn create_issue_non_dry_run_maps_shared_service_success_response() {
         let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let temp = tempfile::TempDir::new().expect("tempdir");
