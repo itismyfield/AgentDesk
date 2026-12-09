@@ -836,6 +836,94 @@ mod ke_engine_test_host {
             pool.close().await;
             db.drop().await;
         }
+
+        /// A retired provider's legacy primary channel is no Claude channel: a thread under it
+        /// fails the run before any reservation instead of entering the Claude mailbox.
+        #[tokio::test(flavor = "current_thread")]
+        async fn a_retired_providers_legacy_parent_is_not_claimed_by_claude_pg() {
+            use axum::{Json, Router, http::StatusCode, routing::get};
+
+            let _root = crate::config::TestRuntimeRootGuard::new();
+            let (db, pool, store) = setup(&[("pg", "gemini", Some("7290"), None, None)]).await;
+
+            let writes = Arc::new(AtomicU64::new(0));
+            let posts = writes.clone();
+            let app = Router::new()
+                .route("/api/v10/channels/{thread}", get(|axum::extract::Path(thread): axum::extract::Path<String>| async move {
+                    Json(json!({"id": thread, "type": 11, "guild_id": "1", "parent_id": "7290",
+                        "name": "routine", "thread_metadata": {"archived": false, "auto_archive_duration": 1440,
+                        "archive_timestamp": "2026-12-08T00:00:00Z", "locked": false}}))
+                }))
+                .fallback(move || async move {
+                    posts.fetch_add(1, Relaxed);
+                    StatusCode::BAD_REQUEST
+                });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let runtime = Arc::new(MailboxRuntime {
+                http: Arc::new(
+                    HttpBuilder::new("test-token")
+                        .proxy(format!("http://{address}"))
+                        .ratelimiter_disabled(true)
+                        .build(),
+                ),
+                claude: ChannelMailboxRegistry::default(),
+                codex: ChannelMailboxRegistry::default(),
+                antigravity: ChannelMailboxRegistry::default(),
+                reservations: AtomicU64::new(0),
+            });
+            let pool = Arc::new(pool);
+            let executor = RoutineAgentExecutor::new(
+                pool.clone(),
+                Some(runtime.clone()),
+                RoutineAgentPorts {
+                    bot_http: Some(runtime.clone()),
+                    failure_admission: runtime.clone(),
+                    owner_input: None,
+                    process: None,
+                    session_controller: RoutineSessionController::new(
+                        pool.clone(),
+                        runtime.clone(),
+                    ),
+                },
+                60,
+            )
+            .with_headless_fresh_agents(true);
+
+            let id = attach(&store, "pg", "fresh", ProviderChoice::default()).await;
+            store
+                .patch_routine(
+                    &id,
+                    RoutinePatch {
+                        discord_thread_id: Some(Some("7291".into())),
+                        ..RoutinePatch::default()
+                    },
+                )
+                .await
+                .unwrap()
+                .unwrap();
+
+            let outcome = start(&executor, &store, &id).await;
+            let run = store.list_runs(&id, 1).await.unwrap().pop().unwrap();
+            assert_eq!(run.status, "failed", "{outcome:?}");
+            let error = run.error.unwrap();
+            assert!(
+                error.contains("primary provider is not configured"),
+                "{error}"
+            );
+            assert!(run.turn_id.is_none());
+            assert_eq!(runtime.reservations.load(Relaxed), 0);
+            for channel in [7290, 7291] {
+                let channel = ChannelId::new(channel);
+                assert!(runtime.claude.peek(channel).is_none());
+                assert!(runtime.codex.peek(channel).is_none());
+            }
+            assert_eq!(writes.load(Relaxed), 0);
+            server.abort();
+            pool.close().await;
+            db.drop().await;
+        }
     }
 }
 
