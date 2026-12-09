@@ -184,7 +184,8 @@ p.write_text(json.dumps(data)+'\\n')
         for name in (".gitattributes", "scripts/setup-merge-drivers.sh", "scripts/landing/merge_pr_base.sh"):
             self.write(name, (ROOT / name).read_text())
         for name in ("list_merge.py", "list_merge_guard.py", "merge_candidate.py", "nextest_removal.py",
-                     "rust_test_sources.py", "source_guard_rows.py", "statecharts_tlc.py", "wait_allow_entries.py"):
+                     "rust_test_sources.py", "rust_test_relocations.py", "source_guard_rows.py", "statecharts_tlc.py",
+                     "wait_allow_entries.py"):
             path = f"scripts/ci/{name}"
             self.write(path, (ROOT / path).read_text())
 
