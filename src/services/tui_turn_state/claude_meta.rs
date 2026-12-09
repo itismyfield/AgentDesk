@@ -31,7 +31,7 @@ pub(super) fn observe(path: &Path) -> TuiTurnState {
         return state;
     }
     match walk(&window, past_marker_envelope, past_marker_partial) {
-        TuiTurnState::Streaming => TuiTurnState::Streaming,
+        state if state.is_busy() => state,
         _ => TuiTurnState::Unknown,
     }
 }
@@ -570,10 +570,52 @@ fn walk(
     )
 }
 
-/// Skips the markers; any other decisive record ends the walk as Unknown unless it requests a tool.
+fn native_notification(record: &Value) -> bool {
+    record["type"] == "user"
+        && record["isMeta"] == true
+        && record["origin"]["kind"] == "task-notification"
+}
+
+/// A root notification prompt owns the current turn until a terminal or a new prompt.
+pub(crate) fn native_notification_turn_open(path: &Path) -> bool {
+    tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |window| {
+        for record in window
+            .lines
+            .iter()
+            .rev()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        {
+            if claude_sidechain_record(&record) {
+                continue;
+            }
+            if claude_envelope_turn_state(&record) == Some(TuiTurnState::Idle) {
+                return Some(false);
+            }
+            if native_notification(&record) {
+                return Some(true);
+            }
+            if record["type"] == "user"
+                && record["isMeta"] != true
+                && !record
+                    .pointer("/message/content")
+                    .and_then(Value::as_array)
+                    .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_result"))
+            {
+                return Some(false);
+            }
+        }
+        window.window_covers_file.then_some(false)
+    })
+    .unwrap_or(false)
+}
+
+/// Skips session markers without hiding a tool request or an autonomous native prompt.
 fn past_marker_envelope(json: &Value) -> Option<TuiTurnState> {
     match claude_envelope_turn_state(json)? {
         TuiTurnState::Unknown => None,
+        TuiTurnState::UserSubmitted if native_notification(json) => {
+            Some(TuiTurnState::UserSubmitted)
+        }
         TuiTurnState::Streaming if requests_tool(json) => Some(TuiTurnState::Streaming),
         _ => Some(TuiTurnState::Unknown),
     }

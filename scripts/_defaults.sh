@@ -1072,6 +1072,10 @@ health_turn_snapshot() {
     "http://${ADK_DEFAULT_LOOPBACK}:${port}/api/health/detail" 2>/dev/null) || return 1
   [ -n "$health_json" ] || return 1
 
+  local exempt_native=""
+  if [ "${AGENTDESK_DEPLOY_DETACHED_CHILD:-0}" = "1" ]; then
+    exempt_native="${AGENTDESK_REPORT_CHANNEL_ID:-}"
+  fi
   if _health_json_has_jq; then
     # Require global_active and global_finalizing to be PRESENT (not just
     # non-zero). If the body is missing them — for instance because we hit
@@ -1082,7 +1086,7 @@ health_turn_snapshot() {
     ' >/dev/null 2>&1; then
       return 1
     fi
-    printf '%s\n' "$health_json" | jq -r '
+    printf '%s\n' "$health_json" | jq -r --arg exempt_native "$exempt_native" '
       def provider_active:
         [(.providers // [])[] | (.active_turns // 0)] | add // 0;
       def mailbox_active:
@@ -1097,7 +1101,8 @@ health_turn_snapshot() {
         (.global_active // 0),
         (.global_finalizing // 0),
         (.queue_depth // 0),
-        (if (provider_active + mailbox_active) > 0 then 1 else 0 end)
+        (if (provider_active + mailbox_active) > 0 then 1 else 0 end),
+        ([ (.native_active_channels // [])[] | select(. != $exempt_native) ] | length)
       ] | @tsv
     ' 2>/dev/null | tr '\t' ' '
     return
@@ -1119,7 +1124,13 @@ health_turn_snapshot() {
   if printf '%s' "$health_json" | grep -Eq '"active_turns"[[:space:]]*:[[:space:]]*[1-9][0-9]*|"has_cancel_token"[[:space:]]*:[[:space:]]*true|"inflight_state_present"[[:space:]]*:[[:space:]]*true|"bridge_inflight_present"[[:space:]]*:[[:space:]]*true|"mailbox_has_cancel_token"[[:space:]]*:[[:space:]]*true|"relay_stall_state"[[:space:]]*:[[:space:]]*"active_foreground_stream"'; then
     runtime_active=1
   fi
-  echo "${active:-0} ${finalizing:-0} ${queue_depth:-0} ${runtime_active:-0}"
+  local native_active
+  native_active=$(printf '%s' "$health_json" | python3 -c '
+import json, sys
+channels = json.load(sys.stdin).get("native_active_channels", [])
+print(sum(channel != sys.argv[1] for channel in channels))
+' "$exempt_native") || return 1
+  echo "${active:-0} ${finalizing:-0} ${queue_depth:-0} ${runtime_active:-0} ${native_active:-0}"
 }
 
 assert_restart_helpers_loaded() {
@@ -2102,9 +2113,9 @@ wait_for_live_turns_to_drain_or_fail() {
   # maintenance window, post-incident strict mode).
   local skip_drain="${AGENTDESK_SKIP_TURN_DRAIN:-1}"
   local waited=0
-  local active=0 finalizing=0 queue_depth=0 runtime_active=0 live_turns=0 job_state=""
+  local active=0 finalizing=0 queue_depth=0 runtime_active=0 native_active=0 live_turns=0 job_state=""
 
-  if ! read -r active finalizing queue_depth runtime_active <<EOF
+  if ! read -r active finalizing queue_depth runtime_active native_active <<EOF
 $(health_turn_snapshot "$port")
 EOF
   then
@@ -2143,6 +2154,9 @@ EOF
     effective_live="${runtime_active:-0}"
   fi
 
+  if [ "${native_active:-0}" -gt "$effective_live" ]; then
+    effective_live="$native_active"
+  fi
   if [ "$effective_live" -eq 0 ]; then
     if [ "$live_turns" -gt 0 ]; then
       echo "▸ [gate] ${scope} has ${live_turns} live turn(s) all attributable to the operator's own deploy turn — safe to restart (queued=${queue_depth})"
@@ -2157,7 +2171,7 @@ EOF
   # #1686: skip=1 → single snapshot, no wait loop. The earlier implementation
   # waited the full max_wait before warning + proceeding, which wasted 120s
   # per self-hosted promote (the operator turn never drains in-process).
-  if [ "$skip_drain" = "1" ]; then
+  if [ "$skip_drain" = "1" ] && [ "${native_active:-0}" -eq 0 ]; then
     echo "⚠ [gate] ${scope} has ${effective_live} active/finalizing/runtime-evidence turn(s) (live=${live_turns}, runtime=${runtime_active:-0}, self=${self_hosted_self_turn}, queued=${queue_depth}) — proceeding due to AGENTDESK_SKIP_TURN_DRAIN=1; silent reattach will preserve turn state"
     return 0
   fi
@@ -2166,7 +2180,7 @@ EOF
   while [ "$effective_live" -gt 0 ] && [ "$waited" -lt "$max_wait" ]; do
     sleep "$poll_secs"
     waited=$(( waited + poll_secs ))
-    if ! read -r active finalizing queue_depth runtime_active <<EOF
+    if ! read -r active finalizing queue_depth runtime_active native_active <<EOF
 $(health_turn_snapshot "$port")
 EOF
     then
@@ -2184,6 +2198,9 @@ EOF
     fi
     if [ "$effective_live" -eq 0 ] && [ "$live_turns" -eq 0 ] && [ "${runtime_active:-0}" -gt 0 ]; then
       effective_live="${runtime_active:-0}"
+    fi
+    if [ "${native_active:-0}" -gt "$effective_live" ]; then
+      effective_live="$native_active"
     fi
   done
 

@@ -71,6 +71,27 @@ impl MailboxReadFailure {
     }
 }
 
+/// Local native turns can run without a mailbox token or an inflight row.
+pub(super) fn active_native_channels() -> Vec<String> {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::tui_prompt_dedupe::{
+        owner_channel_for_tmux_session, runtime_bindings_for_kind,
+    };
+    runtime_bindings_for_kind(RuntimeHandoffKind::ClaudeTui)
+        .into_iter()
+        .filter_map(|(session, binding)| {
+            let channel = owner_channel_for_tmux_session(&session)?;
+            crate::services::tui_turn_state::native_notification_turn_open(std::path::Path::new(
+                binding.relay_output_path(),
+            ))
+            .then_some(channel)
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(|channel| channel.to_string())
+        .collect()
+}
+
 impl HealthRegistry {
     /// The health snapshot whose mailbox reads all end by `deadline`, the request's own.
     pub(crate) async fn health_snapshot_by(

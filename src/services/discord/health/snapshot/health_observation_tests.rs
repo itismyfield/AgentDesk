@@ -458,6 +458,11 @@ fn restart_drain_waits_for_an_autonomous_claude_turn() {
     let (active, ended) = main.block_on(async {
         let _ = shared.mailbox(channel).try_snapshot().await.unwrap();
         let active = detail(&registry).await.0;
+        use crate::services::tui_turn_state::{
+            observe_claude_jsonl_running_turn_state, observe_claude_jsonl_turn_state,
+        };
+        assert!(observe_claude_jsonl_turn_state(&transcript).is_busy());
+        assert!(observe_claude_jsonl_running_turn_state(&transcript).is_busy());
         std::fs::write(
             &transcript,
             format!("{native}{{\"type\":\"system\",\"subtype\":\"turn_duration\"}}\n"),
@@ -475,8 +480,12 @@ sleeps=0
 active_payload="$2" ended_payload="$3"
 curl() { if [ "$sleeps" -eq 0 ]; then printf '%s\n' "$active_payload"; else printf '%s\n' "$ended_payload"; fi; }
 sleep() { sleeps=$((sleeps + 1)); }
-AGENTDESK_DEPLOY_DETACHED_CHILD=0 AGENTDESK_SKIP_TURN_DRAIN=0 \
-    wait_for_live_turns_to_drain_or_fail test fixture 0 2 1 && test "$sleeps" -eq 1
+for skip in 0 1; do
+    sleeps=0
+    AGENTDESK_DEPLOY_DETACHED_CHILD=0 AGENTDESK_SKIP_TURN_DRAIN="$skip" \
+        wait_for_live_turns_to_drain_or_fail test fixture 0 2 1 || exit 1
+    test "$sleeps" -eq 1 || exit 1
+done
 "#,
             "restart-drain",
         ])
