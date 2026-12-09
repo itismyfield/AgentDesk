@@ -115,13 +115,13 @@ Judge(next) ==
             /\ turn' = next /\ waitMark' = (Fix # "main")
             /\ UNCHANGED <<lp, rowCleared, adopt>>
 
-\* Bridge stream tick and terminal (stream_tick.rs:389-397, terminal_outcome_delivery.rs:440-453).
+\* Terminal delivery (terminal_outcome_delivery.rs:452); D07LiveSpec covers the live tick.
 TerminalBody == /\ Booted /\ turn = "running" /\ Judge("held")
                 /\ Fixed
                 /\ UNCHANGED <<store, oStart, otherCustody, op, dispatchSettled, attempts,
                                 restarts, recovered, rejected, commitWithOther, hturn, hp>>
 
-\* A held row judged again: the live bridge's next tick, or the adoption wake.
+\* Terminal delivery or the adoption wake judges a held row again.
 ReEval == /\ Booted /\ turn = "held" /\ Answer # "held" /\ Judge("held")
           /\ Fixed
           /\ UNCHANGED <<store, oStart, otherCustody, op, dispatchSettled, attempts,
@@ -912,4 +912,63 @@ SwitchPreserve ==
 SwitchStoresPreservedAndBootCompletes ==
     /\ [][SwitchPreserve]_agy
     /\ (agy.boot = "starting") ~> (agy.boot = "running")
+
+\* D07 separates execution identity, the body peek, and bound status authority.
+D07Pane == agy.execution \in {"claudeTui", "codexTui"}
+D07Peek == CASE agy.adoption = "Committed" -> "owned"
+             [] agy.adoption = "Held" -> "held"
+             [] OTHER -> "legacy"
+D07BodyAllowed == D07Peek = "legacy" /\ (Fix = "d07Before" \/ ~D07Pane)
+D07StatusAllowed == agy.anchor /\
+    IF D07Peek = "owned" THEN agy.footer
+    ELSE D07Peek = "legacy" /\ D07Pane /\ Fix = "d07"
+
+D07Init ==
+    /\ LegacyIdle /\ QuietLate
+    /\ \E execution \in {"claudeTui", "codexTui", "other"}, anchor, footer \in BOOLEAN :
+        \E adoption \in IF execution = "other" THEN {"None"}
+                        ELSE {"Pending", "Deferred", "Released", "Committed", "Held"} :
+            agy = [execution |-> execution, adoption |-> adoption, anchor |-> anchor,
+                   footer |-> footer, running |-> FALSE, openedAs |-> "none",
+                   ticked |-> FALSE, writes |-> {}, confirmed |-> FALSE, posted |-> FALSE]
+
+D07Start ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ ~agy.running
+    /\ agy' = [agy EXCEPT !.running = TRUE, !.openedAs = agy.adoption]
+
+D07Activation ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.adoption \in {"Pending", "Deferred"}
+    /\ (~agy.running \/ agy.adoption = "Pending")
+    /\ agy' = [agy EXCEPT !.adoption = IF agy.running THEN "Released" ELSE "Committed"]
+
+D07Tick ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.running /\ ~agy.ticked
+    /\ \E preview \in {{"preview"}, {"freeze", "rolloverAnchor", "preview"},
+                       {"freeze", "restore", "preview"}, {"blockedReplacement", "preview"}} :
+        LET body == IF D07BodyAllowed
+                    THEN preview \cup (IF agy.anchor THEN {} ELSE {"anchor"})
+                    ELSE {}
+            status == IF D07StatusAllowed THEN {"status"} ELSE {}
+        IN agy' = [agy EXCEPT !.ticked = TRUE, !.writes = body \cup status,
+                             !.confirmed = "rolloverAnchor" \in body]
+
+D07OPost ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.running /\ D07Peek = "owned" /\ ~agy.posted
+    /\ agy' = [agy EXCEPT !.posted = TRUE]
+
+D07Next == D07Start \/ D07Activation \/ D07Tick \/ D07OPost \/ UNCHANGED <<vars, lateVars, agy>>
+D07LiveSpec == D07Init /\ [][D07Next]_<<vars, lateVars, agy>>
+    /\ WF_agy(D07Start) /\ WF_agy(D07Tick) /\ WF_agy(D07OPost)
+
+D07NoTuiBridgeWrites == D07Pane => agy.writes \subseteq {"status"} /\ ~agy.confirmed
+D07StatusAtBoundAnchor ==
+    (agy.ticked /\ D07Pane /\ agy.anchor /\ D07Peek = "legacy") => "status" \in agy.writes
+D07CustodyKeepsOwner ==
+    (agy.running /\ agy.adoption = "Committed") => agy.openedAs = "Committed"
+D07OCanPost == (agy.running /\ D07Peek = "owned") ~> agy.posted
+D07NonTuiStillStreams == ~D07Pane ~> ("preview" \in agy.writes)
 ====
