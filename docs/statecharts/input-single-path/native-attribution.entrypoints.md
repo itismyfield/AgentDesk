@@ -370,10 +370,6 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/router/message_handler/provider_isolation.rs:807` | `ensure_provider_worktree_isolation` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/router/message_handler/watchdog.rs:284` | `attach_paused_turn_watcher_for_inflight` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/session_runtime/worktree.rs` | `sync_inflight_worktree_context` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/standby_relay.rs:230` | `run_standby_relay` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/standby_relay.rs:593` | `refresh_standby_inflight_heartbeat` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/standby_relay.rs:602` | `refresh_standby_inflight_heartbeat` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/standby_relay.rs:708` | `complete_standby_inflight_state` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/tmux/monitor_auto_turn_inflight.rs:54` | `ensure_monitor_auto_turn_inflight` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/tmux_restart_handoff.rs:420` | `start_restart_handoff_from_state` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/tmux_restart_handoff.rs:424` | `start_restart_handoff_from_state` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
@@ -425,7 +421,6 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue.rs:100` | `handle_delivery_epilogue` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/domain/tmux_cleanup.rs:28` | `should_clear_inflight` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/turn_bridge/tmux_runtime/stop_host.rs:93` | `may_clear_inflight` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
-| `src/services/discord/turn_bridge/two_message_panel.rs:314` | `reanchor_bridge_two_message_status_panel_below_answer` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/turn_finalizer/cleanup/already_finalized.rs:53` | `already_finalized_active_state` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/turn_finalizer/episode.rs:136` | `claim_episode` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/turn_finalizer/operator_release.rs` | `clear_late_projection` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |

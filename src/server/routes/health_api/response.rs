@@ -57,25 +57,10 @@ pub(super) async fn registry_response(
         let snapshot = snapshot.await;
         let wire = snapshot.wire();
         let late = db_collection::read_late(state, detailed, &wire.1, deadline).await;
-        (snapshot, wire, late)
+        (wire, late)
     };
-    let (initial, (snapshot, wire, late)) =
+    let (initial, (wire, late)) =
         db_collection::read_initial_alongside(state, deadline, alongside).await;
-    // Owner-only probes use the time left after both the mailbox and database reads.
-    #[cfg(unix)]
-    let wire = match snapshot {
-        RegistrySnapshot::Live(mut snapshot) => {
-            if snapshot.settle_idle_relay_votes(deadline).await {
-                snapshot_wire(&snapshot)
-            } else {
-                wire
-            }
-        }
-        #[cfg(test)]
-        RegistrySnapshot::Injected(_) => wire,
-    };
-    #[cfg(not(unix))]
-    let _ = snapshot;
     let (status, json) = wire;
     assemble(
         state,
@@ -151,6 +136,15 @@ async fn assemble(
         if let Some(lookups) = &late.sessions {
             health_diagnostics::enrich_mailbox_sessions(&mut json, lookups).await;
         }
+        if let Some(mailboxes) = json["mailboxes"].as_array_mut() {
+            for mailbox in mailboxes
+                .iter_mut()
+                .filter_map(serde_json::Value::as_object_mut)
+            {
+                mailbox.remove("tmux_present");
+                mailbox.remove("process_present");
+            }
+        }
         let mut degraded_reasons = json["degraded_reasons"]
             .as_array()
             .cloned()
@@ -162,12 +156,6 @@ async fn assemble(
             detailed,
         );
         health::attach_o_stall_reasons(&mut status, &mut degraded_reasons);
-        health::attach_tmux_probe_preflight(
-            registry,
-            &mut status,
-            &mut degraded_reasons,
-            &mut json,
-        );
         // Read from the snapshot's reasons before the `retain` below drops
         // `no_providers_registered` on a standby node.
         let cluster_standby_without_gateway = late.standby_without_gateway && server_up;
@@ -335,12 +323,7 @@ async fn assemble(
         } else {
             StatusCode::SERVICE_UNAVAILABLE
         };
-        let json = if detailed {
-            with_latest_startup_doctor(json, true)
-        } else {
-            with_latest_startup_doctor(public_health_json(json), false)
-        };
-        (http_status, Json(json)).into_response()
+        (http_status, Json(health_body(json, detailed))).into_response()
     } else {
         // Standalone mode — no Discord providers
         let mut health_state = if server_up {
@@ -433,13 +416,17 @@ async fn assemble(
         } else {
             StatusCode::SERVICE_UNAVAILABLE
         };
-        let json = if detailed {
-            with_latest_startup_doctor(json, true)
-        } else {
-            with_latest_startup_doctor(public_health_json(json), false)
-        };
-        (status, Json(json)).into_response()
+        (status, Json(health_body(json, detailed))).into_response()
     }
+}
+
+fn health_body(mut json: serde_json::Value, detailed: bool) -> serde_json::Value {
+    if detailed {
+        json["decision_gate"] = crate::services::decision_gate::usage();
+    } else {
+        json = public_health_json(json);
+    }
+    with_latest_startup_doctor(json, detailed)
 }
 
 fn attach_test_instance(

@@ -77,11 +77,11 @@ fn panel_kept(h: &Harness, panel: serenity::MessageId) -> bool {
     h.discord.lock().unwrap().visible.contains_key(&panel.get())
 }
 
-// A status tick parked at its abandonment check while the row lapses and a launch moves the
-// session to Herdr re-reads the host on resume: no capture, and the panel stays.
+// A Claude status tick preserves the panel without capturing the pane when its row lapses
+// during a move to Herdr.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_status_tick_parked_at_cleanup_rereads_the_host_before_dropping_the_panel() {
-    let test = "a_status_tick_parked_at_cleanup_rereads_the_host_before_dropping_the_panel";
+async fn a_claude_status_tick_preserves_the_panel_after_a_move_to_herdr() {
+    let test = "a_claude_status_tick_preserves_the_panel_after_a_move_to_herdr";
     if !isolated_in("herdr_entry_host_tests", test, &SEPARATE_PANEL) {
         return;
     }
@@ -91,11 +91,8 @@ async fn a_status_tick_parked_at_cleanup_rereads_the_host_before_dropping_the_pa
     let (paused, resume) = park_check_at("streaming_status_tick");
     h.append(said(S2).as_bytes());
     lapse_onto_herdr_while_parked(&h, &paused, "idle");
-    let skipped_before = Harness::logged("pane capture skipped").len();
     resume.send(()).unwrap();
-    let skipped = || Harness::logged("pane capture skipped").len() > skipped_before;
-    h.until("resumed check", |h| skipped() || !panel_kept(h, panel))
-        .await;
+    polled_since_now(&h, 1).await;
     h.settle().await;
     assert!(
         panel_kept(&h, panel),
@@ -118,13 +115,12 @@ fn tool_only() -> String {
     format!("{line}\n")
 }
 
-// The terminal preflight parked at its abandonment check while the row lapses and a launch
-// moves the session to Herdr re-reads the host on resume: no capture, no orphan cleanup and,
-// whatever the pane would read, no row re-acquired by the tool call that follows the terminal.
+// Claude terminal preflight preserves the panel without capturing the pane when the row
+// lapses during a move to Herdr. A following tool call must leave the row absent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_terminal_preflight_parked_at_cleanup_rereads_the_host_before_dropping_the_panel() {
-    let test = "a_terminal_preflight_parked_at_cleanup_rereads_the_host_before_dropping_the_panel";
-    // No status tick runs in this turn, so the preflight is the first check to read the host.
+async fn a_claude_terminal_preflight_preserves_the_panel_after_a_move_to_herdr() {
+    let test = "a_claude_terminal_preflight_preserves_the_panel_after_a_move_to_herdr";
+    // Let terminal preflight reach the abandonment check before the status tick.
     let slow_ticks = [
         SEPARATE_PANEL[0],
         ("AGENTDESK_STATUS_INTERVAL_SECS", "3600"),

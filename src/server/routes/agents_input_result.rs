@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::AppState;
+use super::agents_turn_target::target_error as failure;
 use super::auth::HumanInputCaller;
 use crate::db::agents::AgentChannelBindings;
 use crate::services::agents::input_result::{
@@ -26,10 +27,6 @@ pub struct InputResultQuery {
 }
 
 type RouteResponse = (StatusCode, Json<Value>);
-
-fn failure(status: StatusCode, error: &str) -> RouteResponse {
-    (status, Json(json!({"ok": false, "error": error})))
-}
 
 /// The caller extractor answers before any lookup, exactly as on the human-input route.
 pub async fn input_result(

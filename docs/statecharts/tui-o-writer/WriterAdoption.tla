@@ -115,23 +115,24 @@ Judge(next) ==
             /\ turn' = next /\ waitMark' = (Fix # "main")
             /\ UNCHANGED <<lp, rowCleared, adopt>>
 
-\* Bridge stream tick and terminal (stream_tick.rs:389-397, terminal_outcome_delivery.rs:440-453).
+\* Terminal delivery (terminal_outcome_delivery.rs:452); D07LiveSpec covers the live tick.
 TerminalBody == /\ Booted /\ turn = "running" /\ Judge("held")
                 /\ Fixed
                 /\ UNCHANGED <<store, oStart, otherCustody, op, dispatchSettled, attempts,
                                 restarts, recovered, rejected, commitWithOther, hturn, hp>>
 
-\* A held row judged again: the live bridge's next tick, or the adoption wake.
+\* Terminal delivery or the adoption wake judges a held row again.
 ReEval == /\ Booted /\ turn = "held" /\ Answer # "held" /\ Judge("held")
           /\ Fixed
           /\ UNCHANGED <<store, oStart, otherCustody, op, dispatchSettled, attempts,
                           restarts, recovered, rejected, commitWithOther, hturn, hp>>
 
-\* Restart recovery of a held row, once per boot (completion_delivery.rs:117-151).
+\* Restart recovery of a held row, once per boot (completion_delivery.rs:117-151), and W33
+\* (health/recovery.rs:460): Legacy never re-sends a typed TUI row (#7651 D20).
 Counts == Fix = "main" \/ Mut = "countWaiting"
 RecoveryBody ==
     /\ Booted /\ turn = "held" /\ restarts >= 1 /\ ~recovered /\ recovered' = TRUE
-    /\ IF Answer # "held"
+    /\ IF Answer = "owned"
        THEN /\ Judge("held") /\ UNCHANGED attempts
        ELSE IF Counts
             THEN /\ attempts' = attempts + 1
@@ -248,6 +249,34 @@ HeldTurnAnswered == [](turn = "held" /\ Adoptable => <>(op = 1 \/ rejected))
 AdoptionSettles == [](adopt = "Deferred" /\ Adoptable /\ turn # "none"
                       => <>(adopt = "Committed" \/ rejected))
 RowEventuallySettled == [](op = 1 => <>rowCleared)
+
+\* D04: the long, full-body watcher fallback after a missing sink acknowledgement.
+\* The old controller and direct sends have the same delivery effect here.
+WatcherLongCapture ==
+    /\ turn = "running" /\ turn' = "held"
+    /\ UNCHANGED <<sel, site, root, exec, bound, store, adopt, oStart, waitMark,
+                   otherCustody, lp, op, rowCleared, dispatchSettled, attempts,
+                   restarts, recovered, rejected, commitWithOther, hturn, hp>>
+
+WatcherLongBodyBefore ==
+    /\ Mut = "watcherLongBefore" /\ turn = "held" /\ Answer = "legacy" /\ ~Evidence
+    /\ Judge("held")
+    /\ Fixed
+    /\ UNCHANGED <<store, oStart, otherCustody, op, dispatchSettled, attempts,
+                   restarts, recovered, rejected, commitWithOther, hturn, hp>>
+
+WatcherLongProvedEnd ==
+    /\ turn = "held" /\ op = 1
+    /\ rowCleared' = TRUE /\ turn' = "done"
+    /\ UNCHANGED <<sel, site, root, exec, bound, store, adopt, oStart, waitMark,
+                   otherCustody, lp, op, dispatchSettled, attempts, restarts,
+                   recovered, rejected, commitWithOther, hturn, hp>>
+
+\* With the cut in effect, an unproved fallback stutters. The existing O path can settle.
+WatcherLongNext ==
+    /\ (Input \/ WatcherLongCapture \/ WatcherLongBodyBefore \/ OPost \/ WatcherLongProvedEnd \/ Rest)
+    /\ UNCHANGED <<lateVars, agy>>
+WatcherLongSpec == Init /\ [][WatcherLongNext]_<<vars, lateVars, agy>>
 
 \* Cold-launch domain: codex-late-launch.report.md entry census. Native records and Discord
 \* sends are distinct. lateBuffered changes prefix acceptance, not the argv/input protocol.
@@ -447,19 +476,25 @@ LateClaudeEligibleCommits ==
 AgyPages == IF Fix = "short" THEN 1 ELSE 3
 AgyTurnLimit == IF Fix = "two" THEN 2 ELSE 1
 AgyZero == [i \in 1..AgyPages |-> 0]
+AgyNoPostOwner == [i \in 1..AgyPages |-> "none"]
 AgyHttpOn == Fix = "httpOn"
 AgyHttpFixture == Fix \in {"httpOn", "httpOff"}
 AgyHttpOrigin == agy.ingress = "authenticatedHttp"
 AgyHttpCustody == AgyHttpOn /\ AgyHttpOrigin /\ agy.http.valid /\ agy.http.writer
 AgyOPath == agy.ingress = "discordForeground" \/ AgyHttpCustody
+AgyHistoryFloor == Fix = "historyFloor"
+AgyUnconfirmed == {"overflow", "unreadable", "missing", "conflict", "mismatch"}
 AgyTurn(id, phase) ==
     [id |-> id, phase |-> phase, oldDebt |-> phase = "waiting" /\ Fix # "short",
      ingress |-> "discordForeground", accepted |-> FALSE,
      deltas |-> 0, terminal |-> "none", spool |-> FALSE,
      prepared |-> FALSE, discarded |-> FALSE, unresolved |-> FALSE,
-     remote |-> AgyZero, offset |-> 0, frontier |-> 0, ends |-> 0, effects |-> 0, answers |-> 0,
+     remote |-> AgyZero, postedBy |-> AgyNoPostOwner,
+     offset |-> 0, frontier |-> 0, ends |-> 0, effects |-> 0, answers |-> 0,
      applied |-> 0, releases |-> 0, claims |-> 0, kicked |-> FALSE, receiptRejected |-> FALSE,
-     authority |-> TRUE, interrupted |-> FALSE, reconcile |-> FALSE,
+     authority |-> TRUE, dbOwner |-> "original", interrupted |-> FALSE, reconcile |-> FALSE,
+     history |-> [source |-> "legacy", floor |-> "unset", bot |-> 0,
+                  verdict |-> "unread", posts |-> 0, postsAtRestore |-> 0],
      rejected |-> FALSE, retried |-> FALSE,
      legacy |-> 0, alarm |-> FALSE, stale |-> FALSE,
      http |-> [valid |-> FALSE, key |-> 0, busy |-> FALSE, writer |-> FALSE,
@@ -474,6 +509,9 @@ AgyInit == /\ LegacyIdle /\ QuietLate
               ELSE IF Fix = "headless"
               THEN \E ingress \in {"routine", "authenticatedHttp"} :
                   agy = [AgyTurn(1, "ready") EXCEPT !.ingress = ingress]
+              ELSE IF AgyHistoryFloor
+              THEN \E source \in {"busy", "empty", "unreadable"} :
+                  agy = [AgyTurn(1, "waiting") EXCEPT !.history.source = source]
               ELSE agy = AgyTurn(1, "waiting")
 
 AgyLegacyReceipt ==
@@ -563,15 +601,36 @@ AgyPrepare ==
     /\ agy.phase = "delivery" /\ agy.terminal = "done" /\ agy.authority /\ ~agy.discarded
     /\ ~agy.prepared /\ agy.offset < AgyPages
     /\ agy' = [agy EXCEPT !.prepared = TRUE]
+AgyHandOff ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ AgyHistoryFloor /\ agy.phase = "delivery" /\ agy.prepared /\ agy.authority /\ agy.offset = 0
+    /\ agy.history.floor = "unset" /\ agy.history.source # "unreadable"
+    /\ agy' = [agy EXCEPT
+        !.history.floor = IF agy.history.source = "empty" THEN "empty" ELSE "latest",
+        !.history.bot = 1]
+AgyDbOwnerCurrent == agy.dbOwner = "original"
 AgyPost ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ agy.phase = "delivery" /\ agy.prepared /\ agy.authority /\ agy.offset < AgyPages
+    /\ AgyDbOwnerCurrent
     /\ agy.remote[agy.offset + 1] = 0
-    /\ agy' = [agy EXCEPT !.remote[agy.offset + 1] = 1]
+    /\ (AgyHistoryFloor /\ agy.offset = 0) =>
+        ~agy.reconcile /\ (agy.history.floor # "unset" \/ Mut = "postWithoutHistory")
+    /\ agy' = [agy EXCEPT !.remote[agy.offset + 1] = 1,
+        !.postedBy[agy.offset + 1] = agy.dbOwner,
+        !.history.posts = IF agy.offset = 0 THEN @ + 1 ELSE @]
+AgyReplaceDbOwner ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ Fix = "dbOwner" /\ AgyDbOwnerCurrent
+    /\ agy.phase = "delivery" /\ agy.prepared
+    /\ agy' = [agy EXCEPT !.dbOwner = "successor"]
 AgyReceipt ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ agy.phase = "delivery" /\ agy.prepared /\ agy.authority /\ agy.offset < AgyPages
     /\ agy.remote[agy.offset + 1] > 0
+    /\ ~AgyHistoryFloor \/ ~agy.reconcile \/ agy.offset # 0 \/
+        (agy.history.floor \in {"latest", "empty"} /\ agy.history.bot = 1
+            /\ agy.history.verdict = "exact")
     /\ agy' = [agy EXCEPT !.prepared = FALSE, !.reconcile = FALSE, !.offset = @ + 1,
                            !.frontier = IF agy.offset < @ THEN @ ELSE agy.offset + 1]
 AgyRejectReceipt ==
@@ -592,11 +651,19 @@ AgyLoseAuthority ==
     /\ Mut = "abandon" => agy.terminal = "done"
     /\ agy.authority /\ ~agy.interrupted
     /\ agy' = [agy EXCEPT !.authority = FALSE, !.interrupted = TRUE,
-                           !.reconcile = IF agy.prepared THEN agy.remote[agy.offset + 1] > 0 ELSE FALSE]
+         !.reconcile = agy.prepared /\ (agy.remote[agy.offset + 1] > 0 \/
+             (AgyHistoryFloor /\ agy.offset = 0 /\ agy.history.floor # "unset"))]
 AgyRestore ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ ~agy.authority /\ Mut # "abandon"
-    /\ agy' = [agy EXCEPT !.authority = TRUE]
+    /\ LET first == agy.reconcile /\ agy.offset = 0 /\ agy.history.verdict = "unread"
+           verdicts == IF AgyHistoryFloor /\ first
+                       THEN IF agy.remote[1] = 0 THEN {"missing"} ELSE AgyUnconfirmed \cup {"exact"}
+                       ELSE {"exact"}
+       IN \E verdict \in verdicts :
+           agy' = [agy EXCEPT !.authority = TRUE,
+                               !.history.verdict = IF first THEN verdict ELSE @,
+                               !.history.postsAtRestore = IF first THEN agy.history.posts ELSE @]
 AgyRejectFinish ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ (AgyCanFinish \/ agy.phase = "finishing") /\ agy.authority /\ ~agy.rejected
@@ -644,7 +711,9 @@ AgyBlindRepost ==
     /\ Mut = "repost" /\ agy.phase = "delivery" /\ agy.prepared
     /\ agy.reconcile /\ agy.authority /\ agy.offset < AgyPages
     /\ agy.remote[agy.offset + 1] = 1
-    /\ agy' = [agy EXCEPT !.remote[agy.offset + 1] = 2]
+    /\ agy' = [agy EXCEPT !.remote[agy.offset + 1] = 2,
+                         !.postedBy[agy.offset + 1] = agy.dbOwner,
+                          !.history.posts = IF agy.offset = 0 THEN @ + 1 ELSE @]
 AgyRepeatDone ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ agy.terminal = "done" /\ agy.spool /\ ~agy.retried /\ agy.offset >= 2
@@ -659,12 +728,12 @@ AgyPrematurePost ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ Mut = "preview" /\ agy.phase = "running" /\ agy.deltas > 0
     /\ agy.remote[1] = 0
-    /\ agy' = [agy EXCEPT !.remote[1] = 1]
+    /\ agy' = [agy EXCEPT !.remote[1] = 1, !.postedBy[1] = agy.dbOwner]
 AgyRest == UNCHANGED <<agy, vars, lateVars>>
 AgyNext ==
        \/ AgyLegacyReceipt \/ AgyAdopt \/ AgyReserve \/ AgySpawn \/ AgyAppendDelta
        \/ AgyObserveSuccess \/ AgyAppendDone \/ AgyObserveFailure \/ AgyChildFailed \/ AgyDiscard
-       \/ AgyReadSeal \/ AgyPrepare \/ AgyPost \/ AgyReceipt \/ AgyRejectReceipt
+       \/ AgyReadSeal \/ AgyPrepare \/ AgyHandOff \/ AgyPost \/ AgyReplaceDbOwner \/ AgyReceipt \/ AgyRejectReceipt
        \/ AgyNotifyFailure \/ AgyLoseAuthority \/ AgyRestore \/ AgyRejectFinish \/ AgyFinish
        \/ AgyApplyEnd \/ AgyAckEnd
        \/ AgyArchive \/ AgyNextInput \/ AgyHeadlessAnswer \/ AgyLegacyRace \/ AgyBlindRepost
@@ -674,7 +743,7 @@ AgySpec == AgyInit /\ [][AgyNext]_agy
     /\ WF_agy(AgyLegacyReceipt) /\ WF_agy(AgyAdopt) /\ WF_agy(AgyReserve) /\ WF_agy(AgySpawn)
     /\ WF_agy(AgyAppendDelta) /\ WF_agy(AgyObserveSuccess \/ AgyObserveFailure)
     /\ WF_agy(AgyAppendDone) /\ WF_agy(AgyReadSeal)
-    /\ WF_agy(AgyPrepare) /\ WF_agy(AgyPost) /\ WF_agy(AgyReceipt) /\ WF_agy(AgyRestore)
+    /\ WF_agy(AgyPrepare) /\ WF_agy(AgyHandOff) /\ WF_agy(AgyPost) /\ WF_agy(AgyReceipt) /\ WF_agy(AgyRestore)
     /\ WF_agy(AgyFinish) /\ WF_agy(AgyApplyEnd) /\ WF_agy(AgyAckEnd)
     /\ WF_agy(AgyArchive) /\ WF_agy(AgyNextInput)
     /\ WF_agy(AgyChildFailed) /\ WF_agy(AgyNotifyFailure) /\ WF_agy(AgyHeadlessAnswer)
@@ -691,6 +760,17 @@ AgyHttpOffKept == (Fix = "httpOff") => <>(agy.phase = "headlessDone" /\ agy.lega
 AgyNoDuplicate ==
     AgyOPath => /\ agy.legacy = 0
                 /\ \A i \in 1..AgyPages : agy.remote[i] <= 1
+PostRequiresOwner ==
+    \A i \in 1..AgyPages : agy.remote[i] > 0 => agy.postedBy[i] = "original"
+AgyFirstPostHasHistory ==
+    /\ agy.history.source = "unreadable" => agy.history.posts = 0
+    /\ agy.history.posts > 0 => agy.history.bot = 1 /\
+           agy.history.floor = (IF agy.history.source = "empty" THEN "empty" ELSE "latest")
+AgyNoRepostWhenUnconfirmed ==
+    agy.history.verdict \in AgyUnconfirmed =>
+        agy.history.posts = agy.history.postsAtRestore /\ agy.offset = 0
+AgyFirstReceiptRecovers ==
+    (agy.reconcile /\ agy.offset = 0 /\ agy.history.verdict = "exact") ~> (agy.offset > 0)
 AgyNoSilentLoss ==
     /\ agy.accepted => agy.spool \/ agy.phase = "ended"
     /\ (AgyOPath /\ agy.phase # "waiting") => ~agy.oldDebt
@@ -845,4 +925,63 @@ SwitchPreserve ==
 SwitchStoresPreservedAndBootCompletes ==
     /\ [][SwitchPreserve]_agy
     /\ (agy.boot = "starting") ~> (agy.boot = "running")
+
+\* D07 separates execution identity, the body peek, and bound status authority.
+D07Pane == agy.execution \in {"claudeTui", "codexTui"}
+D07Peek == CASE agy.adoption = "Committed" -> "owned"
+             [] agy.adoption = "Held" -> "held"
+             [] OTHER -> "legacy"
+D07BodyAllowed == D07Peek = "legacy" /\ (Fix = "d07Before" \/ ~D07Pane)
+D07StatusAllowed == agy.anchor /\
+    IF D07Peek = "owned" THEN agy.footer
+    ELSE D07Peek = "legacy" /\ D07Pane /\ Fix = "d07"
+
+D07Init ==
+    /\ LegacyIdle /\ QuietLate
+    /\ \E execution \in {"claudeTui", "codexTui", "other"}, anchor, footer \in BOOLEAN :
+        \E adoption \in IF execution = "other" THEN {"None"}
+                        ELSE {"Pending", "Deferred", "Released", "Committed", "Held"} :
+            agy = [execution |-> execution, adoption |-> adoption, anchor |-> anchor,
+                   footer |-> footer, running |-> FALSE, openedAs |-> "none",
+                   ticked |-> FALSE, writes |-> {}, confirmed |-> FALSE, posted |-> FALSE]
+
+D07Start ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ ~agy.running
+    /\ agy' = [agy EXCEPT !.running = TRUE, !.openedAs = agy.adoption]
+
+D07Activation ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.adoption \in {"Pending", "Deferred"}
+    /\ (~agy.running \/ agy.adoption = "Pending")
+    /\ agy' = [agy EXCEPT !.adoption = IF agy.running THEN "Released" ELSE "Committed"]
+
+D07Tick ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.running /\ ~agy.ticked
+    /\ \E preview \in {{"preview"}, {"freeze", "rolloverAnchor", "preview"},
+                       {"freeze", "restore", "preview"}, {"blockedReplacement", "preview"}} :
+        LET body == IF D07BodyAllowed
+                    THEN preview \cup (IF agy.anchor THEN {} ELSE {"anchor"})
+                    ELSE {}
+            status == IF D07StatusAllowed THEN {"status"} ELSE {}
+        IN agy' = [agy EXCEPT !.ticked = TRUE, !.writes = body \cup status,
+                             !.confirmed = "rolloverAnchor" \in body]
+
+D07OPost ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.running /\ D07Peek = "owned" /\ ~agy.posted
+    /\ agy' = [agy EXCEPT !.posted = TRUE]
+
+D07Next == D07Start \/ D07Activation \/ D07Tick \/ D07OPost \/ UNCHANGED <<vars, lateVars, agy>>
+D07LiveSpec == D07Init /\ [][D07Next]_<<vars, lateVars, agy>>
+    /\ WF_agy(D07Start) /\ WF_agy(D07Tick) /\ WF_agy(D07OPost)
+
+D07NoTuiBridgeWrites == D07Pane => agy.writes \subseteq {"status"} /\ ~agy.confirmed
+D07StatusAtBoundAnchor ==
+    (agy.ticked /\ D07Pane /\ agy.anchor /\ D07Peek = "legacy") => "status" \in agy.writes
+D07CustodyKeepsOwner ==
+    (agy.running /\ agy.adoption = "Committed") => agy.openedAs = "Committed"
+D07OCanPost == (agy.running /\ D07Peek = "owned") ~> agy.posted
+D07NonTuiStillStreams == ~D07Pane ~> ("preview" \in agy.writes)
 ====

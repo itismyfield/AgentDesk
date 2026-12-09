@@ -92,3 +92,5 @@ git grep -n -E 'feature_id:|coverage_claims|feature_contract' cd9951d3ca -- docs
 ```
 
 판정에는 운영 상태를 사용하지 않았다. 저장소 밖 도구는 위의 로컬 스크립트와 스킬 문서 정의만 읽었다.
+
+<!-- doc-path-refs: removed policies/timeouts/idle-kill.js -->

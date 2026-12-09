@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use poise::serenity_prelude::ChannelId;
@@ -7,7 +7,6 @@ use super::DispatchProfile;
 use super::settings::{PeerAgentInfo, RoleBinding, resolve_agent_memory_settings};
 use crate::config::{AgentChannel, AgentChannelConfig, AgentChannels, AgentDef, Config};
 use crate::services::agent_identity::{identity_from_parts, identity_label};
-use crate::services::channel_roles::RegisteredChannelBinding;
 use crate::services::channel_roles::config_projection::default_prompt_path;
 use crate::services::channel_roles::config_projection::{
     binding_provider, default_workspace, find_channel_binding, role_projection_from_channel,
@@ -140,15 +139,6 @@ pub struct ResolvedDiscordBotConfig {
 pub struct ResolvedDmDefaultAgent {
     pub role_binding: RoleBinding,
     pub workspace: String,
-}
-
-fn resolve_bot_token(bot_name: &str, bot: &crate::config::BotConfig) -> Option<String> {
-    bot.token
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| crate::credential::read_bot_token(bot_name))
 }
 
 pub(super) fn shared_prompt_fallback_path() -> Option<String> {
@@ -399,7 +389,7 @@ pub(super) fn resolve_discord_bot_configs(config: &Config) -> Vec<ResolvedDiscor
         .bots
         .iter()
         .filter_map(|(name, bot)| {
-            let token = resolve_bot_token(name, bot)?;
+            let token = adk_runtime::credential::resolve_bot_token(name, bot.token.as_deref())?;
             Some(ResolvedDiscordBotConfig {
                 name: name.clone(),
                 token,
@@ -539,46 +529,6 @@ pub(super) fn peer_agents_from_config(config: &Config) -> Vec<PeerAgentInfo> {
         .collect::<Vec<_>>();
     peers.sort_by(|left, right| left.role_id.cmp(&right.role_id));
     peers
-}
-
-pub(super) fn list_registered_channel_bindings() -> Vec<RegisteredChannelBinding> {
-    let Some(config) = load_agentdesk_config() else {
-        return Vec::new();
-    };
-
-    let mut bindings = BTreeMap::<u64, RegisteredChannelBinding>::new();
-    for agent in &config.agents {
-        for (provider_key, channel) in agent.channels.iter() {
-            let Some(provider_key) = crate::services::provider::intern_provider_id(provider_key)
-            else {
-                continue;
-            };
-            let Some(channel_id) = channel
-                .channel_id()
-                .and_then(|value| value.parse::<u64>().ok())
-            else {
-                continue;
-            };
-            let Some(owner_provider) =
-                binding_provider(agent, provider_key, channel).filter(ProviderKind::is_supported)
-            else {
-                continue;
-            };
-            let fallback_name = channel
-                .channel_name()
-                .or_else(|| channel.aliases().into_iter().next());
-            bindings.insert(
-                channel_id,
-                RegisteredChannelBinding {
-                    channel_id,
-                    owner_provider,
-                    fallback_name,
-                },
-            );
-        }
-    }
-
-    bindings.into_values().collect()
 }
 
 pub fn configured_workspaces() -> Vec<String> {

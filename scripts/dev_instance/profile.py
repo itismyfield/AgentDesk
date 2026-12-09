@@ -67,7 +67,9 @@ def spec_for_bots(bots):
 def validate_profile(profile):
     if isinstance(profile, dict) and set(profile) == {"schema_version", "name", "bots", "channels"}:
         raise Unevaluable("missing feature declarations")
-    exact_keys(profile, {"schema_version", "name", "bots", "channels", "features"})
+    # agy-acp may name the one human user allowed to deliver its HTTP inputs (the E-66 driver's author).
+    human = isinstance(profile, dict) and profile.get("name") == AGY_ACP_PROFILE and "human_user" in profile
+    exact_keys(profile, {"schema_version", "name", "bots", "channels", "features", *(("human_user",) if human else ())})
     spec = profile_spec(profile)
     if type(profile["schema_version"]) is not int or profile["schema_version"] != 1:
         raise InstanceError("unsupported profile")
@@ -79,6 +81,8 @@ def validate_profile(profile):
     if not isinstance(channels, list) or len(channels) != spec["channels"]:
         raise InstanceError("profile test channel count differs")
     channels = [snowflake(value) for value in channels]
+    if human:
+        bot_ids.append(snowflake(profile["human_user"]))
     if len(set(bot_ids + channels)) != len(bot_ids) + len(channels):
         raise InstanceError("test IDs must be distinct")
     features = profile["features"]

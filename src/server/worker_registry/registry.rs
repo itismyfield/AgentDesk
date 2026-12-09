@@ -129,7 +129,7 @@ impl SupervisedWorkerRegistry {
                     self.log_skip(spec, "postgres pool unavailable");
                     return Ok(None);
                 };
-                let tick_config = self.config.clone();
+                let tick_config = Arc::new(self.config.clone());
                 let tick_cluster_runtime = self.cluster_runtime.clone();
                 let shutdown = self.shutdown.clone();
                 // #5142 D-4: hand the tick loop the health registry so the
@@ -179,6 +179,7 @@ impl SupervisedWorkerRegistry {
                                     Some(tick_cluster_runtime.clone()),
                                     Some(shutdown.clone()),
                                     tick_health_registry.clone(),
+                                    tick_config.clone(),
                                 ));
                             }
                             Err(error) => {

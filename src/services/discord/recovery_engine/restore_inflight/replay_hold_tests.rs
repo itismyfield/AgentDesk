@@ -204,12 +204,6 @@ async fn replay_hold_restore_delivers_debt_without_finalizing_or_readopting_pg()
                 .tmux_watchers
                 .contains_key(&ChannelId::new(original.channel_id))
         );
-        assert!(
-            crate::services::discord::recovery_engine::tmux_probe::reader_trace::events(
-                original.tmux_session_name.as_deref().unwrap()
-            )
-            .is_empty()
-        );
         let durable: (String, String, serde_json::Value) = sqlx::query_as(
             "SELECT replay_disposition, user_text, replay_preserved FROM intake_outbox WHERE id=$1",
         )

@@ -112,3 +112,198 @@ async fn i7441_scanner_progress_survives_restart_and_newer_intake_checkpoint() {
     assert_phase1_read(&api, after(old), &[fresh]);
     assert_eq!(accepted(&api), vec![fresh.get()]);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn transferred_checkpoint_thread_is_retired_by_either_sweep_phase() {
+    use super::super::super::{
+        SweepContext, SweepState, collect_catch_up_channel_candidates, phase1_sweep, phase2_sweep,
+    };
+
+    let fx = Fixture::new().await;
+    let parent = ChannelId::new(8_808_100);
+    write_role_map(fx.root.path(), &ProviderKind::Antigravity, parent);
+    let app = axum::Router::new().fallback(move |uri: axum::http::Uri| async move {
+        let id = uri.path().rsplit('/').next().unwrap();
+        axum::Json(if id == parent.to_string() {
+            serde_json::json!({"id": id, "type": 0, "guild_id": "8808000", "name": "parent"})
+        } else {
+            serde_json::json!({
+                "id": id, "type": 11, "guild_id": "8808000",
+                "parent_id": parent.to_string(), "name": "thread"
+            })
+        })
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let http = Arc::new(
+        serenity::HttpBuilder::new("test-token")
+            .proxy(format!("http://{address}"))
+            .ratelimiter_disabled(true)
+            .build(),
+    );
+
+    let bindings = discord::settings::list_registered_channel_bindings();
+    let foreign = crate::services::channel_roles::channels_owned_by_other_providers(
+        &bindings,
+        fx.provider.as_str(),
+    );
+    let mut results = Vec::new();
+    for (phase, raw) in [(1, 8_808_101), (2, 8_808_102)] {
+        let channel = ChannelId::new(raw);
+        let checkpoint = id(1, 120);
+        fx.seed_checkpoint(channel, checkpoint);
+        progress::advance(
+            &fx.provider,
+            channel,
+            checkpoint.get(),
+            progress::Origin::ObservedFrontier,
+        );
+        let retry = new_retry_state(checkpoint.get());
+        fx.shared.catch_up_retry_pending.insert(channel, retry);
+        let retries = HashMap::from([(channel, retry)]);
+        if phase == 2 {
+            fx.shared
+                .catch_up_scan_in_progress
+                .insert(channel, (false, Some(retry)));
+        }
+        let mut api = StrictApi::new(&fx.shared).with_history(
+            channel,
+            vec![own_reply(channel, checkpoint), human(channel, id(2, 30))],
+        );
+        api.binding_http = Some(Arc::clone(&http));
+        let path = checkpoint_path(fx.root.path(), &fx.provider, channel);
+        let candidates = collect_catch_up_channel_candidates(
+            path.parent().unwrap(),
+            &fx.provider,
+            bindings.clone(),
+        );
+        let mut state = SweepState::default();
+        let context = SweepContext {
+            deps: CatchUpDeps::new(&api, &fx.shared, &fx.provider).with_retry_checkpoints(&retries),
+            scan_wall_time: chrono::Utc::now(),
+            scan_instant: Instant::now(),
+            max_age: Duration::from_secs(300),
+            current_bot_user_id: Some(CURRENT_BOT_ID),
+            foreign_channels: foreign.clone(),
+        };
+        if phase == 1 {
+            phase1_sweep::run(&context, &candidates, &mut state).await;
+        } else {
+            phase2_sweep::run(&context, &candidates, &mut state).await;
+        }
+        results.push((
+            discord::resolve_runtime_channel_binding_status(&http, &fx.provider, channel).await,
+            api.enqueue_log().len(),
+            api.fetch_log().len(),
+            fx.surfaces(channel),
+            path.with_extension("sweep.json").exists(),
+            fx.pending(channel).is_some(),
+        ));
+    }
+    server.abort();
+    assert_eq!(
+        results,
+        [(
+            RuntimeChannelBindingStatus::Unowned,
+            0,
+            0,
+            (None, None),
+            false,
+            false
+        ); 2],
+        "both sweep phases must retire the transferred thread before fetching history"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn transferred_checkpoint_files_do_not_bypass_candidate_routing() {
+    use super::super::super::{CatchUpChannelCandidate, o_threads};
+
+    let fx = Fixture::new().await;
+    let settings = fx.shared.settings.read().await;
+    let foreign_parent = ChannelId::new(8_808_200);
+    let thread = ChannelId::new(8_808_202);
+    discord::session_runtime::remember_thread_parent_for_tests(thread, foreign_parent);
+    discord::agentdesk_config::write_bindings_for_test(
+        fx.root.path(),
+        serde_json::json!([
+            {"id": "moved", "name": "Moved", "provider": "antigravity",
+             "channels": {"antigravity": {"id": foreign_parent.to_string()}}},
+            {"id": "moved-sweep", "name": "Moved sweep", "provider": "antigravity",
+             "channels": {"antigravity": {"id": "8808201"}}},
+            {"id": "local", "name": "Local", "provider": "claude",
+             "channels": {"claude": {"id": "8808203"}}}
+        ]),
+    );
+    let foreign = crate::services::channel_roles::channels_owned_by_other_providers(
+        &discord::settings::list_registered_channel_bindings(),
+        fx.provider.as_str(),
+    );
+    let mut results = Vec::new();
+    for (raw, has_txt) in [
+        (foreign_parent.get(), true),
+        (8_808_201, false),
+        (thread.get(), true),
+        (8_808_203, true),
+        (8_808_204, false),
+    ] {
+        let channel_id = ChannelId::new(raw);
+        let checkpoint = id(1, 120).get();
+        if !has_txt {
+            progress::advance(
+                &fx.provider,
+                channel_id,
+                checkpoint,
+                progress::Origin::ObservedFrontier,
+            );
+        }
+        let candidate = CatchUpChannelCandidate {
+            channel_id,
+            fallback_name: None,
+            checkpoint_path: None,
+            disk_checkpoint: has_txt.then_some(checkpoint),
+        };
+        results.push(o_threads::candidate_allowed(
+            &settings,
+            &fx.provider,
+            &candidate,
+            &foreign,
+        ));
+    }
+    assert_eq!(
+        results,
+        [false, false, false, true, true],
+        "checkpoint files cannot bypass registration ownership"
+    );
+}
+
+#[test]
+fn transferred_checkpoint_retries_cannot_reintroduce_candidates() {
+    use super::super::super::insert_retry_candidates;
+
+    let shared = discord::make_shared_data_for_tests();
+    let provider = ProviderKind::Claude;
+    let api = StrictApi::new(&shared);
+    let keys = [8_808_301, 8_808_302, 8_808_303, 8_808_304, 8_808_305].map(ChannelId::new);
+    let retry = new_retry_state(9001);
+    let handed = HashMap::from([(keys[0], retry), (keys[4], retry)]);
+    let pending = HashSet::from([keys[1]]);
+    let mut exhausted = retry;
+    exhausted.deferred_rearms = super::super::super::CATCH_UP_RETRY_DEFERRED_REARM_LIMIT + 1;
+    shared.catch_up_retry_pending.insert(keys[2], exhausted);
+    shared
+        .catch_up_scan_in_progress
+        .insert(keys[3], (true, Some(retry)));
+    let deps = CatchUpDeps::new(&api, &shared, &provider)
+        .with_retry_checkpoints(&handed)
+        .with_pending_retry_channels(&pending);
+    let foreign = keys[..4].iter().map(|id| id.get()).collect();
+    let mut candidates = Default::default();
+    insert_retry_candidates(&deps, &foreign, &mut candidates);
+    assert_eq!(
+        candidates.keys().copied().collect::<Vec<_>>(),
+        [keys[4].get()],
+        "retry sources cannot reintroduce transferred channels"
+    );
+}

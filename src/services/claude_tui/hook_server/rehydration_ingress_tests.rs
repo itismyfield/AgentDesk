@@ -1173,6 +1173,7 @@ fn hook_refresh_same_uuid_stop_retries_until_the_writer_can_apply_it() {
     let era = store
         .begin_fixture_era(&[channel], chrono::Utc::now(), |channel| {
             Ok(Initialized {
+                initial_binding_seq: None,
                 channel,
                 sources: vec![InitSource {
                     source_id: old.clone(),
