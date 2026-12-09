@@ -225,8 +225,8 @@ fn only_settled_or_abandoned_queue_registrations_are_compacted() {
     assert_eq!(abandoned["registration"]["frame"]["header"], "");
 }
 
-/// Gone and aged path-less evidence goes. Existing transcripts can be resumed even with
-/// only passive entries, and a fresh registry answers their frames as before.
+/// Gone and expired evidence goes. Live and queue-held transcripts retain evidence
+/// across the retention window, and a fresh registry answers their frames as before.
 #[test]
 fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart() {
     let _root = TestRuntimeRootGuard::new();
@@ -284,13 +284,7 @@ fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart(
         file.set_modified(past).unwrap();
     }
     std::fs::remove_file(&gone).unwrap();
-    let kept = [
-        (live, 0),
-        (shared, 1),
-        (idle_key, 3),
-        (fresh_key, 4),
-        (queued_key, 5),
-    ];
+    let kept = [(live, 0), (shared, 1), (queued_key, 5)];
     let answer = |history: &Registry| -> Vec<String> {
         let mut out: Vec<String> = kept
             .iter()
@@ -327,7 +321,7 @@ fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart(
         |ids: &[u64]| -> Vec<String> { ids.iter().map(|id| format!("\"nonce{id}\"")).collect() };
     assert_eq!(nonces(&raw), expected(&[810, 820, 840, 850, 860, 870]));
 
-    // The path-less entry goes once it has been retired for the retention window.
+    // Unreferenced entries expire, including those whose transcript still exists.
     Registry::at(history.path.clone())
         .transaction(|state| {
             state.prune_retired(std::time::SystemTime::now() + retention::RETENTION);
@@ -335,7 +329,7 @@ fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart(
         })
         .unwrap();
     let raw = std::fs::read(&history.path).unwrap();
-    assert_eq!(nonces(&raw), expected(&[810, 820, 840, 850, 860]));
+    assert_eq!(nonces(&raw), expected(&[810, 820, 860]));
 
     let reopened = Registry::at(history.path.clone());
     assert_eq!(
@@ -343,7 +337,7 @@ fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart(
         before,
         "a restart judges the kept rows alike"
     );
-    for at in [2, 6] {
+    for at in [2, 3, 4, 6] {
         assert!(!super::super::known(&frames[at]), "{} pruned", frames[at]);
     }
 }

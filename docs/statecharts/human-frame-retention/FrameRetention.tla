@@ -37,14 +37,14 @@ vars == <<exists, age, ledger, retired, pending, misjudged, viewOk, view, foreig
 
 Kept(e) == ledger[e] \in {"live", "passive"}
 KeptOf(c) == {e \in Entries : ChanOf(e) = c /\ Kept(e)}
-\* An existing transcript can be resumed even when its ledger has only passive entries.
-Protected(t) == exists[t] \/ (\E e \in Entries : PathOf(e) = t /\ ledger[e] = "live")
+\* Live entries and readers currently judging a row protect the whole transcript.
+Protected(t) == \E e \in Entries : PathOf(e) = t /\ (ledger[e] = "live" \/ e \in pending)
 
 Retirable(e) ==
     /\ ledger[e] = "passive"
     /\ IF PathOf(e) = NoPath
          THEN retired[e] >= Retention
-         ELSE ~Protected(PathOf(e))
+         ELSE ~Protected(PathOf(e)) /\ (~exists[PathOf(e)] \/ retired[e] >= Retention)
 
 Prunable(e) ==
     CASE Prune = "none" -> FALSE
@@ -95,11 +95,11 @@ Settle(e) ==
     /\ Invalidate(e)
     /\ UNCHANGED <<exists, age, pending, misjudged, view>>
 
-\* Reopen an existing transcript by ID: previously injected passive rows are replayable.
+\* Replay in-flight turns and passive rows of their protected transcripts.
 Restart ==
     /\ pending' = pending \cup {e \in Entries :
          IF PathOf(e) = NoPath THEN ledger[e] = "live"
-         ELSE exists[PathOf(e)] /\ ledger[e] # "never"}
+         ELSE exists[PathOf(e)] /\ Protected(PathOf(e)) /\ Kept(e)}
     /\ viewOk' = [c \in Channels |-> FALSE]
     /\ UNCHANGED <<exists, age, ledger, retired, misjudged, view, foreign>>
 
@@ -112,11 +112,13 @@ Touch(t) ==
 
 Tick ==
     /\ \/ \E t \in Transcripts : age[t] < MaxAge
-       \/ \E e \in Entries : ledger[e] = "passive" /\ retired[e] < MaxAge
+       \/ \E e \in Entries : ledger[e] = "passive" /\
+           IF Protected(PathOf(e)) THEN retired[e] # 0 ELSE retired[e] < MaxAge
     /\ age' = [t \in Transcripts |-> IF age[t] < MaxAge THEN age[t] + 1 ELSE age[t]]
     /\ retired' = [e \in Entries |->
-                     IF ledger[e] = "passive" /\ retired[e] < MaxAge
-                       THEN retired[e] + 1 ELSE retired[e]]
+                     IF Protected(PathOf(e)) THEN 0
+                     ELSE IF ledger[e] = "passive" /\ retired[e] < MaxAge
+                            THEN retired[e] + 1 ELSE retired[e]]
     /\ UNCHANGED <<exists, ledger, pending, misjudged, viewOk, view, foreign>>
 
 \* A deleted transcript has no reader left; its rows are never judged.

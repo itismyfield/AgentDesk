@@ -10,15 +10,15 @@ stateDiagram-v2
   class lg1 breaks
   s0: Not recorded
   s1: Live (row still to be judged)
-  s2: Passive, transcript can be resumed
-  s3: Passive, transcript gone and no live owner
+  s2: Passive, protected or within retention window
+  s3: Passive, unreferenced and missing or expired
   s4: Pruned
   [*] --> s0
   s0 --> s1: Inject (recorded before the paste)
   s1 --> s1: Restart replays its row
   s1 --> s4: time-only prune of an idle transcript
   s1 --> s2: Settle after the row is judged
-  s2 --> s3: transcript deleted and no live reader
-  s2 --> s2: resume replays passive rows
+  s2 --> s3: unreferenced, transcript missing or 7 days retired
+  s2 --> s2: restart replays protected passive rows
   s3 --> s4: PruneEntry (survival rule)
   s2 --> s2: another channel's write keeps this channel's view

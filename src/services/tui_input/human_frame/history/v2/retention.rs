@@ -1,10 +1,10 @@
-//! Settled evidence goes once its transcript is gone. A path-less entry goes after it has been
-//! retired for the retention window.
+//! Unreferenced retired evidence expires after the retention window, or immediately if its
+//! transcript is missing.
 use super::*;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime};
 
-/// How long a retired entry without a transcript keeps its injected-frame evidence.
+/// How long unreferenced retired evidence remains eligible for replay.
 pub(super) const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// A blocking transaction prunes at most this often; a handle's first transaction always does.
 const EVERY: Duration = Duration::from_secs(60 * 60);
@@ -48,8 +48,8 @@ fn retired(passive: &Passive) -> bool {
 }
 
 impl Snapshot {
-    /// Removes retired passive entries whose transcript is missing and not read by any live,
-    /// planned or still-owned entry; returns how many went.
+    /// Removes retired passive entries once their unreferenced interval expires or their
+    /// unreferenced transcript is missing. Returns the number removed.
     pub(super) fn prune_retired(&mut self, now: SystemTime) -> usize {
         let epoch = now
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -65,22 +65,27 @@ impl Snapshot {
                     .filter_map(|p| transcript(p).map(Path::to_path_buf)),
             )
             .collect();
-        // A transcript can be resumed by ID without a live entry in this ledger. Preserve any
-        // existing path, including an idle one, and keep evidence on ambiguous stat failures.
-        let mut missing = HashMap::<PathBuf, bool>::new();
+        let mut paths = HashMap::new();
         let before = self.passive.len();
         self.passive.retain_mut(|passive| {
-            if !retired(passive) {
+            let path = transcript(passive);
+            if !retired(passive) || path.is_some_and(|path| read.contains(path)) {
+                if passive.retired_at.take().is_some() {
+                    passive.encoded = None;
+                }
                 return true;
             }
-            if let Some(path) = transcript(passive) {
-                if read.contains(path) {
-                    return true;
-                }
-                return !*missing.entry(path.to_path_buf()).or_insert_with(|| {
+            if let Some(path) = path {
+                let status = paths.entry(path.to_path_buf()).or_insert_with(|| {
                     std::fs::metadata(path)
-                        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                        .map(|_| ())
+                        .map_err(|error| error.kind())
                 });
+                match status {
+                    Ok(()) => {}
+                    Err(std::io::ErrorKind::NotFound) => return false,
+                    Err(_) => return true,
+                }
             }
             match passive.retired_at {
                 Some(at) => epoch.saturating_sub(at) < RETENTION.as_secs(),
