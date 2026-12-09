@@ -570,8 +570,8 @@ async fn receipt(
 /// lease and leaves no receipt, so the turn's own completion records `completed`.
 #[tokio::test]
 async fn late_output_after_the_stall_proof_keeps_the_lease_pg() {
+    use crate::db::turns::TerminalOutcome;
     use crate::services::discord::{inflight, turn_finalizer::operator_release};
-    use crate::services::tui_input::human_frame::history::v2::native::Disposition;
     use std::io::Write;
 
     let rig = proven_terminal_watcher_turn(83850039).await;
@@ -608,8 +608,8 @@ async fn late_output_after_the_stall_proof_keeps_the_lease_pg() {
         inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get()).is_some()
     );
     assert_eq!(receipt(&rig, key).await, None);
-    let record = crate::services::discord::turn_finalizer::terminal_handler::record_native_terminal;
-    let completed = record(&rig.shared, &row, &Disposition::Executed).await;
+    let settle = crate::services::discord::receipt_settle::settle_terminal;
+    let completed = settle(Some(&rig.pool), &row, TerminalOutcome::Completed).await;
     assert_eq!(completed, Some(true));
     assert_eq!(receipt(&rig, key).await.as_deref(), Some("completed"));
     rig.close().await;
