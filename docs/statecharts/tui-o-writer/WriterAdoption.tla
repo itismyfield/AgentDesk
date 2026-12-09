@@ -66,7 +66,8 @@ Answer ==
 Duty == store # "none" /\ lp = 0
         /\ (adopt = "Held" \/ (adopt = "Committed" /\ oStart = "F"))
 Evidence == op >= 1 \/
-    (IF Fix \in {"w02Before", "w02After"} THEN agy.interruptionReceipt ELSE lp >= 1 \/ Duty)
+    (IF Fix \in {"w02Before", "w02ReviewBefore", "w02After"}
+     THEN agy.interruptionReceipt ELSE lp >= 1 \/ Duty)
 
 OwnCustody == turn \in {"running", "held"}
 Exempt == Mut = "exemptAllRows" \/ (Fix # "main" /\ waitMark /\ turn = "held")
@@ -854,7 +855,7 @@ W02Init ==
     /\ LegacyIdleExceptRow /\ QuietLate /\ rowCleared = FALSE
     /\ \E kind \in {"ClaudeTui", "CodexTui"}, owner \in {"unselected", "pending", "O"},
           anchored \in BOOLEAN :
-       agy = [kind |-> kind, owner |-> owner, anchored |-> anchored,
+       agy = [kind |-> kind, owner |-> owner, anchored |-> anchored, source |-> "current",
               tick |-> "observed", progress |-> FALSE, sent |-> 0,
               restarted |-> FALSE, interruptionReceipt |-> FALSE,
               queued |-> TRUE, dispatched |-> FALSE]
@@ -869,13 +870,22 @@ W02Record ==
     /\ agy' = [agy EXCEPT !.tick = "recorded", !.progress = TRUE]
     /\ UNCHANGED <<lp, op, rowCleared>>
 
+W02LoseSourceProof ==
+    /\ W02Fixed /\ ~agy.restarted /\ agy.source = "current"
+    /\ agy.tick \in {"observed", "recorded"}
+    /\ \E reason \in {"rotated", "mixed", "bindingMoved", "bindingMissing", "readDenied"} :
+        agy' = [agy EXCEPT !.source = reason]
+    /\ UNCHANGED <<lp, op, rowCleared>>
+
 W02SkipBody ==
     /\ W02Fixed /\ agy.tick = "recorded" /\ ~agy.restarted
-    /\ (agy.owner = "O" \/ Fix = "w02After")
+    /\ (agy.owner = "O" \/ Fix = "w02After"
+        \/ (Fix = "w02ReviewBefore" /\ agy.source = "current"))
     /\ agy' = [agy EXCEPT !.tick = "skipped"]
     /\ UNCHANGED <<lp, op, rowCleared>>
 
-W02LegacyAllowed == agy.owner # "O" /\ Fix = "w02Before" /\ ~agy.restarted
+W02LegacyAllowed == agy.owner # "O" /\ ~agy.restarted
+    /\ (Fix = "w02Before" \/ (Fix = "w02ReviewBefore" /\ agy.source # "current"))
 W02LegacyOwner == IF agy.owner = "pending" THEN "released" ELSE agy.owner
 
 W02Rollover ==
@@ -932,7 +942,8 @@ W02Dispatch ==
 
 W02Vars == <<agy, lp, op, rowCleared>>
 W02Next ==
-    \/ W02Record \/ W02SkipBody \/ W02Rollover \/ W02RolloverSeed \/ W02FallbackEdit
+    \/ W02Record \/ W02LoseSourceProof \/ W02SkipBody
+    \/ W02Rollover \/ W02RolloverSeed \/ W02FallbackEdit
     \/ W02Frame \/ W02Adopt \/ W02OwnerAnswer \/ W02Restart \/ W02InterruptionReceipt
     \/ W02Clear \/ W02Dispatch \/ UNCHANGED <<vars, lateVars, agy>>
 

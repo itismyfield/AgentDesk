@@ -29,6 +29,7 @@ async fn recorder(channel: ChannelId, delete_ok: bool) -> Recorder {
 struct TickLocals {
     last: tokio::time::Instant, spin: usize,
     host: WatchHost,
+    suppress_tui_body: bool,
     placeholder: Option<serenity::MessageId>, restored: bool,
     edit: String, sent: usize, frozen: Vec<serenity::MessageId>,
     panel_id: Option<serenity::MessageId>, panel_text: String,
@@ -41,6 +42,7 @@ fn tick_locals(fx: &Fixture, placeholder: Option<u64>) -> TickLocals {
     TickLocals {
         last: tokio::time::Instant::now(), spin: 0,
         host: WatchHost::Legacy,
+        suppress_tui_body: false,
         placeholder: placeholder.map(serenity::MessageId::new), restored: false,
         edit: String::new(), sent: 0, frozen: Vec::new(),
         panel_id: None, panel_text: String::new(),
@@ -83,7 +85,6 @@ async fn run_tick_body(
             source_file: crate::services::cluster::stream_relay::SourceFileIdentity::from_open_file(&std::fs::File::open(&fx.output_path).unwrap()),
             generation_mtime_ns: 1, reset_incarnation: 0, source_stamp: None, claude_read: None,
         },
-        streaming_source_matches: true,
         turn_identity: Some(&fx.identity),
         turn_nonce: fx.nonce.as_deref(),
         turn_delivered: &delivered_flag, host: &HostSnapshot::new(locals.host),
@@ -106,6 +107,7 @@ async fn run_tick_body(
         last_status_panel_text: &mut locals.panel_text,
     };
     let mut suppress = StreamingSuppressState {
+        suppress_tui_body: &mut locals.suppress_tui_body,
         turn_is_external_input_for_session: &mut locals.external,
         turn_identity_for_panel: &mut locals.pin,
         streaming_suppressed_by_recent_stop: &mut locals.recent_stop,
@@ -186,7 +188,7 @@ fn o_delegated_rollover_tick_writes_no_body() {
             let rec = recorder(fx.channel, true).await;
             let mut locals = tick_locals(&fx, placeholder);
             locals.host = host;
-            let _bound = bound.then(|| bind_claude_tui_session(&fx.tmux, &fx.output_path));
+            let mut binding = bound.then(|| bind_claude_tui_session(&fx.tmux, &fx.output_path));
             let _forced = delegated.then(|| {
                 crate::services::tui_o::cutover::test_override::force_channels(&[(
                     fx.channel.get(),
@@ -203,6 +205,21 @@ fn o_delegated_rollover_tick_writes_no_body() {
                 WatcherToolState::new(),
             )
             .await;
+            if bound && !delegated && placeholder.is_some() {
+                drop(binding.take());
+                std::fs::rename(&fx.output_path, format!("{}.rotated", fx.output_path)).unwrap();
+                std::fs::write(&fx.output_path, b"").unwrap();
+                run_tick_body(
+                    &mut locals,
+                    &rec,
+                    &shared,
+                    &fx,
+                    false,
+                    &body,
+                    WatcherToolState::new(),
+                )
+                .await;
+            }
             let body_writes = rec
                 .bodies
                 .lock()
@@ -330,8 +347,7 @@ fn legacy_tick_with_legacy_ownership_emits_long_body() {
     });
 }
 
-/// A tick that writes no body (whitespace only, a frame the provider guard holds, or a display
-/// already shown) leaves a pending adoption; the tick that writes the body ends it first.
+/// TUI progress can reach the watcher while adoption is pending without releasing it.
 #[test]
 fn only_a_status_tick_that_writes_a_body_ends_a_pending_adoption() {
     use crate::services::tui_o::channel_policy::{Adoption, BodyCheck};
@@ -346,11 +362,7 @@ fn only_a_status_tick_that_writes_a_body_ends_a_pending_adoption() {
     const BODY: &str = "ADK-C1A watcher tick body";
     let (_lock, guard) = isolate_root();
     capture_warns(async {
-        for (case, body, expected) in [
-            (16, " \n", Adoption::Pending),
-            (18, "safe prefix [SYSTEM NOTIF", Adoption::Pending),
-            (17, "ADK-C1A watcher tick body\n", Adoption::Released),
-        ] {
+        for (case, body) in [(16, " \n"), (17, "ADK-C1A watcher tick body\n")] {
             let fx = seed_row(guard.root.path(), case, false, false);
             let shared = crate::services::discord::make_shared_data_for_tests();
             let _bound = test_override::bind_claude_tui_session(&fx.tmux, &fx.output_path);
@@ -373,52 +385,11 @@ fn only_a_status_tick_that_writes_a_body_ends_a_pending_adoption() {
             )
             .await;
             check.assert_settled();
-            assert_eq!(check.adoption(), expected, "{body:?}");
-            let shown = rec.bodies.lock().unwrap().clone();
-            let writes = shown.iter().filter(|c| c.contains(BODY)).count();
-            assert_eq!(writes > 0, expected == Adoption::Released, "{shown:?}");
+            assert_eq!(check.adoption(), Adoption::Pending, "{body:?}");
+            assert!(!rec.bodies.lock().unwrap().iter().any(|c| c.contains(BODY)));
+            let row = load_inflight_state(&fx.provider, fx.channel.get()).unwrap();
+            assert_eq!(row.full_response, body);
         }
-
-        let fx = seed_row(guard.root.path(), 19, false, false);
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let _bound = test_override::bind_claude_tui_session(&fx.tmux, &fx.output_path);
-        let rec = recorder(fx.channel, true).await;
-        let mut locals = tick_locals(&fx, Some(PLACEHOLDER_MSG));
-        run_tick_body(
-            &mut locals,
-            &rec,
-            &shared,
-            &fx,
-            false,
-            BODY,
-            WatcherToolState::new(),
-        )
-        .await;
-        let shown_before = rec.bodies.lock().unwrap().len();
-        assert!(shown_before > 0, "the first tick shows the body with O off");
-        let _pending = test_override::force_candidates(&[(
-            fx.channel.get(),
-            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-        )]);
-        let check = BodyCheck::watch(fx.channel.get(), BODY);
-        locals.spin = 0;
-        run_tick_body(
-            &mut locals,
-            &rec,
-            &shared,
-            &fx,
-            false,
-            BODY,
-            WatcherToolState::new(),
-        )
-        .await;
-        assert_eq!(
-            rec.bodies.lock().unwrap().len(),
-            shown_before,
-            "the same display is not rewritten"
-        );
-        check.assert_settled();
-        assert_eq!(check.adoption(), Adoption::Pending);
     });
 }
 

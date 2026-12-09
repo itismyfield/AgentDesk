@@ -32,7 +32,6 @@ pub(in crate::services::discord::tmux::tmux_watcher) struct StreamingStatusTickC
     pub(in crate::services::discord::tmux::tmux_watcher) tmux_session_name: &'a String,
     pub(in crate::services::discord::tmux::tmux_watcher) output_path: &'a String,
     pub(in crate::services::discord::tmux::tmux_watcher) source_authority: WatcherSourceAuthority,
-    pub(in crate::services::discord::tmux::tmux_watcher) streaming_source_matches: bool,
     pub(in crate::services::discord::tmux::tmux_watcher) turn_nonce: Option<&'a str>,
     pub(in crate::services::discord::tmux::tmux_watcher) turn_identity:
         Option<&'a crate::services::discord::inflight::InflightTurnIdentity>,
@@ -74,6 +73,7 @@ pub(in crate::services::discord::tmux::tmux_watcher) struct StatusPanelState<'a>
 }
 
 pub(in crate::services::discord::tmux::tmux_watcher) struct StreamingSuppressState<'a> {
+    pub(in crate::services::discord::tmux::tmux_watcher) suppress_tui_body: &'a mut bool,
     pub(in crate::services::discord::tmux::tmux_watcher) turn_is_external_input_for_session:
         &'a mut bool,
     pub(in crate::services::discord::tmux::tmux_watcher) turn_identity_for_panel:

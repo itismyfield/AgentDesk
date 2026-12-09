@@ -539,7 +539,6 @@ async fn run_tick_with_tools(
             source_stamp: None,
             claude_read: None,
         },
-        streaming_source_matches: true,
         turn_delivered: &delivered_flag,
         host: &HostSnapshot::new(WatchHost::Legacy),
     };
@@ -567,6 +566,7 @@ async fn run_tick_with_tools(
         last_status_panel_text: &mut locals.panel_text,
     };
     let mut suppress = StreamingSuppressState {
+        suppress_tui_body: &mut false,
         turn_is_external_input_for_session: &mut locals.external,
         turn_identity_for_panel: &mut locals.pin,
         streaming_suppressed_by_recent_stop: &mut locals.recent_stop,

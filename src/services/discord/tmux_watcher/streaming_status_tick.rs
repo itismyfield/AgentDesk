@@ -19,6 +19,7 @@ pub(in crate::services::discord) mod committed_progress_tests;
 mod existing_panel_update;
 #[path = "streaming_status_tick/legacy_state.rs"]
 mod legacy_state;
+pub(super) use legacy_state::tui_streaming_source;
 
 pub(super) async fn update_streaming_status_tick(
     ctx: &StreamingStatusTickContext<'_>,
@@ -186,8 +187,11 @@ pub(super) async fn update_streaming_status_tick(
         // Headless silent trigger (metadata.silent=true): skip both
         // status-panel and streaming-chunk edits to keep the channel
         // at zero bytes for the assistant turn.
-        let (streaming_silent_turn, census_source) =
-            legacy_state::streaming_source(ctx, turn_identity_for_panel.as_ref());
+        let (streaming_silent_turn, census_source) = legacy_state::streaming_source(
+            ctx,
+            turn_identity_for_panel.as_ref(),
+            suppress.suppress_tui_body,
+        );
         if streaming_silent_turn {
             commit_streaming_status_tick_state!();
             return StreamingStatusTickOutcome::ContinueStreamingLoop;
@@ -419,7 +423,7 @@ pub(super) async fn update_streaming_status_tick(
             return StreamingStatusTickOutcome::Fallthrough;
         }
         let unsent = full_response.get(response_sent_offset..).unwrap_or("");
-        let tui_tail = !unsent.is_empty() && legacy_state::confirmed_tui_source(ctx);
+        let tui_tail = !unsent.is_empty() && *suppress.suppress_tui_body;
         if tui_tail && !unsent.trim().is_empty() {
             commit_streaming_status_tick_state!();
             return StreamingStatusTickOutcome::Fallthrough;
