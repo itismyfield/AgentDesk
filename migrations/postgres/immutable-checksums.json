@@ -1070,6 +1070,11 @@
       "path": "migrations/postgres/0222_audit_logs_detail.sql",
       "sha256": "7e5371cdfa442dae49c799220ec6bf6cd7bd67a93eaaeec4ed3a535b479c4fee",
       "version": 222
+    },
+    {
+      "path": "migrations/postgres/0223_core_status_checks_validate.sql",
+      "sha256": "9077773f28c0972bd81bc9e8927c99b6b953ab3d33db1afb1cd28a3441c9e791",
+      "version": 223
     }
   ],
   "version": 1

@@ -277,7 +277,7 @@ pub async fn status<R>(state: &AppState<R>) -> AppResult<(StatusCode, Json<serde
         .map_err(AppError::internal)
 }
 
-pub(super) async fn pg_kv_value(pool: &sqlx::PgPool, key: &str) -> Result<Option<String>, String> {
+async fn pg_kv_value(pool: &sqlx::PgPool, key: &str) -> Result<Option<String>, String> {
     sqlx::query_scalar::<_, String>("SELECT value FROM kv_meta WHERE key = $1 LIMIT 1")
         .bind(key)
         .fetch_optional(pool)
@@ -294,7 +294,6 @@ async fn onboarding_has_agents_pg(pool: &sqlx::PgPool) -> Result<bool, String> {
 
 async fn status_pg(pool: &sqlx::PgPool) -> Result<serde_json::Value, String> {
     let has_bots = onboarding_has_agents_pg(pool).await?;
-    let bot_token = pg_kv_value(pool, "onboarding_bot_token").await?;
     let guild_id = pg_kv_value(pool, "onboarding_guild_id").await?;
     let owner_id = sanitize_legacy_owner_id(pg_kv_value(pool, "onboarding_owner_id").await?);
     let agent_count: i64 = sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM agents")
@@ -318,9 +317,6 @@ async fn status_pg(pool: &sqlx::PgPool) -> Result<serde_json::Value, String> {
         })
         .collect::<Vec<_>>();
 
-    let announce_token = pg_kv_value(pool, "onboarding_announce_token").await?;
-    let notify_token = pg_kv_value(pool, "onboarding_notify_token").await?;
-    let command_token_2 = pg_kv_value(pool, "onboarding_command_token_2").await?;
     let primary_provider = pg_kv_value(pool, "onboarding_provider").await?;
     let command_provider_2 = pg_kv_value(pool, "onboarding_command_provider_2").await?;
 
@@ -335,16 +331,15 @@ async fn status_pg(pool: &sqlx::PgPool) -> Result<serde_json::Value, String> {
         .unwrap_or(false);
     let setup_mode = onboarding_setup_mode(completed);
     let resume_state = onboarding_resume_state(draft_available, completion_state.as_ref());
-    let redact = |_t: Option<String>| -> Option<String> { None };
 
     Ok(json!({
         "completed": completed,
         "agent_count": agent_count,
         "bot_tokens": {
-            "command": redact(bot_token),
-            "announce": redact(announce_token),
-            "notify": redact(notify_token),
-            "command2": redact(command_token_2),
+            "command": Option::<String>::None,
+            "announce": Option::<String>::None,
+            "notify": Option::<String>::None,
+            "command2": Option::<String>::None,
         },
         "bot_providers": {
             "command": primary_provider,
@@ -1830,6 +1825,13 @@ fn verify_onboarding_pipeline_artifact(runtime_root: &Path) -> Result<serde_json
     }))
 }
 
+const ONBOARDING_PLAINTEXT_TOKEN_KEYS: [&str; 4] = [
+    "onboarding_bot_token",
+    "onboarding_announce_token",
+    "onboarding_notify_token",
+    "onboarding_command_token_2",
+];
+
 async fn persist_onboarding_pg(
     pool: &sqlx::PgPool,
     body: &CompleteBody,
@@ -1841,34 +1843,19 @@ async fn persist_onboarding_pg(
         .await
         .map_err(|error| format!("failed to start postgres onboarding transaction: {error}"))?;
 
+    // Bot tokens live in the runtime config and credential files, never in kv_meta.
+    sqlx::query("DELETE FROM kv_meta WHERE key = ANY($1)")
+        .bind(&ONBOARDING_PLAINTEXT_TOKEN_KEYS[..])
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| format!("failed to clear postgres onboarding token keys: {error}"))?;
+
     for (key, value) in [
-        ("onboarding_bot_token", Some(body.token.trim())),
         ("onboarding_guild_id", Some(body.guild_id.trim())),
         ("onboarding_provider", Some(provider)),
         (
             "onboarding_owner_id",
             body.owner_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty()),
-        ),
-        (
-            "onboarding_announce_token",
-            body.announce_token
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty()),
-        ),
-        (
-            "onboarding_notify_token",
-            body.notify_token
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty()),
-        ),
-        (
-            "onboarding_command_token_2",
-            body.command_token_2
                 .as_deref()
                 .map(str::trim)
                 .filter(|value| !value.is_empty()),
