@@ -165,10 +165,10 @@ stateDiagram-v2
 
 | 전이 | 코드 좌표 |
 |---|---|
-| `RecoverNotice` | watcher의 대상 확인 및 편집 `src/services/discord/tmux_restart_handoff.rs:116`, `src/services/discord/tmux_restart_handoff.rs:278`, `src/services/discord/tmux_restart_handoff.rs:329`. agy partial 추출·교체 `src/services/discord/tmux_restart_handoff.rs:576`, `src/services/discord/tmux_restart_handoff.rs:294`. 부팅 intent `src/services/discord/recovery_engine/herdr_row_end.rs:262`. |
+| `RecoverNotice` | watcher의 대상 확인 및 편집 `src/services/discord/tmux_restart_handoff.rs:116`, `src/services/discord/tmux_restart_handoff.rs:278`, `src/services/discord/tmux_restart_handoff.rs:326`. 남은 continuation 회수 뒤 표식 편집, 편집이 404 Unknown Message로 거절되면 같은 채널에 표식 1회 새 게시 `src/services/discord/formatting/restart_marker.rs:18`. agy partial 추출·교체 `src/services/discord/tmux_restart_handoff.rs:576`, `src/services/discord/tmux_restart_handoff.rs:294`. 부팅 intent `src/services/discord/recovery_engine/herdr_row_end.rs:262`. |
 | `Prepare`, `Create`, `MissBeforeCreate` | 부팅 writer의 durable prepare와 POST 시도 `src/services/tui_o/writer/restart_notice.rs:61`, `src/services/tui_o/writer/deliver.rs:499`. |
 | `Resolve`, `GiveUp` | 부팅 writer의 pending 확인과 확정·불명 종결 `src/services/tui_o/writer/deliver.rs:691`, `src/services/tui_o/writer/restart_notice.rs:46`. |
-| `Queue` | 같은 episode의 row와 mailbox 정산, wake `src/services/discord/tmux_restart_handoff.rs:435`, `src/services/discord/tmux_restart_handoff.rs:474`, `src/services/discord/tmux_restart_handoff.rs:541`. 공용 회수와 다음 원본 처리 `src/services/discord/relay_recovery_leaked_row_sweep.rs:71`, `src/services/discord/queue_io/input_owner/drive.rs:443`. |
+| `Queue` | 같은 episode의 row와 mailbox 정산, wake `src/services/discord/tmux_restart_handoff.rs:432`, `src/services/discord/tmux_restart_handoff.rs:471`, `src/services/discord/tmux_restart_handoff.rs:538`. 공용 회수와 다음 원본 처리 `src/services/discord/relay_recovery_leaked_row_sweep.rs:71`, `src/services/discord/queue_io/input_owner/drive.rs:443`. |
 | `Reboot` | 대기 원본 복원 `src/services/discord/runtime_bootstrap/queued_recovery.rs:87`, durable 부팅 안내 확인 `src/services/tui_o/writer/restart_notice.rs:93`. |
 | `DropInput` | 대기 원본을 보존하는 `src/services/discord/runtime_bootstrap/queued_recovery.rs:87`의 반례 전이. |
 | `ProbeTick`, `NudgeExisting`, `NudgeUnavailable`, `SettleProbe` | D22 probe 진입 `src/services/discord/health/relay_auto_heal/producer_resume_pass.rs:75`. 기존 watcher nudge와 재부착 판정 `src/services/discord/health/relay_auto_heal.rs:117`, `src/services/discord/health/relay_auto_heal.rs:136`. |
@@ -179,4 +179,4 @@ stateDiagram-v2
 | 출력 poll의 종료 `src/services/discord/tmux_watcher/loop_poll_prologue.rs:322` | 같은 watcher 종료 통지 |
 | 생존 poll의 종료 `src/services/discord/tmux_watcher/loop_poll_prologue.rs:597` | 같은 watcher 종료 통지 |
 | 결과 없이 빠져나갈 때 감지한 종료 `src/services/discord/tmux_watcher/no_result_exits.rs:574` | 같은 watcher 종료 통지 |
-| 공용 종료 통지 이후 `src/services/discord/tmux_restart_handoff.rs:503` | 행이 있으면 `src/services/discord/tmux_restart_handoff.rs:591`에서 편집 진입. 행이 없고 mailbox가 유휴면 기존 대기열 wake. |
+| 공용 종료 통지 이후 `src/services/discord/tmux_restart_handoff.rs:500` | 행이 있으면 `src/services/discord/tmux_restart_handoff.rs:588`에서 편집 진입. 행이 없고 mailbox가 유휴면 기존 대기열 wake. |

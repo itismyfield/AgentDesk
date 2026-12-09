@@ -1,5 +1,6 @@
 //! Test-only Discord REST recorder for the O-owned body cuts: records every request and its
-//! `content`, answers POST/PATCH with a message, DELETE with 204 and, if asked, GET with 404.
+//! `content`, answers POST/PATCH with a message, DELETE with 204 and, if asked, GET or PATCH
+//! with 404 Unknown Message.
 
 use std::sync::{Arc, Mutex};
 
@@ -61,7 +62,14 @@ pub async fn start_watching(
     check: BodyCheck,
     gone_messages: bool,
 ) -> DiscordRecorder {
-    serve(channel_id, gone_messages, Some(check)).await
+    serve(channel_id, gone_messages, false, Some(check)).await
+}
+
+/// Answers every PATCH with 404 Unknown Message, as Discord does for a deleted message.
+pub(in crate::services::discord) async fn start_rejecting_edits(
+    channel_id: u64,
+) -> DiscordRecorder {
+    serve(channel_id, false, true, None).await
 }
 
 /// `gone_messages` answers every GET with 404, so a probed anchor reads as deleted.
@@ -69,12 +77,13 @@ pub(in crate::services::discord) async fn start_with(
     channel_id: u64,
     gone_messages: bool,
 ) -> DiscordRecorder {
-    serve(channel_id, gone_messages, None).await
+    serve(channel_id, gone_messages, false, None).await
 }
 
 async fn serve(
     channel_id: u64,
     gone_messages: bool,
+    reject_edits: bool,
     watched: Option<BodyCheck>,
 ) -> DiscordRecorder {
     let calls: Arc<Mutex<Vec<Call>>> = Arc::default();
@@ -99,7 +108,8 @@ async fn serve(
             if method == Method::DELETE {
                 return (StatusCode::NO_CONTENT, String::new()).into_response();
             }
-            if gone_messages && method == Method::GET {
+            if (gone_messages && method == Method::GET) || (reject_edits && method == Method::PATCH)
+            {
                 let body = r#"{"message":"Unknown Message","code":10008}"#;
                 return (StatusCode::NOT_FOUND, body).into_response();
             }

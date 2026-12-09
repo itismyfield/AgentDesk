@@ -320,22 +320,19 @@ pub async fn start_restart_handoff_from_state(
                 }
             } else {
                 let marker = super::turn_bridge::stale_inflight_message("");
-                super::discord_io::rate_limit_wait(shared, channel_id).await;
-                // A lost PATCH acknowledgement can already mean the marker is visible.
-                if let Err(error) = BodySource::from_state(&state)
-                    .observe(
-                        BodySite::RestartHandoff,
-                        BodyOffer::NonBody,
-                        super::http::edit_channel_message(
-                            http,
-                            channel_id,
-                            current_msg_id,
-                            &marker,
-                        ),
-                    )
-                    .await
-                {
-                    tracing::warn!(channel = channel_id.get(), message = current_msg_id.get(), %error, "restart handoff marker edit failed");
+                let settled = BodySource::from_state(&state).observe(
+                    BodySite::RestartHandoff,
+                    BodyOffer::NonBody,
+                    super::formatting::replace_with_restart_marker(
+                        http,
+                        channel_id,
+                        current_msg_id,
+                        &marker,
+                        shared,
+                    ),
+                );
+                if !settled.await {
+                    return false;
                 }
             }
         }
