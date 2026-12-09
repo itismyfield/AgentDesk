@@ -141,8 +141,7 @@ impl Fixture {
         assert_eq!(body_prefix.len(), 34_650);
         assert_eq!(body_prefix.get(33_809..), Some(current_body.as_str()));
         assert_eq!(final_body.len(), 699);
-        // The saved preview is already visible. Keep the durable recovery
-        // anchor; the watcher starts at the unread suffix without an edit seed.
+        // The saved preview is already visible in frozen messages.
         frozen_bodies.push(current_body);
         let timestamp = (chrono::Utc::now() - chrono::Duration::seconds(10)).to_rfc3339();
         let mut native = vec![
@@ -212,13 +211,13 @@ impl Fixture {
             Some("adk-cdx".into()),
             OWNER,
             channel.get() + 1,
-            channel.get() + 2,
+            channel.get() + 1, // Placeholderless turns keep the prompt as their anchor.
             PROMPT.into(),
             Some(SESSION.into()),
             Some(tmux.clone()),
             Some(wrapper.to_string_lossy().into_owned()),
             None,
-            prefix.len() as u64,
+            0,
         );
         row.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
         row.turn_start_offset = Some(0);
@@ -442,20 +441,25 @@ impl Fixture {
 
     fn start_watcher(&mut self, supervised: bool) {
         let h = &self.handle;
+        let restored = discord::tmux::restored_watcher_turn_from_inflight(
+            &self.row,
+            &h.tmux_session_name,
+            true,
+        );
         let future = Box::pin(discord::tmux::tmux_output_watcher_with_restore(
             self.channel,
             self.gateway.http.clone(),
             self.shared.clone(),
             h.output_path.clone(),
             h.tmux_session_name.clone(),
-            self.prefix.len() as u64,
+            0,
             h.cancel.clone(),
             h.paused.clone(),
             h.resume_offset.clone(),
             h.pause_epoch.clone(),
             h.turn_delivered.clone(),
             h.last_heartbeat_ts_ms.clone(),
-            None,
+            restored,
         ));
         self.watcher = Some(if supervised {
             discord::task_supervisor::spawn_observed_tmux_watcher(
