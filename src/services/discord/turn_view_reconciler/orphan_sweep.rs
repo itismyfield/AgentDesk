@@ -800,6 +800,66 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn archive_expiry_moves_old_intake_held_by_native_input() {
+        use crate::services::discord::test_fixtures::age_file;
+        use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let history = root.path().join("runtime/injected_frames.json");
+        let channel = 1_200_000_000_300_000_000;
+        let [old, recent] = [channel, channel + 1].map(|channel| {
+            let _fixture = Fixture::at(history.clone(), channel, true);
+            let target = TurnViewTarget::intake_user_message(
+                ChannelId::new(channel),
+                MessageId::new(channel + 1),
+            );
+            write_pending_target(&shared, target)
+        });
+        age_file(&old, 8 * 24 * 60 * 60);
+        let before = fs::read(&old).unwrap();
+        let log = tempfile::NamedTempFile::new().unwrap();
+        crate::logging::test_capture::pin_callsite_interest();
+        let capture = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_writer(log.reopen().unwrap())
+                .finish(),
+        );
+        let swept = sweep_orphan_tui_anchor_reactions(&shared, &shared.provider).await;
+        drop(capture);
+        let logs = fs::read_to_string(log.path()).unwrap();
+        assert_eq!(swept, 1, "{logs}");
+        assert!(logs.contains("native_input_owned"), "{logs}");
+        assert!(!old.exists());
+        assert!(recent.is_file());
+        assert!(!hourglass_removed(
+            &shared.turn_view_reconciler,
+            channel + 1
+        ));
+        let archive = old
+            .parent()
+            .unwrap()
+            .with_file_name("archive")
+            .join("intake_user_message");
+        let archived: Vec<_> = fs::read_dir(archive)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(archived.len(), 1);
+        assert_eq!(
+            fs::read(archived[0].path().join(old.file_name().unwrap())).unwrap(),
+            before
+        );
+        assert_eq!(
+            sweep_orphan_tui_anchor_reactions(&shared, &shared.provider).await,
+            0
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn intake_sweep_cleans_other_views_when_a_native_transcript_is_missing() {
         use crate::services::discord::{inflight, test_fixtures::age_file};
         use crate::services::tui_input::human_frame::history::v2::{

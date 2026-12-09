@@ -931,6 +931,40 @@ fn age_tree(path: &Path, timestamp: i64) {
     filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(timestamp, 0)).unwrap();
 }
 
+#[tokio::test]
+async fn archive_expiry_moves_old_tui_direct_custody_without_delivery_proof() {
+    let env = Env::new();
+    let root = custody(&env);
+    old_notice(&root, 7_264_010, "old-direct", false);
+    old_notice(&root, 7_264_011, "recent-direct", false);
+    let old = root.join("old-direct");
+    age_tree(&old, chrono::Utc::now().timestamp() - 8 * 24 * 60 * 60);
+    let before = snapshot(&old);
+    assert_eq!(notices(&root, &CLAUDE).len(), 2);
+
+    for _ in 0..2 {
+        assert_eq!(enqueue_custody_notices(&root, &CLAUDE, None).await, 0);
+        assert!(
+            !old.exists(),
+            "old TUI-direct custody must leave the active tree"
+        );
+        assert!(root.join("recent-direct/episode.json").is_file());
+        assert_eq!(notices(&root, &CLAUDE).len(), 1);
+        let archive = root.with_file_name("archive").join("claude");
+        let archived: Vec<_> = fs::read_dir(archive)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(archived.len(), 1);
+        let copy = archived[0].path().join("old-direct");
+        let expected: Vec<_> = before
+            .iter()
+            .map(|(path, bytes)| (copy.join(path.strip_prefix(&old).unwrap()), bytes.clone()))
+            .collect();
+        assert_eq!(snapshot(&copy), expected);
+    }
+}
+
 // Delivered custody expires after seven days; unknown and undelivered episodes keep their bytes.
 #[tokio::test(flavor = "current_thread")]
 async fn custody_retention_requires_old_delivery_and_keeps_unknown_episodes_pg() {
