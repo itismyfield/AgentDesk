@@ -59,4 +59,6 @@ The Claude and Codex intake regressions seed an aged inflight row with the execu
 
 GCP job `i8905-review-rg` at `f2eb040a4da405cc9d29a78585eb6ae19358541b` passed workspace test compilation, 26 intake and admin tests, and 14 queue admission tests. The review-before replays of `stale_herdr_turn_releases_only_after_the_pinned_turn_closes_pg` and `receipt_cap_keeps_a_partitioned_ticket_from_an_older_snapshot` failed at the expected assertions with cargo exit 101, and both passed in their GREEN suites.
 
+For `stale_codex_herdr_turn_releases_only_after_its_own_rollout_completion_pg`, GCP job `i8905-sfx-codex-stale-red` restored the two product files from `b063fbc2e48c633e32ca501f9a2871cf5c73b7d8` while retaining the regression. The test failed at the assertion that the pinned turn's completion releases the mailbox (cargo exit 101, `STEP=codex-stale-red STEP_RC=0`). GCP job `i8905-sfx-codex-stale-green` compiled workspace tests and passed the regression 1/1 on `bb79de12c778f436f1052d96f3a1b1dd11521b8b`.
+
 WSL test instance evidence is **W2(#8894) 차단**.
