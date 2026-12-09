@@ -103,7 +103,7 @@ impl Snapshot {
                 });
                 let candidate = match stale {
                     Ok(stale) => stale && expired,
-                    Err(std::io::ErrorKind::NotFound) => true,
+                    Err(std::io::ErrorKind::NotFound) => return false,
                     Err(_) => return true,
                 };
                 if candidate {

@@ -287,7 +287,7 @@ fn channel_files(dir: &Path, extension: &str) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-/// Collects current replay sources and reserved resumes without taking a writer lock.
+/// Collects pending and reserved resume sources without taking a writer lock.
 pub(crate) fn resume_transcript_paths() -> io::Result<Vec<PathBuf>> {
     let mut paths = claude_fold::thread_resume_transcript_paths()?;
     if let Some(dir) = events_dir()? {
@@ -304,7 +304,6 @@ pub(crate) fn resume_transcript_paths() -> io::Result<Vec<PathBuf>> {
             }
             let writer = Writer::replay(&read);
             for pane in writer.panes.into_values() {
-                paths.extend(pane.current.map(|source| source.path));
                 if let Some(BindingTarget::Pending {
                     payload_transcript_path: Some(path),
                     ..
