@@ -81,8 +81,6 @@ struct Memory {
     unsynced: HashMap<String, ()>,
     /// Long in-flight holds already logged by this process, by hold ID.
     warned_in_flight: HashSet<String>,
-    /// Holds whose frame is left on screen, logged once by this process.
-    warned_uncleared: HashSet<String>,
 }
 static MEMORY: LazyLock<Mutex<Memory>> = LazyLock::new(Mutex::default);
 fn memory() -> MutexGuard<'static, Memory> {
@@ -161,12 +159,13 @@ pub(crate) fn judge(
     if !receipt_elapsed(&record) || !secure_notice(&mut record, ports)? {
         return Ok(Verdict::Kept);
     }
+    // Clearing is best effort: a frame still shown is logged, never a reason to keep the hold.
     if !own_frame_gone(&mut record, ports)? {
-        // Our frame stays on screen, so the hold stays to clear it on the next pass.
-        if memory().warned_uncleared.insert(record.hold_id.clone()) {
-            tracing::warn!(logical, nonce, "herdr turn: held frame not cleared yet");
-        }
-        return Ok(Verdict::Kept);
+        tracing::warn!(
+            logical,
+            nonce,
+            "herdr turn: held frame left on screen at release"
+        );
     }
     release(record, Disposition::Undelivered)
 }
@@ -332,7 +331,6 @@ fn release(record: HoldRecord, disposition: Disposition) -> Result<Verdict, Stri
     let verdict = unlink(&record.execution_nonce, disposition)?;
     let mut memory = memory();
     memory.warned_in_flight.remove(&record.hold_id);
-    memory.warned_uncleared.remove(&record.hold_id);
     Ok(verdict)
 }
 
