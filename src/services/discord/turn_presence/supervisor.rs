@@ -290,7 +290,7 @@ impl Presence {
 pub enum Action {
     Typing(u64),
     Kickoff,
-    /// The idle transition of a channel whose input owner holds the queue wakes that owner.
+    /// The idle transition or busy spell of a channel whose input owner holds the queue wakes it.
     WakeOwner,
     CheckHeld(u64),
     Notice(String),
@@ -691,9 +691,9 @@ pub fn apply(
         let at = (now, moved || first);
         wake(presence, at, (token, head, owned), &mut actions);
     }
-    // A turn the pane started itself holds no token: its owned front joins it mid-turn.
+    // A busy pane takes its owned front mid-turn, even behind a token an older turn still holds.
     if observed.activity == Activity::Busy
-        && let Some(head) = head.filter(|_| owned && !token)
+        && let Some(head) = head.filter(|_| owned)
         && presence.busy_woken.replace(head) != Some(head)
     {
         actions.push(Action::WakeOwner);
