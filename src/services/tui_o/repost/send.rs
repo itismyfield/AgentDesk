@@ -62,8 +62,6 @@ pub struct RepostEnvelope {
     #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
-    /// The re-posted unit's push decision, made by the notification policy.
-    pub(crate) silent: bool,
     /// The message the original replied to; a deleted one leaves the re-post unreferenced.
     pub(crate) reply_to: Option<u64>,
 }
@@ -87,7 +85,6 @@ impl RepostEnvelope {
             ids,
             additional: false,
             output_origin: None,
-            silent: false,
             reply_to: None,
         }
     }
@@ -111,14 +108,11 @@ impl RepostEnvelope {
 
     pub fn message(&self) -> CreateMessage {
         let nonce = serenity::model::channel::Nonce::String(self.ids.nonce.clone());
-        let message = crate::services::discord::outbound::notification_policy::silence(
-            CreateMessage::new(),
-            self.silent,
-        )
-        .content(self.content.clone())
-        .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions())
-        .nonce(nonce)
-        .enforce_nonce(true);
+        let message = CreateMessage::new()
+            .content(self.content.clone())
+            .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions())
+            .nonce(nonce)
+            .enforce_nonce(true);
         let message = match self.reply_to {
             Some(id) => message.reference_message(
                 serenity::MessageReference::from((

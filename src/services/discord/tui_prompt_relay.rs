@@ -319,12 +319,10 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
             );
             return;
         };
-        match crate::services::discord::outbound::notification_policy::progress(
-            super::http::dispatch_channel_message(
-                &notify_http,
-                channel_id,
-                serenity::CreateMessage::new().content(note),
-            ),
+        match super::http::dispatch_channel_message(
+            &notify_http,
+            channel_id,
+            serenity::CreateMessage::new().content(note),
         )
         .await
         {
@@ -509,12 +507,10 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
             synthetic_start_wiring::record_prompt_id_after_post(&prompt, None);
             message_id
         } else {
-            match crate::services::discord::outbound::notification_policy::progress(
-                super::http::dispatch_channel_message(
-                    &notify_http,
-                    channel_id,
-                    serenity::CreateMessage::new().content(content),
-                ),
+            match super::http::dispatch_channel_message(
+                &notify_http,
+                channel_id,
+                serenity::CreateMessage::new().content(content),
             )
             .await
             {

@@ -164,7 +164,7 @@ impl DiscordPort for GatewayPort {
         let agy = self.agy_correlation.clone();
         let (bot_id, reply_to) = (self.bot_id, self.reply_to);
         async move {
-            let message = super::notification_policy::scoped_message(channel)
+            let message = serenity::CreateMessage::new()
                 .content(content)
                 .allowed_mentions(
                     crate::services::message_outbox::mentions::relay_allowed_mentions(),
@@ -224,34 +224,13 @@ impl DiscordPort for GatewayPort {
         owner_guarded(self.owner.clone(), channel, content, origin, request)
     }
 
-    fn post_unit(
+    fn post_origin_reply(
         &self,
         channel: u64,
         content: String,
         origin: Option<
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
-        kind: crate::services::tui_o::shadow::UnitKind,
-        progress: bool,
-    ) -> impl Future<Output = PostOutcome> + Send + 'static {
-        use super::notification_policy as policy;
-        let class = if progress {
-            policy::NoticeClass::Progress
-        } else {
-            policy::unit_class(kind)
-        };
-        policy::scoped(class, self.post_origin(channel, content, origin))
-    }
-
-    fn post_unit_reply(
-        &self,
-        channel: u64,
-        content: String,
-        origin: Option<
-            crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
-        >,
-        kind: crate::services::tui_o::shadow::UnitKind,
-        progress: bool,
         reply_to: Option<u64>,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         // A copy carries the reply, so `post` stays the sole request and Created response.
@@ -259,10 +238,7 @@ impl DiscordPort for GatewayPort {
             reply_to,
             ..self.clone()
         };
-        async move {
-            port.post_unit(channel, content, origin, kind, progress)
-                .await
-        }
+        port.post_origin(channel, content, origin)
     }
 
     fn mark_joined(&self, channel: u64, message: u64) -> impl Future<Output = ()> + Send + 'static {
@@ -289,11 +265,9 @@ impl DiscordPort for GatewayPort {
         origin: Option<
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
-        kind: crate::services::tui_o::shadow::UnitKind,
         bytes: Vec<u8>,
         filename: String,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
-        use super::notification_policy as policy;
         let port = self.clone();
         let payload = caption.clone();
         let request = async move {
@@ -309,10 +283,7 @@ impl DiscordPort for GatewayPort {
             };
             attachment::post(&transport, channel, payload, bytes, filename).await
         };
-        policy::scoped(
-            policy::unit_class(kind),
-            owner_guarded(self.owner.clone(), channel, caption, origin, request),
-        )
+        owner_guarded(self.owner.clone(), channel, caption, origin, request)
     }
 
     fn history_after(
@@ -415,7 +386,6 @@ mod tests {
         use crate::services::discord::krx_tui_o_test_host::repost_io::{
             CHANNEL, Mock, reply, route_429,
         };
-        use crate::services::tui_o::shadow::UnitKind;
         use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 
         let mock = Mock::start(vec![route_429("0.01"), reply("200 OK", &[], "{}")]).await;
@@ -436,7 +406,6 @@ mod tests {
                 CHANNEL,
                 "caption".into(),
                 None,
-                UnitKind::ToolImage,
                 image.to_vec(),
                 "sample.png".into(),
             ),
@@ -488,123 +457,6 @@ mod tests {
             leases.try_acquire(7, 5).is_none(),
             "O got in while Legacy held it"
         );
-    }
-
-    #[tokio::test]
-    async fn secretary_channel_tool_cards_post_silently_while_replies_push() {
-        use crate::services::discord::krx_tui_o_test_host::repost_io::{Mock, reply};
-        use crate::services::tui_o::shadow::UnitKind;
-        use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
-        use serde_json::json;
-
-        let channel = 72280900;
-        let _live = crate::config_live_reload::test_live_guard(
-            crate::config::test_env_lock::acquire_shared_test_env_lock(),
-        );
-        let mut config = crate::config::Config::default();
-        config.discord.secretary_channels = vec![channel.to_string()];
-        crate::config_live_reload::install(config);
-        #[cfg(unix)]
-        let progress = "I’ll check the current status.";
-        let answer = "The service is ready.";
-        let expected = [
-            ("tool card", 4096),
-            ("thinking", 4096),
-            #[cfg(unix)]
-            (progress, 4096),
-            (answer, 0),
-        ];
-        let replies = expected.iter().enumerate().map(|(index, (content, _))| {
-            let created = json!({
-                "id": (9001 + index).to_string(), "channel_id": channel.to_string(),
-                "content": content, "timestamp": "2026-11-21T00:00:00+00:00",
-                "author": {"id": "42", "username": "bot", "discriminator": "0001", "avatar": null, "bot": true},
-                "edited_timestamp": null, "tts": false, "mention_everyone": false, "mentions": [],
-                "mention_roles": [], "attachments": [], "embeds": [], "pinned": false, "type": 0
-            });
-            reply("200 OK", &[], &created.to_string())
-        });
-        let mock = Mock::start(replies.collect()).await;
-        let http = serenity::HttpBuilder::new("fixture-token").proxy(mock.base.clone());
-        let port = Arc::new(GatewayPort::new(
-            Arc::new(http.ratelimiter_disabled(true).build()),
-            42,
-        ));
-        for (content, kind, is_progress) in [
-            ("tool card", UnitKind::Tool, false),
-            ("thinking", UnitKind::Body, true),
-            #[cfg(not(unix))]
-            (answer, UnitKind::Body, false),
-        ] {
-            let outcome = await_within(
-                port.post_unit(channel, content.into(), None, kind, is_progress),
-                WAIT_CAP,
-            )
-            .await;
-            assert!(matches!(outcome, PostOutcome::Created(_)), "{kind:?}");
-        }
-
-        #[cfg(unix)]
-        {
-            use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, SourceId};
-            use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
-            use crate::services::tui_o::writer::pieces::{Derived, UnitDeriver};
-            use crate::services::tui_o::writer::test_support::{Harness, derive_scoped_output};
-
-            let harness = Harness::build_channel(channel, |_| Vec::new());
-            harness.gate.acquired();
-            let mut writer = ChannelWriter::new(
-                harness.channel(),
-                harness.gate.clone(),
-                port,
-                harness.lease.clone(),
-                harness.alarms.clone(),
-            );
-            let mut deriver = UnitDeriver::new(channel, ShadowProvider::Claude);
-            let source = SourceId {
-                session_id: "fixture".into(),
-                path: "/fixture.jsonl".into(),
-                dev: 1,
-                ino: 1,
-            };
-            let mut start = 0;
-            for (id, reason, text) in [
-                ("progress", "tool_use", progress),
-                ("answer", "end_turn", answer),
-            ] {
-                let line = serde_json::to_vec(&json!({"type": "assistant", "apiBlockIndex": 0,
-                    "message": {"id": id, "stop_reason": reason, "content": [{"type": "text", "text": text}]}})).unwrap();
-                let end = start + line.len() as u64 + 1;
-                let items = derive_scoped_output(
-                    &mut deriver,
-                    &source,
-                    &CapturedRecord { start, end, line },
-                );
-                let [item @ Derived::Piece(_)] = items.as_slice() else {
-                    panic!("expected one piece for {reason}, got {items:?}");
-                };
-                assert_eq!(
-                    await_within(writer.deliver(item), WAIT_CAP).await,
-                    Step::Done
-                );
-                start = end;
-            }
-        }
-        let requests = mock.requests();
-        let bodies: Vec<serde_json::Value> = requests
-            .iter()
-            .map(|(_, body)| serde_json::from_slice(body).unwrap())
-            .collect();
-        let posts: Vec<_> = bodies
-            .iter()
-            .map(|body| {
-                (
-                    body["content"].as_str().unwrap(),
-                    body["flags"].as_u64().unwrap_or(0),
-                )
-            })
-            .collect();
-        assert_eq!(posts, expected);
     }
 
     /// Posts to Discord. Run only on an approved test channel, with `ADK_O_ROUND_TRIP_TOKEN`

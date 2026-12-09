@@ -38,15 +38,9 @@ completions.
              "target":  "channel:1234567890",
              "source":  "<role-id>",
              "bot":     "notify",
-             "notice_class": "answer",
              "content": "🟢 main CI 통과! 85588837 success."
            }'
   ```
-
-- Declare the purpose with `notice_class` (`agentdesk send --notice-class`): `answer` for the
-  result the user asked for and for decision requests, `progress` for step-by-step progress
-  reports. In a secretary channel `progress` always posts silently and a post without
-  `notice_class` from a role-id source posts silently during KST quiet hours (23:00-06:00).
 
 - The notify bot is configured separately from the command bot and is **not**
   treated as an actionable directive by receiving agents (see
@@ -64,9 +58,9 @@ intended action into one of four categories:
 
 | Category | Examples | Rule |
 |---|---|---|
-| **safe-auto** | additional polling, prepping the next pipeline step (no branch/history mutation), pure analysis follow-ups | Auto-progress; do **not** wait for user confirmation. Each step must still notify via the notify bot (`notice_class: "progress"`). |
+| **safe-auto** | additional polling, prepping the next pipeline step (no branch/history mutation), pure analysis follow-ups | Auto-progress without waiting for user confirmation. Post a progress update via the notify bot for each step. |
 | **read-only** | `git status`, `gh run view`, log inspection, additional analysis | Auto-progress; output goes to notify bot. |
-| **needs-confirm** | force-push to a non-feature branch, PR merge, auto-queue reset, branch protection edits, **any rebase or other branch/history mutation** | Stop, post a notify message (`notice_class: "answer"`) describing the proposed action, wait for explicit user reply. |
+| **needs-confirm** | force-push to a non-feature branch, PR merge, auto-queue reset, branch protection edits, **any rebase or other branch/history mutation** | Stop, post a notify message describing the proposed action, and wait for an explicit user reply. |
 | **destructive** | `rm`, `git branch -D`, DB writes, secret rotation, `kill -9` on user processes | Always require user confirmation, even in clearly safe-looking contexts. Default to **stop** if uncertain. |
 
 **Conservative default**: when in doubt, classify down (e.g. `safe-auto` →
