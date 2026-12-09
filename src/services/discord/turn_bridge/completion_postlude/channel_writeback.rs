@@ -225,7 +225,10 @@ impl ScheduledCompletion<'_> {
             return Some(ScheduledTurnOutcome::EmptyResponse);
         }
         if !self.answer_committed {
-            return None;
+            return inflight
+                .scheduled
+                .outcome()
+                .filter(|_| !inflight.terminal_delivery_committed);
         }
         inflight.scheduled.outcome().or_else(|| {
             turn_completion::classify(
