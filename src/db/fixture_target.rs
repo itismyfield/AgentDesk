@@ -347,6 +347,13 @@ mod tests {
     }
 
     #[test]
+    fn reserved_characters_in_the_role_keep_the_target_accepted() {
+        let base = "postgresql://ci%3Aworker%2Ffixture@db.example:55432/root?sslmode=disable";
+        let candidate = parsed(&base.replace("/root?", "/db?")).options;
+        assert_eq!(enforce_configured_target(Some(base), &candidate), Ok(()));
+    }
+
+    #[test]
     fn raw_tcp_hosts_discriminate() {
         let ipv4 = parsed("postgresql://user@127.0.0.1:15432/root?sslmode=disable");
         let ipv6 = parsed("postgresql://user@[::1]:15432/db?sslmode=disable");
