@@ -1768,6 +1768,8 @@ session-activity/ActivityRowlessRepairBefore.cfg	SessionActivity	NoRowlessPaneAp
 session-activity/ActivityStopWitness.cfg	SessionActivity	NeverEscape	-
 session-activity/ActivitySubmitted.cfg	SessionActivity	-	-
 session-activity/ActivityToolPair.cfg	SessionActivity	-	-
+session-activity/ActivityWatcherOrphanAfter.cfg	SessionActivity	-	-
+session-activity/ActivityWatcherOrphanBefore.cfg	SessionActivity	NoReclaimWhileActive,NoReclaimWithoutTurnEvidence,SameTurnTerminalReclaims	-
 session-activity/WatcherReacquire.cfg	WatcherReacquire	-	-
 session-lifecycle/ClaudeColdLaunchBindingAfter.cfg	ClaudeColdLaunchBinding	-	-
 session-lifecycle/ClaudeColdLaunchBindingBefore.cfg	ClaudeColdLaunchBinding	FirstTurnQueueEligible	-
