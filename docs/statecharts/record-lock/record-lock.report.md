@@ -62,7 +62,7 @@ flock하기 사이에 sidecar를 교체한다. 수정 전에는 반환된 guard�
 
 | 파일과 줄 | 호출하는 경계 |
 | --- | --- |
-| [`health/reachability/ledger.rs:295`](../../../src/services/discord/health/reachability/ledger.rs#L295) | `transact_ledger_at` (bootstrap·rebootstrap·record_observation 공용) |
+| [`health/reachability/ledger.rs:292`](../../../src/services/discord/health/reachability/ledger.rs#L292) | `transact_ledger_at` (bootstrap·rebootstrap·record_observation 공용) |
 | [`inject_disposition.rs:367`](../../../src/services/discord/inject_disposition.rs#L367) | `record_terminal` |
 | [`outbound/completed_turn_ledger.rs:215`](../../../src/services/discord/outbound/completed_turn_ledger.rs#L215) | `mutate_at_with_sync` |
 | [`outbound/completed_turn_ledger/o_pending.rs:188`](../../../src/services/discord/outbound/completed_turn_ledger/o_pending.rs#L188) | `capture_blocking` |

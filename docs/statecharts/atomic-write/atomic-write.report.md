@@ -19,7 +19,7 @@
 | `src/services/discord/e2e_control.rs:228` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/formatting/rollback_journal.rs:202` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/formatting/rollback_journal.rs:219` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/discord/health/reachability/ledger.rs:299` | 기존 관측 함수 호출(`transact_ledger_at` 한 곳으로 통합); 이번 consumer 전환 없음 |
+| `src/services/discord/health/reachability/ledger.rs:296` | 기존 관측 함수 호출(`transact_ledger_at` 한 곳으로 통합); 이번 consumer 전환 없음 |
 | `src/services/discord/health/recovery/leak_recovery_ledger.rs:267` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/health/stall_liveness/redrive_grace.rs:228` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/inject_disposition.rs:395` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
