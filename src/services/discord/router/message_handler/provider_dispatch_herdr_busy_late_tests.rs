@@ -432,6 +432,79 @@ fn an_idle_herdr_front_waits_for_queue_eligible_turn_completion_pg() {
     });
 }
 
+/// A front held at turn completion behind an older turn's token joins the next self-started turn:
+/// its busy spell wakes the owner, whose pass pastes the front instead of keeping it held.
+#[test]
+fn a_front_held_behind_a_background_turn_joins_the_next_self_started_turn_pg() {
+    use crate::services::discord::turn_presence::{
+        activity::Reading,
+        supervisor::{Action, Effects, LiveEffects, Presence, apply, tests},
+    };
+    let fx = Fixture::new("busy-held-background", None);
+    let launcher = Arc::new(Launcher::default());
+    let (_, started) = reconnect::launch(&fx, &launcher);
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let intake = Intake::with_parked_writer(&fx, &started);
+    intake.runtime.block_on(async {
+        intake.install_holder(&fx, &started).await;
+        let original = queued(&intake).await;
+        let (drive, _, mut passes) = actual_drive(&intake);
+        wake(drive.clone());
+        let held = next_handoff_pass(&mut passes).await;
+        assert_eq!(held, Some(Err("turn_completion_pending".into())));
+        assert_eq!(state(&intake).await["items"], json!([original]));
+        let before = fx.rig.sends().len();
+
+        append(
+            &started.path,
+            &[
+                json!({"type":"user","uuid":uuid(),"sessionId":started.session,"message":{"role":"user","content":"background task finished"}}),
+                json!({"type":"assistant","uuid":uuid(),"apiBlockIndex":0,"sessionId":started.session,"message":{"id":"self-started-message","role":"assistant","content":[{"type":"text","text":"working"}]}}),
+            ],
+        );
+        let screen = std::fs::read_to_string(
+            std::path::Path::new(crate::runtime_layout::REPO_ROOT)
+                .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
+        )
+        .expect("read claude-2.1.293-idle.txt fixture");
+        fx.rig.answer(
+            "pane.read",
+            json!({"type":"pane_read", "read": {
+                "pane_id":PANE, "source":"recent_unwrapped", "text":screen.replace("Baked", "Thinking"),
+                "revision":2, "truncated":false
+            }}),
+        );
+        let effects = LiveEffects {
+            shared: intake.shared.clone(),
+            provider: ProviderKind::Claude,
+        };
+        let mailbox = effects.mailbox(CHANNEL).await;
+        assert_eq!(mailbox, (true, Some(MESSAGE), true), "the old token still holds");
+        let mut presence = Presence::new();
+        let path = started.path.to_str();
+        let read = |observed| Reading::unwatched_for_tests(observed, Some(PANE), path);
+        let now = tokio::time::Instant::now();
+        let idle = apply(&mut presence, CHANNEL, now, &read(tests::IDLE), mailbox, None);
+        assert!(!idle.contains(&Action::WakeOwner), "{idle:?}");
+        let busy = apply(&mut presence, CHANNEL, now, &read(tests::BUSY), mailbox, None);
+        assert!(
+            busy.contains(&Action::WakeOwner),
+            "the busy spell leaves the front held: {busy:?}"
+        );
+
+        wake(drive.clone());
+        assert_eq!(next_handoff_pass(&mut passes).await, Some(Ok(())));
+        let sends = fx.rig.sends();
+        assert_eq!(sends.len() - before, 2, "{sends:?}");
+        assert!(sends[before]["text"].as_str().unwrap().contains(INPUT));
+        assert_eq!(sends[before + 1]["keys"], json!(["enter"]));
+        let joined = state(&intake).await;
+        assert_eq!(joined["items"], json!([]), "{joined}");
+        assert_eq!(joined["retained_inputs"], json!([]), "{joined}");
+    });
+}
+
 impl Drop for WatchPassObserver {
     fn drop(&mut self) {
         dispatch::OwnerTurn::set_drive_pass_observer(CHANNEL, None);

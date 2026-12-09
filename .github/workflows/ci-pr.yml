@@ -364,6 +364,7 @@ jobs:
               - 'src/services/discord/dl_turn_bridge_test_host.rs'
               - 'src/services/discord/dl_turn_finalizer_test_host.rs'
               - 'src/services/discord/dl_turn_presence_test_host.rs'
+              - 'src/services/discord/formatting/**'
               - 'src/services/discord/gateway/**'
               - 'src/services/discord/health.rs'
               - 'src/services/discord/health/**'
