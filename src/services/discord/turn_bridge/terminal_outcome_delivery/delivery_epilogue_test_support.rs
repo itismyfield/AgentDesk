@@ -161,6 +161,8 @@ pub struct DriverGateway {
     pub yields_per_call: usize,
     /// When set, each send, edit or replace is checked against the watched adoption on entry.
     pub check: Arc<std::sync::OnceLock<crate::services::tui_o::channel_policy::BodyCheck>>,
+    /// `None` forbids queued dispatch; `Some(n)` counts each queued turn the epilogue starts.
+    pub queued_dispatches: Arc<Mutex<Option<usize>>>,
 }
 
 impl DriverGateway {
@@ -304,7 +306,11 @@ impl TurnGateway for DriverGateway {
         _has_more_queued_turns: bool,
         _dispatch_lease: Option<Arc<crate::services::turn_orchestrator::DispatchLease>>,
     ) -> GatewayFuture<'a, Result<(), String>> {
-        panic!("terminal delivery driver must not dispatch a queued turn")
+        let mut count = self.queued_dispatches.lock().unwrap();
+        *count
+            .as_mut()
+            .expect("terminal delivery driver must not dispatch a queued turn") += 1;
+        Box::pin(async { Ok(()) })
     }
 
     fn validate_live_routing<'a>(
@@ -353,6 +359,7 @@ pub struct TerminalDeliveryDriver {
     pub completed_publications: Arc<AtomicUsize>,
     pub published_bodies: Arc<Mutex<Vec<String>>>,
     pub body_check: Arc<std::sync::OnceLock<crate::services::tui_o::channel_policy::BodyCheck>>,
+    pub queued_dispatches: Arc<Mutex<Option<usize>>>,
     pub inflight: InflightTurnState,
     pub body: String,
     pub _temp: tempfile::TempDir,
@@ -452,6 +459,7 @@ impl TerminalDeliveryDriver {
         let completed_publications = Arc::new(AtomicUsize::new(0));
         let published_bodies = Arc::new(Mutex::new(Vec::new()));
         let body_check = Arc::new(std::sync::OnceLock::new());
+        let queued_dispatches = Arc::new(Mutex::new(None));
         #[cfg(unix)]
         let published_census = Arc::new(Mutex::new(Vec::new()));
         let gateway: Arc<dyn TurnGateway> = Arc::new(DriverGateway {
@@ -466,6 +474,7 @@ impl TerminalDeliveryDriver {
             replace,
             yields_per_call,
             check: body_check.clone(),
+            queued_dispatches: queued_dispatches.clone(),
         });
 
         Self {
@@ -478,6 +487,7 @@ impl TerminalDeliveryDriver {
             completed_publications,
             published_bodies,
             body_check,
+            queued_dispatches,
             inflight,
             body: DRIVER_BODY.to_string(),
             _temp: temp,
