@@ -368,6 +368,7 @@ herdr-durable-lock/HerdrDurableLockBefore.cfg	HerdrDurableLock	CurrentInodeAcces
 host-migration/HostMigration.cfg	HostMigration	NoDeadlock,RecordMatchesProcesses	-
 host-migration/HostMigrationClean.cfg	HostMigration	-	-
 host-migration/HostMigrationIdOnly.cfg	HostMigration	NoDeadlock	-
+host-migration/HostMigrationMirror.cfg	HostMigration	-	-
 hosted-cleanup/HostedCleanupAfter.cfg	HostedCleanup	-	-
 hosted-cleanup/HostedCleanupAfterGaps.cfg	HostedCleanup	AllAliasesRechecked,BulkLockWaitMarkerNotMissed,ExplicitActivePreserved,LegacyCurrentMarkerSafe	-
 hosted-cleanup/HostedCleanupBefore.cfg	HostedCleanup	-	-
@@ -862,6 +863,8 @@ input-single-path/I7651RestartDropInput.cfg	I7651Restart	NoInputLoss	NextInputEv
 input-single-path/I7651RestartNoSweep.cfg	I7651Restart	-	NextInputEventuallyProcessed
 input-single-path/I7651RestartNotFoundRetry.cfg	I7651Restart	ClosedNoticeWasDelivered,NoticeAtMostOnce	NoticesEventuallySettled
 input-single-path/I7651RestartUnknownForever.cfg	I7651Restart	-	NoticesEventuallyClosed
+input-single-path/I7651RestartW35After.cfg	I7651Restart	-	-
+input-single-path/I7651RestartW35Before.cfg	I7651Restart	-	-
 input-single-path/InputCancelSelection.cfg	InputCancelSelection	-	-
 input-single-path/InputCancelSelectionAmbiguous.cfg	InputCancelSelection	NoAmbiguousExecution,NoAmbiguousOffer	-
 input-single-path/InputCancelSelectionLegacyGuarded.cfg	InputCancelSelection	LegacyFrontRemoved	-
@@ -2432,6 +2435,9 @@ tui-o-writer/WriterAgyDualOwner.cfg	WriterAdoption	AgyNoDuplicate	-
 tui-o-writer/WriterAgyEarlyPurge.cfg	WriterAdoption	AgyNoSilentLoss	-
 tui-o-writer/WriterAgyFailed.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyHeadless.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAgyHistoryFloor.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAgyHistoryFloorNoAnchor.cfg	WriterAdoption	AgyFirstPostHasHistory	-
+tui-o-writer/WriterAgyHistoryFloorRepost.cfg	WriterAdoption	AgyNoRepostWhenUnconfirmed	-
 tui-o-writer/WriterAgyHttpDuplicate.cfg	WriterAdoption	AgyHttpOnce	-
 tui-o-writer/WriterAgyHttpMissing.cfg	WriterAdoption	-	AgyHttpDisposition
 tui-o-writer/WriterAgyHttpOff.cfg	WriterAdoption	-	-

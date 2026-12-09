@@ -619,6 +619,7 @@ pub mod test_override {
             .unwrap();
         for &(channel, _) in channels {
             boot.record_child_fixture(&crate::services::tui_o::store::Initialized {
+                initial_binding_seq: None,
                 channel,
                 sources: Vec::new(),
                 initial_anchor: 0,

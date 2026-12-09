@@ -85,9 +85,9 @@ REST는 `POST https://generativelanguage.googleapis.com/v1beta/decisions`, 모�
 | #8127 후보 GitHub 조회 | 별도 2,000ms | 접점 HTTP 예산과 별개. 임시 추가 대기 상한은 조회+판정 약 7초 |
 | 기동 키 조회 | 별도 8,000ms | 판정 요청/루틴 agent 완료 timeout에 합산하지 않음 |
 
-DNS/연결/전송/본문 수신·decode를 판정 전체 deadline에 포함하며 **재시도는 0회**다. 숨은 HTTP retry와 redirect를 끈다. deadline에 도달했거나 지난 답은 채택하지 않고 `NoAnswer(Timeout)`으로 반환한다. 401/403·429·5xx·차단·JSON 누락도 안전 enum으로 바꾼다. client 구성 실패는 기동 실패 대신 `NoAnswer(ClientUnavailable)`로 원래 규칙을 실행한다. 거대/잘못된 응답은 진입점에서 중단한다.
+DNS/연결/전송/본문 수신·decode와 대체 키 호출은 같은 판정 deadline에 포함한다. 첫 키에서 402·403·429 또는 키 인증 오류를 받으면 대체 키로 한 번 더 호출한다. HTTP 클라이언트의 자동 재시도와 redirect는 끈다. deadline에 도달했거나 지난 답은 채택하지 않고 `NoAnswer(Timeout)`으로 반환한다. 401/403·429·5xx·차단·JSON 누락도 안전 enum으로 바꾼다. client 구성 실패는 기동 실패 대신 `NoAnswer(ClientUnavailable)`로 원래 규칙을 실행한다. 거대/잘못된 응답은 진입점에서 중단한다.
 
-원래 동작이 멈추지 않는 것을 우선하며 사용자 확인·sleep·같은 요청 재전송을 접점에 넣지 않는다. S2b의 다음 스케줄러 판정과 #8127 명시 재호출은 별도 업무 요청이며 HTTP retry가 아니다. 큰 선택지에 작은 집합의 지연을 외삽하지 않는다.
+원래 동작이 멈추지 않는 것을 우선하며 접점에서 사용자 입력을 기다리거나 sleep을 호출하지 않는다. S2b의 다음 스케줄러 판정과 #8127 명시 재호출은 별도 업무 요청이며 HTTP retry가 아니다. 큰 선택지에 작은 집합의 지연을 외삽하지 않는다.
 
 ### 1.4 스위치·키·로그
 
@@ -96,10 +96,11 @@ DNS/연결/전송/본문 수신·decode를 판정 전체 deadline에 포함하�
 | 설정 키 | 출발 기본값·의미 |
 |---|---|
 | `decision_gate.enabled` | true. 설치된 handle에 키가 없으면 이 값과 관계없이 Off |
+| `decision_gate.features.api.enabled` | true. `POST /api/decision` 스위치 |
 | `decision_gate.features.issue_duplicate.enabled` | true |
 | `decision_gate.features.host_assignment.enabled` | true. 기존 캠페인의 사용 스위치도 필요 |
 | `decision_gate.features.routine_precheck.enabled` | true. 루틴 자체 `prejudge.enabled`도 필요(생략 false) |
-| `decision_gate.features.<feature>.deadline_ms` | issue 5000 / host 2000 / routine 2000. 각각 독립 값, 공통 상한 5000 |
+| `decision_gate.features.<feature>.deadline_ms` | API·issue 5000 / host·routine 2000. 각각 독립 값, 공통 상한 5000 |
 | `decision_gate.repositories.<owner/repo>.enabled` | AgentDesk true, CookingHeart false, 미등록 false. 명시값 우선 |
 
 **투영의 단일 소유자.** `config::decision_gate`는 DTO·기본값·serde 정규화만 소유한다. repo 키는 설정 검증 때 ASCII 소문자로 바꾸고 정규화 후 중복 키가 있으면 거부한다. assembly는 `PolicySource = Fn() -> Option<DecisionGateConfig>`를 주입한다. 기본 source는 검증된 `config::snapshot()`(`src/config.rs:35`)에서 DTO만 복사하며 파일 fallback은 하지 않는다. 시험에서는 source만 fake로 교체한다.
@@ -108,10 +109,10 @@ DNS/연결/전송/본문 수신·decode를 판정 전체 deadline에 포함하�
 
 repo가 없는 host/routine은 기능 스위치와 소비자 opt-in으로 결정하고 가상 repo를 만들지 않는다. repo가 있으면 동일 repo 스위치를 적용한다. CookingHeart 자료를 host 입력에 섞지 않는다. 기존 alias/정규화 좌표는 `src/server/routes/github.rs:103`, `src/utils/github_links.rs:37`이다. 스위치와 deadline은 `src/config/reload_classes/table.rs:1` 정본에 Live로 등록한다. live off 이후 돌아온 답은 같은 투영 함수로 재확인 후 버리고 원래 규칙으로 진행한다. 이미 전송한 자료를 취소한다고 보장하지 않는다.
 
-**키를 얻는 길.** `dcserver`의 모든 정상 기동 경로에서 한 번 수행한다. 키 정본 참조는 `op://AgentDesk/Gemini API/credential`이며 외부에서 이미 주입한 값을 읽을 때만 환경변수 이름 `GEMINI_API_KEY`를 사용한다. **프로세스 환경이나 child 환경에 키를 새로 넣지 않는다.**
+**키를 얻는 길.** `dcserver`의 모든 정상 기동 경로에서 한 번 수행한다. 기본 키는 `GEMINI_API_KEY` 또는 `op://AgentDesk/Gemini API/credential`에서 읽는다. 대체 키는 `GEMINI_API_KEY_FALLBACK` 또는 `op://AgentDesk/Gemini API Fallback/credential`에서 읽는다. 두 키 모두 주입된 환경변수 값을 우선한다. **프로세스 환경이나 child 환경에 키를 새로 넣지 않는다.**
 
 1. `src/cli/dcserver.rs:839`의 진입 직후, child 실행(`:878`)·census thread(`:924`)·Tokio runtime(`:926`)보다 앞에서 환경키를 메모리 전용 비밀 타입(SecretString류)으로 옮기고 환경에서 제거한다. 이후 child를 띄우기 전에 완료한다. Rust 2024의 env 제거는 바이너리의 초기 단일 스레드 경로에서만 수행하며, 이미 스레드가 있는 library/test harness 경로에서 이 전역 env 변환 helper를 호출하지 않는다. 시험은 격리 subprocess에서 수행하고 소비자 단위 시험에는 비밀 seed/fake handle만 주입한다.
-2. 환경키가 없으면 비동기 기동 단계에서 `agent-op read <위 참조>`를 **전체 8초 상한·1회** 실행한다. 직접 소유한 child에 `kill_on_drop(true)`를 걸고 stderr는 null로 버리며 stdout만 메모리에 받는다. timeout/기동 취소 때 소유 child만 kill/wait한다. SIGTERM 중 lookup을 보호하려면 기동 취소 분기와 조회 future를 함께 await하고 회수 후 기동을 중단해야 한다. 늦게 설치되는 기존 bot SIGTERM handler(`src/services/discord/runtime_bootstrap/shutdown.rs:5`)가 이 구간을 이미 보호한다고 가정하지 않는다. I의 격리 취소 시험으로 이 배선을 고정한다. kill_on_drop만으로 프로세스 강제 종료 시 Drop이 실행된다고 주장하지 않는다.
+2. 환경키가 없으면 비동기 기동 단계에서 해당 참조를 `agent-op read`로 한 번 조회한다. 두 조회는 병렬로 실행하며 각각 8초로 제한한다. 직접 소유한 child에 `kill_on_drop(true)`를 걸고 stderr는 null로 버리며 stdout만 메모리에 받는다. timeout/기동 취소 때 소유 child만 kill/wait한다. SIGTERM 중 lookup을 보호하려면 기동 취소 분기와 조회 future를 함께 await하고 회수 후 기동을 중단해야 한다. 늦게 설치되는 기존 bot SIGTERM handler(`src/services/discord/runtime_bootstrap/shutdown.rs:5`)가 이 구간을 이미 보호한다고 가정하지 않는다. I의 격리 취소 시험으로 이 배선을 고정한다. kill_on_drop만으로 프로세스 강제 종료 시 Drop이 실행된다고 주장하지 않는다.
 3. 키는 handle 메모리에만 보관한다. 환경에서 지웠으므로 자동 env redaction만 믿지 않고 `src/utils/redact.rs:187`의 `register_known_secret`에 메모리 키를 명시 등록한다. agent-op 성공값에도 같다. Debug/Serialize에서 제외하고 HTTP 헤더는 sensitive로 표시한다. argv·파일·설정·응답·로그에는 키를 남기지 않는다.
 4. key/lookup 실패는 기동 실패가 아니다. 키 없는 handle은 `Off(MissingKey)`이고 Gemini 호출·반복 경고 0으로 원래 규칙을 실행한다. 설치된 key 상태는 다음 재기동까지 고정하며 요청 경로에서 agent-op를 재호출하지 않는다. G에는 비활성 기반/fixture만 두고, 이 production 조회와 install 배선은 첫 실제 소비자 I와 함께 활성화한다.
 
@@ -119,7 +120,7 @@ repo가 없는 host/routine은 기능 스위치와 소비자 opt-in으로 결정
 
 **기동 argv·handle.** ProgramArguments는 `src/cli/init.rs:507`의 `[bin, dcserver]` 그대로다. 새 내부 CLI 모드·외부 wrapper·self re-exec·AppState 필드를 추가하지 않는다. `scripts/deploy-release.sh:1287`의 바이너리/policies 롤백과 같은 plist 재사용, `:400`의 tmux 폴백, `:3648`의 커스텀 label, `src/cli/dcserver.rs:291`의 argv 판별은 변경하지 않는다. 설치는 기존 `install_*` 경로, 소비자 helper는 `&DecisionGate` 주입으로 통일한다. 같은 argv self re-exec 대안도 환경 재주입/child 상속 문제가 남아 비채택한다.
 
-**기동 1줄·비밀값 0.** 가용성은 실패 사유와 관계없이 `Off(MissingKey)`지만, boot 진단은 안전한 `KeyLookupOutcome`으로 분리한다. 누락/빈 값/agent-op 없음은 `Off(no_key)`, 시간 초과는 `Off(lookup_timeout)`, 조회 비정상 종료는 `Off(auth_failed)`를 INFO 한 줄에 구분한다. `auth_failed`는 금고 인증/자격증명 조회 실패의 넓은 범주이며 stderr를 읽지 않고 항목 없음과 실제 인증 만료를 정확히 구분했다고 주장하지 않는다. 예: `판정 API 꺼짐(키 없음) outcome=Off(no_key)`. 성공은 값 없이 사용 가능/출처 범주만 한 줄로 기록한다. 실제 요청의 401/403은 `NoAnswer(Authentication)`이며 기동 진단을 소급하여 바꾸거나 키를 재조회하지 않는다.
+**기동 1줄·비밀값 0.** 가용성은 실패 사유와 관계없이 `Off(MissingKey)`지만, boot 진단은 안전한 `KeyLookupOutcome`으로 분리한다. 누락/빈 값/agent-op 없음은 `Off(no_key)`, 시간 초과는 `Off(lookup_timeout)`, 조회 비정상 종료는 `Off(auth_failed)`를 INFO 한 줄에 구분한다. `auth_failed`는 금고 인증/자격증명 조회 실패의 넓은 범주이며 stderr를 읽지 않고 항목 없음과 실제 인증 만료를 정확히 구분했다고 주장하지 않는다. 예: `판정 API 꺼짐(키 없음) outcome=Off(no_key)`. 성공은 값 없이 사용 가능/출처 범주만 한 줄로 기록한다. 실제 요청의 401/403과 구조화된 키 오류는 인증 오류로 분류한다. 대체 키를 쓴 경우에는 그 결과를 반환한다.
 
 기동 로그 소유자는 공통 설치 경로 한 곳이고 재시작 전 재시도·요청별 warn/error·화면 경고는 0이다. 접점 로그에 질문·입력·답·확률을 싣지 않고 안전한 outcome/reason만 허용한다. 생 HTTP body/stderr·예외 문자열은 응답/로그에 연결하지 않는다. 소비자의 후보 응답·S2b 측정 사건·루틴 안전 진단도 비밀값 0이다. mac-book/mac-mini, tmux 폴백, 커스텀 label 모두 같은 dcserver 진입점/메모리 경로를 사용한다. 본 레인의 키 조회와 운영 기동은 0회다.
 

@@ -68,6 +68,92 @@ impl AgentProviderChannels {
         })
     }
 
+    pub(super) fn primary_provider(&self) -> Option<ProviderKind> {
+        self.bindings.resolved_primary_provider_kind()
+    }
+
+    /// Resolve the Discord parent against this agent's provider registrations. A parent several
+    /// providers share belongs to `preferred` only when it is one of them.
+    pub fn registered_parent(
+        &self,
+        parent: u64,
+        preferred: Option<&ProviderKind>,
+    ) -> Option<(ProviderKind, String)> {
+        let matches = |channel: &str| channel_snowflake(channel) == Some(parent);
+        let mut owners: Vec<(ProviderKind, String)> = Vec::new();
+        let mut own = |provider: ProviderKind, channel: &str| {
+            if !owners.iter().any(|(prior, _)| prior == &provider) {
+                owners.push((provider, channel.trim().to_owned()));
+            }
+        };
+        for (name, value) in self
+            .configured
+            .as_ref()
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            if let (Ok(provider), Some(channel)) =
+                (parse_provider(name), value.as_str().filter(|c| matches(c)))
+            {
+                own(provider, channel);
+            }
+        }
+        if let Some(channel) = self
+            .bindings
+            .all_channels()
+            .into_iter()
+            .find(|c| matches(c))
+        {
+            match self.bindings.provider_for_channel(matches) {
+                Some(provider) => own(provider, &channel),
+                // Only explicit provider columns count; a legacy primary never stands in for one.
+                None => {
+                    let bindings = &self.bindings;
+                    let column = |value: &Option<String>| value.as_deref().is_some_and(&matches);
+                    if column(&bindings.discord_channel_cc) {
+                        own(ProviderKind::Claude, &channel);
+                    }
+                    if column(&bindings.discord_channel_cdx)
+                        || column(&bindings.discord_channel_alt)
+                    {
+                        own(ProviderKind::Codex, &channel);
+                    }
+                }
+            }
+        }
+        match owners.len() {
+            1 => owners.pop(),
+            _ => {
+                let preferred = preferred?;
+                owners
+                    .into_iter()
+                    .find(|(provider, _)| provider == preferred)
+            }
+        }
+    }
+
+    /// More than one provider owns a channel here, so one bot's refusal proves no owner.
+    pub(super) fn splits_providers(&self) -> bool {
+        let configured = self
+            .configured
+            .as_ref()
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(|map| map.keys())
+            .filter_map(|name| parse_provider(name).ok());
+        let mut owners: Vec<ProviderKind> = self.primary_provider().into_iter().collect();
+        for provider in [ProviderKind::Claude, ProviderKind::Codex]
+            .into_iter()
+            .chain(configured)
+        {
+            if !owners.contains(&provider) && self.channel(&provider).is_some() {
+                owners.push(provider);
+            }
+        }
+        owners.len() > 1
+    }
+
     /// No choice keeps the primary provider and channel; a chosen provider without a channel of
     /// its own fails instead of running on another provider.
     pub fn route(&self, agent_id: &str, choice: &ProviderChoice) -> Result<ProviderRoute> {
@@ -102,6 +188,35 @@ impl AgentProviderChannels {
             channel,
             model: choice.model.clone(),
         })
+    }
+}
+
+pub(super) fn channel_snowflake(channel: &str) -> Option<u64> {
+    let channel = channel.trim();
+    crate::config::resolve_channel_alias(channel)
+        .or_else(|| channel.parse().ok())
+        .filter(|id| *id != 0)
+}
+
+/// Read Discord's parent relation. A failed lookup remains distinct from a non-thread.
+pub async fn read_thread_parent(
+    http: &poise::serenity_prelude::Http,
+    thread: poise::serenity_prelude::ChannelId,
+) -> Result<Option<poise::serenity_prelude::ChannelId>, poise::serenity_prelude::Error> {
+    use poise::serenity_prelude::{Channel, ChannelType};
+    match thread.to_channel(http).await? {
+        Channel::Guild(channel)
+            if channel.id == thread
+                && matches!(
+                    channel.kind,
+                    ChannelType::PublicThread
+                        | ChannelType::PrivateThread
+                        | ChannelType::NewsThread
+                ) =>
+        {
+            Ok(channel.parent_id.filter(|parent| *parent != thread))
+        }
+        _ => Ok(None),
     }
 }
 

@@ -94,6 +94,12 @@ pub(crate) fn herdr_canary(channel: u64) -> bool {
     channel == crate::services::codex_tui::canary::CANARY_CHANNEL && configured(channel)
 }
 
+/// Whether a TUI launch of `kind` for `channel` waits for its ready O writer: a Herdr Claude one,
+/// so that writer's init must come before the launch.
+pub fn launch_awaits_o_writer(channel: u64, kind: RuntimeHandoffKind) -> bool {
+    kind == RuntimeHandoffKind::ClaudeTui && herdr_configured_for_tui_launch(Some(channel))
+}
+
 /// Read from the boot `session_hosts` section, never from the live config.
 fn configured(channel: u64) -> bool {
     crate::config::session_hosts::herdr_endpoint(channel).is_some()
@@ -375,6 +381,7 @@ pub fn o_store_for_test(
         .unwrap();
     let init = |channel| {
         Ok(Initialized {
+            initial_binding_seq: None,
             policy_parent: None,
             channel,
             sources: Vec::new(),

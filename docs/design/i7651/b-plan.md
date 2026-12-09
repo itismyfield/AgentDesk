@@ -180,3 +180,7 @@ stateDiagram-v2
 | 생존 poll의 종료 `src/services/discord/tmux_watcher/loop_poll_prologue.rs:597` | 같은 watcher 종료 통지 |
 | 결과 없이 빠져나갈 때 감지한 종료 `src/services/discord/tmux_watcher/no_result_exits.rs:574` | 같은 watcher 종료 통지 |
 | 공용 종료 통지 이후 `src/services/discord/tmux_restart_handoff.rs:500` | 행이 있으면 `src/services/discord/tmux_restart_handoff.rs:588`에서 편집 진입. 행이 없고 mailbox가 유휴면 기존 대기열 wake. |
+
+### W35 확정 완료 행
+
+`I7651RestartW35Before`와 `I7651RestartW35After`는 재부팅 뒤 같은 채널의 사라진 TUI 앵커를 각각 재게시하거나 건너뛴 뒤 mailbox를 완료한다. 두 설정 모두 TLC에서 깊이 24, 고유 상태 6,300개를 탐색했고 `NoInputLoss`와 `NextInputEventuallyProcessed`를 통과했다. 수정 후 설정은 `NoCommittedAnchorRepost`도 통과했다. 수정 전 설정에 같은 불변식을 적용하면 재부팅 후 `DecideCommittedAnchor`가 `reposted`를 선택하는 세 번째 상태에서 위반한다.

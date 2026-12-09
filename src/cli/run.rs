@@ -144,8 +144,8 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
         }
         Commands::Dcserver(DcserverArgs { token }) => {
             // SAFETY: Initial CLI dispatch precedes runtime threads, census and child creation.
-            let decision_key = unsafe { crate::services::decision_gate::capture_initial_key() };
-            super::dcserver::decision_boot::stage(decision_key);
+            let decision_keys = unsafe { crate::services::decision_gate::capture_initial_keys() };
+            super::dcserver::decision_boot::stage(decision_keys);
             let token = token.or_else(|| std::env::var("AGENTDESK_TOKEN").ok());
             super::handle_dcserver(token);
             Ok(())
