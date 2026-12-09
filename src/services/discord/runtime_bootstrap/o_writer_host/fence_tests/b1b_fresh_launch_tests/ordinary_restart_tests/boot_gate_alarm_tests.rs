@@ -88,6 +88,7 @@ async fn boot_wait(ending: Ending) {
     let era = store
         .begin_fixture_era(&[CANARY_CHANNEL], chrono::Utc::now(), |channel| {
             Ok(Initialized {
+                initial_binding_seq: None,
                 policy_parent: None,
                 channel,
                 sources: vec![InitSource {

@@ -55,6 +55,7 @@ async fn owner_repost_real_http_revocation_preserves_unresolved_and_stops_pg() {
         .unwrap()
         .unwrap();
     let init = Initialized {
+        initial_binding_seq: None,
         policy_parent: None,
         channel: 73369490,
         sources: Vec::new(),

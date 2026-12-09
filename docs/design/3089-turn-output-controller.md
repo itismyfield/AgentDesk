@@ -19,7 +19,7 @@ Agent **turn output** (live streaming, terminal/final delivery, recovery/standby
 | `turn_bridge/mod.rs` (+ terminal_delivery.rs, headless_delivery.rs, status_panel.rs, single_message_footer.rs) | #3016 | send-ordered terminal, replace-with-outcome ×3 (cancel / prompt-too-long / normal), streaming rollover, headless enqueue+direct fallback | **yes** (Bridge, `terminal_delivery.rs:517/563`) |
 | `tmux_watcher.rs` | #3016 | ordered terminal fallback, replace-with-outcome, send-with-reference, streaming rollover, placeholder delete/orphan | **yes** (Watcher, `tmux_watcher.rs`) |
 | `session_relay_sink.rs` | #3036 | send-long-rollback (long), replace-with-outcome (short), send-with-reference (new) | **yes** (Sink, `session_relay_sink.rs:330/766`) |
-| `standby_relay.rs` | — | send-long-rollback (long), replace-with-outcome (short), send (new) | no |
+| `standby_relay.rs` (removed) | — | send-long-rollback (long), replace-with-outcome (short), send (new) | no |
 | `recovery_engine.rs` | — | replace-long-raw (anchored), send-long-raw (TUI-direct), panel completion | no |
 | `placeholder_sweeper.rs` | — | edit (abandoned badge), delete (orphan panel) | no |
 | `tui_prompt_relay.rs` (external-input / idle-tail tail) | #3016 hotfile | `replace_long_message_raw_with_outcome` for external-input delivery (`tui_prompt_relay.rs`); idle-tail read-clamp only — **not in the lease** (#3235) | no (#3235) |
@@ -31,7 +31,7 @@ Turn-output `send_long_message_raw*` + `replace_long_message_raw*` compress to *
 ### 1.2 The four fragmentation axes
 
 1. **`len > 2000` duplicated four ways** under four names with extra per-surface gate bools: `terminal_delivery_should_send_new_chunks` (`can_chain_locally && len>2000`), `watcher_should_send_ordered_new_chunks_for_terminal_fallback` (`full_body && len>2000`), `session_bound_should_send_new_chunks_for_placeholder` (`len>2000`), `standby_should_send_new_chunks_for_placeholder` (`len>2000`). `DISCORD_MSG_LIMIT = 2000` (`mod.rs:217`).
-2. **edit-fail fallback placeholder-delete is asymmetric**: sink/standby **never delete** the original on fallback (#2757, `session_relay_sink.rs`, `standby_relay.rs`); watcher deletes **conditionally** (`watcher_fallback_edit_failure_can_delete_original_placeholder`). Flattening naively re-opens #2757 (streamed-body loss).
+2. **edit-fail fallback placeholder-delete is asymmetric**: sink/standby **never delete** the original on fallback (#2757, `session_relay_sink.rs`, `standby_relay.rs` (removed)); watcher deletes **conditionally** (`watcher_fallback_edit_failure_can_delete_original_placeholder`). Flattening naively re-opens #2757 (streamed-body loss).
 3. **Five failure-signal representations**: `LeaseOutcome{Delivered,NotDelivered,Unknown}` (`mod.rs:1671`); `RelaySinkOutcome{TerminalDelivered,TerminalNotDelivered,TerminalUnknown}` (`stream_relay.rs:361`, ≅ LeaseOutcome); `relay_ok: bool`+`retry_from_offset` (watcher); `RelaySinkError::Transient` (`stream_relay.rs:388`); recovery probe-classified outcome.
 4. **`status_message_id` has no single owner**: created `single_message_footer.rs` / `tmux_watcher.rs`, re-bound in the Discord `mod.rs`, normalized `status_panel.rs`, read by headless cleanup, reclaimed/cleared by sweeper. 10+ files.
 
@@ -147,7 +147,7 @@ struct DeliveredCommit {           // the durable mirror of confirmed_end_offset
 
 ### 4.4 Mixed-binary safety (review fix H3 — this is a hard blocker for Phase B)
 
-Old binaries deserialize into their older `InflightTurnState` and reserialize with `serde_json::to_string_pretty` (`inflight.rs:1197`, `:2218`), **dropping unknown fields**. Standby rewrites the same `{channel_id}.json` on its heartbeat (`standby_relay.rs:434`). So a `#[serde(default)]` field added on the new primary is silently erased by an old standby, and a B2 reader that has flipped to record-authority then sees a missing record and falls back to legacy markers (which lack durable END) → duplicate or lost range. `#[serde(default)]` + tolerant deserialize is **not** sufficient.
+Old binaries deserialize into their older `InflightTurnState` and reserialize with `serde_json::to_string_pretty` (`inflight.rs:1197`, `:2218`), **dropping unknown fields**. On those binaries, `refresh_standby_inflight_heartbeat` in `standby_relay.rs` (removed) rewrites the same `{channel_id}.json`. So a `#[serde(default)]` field added on the new primary is silently erased by an old standby, and a B2 reader that has flipped to record-authority then sees a missing record and falls back to legacy markers (which lack durable END) → duplicate or lost range. `#[serde(default)]` + tolerant deserialize is **not** sufficient.
 
 Resolution (pick one, decided at B-start):
 - **(a) sidecar delivery record — default.** A separate store old binaries never read **or scan**. Critical (review r2 H): it must live **outside the inflight provider directory's `*.json` scan path** — old binaries enumerate every `*.json` there and *delete malformed* entries (`inflight.rs:2593`), so a sibling `{channel_id}.delivery.json` would be reaped. Use a dedicated `delivery_records/` subtree **or** a non-`.json` extension the old scan ignores. With the sidecar, the inline `inflight.rs` `delivery_lease`/`delivered_frontier` fields are NOT added (no inflight LoC pressure, no old-writer erasure).

@@ -4,7 +4,7 @@
 
 Code reference: `5021d25794` (origin/main). The ACP client does not exist yet, so this is a design model. Its counterexamples are checked against the design and against the T3 Code reference behaviour. They are not replayed against current Rust code. The output side (spool → writer → Discord receipt) stays the contract of [WriterAdoption AgySpec](../tui-o-writer/agy-adoption.report.md); in this model it is one receipt-guarded `Settle` step.
 
-Design: [`docs/design/i8339/agy-acp.design.md`](../../design/i8339/agy-acp.design.md). Model SHA256 `97c6b7b749e22fdadcf84c5cc8fd5a1a33361235a76f8e6dbda71e6cf7837e1b`. The slice 1 code coordinate of each transition is in [Transitions and code](#transitions-and-code).
+Design: [`docs/design/i8339/agy-acp.design.md`](../../design/i8339/agy-acp.design.md). Model SHA256 `2a34e220eaac21b917603230e43634faa5687d4eefcf21e90686843ec85b70e1`. The slice 1 code coordinate of each transition is in [Transitions and code](#transitions-and-code).
 
 ## Scope
 
@@ -163,6 +163,37 @@ Coordinates at this slice's head. "Not in slice 1" marks a design step that a la
 
 `launch_herdr_session_as` in `src/services/herdr_launch.rs` checks the canonical owner, identity kind and endpoint before launch and holds a Pending pane owned by a different execution nonce. `admit_recorded` in `src/services/session_host/create.rs` checks the planned server and command before calling the host. The pane starts AgentDesk's relay entry in `src/lib.rs`, and `RelayLaunch::attach` in `src/services/agy_acp/relay/launch.rs` uses the relay's execution header.
 
+## Model selection (S3)
+
+Written against the S3 lane code on `a9e0f00ed8`. `ModelSpec` checks a turn's explicit model write (`session/set_config_option`) before its first prompt, with two inputs on one channel. Each child numbers its requests from 1, so a write's id alone repeats across children. A reply carries the id and the incarnation of the child that wrote it. agy answers each write once, with one of three replies, and the actor reads each reply line once:
+
+- **applied**: `configOptions` names the requested model as `currentValue`. An exact listed value comes first, and a legacy ID matches only the longest listed family it extends with `-`. So `flash` never confirms `flash-lite`.
+- **error**: the model is unchanged.
+- **broken**: no `configOptions`, an empty array, or a `currentValue` that is not the requested model.
+
+Replies may arrive at any later time, also after their child was stopped. The entry points and their code coordinates are in the table above `ModelInput` in [`AgyAcpSession.tla`](AgyAcpSession.tla).
+
+| Rule | Meaning |
+|---|---|
+| `ModelConfirmedBeforePrompt` | A first prompt goes out only after the reply to that input's own write, from the child that received it, applied the requested model. |
+| `ModelRefusalKeepsSession` | A model refused before any write, or an error reply, ends only that turn. The child stops only after a broken reply or a cancel while the write is unanswered. |
+| `NoPromptAfterBrokenReply` | After a broken reply no later input is prompted on that child, so its cache of options cannot be reused. |
+| `NoStaleModelReply` (witness) | Expected to break: an earlier child's reply with the id of the live child's pending write reaches the actor and is discarded. |
+
+| Config | What it fixes | Distinct states | Broken |
+|---|---|---:|---|
+| ModelSelection | Pending writes keyed by (incarnation, id), each reply read once and dropped with its child; a reply confirms only its own write and only when it applied the model; error replies and local refusals keep the child, broken replies stop it | 489 | none |
+| ModelNoFence | Mutant (`Fence = FALSE`): any applied reply confirms the pending write | 271 (stopped at the violation) | `ModelConfirmedBeforePrompt` |
+| ModelStaleWitness | Write, cancel, new child, new write with the same id, then the first child's reply arrives | 167 (stopped at the violation) | `NoStaleModelReply` |
+
+The ModelNoFence counterexample: on one child input 1's write is refused, input 2 writes, input 1's earlier applied reply confirms input 2 and its prompt goes out. The witness trace: `RequestModel` (child 1, id 1), `CancelModel`, `ModelSpawn`, `NewSession`, `RequestModel` (child 2, id 1), then the child 1 reply is discarded.
+
+A local mutant was checked once and not committed, because it needs no constant. In it, `BrokenModel` refuses the turn like an error reply and keeps the child. It breaks `NoPromptAfterBrokenReply`: input 1 gets a broken reply, then input 2 is prompted on the same child.
+
+The turn `Spec` keeps its fairness on `coreVars`, the variables it had before this section, so its liveness runs leave the model write state out. All 23 agy-acp configs passed `scripts/ci/statecharts_tlc.py --base origin/main --jobs 1 --timeout 300`, the CI per-config limit. The slowest were PerTurn (260 s), Design (174 s) and DesignLoad (145 s). PerTurn has the same 283,265 distinct states as on origin/main, and its safety run takes about the same time there (13 s against 11 s).
+
+Rust tests in `src/services/agy_acp/lifecycle_tests.rs`: `acp_model_selection_precedes_prompt`, `a_model_reply_that_did_not_apply_the_model_sends_no_prompt` (unchanged, empty and `flash` for `flash-lite`), `a_broken_model_reply_leaves_no_cached_model_for_the_next_turn` (empty and missing `configOptions`), `a_refused_model_keeps_the_resident_session_for_the_next_turn`, `an_earlier_childs_model_reply_never_answers_the_next_childs_write`.
+
 ## Not covered
 
 - Repeated failures are bounded to one each. Both kinds of steer failure share one budget.
@@ -173,7 +204,6 @@ Coordinates at this slice's head. "Not in slice 1" marks a design step that a la
 - The write-ahead save of a steered input's origin failing is a slice 2b test. In that case the prompt is not written and the input goes to the queue unsent.
 - The queue drop done by `/clear` is abstracted.
 - Unsolicited output after a turn is dropped by design and not modelled.
-- Model change (`session/set_config_option`) runs before a turn's first prompt on an idle session and is not modelled.
 - Steering of HTTP iMessage inputs is out of scope: they stay queued.
 - Whether agy reflects a steer in its answer cannot be observed at the protocol level.
 

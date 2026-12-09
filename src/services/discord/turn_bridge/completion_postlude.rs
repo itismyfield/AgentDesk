@@ -449,7 +449,7 @@ pub(super) async fn run_completion_postlude(
                 "failed to stash voluntary tool_feedback reminder for next-turn injection"
             );
         }
-        push_transcript_event(&mut transcript_events, reminder_transcript_event(reminder));
+        SessionTranscriptEvent::append(&mut transcript_events, reminder_transcript_event(reminder));
         recall_feedback_analysis = Some(analyze_recall_feedback_turn(&transcript_events));
     }
     // #4196: stash an uncommitted-worktree warning for the next intake using

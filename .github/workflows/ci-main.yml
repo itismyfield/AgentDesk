@@ -708,12 +708,14 @@ jobs:
         run: bash scripts/ci/runner-memory.sh end
       - name: Upload giant-file progress evidence
         if: always()
+        timeout-minutes: 10
         uses: actions/upload-artifact@v4
         with:
           path: target/giant-file-progress/evidence.json
 
       - name: Upload maintainability audit artifact
         if: always()
+        timeout-minutes: 10
         uses: actions/upload-artifact@v4
         with:
           name: maintainability-audit-main
@@ -789,9 +791,6 @@ jobs:
 
       - name: Install script-test Python deps
         run: python3 -m pip install --disable-pip-version-check pyyaml
-
-      - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck zsh
 
       - name: Run script checks
         run: ./scripts/ci-script-checks.sh

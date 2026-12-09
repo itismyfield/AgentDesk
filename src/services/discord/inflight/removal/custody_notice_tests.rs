@@ -522,6 +522,7 @@ fn replay_pending(env: &Env, channel: u64) -> crate::services::tui_o::store::Cha
     let at = chrono::Utc::now();
     store
         .init_fixture_channel(&Initialized {
+            initial_binding_seq: None,
             channel,
             sources: vec![InitSource {
                 source_id: source.clone(),
