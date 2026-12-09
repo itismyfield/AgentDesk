@@ -1218,12 +1218,12 @@ async fn a_prelaunch_root_holds_its_input_for_its_writer() {
     gate.acquired();
     let reason = intake_route::transient_placement("claude", CH, &route);
     assert_eq!(reason, Some(TransientIntake::WriterStarting));
-    // Another provider's input waits durably on the reserved root instead of a worker running it.
+    // Another provider's worker still settles its own rows: the reservation holds only Claude input.
     let codex = intake_route::route("codex", CH);
-    assert!(matches!(&codex, IntakeRoute::Hold(_)), "{codex:?}");
+    assert_eq!(codex, IntakeRoute::Unselected);
     assert_eq!(intake_route::transient_placement("codex", CH, &codex), None);
     let held = intake_route::held_input_channels("codex").await.unwrap();
-    assert!(held.contains(&CH.to_string()));
+    assert!(!held.contains(&CH.to_string()));
     assert!(
         intake_route::held_input_channels("claude")
             .await

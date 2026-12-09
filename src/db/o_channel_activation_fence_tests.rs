@@ -157,8 +157,8 @@ async fn fenced_rows_preserve_all_open_status_and_legacy_session_predicates_pg()
     Ok(())
 }
 
-/// The prelaunch fence passes over only a pending input row for this instance nobody claimed, which
-/// waits for the writer; another node's row, an owned or a claimed one still blocks it.
+/// The prelaunch fence passes over only an unclaimed Claude row for this instance that waits for the
+/// writer; another node's, another owner's, another provider's or a claimed row still blocks it.
 #[tokio::test]
 async fn prelaunch_fence_skips_only_an_unclaimed_pending_input_row_pg() -> Result<(), sqlx::Error> {
     let pg_db = TestPostgresDb::create().await;
@@ -183,15 +183,23 @@ async fn prelaunch_fence_skips_only_an_unclaimed_pending_input_row_pg() -> Resul
     let (hold, rows, _) = fenced_activation_rows(&pool, "7", "gateway", false).await?;
     hold.release().await?;
     assert_eq!(rows.open_intake, 1);
-    // A Codex row this instance owns is held by its worker, so it must not hold the launch too.
-    set("provider = 'codex', owner_instance_id = 'gateway', owner_generation = 1").await?;
-    let held = ["7".to_string()];
-    let claim = claim_pending_for_target_except(&pool, "gateway", "codex", "w", &held);
-    assert_eq!(claim.await?.map(|row| row.id), None, "the worker holds it");
-    assert_eq!(prelaunch_open().await?, 0, "a locally owned row is held");
-    set("owner_instance_id = 'other', owner_generation = 1").await?;
+    set("owner_instance_id = 'gateway', owner_generation = 1").await?;
+    assert_eq!(
+        prelaunch_open().await?,
+        0,
+        "a locally owned Claude row is held"
+    );
+    set("owner_instance_id = 'other'").await?;
     assert_eq!(prelaunch_open().await?, 1, "another owner's row blocks");
-    set("owner_instance_id = NULL, owner_generation = NULL, claim_owner = 'worker'").await?;
+    // A Codex row blocks the launch while its own worker, which no reservation holds, settles it.
+    set("provider = 'codex', owner_instance_id = NULL, owner_generation = NULL").await?;
+    assert_eq!(prelaunch_open().await?, 1, "another provider's row blocks");
+    let claim = claim_pending_for_target_except(&pool, "gateway", "codex", "w", &[]);
+    assert_eq!(
+        claim.await?.map(|row| row.id),
+        Some(row),
+        "its worker claims it"
+    );
     assert_eq!(prelaunch_open().await?, 1, "a claimed row blocks");
     pool.close().await;
     pg_db.drop().await;
