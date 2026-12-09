@@ -132,6 +132,8 @@ pub struct HostCapabilities {
     pub capture_screen: bool,
     pub current_working_dir: bool,
     pub execution_pid: bool,
+    /// A tmux pane whose composer readiness and death a post-turn handoff reads by session name.
+    pub post_turn_readiness: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

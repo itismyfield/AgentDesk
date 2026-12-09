@@ -688,8 +688,8 @@ pub fn owner_observer(
     }))
 }
 
-/// A write into a running native turn: its rollout is read from the current end as that turn's own
-/// (`own_turn`), so the read ends on that turn's own `task_complete` and the bridge on its answer.
+/// A write into a running native turn, read from the current end as the turn it landed in, so the
+/// read ends on that turn's own `task_complete` and the bridge on its answer.
 #[cfg(unix)]
 pub fn busy_owner_observer(
     (pane, prompt, channel): (&str, &str, u64),
@@ -701,13 +701,23 @@ pub fn busy_owner_observer(
     crate::services::codex::wire_cancel_token_to_tmux_session(Some(&cancel), pane);
     let start = std::fs::metadata(rollout).ok()?.len();
     let handoff = claim_handoff(pane, prompt, Some(channel));
+    let header = prompt
+        .split_inclusive(']')
+        .next()
+        .unwrap_or(prompt)
+        .to_owned();
+    let tmux = crate::services::session_host::host_for(host)
+        .capabilities()
+        .post_turn_readiness;
     let pane = pane.to_string();
     let (rollout, session) = (rollout.to_path_buf(), session_id.to_string());
     Some(Box::new(move || {
         let _handoff = handoff;
         // A Herdr pane has no tmux session to probe; its turn's end and the cancel close the read.
-        let herdr = host == crate::services::session_host::HostKind::Herdr;
-        let alive = || herdr || host_input::legacy_pane_alive(&pane);
+        let alive = || !tmux || host_input::legacy_pane_alive(&pane);
+        let stop = || cancel_requested(Some(cancel.as_ref())) || !alive();
+        let landing = super::busy_inject::await_landing(&rollout, (start, own_turn), &header, stop);
+        let (own_turn, start) = landing;
         let tail = super::rollout_tail::tail_idle_rollout_for_tmux;
         let read = tail(
             (&rollout, start),
@@ -719,6 +729,8 @@ pub fn busy_owner_observer(
             own_turn,
         );
         match read {
+            // Without a tmux composer to wait for, the tail's own Done ends the read.
+            Ok(_) if !tmux => Ok(()),
             Ok((read_result, outcome)) => {
                 let tail = super::rollout_tail::CodexTuiTailResult {
                     read_result,

@@ -214,6 +214,7 @@ impl InteractiveSessionHost for TmuxHost {
             capture_screen: true,
             current_working_dir: true,
             execution_pid: true,
+            post_turn_readiness: true,
         }
     }
 

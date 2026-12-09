@@ -538,6 +538,91 @@ pub fn submitted(path: &Path, offset: u64, nonce: &str) -> Option<Option<String>
     None
 }
 
+/// The turn the first user record after `offset` carrying `header` joined, with the offset that
+/// turn's read starts from; else whether the turn it would join has ended.
+fn landed(path: &Path, offset: u64, header: &str, own: Option<&str>) -> Result<Landing, bool> {
+    let mut file = std::fs::File::open(path).map_err(|_| false)?;
+    file.seek(SeekFrom::Start(offset)).map_err(|_| false)?;
+    let mut reader = std::io::BufReader::new(file);
+    let (mut line, mut position) = (Vec::new(), offset);
+    let (mut turn, mut from, mut ended) = (own.map(str::to_owned), offset, false);
+    while reader
+        .read_until(b'\n', &mut line)
+        .is_ok_and(|read| read > 0)
+    {
+        let start = position;
+        position += line.len() as u64;
+        let record = line
+            .ends_with(b"\n")
+            .then(|| serde_json::from_slice::<Value>(&line));
+        line.clear();
+        let Some(Ok(record)) = record else {
+            continue;
+        };
+        if let Some((input, named)) = user_input(&record) {
+            if !input.contains(header) {
+                continue;
+            }
+            return Ok(match named {
+                Some(named) if Some(&named) != turn.as_ref() => (Some(named), start),
+                _ => (turn, from),
+            });
+        }
+        let payload = record.get("payload");
+        let id = payload.and_then(|payload| text(payload, "turn_id"));
+        let id = id.map(str::to_owned);
+        match (text(&record, "type"), payload.and_then(|p| text(p, "type"))) {
+            (Some("event_msg"), Some("task_started")) => {
+                if id.is_some() && id != turn {
+                    (turn, from) = (id, start);
+                }
+                ended = false;
+            }
+            (Some("event_msg"), Some("task_complete" | "turn_aborted"))
+                if id.is_none() || id == turn =>
+            {
+                ended = true;
+            }
+            _ => {}
+        }
+    }
+    Err(ended)
+}
+
+/// A pasted input's turn and the offset its read starts from.
+pub type Landing = (Option<String>, u64);
+
+/// How long a read waits, once the joined turn ended, for the turn its pasted input opens.
+const LANDING_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Where a pasted input landed: a turn that ends before its Enter leaves the input to the next turn.
+/// With no record of it before a stop or the grace, the joined turn from `offset`.
+pub fn await_landing(
+    path: &Path,
+    (offset, own): Landing,
+    header: &str,
+    mut stop: impl FnMut() -> bool,
+) -> Landing {
+    let mut ended_at = None;
+    loop {
+        match landed(path, offset, header, own.as_deref()) {
+            Ok(found) => return found,
+            Err(false) => ended_at = None,
+            Err(true) => {
+                let since = ended_at.get_or_insert_with(std::time::Instant::now);
+                if since.elapsed() >= LANDING_GRACE {
+                    break;
+                }
+            }
+        }
+        if stop() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    (own, offset)
+}
+
 /// The text and turn of a user message record; other records never count.
 fn user_input(record: &Value) -> Option<(String, Option<String>)> {
     let payload = record.get("payload")?;
