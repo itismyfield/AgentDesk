@@ -330,7 +330,8 @@ pub fn clear_inflight_state_for_captured_episode(
 
 /// Clears a restart-settled admitted Herdr row only while the locked fresh row is still that
 /// episode: its nonce, a prior generation, its kind, anchor and save generation, and its delivery
-/// ack or, with `o_body`, O still owning the destination body that row would have delivered.
+/// ack, its recorded receipt mark, or, with `o_body`, O still owning the destination body that
+/// row would have delivered.
 #[cfg(unix)]
 pub(in crate::services::discord) fn clear_admitted_restart_terminal(
     provider: &ProviderKind,
@@ -365,7 +366,7 @@ pub(in crate::services::discord) fn clear_admitted_restart_terminal(
         || fresh.turn_nonce.as_deref() != Some(nonce)
         || super::reconcile_gate::row_is_current_generation(&fresh, current_generation)
         || other_kind
-        || !(fresh.terminal_delivery_committed || o_owned)
+        || !(fresh.terminal_delivery_committed || o_owned || fresh.terminal_receipt.is_some())
         || fresh.save_generation != snapshot.save_generation
         || !pin.matches_state(&fresh)
     {

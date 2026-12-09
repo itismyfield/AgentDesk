@@ -158,7 +158,8 @@ async fn an_undelivered_terminal_stays_until_a_later_boot_delivers_it() {
 }
 
 /// An un-adopted TUI Completed whose stored answer reads exactly like the stop notice
-/// shows only the bodyless neutral notice, settles, and frees the queue its row held.
+/// shows only the bodyless neutral notice; the row it commits never claims that answer or moves
+/// its cursor, and still settles and frees the queue its row held.
 #[tokio::test(flavor = "current_thread")]
 async fn an_unadopted_completed_settles_without_its_body_and_frees_the_queue() {
     use super::herdr_row_end::owner::restarted_herdr_hold;
@@ -175,10 +176,32 @@ async fn an_unadopted_completed_settles_without_its_body_and_frees_the_queue() {
     assert!(restarted_herdr_hold(provider, CHANNEL, current).is_some());
     let discord = super::o_cut_recorder::start(CHANNEL).await;
     let shared = crate::services::discord::make_shared_data_for_tests();
+    let committed = Arc::new(std::sync::Mutex::new(None));
+    let seen = (committed.clone(), provider.clone());
+    type Done = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+    test_hooks::set_before_cleanup(Box::new(move || -> Done {
+        let row = inflight::load_inflight_state(&seen.1, CHANNEL);
+        *seen.0.lock().unwrap() = row;
+        Box::pin(async {})
+    }));
     let outcome = fixture
         .terminal(&row)
         .settle(&discord.http, &shared, &row)
         .await;
+    let acked = committed
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the ack is durable");
+    assert!(!acked.terminal_delivery_committed);
+    assert_eq!(acked.response_sent_offset, row.response_sent_offset);
+    let failed = crate::db::turns::TerminalOutcome::Failed;
+    assert_eq!(
+        acked.terminal_receipt.map(|stamp| stamp.outcome),
+        Some(failed)
+    );
+    let record = super::super::outbound::delivery_record::delivery_record_path(provider, CHANNEL);
+    assert!(record.is_none_or(|path| !path.exists()));
     assert_eq!(outcome, AdmittedRestart::Settled);
     assert!(fixture.durable().is_none());
     assert!(restarted_herdr_hold(provider, CHANNEL, current).is_none());

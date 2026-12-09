@@ -40,6 +40,8 @@ pub(super) fn should_advance_recovery_dispatch_after_relay(relay_ok: bool) -> bo
 pub struct CapturedRecoveryDelivery {
     pub(super) outcome: RecoveryRelayOutcome,
     pub(super) pending_anchor: Option<terminal_text_idempotency::PendingRecoveryAnchor>,
+    /// Only the bodyless neutral notice was sent: the answer itself stays undelivered.
+    pub(super) body_withheld: bool,
 }
 
 /// Only this captured recovery outcome can cross into the mailbox commit command.
@@ -70,7 +72,17 @@ impl CapturedReadyDeliveryCommit {
         {
             return None;
         }
-        if matches!(self.delivery.outcome, RecoveryRelayOutcome::Delivered) {
+        let delivered = matches!(self.delivery.outcome, RecoveryRelayOutcome::Delivered);
+        let withheld = delivered && self.delivery.body_withheld;
+        if withheld {
+            // The notice ends the turn, not its answer: the row is marked for receipt settlement
+            // and never claims the body or advances its cursor.
+            let stamp = inflight::TerminalReceiptStamp {
+                outcome: crate::db::turns::TerminalOutcome::Failed,
+                confirmed_at: chrono::Utc::now(),
+            };
+            self.state.terminal_receipt.get_or_insert(stamp);
+        } else if delivered {
             self.state.terminal_delivery_committed = true;
             self.state.response_sent_offset = self.state.full_response.len();
             // The scheduled outcome is stored with the commit it settles.
@@ -91,7 +103,7 @@ impl CapturedReadyDeliveryCommit {
                 "recovery_idle_captured_response",
             ),
             inflight::GuardedSaveOutcome::Saved
-        ) && self.state.terminal_delivery_completed())
+        ) && (withheld || self.state.terminal_delivery_completed()))
         .then_some(self)
     }
 }
@@ -130,6 +142,7 @@ impl From<RecoveryRelayOutcome> for CapturedRecoveryDelivery {
         Self {
             outcome,
             pending_anchor: None,
+            body_withheld: false,
         }
     }
 }
@@ -308,6 +321,7 @@ async fn relay_recovery_terminal_notice_with_capture(
         pending_anchor: recovery_context
             .as_ref()
             .and_then(RecoveryDeliveryContext::pending_anchor_after_delivery),
+        body_withheld: false,
     }))
 }
 

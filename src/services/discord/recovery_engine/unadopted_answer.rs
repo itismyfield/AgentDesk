@@ -41,7 +41,9 @@ impl UnadoptedAnswer {
                 RecoveryRelayOutcome::TransientFailure
             }
         };
-        Some(outcome.into())
+        let mut delivery = CapturedRecoveryDelivery::from(outcome);
+        delivery.body_withheld = true;
+        Some(delivery)
     }
 }
 
