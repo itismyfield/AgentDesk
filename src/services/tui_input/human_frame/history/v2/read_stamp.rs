@@ -59,7 +59,7 @@ impl Cache {
             stamp: None,
         });
         #[cfg(unix)]
-        self.views.forget();
+        self.views.invalidate();
     }
 
     pub(super) fn clear(&mut self) {
@@ -228,15 +228,9 @@ impl Cache {
         self.views.revision(&mut kept.state, channel)
     }
 
-    pub(super) fn has_open_barrier(&self, channel: u64) -> Result<bool, String> {
-        let state = self.state().ok_or("history cache missing")?;
-        Ok(
-            super::channel_views::settlement_items(state, true).any(|(_, _, settlement)| {
-                settlement.ticket.channel_id == channel
-                    && settlement.outcome.is_none()
-                    && settlement.extra.contains_key("foreign_prompt_barrier")
-            }),
-        )
+    pub(super) fn has_open_barrier(&mut self, channel: u64) -> Result<bool, String> {
+        let kept = self.kept.as_mut().ok_or("history cache missing")?;
+        self.views.has_open_barrier(&mut kept.state, channel)
     }
 
     pub(super) fn evidence(

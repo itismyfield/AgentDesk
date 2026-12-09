@@ -1,10 +1,10 @@
-//! Settled evidence goes once its transcript is gone, or no live entry reads it and it is idle for
-//! the retention window; a path-less entry goes that long after it was first seen retired.
+//! Settled evidence goes once its transcript is gone. A path-less entry goes after it has been
+//! retired for the retention window.
 use super::*;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime};
 
-/// How long a transcript nobody wrote keeps its injected-frame evidence.
+/// How long a retired entry without a transcript keeps its injected-frame evidence.
 pub(super) const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// A blocking transaction prunes at most this often; a handle's first transaction always does.
 const EVERY: Duration = Duration::from_secs(60 * 60);
@@ -36,30 +36,19 @@ fn transcript(passive: &Passive) -> Option<&Path> {
         .or(source.filter(|path| !path.as_os_str().is_empty()))
 }
 
-/// Whether no queue, native settlement or cleanup still owns the entry. A keyless V1 entry's
-/// state only says whether it ever saw a receipt.
+/// Whether no queue, native settlement, receipt or cleanup still owns the entry.
 fn retired(passive: &Passive) -> bool {
-    let Some(registration) = &passive.registration else {
-        return true;
-    };
     passive.state != "retained"
-        && (registration.native_settlement.as_ref())
-            .is_none_or(|s| s.outcome.is_some() && s.cleanup_complete)
-}
-
-/// A transcript is unread once it is gone or has not changed for the retention window; any other
-/// stat failure keeps its evidence.
-fn unread(path: &Path, now: SystemTime) -> bool {
-    match std::fs::metadata(path) {
-        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-        Ok(meta) => (meta.modified().ok())
-            .and_then(|at| now.duration_since(at).ok())
-            .is_some_and(|idle| idle >= RETENTION),
-    }
+        && passive.registration.as_ref().is_none_or(|registration| {
+            registration
+                .native_settlement
+                .as_ref()
+                .is_none_or(|s| s.outcome.is_some() && s.cleanup_complete)
+        })
 }
 
 impl Snapshot {
-    /// Removes retired passive entries whose transcript is unread and not read by any live,
+    /// Removes retired passive entries whose transcript is missing and not read by any live,
     /// planned or still-owned entry; returns how many went.
     pub(super) fn prune_retired(&mut self, now: SystemTime) -> usize {
         let epoch = now
@@ -76,7 +65,9 @@ impl Snapshot {
                     .filter_map(|p| transcript(p).map(Path::to_path_buf)),
             )
             .collect();
-        let mut stale = HashMap::<PathBuf, bool>::new();
+        // A transcript can be resumed by ID without a live entry in this ledger. Preserve any
+        // existing path, including an idle one, and keep evidence on ambiguous stat failures.
+        let mut missing = HashMap::<PathBuf, bool>::new();
         let before = self.passive.len();
         self.passive.retain_mut(|passive| {
             if !retired(passive) {
@@ -86,7 +77,10 @@ impl Snapshot {
                 if read.contains(path) {
                     return true;
                 }
-                return !*(stale.entry(path.to_path_buf())).or_insert_with(|| unread(path, now));
+                return !*missing.entry(path.to_path_buf()).or_insert_with(|| {
+                    std::fs::metadata(path)
+                        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                });
             }
             match passive.retired_at {
                 Some(at) => epoch.saturating_sub(at) < RETENTION.as_secs(),

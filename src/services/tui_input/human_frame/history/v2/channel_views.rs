@@ -7,7 +7,33 @@ pub(super) type Item<'a> = (&'a Registration, Option<&'a Entry>, &'a native::Set
 type Derived = Result<native::EvidenceRegistration, String>;
 
 /// One settlement item of the snapshot, in `settlement_items` order.
+#[derive(Clone, Copy)]
+enum Slot {
+    Live(usize),
+    Planned(usize),
+    Passive(usize),
+}
+
+impl Slot {
+    fn item(self, state: &Snapshot) -> Option<Item<'_>> {
+        let (registration, entry) = match self {
+            Self::Live(at) => (&state.live[at].registration, Some(&state.live[at].entry)),
+            Self::Planned(at) => (&state.planned[at], None),
+            Self::Passive(at) => {
+                let passive = &state.passive[at];
+                (passive.registration.as_ref()?, passive.entry.as_ref())
+            }
+        };
+        Some((
+            registration,
+            entry,
+            registration.native_settlement.as_ref()?,
+        ))
+    }
+}
+
 struct Indexed {
+    slot: Slot,
     channel: u64,
     digest: u64,
     abandoned: bool,
@@ -17,9 +43,17 @@ struct Indexed {
 }
 
 #[derive(Default)]
+struct Index {
+    items: Vec<Indexed>,
+    channels: HashMap<u64, Vec<usize>>,
+    dynamic: Vec<usize>,
+    foreign_errors: [Vec<(u64, String)>; 2],
+}
+
+#[derive(Default)]
 pub(super) struct Views {
     /// Rebuilt after the snapshot changed.
-    index: Option<Vec<Indexed>>,
+    index: Option<Index>,
     /// Per channel: the digest of its items and open barriers, and the revision it was given.
     channels: HashMap<u64, (u64, u64)>,
     /// The same for the open barriers alone, answered for a channel with no items.
@@ -27,7 +61,7 @@ pub(super) struct Views {
     /// Evidence and classification results per item digest.
     own: HashMap<u64, [Option<Derived>; 2]>,
     /// Another channel's validation of the item, per item digest.
-    other: HashMap<u64, [Option<Result<(), String>>; 2]>,
+    other: HashMap<u64, Result<(), String>>,
 }
 
 pub(super) fn settlement_items(
@@ -100,15 +134,9 @@ fn source_still_named(settlement: &native::Settlement) -> Result<(), String> {
     source.validate(&ticket.key)
 }
 
-fn other_check((registration, _, settlement): Item<'_>, classify: bool) -> Result<(), String> {
-    match classify {
-        true => settlement.validate_for_other_channel(registration),
-        false => settlement.validate(registration),
-    }
-}
-
-fn indexed(settlement: &native::Settlement, abandoned: bool, digest: u64) -> Indexed {
+fn indexed(slot: Slot, settlement: &native::Settlement, abandoned: bool, digest: u64) -> Indexed {
     Indexed {
+        slot,
         channel: settlement.ticket.channel_id,
         digest,
         abandoned,
@@ -129,20 +157,31 @@ fn encoded_digest(value: &impl Serialize) -> Result<u64, String> {
 /// The snapshot's settlement items; a passive item's digest is its kept encoding's.
 fn index(state: &mut Snapshot) -> Result<Vec<Indexed>, String> {
     let mut items = Vec::new();
-    for bound in &state.live {
+    for (at, bound) in state.live.iter().enumerate() {
         if let Some(s) = &bound.registration.native_settlement {
-            items.push(indexed(s, false, encoded_digest(bound)?));
+            items.push(indexed(Slot::Live(at), s, false, encoded_digest(bound)?));
         }
     }
-    for registration in &state.planned {
+    for (at, registration) in state.planned.iter().enumerate() {
         if let Some(s) = &registration.native_settlement {
-            items.push(indexed(s, false, encoded_digest(registration)?));
+            items.push(indexed(
+                Slot::Planned(at),
+                s,
+                false,
+                encoded_digest(registration)?,
+            ));
         }
     }
-    for passive in &mut state.passive {
+    for (at, passive) in state.passive.iter_mut().enumerate() {
         let settlement = (passive.registration.as_ref()).and_then(|r| r.native_settlement.as_ref());
-        let Some(item) = settlement.map(|s| indexed(s, passive.state == collision::ABANDONED, 0))
-        else {
+        let Some(item) = settlement.map(|s| {
+            indexed(
+                Slot::Passive(at),
+                s,
+                passive.state == collision::ABANDONED,
+                0,
+            )
+        }) else {
             continue;
         };
         let digest = passive.encoding()?.1;
@@ -162,33 +201,56 @@ impl Views {
         self.index = None;
     }
 
-    /// Bytes read from disk: every result is derived again, revisions follow content.
-    pub(super) fn forget(&mut self) {
-        self.index = None;
-        self.own.clear();
-        self.other.clear();
-    }
-
     fn ensure(&mut self, state: &mut Snapshot) -> Result<(), String> {
         if self.index.is_some() {
             return Ok(());
         }
-        let index = index(state)?;
-        let present: HashSet<u64> = index.iter().map(|i| i.digest).collect();
+        let items = index(state)?;
+        let present: HashSet<u64> = items.iter().map(|i| i.digest).collect();
         self.own.retain(|digest, _| present.contains(digest));
         self.other.retain(|digest, _| present.contains(digest));
         let barrier = |i: &&Indexed| !i.abandoned && i.stored && !i.completed;
-        let barriers = digest_of(index.iter().filter(barrier).map(|i| i.digest));
+        let barriers = digest_of(items.iter().filter(barrier).map(|i| i.digest));
         if self.barriers.1 == 0 || self.barriers.0 != barriers {
             self.barriers = (barriers, super::read_stamp::next_revision());
         }
-        let mut members = HashMap::<u64, Vec<u64>>::new();
-        for item in &index {
-            members.entry(item.channel).or_default().push(item.digest);
+        let mut index = Index {
+            items,
+            ..Index::default()
+        };
+        for (at, item) in index.items.iter().enumerate() {
+            index.channels.entry(item.channel).or_default().push(at);
+            if item.abandoned {
+                continue;
+            }
+            if item.stored && !item.completed {
+                index.dynamic.push(at);
+                continue;
+            }
+            let (registration, _, settlement) =
+                item.slot.item(state).ok_or("indexed settlement missing")?;
+            let result = self
+                .other
+                .entry(item.digest)
+                .or_insert_with(|| settlement.validate_for_other_channel(registration));
+            if let Err(error) = result {
+                // At most two distinct channels are needed to report an error outside any
+                // requested channel. The requested channel validates its own items.
+                for mode in usize::from(!item.open)..=1 {
+                    let errors = &mut index.foreign_errors[mode];
+                    if errors.len() < 2
+                        && !errors.iter().any(|(channel, _)| *channel == item.channel)
+                    {
+                        errors.push((item.channel, error.clone()));
+                    }
+                }
+            }
         }
         let old = std::mem::take(&mut self.channels);
-        for (channel, digests) in members {
-            let digest = digest_of(std::iter::once(barriers).chain(digests));
+        for (&channel, members) in &index.channels {
+            let digest = digest_of(
+                std::iter::once(barriers).chain(members.iter().map(|&at| index.items[at].digest)),
+            );
             let revision = (old.get(&channel))
                 .filter(|(kept, _)| *kept == digest)
                 .map_or_else(super::read_stamp::next_revision, |(_, revision)| *revision);
@@ -203,6 +265,28 @@ impl Views {
         Ok((self.channels.get(&channel)).map_or(self.barriers.1, |(_, revision)| *revision))
     }
 
+    pub(super) fn has_open_barrier(
+        &mut self,
+        state: &mut Snapshot,
+        channel: u64,
+    ) -> Result<bool, String> {
+        self.ensure(state)?;
+        let index = self.index.as_ref().ok_or("channel index missing")?;
+        Ok(index
+            .channels
+            .get(&channel)
+            .into_iter()
+            .flatten()
+            .any(|&at| {
+                let item = &index.items[at];
+                item.stored
+                    && item
+                        .slot
+                        .item(state)
+                        .is_some_and(|(_, _, settlement)| settlement.outcome.is_none())
+            }))
+    }
+
     /// `evidence_registrations`, keeping each result its item's content decides; a held stored
     /// barrier rechecks only its source file, another channel's completed one only stored data.
     pub(super) fn evidence(
@@ -213,31 +297,40 @@ impl Views {
         mut on_derived: impl FnMut(),
     ) -> Result<Vec<native::EvidenceRegistration>, String> {
         self.ensure(state)?;
-        let Self {
-            index, own, other, ..
-        } = self;
-        let index = index.as_deref().ok_or("channel index missing")?;
+        let index = self.index.as_ref().ok_or("channel index missing")?;
         let mode = usize::from(classify);
+        if let Some(channel) = channel {
+            if let Some((_, error)) = index.foreign_errors[mode]
+                .iter()
+                .find(|(owner, _)| *owner != channel)
+            {
+                return Err(error.clone());
+            }
+            // Open stored barriers can affect another channel and depend on files outside
+            // the ledger. Recheck only those, even when the ledger index is still current.
+            for at in index.dynamic.iter().map(|&at| &index.items[at]) {
+                if at.channel != channel && (classify || at.open) {
+                    let (registration, _, settlement) =
+                        at.slot.item(state).ok_or("indexed settlement missing")?;
+                    settlement.validate(registration)?;
+                }
+            }
+        }
+        let members =
+            channel.map(|channel| index.channels.get(&channel).map_or(&[][..], Vec::as_slice));
         let mut registrations = Vec::new();
-        for (item, at) in settlement_items(state, true).zip(index) {
+        let all = if channel.is_none() {
+            0..index.items.len()
+        } else {
+            0..0
+        };
+        let selected = members.into_iter().flatten().copied().chain(all);
+        for at in selected.map(|at| &index.items[at]) {
             if at.abandoned || !(classify || at.open) {
                 continue;
             }
-            if channel.is_some_and(|channel| channel != at.channel) {
-                match own.get(&at.digest).and_then(|known| known[mode].as_ref()) {
-                    Some(known) if !at.stored => {
-                        known.as_ref().map_err(Clone::clone)?;
-                    }
-                    Some(Ok(_)) if classify && at.completed => {}
-                    Some(Ok(_)) => source_still_named(item.2)?,
-                    _ if at.stored => other_check(item, classify)?,
-                    _ => other.entry(at.digest).or_default()[mode]
-                        .get_or_insert_with(|| other_check(item, classify))
-                        .clone()?,
-                }
-                continue;
-            }
-            let slot = &mut own.entry(at.digest).or_default()[mode];
+            let item = at.slot.item(state).ok_or("indexed settlement missing")?;
+            let slot = &mut self.own.entry(at.digest).or_default()[mode];
             let result = match &*slot {
                 Some(known) if !at.stored => known.clone(),
                 Some(Ok(known)) => source_still_named(item.2).map(|()| known.clone()),

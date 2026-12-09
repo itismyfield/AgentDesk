@@ -373,18 +373,37 @@ fn native_durability_read_refreshes_the_cache_after_external_replacement() {
     let f = Fixture::at(path.clone(), 83850052, true);
     let mut cache = f.history.cached.lock().unwrap();
     cache.refresh(&path, later(), fstat).unwrap();
-    let raw = cache.raw().unwrap().replace(NS, "native-fixturX");
+    let raw = cache.raw().unwrap().to_owned();
     let before = cache.reads;
     drop(cache);
-    let saved = f.history.try_native_settlement(NS, &f.ticket).unwrap();
-    assert!(saved.outcome.is_none());
+    use crate::services::discord::runtime_store::durable_publish::flush_probe::{
+        Plan, Step, Watch,
+    };
+    let watch = Watch::new(&path, Plan::default());
+    for _ in 0..2 {
+        assert!(
+            f.history
+                .try_native_settlement(NS, &f.ticket)
+                .unwrap()
+                .outcome
+                .is_none()
+        );
+    }
     assert_eq!(f.history.cached.lock().unwrap().reads, before);
+    assert!(watch.flushed(Step::ParentSync).is_empty());
+
     swapped(&path, &raw);
-    assert_eq!(
-        f.history.try_native_settlement(NS, &f.ticket).unwrap_err(),
-        "native registration missing"
+    assert!(
+        f.history
+            .try_native_settlement(NS, &f.ticket)
+            .unwrap()
+            .outcome
+            .is_none()
     );
     assert_eq!(f.history.cached.lock().unwrap().reads, before + 1);
+    assert_eq!(watch.flushed(Step::ParentSync).len(), 1);
+    assert!(f.history.try_native_settlement(NS, &f.ticket).is_ok());
+    assert_eq!(watch.flushed(Step::ParentSync).len(), 1);
 }
 
 #[test]
@@ -428,6 +447,11 @@ fn channel_views_derive_only_the_requested_channel_and_track_new_bytes() {
         .unwrap();
     assert_eq!(first_channel.revision, changed);
     assert!(!first_channel.registrations[0].candidate);
+    let unchanged = history
+        .native_classification_for_channel(second.ticket.channel_id)
+        .unwrap();
+    assert_eq!(unchanged.revision, view.revision);
+    assert_eq!(unchanged.registrations[0].ticket, second.ticket);
     assert_eq!(history.cached.lock().unwrap().derived, 2);
 }
 

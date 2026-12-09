@@ -1,6 +1,6 @@
 # Injected-frame retention and per-channel views
 
-Model code SHA: `6dd98b294fa2a2a13b2adcb73fb8a5bbcf5f210d` (before: `c0cfd9fa12`).
+Original model code SHA: `6dd98b294fa2a2a13b2adcb73fb8a5bbcf5f210d` (before: `c0cfd9fa12`).
 
 `runtime/injected_frames.json` records every frame AgentDesk pasted into a native session, so
 a reader can tell a transcript's user row that AgentDesk injected from one a person typed. The file
@@ -15,13 +15,13 @@ every channel's derived evidence view and revision.
 | `NoMisjudge` | invariant | No AgentDesk frame row a reader still judges (live turn, restart replay) is missing from the ledger. |
 | `ViewConsistent` | invariant | A current channel view answers exactly the ledger's entries for that channel. |
 | `NoForeignInvalidation` | invariant | A write to one channel's entries never invalidates another channel's view. |
-| `EventuallyPruned` | liveness | An entry meeting the deletion rule is eventually gone, so the file stays bounded. |
+| `EventuallyPruned` | liveness | An entry that remains eligible for deletion is eventually removed. |
 
-Deletion rule (`Retirable`): a passive entry (settled, abandoned, or keyless V1 evidence) with no
-open native settlement, whose transcript is gone, or is idle for the retention window and read by no
-live entry. A path-less entry goes once it has been retired for the window.
+A settled entry with a transcript is eligible for pruning when the file is missing and no
+live or still-owned entry needs the path. An existing transcript can be resumed at any age.
+A retired path-less entry is eligible once its retention window expires.
 
-## Results (TLC 1.7.4, `scripts/ci/statecharts_tlc.py`)
+## Original results (TLC 1.7.4, `scripts/ci/statecharts_tlc.py`)
 
 | cfg | Prune / Views | Expected | Result |
 |---|---|---|---|
@@ -37,15 +37,21 @@ current, and that write drops c2's view. With nothing pruned, a settled entry of
 transcript stays forever. `RetentionAgeOnly` prunes the live entry of an idle transcript and the
 replay after a restart judges its row as a person's input.
 
+## Review repair results (TLC)
+
+The revised model passed all three configurations in 14.8 s. The survival configuration broke no
+rules. The age-only configuration broke `NoMisjudge`, and the original configuration broke
+`NoForeignInvalidation` and `EventuallyPruned`, matching the expected rules.
+
 ## Code mapping
 
 | Model | Code |
 |---|---|
 | `Inject` | `Registry::prepare` / `bind` (`history/v2.rs`) |
 | `Settle` | `Registry::project` moving live/planned to passive (`history/v2.rs`) |
-| `Restart` | `native::boot_records` (open settlements, `!cleanup_complete`), fresh `Registry::at` |
+| `Restart` | Reopen an existing transcript by ID and classify its injected rows with a fresh ledger reader. Two modeled frames share a transcript and can both be passive at replay. |
 | `PruneEntry` (`survival`) | `Snapshot::prune_retired` in `history/v2/retention.rs`, run by `Registry::prune_due` inside a blocking transaction at most hourly |
-| `Protected` | transcripts of live entries, planned sources and passive entries still owned (queue-retained or an open settlement) |
+| `Protected` | An existing transcript, or one still named by live entries, planned sources or passive entries with unresolved ownership. |
 | `Invalidate` (`channel`) | `channel_views::Views`: results keyed by item digest, revisions by channel digest (plus open stored barriers) |
 | `ReadView` | `Registry::native_classification_for_channel`, `native_classification_revision_for_channel` |
 
@@ -66,15 +72,13 @@ replay after a restart judges its row as a person's input.
 | `native_restore.rs:405`, `orphan_sweep/intake.rs:308` | boot/restore handles (`Registry::at`) |
 | `native_input_custody.rs:127` | boot custody (`boot_records`) |
 | `busy_inject.rs:255`, `human_frame.rs:136,152` | `known()` text judgement |
-| `input_notice_memo.rs:31,43` | `known_token()` memo |
+| `input_notice_memo.rs:31,43` | memo of the frame ownership answers used by the classifier |
 
-## Safety boundary
+## Retention and validation
 
-- A session idle past the window keeps its reader, but the reader judges only rows appended after its
-  offset; a restart replays only in-flight turns, whose entries are live and protected. A resumed
-  session writes its transcript, so its mtime is fresh again before any new frame is judged.
-- Path-less entries (a planned attempt never bound, keyless evidence without a path) are matched only
-  by `known()`'s text hash; the V1 readers compare paths and never match an empty one. They are
-  stamped `retired_at` on the first prune pass and go after the window.
-- Other channels' non-barrier registrations no longer fail a channel's cached snapshot until that
-  channel's own registrations change; open stored barriers stay strict for every channel.
+- A readable transcript can be resumed without any live ledger entry. Treating file presence as
+  sufficient protection keeps existing transcripts whose provider or session index is unavailable.
+- Path-less entries are matched by text hash. Once retired, they are stamped `retired_at` on the
+  first prune pass and expire after the retention window.
+- A channel lookup rechecks open foreign barriers because their source files can change independently
+  of the ledger. It reuses stored-data validation for other unchanged registrations.

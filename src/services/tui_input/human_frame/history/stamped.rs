@@ -37,27 +37,6 @@ thread_local! {
     pub static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The history file state a kept answer was computed under; equal only while no write landed.
-#[derive(Clone, PartialEq)]
-pub(crate) struct Token {
-    path: PathBuf,
-    stamp: Fingerprint,
-    generation: u64,
-}
-
-/// The file's current state, or `None` while it is missing, freshly written or carries no
-/// identity and change time to tell a same-length rewrite apart.
-pub(super) fn token(path: &Path) -> Option<Token> {
-    let generation = generation(path);
-    let now = SystemTime::now();
-    let stamp = Fingerprint::of(&std::fs::metadata(path).ok()?).ok()?;
-    settled(&stamp, now).then(|| Token {
-        path: path.to_path_buf(),
-        stamp,
-        generation,
-    })
-}
-
 /// Only Unix stamps carry the inode and change time that tell a rewrite with a restored mtime
 /// apart, so other platforms always read.
 fn settled(stamp: &Fingerprint, now: SystemTime) -> bool {

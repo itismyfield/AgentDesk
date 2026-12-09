@@ -3,7 +3,8 @@
    An entry is AgentDesk's record of one injected frame. Its row in a native transcript is
    judged by a reader: a recorded frame is AgentDesk's own, an unrecorded one a person's.
    Live entries (queue-held, open native settlement) carry the rows still to be judged,
-   including the rows a restart replays. Passive entries are settled evidence.
+   including the rows a restart replays. Passive entries are settled evidence a resumed
+   transcript can still need.
    Prune removes passive entries; a write publishes the file and invalidates derived views. *)
 EXTENDS Naturals, FiniteSets
 
@@ -11,15 +12,15 @@ CONSTANTS
     Prune,      \* "none" (current), "age" (time only, no protection), "survival" (proposed)
     Views       \* "global" (one revision for the file), "channel" (revision per channel)
 
-Transcripts == {"t1", "t2"}
+Transcripts == {"t1"}
 Channels == {"c1", "c2"}
 Entries == {"e1", "e2", "e3"}
 NoPath == "none"
 \* e3 is a path-less entry: migrated V1 or an attempt never bound to a transcript.
-PathOf(e) == CASE e = "e1" -> "t1" [] e = "e2" -> "t2" [] e = "e3" -> NoPath
+PathOf(e) == IF e = "e3" THEN NoPath ELSE "t1"
 ChanOf(e) == IF e = "e2" THEN "c2" ELSE "c1"
-Retention == 2
-MaxAge == 2
+Retention == 1
+MaxAge == Retention
 
 VARIABLES
     exists,     \* transcript file still on disk
@@ -36,15 +37,14 @@ vars == <<exists, age, ledger, retired, pending, misjudged, viewOk, view, foreig
 
 Kept(e) == ledger[e] \in {"live", "passive"}
 KeptOf(c) == {e \in Entries : ChanOf(e) = c /\ Kept(e)}
-\* A transcript some live entry still reads (queue-held or open settlement).
-Protected(t) == \E e \in Entries : PathOf(e) = t /\ ledger[e] = "live"
+\* An existing transcript can be resumed even when its ledger has only passive entries.
+Protected(t) == exists[t] \/ (\E e \in Entries : PathOf(e) = t /\ ledger[e] = "live")
 
 Retirable(e) ==
     /\ ledger[e] = "passive"
     /\ IF PathOf(e) = NoPath
          THEN retired[e] >= Retention
-         ELSE \/ ~exists[PathOf(e)]
-              \/ (age[PathOf(e)] >= Retention /\ ~Protected(PathOf(e)))
+         ELSE ~Protected(PathOf(e))
 
 Prunable(e) ==
     CASE Prune = "none" -> FALSE
@@ -95,9 +95,11 @@ Settle(e) ==
     /\ Invalidate(e)
     /\ UNCHANGED <<exists, age, pending, misjudged, view>>
 
-\* A restart replays the rows of every turn still in flight.
+\* Reopen an existing transcript by ID: previously injected passive rows are replayable.
 Restart ==
-    /\ pending' = pending \cup {e \in Entries : ledger[e] = "live"}
+    /\ pending' = pending \cup {e \in Entries :
+         IF PathOf(e) = NoPath THEN ledger[e] = "live"
+         ELSE exists[PathOf(e)] /\ ledger[e] # "never"}
     /\ viewOk' = [c \in Channels |-> FALSE]
     /\ UNCHANGED <<exists, age, ledger, retired, misjudged, view, foreign>>
 
@@ -152,7 +154,7 @@ ViewConsistent == \A c \in Channels : viewOk[c] => view[c] = KeptOf(c)
 \* (b) A write to one channel's entries leaves every other channel's view current.
 NoForeignInvalidation == ~foreign
 
-\* Every entry that meets the deletion rule is eventually gone, so the file stays bounded.
+\* An entry that remains eligible is eventually removed.
 Retired(e) == Retirable(e)
 EventuallyPruned == \A e \in Entries : Retired(e) ~> (~Kept(e) \/ ~Retired(e))
 =============================================================================
