@@ -40,6 +40,35 @@ fn decision_preserved_plan_needs_an_event_that_approved_the_exact_opinion() {
     }
 }
 
+#[test]
+fn literal_chunk_boundary_counts_unicode_characters() {
+    use crate::services::claude_tui::input::{self as claude_input, TuiInputAction as Claude};
+    use crate::services::codex_tui::input::{self as codex_input, TuiInputAction as Codex};
+
+    let first_chunk = "a".repeat(1798) + "한🙂";
+    let second_chunk = "글🚀끝";
+    let prompt = format!("{first_chunk}{second_chunk}");
+
+    let claude = claude_input::plan_prompt_submit(&prompt).unwrap();
+    let [
+        Claude::Literal(first),
+        Claude::Literal(second),
+        Claude::Enter,
+    ] = claude.as_slice()
+    else {
+        panic!("expected two Claude literal chunks and a final Enter, got {claude:?}");
+    };
+    let codex = codex_input::plan_prompt_submit(&prompt).unwrap();
+    let [Codex::Literal(left), Codex::Literal(right), Codex::Enter] = codex.as_slice() else {
+        panic!("expected two Codex literal chunks and a final Enter, got {codex:?}");
+    };
+    for (provider, first, second) in [("Claude", first, second), ("Codex", left, right)] {
+        let chunks = [first.as_str(), second.as_str()];
+        assert_eq!(chunks, [first_chunk.as_str(), second_chunk], "{provider}");
+        assert_eq!(chunks.concat(), prompt, "{provider}");
+    }
+}
+
 /// Two attempts of one text differ by their tag; tagged and untagged frames the ledger holds both
 /// read as injected, and a header nobody recorded keeps the class it has without a tag.
 #[test]

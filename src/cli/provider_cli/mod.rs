@@ -15,7 +15,7 @@ use crate::services::provider_cli::registry::{
 use crate::services::provider_cli::smoke::run_smoke;
 use crate::services::provider_cli::snapshot::snapshot_current_channel;
 use crate::services::provider_cli::upgrade::{
-    migration_state_rank, new_migration_state, run_upgrade, transition,
+    self, migration_state_rank, new_migration_state, run_upgrade, transition,
 };
 use crate::services::provider_cli::{build_retention_set, cleanup_dry_run};
 
@@ -1018,22 +1018,10 @@ fn cmd_resume(provider: &str, skip_confirm: bool) -> Result<(), String> {
     }
 }
 
-/// Advance `state` to `next` only if not already at or past it.
-/// If already at `next`, this is a no-op (idempotent for recovery runs).
 fn advance_to(
-    state: &mut crate::services::provider_cli::registry::ProviderCliMigrationState,
+    state: &mut ProviderCliMigrationState,
     next: MigrationState,
     evidence: Option<String>,
 ) -> Result<(), String> {
-    if state_is_at_or_past(&state.state, &next) {
-        return Ok(());
-    }
-    transition(state, next, evidence).map_err(|e| format!("advance_to: {e}"))
-}
-
-fn state_is_at_or_past(current: &MigrationState, next: &MigrationState) -> bool {
-    match (migration_state_rank(current), migration_state_rank(next)) {
-        (Some(current_rank), Some(next_rank)) => current_rank >= next_rank,
-        _ => current == next,
-    }
+    upgrade::advance_to(state, next, evidence).map_err(|e| format!("advance_to: {e}"))
 }

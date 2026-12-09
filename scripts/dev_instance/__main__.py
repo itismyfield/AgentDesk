@@ -95,8 +95,9 @@ def main(argv=None):
     except Unevaluable:
         print(json.dumps({"status": "UNEVALUABLE(precondition)"}))
         return 3
-    except (InstanceError, OSError, ValueError, TypeError):
-        print(json.dumps({"status": "REJECTED", "reason": "invalid isolated instance declaration"}))
+    except (InstanceError, OSError, ValueError, TypeError) as error:
+        reason = str(error) or "invalid isolated instance declaration"
+        print(json.dumps({"status": "REJECTED", "reason": reason}))
         return 2
 
 

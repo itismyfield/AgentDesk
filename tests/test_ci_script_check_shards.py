@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -76,11 +77,59 @@ def listed(result: subprocess.CompletedProcess[str]) -> list[tuple[str, str]]:
 
 
 class ScriptCheckShardOwnership(unittest.TestCase):
+    def test_relay_ratchets_run_once_per_pr_in_guards(self) -> None:
+        # Every mention counts, and only a real Python argv (not `: ...`) in the owning block passes.
+        hotfile, inflight = "Hotfile LOC ratchet guard (#3565)", "Inflight blind-save ratchet guard (#4259)"
+        blocks = {"check_hotfile_ratchet.py": hotfile, "test_ratchet_admission": hotfile,
+                  "check_inflight_blind_save_ratchet.py": inflight, "test_inflight_blind_save_ratchet": inflight}
+        pattern = re.compile(r"\b(" + "|".join(map(re.escape, blocks)) + r")\b")
+
+        def runs(args: list[str], name: str) -> bool:
+            if args[:1] not in (["$PYTHON"], ["python3"], ["python"]) or {"|", "||", "&", "&&"} & set(args):
+                return False
+            if name.endswith(".py"):
+                return args[1:2] != [] and (args[1] == name or args[1].endswith("/" + name))
+            modules = [arg for prev, arg in zip(args[2:], args[3:]) if prev != "-k"]
+            return args[1:3] == ["-m", "unittest"] and any(mod == name or mod.endswith("." + name) for mod in modules)
+
+        owner, calls = None, []
+        for line in SCRIPT.read_text(encoding="utf-8").splitlines():
+            owner = (m := re.match(r'\s*if run_check (\S+) "(.*)"; then', line)) and m.groups() or owner
+            names = pattern.findall(re.sub(r"(^|\s)#.*", "", line))
+            args, target = [], False
+            # Drop redirections; a bare operator such as `>` also consumes its target token.
+            for tok in shlex.split(line, comments=True) if names else []:
+                op = re.fullmatch(r"(?:\d*|&)[<>]{1,2}(&\d+|&-)?(\S*)", tok)
+                if not (op or target):
+                    args.append(tok)
+                target = bool(op) and not any(op.groups())
+            calls += [(name, owner, runs(args, name)) for name in names]
+        for job_id, job in load_jobs().items():
+            calls += [(name, ("workflow", job_id), False) for step in job.get("steps", [])
+                      for name in pattern.findall(str(step.get("run", "")))]
+        self.assertEqual(sorted(calls), sorted((name, ("guards", title), True) for name, title in blocks.items()))
+
     def test_every_check_is_owned_by_a_shard_that_a_pr_job_runs(self) -> None:
         self.assert_shards_cover_every_check_once(PR_WORKFLOW)
 
     def test_every_check_is_owned_by_a_shard_that_a_main_job_runs(self) -> None:
         self.assert_shards_cover_every_check_once(MAIN_WORKFLOW)
+
+    def test_pr_script_checks_run_runner_hardening_once_in_guards(self) -> None:
+        invocation = re.compile(
+            r"^[ \t]*(?:bash[ \t]+)?(?:\./)?scripts/check-ci-runner-hardening\.sh(?=[ \t]|$)",
+            re.MULTILINE,
+        )
+        jobs = load_jobs()
+        explicit = sum(
+            len(invocation.findall(step.get("run", "")))
+            for job_id in SHARD_JOBS
+            for step in jobs[job_id]["steps"]
+        )
+        aggregate = len(invocation.findall(SCRIPT.read_text(encoding="utf-8")))
+        self.assertEqual(explicit + aggregate, 1, f"{explicit} explicit, {aggregate} in aggregate")
+        guards = check_block(SCRIPT, "guards", "CI runner hardening guard")
+        self.assertEqual(len(invocation.findall(guards)), 1)
 
     def assert_shards_cover_every_check_once(self, workflow: Path) -> None:
         shards = workflow_shards(load_jobs(workflow))
@@ -137,6 +186,21 @@ class ScriptCheckShardOwnership(unittest.TestCase):
         self.assertEqual({title for _, title in listed(census)}, CENSUS_CHECKS)
         self.assertTrue(CENSUS_CHECKS.isdisjoint(title for _, title in listed(guards)))
 
+    def test_main_census_job_skips_shell_tool_setup(self) -> None:
+        # #8464: census checks use only Python and Git; shellcheck runs in guards.
+        jobs = load_jobs(MAIN_WORKFLOW)
+
+        def shell_installs(job_id: str) -> list[str]:
+            return [str(step.get("run", "")) for step in jobs[job_id].get("steps", [])
+                    if re.search(r"apt-get install\b.*\b(shellcheck|zsh)\b", str(step.get("run", "")))]
+
+        self.assertEqual(shell_installs("scripts_census"), [])
+        self.assertTrue(any("shellcheck" in run for run in shell_installs("scripts_guards")))
+        self.assertEqual(workflow_shards(jobs)["scripts_census"], "census")
+        census = list_checks(SCRIPT, "census")
+        self.assertEqual(census.returncode, 0, census.stderr)
+        self.assertEqual({title for _, title in listed(census)}, CENSUS_CHECKS)
+
     def test_sharded_run_rejects_a_check_without_a_shard(self) -> None:
         source = SCRIPT.read_text(encoding="utf-8")
         fixtures = {
@@ -162,9 +226,9 @@ GIANT_DEADLINE_CHECK = "Giant deadline warning reporter contract"
 GIANT_DEADLINE_ACS = [f"c1_{number:02d}" for number in range(1, 14)]
 
 
-def check_block(script: Path, title: str) -> str:
+def check_block(script: Path, shard: str, title: str) -> str:
     lines = script.read_text(encoding="utf-8").splitlines()
-    start = lines.index(f'if run_check contracts "{title}"; then') + 1
+    start = lines.index(f'if run_check {shard} "{title}"; then') + 1
     return "\n".join(lines[start:lines.index("fi", start)])
 
 
@@ -176,7 +240,7 @@ class GiantDeadlineReporterRegistration(unittest.TestCase):
 
     def test_registered_block_runs_every_acceptance_test_unskipped(self) -> None:
         done = subprocess.run(
-            ["bash", "--noprofile", "--norc", "-euo", "pipefail", "-c", check_block(SCRIPT, GIANT_DEADLINE_CHECK)],
+            ["bash", "--noprofile", "--norc", "-euo", "pipefail", "-c", check_block(SCRIPT, "contracts", GIANT_DEADLINE_CHECK)],
             cwd=REPO_ROOT, env=clean_env(PYTHON=sys.executable), capture_output=True, text=True, timeout=300,
         )
         output = done.stdout + done.stderr
@@ -189,6 +253,48 @@ class GiantDeadlineReporterRegistration(unittest.TestCase):
                 outcomes = [outcome for name, outcome in results if name.startswith(f"test_{ac}_")]
                 self.assertTrue(outcomes, f"no {ac} test ran")
                 self.assertEqual(set(outcomes), {"ok"})
+
+
+RETIRED_WATCHDOG_SUITE = "tests/test_deploy_retired_relay_watchdog_6597.sh"
+SHELL_SUITES_CHECK = "Shell test suites (tests/*.sh)"
+
+
+def contracts_blocks(script: Path) -> dict[str, str]:
+    """Every contracts block body, keyed by title; nested `fi` lines stay in the body."""
+    blocks, title, body = {}, None, []
+    for line in script.read_text(encoding="utf-8").splitlines() + ["if run_check end"]:
+        if line.startswith("if run_check "):
+            if title is not None:
+                while body and body[-1].strip() in ("", "fi"):
+                    if body.pop().strip() == "fi":
+                        break
+                blocks[title] = "\n".join(body)
+            match = re.fullmatch(r'if run_check contracts "(.+)"; then', line)
+            title, body = (match.group(1) if match else None), []
+        elif title is not None:
+            body.append(line)
+    return blocks
+
+
+class RetiredRelayWatchdogRunsOnce(unittest.TestCase):
+    """#8464: the contracts shard must execute the retired watchdog suite exactly once."""
+
+    def test_contracts_blocks_execute_retired_watchdog_suite_once(self) -> None:
+        blocks = contracts_blocks(SCRIPT)
+        chosen = [body for title, body in blocks.items()
+                  if title == SHELL_SUITES_CHECK or RETIRED_WATCHDOG_SUITE in body]
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "bash.log"
+            stub = f'bash() {{ printf "%s\\n" "$1" >> "{log}"; }}\n'
+            for body in chosen:
+                done = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-euo", "pipefail", "-c", stub + body],
+                    cwd=REPO_ROOT, env=clean_env(PYTHON="true"), capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            runs = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        self.assertEqual(runs.count(RETIRED_WATCHDOG_SUITE), 1, runs)
+        self.assertIn(RETIRED_WATCHDOG_SUITE, blocks[SHELL_SUITES_CHECK].split("required_shell_suites=(", 1)[1].split(")", 1)[0])
 
 
 class ScriptChecksJudgeAggregation(unittest.TestCase):

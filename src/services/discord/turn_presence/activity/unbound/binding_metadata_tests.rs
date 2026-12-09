@@ -30,6 +30,7 @@ fn empty_candidates() -> Candidates {
         names: Vec::new(),
         conflict: false,
         inflight: false,
+        bound_history: Vec::new(),
     }
 }
 

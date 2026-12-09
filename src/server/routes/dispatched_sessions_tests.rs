@@ -204,6 +204,18 @@ async fn idle_kill_route_preserves_unobservable_session_and_kills_proven_idle_pg
         crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
         "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n",
         "transcript_unresolved",
+        false,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn native_idle_tick_skips_unsupported_before_budget_pg() {
+    idle_kill_route_case(
+        crate::services::provider::ProviderKind::Codex,
+        crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n",
+        "transcript_unresolved",
         true,
     )
     .await;
@@ -214,14 +226,14 @@ async fn idle_kill_route_case(
     runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind,
     native_terminal: &str,
     unobservable_reason: &str,
-    expect_killed: bool,
+    native_tick: bool,
 ) {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let (tmux_probe, _path_guard) = install_tmux_probe(concat!(
         "[ \"$1\" = -u ] && shift\n",
         "dir=$(dirname \"$0\")\n",
         "case \"$1\" in\n",
-        "has-session) [ -e \"$dir/alive\" ] && exit 0; echo \"can't find session\" >&2; exit 1 ;;\n",
+        "has-session) echo \"$3\" >> \"$dir/probed\"; [ -e \"$dir/alive\" ] && exit 0; echo \"can't find session\" >&2; exit 1 ;;\n",
         "capture-pane) printf 'Ready for input (type message + Enter)\\n> \\n' ;;\n",
         "kill-session) echo \"$3\" >> \"$dir/killed\"; rm -f \"$dir/alive\" ;;\n",
         "esac",
@@ -250,7 +262,31 @@ async fn idle_kill_route_case(
     .unwrap();
     std::fs::write(tmux_probe.path().join("alive"), "").unwrap();
     let killed_log = tmux_probe.path().join("killed");
-    let state = pg_route_state(pool.clone(), None);
+    let mut state = pg_route_state(pool.clone(), None);
+    if native_tick {
+        state.cluster_instance_id = Some("idle-local".into());
+        let hostname = crate::services::platform::hostname_short();
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, last_heartbeat, instance_id)
+             SELECT $1 || ':AgentDesk-codex-' || test_name, 'codex', 'idle', NOW() - INTERVAL '10 hours', owner
+             FROM (
+                 SELECT 'unknown-' || n AS test_name, 'unknown-owner' AS owner FROM generate_series(1, 65) n
+                 UNION ALL SELECT 'marker-' || n, 'idle-local' FROM generate_series(1, 65) n
+                 UNION ALL SELECT 'excluded-thread-t999999999999999-dev', 'idle-local'
+             ) candidates",
+        )
+        .bind(hostname)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for n in 1..=65 {
+            let marker = crate::services::tmux_common::session_temp_path(
+                &format!("AgentDesk-codex-marker-{n}"),
+                "host_kind",
+            );
+            std::fs::write(marker, "herdr").unwrap();
+        }
+    }
     let kill = || {
         super::kill_tmux_session(
             State(state.clone()),
@@ -309,32 +345,48 @@ async fn idle_kill_route_case(
             relay_last_offset: None,
         },
     );
-    let (status, Json(body)) = kill().await;
-    crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&tmux_name);
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["tmux_killed"], expect_killed, "{body}");
-    if expect_killed {
-        assert_eq!(
-            std::fs::read_to_string(&killed_log).unwrap().trim(),
-            format!("={tmux_name}:")
-        );
-        assert_eq!(preserved(), 2, "a proven-idle kill records no preservation");
-    } else {
-        assert_eq!(body["skipped_provider_activity_guard"], true, "{body}");
-        assert_eq!(
-            body["preserved_reason"], "UnprovenInteractiveState",
-            "{body}"
-        );
+    if native_tick {
+        let mut scan = crate::services::dispatched_sessions::IdleCleanupScan::default();
+        let mut logging = crate::server::policy_tick_logging::TickLogging::default();
+        let mut config = state.config.as_ref().clone();
+        for configured_minutes in [Some(480), None] {
+            config.session_hosts.herdr.idle_workspace_minutes = configured_minutes;
+            let _boot = crate::config::session_hosts::force_config_for_test(&config);
+            crate::server::policy_tick::run_five_min_policy_work(
+                &state.engine,
+                &(&state).into(),
+                &mut logging,
+                &mut scan,
+            )
+            .await;
+            if configured_minutes.is_some() {
+                assert!(
+                    !killed_log.exists(),
+                    "the configured eight-hour limit must preserve the seven-hour session"
+                );
+            }
+        }
+        let probes = std::fs::read_to_string(tmux_probe.path().join("probed")).unwrap();
         assert!(
-            !killed_log.exists(),
-            "native idle does not prove an empty Claude composer"
+            probes
+                .lines()
+                .all(|target| target == format!("={tmux_name}:"))
         );
-        assert_eq!(
-            preserved(),
-            3,
-            "the terminal-evidence skip is also recorded"
-        );
+    } else {
+        let (status, Json(body)) = kill().await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["tmux_killed"], true, "{body}");
     }
+    crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&tmux_name);
+    assert_eq!(
+        std::fs::read_to_string(&killed_log)
+            .unwrap_or_default()
+            .lines()
+            .collect::<Vec<_>>(),
+        [format!("={tmux_name}:")],
+        "the proven idle session must be killed exactly once"
+    );
+    assert_eq!(preserved(), 2, "a proven-idle kill records no preservation");
     assert_eq!(outbox_rows().await, 0);
 
     pool.close().await;

@@ -89,7 +89,7 @@ struct GateInputs<'a> {
 }
 
 /// Server clock, so hosts sharing one test server agree on every database's age.
-async fn server_now_unix(admin_pool: &PgPool) -> Result<i64, String> {
+pub(super) async fn server_now_unix(admin_pool: &PgPool) -> Result<i64, String> {
     super::run_test_postgres_sqlx_op(
         "read postgres server clock",
         sqlx::query_scalar::<_, i64>("SELECT extract(epoch FROM clock_timestamp())::bigint")
@@ -98,7 +98,7 @@ async fn server_now_unix(admin_pool: &PgPool) -> Result<i64, String> {
     .await
 }
 
-fn pending_database_name(created_at_unix: i64) -> String {
+pub(super) fn pending_database_name(created_at_unix: i64) -> String {
     format!(
         "{PENDING_PREFIX}{created_at_unix}_{}",
         uuid::Uuid::new_v4().simple()
@@ -549,58 +549,12 @@ pub(super) async fn mark_test_database(
     .map(|_| ())
 }
 
-fn pause_at(stage: &str, database_name: &str) {
+pub(super) fn pause_at(stage: &str, database_name: &str) {
     if std::env::var(PAUSE_ENV).ok().as_deref() != Some(stage) {
         return;
     }
     println!("RECLAIM_CHILD PAUSED {stage} {database_name}");
     let _ = std::io::stdin().read_line(&mut String::new());
-}
-
-/// CREATE first uses a reserved pending name. Before COMMENT, that name
-/// identifies the fixture; after COMMENT, the marker survives the RENAME.
-pub(super) async fn create_marked(
-    admin_pool: &PgPool,
-    database_name: &str,
-    label: &str,
-) -> Result<(), String> {
-    let created_at = server_now_unix(admin_pool).await?;
-    let pending = pending_database_name(created_at);
-    let sql = format!("CREATE DATABASE \"{pending}\"");
-    super::run_test_postgres_sqlx_op(
-        &format!("{label} create postgres test db {database_name}"),
-        sqlx::query(SafeSql(sql)).execute(admin_pool),
-    )
-    .await?;
-    pause_at("after_create", &pending);
-    let finished = async {
-        mark_test_database(admin_pool, &pending, created_at, label).await?;
-        pause_at("after_comment", &pending);
-        let quoted_name = database_name.replace('"', "\"\"");
-        let sql = format!("ALTER DATABASE \"{pending}\" RENAME TO \"{quoted_name}\"");
-        super::run_test_postgres_sqlx_op(
-            &format!("{label} rename postgres test db {database_name}"),
-            sqlx::query(SafeSql(sql)).execute(admin_pool),
-        )
-        .await
-        .map(|_| ())
-    }
-    .await;
-    if finished.is_err() {
-        // Only the pending name is ours; a RENAME collision must not touch `database_name`.
-        let sql = format!("DROP DATABASE IF EXISTS \"{pending}\"");
-        let dropped = super::run_test_postgres_sqlx_op(
-            &format!("{label} drop pending postgres test db {pending}"),
-            sqlx::query(SafeSql(sql)).execute(admin_pool),
-        )
-        .await;
-        if let Err(error) = dropped {
-            tracing::warn!(label, error, "left pending postgres test db for the sweep");
-        }
-    } else {
-        pause_at("after_rename", database_name);
-    }
-    finished
 }
 
 /// Server identity plus whether the server hosts an operational database.

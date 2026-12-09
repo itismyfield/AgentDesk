@@ -4,13 +4,16 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use crate::services::tui_input::human_frame::history::v2::native::Ticket;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::store::anchor_bindings::AnchorBinding;
 
-/// A source not settled for this long stops holding pieces; they post without a reference.
+/// A source whose analysis has not advanced for this long stops holding pieces; they post without
+/// a reference from their first delivery attempt.
 const STALE: Duration = Duration::from_secs(10);
 
 /// The stored source and record range a piece was derived from.
@@ -75,7 +78,8 @@ pub(crate) enum Reply {
 
 struct View {
     settled: u64,
-    at: Instant,
+    /// When `settled` last moved forward; a settle that does not advance keeps it.
+    advanced_at: Instant,
     runs: Vec<RunAnchor>,
     /// The analysed coverage and registrations the runs were computed from.
     key: Option<(u64, String)>,
@@ -100,7 +104,7 @@ impl Anchors {
     pub(crate) fn track(&self, source: &SourceId) {
         let view = View {
             settled: 0,
-            at: Instant::now(),
+            advanced_at: Instant::now(),
             runs: Vec::new(),
             key: None,
         };
@@ -115,31 +119,20 @@ impl Anchors {
         key: (u64, String),
         runs: impl FnOnce() -> Result<Vec<RunAnchor>, String>,
     ) -> bool {
-        if let Some(view) = self.state().views.get_mut(source)
-            && view.key.as_ref() == Some(&key)
-        {
-            view.at = Instant::now();
-            return true;
-        }
+        let prior = match self.state().views.get(source) {
+            Some(view) if view.key.as_ref() == Some(&key) => return true,
+            Some(view) if view.settled >= key.0 => Some(view.advanced_at),
+            _ => None,
+        };
         let Ok(runs) = runs() else { return false };
         let view = View {
             settled: key.0,
-            at: Instant::now(),
+            advanced_at: prior.unwrap_or_else(Instant::now),
             runs,
             key: Some(key),
         };
         self.state().views.insert(source.clone(), view);
         true
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn refresh_settled(&self, source: &SourceId, through: u64) {
-        if let Some(view) = self.state().views.get_mut(source)
-            && view.settled == through
-            && view.key.is_some()
-        {
-            view.at = Instant::now();
-        }
     }
 
     /// Durable bindings, read back at start; a later line for the same run wins.
@@ -172,7 +165,7 @@ impl Anchors {
             return Reply::Unbound;
         };
         if view.settled < coord.range.end {
-            return if view.at.elapsed() < STALE {
+            return if view.advanced_at.elapsed() < STALE {
                 Reply::Wait
             } else {
                 Reply::Unbound

@@ -20,9 +20,12 @@ fn pg_unavailable() -> AppError {
     )
 }
 
-fn pipeline_override_error(error: PipelineOverrideError) -> AppError {
+pub(super) fn pipeline_override_error(error: PipelineOverrideError, prefix: &str) -> AppError {
     match error {
-        PipelineOverrideError::BadRequest(error) => AppError::bad_request(error),
+        PipelineOverrideError::BadRequest(mut error) => {
+            error.insert_str(0, prefix);
+            AppError::bad_request(error)
+        }
         PipelineOverrideError::NotFound(error) => AppError::not_found(error),
         PipelineOverrideError::Database(error) => {
             AppError::internal(error).with_code(ErrorCode::Database)
@@ -261,7 +264,7 @@ pub async fn get_repo_pipeline(
     let parsed = service
         .get_repo_pipeline(&id)
         .await
-        .map_err(pipeline_override_error)?;
+        .map_err(|error| pipeline_override_error(error, ""))?;
 
     Ok((
         StatusCode::OK,
@@ -283,7 +286,7 @@ pub async fn set_repo_pipeline(
     service
         .set_repo_pipeline(&id, body.config.as_ref())
         .await
-        .map_err(pipeline_override_error)?;
+        .map_err(|error| pipeline_override_error(error, ""))?;
     Ok((StatusCode::OK, Json(json!({"ok": true, "repo": id}))))
 }
 
@@ -299,7 +302,7 @@ pub async fn get_agent_pipeline(
     let parsed = service
         .get_agent_pipeline(&agent_id)
         .await
-        .map_err(pipeline_override_error)?;
+        .map_err(|error| pipeline_override_error(error, ""))?;
 
     Ok((
         StatusCode::OK,
@@ -320,7 +323,7 @@ pub async fn set_agent_pipeline(
     service
         .set_agent_pipeline(&agent_id, body.config.as_ref())
         .await
-        .map_err(pipeline_override_error)?;
+        .map_err(|error| pipeline_override_error(error, ""))?;
     Ok((
         StatusCode::OK,
         Json(json!({"ok": true, "agent_id": agent_id})),
