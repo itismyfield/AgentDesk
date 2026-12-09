@@ -344,13 +344,8 @@ fn stash(status: &str, width: usize) -> Stash {
     }
     // A right-aligned row drawn whole: padding on the left, its last cell two columns from the edge.
     let drawn = status.trim_end();
-    // The effort row leads with one single-cell shape such as `◉` or `●`, then its level.
-    let shape = |mark: &str| {
-        mark.chars().count() == 1 && mark.chars().all(|c| matches!(c, '\u{25a0}'..='\u{25ff}'))
-    };
-    let measured_effort = (drawn.trim().strip_suffix(" \u{b7} /effort"))
-        .and_then(|rest| rest.split_once(' '))
-        .is_some_and(|(mark, level)| shape(mark) && level.chars().all(|c| c.is_ascii_lowercase()));
+    // Measured on Claude Code 2.1.309: this effort row uses a one-cell `◉`.
+    let measured_effort = drawn.trim() == "◉ xhigh · /effort";
     let whole = drawn.starts_with(' ')
         && (measured_effort || drawn.chars().all(|c| c.is_ascii() || c == '\u{b7}'))
         && drawn.chars().count() + 2 == width;
