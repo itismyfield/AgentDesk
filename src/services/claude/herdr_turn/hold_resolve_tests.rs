@@ -13,8 +13,8 @@ struct Fake {
     /// Captures in order; an exhausted script reads nothing.
     screens: RefCell<VecDeque<Option<String>>>,
     cleared: RefCell<Vec<usize>>,
-    /// Batches refused in order; an exhausted script applies every batch.
-    refused: RefCell<VecDeque<bool>>,
+    /// Batch results in order; an exhausted script applies every batch.
+    keys: RefCell<VecDeque<Keys>>,
 }
 
 impl Ports for Fake {
@@ -26,9 +26,9 @@ impl Ports for Fake {
         self.screens.borrow_mut().pop_front().flatten()
     }
 
-    fn clear(&self, count: usize) -> bool {
+    fn clear(&self, count: usize) -> Keys {
         self.cleared.borrow_mut().push(count);
-        !self.refused.borrow_mut().pop_front().unwrap_or(false)
+        self.keys.borrow_mut().pop_front().unwrap_or(Keys::Applied)
     }
 
     fn notice(&self, hold: &str) -> Result<i64, String> {
@@ -228,7 +228,7 @@ fn screen(composer: &str) -> Option<String> {
 }
 
 /// Expiry clears only our own frame by batches, resuming only from a part applied keys left;
-/// an unread or foreign read ends it without more keys, and a stuck clear ends at its limit.
+/// an unread or foreign read ends it without more keys, and a refused clear keeps the hold.
 #[test]
 fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
     let root = tempfile::tempdir().unwrap();
@@ -239,13 +239,14 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
     let unread = Some("✻ Baked for 2s\n\nloading".to_owned());
     let prefix = &LONG[..8];
     let undelivered = Ok(Verdict::Clear(Some(Disposition::Undelivered)));
-    let start = |nonce: &str, frame: &str, screens: Vec<Option<String>>, refused: Vec<bool>| {
+    let (applied, refused, unknown) = (Keys::Applied, Keys::Refused, Keys::Unknown);
+    let start = |nonce: &str, frame: &str, screens: Vec<Option<String>>, keys: Vec<Keys>| {
         let mut record = hold(nonce, SendOutcome::EnterRefused, &path);
         record.frame_sha256 = hold_record::sha256_hex(frame.as_bytes());
         write(&record).unwrap();
         Fake {
             screens: RefCell::new(screens.into()),
-            refused: RefCell::new(refused.into()),
+            keys: RefCell::new(keys.into()),
             ..Fake::default()
         }
     };
@@ -263,7 +264,7 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
         "partial",
         LONG,
         vec![screen(LONG), screen(prefix)],
-        vec![false, true],
+        vec![applied, refused],
     );
     assert_eq!(resolve("hold-session", "partial", &fake), Ok(Verdict::Kept));
     assert!(matches!(read("partial"), Ok(Some(Held::V2(_)))));
@@ -287,7 +288,7 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
 
     // A refused first batch applied nothing: a person's new `[` is no prefix of ours.
     let short = format!("[User: a] {}", "y".repeat(23));
-    let fake = start("refused", &short, vec![screen(&short)], vec![true]);
+    let fake = start("refused", &short, vec![screen(&short)], vec![refused]);
     assert_eq!(resolve("hold-session", "refused", &fake), Ok(Verdict::Kept));
     fake.screens.borrow_mut().push_back(screen("["));
     assert_eq!(resolve("hold-session", "refused", &fake), undelivered);
@@ -307,15 +308,28 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
     assert_eq!(resolve("hold-session", "appended", &fake), undelivered);
     assert_eq!(*fake.cleared.borrow(), [32]);
 
-    let fake = start("stuck", LONG, vec![screen(LONG)], vec![true]);
+    // A refused clear keeps the hold over its frame however old, until keys land.
+    let fake = start("stuck", LONG, vec![screen(LONG)], vec![refused]);
     let Ok(Some(Held::V2(mut stuck))) = read("stuck") else {
         panic!("no stuck hold")
     };
     let ago = chrono::Utc::now() - chrono::Duration::hours(1);
     stuck.notice_enqueued_at = Some(ago.to_rfc3339());
     write(&stuck).unwrap();
+    assert_eq!(resolve("hold-session", "stuck", &fake), Ok(Verdict::Kept));
+    assert!(matches!(read("stuck"), Ok(Some(Held::V2(_)))));
+    (fake.screens.borrow_mut()).extend([screen(LONG), screen(prefix), screen("")]);
     assert_eq!(resolve("hold-session", "stuck", &fake), undelivered);
-    assert_eq!(*fake.cleared.borrow(), [32]);
+    assert_eq!(*fake.cleared.borrow(), [32, 32, 8]);
+
+    // Keys sent with no answer may have landed; the part they would leave is still ours.
+    let long = format!("[User: a] {}", "z".repeat(55));
+    let left: String = long.chars().take(33).collect();
+    let fake = start("lost", &long, vec![screen(&long)], vec![unknown]);
+    assert_eq!(resolve("hold-session", "lost", &fake), Ok(Verdict::Kept));
+    (fake.screens.borrow_mut()).extend([screen(&left), screen(&left[..1]), screen("")]);
+    assert_eq!(resolve("hold-session", "lost", &fake), undelivered);
+    assert_eq!(*fake.cleared.borrow(), [32, 32, 1]);
 }
 
 /// A scan that read a long in-flight hold before a pass warned and released it logs nothing more.

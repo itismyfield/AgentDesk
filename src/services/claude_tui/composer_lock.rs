@@ -277,5 +277,16 @@ mod claude_tui_composer_lock_tests {
             ComposerAdmission::Any
         );
         assert!(!draft_guarded(&session));
+        // An effort row above the top border is no stash row.
+        let effort = format!(
+            "{:>50}\n{border}\n❯ \n{border}\n  🤖 Opus(H) │ 7%",
+            "● high · /effort"
+        );
+        guard_draft(&session, DraftGuard::DraftRestored);
+        assert_eq!(
+            composer_admission(&session, || Some(effort)),
+            ComposerAdmission::Any
+        );
+        assert!(!draft_guarded(&session));
     }
 }

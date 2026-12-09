@@ -11,14 +11,13 @@ use std::time::{Duration, Instant};
 const RECEIPT: Duration = Duration::from_secs(15);
 const SELF_RETRY: Duration = Duration::from_secs(30);
 const IN_FLIGHT_WARN_AFTER: Duration = Duration::from_secs(60);
-const CLEAR_LIMIT: Duration = Duration::from_secs(60);
 
 /// What a resolver pass may touch: execution identity, the gated pane and this hold's notice row.
 pub(crate) trait Ports {
     fn confirmed(&self) -> bool;
     fn capture(&self) -> Option<String>;
-    /// Gated backspaces over our own frame; true only when every key was applied.
-    fn clear(&self, count: usize) -> bool;
+    /// Gated backspaces over our own frame.
+    fn clear(&self, count: usize) -> Keys;
     fn notice(&self, hold_id: &str) -> Result<i64, String>;
 }
 
@@ -35,14 +34,25 @@ impl Ports for LivePorts<'_> {
     fn capture(&self) -> Option<String> {
         self.target.capture_ansi(-80)
     }
-    fn clear(&self, count: usize) -> bool {
+    fn clear(&self, count: usize) -> Keys {
         let plan = [crate::services::claude_tui::input::TuiInputAction::Backspace(count)];
-        let run = crate::services::claude_tui::host_input::run_herdr(self.target, &plan, None);
-        matches!(run, super::InputRun::Applied)
+        match crate::services::claude_tui::host_input::run_herdr(self.target, &plan, None) {
+            super::InputRun::Applied => Keys::Applied,
+            super::InputRun::Refused(_) => Keys::Refused,
+            _ => Keys::Unknown,
+        }
     }
     fn notice(&self, hold: &str) -> Result<i64, String> {
         self.notice.ok_or("herdr turn: no hold notice outbox")?(hold)
     }
+}
+
+/// How a key batch ended: every key applied, none sent, or sent with no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keys {
+    Applied,
+    Refused,
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +76,8 @@ struct Memory {
     unsynced: HashMap<String, ()>,
     /// Long in-flight holds already logged by this process, by hold ID.
     warned_in_flight: HashSet<String>,
+    /// Holds whose frame is left on screen, logged once by this process.
+    warned_uncleared: HashSet<String>,
 }
 static MEMORY: LazyLock<Mutex<Memory>> = LazyLock::new(Mutex::default);
 fn memory() -> MutexGuard<'static, Memory> {
@@ -145,17 +157,11 @@ pub(crate) fn judge(
         return Ok(Verdict::Kept);
     }
     if !own_frame_gone(&mut record, ports)? {
-        // Clearing is retried for a bounded time after the notice; then the hold ends anyway.
-        let spent =
-            (record.notice_enqueued_at.as_deref()).is_some_and(|at| since(at) >= CLEAR_LIMIT);
-        if !spent {
-            return Ok(Verdict::Kept);
+        // Our frame stays on screen, so the hold stays to clear it on the next pass.
+        if memory().warned_uncleared.insert(record.hold_id.clone()) {
+            tracing::warn!(logical, nonce, "herdr turn: held frame not cleared yet");
         }
-        tracing::warn!(
-            logical,
-            nonce,
-            "herdr turn: held frame left uncleared at its limit"
-        );
+        return Ok(Verdict::Kept);
     }
     release(record, Disposition::Undelivered)
 }
@@ -236,13 +242,20 @@ fn own_frame_gone(record: &mut HoldRecord, ports: &dyn Ports) -> Result<bool, St
     loop {
         let count = text.chars().count();
         let batch = count.min(CLEAR_BATCH);
-        if !ports.clear(batch) {
-            tracing::warn!(nonce = %record.execution_nonce, "herdr turn: held frame not cleared yet");
+        let keys = ports.clear(batch);
+        if keys == Keys::Refused {
             return Ok(false);
         }
         text = text.chars().take(count - batch).collect();
+        // Keys sent with no answer may have landed, so what they would leave is ours too.
+        if keys == Keys::Unknown && count == batch {
+            return Ok(false);
+        }
         record.residue = Some((digest(&text), count - batch));
         hold_record::write(record)?;
+        if keys == Keys::Unknown {
+            return Ok(false);
+        }
         match read() {
             Some(seen) if !text.trim_end().is_empty() && seen.trim_end() == text.trim_end() => {}
             seen => return Ok(!seen.is_some_and(|seen| ours(&seen, record).is_some())),
@@ -276,7 +289,9 @@ fn release(record: HoldRecord, disposition: Disposition) -> Result<Verdict, Stri
         reservation.not_sent();
     }
     let verdict = unlink(&record.execution_nonce, disposition)?;
-    memory().warned_in_flight.remove(&record.hold_id);
+    let mut memory = memory();
+    memory.warned_in_flight.remove(&record.hold_id);
+    memory.warned_uncleared.remove(&record.hold_id);
     Ok(verdict)
 }
 
