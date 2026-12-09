@@ -1127,7 +1127,7 @@ health_turn_snapshot() {
   local native_active
   native_active=$(printf '%s' "$health_json" | python3 -c '
 import json, sys
-channels = json.load(sys.stdin).get("native_active_channels", [])
+channels = json.load(sys.stdin).get("native_active_channels") or []
 print(sum(channel != sys.argv[1] for channel in channels))
 ' "$exempt_native") || return 1
   echo "${active:-0} ${finalizing:-0} ${queue_depth:-0} ${runtime_active:-0} ${native_active:-0}"
@@ -2187,9 +2187,13 @@ EOF
       job_state=$(_launchd_job_state "$label")
       echo "✗ [gate] Lost ${scope} health during drain wait after ${waited}s (launchd state: ${job_state:-unknown})"
       echo "  Refusing restart to avoid truncating mid-stream output."
-      echo "  You opted into strict drain via AGENTDESK_SKIP_TURN_DRAIN=0;"
+      echo "  Could not confirm that protected turns finished."
       echo "  remove that override (default=1) if a brief stream hiccup is acceptable."
       return 1
+    fi
+    if [ "$skip_drain" = "1" ] && [ "${native_active:-0}" -eq 0 ]; then
+      echo "✓ [gate] ${scope} native notification turns drained after ${waited}s"
+      return 0
     fi
     live_turns=$(( active + finalizing ))
     effective_live=$(( live_turns - self_hosted_self_turn ))
@@ -2207,8 +2211,7 @@ EOF
   if [ "$effective_live" -gt 0 ]; then
     echo "✗ [gate] ${scope} still has ${effective_live} active/finalizing/runtime-evidence turn(s) after ${max_wait}s (live=${live_turns}, runtime=${runtime_active:-0}, self=${self_hosted_self_turn}, queued=${queue_depth})"
     echo "  Refusing restart to avoid truncating mid-stream output."
-    echo "  You opted into strict drain via AGENTDESK_SKIP_TURN_DRAIN=0;"
-    echo "  retry after work finishes or remove that override (default=1) when a brief stream hiccup is acceptable."
+    echo "  Retry after the protected turns finish."
     return 1
   fi
 

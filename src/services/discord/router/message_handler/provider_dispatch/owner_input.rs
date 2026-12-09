@@ -944,7 +944,16 @@ fn native_read(provider: &ProviderKind, target: &NativeTarget) -> Screen {
         {
             Screen::Ready
         }
-        TuiTurnState::Unknown => Screen::Unknown,
+        TuiTurnState::Unknown => {
+            use crate::services::claude_tui::input::{
+                final_prompt_ready, prompt_readiness_snapshot,
+            };
+            if final_prompt_ready(&prompt_readiness_snapshot(&target.tmux)) {
+                Screen::Ready
+            } else {
+                Screen::Unknown
+            }
+        }
         TuiTurnState::Streaming | TuiTurnState::UserSubmitted => Screen::ActiveTurn,
     }
 }

@@ -26,22 +26,27 @@ pub(super) enum RegistrySnapshot {
 }
 
 impl RegistrySnapshot {
-    fn wire(&self, detailed: bool) -> (health::HealthStatus, serde_json::Value) {
+    async fn wire(
+        &self,
+        detailed: bool,
+        deadline: tokio::time::Instant,
+    ) -> (health::HealthStatus, serde_json::Value) {
         match self {
-            Self::Live(snapshot) => snapshot_wire(snapshot, detailed),
+            Self::Live(snapshot) => snapshot_wire(snapshot, detailed, deadline).await,
             #[cfg(test)]
             Self::Injected(json) => (health::HealthStatus::Healthy, json.clone()),
         }
     }
 }
 
-fn snapshot_wire(
+async fn snapshot_wire(
     snapshot: &health::DiscordHealthSnapshot,
     detailed: bool,
+    deadline: tokio::time::Instant,
 ) -> (health::HealthStatus, serde_json::Value) {
     let mut json = serde_json::to_value(snapshot).unwrap_or_else(|_| serde_json::json!({}));
     if detailed {
-        health::DiscordHealthSnapshot::add_restart_drain_evidence(&mut json);
+        health::DiscordHealthSnapshot::add_restart_drain_evidence(&mut json, deadline).await;
     }
     (snapshot.status(), json)
 }
@@ -57,7 +62,7 @@ pub(super) async fn registry_response(
 ) -> Response {
     let alongside = async {
         let snapshot = snapshot.await;
-        let wire = snapshot.wire(detailed);
+        let wire = snapshot.wire(detailed, deadline).await;
         let late = db_collection::read_late(state, detailed, &wire.1, deadline).await;
         (wire, late)
     };

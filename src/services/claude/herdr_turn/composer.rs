@@ -233,7 +233,10 @@ pub(crate) fn when_idle(
             first = false;
             let pane = capture();
             let settled_stop = proof.is_some() && unread_after_settled_stop(path, pane.as_deref());
-            if !settled_stop && let Some(block) = pane.as_deref().and_then(input_block) {
+            if !settled_stop
+                && let Some(block) = pane.as_deref().and_then(input_block)
+                && (proof.is_some() || matches!(block, InputBlock::Dialog))
+            {
                 dialog.set(matches!(block, InputBlock::Dialog));
                 return ControlFlow::Break(None);
             }

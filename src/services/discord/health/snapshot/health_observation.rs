@@ -81,6 +81,9 @@ pub(super) fn active_native_channels() -> Vec<String> {
         .into_iter()
         .filter_map(|(session, binding)| {
             let channel = owner_channel_for_tmux_session(&session)?;
+            if crate::services::discord::host_liveness::historical_execution_ended(&session) {
+                return None;
+            }
             crate::services::tui_turn_state::native_notification_turn_open(std::path::Path::new(
                 binding.relay_output_path(),
             ))

@@ -309,9 +309,18 @@ fn an_idle_herdr_front_waits_for_queue_eligible_turn_completion_pg() {
         wake(drive.clone());
         let held = next_handoff_pass(&mut passes).await;
         assert!(held.is_some_and(|result| {
-            result.is_err_and(|error| error.contains("busy_target_identity_unavailable"))
+            result.is_err_and(|error| error.contains("turn_completion_pending"))
         }));
         assert_eq!(state(&intake).await["items"], json!([original]));
+        assert!(!crate::services::discord::queue_io::input_owner::held_watch::has_watch(CHANNEL));
+        assert_eq!(
+            intake
+                .mailbox
+                .v2_request(|slot| Ok(slot.as_ref().unwrap().settle_due()))
+                .await
+                .unwrap(),
+            None,
+        );
         assert!(heads.lock().unwrap().is_empty());
 
         let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).unwrap();

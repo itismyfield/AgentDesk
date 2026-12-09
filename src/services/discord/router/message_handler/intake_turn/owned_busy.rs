@@ -12,8 +12,17 @@ pub(in crate::services::discord) mod dead_bound;
 const SOURCE_HELD: &str = "busy_target_identity_unavailable";
 
 enum HoldKind {
+    Observe,
     Readiness,
     Identity,
+}
+
+fn source_hold(observation: &BusyObservation) -> HoldKind {
+    if observation.state() == BusyState::Held {
+        HoldKind::Readiness
+    } else {
+        HoldKind::Observe
+    }
 }
 
 fn held_source(observation: &BusyObservation) -> String {
@@ -45,6 +54,13 @@ pub(super) async fn running(
         host,
         shared.map_or("", |shared| shared.token_hash.as_str()),
     );
+    if observation.state() == BusyState::Idle && observation.transcript().is_none() {
+        let channel = ChannelId::new(channel);
+        let reason = "turn_completion_pending";
+        decided(channel, "wait", reason, &observation);
+        hold_start(mailbox, channel, front).await;
+        return Err(reason.into());
+    }
     let error = if matches!(observation.state(), BusyState::Busy | BusyState::Idle) {
         match prepare(
             mailbox.clone(),
@@ -70,7 +86,7 @@ pub(super) async fn running(
     decided(channel, "hold", &error, &observation);
     if let Some(shared) = shared {
         hold(
-            (shared, HoldKind::Readiness),
+            (shared, source_hold(&observation), error.as_str()),
             mailbox,
             channel,
             front,
@@ -174,7 +190,7 @@ impl OwnerTurn {
                 }
                 decided(channel, "hold", &error, &observation);
                 hold(
-                    (shared, HoldKind::Readiness),
+                    (shared, source_hold(&observation), error.as_str()),
                     &owner.mailbox,
                     channel,
                     owner.front(),
@@ -256,7 +272,7 @@ impl OwnerTurn {
         // When the exact read cannot be built, re-resolve on the next look.
         let probe = probe.unwrap_or_else(|| Box::new(|| Screen::Ready));
         hold(
-            (shared, HoldKind::Identity),
+            (shared, HoldKind::Identity, reason.as_str()),
             &self.mailbox,
             channel,
             self.front(),
@@ -391,7 +407,7 @@ fn hold_late(
     decided(channel, "hold", reason, observation);
     if let Some(shared) = turn.shared {
         handle.block_on(hold(
-            (shared, HoldKind::Readiness),
+            (shared, source_hold(observation), reason),
             mailbox,
             channel,
             front,
@@ -483,7 +499,7 @@ async fn finish_identity_hold(mailbox: &ChannelMailboxHandle, front: &Front) -> 
 /// Holds the front and gives the readiness deadline to the watch that owns it; an identity hold
 /// gets that deadline too, so the hold ends by one delivery or one unsent settlement.
 async fn hold(
-    (shared, kind): (&Shared, HoldKind),
+    (shared, kind, reason): (&Shared, HoldKind, &str),
     mailbox: &ChannelMailboxHandle,
     channel: ChannelId,
     front: &Front,
@@ -506,7 +522,11 @@ async fn hold(
         channel,
         std::slice::from_ref(&front.1),
         &[],
-        &Err(effect::unsent(SOURCE_HELD.into())),
+        &Err(if effect::surely_unsent(reason) {
+            reason.to_owned()
+        } else {
+            effect::unsent(reason.into())
+        }),
     )
     .await;
     let Some(probe) = probe else {

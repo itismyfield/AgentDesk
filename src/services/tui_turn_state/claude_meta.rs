@@ -578,6 +578,9 @@ fn native_notification(record: &Value) -> bool {
 
 /// A root notification prompt owns the current turn until a terminal or a new prompt.
 pub fn native_notification_turn_open(path: &Path) -> bool {
+    if crate::services::claude::herdr_unanswered_stop::settled_end(path).is_some() {
+        return false;
+    }
     tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |window| {
         for record in window
             .lines
@@ -588,7 +591,9 @@ pub fn native_notification_turn_open(path: &Path) -> bool {
             if claude_sidechain_record(&record) {
                 continue;
             }
-            if claude_envelope_turn_state(&record) == Some(TuiTurnState::Idle) {
+            if completed_reply(&record)
+                || claude_envelope_turn_state(&record) == Some(TuiTurnState::Idle)
+            {
                 return Some(false);
             }
             if native_notification(&record) {

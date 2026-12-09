@@ -1324,6 +1324,16 @@ fn tmux_owned_start_delivers_after_permission_mode() {
         crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&rig.name).unwrap();
     binding.output_path = path.display().to_string();
     register_tmux_runtime_binding(&rig.name, binding);
+    crate::services::claude_tui::readiness::test_support::forget_session(&rig.name);
+    let target = NativeTarget {
+        tmux: rig.name.clone(),
+        dir: Some(workspace.path().display().to_string()),
+        session_id: Some(session.clone()),
+        own_pane: true,
+    };
+    assert!(crate::services::claude_tui::readiness::observe(&rig.name, Some(&path)).is_none());
+    assert_eq!(native_read(&ProviderKind::Claude, &target), Screen::Ready);
+    crate::services::claude_tui::readiness::test_support::forget_session(&rig.name);
     crate::services::claude_tui::readiness::test_support::pre_source(&rig.name, &path);
     use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
     assert_eq!(

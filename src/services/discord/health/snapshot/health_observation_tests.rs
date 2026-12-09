@@ -459,7 +459,9 @@ fn restart_drain_waits_for_an_autonomous_claude_turn() {
         let _ = shared.mailbox(channel).try_snapshot().await.unwrap();
         let observe_detail = || async {
             let mut json = detail(&registry).await.0;
-            super::DiscordHealthSnapshot::add_restart_drain_evidence(&mut json);
+            super::DiscordHealthSnapshot::add_restart_drain_evidence(
+                &mut json, tokio::time::Instant::now() + Duration::from_secs(2),
+            ).await;
             json
         };
         let active = observe_detail().await;
@@ -470,7 +472,7 @@ fn restart_drain_waits_for_an_autonomous_claude_turn() {
         assert!(observe_claude_jsonl_running_turn_state(&transcript).is_busy());
         std::fs::write(
             &transcript,
-            format!("{native}{{\"type\":\"system\",\"subtype\":\"turn_duration\"}}\n"),
+            format!("{native}{{\"type\":\"assistant\",\"message\":{{\"role\":\"assistant\",\"stop_reason\":\"end_turn\",\"content\":[{{\"type\":\"text\",\"text\":\"done\"}}]}}}}\n"),
         )
         .unwrap();
         (active, observe_detail().await)
@@ -486,6 +488,9 @@ active_payload="$2" ended_payload="$3"
 curl() { if [ "$sleeps" -eq 0 ]; then printf '%s\n' "$active_payload"; else printf '%s\n' "$ended_payload"; fi; }
 sleep() { sleeps=$((sleeps + 1)); }
 for skip in 0 1; do
+    if [ "$skip" -eq 1 ]; then
+        ended_payload=${ended_payload/\"global_active\":0/\"global_active\":1}
+    fi
     sleeps=0
     AGENTDESK_DEPLOY_DETACHED_CHILD=0 AGENTDESK_SKIP_TURN_DRAIN="$skip" \
         wait_for_live_turns_to_drain_or_fail test fixture 0 2 1 || exit 1
