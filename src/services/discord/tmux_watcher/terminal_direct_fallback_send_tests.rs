@@ -24,6 +24,130 @@ fn recorded_message(channel: u64) -> axum::response::Response {
     .into_response()
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn tui_terminal_edit_failure_does_not_post_legacy_body() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
+    use crate::services::cluster::stream_relay::SourceFileIdentity;
+    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    use crate::services::tui_o::cutover::test_override;
+    use axum::http::Method;
+
+    const BODY: &str = "the watcher terminal body";
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let _candidates =
+        test_override::force_candidates(&[(6_737_154, ClaudeTui), (6_737_155, CodexTui)]);
+    let discord = MockDiscord::start_with(Arc::new(|method, _| {
+        (*method == Method::PATCH).then(|| {
+            (
+                403,
+                serde_json::json!({"message": "Missing Permissions", "code": 50013}),
+            )
+        })
+    }))
+    .await;
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let mut observed = Vec::new();
+    for (id, kind, provider) in [
+        (6_737_154, Some(ClaudeTui), ProviderKind::Claude),
+        (6_737_155, Some(CodexTui), ProviderKind::Codex),
+        (6_737_156, None, ProviderKind::Antigravity),
+    ] {
+        let channel = ChannelId::new(id);
+        let session = format!("d03-watcher-{id}");
+        let source = crate::services::tmux_common::session_temp_path(&session, "jsonl");
+        std::fs::write(&source, BODY).unwrap();
+        let file = std::fs::File::open(&source).unwrap();
+        let _binding = kind.map(|kind| test_override::bind_tui_session(&session, kind, &source));
+        let claim = o_delegated_arm::watcher_body(channel, &session, &source, None);
+        assert_eq!(claim.peek_o_owns_tui_output_for_channel(), Ok(false));
+        let end = BODY.len() as u64;
+        let (turn, key, _) =
+            pinned_watcher_delivery_lease_identity(channel, 1, 1, None, &session, end, 0);
+        let mut placeholder = Some(MessageId::new(id + 10));
+        let mut proof = None;
+        let mut visible = false;
+        let mut relayed_offset = None;
+        let sent = apply_watcher_direct_fallback_send(
+            &discord.http,
+            &shared,
+            &provider,
+            channel,
+            &session,
+            BODY,
+            false,
+            0,
+            end,
+            0,
+            0,
+            None,
+            None,
+            Some(WatcherTerminalKind::HardResult),
+            true,
+            false,
+            false,
+            false,
+            &shared.delivery_lease(channel),
+            turn,
+            &key,
+            1,
+            WatcherSourceAuthority::for_test(SourceFileIdentity::from_open_file(&file), 0, 0, None),
+            0,
+            end,
+            &None,
+            &None,
+            None,
+            false,
+            None,
+            false,
+            false,
+            Some(claim),
+            WatcherDirectFallbackLocals {
+                tui_direct_anchor_terminal_body_visible: &mut visible,
+                placeholder_msg_id: &mut placeholder,
+                placeholder_from_restored_inflight: &mut false,
+                last_edit_text: &mut String::new(),
+                watcher_streaming_rollover_frozen_msg_ids: &mut Vec::new(),
+                watcher_terminal_delivery_proof: &mut proof,
+                completion_footer_terminal_target: &mut None,
+                retry_terminal_delivery_from_offset: &mut false,
+                terminal_delivery_landed_unproven: &mut false,
+                tui_direct_anchor_or_lease_present_for_lifecycle: &mut false,
+                watcher_direct_terminal_idle_committed: &mut false,
+                last_relayed_offset: &mut relayed_offset,
+                last_observed_generation_mtime_ns: &mut None,
+                task_response_claim: &mut None,
+            },
+        )
+        .await;
+        let requests = discord.requests_for(id);
+        let body_requests = |method: &str| {
+            requests
+                .iter()
+                .filter(|request| request.starts_with(method) && request.contains(BODY))
+                .count()
+        };
+        observed.push((
+            provider,
+            body_requests("PATCH "),
+            body_requests("POST "),
+            sent,
+            visible,
+            proof.is_some(),
+            relayed_offset,
+        ));
+    }
+    assert_eq!(
+        observed,
+        [
+            (ProviderKind::Claude, 0, 0, false, false, false, None),
+            (ProviderKind::Codex, 0, 0, false, false, false, None),
+            (ProviderKind::Antigravity, 1, 1, true, true, true, Some(0)),
+        ],
+        "only agy can use this arm to publish a replacement body",
+    );
+}
+
 /// A legacy long replace whose edit fails keeps its claimed send counted through the fallback
 /// post, and lets it go once that post is done.
 #[tokio::test(flavor = "current_thread")]

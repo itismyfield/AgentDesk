@@ -2443,6 +2443,7 @@ tui-o-writer/WriterAgyDualOwner.cfg	WriterAdoption	AgyNoDuplicate	-
 tui-o-writer/WriterAgyEarlyPurge.cfg	WriterAdoption	AgyNoSilentLoss	-
 tui-o-writer/WriterAgyFailed.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyHeadless.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAgyHistoryConfirm.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyHistoryFloor.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyHistoryFloorNoAnchor.cfg	WriterAdoption	AgyFirstPostHasHistory	-
 tui-o-writer/WriterAgyHistoryFloorRepost.cfg	WriterAdoption	AgyNoRepostWhenUnconfirmed	-
@@ -2498,6 +2499,8 @@ tui-o-writer/WriterCodexLateEarlyBinding.cfg	WriterAdoption	LateBoundBeforeNever
 tui-o-writer/WriterCodexLateFencedDesign.cfg	WriterAdoption	-	-
 tui-o-writer/WriterCodexLateTimeoutMut.cfg	WriterAdoption	-	LateModalExplained
 tui-o-writer/WriterCodexLateUnfencedMut.cfg	WriterAdoption	LateNoUnsafeCommit	-
+tui-o-writer/WriterD03After.cfg	WriterAdoption	-	-
+tui-o-writer/WriterD03Before.cfg	WriterAdoption	D03NoTuiEdit,D03NoTuiFallback	-
 tui-o-writer/WriterIdleBackoff.cfg	WriterIdle	IdleWithinOne	-
 tui-o-writer/WriterIdleBefore.cfg	WriterIdle	IdlePromptWake	-
 tui-o-writer/WriterIdleFixed.cfg	WriterIdle	-	-
