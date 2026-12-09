@@ -9,7 +9,7 @@ use serenity::{ChannelId, MessageId};
 use super::*;
 use crate::services::discord::SharedData;
 
-/// Rewrites `message_id` to `marker` (reposting only on Unknown Message) and reports whether
+/// Rewrites `message_id` to `marker` (reposting only on a 4xx rejection) and reports whether
 /// the dead turn's row may be cleared; leftover continuation chunks are deleted first.
 pub(in crate::services::discord) async fn replace_with_restart_marker(
     http: &serenity::Http,
@@ -35,7 +35,7 @@ pub(in crate::services::discord) async fn replace_with_restart_marker(
         Ok(_) => return true,
         Err(error) => error,
     };
-    if !crate::services::discord::http::is_unknown_message(&error) {
+    if !edit_definitely_rejected(&error) {
         tracing::warn!(channel = channel_id.get(), message = message_id.get(), %error, "restart marker edit outcome unknown; not resending");
         return true;
     }
@@ -47,6 +47,12 @@ pub(in crate::services::discord) async fn replace_with_restart_marker(
             false
         }
     }
+}
+
+/// Discord answered 4xx (Unknown Message, another author's message, ...), so the edit never landed.
+fn edit_definitely_rejected(error: &serenity::Error) -> bool {
+    matches!(error, serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
+        if response.status_code.is_client_error())
 }
 
 /// The rollback settlement `replace_long_message_raw_deferred` runs before its edit.
