@@ -99,6 +99,18 @@ fn process_boot_logs_one_memory_sample_at_ten_minutes() {
         schedule_memory_sample();
         tokio::time::advance(Duration::from_secs(600)).await;
         tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(2400)).await;
+        poll_within(
+            async || {
+                (read_log().matches("process periodic memory sample").count() == 2)
+                    .then_some(())
+                    .ok_or_else(|| "periodic memory samples have not been logged".into())
+            },
+            WAIT_CAP,
+            "process periodic memory sample",
+        )
+        .await
+        .unwrap();
     });
     drop(runtime);
 
@@ -111,7 +123,7 @@ fn process_boot_logs_one_memory_sample_at_ten_minutes() {
         panic!("expected one process boot memory sample: {log}");
     };
     assert!(sample.contains(&format!("boot_id={}", boot.id)));
-    let field = |name| {
+    let value = |sample: &str, name: &str| {
         sample
             .split_ascii_whitespace()
             .filter_map(|part| part.split_once('='))
@@ -119,7 +131,29 @@ fn process_boot_logs_one_memory_sample_at_ten_minutes() {
             .and_then(|(_, value)| value.parse::<u64>().ok())
             .unwrap_or_else(|| panic!("missing {name} in {sample}"))
     };
+    let field = |name: &str| value(sample, name);
     assert!((600..610).contains(&field("uptime_secs")));
+    let periodic: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("process periodic memory sample"))
+        .collect();
+    let [quarter, hour] = periodic.as_slice() else {
+        panic!("expected periodic samples at 15 and 60 minutes: {log}");
+    };
+    assert!((900..910).contains(&value(quarter, "uptime_secs")));
+    assert!((3600..3610).contains(&value(hour, "uptime_secs")));
+    for cache in [
+        "read_stamp",
+        "registry",
+        "notice_batch",
+        "native_sources",
+        "snapshot",
+    ] {
+        for line in [*sample, *quarter, *hour] {
+            value(line, &format!("{cache}_entries"));
+            value(line, &format!("{cache}_bytes"));
+        }
+    }
     assert!(field("rss_bytes") > 0 && field("boot_peak_rss_bytes") > 0);
     #[cfg(target_os = "linux")]
     assert!(field("pss_bytes") > 0);
