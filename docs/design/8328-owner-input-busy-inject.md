@@ -410,7 +410,7 @@ i8328tab1은 답 대상 99건 중 본문·native 턴 일치 87건을 보고했�
 | I2 | 허용 봇·announce·wake | `ingress.rs:418-425`(`bot`은 표식, origin=Discord) | **I1과 같다**(U4) | I1과 같다 |
 | I3 | busy follow-up retry | owner 채널은 V2 `control.rs:108-115`가 RequeueFront 거절 | 따로 없음. 보관 front가 다음 wake에 I1을 탄다 | I1 |
 | I4 | 루틴 | `routines/agent_executor/owner_input.rs:180,219` | **보관**(START_WAITS) | 루틴 자기 카드(기존). 이번 범위에서 바꾸지 않음 |
-| I5 | 예약 메시지 | `scheduled_messages/owner_input.rs:198` | **보관** | 기존 |
+| I5 | 예약 메시지 | #8710에서 제거된 예약 입력 | **보관** (제거 전 동작) | 기존 |
 | I6 | HTTP start·deliver | `agents_turn_deliver.rs:137` → OI:713 | **보관**(409 유지) | 기존 |
 | I7 | Decision | `decision_target.rs:52` | **보관**(턴 경계, PG journal) | 기존 |
 | I8 | iMessage | `origin_admission.rs:24` | **바로 주입**(reply_context 이동) | iMessage 답 경로(reply_context) + Discord anchor가 있으면 그것 |
