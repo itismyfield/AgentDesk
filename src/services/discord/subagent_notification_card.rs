@@ -107,7 +107,7 @@ pub(in crate::services::discord) fn is_start_anchored_subagent_notification(prom
     )
 }
 
-pub(super) fn is_subagent_notification_with(
+pub(in crate::services::discord) fn is_subagent_notification_with(
     prompt: &str,
     opens_inject: impl FnMut(&str) -> bool,
 ) -> bool {

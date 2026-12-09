@@ -129,14 +129,17 @@ pub fn injected_prompt_suppresses_user_turn_lifecycle(
 /// start-anchored subagent envelopes win before generic continuation banners
 /// because Provider Session Reuse may wrap the machine-event tail.
 pub fn classify_injected_prompt(prompt: &str) -> InjectedPromptClass {
-    classify_injected_prompt_with(prompt, is_start_anchored_subagent_notification)
+    classify_injected_prompt_with(
+        prompt,
+        crate::services::tui_input::human_frame::opens_inject,
+    )
 }
 
 pub(super) fn classify_injected_prompt_with(
     prompt: &str,
-    is_subagent_notification: impl FnOnce(&str) -> bool,
+    opens_inject: impl FnMut(&str) -> bool,
 ) -> InjectedPromptClass {
-    if is_subagent_notification(prompt) {
+    if subagent_notification_card::is_subagent_notification_with(prompt, opens_inject) {
         InjectedPromptClass::SubagentNotificationEvent
     } else if is_system_continuation_prompt(prompt) {
         InjectedPromptClass::SystemContinuation
