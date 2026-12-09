@@ -204,6 +204,14 @@ pub(super) fn empty_without_stash(capture: &str) -> bool {
     !stashed && typed(capture) == Some(false)
 }
 
+/// Whether any row shows the stash marker, wherever it is drawn.
+pub(super) fn shows_stash(capture: &str) -> bool {
+    capture
+        .lines()
+        .map(row)
+        .any(|row| row.plain.contains(STASHED))
+}
+
 /// The composer's text as the owner check reads it, only when no row can be part of a wrapped
 /// longer line: only a lossless body can match a recorded frame.
 pub(super) fn typed_body(capture: &str) -> Option<String> {

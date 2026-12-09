@@ -86,7 +86,14 @@ fn composer_owner_for(capture: &str, session: Option<&str>) -> ComposerOwner {
         Some(false) => ComposerOwner::Empty,
         Some(true) => {
             if screen.stash != screen::Stash::AbsentInRecognizedLayout {
-                return ComposerOwner::Unread;
+                // Text in the box beside a shown stash marker is a person's draft, read as such.
+                let stashed = screen::shows_stash(capture);
+                return match screen::input_box(capture) {
+                    screen::Composer::Text(rows) if stashed && !injected_rows(&rows, session) => {
+                        ComposerOwner::Person
+                    }
+                    _ => ComposerOwner::Unread,
+                };
             }
             match screen.composer {
                 screen::Composer::Text(rows) if injected_rows(&rows, session) => {
