@@ -1,6 +1,8 @@
 use super::{ActivationRows, activation_rows, fenced_activation_rows};
 use crate::db::auto_queue::test_support::TestPostgresDb;
-use crate::db::intake_outbox::{FailedPreAcceptSweepOutcome, sweep_failed_pre_accept_once};
+use crate::db::intake_outbox::{
+    FailedPreAcceptSweepOutcome, claim_pending_for_target_except, sweep_failed_pre_accept_once,
+};
 use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_returning_id_with_ttl};
 use sqlx::{AssertSqlSafe, PgPool};
 use std::time::Duration;
@@ -181,8 +183,14 @@ async fn prelaunch_fence_skips_only_an_unclaimed_pending_input_row_pg() -> Resul
     let (hold, rows, _) = fenced_activation_rows(&pool, "7", "gateway", false).await?;
     hold.release().await?;
     assert_eq!(rows.open_intake, 1);
+    // A Codex row this instance owns is held by its worker, so it must not hold the launch too.
+    set("provider = 'codex', owner_instance_id = 'gateway', owner_generation = 1").await?;
+    let held = ["7".to_string()];
+    let claim = claim_pending_for_target_except(&pool, "gateway", "codex", "w", &held);
+    assert_eq!(claim.await?.map(|row| row.id), None, "the worker holds it");
+    assert_eq!(prelaunch_open().await?, 0, "a locally owned row is held");
     set("owner_instance_id = 'other', owner_generation = 1").await?;
-    assert_eq!(prelaunch_open().await?, 1, "an owned row blocks");
+    assert_eq!(prelaunch_open().await?, 1, "another owner's row blocks");
     set("owner_instance_id = NULL, owner_generation = NULL, claim_owner = 'worker'").await?;
     assert_eq!(prelaunch_open().await?, 1, "a claimed row blocks");
     pool.close().await;

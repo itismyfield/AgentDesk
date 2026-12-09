@@ -1019,6 +1019,37 @@ async fn a_dead_legacy_pending_does_not_hold_a_herdr_claude_roots_first_input() 
     );
 }
 
+/// A cleared Legacy Pending whose transcript already holds output is not dead: O neither starts
+/// with no source past it nor posts that old output.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_cleared_legacy_pending_with_written_output_holds_a_herdr_claude_roots_first_input() {
+    const CH: u64 = 8_657_011;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let tmux = Binds::new(CH).tmux;
+    let (f, _hosts, _, _) = prelaunched(
+        CH,
+        |root, binds| {
+            let written = root.join("written.jsonl");
+            std::fs::write(&written, closed_reply(SESSION, "old", "old answer")).unwrap();
+            let pending = p5::BindingTarget::Pending {
+                payload_session_id: SESSION.into(),
+                payload_transcript_path: Some(written.display().to_string()),
+            };
+            binds.bind(root, "cleared-launch", pending);
+            crate::services::tmux_common::cleanup_session_temp_files(&tmux);
+            None
+        },
+        |_, _, _| (),
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    polls(3).await;
+    assert_eq!(reserved_adoption(CH), Adoption::Deferred);
+    assert_eq!(f.harness.store.read_init(CH).unwrap(), None);
+    assert!(f.body_posts().is_empty());
+}
+
 /// A bound output source followed by a bind still pending holds the prelaunch init: the pending
 /// launch may still name output, so O neither starts with no source nor skips past it.
 #[cfg(unix)]
