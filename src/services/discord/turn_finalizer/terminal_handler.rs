@@ -385,7 +385,7 @@ pub struct NativePrepared {
     namespace: String,
     pub ticket: crate::services::tui_input::human_frame::history::v2::native::Ticket,
     key: TurnKey,
-    actor: Option<Arc<CancelToken>>,
+    pub(super) actor: Option<Arc<CancelToken>>,
     pub started_before: std::time::Instant,
     row_witness: Option<super::super::inflight::InflightTurnState>,
 }
