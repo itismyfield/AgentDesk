@@ -11,6 +11,10 @@ impl Context {
         if !(self.output_ready)(self.channel) {
             return Reading::held(HeldReason::OutputNotReady);
         }
+        // A failed read is no hold by itself; a pane no complete snapshot shows is unproven.
+        if self.target.capture_ansi(-80).is_none() && !self.target.present() {
+            return Reading::held(HeldReason::PaneUnproven);
+        }
         crate::services::tmux_common::try_with_tmux_source_authority(&self.logical, |authority| {
             // A clear delegates before a new file exists; no pane socket is read under this lock.
             if self.cleared() {
