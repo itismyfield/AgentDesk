@@ -1969,8 +1969,8 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     (`repo_card`/`repo_dispatch`/`worktree_stale`/`adapters`/`pending`/
     `accept`/`dispute`/`dismiss_finalize` plus review-state/tuning helpers).
     Conservatively still bugfix-only until the PG-backed characterization
-    harness (slice 3) lands; re-inflation is ratcheted in
-    `scripts/audit_maintainability_giant_baseline.toml`.
+    harness (slice 3) lands; `giant_file_ratchet` warns when the route crosses
+    the giant threshold or grows as a giant against the Git comparison base.
   - `src/server/routes/{agents,agents_crud,agents_setup,v1,resume}.rs` (all
     1000+ production lines). (`dispatches/thread_reuse.rs` dropped below the
     giant threshold in #3037 after its Postgres/Discord-API thread-map helpers
