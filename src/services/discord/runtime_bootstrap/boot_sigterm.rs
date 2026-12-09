@@ -49,16 +49,7 @@ pub(super) fn release_boot_slot(shared: &SharedData, sigterm_seen: impl FnOnce()
 /// Read the process mark after taking the last slot, so a peer's earlier
 /// release cannot race with a stale observation of the mark.
 pub(super) fn release_failed_lease_slot(shared: &SharedData) {
-    release_boot_slot(shared, || {
-        #[cfg(unix)]
-        {
-            *MARK.borrow()
-        }
-        #[cfg(not(unix))]
-        {
-            false
-        }
-    });
+    shared.restart.shutdown_remaining.fetch_sub(1, Ordering::AcqRel);
 }
 
 /// The boot gate stops on a SIGTERM a peer handler saw; no live-runtime state exists to save.
