@@ -1,4 +1,4 @@
-use axum::{Json, http::StatusCode};
+use axum::{Json, extract::rejection::JsonRejection, http::StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -17,8 +17,11 @@ pub(super) struct Body {
 
 pub(super) async fn decide(
     _caller: HumanInputCaller,
-    Json(body): Json<Body>,
+    payload: Result<Json<Body>, JsonRejection>,
 ) -> (StatusCode, Json<Value>) {
+    let Ok(Json(body)) = payload else {
+        return decision_response(DecisionResult::NoAnswer(NoAnswerReason::InvalidRequest));
+    };
     let result = match decision_gate::installed() {
         Some(gate) => {
             gate.decide(&DecisionRequest {
@@ -38,6 +41,10 @@ pub(super) async fn decide(
         }
         None => DecisionResult::Off(OffReason::NotInstalled),
     };
+    decision_response(result)
+}
+
+fn decision_response(result: DecisionResult) -> (StatusCode, Json<Value>) {
     let (status, body) = match result {
         DecisionResult::Answer {
             choice,
