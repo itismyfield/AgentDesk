@@ -145,15 +145,10 @@ impl InflightTurnState {
         &self,
         destination: u64,
     ) -> Option<RuntimeHandoffKind> {
-        let excluded = self.process_thread_scope(destination).is_some()
-            || self.channel_id != destination
-            || self.runtime_kind_unknown_on_disk;
-        (!excluded).then(|| {
-            self.runtime_kind.or_else(|| {
-                let s = self.tmux_session_name.as_deref();
-                claude_thread::restored_kind(destination, s, self.session_id.as_deref())
-            })
-        })?
+        if self.process_thread_scope(destination).is_some() {
+            return None;
+        }
+        self.body_runtime_kind(destination)
     }
 
     pub(in crate::services::discord) fn is_confirmed_claude_or_codex_tui(
@@ -170,6 +165,26 @@ impl InflightTurnState {
         )
     }
 
+    pub(in crate::services::discord) fn has_pane_body_runtime(&self, destination: u64) -> bool {
+        matches!(
+            self.body_runtime_kind(destination),
+            Some(RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::CodexTui)
+        )
+    }
+
+    fn body_runtime_kind(&self, destination: u64) -> Option<RuntimeHandoffKind> {
+        if self.channel_id != destination || self.runtime_kind_unknown_on_disk {
+            return None;
+        }
+        self.runtime_kind.or_else(|| {
+            claude_thread::restored_kind(
+                destination,
+                self.tmux_session_name.as_deref(),
+                self.session_id.as_deref(),
+            )
+        })
+    }
+
     #[track_caller]
     pub(in crate::services::discord) fn tui_body_claim(
         &self,
@@ -181,8 +196,7 @@ impl InflightTurnState {
         if self.channel_id != destination {
             return BodyClaim::new(destination, None);
         }
-        let kind = self.destination_runtime_kind(destination);
-        BodyClaim::new(destination, kind)
+        BodyClaim::new(destination, self.destination_runtime_kind(destination))
             .for_turn(self.turn_nonce.as_deref())
             .for_source(self.output_path.as_deref())
             .for_tmux_session(self.tmux_session_name.as_deref())

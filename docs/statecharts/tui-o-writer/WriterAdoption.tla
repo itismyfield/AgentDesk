@@ -115,13 +115,13 @@ Judge(next) ==
             /\ turn' = next /\ waitMark' = (Fix # "main")
             /\ UNCHANGED <<lp, rowCleared, adopt>>
 
-\* Bridge stream tick and terminal (stream_tick.rs:389-397, terminal_outcome_delivery.rs:440-453).
+\* Terminal delivery (terminal_outcome_delivery.rs:452); D07LiveSpec covers the live tick.
 TerminalBody == /\ Booted /\ turn = "running" /\ Judge("held")
                 /\ Fixed
                 /\ UNCHANGED <<store, oStart, otherCustody, op, dispatchSettled, attempts,
                                 restarts, recovered, rejected, commitWithOther, hturn, hp>>
 
-\* A held row judged again: the live bridge's next tick, or the adoption wake.
+\* Terminal delivery or the adoption wake judges a held row again.
 ReEval == /\ Booted /\ turn = "held" /\ Answer # "held" /\ Judge("held")
           /\ Fixed
           /\ UNCHANGED <<store, oStart, otherCustody, op, dispatchSettled, attempts,
@@ -476,6 +476,7 @@ LateClaudeEligibleCommits ==
 AgyPages == IF Fix = "short" THEN 1 ELSE 3
 AgyTurnLimit == IF Fix = "two" THEN 2 ELSE 1
 AgyZero == [i \in 1..AgyPages |-> 0]
+AgyNoPostOwner == [i \in 1..AgyPages |-> "none"]
 AgyHttpOn == Fix = "httpOn"
 AgyHttpFixture == Fix \in {"httpOn", "httpOff"}
 AgyHttpOrigin == agy.ingress = "authenticatedHttp"
@@ -488,9 +489,10 @@ AgyTurn(id, phase) ==
      ingress |-> "discordForeground", accepted |-> FALSE,
      deltas |-> 0, terminal |-> "none", spool |-> FALSE,
      prepared |-> FALSE, discarded |-> FALSE, unresolved |-> FALSE,
-     remote |-> AgyZero, offset |-> 0, frontier |-> 0, ends |-> 0, effects |-> 0, answers |-> 0,
+     remote |-> AgyZero, postedBy |-> AgyNoPostOwner,
+     offset |-> 0, frontier |-> 0, ends |-> 0, effects |-> 0, answers |-> 0,
      applied |-> 0, releases |-> 0, claims |-> 0, kicked |-> FALSE, receiptRejected |-> FALSE,
-     authority |-> TRUE, interrupted |-> FALSE, reconcile |-> FALSE,
+     authority |-> TRUE, dbOwner |-> "original", interrupted |-> FALSE, reconcile |-> FALSE,
      history |-> [source |-> "legacy", floor |-> "unset", bot |-> 0,
                   verdict |-> "unread", posts |-> 0, postsAtRestore |-> 0],
      rejected |-> FALSE, retried |-> FALSE,
@@ -606,14 +608,22 @@ AgyHandOff ==
     /\ agy' = [agy EXCEPT
         !.history.floor = IF agy.history.source = "empty" THEN "empty" ELSE "latest",
         !.history.bot = 1]
+AgyDbOwnerCurrent == agy.dbOwner = "original"
 AgyPost ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ agy.phase = "delivery" /\ agy.prepared /\ agy.authority /\ agy.offset < AgyPages
+    /\ AgyDbOwnerCurrent
     /\ agy.remote[agy.offset + 1] = 0
     /\ (AgyHistoryFloor /\ agy.offset = 0) =>
         ~agy.reconcile /\ (agy.history.floor # "unset" \/ Mut = "postWithoutHistory")
     /\ agy' = [agy EXCEPT !.remote[agy.offset + 1] = 1,
+        !.postedBy[agy.offset + 1] = agy.dbOwner,
         !.history.posts = IF agy.offset = 0 THEN @ + 1 ELSE @]
+AgyReplaceDbOwner ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ Fix = "dbOwner" /\ AgyDbOwnerCurrent
+    /\ agy.phase = "delivery" /\ agy.prepared
+    /\ agy' = [agy EXCEPT !.dbOwner = "successor"]
 AgyReceipt ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ agy.phase = "delivery" /\ agy.prepared /\ agy.authority /\ agy.offset < AgyPages
@@ -702,6 +712,7 @@ AgyBlindRepost ==
     /\ agy.reconcile /\ agy.authority /\ agy.offset < AgyPages
     /\ agy.remote[agy.offset + 1] = 1
     /\ agy' = [agy EXCEPT !.remote[agy.offset + 1] = 2,
+                         !.postedBy[agy.offset + 1] = agy.dbOwner,
                           !.history.posts = IF agy.offset = 0 THEN @ + 1 ELSE @]
 AgyRepeatDone ==
     /\ UNCHANGED <<vars, lateVars>>
@@ -717,12 +728,12 @@ AgyPrematurePost ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ Mut = "preview" /\ agy.phase = "running" /\ agy.deltas > 0
     /\ agy.remote[1] = 0
-    /\ agy' = [agy EXCEPT !.remote[1] = 1]
+    /\ agy' = [agy EXCEPT !.remote[1] = 1, !.postedBy[1] = agy.dbOwner]
 AgyRest == UNCHANGED <<agy, vars, lateVars>>
 AgyNext ==
        \/ AgyLegacyReceipt \/ AgyAdopt \/ AgyReserve \/ AgySpawn \/ AgyAppendDelta
        \/ AgyObserveSuccess \/ AgyAppendDone \/ AgyObserveFailure \/ AgyChildFailed \/ AgyDiscard
-       \/ AgyReadSeal \/ AgyPrepare \/ AgyHandOff \/ AgyPost \/ AgyReceipt \/ AgyRejectReceipt
+       \/ AgyReadSeal \/ AgyPrepare \/ AgyHandOff \/ AgyPost \/ AgyReplaceDbOwner \/ AgyReceipt \/ AgyRejectReceipt
        \/ AgyNotifyFailure \/ AgyLoseAuthority \/ AgyRestore \/ AgyRejectFinish \/ AgyFinish
        \/ AgyApplyEnd \/ AgyAckEnd
        \/ AgyArchive \/ AgyNextInput \/ AgyHeadlessAnswer \/ AgyLegacyRace \/ AgyBlindRepost
@@ -749,6 +760,8 @@ AgyHttpOffKept == (Fix = "httpOff") => <>(agy.phase = "headlessDone" /\ agy.lega
 AgyNoDuplicate ==
     AgyOPath => /\ agy.legacy = 0
                 /\ \A i \in 1..AgyPages : agy.remote[i] <= 1
+PostRequiresOwner ==
+    \A i \in 1..AgyPages : agy.remote[i] > 0 => agy.postedBy[i] = "original"
 AgyFirstPostHasHistory ==
     /\ agy.history.source = "unreadable" => agy.history.posts = 0
     /\ agy.history.posts > 0 => agy.history.bot = 1 /\
@@ -957,4 +970,63 @@ D08LongAfterSpec == D08CohortInit /\ [][D08LongAfterNext]_<<vars, lateVars, agy>
 D08NoQueueGuardStall == (turn = "done") => (rowCleared /\ ~waitMark)
 D08QueueUnblocked == [](turn = "running" => <>(turn = "done" /\ rowCleared /\ ~waitMark))
 D08DispatchSettled == [](turn = "running" => <>(dispatchSettled))
+
+\* D07 separates execution identity, the body peek, and bound status authority.
+D07Pane == agy.execution \in {"claudeTui", "codexTui"}
+D07Peek == CASE agy.adoption = "Committed" -> "owned"
+             [] agy.adoption = "Held" -> "held"
+             [] OTHER -> "legacy"
+D07BodyAllowed == D07Peek = "legacy" /\ (Fix = "d07Before" \/ ~D07Pane)
+D07StatusAllowed == agy.anchor /\
+    IF D07Peek = "owned" THEN agy.footer
+    ELSE D07Peek = "legacy" /\ D07Pane /\ Fix = "d07"
+
+D07Init ==
+    /\ LegacyIdle /\ QuietLate
+    /\ \E execution \in {"claudeTui", "codexTui", "other"}, anchor, footer \in BOOLEAN :
+        \E adoption \in IF execution = "other" THEN {"None"}
+                        ELSE {"Pending", "Deferred", "Released", "Committed", "Held"} :
+            agy = [execution |-> execution, adoption |-> adoption, anchor |-> anchor,
+                   footer |-> footer, running |-> FALSE, openedAs |-> "none",
+                   ticked |-> FALSE, writes |-> {}, confirmed |-> FALSE, posted |-> FALSE]
+
+D07Start ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ ~agy.running
+    /\ agy' = [agy EXCEPT !.running = TRUE, !.openedAs = agy.adoption]
+
+D07Activation ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.adoption \in {"Pending", "Deferred"}
+    /\ (~agy.running \/ agy.adoption = "Pending")
+    /\ agy' = [agy EXCEPT !.adoption = IF agy.running THEN "Released" ELSE "Committed"]
+
+D07Tick ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.running /\ ~agy.ticked
+    /\ \E preview \in {{"preview"}, {"freeze", "rolloverAnchor", "preview"},
+                       {"freeze", "restore", "preview"}, {"blockedReplacement", "preview"}} :
+        LET body == IF D07BodyAllowed
+                    THEN preview \cup (IF agy.anchor THEN {} ELSE {"anchor"})
+                    ELSE {}
+            status == IF D07StatusAllowed THEN {"status"} ELSE {}
+        IN agy' = [agy EXCEPT !.ticked = TRUE, !.writes = body \cup status,
+                             !.confirmed = "rolloverAnchor" \in body]
+
+D07OPost ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.running /\ D07Peek = "owned" /\ ~agy.posted
+    /\ agy' = [agy EXCEPT !.posted = TRUE]
+
+D07Next == D07Start \/ D07Activation \/ D07Tick \/ D07OPost \/ UNCHANGED <<vars, lateVars, agy>>
+D07LiveSpec == D07Init /\ [][D07Next]_<<vars, lateVars, agy>>
+    /\ WF_agy(D07Start) /\ WF_agy(D07Tick) /\ WF_agy(D07OPost)
+
+D07NoTuiBridgeWrites == D07Pane => agy.writes \subseteq {"status"} /\ ~agy.confirmed
+D07StatusAtBoundAnchor ==
+    (agy.ticked /\ D07Pane /\ agy.anchor /\ D07Peek = "legacy") => "status" \in agy.writes
+D07CustodyKeepsOwner ==
+    (agy.running /\ agy.adoption = "Committed") => agy.openedAs = "Committed"
+D07OCanPost == (agy.running /\ D07Peek = "owned") ~> agy.posted
+D07NonTuiStillStreams == ~D07Pane ~> ("preview" \in agy.writes)
 ====

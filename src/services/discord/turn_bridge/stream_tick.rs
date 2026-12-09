@@ -344,10 +344,6 @@ pub(super) async fn run_bridge_stream_tick(
     let indicator = spinner[spin_idx % spinner.len()];
     spin_idx += 1;
 
-    // #3813 Phase 2: hold the status-panel / footer edit off the shared
-    // rate lane while the opening answer is pending so the #4006 fast lane
-    // wins it. `status_panel_dirty` stays set → renders next interval. See
-    // status_panel_edit_defer_for_first_answer for the #3477 guard.
     let defer_status_panel_for_first_answer = status_panel_edit_defer_for_first_answer(
         first_answer_relayed,
         !response_portion_after_offset(&full_response, response_sent_offset).is_empty(),
@@ -386,23 +382,33 @@ pub(super) async fn run_bridge_stream_tick(
         last_status_panel_edit = tokio::time::Instant::now();
         status_panel_dirty = false;
     }
-    // O posts this body: consume streamed bytes so no anchor, rollover or edit carries them.
-    // Only a write that shows unsent assistant text claims the channel, as it is sent.
+    // O's existing ownership decision still controls whether to consume the bridge buffer.
     let direct = gateway.can_deliver_directly();
     let o_body_cut = super::terminal_controller_cutover::bridge_o_body_peek_decision(
         channel_id,
-        &inflight_state,
+        inflight_state,
         direct,
     );
-    let body_claim =
-        super::terminal_controller_cutover::bridge_body_claim(channel_id, &inflight_state, direct);
-    let body_held =
-        o_body_cut.unwrap_or(true) || inflight_state.routine_presentation.process_thread.is_some();
+    let pane_runtime = inflight_state.has_pane_body_runtime(channel_id.get());
+    let legacy_body_allowed =
+        o_body_cut == Ok(false) && inflight_state.routine_presentation.process_thread.is_none();
+    let bridge_can_stream_body = legacy_body_allowed && !pane_runtime;
     if o_body_cut == Ok(true) {
         response_sent_offset = full_response.len();
         inflight_state.response_sent_offset = inflight_state.full_response.len();
     }
-    if o_body_cut == Ok(true) && single_message_panel_footer_mode {
+    let refresh_legacy_pane_status = pane_runtime
+        && legacy_body_allowed
+        && !done
+        && last_status_edit.elapsed() >= status_interval
+        && durable_current_msg_id_from_detached(current_msg_id) != 0
+        && !inflight_state.routine_presentation.holds_body()
+        && authorize_visible_mutation!("turn_bridge::stream_tick::legacy_pane_status_edit")
+        && !bridge_stream_relay_suppressed(watcher_owns_assistant_relay, standby_relay_owns_output)
+        && long_running_placeholder_active.is_none()
+        && pending_long_running_open_after_state_save.is_none()
+        && pending_long_running_retarget_after_state_save.is_none();
+    if (o_body_cut == Ok(true) && single_message_panel_footer_mode) || refresh_legacy_pane_status {
         let frame = o_panel::status_frame(
             shared_owned.as_ref(),
             channel_id,
@@ -425,7 +431,7 @@ pub(super) async fn run_bridge_stream_tick(
             state_dirty = true;
         }
     }
-    let anchor_ready = if !body_held
+    let anchor_ready = if bridge_can_stream_body
         && !done
         && !response_portion_after_offset(&full_response, response_sent_offset).is_empty()
         && durable_current_msg_id_from_detached(current_msg_id) == 0
@@ -475,9 +481,14 @@ pub(super) async fn run_bridge_stream_tick(
     };
     if !bridge_stream_relay_suppressed(watcher_owns_assistant_relay, standby_relay_owns_output)
         && anchor_ready
-        && !body_held
+        && bridge_can_stream_body
     {
-        let rolled_over_this_interval = match output::run_rollover_loop(
+        let body_claim = super::terminal_controller_cutover::bridge_body_claim(
+            channel_id,
+            inflight_state,
+            direct,
+        );
+        if let std::ops::ControlFlow::Break(()) = output::run_rollover_loop(
             &tick_context!(),
             &mut tick_runtime!(),
             &mut state_dirty,
@@ -485,14 +496,12 @@ pub(super) async fn run_bridge_stream_tick(
         )
         .await
         {
-            std::ops::ControlFlow::Continue(rolled_over) => rolled_over,
-            std::ops::ControlFlow::Break(()) => return_authority_lost!(),
-        };
+            return_authority_lost!();
+        }
         if let std::ops::ControlFlow::Break(()) = output::refresh_streaming_response(
             &tick_context!(),
             &mut tick_runtime!(),
             &mut state_dirty,
-            rolled_over_this_interval,
             indicator,
             body_claim,
         )
