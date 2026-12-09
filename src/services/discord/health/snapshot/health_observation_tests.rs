@@ -420,3 +420,75 @@ fn health_snapshot_reconfirm_does_not_confirm_a_replaced_episode() {
         "a replaced episode must not be confirmed"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn restart_drain_waits_for_an_autonomous_claude_turn() {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding};
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let main = main_runtime();
+    let registry = HealthRegistry::new();
+    let shared = main.block_on(provider(&registry, "claude"));
+    let channel = channel(6_871_340_000, 9);
+    let session = "native-monitor-drain";
+    let transcript = root.path().join("monitor.jsonl");
+    let native = concat!(
+        "{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
+        "{\"type\":\"user\",\"isMeta\":true,\"origin\":{\"kind\":\"task-notification\"},",
+        "\"message\":{\"content\":\"<task-notification>Monitor expired</task-notification>\"}}\n",
+        "{\"type\":\"permission-mode\",\"permissionMode\":\"default\"}\n"
+    );
+    std::fs::write(&transcript, native).unwrap();
+    tui_prompt_dedupe::register_tmux_channel(session, channel.get());
+    tui_prompt_dedupe::register_tmux_runtime_binding(
+        session,
+        TuiRuntimeBinding {
+            runtime_kind: RuntimeHandoffKind::ClaudeTui,
+            output_path: transcript.display().to_string(),
+            relay_output_path: None,
+            input_fifo_path: None,
+            session_id: Some("monitor".into()),
+            last_offset: native.len() as u64,
+            relay_last_offset: None,
+        },
+    );
+
+    let (active, ended) = main.block_on(async {
+        let _ = shared.mailbox(channel).try_snapshot().await.unwrap();
+        let active = detail(&registry).await.0;
+        std::fs::write(
+            &transcript,
+            format!("{native}{{\"type\":\"system\",\"subtype\":\"turn_duration\"}}\n"),
+        )
+        .unwrap();
+        (active, detail(&registry).await.0)
+    });
+    tui_prompt_dedupe::clear_tmux_runtime_binding(session);
+    let output = std::process::Command::new("bash")
+        .args([
+            "-c",
+            r#"
+source "$1"
+sleeps=0
+active_payload="$2" ended_payload="$3"
+curl() { if [ "$sleeps" -eq 0 ]; then printf '%s\n' "$active_payload"; else printf '%s\n' "$ended_payload"; fi; }
+sleep() { sleeps=$((sleeps + 1)); }
+AGENTDESK_DEPLOY_DETACHED_CHILD=0 AGENTDESK_SKIP_TURN_DRAIN=0 \
+    wait_for_live_turns_to_drain_or_fail test fixture 0 2 1 && test "$sleeps" -eq 1
+"#,
+            "restart-drain",
+        ])
+        .arg(std::path::Path::new(crate::runtime_layout::REPO_ROOT).join("scripts/_defaults.sh"))
+        .arg(active.to_string())
+        .arg(ended.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "drain must wait for the autonomous turn: {} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
