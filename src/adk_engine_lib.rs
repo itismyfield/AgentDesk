@@ -407,6 +407,7 @@ mod ke_engine_test_host {
             codex: ChannelMailboxRegistry,
             antigravity: ChannelMailboxRegistry,
             reservations: AtomicU64,
+            unregistered: Option<ProviderKind>,
         }
 
         struct Reservation(u64, String);
@@ -473,8 +474,11 @@ mod ke_engine_test_host {
         }
 
         impl RoutineLaunchRuntime for MailboxRuntime {
-            fn provider_registered<'a>(&'a self, _: &'a ProviderKind) -> BoxFuture<'a, bool> {
-                Box::pin(async { true })
+            fn provider_registered<'a>(
+                &'a self,
+                provider: &'a ProviderKind,
+            ) -> BoxFuture<'a, bool> {
+                Box::pin(async move { self.unregistered.as_ref() != Some(provider) })
             }
         }
 
@@ -548,6 +552,7 @@ mod ke_engine_test_host {
                 codex: ChannelMailboxRegistry::default(),
                 antigravity: ChannelMailboxRegistry::default(),
                 reservations: AtomicU64::new(0),
+                unregistered: None,
             });
             let pool = Arc::new(pool);
             let executor = RoutineAgentExecutor::new(
@@ -681,6 +686,7 @@ mod ke_engine_test_host {
                 codex: ChannelMailboxRegistry::default(),
                 antigravity: ChannelMailboxRegistry::default(),
                 reservations: AtomicU64::new(0),
+                unregistered: None,
             });
             let pool = Arc::new(pool);
             let executor = RoutineAgentExecutor::new(
@@ -788,6 +794,7 @@ mod ke_engine_test_host {
                 codex: ChannelMailboxRegistry::default(),
                 antigravity: ChannelMailboxRegistry::default(),
                 reservations: AtomicU64::new(0),
+                unregistered: None,
             });
             let pool = Arc::new(pool);
             let executor = RoutineAgentExecutor::new(
@@ -872,6 +879,7 @@ mod ke_engine_test_host {
                 codex: ChannelMailboxRegistry::default(),
                 antigravity: ChannelMailboxRegistry::default(),
                 reservations: AtomicU64::new(0),
+                unregistered: None,
             });
             let pool = Arc::new(pool);
             let executor = RoutineAgentExecutor::new(
@@ -962,6 +970,7 @@ mod ke_engine_test_host {
                 codex: ChannelMailboxRegistry::default(),
                 antigravity: ChannelMailboxRegistry::default(),
                 reservations: AtomicU64::new(0),
+                unregistered: None,
             });
             let pool = Arc::new(pool);
             let executor = RoutineAgentExecutor::new(
@@ -1014,6 +1023,139 @@ mod ke_engine_test_host {
                 assert!(runtime.codex.peek(channel).is_none());
             }
             assert_eq!(writes.load(Relaxed), 0, "no replacement thread was created");
+            server.abort();
+            pool.close().await;
+            db.drop().await;
+        }
+
+        /// A Codex agent's runtime never registers, so its run falls back to a Claude agent with
+        /// its own channel: the saved thread under the Codex parent moves to the fallback's channel.
+        #[tokio::test(flavor = "current_thread")]
+        async fn a_fallback_agent_moves_the_saved_thread_to_its_own_channel_pg() {
+            use axum::{
+                Json, Router,
+                http::StatusCode,
+                routing::{get, post},
+            };
+
+            let _root = crate::config::TestRuntimeRootGuard::new();
+            let (db, pool, store) = setup(&[
+                ("pa", "codex", None, None, Some("7310")),
+                ("pb", "claude", None, Some("7312"), None),
+            ])
+            .await;
+
+            let thread = |id: &str, parent: &str| {
+                json!({"id": id, "type": 11, "guild_id": "1", "parent_id": parent,
+                    "name": "routine", "thread_metadata": {"archived": false, "auto_archive_duration": 1440,
+                    "archive_timestamp": "2026-12-08T00:00:00Z", "locked": false}})
+            };
+            let writes = Arc::new(AtomicU64::new(0));
+            let posts = writes.clone();
+            let creates = Arc::new(AtomicU64::new(0));
+            let made = creates.clone();
+            let app = Router::new()
+                .route(
+                    "/api/v10/channels/{thread}",
+                    get(
+                        move |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                            Json(thread(&id, "7310"))
+                        },
+                    ),
+                )
+                .route(
+                    "/api/v10/channels/7312/threads",
+                    post(move || async move {
+                        made.fetch_add(1, Relaxed);
+                        Json(thread("7313", "7312"))
+                    }),
+                )
+                .fallback(move || async move {
+                    posts.fetch_add(1, Relaxed);
+                    StatusCode::BAD_REQUEST
+                });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let runtime = Arc::new(MailboxRuntime {
+                http: Arc::new(
+                    HttpBuilder::new("test-token")
+                        .proxy(format!("http://{address}"))
+                        .ratelimiter_disabled(true)
+                        .build(),
+                ),
+                claude: ChannelMailboxRegistry::default(),
+                codex: ChannelMailboxRegistry::default(),
+                antigravity: ChannelMailboxRegistry::default(),
+                reservations: AtomicU64::new(0),
+                unregistered: Some(ProviderKind::Codex),
+            });
+            let pool = Arc::new(pool);
+            let executor = RoutineAgentExecutor::new(
+                pool.clone(),
+                Some(runtime.clone()),
+                RoutineAgentPorts {
+                    bot_http: Some(runtime.clone()),
+                    failure_admission: runtime.clone(),
+                    owner_input: None,
+                    process: None,
+                    session_controller: RoutineSessionController::new(
+                        pool.clone(),
+                        runtime.clone(),
+                    ),
+                },
+                60,
+            )
+            .with_headless_fresh_agents(true);
+
+            let id = attach(&store, "pa", "fresh", ProviderChoice::default()).await;
+            store
+                .patch_routine(
+                    &id,
+                    RoutinePatch {
+                        discord_thread_id: Some(Some("7311".into())),
+                        fallback_agent_id: Some(Some("pb".into())),
+                        ..RoutinePatch::default()
+                    },
+                )
+                .await
+                .unwrap()
+                .unwrap();
+
+            let deferred = start(&executor, &store, &id).await;
+            assert_eq!(deferred.status, "deferred", "{deferred:?}");
+            // The Codex runtime stays away past the deferral window.
+            let opened = chrono::Utc::now() - chrono::Duration::minutes(11);
+            sqlx::query(
+                "UPDATE routine_runs
+                 SET result_json = jsonb_set(result_json, '{deferred_since}', to_jsonb($2::text)),
+                     next_retry_at = NOW() - INTERVAL '1 second'
+                 WHERE id = $1",
+            )
+            .bind(&deferred.run_id)
+            .bind(opened.to_rfc3339())
+            .execute(&*pool)
+            .await
+            .unwrap();
+
+            let polled = executor.poll_agent_runs(&store, 10, false).await.unwrap();
+            let run = store.list_runs(&id, 1).await.unwrap().pop().unwrap();
+            assert_eq!(run.status, "running", "{polled:?} {:?}", run.error);
+            let result = run.result_json.unwrap();
+            assert_eq!(result["attempt_kind"], "fallback", "{result}");
+            assert_eq!(result["agent_id"], "pb");
+            assert_eq!(result["provider"], "claude");
+            assert_eq!(result["discord_thread_id"], "7313");
+            let moved = ChannelId::new(7313);
+            let admitted = runtime.claude.peek(moved).unwrap().snapshot().await;
+            assert!(admitted.active_user_message_id.is_some());
+            for channel in [7310, 7311, 7313] {
+                assert!(runtime.codex.peek(ChannelId::new(channel)).is_none());
+            }
+            assert!(runtime.claude.peek(ChannelId::new(7311)).is_none());
+            assert_eq!(runtime.reservations.load(Relaxed), 1);
+            assert_eq!(creates.load(Relaxed), 1);
+            assert_eq!(writes.load(Relaxed), 0);
             server.abort();
             pool.close().await;
             db.drop().await;
