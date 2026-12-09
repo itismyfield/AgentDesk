@@ -2650,6 +2650,8 @@ turn-presence/TurnPresenceM1.cfg	TurnPresence	NoProgressIdentityUnknown,NoProgre
 turn-presence/TurnPresenceM2.cfg	TurnPresence	-	PublicationContinues
 turn-presence/TurnPresenceM3.cfg	TurnPresence	NoOldProofAfterObservedBoundary,NoWrongAdmission,NoWrongPublication	-
 turn-presence/TurnPresenceMain.cfg	TurnPresence	NoProgressIdentityUnknown,NoProgressIdentityNotice	EventuallyStableBusy,PublicationContinues
+turn-presence/TurnPresenceOwnedBusyBefore.cfg	TurnPresenceOwnedBusy	-	FrontJoins
+turn-presence/TurnPresenceOwnedBusyFixed.cfg	TurnPresenceOwnedBusy	-	-
 turn-presence/TurnPresenceRestart.cfg	TurnPresence	-	-
 turn-presence/TurnPresenceRetiredBefore.cfg	TurnPresence	RetiredOnlyQuietNotUnknown	NewInputEventuallyStarts
 turn-presence/TurnPresenceRetiredBeforeLiveness.cfg	TurnPresence	-	NewInputEventuallyStarts
