@@ -458,7 +458,7 @@ pub(super) async fn finish_idle_bridge_completion(
     let (channel_id, user_msg_id, current_msg_id) = message_ids;
     let (tmux_session_name, lease, anchor) = turn_context;
     match completion {
-        Ok(Ok(BridgeCompletionSignal::Finalized)) => {
+        Ok(Ok(BridgeCompletionSignal::Finalized | BridgeCompletionSignal::LegacyBodyRetired)) => {
             ensure_tui_direct_bridge_delivery_committed(
                 provider,
                 channel_id,

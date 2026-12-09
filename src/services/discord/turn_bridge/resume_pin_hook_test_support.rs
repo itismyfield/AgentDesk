@@ -150,6 +150,7 @@ pub fn completion_postlude_fixture(
         tmux_handed_off: false,
         bridge_output_owner: None,
         terminal_delivery_committed: false,
+        legacy_body_retired: false,
         terminal_session_reset_required: false,
         transcript_events: Vec::new(),
         accumulated_input_tokens: 0,
