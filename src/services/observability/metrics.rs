@@ -4,7 +4,7 @@
 //! of the existing, heavier `observability` module. The existing module writes
 //! structured events into SQLite/Postgres; this module maintains a pure
 //! in-memory atomic counter table for O(1) hot-path updates and cheap
-//! snapshotting by the `/api/analytics/observability` endpoint.
+//! in-process snapshotting.
 //!
 //! Design goals:
 //! - Hot-path writes must be lock-free (DashMap + AtomicU64).

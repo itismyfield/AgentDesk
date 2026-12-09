@@ -171,7 +171,7 @@ pub(super) fn category_description(category: &str) -> &'static str {
         "api-friction" => {
             "Structured API-friction events, repeated-pattern aggregation, and auto issue creation."
         }
-        "analytics" => "Operational analytics, receipts, machine status, and rate-limit views.",
+        "analytics" => "Operational analytics, receipts, and rate-limit views.",
         "auth" => "Current authentication session state.",
         "auto-queue" => {
             "Auto-queue generation, activation, slot repair, and queue execution control."

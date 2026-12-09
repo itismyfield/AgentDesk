@@ -306,33 +306,3 @@ export async function getCronJobs(): Promise<CronJobGlobal[]> {
   const data = await request<{ jobs: CronJobGlobal[] }>("/api/cron-jobs");
   return data.jobs;
 }
-
-// ── Machine Status ──
-
-export interface MachineStatus {
-  name: string;
-  online: boolean;
-  lastChecked: number;
-}
-
-export async function getMachineStatus(): Promise<MachineStatus[]> {
-  const data = await request<{ machines: MachineStatus[] }>(
-    "/api/machine-status",
-  );
-  return data.machines;
-}
-
-// ── Activity Heatmap ──
-
-export interface HeatmapData {
-  hours: Array<{
-    hour: number;
-    agents: Record<string, number>; // agentId → event count
-  }>;
-  date: string;
-}
-
-export async function getActivityHeatmap(date?: string): Promise<HeatmapData> {
-  const q = date ? `?date=${date}` : "";
-  return request(`/api/activity-heatmap${q}`);
-}

@@ -203,6 +203,7 @@ adk-discord services::discord::inflight::removal::custody_notice_tests::a_row_wi
 adk-discord services::discord::inflight::removal::custody_notice_tests::an_earlier_builds_episode_of_a_turn_shares_its_row_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::inflight::removal::custody_notice_tests::an_episode_is_one_row_whatever_copies_its_root_holds_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::inflight::removal::custody_notice_tests::an_unreadable_or_garbled_marker_is_warned_and_skipped | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+adk-discord services::discord::inflight::removal::custody_notice_tests::custody_retention_requires_old_delivery_and_keeps_unknown_episodes_pg | removed | #8473: expired custody is now archived regardless of delivery state; custody_retention_archives_all_old_delivery_states_pg replaces the superseded keep-unknown assertion.
 adk-discord services::discord::inflight::removal::custody_notice_tests::custody_without_a_tui_direct_turn_enqueues_nothing_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::inflight::removal::custody_notice_tests::earlier_build_turns_sharing_a_start_time_are_two_rows_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::inflight::removal::custody_notice_tests::native_input_only_needs_not_sent_for_an_input_notice_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -1925,7 +1926,11 @@ adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_pres
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_removes_dangling_links_alone_or_with_skill_links | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_removes_deleted_directory_symlinks_windows | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
 adk-runtime services::agent_recovery::tests::opencode_restore_is_always_fresh_packet | removed | #8466 C: The retired OpenCode runtime no longer restores
+adk-runtime services::analytics::dto::tests::response_dtos_serialize_stable_fields | removed | #8711: The test serialized only the response DTOs retired with /api/analytics and /api/machine-status.
 adk-runtime services::analytics::queue_metrics::tests::skills_trend_from_days_counts_days_in_order | removed | #8711: Removed the daily skill usage aggregation.
+adk-runtime services::analytics::session_metrics::tests::parse_machine_config_ignores_entries_without_names | removed | #8711: Removing /api/machine-status retired the parser that filtered unnamed ping targets.
+adk-runtime services::analytics::session_metrics::tests::parse_machine_config_returns_none_for_empty_or_invalid_values | removed | #8711: Removing /api/machine-status retired the parser that triggered the local-host fallback for empty or malformed machine lists.
+adk-runtime services::analytics::session_metrics::tests::parse_machine_config_uses_host_and_falls_back_to_name | removed | #8711: Removing /api/machine-status retired the parser that derived .local ping targets from the configured host or machine name.
 adk-runtime services::claude::c1_teardown_tests::a_cleared_stale_session_is_relaunched_exactly_once | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::claude::c1_teardown_tests::a_failed_fresh_turn_tears_down_only_under_its_clearance | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::claude::capability_probe::tests::an_unknown_launch_folder_or_binary_is_never_guessed_available | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -2234,6 +2239,8 @@ adk-runtime services::mcp_config::atomic_write_tests::qwen_publication_failures_
 adk-runtime services::mcp_config::retirement_tests::retired_gemini_never_creates_settings_or_sync_state | removed | #8466 C: Gemini CLI MCP retirement cleanup was removed
 adk-runtime services::mcp_config::retirement_tests::retired_gemini_removes_only_recorded_servers_and_keeps_antigravity_bytes | removed | #8466 C: Gemini CLI MCP retirement cleanup was removed and Antigravity MCP sync retains its own tests
 adk-runtime services::opencode::* | removed | opencode provider retired (#8466 C): services/opencode (HTTP serve adapter, warm-server pool, SSE reader) was deleted with the provider; old values read as Unsupported
+adk-runtime services::platform::tmux::paste_tests::paste_buffer_raw_args_do_not_request_bracketed_paste | removed | #8709 S0. The raw paste entry point was unused, and its argument builder was called only by this test.
+adk-runtime services::platform::tmux::session_server_tests::parse_sessions_with_server_pid_skips_empty_names_and_defaults_bad_pids | removed | #8709 S0. The macOS session listing by server PID had no production callers. Its dedicated parser was deleted with it.
 adk-runtime services::provider::session_probe::tests::qwen_common_probe_keeps_the_legacy_tmux_alias_only | removed | #8466 C: The Qwen-specific tmux alias probe is retired
 adk-runtime services::provider_auth::tests::env_file_contains_key_requires_non_empty_supported_key | removed | #8466 C: The Qwen credential reader is retired
 adk-runtime services::provider_auth::tests::opencode_auth_store_requires_non_empty_object | removed | opencode provider retired (#8466 C): the OpenCode credential file reader was deleted

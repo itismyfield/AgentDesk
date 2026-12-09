@@ -2499,7 +2499,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`
-- `src/services/platform/tmux.rs`
 - `src/services/routines/agent_executor.rs`
 - `src/services/routines/discord_log.rs`
 - `src/services/session_host/herdr_gate.rs`
