@@ -2,7 +2,10 @@
 
 `enabled=false` in the config is the single off switch: nothing is queued, prepared or sent.
 Secrets flow only as a pipe from `agent-op read` into the credential writer's stdin.
+Deploy, scheduled and HTTP runs share one cell input lock; a holder that died leaves its owner mark,
+and the next holder sends nothing until the instance pool lease is confirmed free.
 """
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -10,15 +13,21 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+import tempfile
 import time
 
-from scripts.dev_instance.files import AGY_CREDENTIAL_NAMES, AGY_PROVIDER_CREDENTIAL_NAMES, InstanceError, safe_absolute
+from scripts.dev_instance import lease as pool_lease
+from scripts.dev_instance.files import (AGY_CREDENTIAL_NAMES, AGY_PROVIDER_CREDENTIAL_NAMES, InstanceError, instance_root,
+                                        safe_absolute)
 from scripts.e2e.continuous import companion, inbox
 from scripts.e2e.continuous.release_host import deploying
 from scripts.e2e.continuous.store import read_json, write_json
 
 KEYS = {"schema_version", "enabled", "state_dir", "worktree", "profile", "admission", "resources",
         "deploy_lock", "credentials"}
+# One file serves the deploy hook and the launchd tick: `runner` holds the E-66 rotation settings.
+OPTIONAL = {"runner"}
 SHA = re.compile(r"[0-9a-f]{40}")
 NO_RESULT_S = 2900
 WALL_TIMEOUT_S, STOP_GRACE_S, LIVE_WAIT_S = 500, 20, 150
@@ -26,7 +35,7 @@ WALL_TIMEOUT_S, STOP_GRACE_S, LIVE_WAIT_S = 500, 20, 150
 
 def load_config(path):
     config = json.loads(Path(path).read_text())
-    if not isinstance(config, dict) or set(config) != KEYS or config["schema_version"] != 1:
+    if not isinstance(config, dict) or not KEYS <= set(config) <= KEYS | OPTIONAL or config["schema_version"] != 1:
         raise InstanceError("agy cell config fields differ from schema 1")
     if type(config["enabled"]) is not bool:
         raise InstanceError("enabled must be an explicit boolean")
@@ -52,34 +61,90 @@ def enqueue(config_path, request_id, head):
     return companion.submit(str(config["state_dir"]), request_id, head)
 
 
-def drain(config, run_request, now=None):
-    """Run only the newest pending request; older ones are superseded, stale ones have no result."""
-    if not config["enabled"]:
-        return {"status": "DISABLED"}
-    state = config["state_dir"]
+class Busy(Exception):
+    pass
+
+
+def pool_idle(config, base=None):
+    """Fail-closed: the recorded instance has no `up` still holding the pool lease; any doubt is not idle."""
+    current = read_json(config["state_dir"] / "instance.json", {})
+    if not current.get("instance_id"):
+        return True
+    try:
+        root = instance_root(base or Path.home() / ".adk/dev/instances", current["instance_id"])
+        pool_lease.acquire(root, current["instance_id"]).close()
+        return True
+    except (InstanceError, OSError):
+        return False
+
+
+@contextmanager
+def input_authority(state, idle):
+    """Hold the cell input lock or raise Busy; yield whether input may start after a dead holder's mark."""
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(state / "drain.lock", "a") as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            return {"status": "DEFERRED_BUSY"}
-        if deploying(config["deploy_lock"]):
-            return {"status": "DEFERRED_DEPLOY"}
-        newest, older, _ = inbox.pending(state)
-        if newest is None:
-            return {"status": "IDLE"}
-        now = time.time() if now is None else now
-        updates = {request: f"SUPERSEDED({newest['request_id']})" for request in older}
-        if now - newest["submitted_at"] > NO_RESULT_S:
-            result = {"status": "FAIL", "reasons": {"request": ["NO_RESULT"]}}
-        else:
-            result = run_request(newest)
-        status = "PASS" if result.get("status") == "PASS" else f"FAIL({result.get('status')})"
-        write_json(state / "results" / f"{newest['request_id']}.json",
-                   {**result, "request_id": newest["request_id"], "head": newest["deploy_sha"],
-                    "verdict": status, "completed_at": now})
-        inbox.record(state, {**updates, newest["request_id"]: status})
-        return {"status": status, "request_id": newest["request_id"], "superseded": sorted(updates)}
+            raise Busy() from None
+        mark = state / "input.owner"
+        if mark.exists() and not idle():
+            yield False
+            return
+        write_json(mark, {"pid": os.getpid(), "since": time.time()})
+        try:
+            yield True
+        finally:
+            mark.unlink(missing_ok=True)
+
+
+def guarded(config, action, idle=None):
+    """Run one input-sending action only while the cell is on, no deploy holds its lock and this process holds input."""
+    if not config["enabled"]:
+        return {"status": "DISABLED", "transmissions": 0}
+    if deploying(config["deploy_lock"]):
+        return {"status": "DEFERRED_DEPLOY", "transmissions": 0}
+    try:
+        with input_authority(config["state_dir"], lambda: (idle or pool_idle)(config)) as free:
+            return action() if free else {"status": "DEFERRED_BUSY", "reason": "CELL_NOT_IDLE", "transmissions": 0}
+    except Busy:
+        return {"status": "DEFERRED_BUSY", "transmissions": 0}
+
+
+def drain(config, run_request, now=None, idle=None):
+    """Run only the newest pending request; older ones are superseded, stale ones have no result."""
+    if not config["enabled"]:
+        return {"status": "DISABLED"}
+    try:
+        with input_authority(config["state_dir"], lambda: (idle or pool_idle)(config)) as free:
+            return _drain(config, run_request, now, free)
+    except Busy:
+        return {"status": "DEFERRED_BUSY"}
+
+
+def _drain(config, run_request, now, free):
+    state = config["state_dir"]
+    if deploying(config["deploy_lock"]):
+        return {"status": "DEFERRED_DEPLOY"}
+    newest, older, _ = inbox.pending(state)
+    if newest is None:
+        return {"status": "IDLE"}
+    now = time.time() if now is None else now
+    updates = {request: f"SUPERSEDED({newest['request_id']})" for request in older}
+    # An expired request closes without input even while a dead holder's instance is not confirmed idle.
+    if now - newest["submitted_at"] > NO_RESULT_S:
+        result = {"status": "FAIL", "reasons": {"request": ["NO_RESULT"]}, "transmissions": 0}
+    elif not free:
+        return {"status": "DEFERRED_NOT_IDLE", "request_id": newest["request_id"], "transmissions": 0}
+    else:
+        result = run_request(newest)
+    status = "PASS" if result.get("status") == "PASS" else f"FAIL({result.get('status')})"
+    write_json(state / "results" / f"{newest['request_id']}.json",
+               {**result, "request_id": newest["request_id"], "head": newest["deploy_sha"],
+                "verdict": status, "completed_at": now})
+    inbox.record(state, {**updates, newest["request_id"]: status})
+    return {"status": status, "request_id": newest["request_id"], "superseded": sorted(updates),
+            "transmissions": result.get("transmissions")}
 
 
 def _execute(argv, timeout, env=None, cwd=None):
@@ -116,7 +181,9 @@ def ensure(config, head, *, execute=_execute, pipe=_pipe):
     worktree, state = config["worktree"], config["state_dir"]
     script, env = worktree / "scripts/dev-instance.sh", instance_env(config)
     # References only, never values: a changed reference set needs a freshly written instance.
-    references = hashlib.sha256(json.dumps(config["credentials"], sort_keys=True).encode()).hexdigest()
+    # The profile file decides agy-headless vs agy-acp, so a changed profile also needs a new instance.
+    profile = hashlib.sha256(config["profile"].read_bytes()).hexdigest()
+    references = hashlib.sha256(json.dumps([config["credentials"], profile], sort_keys=True).encode()).hexdigest()
     current = read_json(state / "instance.json", {})
     if current.get("head") == head and current.get("credentials") == references:
         return current["instance_id"]
@@ -133,38 +200,68 @@ def ensure(config, head, *, execute=_execute, pipe=_pipe):
              [script, "credential", "--instance", instance_id, "--name", name], env)
     if json.loads(execute([script, "validate", "--instance", instance_id], 60, env=env))["status"] != "DECLARATION_VALID":
         raise InstanceError("prepared agy instance did not validate")
-    write_json(state / "instance.json", {"head": head, "instance_id": instance_id, "credentials": references})
+    stale = [item for item in current.get("stale_instances", []) if item.get("instance_id") != instance_id]
+    record = {"head": head, "instance_id": instance_id, "credentials": references}
+    write_json(state / "instance.json", {**record, **({"stale_instances": stale} if stale else {})})
     previous = current.get("instance_id")
     if previous and previous != instance_id:
         try:
             execute([script, "down", "--instance", previous], 120, env=env)
-        except (InstanceError, subprocess.SubprocessError):
-            pass  # The old root stays for manual `down`; it cannot start without its own admission.
+        except (InstanceError, subprocess.SubprocessError) as error:
+            # The old root stays for a manual `down` (it cannot start without its own admission); keep it visible.
+            stale.append({"instance_id": previous, "reason": f"{type(error).__name__}: {error}"[:200]})
+            print(f"agy cell: down of previous instance {previous} failed; left for manual cleanup", file=sys.stderr)
+            write_json(state / "instance.json", {**record, "stale_instances": stale})
     return instance_id
 
 
+def _started(run, previous):
+    return (run.get("verified") is True and run.get("live_ready") is True and type(run.get("pid")) is int
+            and isinstance(run.get("nonce"), str) and run["nonce"] != previous)
+
+
+def up_status(output):
+    """The status of the last JSON line `up` printed, or None."""
+    output.seek(0)
+    for line in reversed(output.read().decode(errors="replace").splitlines()):
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        return value.get("status") if isinstance(value, dict) else None
+    return None
+
+
 def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clock=time.monotonic, sleep=time.sleep):
-    """Run `up` with the admission frame on stdin, wait for its verified run, then stop it."""
+    """Run `up` with the admission frame on stdin, wait for its verified run, then stop it.
+
+    An `up` that exits first reports why on stdout; a busy instance pool stays a zero-input DEFERRED_BUSY.
+    A record left by an earlier run (another nonce, or no longer live) never counts as this run's start.
+    """
     worktree = config["worktree"]
     binary = worktree / "target/debug/agentdesk"
     digest = hashlib.sha256(binary.read_bytes()).hexdigest()
     frame = json.dumps(json.loads(config["admission"].read_text()), separators=(",", ":")) + "\n"
     record = Path.home() / ".adk/dev/instances" / instance_id / "runtime/instance-run.json"
+    previous = read_json(record, {}).get("nonce")
     child = popen([str(worktree / "scripts/dev-instance.sh"), "up", "--instance", instance_id, "--head", head,
                    "--binary-sha256", digest, "--wall-timeout", str(WALL_TIMEOUT_S), "--stop-grace", str(STOP_GRACE_S),
                    "--resources", str(config["resources"])],
-                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                  stdin=subprocess.PIPE, stdout=(output := tempfile.TemporaryFile()), stderr=subprocess.DEVNULL,
                   env=instance_env(config), text=True)
     try:
         child.stdin.write(frame)
         child.stdin.flush()
         deadline = clock() + LIVE_WAIT_S
-        while read_json(record, {}).get("verified") is not True:
+        while not _started(read_json(record, {}), previous):
+            if child.poll() is not None and up_status(output) == "DEFERRED_BUSY":
+                return {"status": "DEFERRED_BUSY", "transmissions": 0}
             if child.poll() is not None or clock() >= deadline:
                 return {"status": "FAIL", "reasons": {"instance": ["not_live_before_deadline"]}, "transmissions": 0}
             sleep(1)
         return scenario(instance_id)
     finally:
+        output.close()
         if child.poll() is None:
             child.terminate()
             try:
