@@ -252,7 +252,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs": {"replace_message_with_outcome": 2},
     "turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs": {"TurnGateway::send_message": 1},
     "turn_bridge/terminal_outcome_delivery/recovery_retry.rs": {".edit_message": 1},
-    "turn_bridge/two_message_panel.rs": {".send_message": 2},
+    "turn_bridge/two_message_panel.rs": {".send_message": 1},
     "turn_presence/supervisor.rs": {".say": 1},
 }
 # file (relative to PRIMITIVE_ROOT): (census rows, target[, gate file]).
