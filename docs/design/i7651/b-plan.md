@@ -30,7 +30,7 @@
 | D18 | 지움 | `src/services/discord/recovery_engine/restore_inflight.rs:2097–2439`, `src/services/discord/recovery_engine/legacy_restart_replay.rs` (removed), `src/services/discord/recovery_engine/tmux_probe.rs` (removed) | 구형 reader→`spawn_turn_bridge`→generic auto-retry의 TUI legacy 재생, 이를 위한 분기/호출. #8295 소유 replay 판단/PG 관측은 S15. |
 | D19 | 지움 | `src/services/discord/recovery_engine/completion_delivery.rs:301–341,441–530`, `src/services/discord/recovery_engine/terminal_text_idempotency.rs:530–663`, `src/services/discord/recovery_paths/controller_cutover.rs:198–209` | W30/W31/W32 legacy 본문 replacement, dedupe 호출, long fallback. O 증거·비본문 호출은 S13. |
 | D20 | 지움 | `src/services/discord/health/recovery.rs:425–453,615–675`, `src/services/discord/recovery_engine/idle_captured_response.rs:36–109,349–385` | W33 stale-leak·idle captured response의 legacy 본문 send만. detection·terminal receipt·row clean은 S10/S13. |
-| D21 | 지움 | `src/services/discord/tmux_restart_handoff.rs:277–331` | W34 restart report에 legacy partial body를 붙이는 분기. 명시 handoff 및 비본문 표식은 S16. |
+| D21 | 지움 | `src/services/discord/tmux_restart_handoff.rs:282`, `src/services/discord/tmux_restart_handoff.rs:576` | Claude·Codex의 W34 partial 추출·게시. agy의 W34 본문은 A06, 비본문 표식은 S16. |
 | D22 | 지움 | `src/services/discord/health/relay_auto_heal/producer_resume_pass.rs:34–48,46–82`, `src/services/discord/health/relay_auto_heal.rs:366–480,565–708` | 읽지 못한 Claude/Codex TUI 본문을 위해 watcher를 다시 붙이는 probe 재부착 분기만. `LegacyTmuxWrapper` 턴의 재부착과 기존 watcher nudge는 남긴다. 호출 loop의 sweep와 정산은 S02/S09. |
 | S01 | 남겨 둠(tui_o 공용) | `src/services/discord/tui_prompt_relay.rs:308–321`, `src/services/discord/tui_prompt_relay/source_tick.rs:27–49,57–103,120–184`, `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:8–50` | source discovery, native binding, rotation과 Claude/Codex `row_end_pass`의 cadence. body 루프를 지워도 tick을 지우지 않는다. |
 | S02 | 남겨 둠(tui_o 공용) | `src/services/discord/runtime_bootstrap/framework_setup.rs:166`, `src/services/discord/health/recovery/stall_watchdog_task.rs:3–23`, `src/services/discord/health/recovery/watchdog_pass.rs:188–206,707–709`, `src/services/discord/health/relay_auto_heal/producer_resume_pass.rs:4–84` | watchdog 실행과 `sweep_leaked_inflight_rows` 도달, #7676 C2의 현행 주기·순서. |
@@ -149,6 +149,37 @@
 | 확인 없이 대기 원본 폐기 (`I7651RestartDropInput`) | GREEN | GREEN | **RED** | **RED** | GREEN | 검사 안 함 |
 
 TLC 1.7.4, 9 cfg의 기대 일치를 `scripts/ci/statecharts_tlc.py`로 확인한다. 종료를 위한 native idle, 공유 회수, 큐 drive와 원격 확인 시도(`Resolve` 또는 `GiveUp`)가 공정하게 수행되는 범위의 검사다. 모델의 `Resolve`는 확정 효과/미수락을 아는 포트다. Discord history가 언제 완전해지는지, 실제 capture가 모든 중단을 증명하는지, PG·파일 오류 후 복구를 TLC가 대신 검증하지 않는다. Rust 구현의 관련 실측과 삭제 조각의 gate는 DoD 3–5에서 확인한다.
+
+### D21 watcher 종료 전이
+
+TLC 1.7.4에서 `I7651RestartAfter.cfg`와 그 사본의 `Mut = "beforeD21"`를 비교했다. 수정 전에는 O 미소유 Claude·Codex가 표식과 partial을 함께 보내 `ClaudeCodexNoWatcherPartial`만 깨진다. 수정 후에는 표식만 같은 메시지에 편집하고, 결과 불명은 같은 대상을 편집했거나 전송 효과가 없었던 것으로 남긴다. agy가 보낸 partial은 별도로 센다. 전후 모두 `NoticeAtMostOnce`, `NoInputLoss`, `NextInputEventuallyProcessed`, `CBDeliverOnce`가 성립한다. 대기열은 동일 원본 하나로 추상화했다. `NoticeAtMostOnce`는 보이는 안내 수를 세므로 동일 대상에 대한 PATCH 재시도 횟수와 구별한다.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Interrupted
+    Interrupted --> Marker: Claude 또는 Codex의 기존 메시지 편집
+    Interrupted --> WithPartial: agy의 W34 본문 복구
+    Interrupted --> Unknown: Discord 편집 결과 불명
+    Interrupted --> NextInput: 대기 원본 보존·회수 및 큐 실행
+```
+
+| 전이 | 코드 좌표 |
+|---|---|
+| `RecoverNotice` | watcher의 대상 확인 및 편집 `src/services/discord/tmux_restart_handoff.rs:116`, `src/services/discord/tmux_restart_handoff.rs:278`, `src/services/discord/tmux_restart_handoff.rs:326`. 남은 continuation 회수 뒤 표식 편집, 편집이 404 Unknown Message로 거절되면 같은 채널에 표식 1회 새 게시 `src/services/discord/formatting/restart_marker.rs:18`. agy partial 추출·교체 `src/services/discord/tmux_restart_handoff.rs:576`, `src/services/discord/tmux_restart_handoff.rs:294`. 부팅 intent `src/services/discord/recovery_engine/herdr_row_end.rs:262`. |
+| `Prepare`, `Create`, `MissBeforeCreate` | 부팅 writer의 durable prepare와 POST 시도 `src/services/tui_o/writer/restart_notice.rs:61`, `src/services/tui_o/writer/deliver.rs:499`. |
+| `Resolve`, `GiveUp` | 부팅 writer의 pending 확인과 확정·불명 종결 `src/services/tui_o/writer/deliver.rs:691`, `src/services/tui_o/writer/restart_notice.rs:46`. |
+| `Queue` | 같은 episode의 row와 mailbox 정산, wake `src/services/discord/tmux_restart_handoff.rs:432`, `src/services/discord/tmux_restart_handoff.rs:471`, `src/services/discord/tmux_restart_handoff.rs:538`. 공용 회수와 다음 원본 처리 `src/services/discord/relay_recovery_leaked_row_sweep.rs:71`, `src/services/discord/queue_io/input_owner/drive.rs:443`. |
+| `Reboot` | 대기 원본 복원 `src/services/discord/runtime_bootstrap/queued_recovery.rs:87`, durable 부팅 안내 확인 `src/services/tui_o/writer/restart_notice.rs:93`. |
+| `DropInput` | 대기 원본을 보존하는 `src/services/discord/runtime_bootstrap/queued_recovery.rs:87`의 반례 전이. |
+| `ProbeTick`, `NudgeExisting`, `NudgeUnavailable`, `SettleProbe` | D22 probe 진입 `src/services/discord/health/relay_auto_heal/producer_resume_pass.rs:75`. 기존 watcher nudge와 재부착 판정 `src/services/discord/health/relay_auto_heal.rs:117`, `src/services/discord/health/relay_auto_heal.rs:136`. |
+
+| W34 운영 진입점 | 합류 |
+|---|---|
+| watcher 메인 루프의 세션 종료 `src/services/discord/tmux_watcher.rs:2454` | `src/services/discord/watchers/lifecycle/liveness.rs:207` |
+| 출력 poll의 종료 `src/services/discord/tmux_watcher/loop_poll_prologue.rs:322` | 같은 watcher 종료 통지 |
+| 생존 poll의 종료 `src/services/discord/tmux_watcher/loop_poll_prologue.rs:597` | 같은 watcher 종료 통지 |
+| 결과 없이 빠져나갈 때 감지한 종료 `src/services/discord/tmux_watcher/no_result_exits.rs:574` | 같은 watcher 종료 통지 |
+| 공용 종료 통지 이후 `src/services/discord/tmux_restart_handoff.rs:500` | 행이 있으면 `src/services/discord/tmux_restart_handoff.rs:588`에서 편집 진입. 행이 없고 mailbox가 유휴면 기존 대기열 wake. |
 
 ### W35 확정 완료 행
 
