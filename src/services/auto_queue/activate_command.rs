@@ -218,26 +218,6 @@ pub async fn activate_with_deps_pg(
             continue;
         }
 
-        // #3594 (T3): defer impl creation while a scope-assessment is in flight.
-        // scope-assessment is a side-path excluded from has_active_dispatch()
-        // (#3605), so without this guard activate would fall through and create an
-        // implementation dispatch BEFORE the depth (direct/plan_only/full) is
-        // known — bypassing the depth gate entirely. Leaving the entry `pending`
-        // lets the next activate tick resume it once the policy layer completes
-        // scope-assessment (status → "completed") and creates the depth-gated
-        // dispatch. Strictly `"pending"`-only (absent ≠ pending), so cards that
-        // never ran scope-assessment are unaffected — the core no-regression
-        // invariant.
-        if initial_state.scope_assessment_pending() {
-            crate::auto_queue_log!(
-                info,
-                "activate_defer_scope_assessment_pending_pg_3594",
-                entry_log_ctx.clone(),
-                "[auto-queue] deferring entry {entry_id} for card {card_id}: scope-assessment pending — entry stays pending",
-            );
-            continue;
-        }
-
         if effective.is_terminal(&initial_state.status) || initial_state.status == "done" {
             if let Err(error) = transactions::update_entry_status_on_pg(
                 pool,
@@ -538,38 +518,6 @@ pub async fn activate_with_deps_pg(
             );
         }
 
-        // #3594 (T3, codex R2 Finding 1): pick the dispatch_type DEPTH-AWARELY.
-        // A "late" entry — generated AFTER scope-assessment completed, so it was
-        // never claimed by the JS scope-completion resume NOR its by-card
-        // fallback — reaches here `pending` with the scope-pending gate already
-        // released. Creating a plain `"implementation"` would bypass the depth
-        // gate (plan / plan-review). `activate_next_dispatch_type` mirrors the JS
-        // `_resolveScopeFlow`: full/plan_only → `"plan"` (unless a plan already
-        // completed), direct/absent/plan-done → `"implementation"`. The plan we
-        // create here carries the entry, so when it completes the JS
-        // plan-completion arm fans out to plan-review (full) / impl (plan_only)
-        // exactly as on the normal path. Idempotency: `create_*_dispatch_for_entry_pg`
-        // short-circuits to any existing live dispatch of the SAME type, so a
-        // concurrent JS-created plan is never duplicated; the completed-plan
-        // guard stops re-creating a plan after one finished.
-        let next_dispatch_type = initial_state.activate_next_dispatch_type();
-        if next_dispatch_type == "plan" {
-            // Carry the resolved depth on the plan dispatch context so the JS
-            // plan-completion arm branches (plan_only→impl, full→plan-review)
-            // WITHOUT re-reading card metadata — matching the JS
-            // `_createPlanDispatch` `{ scope_depth }` contract. Defaults to "full"
-            // only if the depth somehow read empty (impossible once
-            // scope_depth is present, but fail-safe to the most cautious flow).
-            let depth = initial_state.scope_depth.as_deref().unwrap_or("full");
-            dispatch_extra_fields.push(("scope_depth", json!(depth)));
-            crate::auto_queue_log!(
-                info,
-                "activate_late_entry_depth_gated_plan_pg_3594",
-                entry_log_ctx.clone().maybe_slot_index(slot_index),
-                "[auto-queue] late entry {entry_id} for card {card_id}: scope_depth={depth} → creating depth-gated `plan` dispatch (not plain implementation)",
-            );
-        }
-
         let dispatch_context = build_auto_queue_dispatch_context(
             &entry_id,
             *group,
@@ -581,7 +529,7 @@ pub async fn activate_with_deps_pg(
             pool,
             &card_id,
             &agent_id,
-            next_dispatch_type,
+            "implementation",
             &initial_state.title,
             &dispatch_context,
             ActivateDispatchEntryAttachment::new(

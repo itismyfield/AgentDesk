@@ -1,30 +1,17 @@
-//! Claude context windows for launch settings and AgentDesk auto compaction.
-//!
-//! New TUI launches use a model-independent absolute provider setting.
-//! AgentDesk records a launch marker for every Claude pane it starts. The
-//! auto-compact trigger uses that marker to tell a managed pane (whose launch
-//! this process controlled) apart from an unmanaged one. Immutable headless
-//! launches resolve windows from Claude's native model table. Completion reads
-//! are synchronous and local, so the watcher path never performs I/O.
+//! Claude's explicit launch window and the conservative AgentDesk TUI trigger bound.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::process::Command;
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
 
 pub(crate) const DEFAULT_CONTEXT_COMPACT_LOWER_BOUND_TOKENS: u64 = 300_000;
 const COMPACT_SAFETY_RESERVE_TOKENS: u64 = 64_000;
-const NATIVE_STANDARD_CONTEXT_WINDOW_TOKENS: u64 = 200_000;
-const ONE_MILLION_CONTEXT_WINDOW_TOKENS: u64 = 1_000_000;
 const CLAUDE_AUTO_COMPACT_MIN_TOKENS: u64 = 100_000;
 pub(crate) const CLAUDE_AUTO_COMPACT_MAX_TOKENS: u64 = 1_000_000;
-const LAUNCH_PROVENANCE_TTL: Duration = Duration::from_secs(4 * 60 * 60);
-const MAX_LAUNCH_PROVENANCE: usize = 512;
 pub(crate) const CLAUDE_AUTO_COMPACT_WINDOW_ENV: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 
-/// tmux session name -> the instant this process launched that Claude pane.
-static LAUNCH_PROVENANCE: LazyLock<Mutex<HashMap<String, Instant>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Managed TUI launches, cleared with their runtime binding.
+static LAUNCH_PROVENANCE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 
 mod threshold {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,19 +27,14 @@ pub(crate) use threshold::CompactThreshold;
 #[cfg(any(test, feature = "test-support"))]
 pub use threshold::CompactThreshold;
 
-/// Mark this tmux session as an AgentDesk-launched Claude pane before it can
-/// receive its first prompt. A same-name relaunch overwrites the old entry.
 pub(crate) fn register_launch_provenance(tmux_session_name: &str) {
-    let tmux_session_name = tmux_session_name.trim();
-    if tmux_session_name.is_empty() {
-        return;
+    let name = tmux_session_name.trim();
+    if !name.is_empty() {
+        LAUNCH_PROVENANCE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(name.to_owned());
     }
-    let mut entries = LAUNCH_PROVENANCE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    purge_launch_provenance(&mut entries);
-    entries.insert(tmux_session_name.to_string(), Instant::now());
-    trim_oldest_launch_provenance(&mut entries);
 }
 
 pub(crate) fn clear_launch_provenance_for_tmux(tmux_session_name: &str) {
@@ -76,7 +58,7 @@ pub fn context_window_for_turn(
     current_model: Option<&str>,
 ) -> Option<u64> {
     has_launch_provenance(tmux_session_name).then_some(())?;
-    current_model.and_then(preserve_model_selector)?;
+    current_model.filter(|model| !model.trim().is_empty())?;
     Some(CLAUDE_AUTO_COMPACT_MAX_TOKENS)
 }
 
@@ -113,53 +95,11 @@ pub(crate) fn compact_threshold(
     })
 }
 
-/// Absolute Claude Code launch knob for immutable headless/process launches.
-/// Unlike an interactive TUI completion, the launch argv is authoritative for
-/// this process and may retain an explicit `[1m]` selector.
-pub(crate) fn launch_auto_compact_window(
-    launch_model: Option<&str>,
-    compact_percent: u64,
-    lower_bound_tokens: u64,
-) -> Option<u64> {
-    if compact_percent == 0 {
-        return None;
-    }
-    let launch_model = launch_model.and_then(preserve_model_selector)?;
-    let window = immutable_launch_context_window(&launch_model)?;
-    let threshold = compact_threshold(window, compact_percent, lower_bound_tokens)?;
-    (CLAUDE_AUTO_COMPACT_MIN_TOKENS..=CLAUDE_AUTO_COMPACT_MAX_TOKENS)
-        .contains(&threshold.effective_tokens)
-        .then_some(threshold.effective_tokens)
-}
-
-/// Extract the effective Claude model selector from a launch argv.
-pub(crate) fn claude_model_from_args(args: &[String]) -> Option<&str> {
-    args.windows(2)
-        .find(|pair| pair[0] == "--model")
-        .map(|pair| pair[1].as_str())
-}
-
-/// Record the launch marker before deriving Claude Code's optional absolute
-/// auto-compact setting for this process launch.
-pub(crate) fn launch_auto_compact_window_for_session(
-    launch_key: &str,
-    model: Option<&str>,
-    compact_percent: Option<u64>,
-    compact_lower_bound_tokens: u64,
-) -> Option<u64> {
-    register_launch_provenance(launch_key);
-    compact_percent
-        .and_then(|percent| launch_auto_compact_window(model, percent, compact_lower_bound_tokens))
-}
-
-/// Resolve the absolute setting for a new TUI launch without model inference.
-///
-/// `None` means the operator configured nothing. #5935: that case must not
-/// export an absolute window at all. The inherited value is still scrubbed by
-/// [`append_auto_compact_window_shell_env`], so the launch starts from Claude
-/// Code's own resolution and in-session `/autocompact` stays usable. Only an
-/// explicitly configured value is clamped and exported.
-pub(crate) fn tui_launch_auto_compact_window_from_setting(configured: Option<u64>) -> Option<u64> {
+/// Resolve the operator's absolute window, leaving an unset value to Claude Code.
+pub(crate) fn configured_launch_auto_compact_window() -> Option<u64> {
+    let configured = crate::config::runtime_config()
+        .runtime
+        .context_compact_window_claude;
     configured.map(|window| {
         window.clamp(
             CLAUDE_AUTO_COMPACT_MIN_TOKENS,
@@ -191,112 +131,11 @@ pub(crate) fn apply_auto_compact_window_to_command(command: &mut Command, window
     }
 }
 
-pub(crate) fn normalize_model_selector(model: &str) -> Option<String> {
-    let model = model.trim();
-    let model = model.strip_suffix("[1m]").unwrap_or(model).trim_end();
-    (!model.is_empty()).then(|| model.to_string())
-}
-
-fn preserve_model_selector(model: &str) -> Option<String> {
-    let model = model.trim();
-    (!model.is_empty()).then(|| model.to_string())
-}
-
-fn is_one_m_model_selector(model: &str) -> bool {
-    model
-        .trim()
-        .strip_suffix("[1m]")
-        .is_some_and(|base| !base.trim().is_empty())
-}
-
-/// Resolve a launch-time model whose argv cannot change underneath this process.
-/// A launch resolves against Claude's exact native selector table; unknown
-/// selectors remain ambiguous and therefore disable the absolute launch knob.
-fn immutable_launch_context_window(launch_model: &str) -> Option<u64> {
-    native_context_window(Some(launch_model))
-}
-
-/// Classify only exact native selectors known to Claude Code. This deliberately
-/// has no prefix/family fallback: an unrecognized future id must take the
-/// conservative unknown policy instead of inheriting a stale mapping.
-fn native_model_family(model: &str) -> Option<&'static str> {
-    let model = normalize_model_selector(model)?;
-    match model.as_str() {
-        "sonnet"
-        | "claude-sonnet-5"
-        | "claude-sonnet-4-6"
-        | "claude-sonnet-4-5"
-        | "claude-sonnet-4-5-20250929"
-        | "claude-sonnet-4"
-        | "claude-sonnet-4-20250514"
-        | "claude-3-7-sonnet"
-        | "claude-3-7-sonnet-20250219"
-        | "claude-3-5-sonnet"
-        | "claude-3-5-sonnet-20241022" => Some("sonnet"),
-        "opus"
-        | "claude-opus-4-8"
-        | "claude-opus-4-7"
-        | "claude-opus-4-6"
-        | "claude-opus-4-5"
-        | "claude-opus-4-5-20251101"
-        | "claude-opus-4-1"
-        | "claude-opus-4-1-20250805"
-        | "claude-opus-4"
-        | "claude-opus-4-20250514" => Some("opus"),
-        "haiku"
-        | "claude-haiku-4-5"
-        | "claude-haiku-4-5-20251001"
-        | "claude-3-5-haiku"
-        | "claude-3-5-haiku-20241022" => Some("haiku"),
-        // Opus Plan launches an Opus planning shell but its execution model is
-        // Sonnet; classify it accordingly for transcript model reconciliation.
-        "opusplan" => Some("sonnet"),
-        _ => None,
-    }
-}
-
-fn native_context_window(model: Option<&str>) -> Option<u64> {
-    let model = model?.trim();
-    // Validate the stripped base against the exact native table first. The
-    // `[1m]` picker suffix changes a known family window; it cannot turn an
-    // arbitrary future/typo selector into a supported native model.
-    native_model_family(model)?;
-    // This suffix is emitted by Claude Code's model picker and means the
-    // selected model has explicitly opted into the 1M context beta. It must
-    // be checked before `normalize_model_selector` erases the suffix.
-    if is_one_m_model_selector(model) {
-        return Some(ONE_MILLION_CONTEXT_WINDOW_TOKENS);
-    }
-    Some(NATIVE_STANDARD_CONTEXT_WINDOW_TOKENS)
-}
-
 fn has_launch_provenance(tmux_session_name: &str) -> bool {
-    let tmux_session_name = tmux_session_name.trim();
-    if tmux_session_name.is_empty() {
-        return false;
-    }
-    let mut entries = LAUNCH_PROVENANCE
+    LAUNCH_PROVENANCE
         .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    purge_launch_provenance(&mut entries);
-    entries.contains_key(tmux_session_name)
-}
-
-fn purge_launch_provenance(entries: &mut HashMap<String, Instant>) {
-    entries.retain(|_, recorded_at| recorded_at.elapsed() <= LAUNCH_PROVENANCE_TTL);
-}
-
-fn trim_oldest_launch_provenance(entries: &mut HashMap<String, Instant>) {
-    while entries.len() > MAX_LAUNCH_PROVENANCE {
-        let Some(key) = entries
-            .iter()
-            .min_by_key(|(_, recorded_at)| **recorded_at)
-            .map(|(key, _)| key.clone())
-        else {
-            return;
-        };
-        entries.remove(&key);
-    }
+        .unwrap_or_else(|error| error.into_inner())
+        .contains(tmux_session_name.trim())
 }
 
 #[cfg(test)]
@@ -372,41 +211,6 @@ mod tests {
     }
 
     #[test]
-    fn native_table_handles_exact_aliases_versions_and_one_million_suffixes() {
-        for model in [
-            "sonnet",
-            "opus",
-            "haiku",
-            "opusplan",
-            "claude-sonnet-4-6",
-            "claude-sonnet-4-5-20250929",
-            "claude-opus-4-8",
-            "claude-opus-4-5-20251101",
-            "claude-haiku-4-5-20251001",
-        ] {
-            assert_eq!(
-                native_context_window(Some(model)),
-                Some(NATIVE_STANDARD_CONTEXT_WINDOW_TOKENS),
-                "model {model}"
-            );
-        }
-        for model in ["sonnet[1m]", "opus[1m]", "claude-sonnet-4-6[1m]"] {
-            assert_eq!(
-                native_context_window(Some(model)),
-                Some(ONE_MILLION_CONTEXT_WINDOW_TOKENS),
-                "model {model}"
-            );
-        }
-        for model in ["future-model", "future-model[1m]", "claude-sonnet-typo[1m]"] {
-            assert_eq!(
-                native_context_window(Some(model)),
-                None,
-                "an unknown base must not gain native 1M support through its suffix"
-            );
-        }
-    }
-
-    #[test]
     fn live_scrub_tui_uses_launch_bound_fallback_only_with_a_model() {
         let _guard = state_test_guard();
         register_launch_provenance("tmux-native");
@@ -424,38 +228,19 @@ mod tests {
     }
 
     #[test]
-    fn immutable_launch_uses_its_exact_selector_and_disables_unknown_native_models() {
+    fn active_launch_provenance_survives_pane_churn_until_binding_cleanup() {
+        let _guard = state_test_guard();
+        let name = "long-lived-claude";
+        register_launch_provenance(name);
+        for i in 0..513 {
+            register_launch_provenance(&format!("other-claude-{i}"));
+        }
         assert_eq!(
-            immutable_launch_context_window("sonnet"),
-            Some(NATIVE_STANDARD_CONTEXT_WINDOW_TOKENS)
+            context_window_for_turn(name, Some("sonnet")),
+            Some(CLAUDE_AUTO_COMPACT_MAX_TOKENS)
         );
-        assert_eq!(
-            immutable_launch_context_window("sonnet[1m]"),
-            Some(1_000_000),
-            "the immutable argv preserves an explicit [1m] selector"
-        );
-        assert_eq!(
-            immutable_launch_context_window("future-model"),
-            None,
-            "an unknown native selector must not invent a conservative launch window"
-        );
-        assert_eq!(
-            immutable_launch_context_window("future-model[1m]"),
-            None,
-            "an unknown native selector must not gain a 1M launch window through its suffix"
-        );
-    }
-
-    #[test]
-    fn launch_zero_percent_disables_before_any_context_resolution() {
-        assert_eq!(
-            launch_auto_compact_window(
-                Some("sonnet"),
-                0,
-                DEFAULT_CONTEXT_COMPACT_LOWER_BOUND_TOKENS
-            ),
-            None
-        );
+        crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(name);
+        assert_eq!(context_window_for_turn(name, Some("sonnet")), None);
     }
 
     #[test]

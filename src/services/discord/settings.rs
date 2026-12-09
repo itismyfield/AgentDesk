@@ -34,6 +34,7 @@ pub use content::{
     render_peer_agent_guidance,
 };
 pub(in crate::services::discord) use content::{
+    load_review_tuning_guidance_with_status, load_role_prompt_with_status,
     load_shared_prompt_with_bindings, read_profile_prompt,
 };
 pub use memory::memory_settings_for_binding;
