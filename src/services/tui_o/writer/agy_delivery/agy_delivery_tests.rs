@@ -363,3 +363,42 @@ async fn restart_confirms_first_synthetic_turn_piece_in_busy_discord_history() {
     finish(&mut replay, &wire, &effects).await;
     assert_eq!(wire.calls.load(Ordering::Relaxed), plan.body.len() + 1);
 }
+
+#[tokio::test]
+async fn exact_receipt_survives_more_than_1000_later_messages() {
+    let mut fixture = Fixture::new();
+    fixture.key.id = id(1 << 63);
+    fixture.lease.key = fixture.key;
+    let plan = fixture.plan("short answer");
+    let wire = Wire::default();
+    wire.append_unrelated(fixture.key.destination.get(), 1);
+    let effects = Effects::default();
+    let mut store = fixture.open_store();
+    let mut replay = Replay::open(
+        &mut store,
+        &fixture.gate,
+        fixture.epoch(),
+        fixture.lease,
+        &plan,
+    )
+    .unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    *wire.next.lock().unwrap() = Some(Post::Unknown);
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(_)
+    ));
+    drop(replay);
+
+    let posted = wire.messages.lock().unwrap().last().unwrap().id;
+    wire.append_unrelated(fixture.key.destination.get(), 1001);
+    drop(store);
+    let mut store = fixture.open_store();
+    let mut replay = Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &plan).unwrap();
+    finish(&mut replay, &wire, &effects).await;
+    assert_eq!(replay.journal.state().receipts[0].message, posted);
+    assert_eq!(wire.calls.load(Ordering::Relaxed), plan.body.len() + 1);
+}
