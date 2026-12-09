@@ -559,27 +559,59 @@ mod tests {
         assert_eq!(settled(&path), Some(b));
     }
 
-    /// After a settled stop a pane that cannot be read, absent or unparsable, holds no input: no
-    /// Backspace reaches it and the next input goes in.
+    /// After a settled stop a pane with no composer box to read (absent, garbled, or only leftover
+    /// confirm text) holds no input, live or on a held input's recheck; a read person's draft under
+    /// a stash marker stays held with no key sent.
     #[test]
     fn an_unread_pane_after_a_settled_stop_never_holds_the_next_input() {
-        let garbled = serde_json::json!({"type":"pane_read", "read":{"pane_id":PANE,
-            "source":"recent_unwrapped", "text":"unparseable pane without prompt or border",
-            "revision":1, "truncated":false}});
-        for (case, pane) in [
-            ("none", serde_json::json!({"type":"ok"})),
-            ("garbled", garbled),
-        ] {
-            assert_eq!(
-                after_settled_stop(case, pane),
-                (InputRun::Applied, 2),
-                "{case}"
-            );
+        use crate::services::claude_tui::busy_inject::Screen;
+        let read = |text: &str| {
+            serde_json::json!({"type":"pane_read", "read":{"pane_id":PANE,
+                "source":"recent_unwrapped", "text":text, "revision":1, "truncated":false}})
+        };
+        let border = "─".repeat(52);
+        let stashed = format!(
+            "\n\n{border}\n❯ 사람 초안 B\n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  › stashed (ctrl+s to restore)"
+        );
+        let cases = [
+            ("none", serde_json::json!({"type":"ok"}), true),
+            (
+                "garbled",
+                read("unparseable pane without prompt or border"),
+                true,
+            ),
+            (
+                "confirm",
+                read("earlier output\n  Press Enter to confirm"),
+                true,
+            ),
+            ("stashed", read(&stashed), false),
+        ];
+        for (case, pane, passes) in cases {
+            let (screen, run, keys) = after_settled_stop(case, pane);
+            if passes {
+                assert_eq!(
+                    (screen, run, keys),
+                    (Screen::Ready, InputRun::Applied, 2),
+                    "{case}"
+                );
+            } else {
+                assert_eq!((screen, keys), (Screen::Unknown, 0), "{case}");
+                assert_ne!(run, InputRun::Applied, "{case}");
+            }
         }
     }
 
-    /// The next input's run and its key count once a stop settled and the pane answers `pane`.
-    fn after_settled_stop(case: &str, pane: serde_json::Value) -> (InputRun, usize) {
+    /// Once a stop settled and the pane answers `pane`: a held input's recheck, then the next
+    /// input's run, and the keys both sent.
+    fn after_settled_stop(
+        case: &str,
+        pane: serde_json::Value,
+    ) -> (
+        crate::services::claude_tui::busy_inject::Screen,
+        InputRun,
+        usize,
+    ) {
         use serde_json::json;
         use std::os::unix::fs::MetadataExt;
         let root = tempfile::tempdir().unwrap();
@@ -648,9 +680,12 @@ mod tests {
 
         let sends = rig.sends().len();
         rig.answer("pane.read", pane);
+        let recheck = crate::services::claude::herdr_turn::first_input::held_input_screen(
+            logical, &target, false, NONCE, &path, &path,
+        );
         let run = run_ready(logical, &path, &target, &plan, None);
         wait.with(|budget| budget.set(None));
-        (run, rig.sends().len() - sends)
+        (recheck, run, rig.sends().len() - sends)
     }
 
     /// A settled stop whose own prompt is still in the composer, as when the cleanup could not read
