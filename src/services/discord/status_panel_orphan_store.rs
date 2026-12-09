@@ -79,6 +79,7 @@ impl StatusPanelOrphanEntry {
         }
     }
 
+    #[cfg(test)]
     fn pending_bind(id: u64, turn_identity: Option<InflightTurnIdentity>) -> Self {
         Self {
             id,
@@ -211,6 +212,7 @@ fn enqueue_in_root(
     );
 }
 
+#[cfg(test)]
 fn enqueue_pending_bind_in_root(
     root: &Path,
     provider: &ProviderKind,
@@ -260,6 +262,7 @@ fn remove_pending_bind_in_root(
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::services::discord) enum PendingBindOwnedRemovalOutcome {
     OwnershipMismatch,
@@ -267,6 +270,7 @@ pub(in crate::services::discord) enum PendingBindOwnedRemovalOutcome {
     OwnedRecordMissing,
 }
 
+#[cfg(test)]
 fn ensure_pending_bind_protection_in_root(
     root: &Path,
     provider: &ProviderKind,
@@ -287,6 +291,7 @@ fn ensure_pending_bind_protection_in_root(
     save_channel_in_root(root, provider, token_hash, channel_id, &entries);
 }
 
+#[cfg(test)]
 fn remove_pending_bind_if_owned_in_root(
     root: &Path,
     inflight_root: &Path,
@@ -559,6 +564,7 @@ pub fn forget_subagent_card(token_hash: &str, channel: u64, message: u64) {
 /// Record a just-sent panel id as a pending bind: it is live-protected until the
 /// inflight bind either lands, the same turn is still in the bind window, or the
 /// record ages past the unclaimed grace and becomes an ordinary stranded delete.
+#[cfg(test)]
 pub(in crate::services::discord) fn enqueue_pending_bind(
     provider: &ProviderKind,
     token_hash: &str,
@@ -664,34 +670,7 @@ pub(in crate::services::discord) fn remove_pending_bind(
     remove_pending_bind_in_root(&root, provider, token_hash, channel_id, panel_msg_id);
 }
 
-/// Drop a pending-bind record only while the same durable turn still owns the
-/// exact panel. The inflight flock stays held through the orphan-store removal,
-/// so a replacement owner cannot land between the ownership check and removal.
-pub(in crate::services::discord) fn remove_pending_bind_if_owned(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    panel_msg_id: u64,
-    identity: &InflightTurnIdentity,
-) -> PendingBindOwnedRemovalOutcome {
-    let (Some(root), Some(inflight_root)) = (
-        runtime_store::discord_status_panel_orphans_root(),
-        runtime_store::discord_inflight_root(),
-    ) else {
-        return PendingBindOwnedRemovalOutcome::OwnershipMismatch;
-    };
-    remove_pending_bind_if_owned_in_root(
-        &root,
-        &inflight_root,
-        provider,
-        token_hash,
-        channel_id,
-        panel_msg_id,
-        identity,
-    )
-}
-
-/// Checked counterpart of [`remove_pending_bind_if_owned`] for releasing a binding.
+/// Checked counterpart of [`remove_pending_bind_if_owned_in_root`] for releasing a binding.
 #[cfg(test)]
 pub(in crate::services::discord) fn remove_pending_bind_if_owned_checked(
     provider: &ProviderKind,

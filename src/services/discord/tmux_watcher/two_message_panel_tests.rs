@@ -202,44 +202,12 @@ async fn status_panel_watcher_tail_does_not_queue_completed_panel_4891() {
 }
 
 #[test]
-fn reanchor_bind_bumps_epoch_atomically_and_guard_stale_skips_old_epoch() {
-    // #3805 P2 (PR-D) watcher CAS parity: the re-anchor's atomic rebind
-    // (`bind_status_panel` with an expected old panel id + in-lock
-    // generation bump) overwrites the OLD panel id AND bumps the epoch under
-    // ONE flock. The completion guard
-    // then stale-skips a completion carrying the OLD epoch for the re-anchored
-    // (owned) panel, while this turn's own completion at the NEW epoch passes.
-    let _env = isolate_agentdesk_runtime_root_for_two_message_tests();
-    let provider = ProviderKind::Claude;
+fn watcher_completion_guard_stale_skips_old_epoch() {
+    // The watcher completion guard stale-skips a completion carrying an OLD
+    // epoch for the owned panel, while the current epoch passes.
     let old_panel = serenity::MessageId::new(20);
     let new_panel = serenity::MessageId::new(40);
-
-    // Persist a row that already owns the OLD panel at epoch 1 (as if the
-    // watcher created the two-message panel this turn).
-    let created = on_disk(Some(old_panel.get()), 1);
-    let channel_id = created.channel_id;
-    crate::services::discord::inflight::save_inflight_state(&created).expect("persist inflight");
-
-    // Simulate the PR-D re-anchor write: rebind to the NEW panel id + bump the
-    // epoch (1 → 2) under the flock, overwriting the OLD id (skip = false).
-    let outcome = crate::services::discord::inflight::bind_status_panel(
-        &provider,
-        channel_id,
-        new_panel.get(),
-        &crate::services::discord::inflight::StatusPanelBindGuard {
-            skip_if_panel_already_set: false,
-            require_current_status_message_id: Some(old_panel.get()),
-            bump_status_panel_generation: true,
-            ..Default::default()
-        },
-    );
-    assert_eq!(outcome.bound_status_panel_generation(), Some(2));
-
-    let after = crate::services::discord::inflight::load_inflight_state(&provider, channel_id)
-        .expect("reload inflight");
-    // The CAS store now owns the NEW panel at the bumped epoch.
-    assert_eq!(after.status_message_id, Some(new_panel.get()));
-    assert_eq!(after.status_panel_generation, 2);
+    let after = on_disk(Some(new_panel.get()), 2);
 
     // A stale completion at the OLD epoch (1) for the re-anchored (owned)
     // panel is stale-skipped ("이전 위치 stale-skip").

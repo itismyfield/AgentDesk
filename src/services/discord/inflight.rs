@@ -182,8 +182,7 @@ mod ownership_ops;
 #[cfg(test)]
 pub(in crate::services::discord) use self::ownership_ops::clear_status_panel_if_owned_generation;
 pub(in crate::services::discord) use self::ownership_ops::{
-    StatusPanelBindGuard, StatusPanelBindOutcome, StatusPanelClearGuard, bind_status_panel,
-    clear_current_msg_if_matches, clear_status_panel_if_current,
+    StatusPanelClearGuard, clear_current_msg_if_matches, clear_status_panel_if_current,
 };
 // #3960: producer-liveness TOCTOU reclaim for orphaned `SessionBoundRelay`
 // TUI-direct rows (the #3876 residual deferred from PR #3953).
@@ -942,7 +941,7 @@ mod stall_recovery_tests {
         clear_inflight_state_if_matches_tmux_response_in_root,
         request_inflight_abandon_if_matches_in_root,
     };
-    use super::ownership_ops::{bind_status_panel_in_root, clear_current_msg_if_matches_in_root};
+    use super::ownership_ops::clear_current_msg_if_matches_in_root;
     use super::save_store::identity_gate::save_existing_inflight_rebind_adoption_if_matches_identity_in_root;
     use super::save_store::{
         save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_identity_in_root,
@@ -957,9 +956,9 @@ mod stall_recovery_tests {
     };
     use super::{
         GuardedClearOutcome, GuardedSaveOutcome, InflightRestartMode, InflightTurnIdentity,
-        InflightTurnState, RelayOwnerKind, StatusPanelBindGuard, StatusPanelBindOutcome,
-        WatcherProgressOutcome, WatcherStreamProgressPatch, WatcherTerminalCommitOutcome,
-        WatcherTerminalCommitPatch, clear_inflight_state_if_matches_in_root,
+        InflightTurnState, RelayOwnerKind, WatcherProgressOutcome, WatcherStreamProgressPatch,
+        WatcherTerminalCommitOutcome, WatcherTerminalCommitPatch,
+        clear_inflight_state_if_matches_in_root,
         clear_inflight_state_if_matches_zero_owned_in_root,
         inflight_state_allows_idle_tmux_repair_state, inflight_state_path,
         load_inflight_states_from_root, normalize_response_sent_offset,
@@ -1588,121 +1587,6 @@ mod stall_recovery_tests {
             .into_iter()
             .find(|s| s.channel_id == channel_id)
             .map(|s| s.status_panel_generation)
-    }
-
-    #[test]
-    fn reanchor_bind_requires_old_panel_and_bumps_generation_from_disk() {
-        // #3805 P2 (PR-D): overlapping same-identity re-anchor frames must not
-        // both overwrite the row with caller-computed `seed + 1`. The old panel
-        // id is the CAS compare, and the generation bump is computed from the
-        // row while the advisory lock is held.
-        let (_lock, temp, _env_reset) = status_panel_test_root();
-        let mut state = seed_status_panel_state(
-            temp.path(),
-            7103,
-            10,
-            11,
-            Some("AgentDesk-claude-a"),
-            Some(5000),
-        );
-        state.status_panel_generation = 1;
-        save_inflight_state_in_root(temp.path(), &state).expect("seed generation");
-        let identity = InflightTurnIdentity::from_state(&state);
-
-        let first = bind_status_panel_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7103,
-            6000,
-            &StatusPanelBindGuard {
-                require_identity: Some(identity.clone()),
-                require_current_status_message_id: Some(5000),
-                bump_status_panel_generation: true,
-                ..Default::default()
-            },
-        );
-        assert_eq!(first.bound_status_panel_generation(), Some(2));
-        assert_eq!(loaded_status_message_id(temp.path(), 7103), Some(6000));
-        assert_eq!(loaded_status_panel_generation(temp.path(), 7103), Some(2));
-
-        let second = bind_status_panel_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7103,
-            7000,
-            &StatusPanelBindGuard {
-                require_identity: Some(identity),
-                require_current_status_message_id: Some(5000),
-                bump_status_panel_generation: true,
-                ..Default::default()
-            },
-        );
-        assert_eq!(second, StatusPanelBindOutcome::GuardMismatch);
-        assert_eq!(loaded_status_message_id(temp.path(), 7103), Some(6000));
-        assert_eq!(loaded_status_panel_generation(temp.path(), 7103), Some(2));
-    }
-
-    #[test]
-    fn bind_status_panel_same_id_is_already_bound_even_with_skip_flag() {
-        // #3077 (codex P2 #1): an idempotent re-bind of the SAME panel id the row
-        // already owns must classify as `AlreadyBound`, NOT
-        // `SkippedPanelAlreadySet`, even when `skip_if_panel_already_set` is set.
-        // Misclassifying it routed the TUI-direct caller to DELETE its own panel.
-        let (_lock, temp, _env_reset) = status_panel_test_root();
-        seed_status_panel_state(
-            temp.path(),
-            7007,
-            10,
-            11,
-            Some("AgentDesk-claude-a"),
-            Some(5555),
-        );
-
-        let outcome = bind_status_panel_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7007,
-            5555,
-            &StatusPanelBindGuard {
-                skip_if_panel_already_set: true,
-                ..Default::default()
-            },
-        );
-
-        assert_eq!(outcome, StatusPanelBindOutcome::AlreadyBound);
-        assert_eq!(loaded_status_message_id(temp.path(), 7007), Some(5555));
-    }
-
-    #[test]
-    fn bind_status_panel_different_id_skips_and_reports_owned_id() {
-        // A DIFFERENT real panel id already set + skip flag → SkippedPanelAlreadySet
-        // carrying the row's owned id (so the caller adopts the real panel).
-        let (_lock, temp, _env_reset) = status_panel_test_root();
-        seed_status_panel_state(
-            temp.path(),
-            7008,
-            10,
-            11,
-            Some("AgentDesk-claude-a"),
-            Some(4242),
-        );
-
-        let outcome = bind_status_panel_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7008,
-            5555,
-            &StatusPanelBindGuard {
-                skip_if_panel_already_set: true,
-                ..Default::default()
-            },
-        );
-
-        assert_eq!(
-            outcome,
-            StatusPanelBindOutcome::SkippedPanelAlreadySet(4242)
-        );
-        assert_eq!(loaded_status_message_id(temp.path(), 7008), Some(4242));
     }
 
     // ---- #3351: relay-placeholder (`current_msg_id`) compare-and-clear ----
