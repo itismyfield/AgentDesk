@@ -172,8 +172,6 @@ enum_labels!(
         HostUnavailable => "host_unavailable",
         ExecutionDead => "execution_dead",
         OutputNotReady => "output_not_ready",
-        CaptureUnreadable => "capture_unreadable",
-        Modal => "modal",
         SourceAuthorityBusy => "source_authority_busy",
         SourceMissing => "source_missing",
         SourceChanged => "source_changed",
