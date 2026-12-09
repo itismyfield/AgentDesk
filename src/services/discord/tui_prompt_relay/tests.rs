@@ -839,7 +839,7 @@ fn completion_timeout_is_not_an_ack_and_preserves_anchor() {
                     Ok(Ok(BridgeCompletionSignal::Finalized)),
                     Ok(()),
                 ),
-                // #7651 D08: a retired legacy long body settles the turn without a receipt.
+                // A retired legacy long body settles the turn without a receipt.
                 (
                     "Ok(Ok(LegacyBodyRetired))",
                     Ok(Ok(BridgeCompletionSignal::LegacyBodyRetired)),

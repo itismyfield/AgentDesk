@@ -685,8 +685,8 @@ async fn i7453_o_done_after_saved_frontier_5311_pg() {
     }
 }
 
-/// #7651 D08: a TUI-direct long answer on an unconverted channel retires its legacy body. The
-/// retirement is a settlement, not a receipt, and must still release the synthetic actor.
+/// A TUI-direct long answer on an unconverted channel retires its legacy body. The retirement
+/// is a settlement, not a receipt, and must still release the synthetic actor.
 async fn retired_long_synthetic_case() {
     let mut driver =
         TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0);
