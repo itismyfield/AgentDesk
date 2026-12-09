@@ -219,9 +219,9 @@ fn busy_inject_judges_only_its_own_execution_hold() {
     assert_eq!(read("orphan").unwrap(), before);
 }
 
-/// The bottom of a Claude pane whose composer shows `composer`, under a status line.
+/// The bottom of a Claude pane whose composer shows `composer` on one row, under a status line.
 fn screen(composer: &str) -> Option<String> {
-    let border = "─".repeat(52);
+    let border = "─".repeat(52.max(composer.chars().count() + 8));
     Some(format!(
         "✻ Baked for 2s\n\n{border}\n❯ {composer}\n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
     ))
