@@ -329,7 +329,14 @@ fn evidence(
                 && compact::completion::read(&source.path, &done.floor, &source.native, true)
                     .is_some()
         });
-    let settled = (!terminal_only && compact_ready)
+    // A stop that ended its turn unanswered leaves no terminal; it settles only that turn's fence.
+    let stopped = native_idle
+        && blocked.is_none()
+        && entry.compact_ticket.is_none()
+        && crate::services::claude::herdr_unanswered_stop::settled_end(&source.path)
+            .is_some_and(|end| entry.pending.is_none_or(|(floor, _)| floor < end));
+    let settled = stopped
+        || (!terminal_only && compact_ready)
         || (native_idle
             && entry.compact_ticket.is_none()
             && match &tail {
@@ -792,6 +799,27 @@ pub fn note_hook(
         }
     }
     changed(&mut state);
+}
+
+/// A stop settled the unanswered turn ending at `end` of `path`: a fence at or before `end` (its
+/// own input and UserPromptSubmit hook) is spent; one past `end` belongs to a later input and stays.
+pub fn settle_unanswered_stop(path: &Path, end: u64) {
+    let canonical = std::fs::canonicalize(path).ok();
+    let same = |other: &Path| {
+        other == path || canonical.is_some() && std::fs::canonicalize(other).ok() == canonical
+    };
+    let mut state = ledger();
+    let mut moved = false;
+    for (source, entry) in &mut state.entries {
+        if entry.pending.is_some_and(|(floor, _)| floor <= end) && same(&source.path) {
+            entry.pending = None;
+            entry.revision += 1;
+            moved = true;
+        }
+    }
+    if moved {
+        changed(&mut state);
+    }
 }
 
 /// A complete empty input box is draft evidence even when the status footer is clipped.

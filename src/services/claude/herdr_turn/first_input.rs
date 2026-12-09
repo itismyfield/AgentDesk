@@ -385,36 +385,14 @@ fn write(
             let watched_path = attached.transcript.clone();
             crate::services::claude_tui::owner_input::record_preparation_watch(Box::new(
                 move || {
-                    use crate::services::claude_tui::busy_inject::Screen;
-                    let proof = (!clearing)
-                        .then(|| {
-                            crate::services::claude_tui::readiness::observe_restored(
-                                &watched_session,
-                                Some(&watched_path),
-                            )
-                        })
-                        .flatten();
-                    let ready = if clearing {
-                        crate::services::claude_tui::readiness::clear_wakeable(
-                            &watched_session,
-                            &epoch,
-                            &clear_path,
-                        )
-                    } else {
-                        proof.is_some()
-                    };
-                    let capture = ready.then(|| pane.capture_ansi(-80)).flatten();
-                    let evidence = proof
-                        .as_ref()
-                        .map(|proof| (watched_session.as_str(), watched_path.as_path(), proof));
-                    if ready
-                        && capture.as_deref().and_then(composer::input_block).is_none()
-                        && composer::capture_allows(capture.as_deref(), evidence)
-                    {
-                        Screen::Ready
-                    } else {
-                        Screen::Unknown
-                    }
+                    held_input_screen(
+                        &watched_session,
+                        &pane,
+                        clearing,
+                        &epoch,
+                        &clear_path,
+                        &watched_path,
+                    )
                 },
             ));
             use crate::services::claude_tui::host_input::InputRefusal;
@@ -709,6 +687,49 @@ pub(super) fn observe_cold_for_tests(
         started_at: chrono::Utc::now(),
     };
     observe(turn, &Handle::current(), submitted, sender)
+}
+
+/// A held input's recheck: a settled stop's own prompt is cleared first, then the same
+/// restart-aware proof and screen check the composer admits.
+pub(crate) fn held_input_screen(
+    session: &str,
+    pane: &HerdrTarget,
+    clearing: bool,
+    epoch: &str,
+    clear_path: &Path,
+    watched_path: &Path,
+) -> crate::services::claude_tui::busy_inject::Screen {
+    use crate::services::claude_tui::busy_inject::Screen;
+    let _ = crate::services::claude_tui::composer_lock::try_with_composer_mutation_lock(
+        session,
+        || {
+            use crate::services::claude::herdr_stop_restored as restored;
+            restored::clear_settled(clear_path, &restored::pane(pane))
+        },
+    );
+    use crate::services::claude_tui::readiness;
+    let proof = (!clearing)
+        .then(|| readiness::observe_restored(session, Some(watched_path)))
+        .flatten();
+    let ready = if clearing {
+        readiness::clear_wakeable(session, epoch, clear_path)
+    } else {
+        proof.is_some()
+    };
+    if !ready {
+        return Screen::Unknown;
+    }
+    let capture = pane.capture_ansi(-80);
+    let capture = capture.as_deref();
+    let evidence = proof.as_ref().map(|proof| (session, watched_path, proof));
+    if capture.and_then(composer::input_block).is_none()
+        && (composer::unread_after_settled_stop(clear_path, capture)
+            || composer::capture_allows(capture, evidence))
+    {
+        Screen::Ready
+    } else {
+        Screen::Unknown
+    }
 }
 
 #[cfg(test)]

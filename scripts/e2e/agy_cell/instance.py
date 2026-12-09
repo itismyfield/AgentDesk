@@ -215,7 +215,12 @@ def ensure(config, head, *, execute=_execute, pipe=_pipe):
     return instance_id
 
 
-def _started(run, previous):
+def _started(record, previous):
+    try:
+        run = read_json(record, {})
+    except json.JSONDecodeError:
+        # The instance updates the owned inode in place.
+        return False
     return (run.get("verified") is True and run.get("live_ready") is True and type(run.get("pid")) is int
             and isinstance(run.get("nonce"), str) and run["nonce"] != previous)
 
@@ -244,28 +249,30 @@ def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clo
     frame = json.dumps(json.loads(config["admission"].read_text()), separators=(",", ":")) + "\n"
     record = Path.home() / ".adk/dev/instances" / instance_id / "runtime/instance-run.json"
     previous = read_json(record, {}).get("nonce")
-    child = popen([str(worktree / "scripts/dev-instance.sh"), "up", "--instance", instance_id, "--head", head,
-                   "--binary-sha256", digest, "--wall-timeout", str(WALL_TIMEOUT_S), "--stop-grace", str(STOP_GRACE_S),
-                   "--resources", str(config["resources"])],
-                  stdin=subprocess.PIPE, stdout=(output := tempfile.TemporaryFile()), stderr=subprocess.DEVNULL,
-                  env=instance_env(config), text=True)
-    try:
-        child.stdin.write(frame)
-        child.stdin.flush()
-        deadline = clock() + LIVE_WAIT_S
-        while not _started(read_json(record, {}), previous):
-            if child.poll() is not None and up_status(output) == "DEFERRED_BUSY":
-                return {"status": "DEFERRED_BUSY", "transmissions": 0}
-            if child.poll() is not None or clock() >= deadline:
-                return {"status": "FAIL", "reasons": {"instance": ["not_live_before_deadline"]}, "transmissions": 0}
-            sleep(1)
-        return scenario(instance_id)
-    finally:
-        output.close()
-        if child.poll() is None:
-            child.terminate()
-            try:
-                child.wait(timeout=STOP_GRACE_S + 20)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait()
+    with (
+        tempfile.TemporaryFile() as output,
+        popen([str(worktree / "scripts/dev-instance.sh"), "up", "--instance", instance_id, "--head", head,
+               "--binary-sha256", digest, "--wall-timeout", str(WALL_TIMEOUT_S), "--stop-grace", str(STOP_GRACE_S),
+               "--resources", str(config["resources"])],
+              stdin=subprocess.PIPE, stdout=output, stderr=subprocess.DEVNULL,
+              env=instance_env(config), text=True) as child,
+    ):
+        try:
+            child.stdin.write(frame)
+            child.stdin.flush()
+            deadline = clock() + LIVE_WAIT_S
+            while not _started(record, previous):
+                if child.poll() is not None and up_status(output) == "DEFERRED_BUSY":
+                    return {"status": "DEFERRED_BUSY", "transmissions": 0}
+                if child.poll() is not None or clock() >= deadline:
+                    return {"status": "FAIL", "reasons": {"instance": ["not_live_before_deadline"]}, "transmissions": 0}
+                sleep(1)
+            return scenario(instance_id)
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=STOP_GRACE_S + 20)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()

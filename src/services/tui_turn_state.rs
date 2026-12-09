@@ -350,12 +350,12 @@ pub fn runtime_binding_turn_state(
 }
 
 pub fn observe_claude_jsonl_turn_state(path: &Path) -> TuiTurnState {
-    claude_meta::observe(path)
+    crate::services::claude::herdr_unanswered_stop::or_idle(path, claude_meta::observe)
 }
 
 /// The busy writer's reading of the same transcript; see [`claude_meta::observe_running`].
 pub fn observe_claude_jsonl_running_turn_state(path: &Path) -> TuiTurnState {
-    claude_meta::observe_running(path)
+    crate::services::claude::herdr_unanswered_stop::or_idle(path, claude_meta::observe_running)
 }
 
 pub fn observe_codex_jsonl_turn_state(path: &Path) -> TuiTurnState {

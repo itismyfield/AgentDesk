@@ -21,7 +21,7 @@ META_ROOT = ("shrink", "team", "2026-08-31", "#4712", "")
 
 class GiantFileProgressTest(unittest.TestCase):
     def fixture(self, size=1200):
-        base = {"modules": {"src/fixture.rs": 1200}, "raw_modules": {"src/fixture.rs": 1200}, "pins": {"src/fixture.rs": 1100},
+        base = {"modules": {"src/fixture.rs": 1200}, "raw_modules": {"src/fixture.rs": 1200},
                 "overdue": ["src/fixture.rs"], "registrations": {"src/fixture.rs": META_ROOT}}
         candidate = copy.deepcopy(base)
         candidate["modules"]["src/fixture.rs"] = size
@@ -57,13 +57,6 @@ class GiantFileProgressTest(unittest.TestCase):
         for fragment in ("ledger changed", "overdue planning set changed", "20 files or 800"):
             self.assertIn(fragment, warnings)
 
-    def test_reference_increase_is_advisory(self):
-        base, candidate, facts = self.fixture(1199)
-        candidate["pins"]["src/fixture.rs"] = 1101
-        self.assertIn("giant reference increased", "; ".join(P.pr_evaluation(base, candidate, facts)[1]))
-        candidate["pins"].clear()
-        self.assertEqual(P.giant_growth_warnings(base, candidate), [])
-
     def test_raw_growth_warns_when_production_count_stays_equal_or_shrinks(self):
         for production in (1200, 1199):
             base, candidate, _ = self.fixture(production)
@@ -77,30 +70,6 @@ class GiantFileProgressTest(unittest.TestCase):
                 P.emit_warnings(["giant growth: src/fixture.rs: +1 raw lines"])
             self.assertIn("WARNING: giant growth: src/fixture.rs: +1 raw lines", err.getvalue())
             self.assertIn("src/fixture.rs: +1 raw lines", summary.read_text())
-
-    def test_deleted_cli_migrate_apply_has_no_baseline_pin(self):
-        self.assertNotIn("src/cli/migrate/apply.rs", P.base_pins(ROOT))
-
-    def test_invalid_pin_authority_and_loader_exception_fail_closed(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            pin = root / P.GIANT_PIN
-            pin.parent.mkdir(parents=True)
-            for text in ('[giant_file_ratchet]\n"src/a.rs" = 1200\n', '[giant_file_ratchet\n',
-                         '[giant_file_ratchet]\n"src/a.rs" = true\n', ''):
-                pin.write_text(text)
-                if text.endswith('1200\n'):
-                    self.assertEqual(P.base_pins(root), {"src/a.rs": 1200})
-                else:
-                    with self.assertRaises(G.ParseError):
-                        P.base_pins(root)
-            pin.unlink()
-            with self.assertRaises(G.ParseError):
-                P.base_pins(root)
-            pin.write_text('[giant_file_ratchet]\n"src/a.rs" = 1200\n')
-            with mock.patch("audit_maintainability.checks.giant_file_ratchet.load_giant_baseline",
-                            side_effect=RuntimeError("loader crashed")), self.assertRaisesRegex(G.ParseError, "loader crashed"):
-                P.base_pins(root)
 
     def test_main_records_debt_without_zero_requirement(self):
         self.assertEqual(P.main_record({"overdue": ["src/a.rs"]}),
@@ -127,7 +96,6 @@ class GiantFileCandidateBaseTest(unittest.TestCase):
         self.git("config", "user.name", "Candidate Base Test")
         self.put(P.EVALUATOR, Path(P.__file__).read_text(encoding="utf-8"))
         self.put(P.REGISTRY, "# fixture registry\n")
-        self.put(P.GIANT_PIN, '[giant_file_ratchet]\n"src/fixture.rs" = 1200\n')
         self.put(P.TRANSITION, "# unchanged transition\n")
         self.put("src/fixture.rs", "pub fn fixture() {}\n" * 1200)
         self.event_base = self.commit("event base")
@@ -256,45 +224,18 @@ class GiantFileCandidateBaseTest(unittest.TestCase):
                 archive.assert_not_called()
                 diff.assert_not_called()
 
-    def test_advanced_base_does_not_hide_giant_growth_or_reference_warning(self):
-        tree = self.git("rev-parse", self.candidate + "^{tree}")
-        for path, text, reason in (
-                ("src/fixture.rs", "pub fn fixture() {}\n" * 1101, "giant growth"),
-                (P.GIANT_PIN, '[giant_file_ratchet]\n"src/fixture.rs" = 1201\n', "giant reference increased")):
-            with self.subTest(path=path):
-                self.git("checkout", "-qf", "--detach", self.candidate)
-                self.put(path, text)
-                self.git("add", "-A")
-                changed_tree = self.git("write-tree")
-                changed = self.git("commit-tree", changed_tree, "-p", self.comparison_base,
-                                   "-p", self.head, "-m", "invalid integration candidate")
-                self.git("checkout", "-qf", "--detach", changed)
-                rc, evidence, _, _, _ = self.run_candidate(candidate=changed)
-                self.assertEqual(rc, 0, evidence)
-                self.assertIn(reason, "; ".join(evidence["warnings"]))
-                self.assertEqual(evidence["event_base_sha"], self.event_base)
-                self.assertEqual(evidence["comparison_base_sha"], self.comparison_base)
-
-    def test_giant_pinned_at_base_warns_on_growth(self):
-        self.git("checkout", "-q", "main")
-        self.put(P.GIANT_PIN, '[giant_file_ratchet]\n"src/fixture.rs" = 1100\n')
-        pinned_base = self.commit("pin the fixture giant")
-        for lines, warns in ((1099, False), (1100, False), (1101, True)):
-            with self.subTest(lines=lines):
-                self.git("checkout", "-qf", "--detach", pinned_base)
-                self.put("docs/pr.txt", "PR-only change\n")
-                self.put("src/fixture.rs", "pub fn fixture() {}\n" * lines)
-                self.git("add", "-A")
-                changed = self.git("commit-tree", self.git("write-tree"), "-p", pinned_base,
-                                   "-p", self.head, "-m", "pinned integration candidate")
-                self.git("checkout", "-qf", "--detach", changed)
-                rc, evidence, _, _, _ = self.run_candidate(candidate=changed)
-                self.assertEqual(rc, 0, evidence)
-                self.assertEqual(evidence["comparison_base_sha"], pinned_base)
-                if warns:
-                    self.assertTrue(any("+1 raw lines" in warning for warning in evidence["warnings"]))
-                else:
-                    self.assertEqual(evidence["selector"], "pr_giant_warnings")
+    def test_advanced_base_does_not_hide_giant_growth(self):
+        self.git("checkout", "-qf", "--detach", self.candidate)
+        self.put("src/fixture.rs", "pub fn fixture() {}\n" * 1101)
+        self.git("add", "-A")
+        changed = self.git("commit-tree", self.git("write-tree"), "-p", self.comparison_base,
+                           "-p", self.head, "-m", "integration candidate with giant growth")
+        self.git("checkout", "-qf", "--detach", changed)
+        rc, evidence, _, _, _ = self.run_candidate(candidate=changed)
+        self.assertEqual(rc, 0, evidence)
+        self.assertIn("giant growth: src/fixture.rs: +1 raw lines", "; ".join(evidence["warnings"]))
+        self.assertEqual(evidence["event_base_sha"], self.event_base)
+        self.assertEqual(evidence["comparison_base_sha"], self.comparison_base)
 
 
 class GiantMeasurementFailureTest(unittest.TestCase):
@@ -341,7 +282,6 @@ class GiantRealSnapshotTest(unittest.TestCase):
         self.git("config", "user.name", "Snapshot Fixture")
         self.put("src/fixture.rs", "pub fn fixture() {}\n" * 1200)
         self.put(P.EVALUATOR, Path(P.__file__).read_text())
-        self.put(P.GIANT_PIN, '[giant_file_ratchet]\n"src/fixture.rs" = 1200\n')
         self.put(P.REGISTRY, 'grandfathered=[]\ngrandfathered_baseline_paths=[]\n'
             '[[entry]]\nfile="src/fixture.rs"\ndecision="shrink"\nowner="team"\n'
             'deadline="2026-08-31"\ndecompose_issue="#4712"\n')
