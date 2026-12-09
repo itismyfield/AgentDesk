@@ -250,6 +250,34 @@ AdoptionSettles == [](adopt = "Deferred" /\ Adoptable /\ turn # "none"
                       => <>(adopt = "Committed" \/ rejected))
 RowEventuallySettled == [](op = 1 => <>rowCleared)
 
+\* D04: the long, full-body watcher fallback after a missing sink acknowledgement.
+\* The old controller and direct sends have the same delivery effect here.
+WatcherLongCapture ==
+    /\ turn = "running" /\ turn' = "held"
+    /\ UNCHANGED <<sel, site, root, exec, bound, store, adopt, oStart, waitMark,
+                   otherCustody, lp, op, rowCleared, dispatchSettled, attempts,
+                   restarts, recovered, rejected, commitWithOther, hturn, hp>>
+
+WatcherLongBodyBefore ==
+    /\ Mut = "watcherLongBefore" /\ turn = "held" /\ Answer = "legacy" /\ ~Evidence
+    /\ Judge("held")
+    /\ Fixed
+    /\ UNCHANGED <<store, oStart, otherCustody, op, dispatchSettled, attempts,
+                   restarts, recovered, rejected, commitWithOther, hturn, hp>>
+
+WatcherLongProvedEnd ==
+    /\ turn = "held" /\ op = 1
+    /\ rowCleared' = TRUE /\ turn' = "done"
+    /\ UNCHANGED <<sel, site, root, exec, bound, store, adopt, oStart, waitMark,
+                   otherCustody, lp, op, dispatchSettled, attempts, restarts,
+                   recovered, rejected, commitWithOther, hturn, hp>>
+
+\* With the cut in effect, an unproved fallback stutters. The existing O path can settle.
+WatcherLongNext ==
+    /\ (Input \/ WatcherLongCapture \/ WatcherLongBodyBefore \/ OPost \/ WatcherLongProvedEnd \/ Rest)
+    /\ UNCHANGED <<lateVars, agy>>
+WatcherLongSpec == Init /\ [][WatcherLongNext]_<<vars, lateVars, agy>>
+
 \* Cold-launch domain: codex-late-launch.report.md entry census. Native records and Discord
 \* sends are distinct. lateBuffered changes prefix acceptance, not the argv/input protocol.
 LegacyIdle ==
