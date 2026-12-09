@@ -8,6 +8,31 @@ Scheduled runs and manual run-now calls execute the check and pass its result to
 
 For example, compare successful stdout with `ctx.checkpoint?.seen` before returning an agent action that records the new value in `checkpoint.seen`. A crash between turn start and checkpoint settlement can repeat the action. This also applies to one-shot routines that use a checkpoint flag.
 
+### Check windows and one Agent action per window
+
+Set `metadata.check.window` to limit scheduled and manual checks to the listed weekdays and hours in KST (UTC+09:00). Use `Mon` through `Sun` and 24-hour `HH:MM` values. The start is inclusive and the end is exclusive. An end earlier than the start is on the following day, and `days` selects the day on which that window starts. An invalid window, including equal start and end, produces a `check_window_invalid` skip. An omitted window allows checks at any time.
+
+Set `metadata.check.oncePerWindow: true` with a window to stop checks for its remaining duration after an Agent turn settles with a transcript, including a no-reply transcript. This option defaults to `false`. The routine stores the window end as `checkpoint.$adk.quiet_until` alongside the detection ID in the same settlement. A terminal `empty_response` saves the detection ID and leaves the window available. Failed runs and commands consumed before turn submission leave the window available and do not save the proposed detection ID. An explicit checkpoint PATCH, including `checkpoint: null`, replaces the script checkpoint and preserves the engine-owned quiet period until its original end. The server records a `check_window_closed` or `quiet_until` skip without starting the check process. In the next open window the check runs again, so the script should still compare the detection ID with the saved checkpoint. The server reserves `$adk` and omits it from `ctx.checkpoint`.
+
+```js
+agentdesk.routines.register({
+  name: "New alert",
+  metadata: {
+    check: {
+      entrypoint: "checks/new-alert.sh",
+      window: { days: ["Mon", "Tue", "Wed", "Thu", "Fri"], start: "09:00", end: "18:00" },
+      oncePerWindow: true,
+    },
+  },
+  tick(ctx) {
+    if (ctx.trigger?.exitCode !== 0) return { action: "skip", reason: "check_failed" };
+    const seen = ctx.trigger.stdout.trim();
+    if (!seen || seen === ctx.checkpoint?.seen) return { action: "skip", reason: "same_detection" };
+    return { action: "agent", prompt: `Review alert ${seen}`, checkpoint: { seen } };
+  },
+});
+```
+
 ## Token webhooks
 
 Declare `metadata: {hook: true}` and attach with `"hook": true`. Save `hook.path` from the 201 response to use as the POST URL. The response uses `Cache-Control: no-store`. Reattach to obtain a new token if the original is lost. Use a browser-guard-approved Host and a direct loopback or tailnet connection. The sender uses the issued URL as delivered. Dashboard and CLI users on the tokenless tailnet installation do not enter a server bearer token.

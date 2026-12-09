@@ -1,5 +1,7 @@
 use super::*;
-use crate::services::discord::shared_state::gateway_lease_diagnostics::{Diagnostics, LeaseResult};
+use crate::services::discord::shared_state::gateway_lease_diagnostics::{
+    Diagnostics, LeaseResult, read_holder,
+};
 
 const DISCORD_GATEWAY_LEASE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 const DISCORD_GATEWAY_LOCK_PREFIX: u64 = 0x0443_0000_0000_0000;
@@ -8,17 +10,19 @@ const DISCORD_GATEWAY_LOCK_PREFIX: u64 = 0x0443_0000_0000_0000;
 const GATEWAY_PREFERENCE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 use super::gateway_lease_recovery::{
     gateway_lease_application_name, preferred_gateway_holds_lease,
-    reap_orphaned_gateway_lease_once, restart_file_nonce, try_create_restart_marker,
+    reap_orphaned_gateway_lease_once, restart_file_nonce,
 };
 use crate::services::discord::catch_up::tenure_gate;
 use crate::services::tui_o::ownership::release_gateway;
 use expiry::{PreferredWaitWarning, gateway_lease_idle_expiry};
 
 mod admission;
+mod self_fence_marker;
 pub(super) use admission::try_acquire_standby_gateway;
 use admission::{
     gateway_execution_available, refresh_gateway_waiter, resolve_self_instance_id_for_preference,
 };
+pub(super) use self_fence_marker::{SelfFenceReason, create_gateway_self_fence_restart_request};
 
 #[path = "gateway_lease_expiry.rs"]
 mod expiry;
@@ -666,27 +670,11 @@ pub(super) async fn run_bot_acquire_gateway_lease(
 ///
 /// Does NOT release the advisory lock — the split-brain caller no longer holds
 /// one, and the yield caller unlocks first so the preferred node can take it.
-fn create_gateway_self_fence_restart_request(
-    root: &std::path::Path,
-    provider: &ProviderKind,
-    nonce: &str,
-) -> Result<bool, String> {
-    let request = format!(
-        "nonce={nonce}\nreason=gateway_lease_self_fence\nprovider={}\n",
-        provider.as_str()
-    );
-    match try_create_restart_marker(root, nonce, &request) {
-        Ok(true) => Ok(true),
-        Ok(false) if restart_file_nonce(root, "restart_pending").is_some() => Ok(false),
-        Ok(false) => Err("existing restart marker has no valid nonce".to_string()),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
 pub(super) async fn self_fence_gateway(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     shard_manager: &Arc<serenity::gateway::ShardManager>,
+    reason: SelfFenceReason,
 ) {
     // A memory-only restart flag is insufficient in cluster mode: after the
     // gateway task returns, dcserver intentionally remains alive as a standby,
@@ -696,7 +684,7 @@ pub(super) async fn self_fence_gateway(
     let restart_request_error = match crate::config::runtime_root() {
         Some(root) => {
             let nonce = uuid::Uuid::new_v4().to_string();
-            create_gateway_self_fence_restart_request(&root, provider, &nonce).err()
+            create_gateway_self_fence_restart_request(&root, provider, &nonce, reason).err()
         }
         None => Some("AgentDesk runtime root is unavailable".to_string()),
     };
@@ -814,7 +802,10 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
 ) -> tokio::task::JoinHandle<()> {
     let shared_for_lease = shared.clone();
     let provider_for_lease = provider.clone();
+    let mut last_contact = tokio::time::Instant::now();
+    let mut previous_session = lease.session().clone();
     let mut current_lease = Some(lease);
+    let lock_id = discord_gateway_lock_id(&token_hash);
     // O admission follows this gate; each transition below lands before its lease effect.
     let gate = crate::services::tui_o::ownership::gate(provider.as_str());
     let epoch = gate.acquired();
@@ -884,7 +875,13 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                                     reply.send(unlocked.map_err(GatewayReleaseError::UnlockFailed));
                             }
                             let (shared, provider) = (&shared_for_lease, &provider_for_lease);
-                            self_fence_gateway(shared, provider, &shard_manager).await;
+                            self_fence_gateway(
+                                shared,
+                                provider,
+                                &shard_manager,
+                                SelfFenceReason::PreferredYield,
+                            )
+                            .await;
                             return;
                         }
                     }
@@ -896,15 +893,21 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                 )));
             }
 
-            // Keepalive the held lease. On error the lock connection died (the
-            // advisory lock is released server-side), so drop it and fall
-            // through to the re-acquire arm below.
+            // Losing the socket does not prove that PostgreSQL saw the disconnect.
             if let Some(lease) = current_lease.as_mut() {
-                match lease.keepalive().await {
-                    Ok(()) => continue,
+                match lease.ping().await {
+                    Ok(()) => {
+                        last_contact = tokio::time::Instant::now();
+                        continue;
+                    }
                     Err(error) => {
                         let ts = chrono::Local::now().format("%H:%M:%S");
+                        let sqlstate = error.as_database_error().and_then(|error| error.code());
                         tracing::warn!(
+                            backend_pid = previous_session.pid,
+                            backend_start = ?previous_session.backend_start,
+                            since_last_contact_ms = last_contact.elapsed().as_millis() as u64,
+                            ?sqlstate,
                             "  [{ts}] ⚠ GATEWAY-LEASE: {} keepalive failed: {} — re-acquiring (gateway stays up)",
                             provider_for_lease.display_name(),
                             error
@@ -928,7 +931,7 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                 pool,
                 "reacquire",
                 provider_for_lease.as_str(),
-                discord_gateway_lock_id(&token_hash),
+                lock_id,
             );
             match try_acquire_observing_handback(
                 pool,
@@ -951,6 +954,8 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                         .restart
                         .gateway_lease_diagnostics
                         .adopted(Some(new_lease.session()));
+                    last_contact = tokio::time::Instant::now();
+                    previous_session = new_lease.session().clone();
                     current_lease = Some(new_lease);
                 }
                 Err(error) => {
@@ -964,8 +969,29 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                     );
                 }
                 Ok(None) => {
-                    // A genuine hand-off: another instance now holds the
-                    // singleton. Self-fence to avoid two live gateways.
+                    // A failed try can see our previous session before the upstream closes it.
+                    // Check live PG evidence; the rate-limited diagnostic snapshot can be stale.
+                    match read_holder(pool, lock_id).await {
+                        Ok(Some(holder))
+                            if holder.pid == Some(previous_session.pid)
+                                && holder.backend_start.is_some()
+                                && holder.backend_start == previous_session.backend_start =>
+                        {
+                            tracing::info!(
+                                provider = provider_for_lease.as_str(),
+                                backend_pid = previous_session.pid,
+                                "GATEWAY-LEASE: previous local session still holds the lease; retrying"
+                            );
+                            continue;
+                        }
+                        Ok(None) => continue, // The conflicting holder has already released.
+                        Err(error) => {
+                            tracing::warn!(provider = provider_for_lease.as_str(), %error,
+                                "GATEWAY-LEASE: reacquire holder unverified; admission remains paused");
+                            continue;
+                        }
+                        Ok(Some(_)) => {}
+                    }
                     let ts = chrono::Local::now().format("%H:%M:%S");
                     tracing::error!(
                         "  [{ts}] ⛔ GATEWAY-LEASE: {} singleton lease taken by another instance — self-fencing",
@@ -979,7 +1005,13 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                     );
                     let (shared, provider) = (&shared_for_lease, &provider_for_lease);
                     gate.lost();
-                    self_fence_gateway(shared, provider, &shard_manager).await;
+                    self_fence_gateway(
+                        shared,
+                        provider,
+                        &shard_manager,
+                        SelfFenceReason::LeaseHeld,
+                    )
+                    .await;
                     return;
                 }
             }

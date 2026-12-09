@@ -160,7 +160,9 @@ impl Outputs<'_> {
                 self.record_fail(SpoolFailure::Spawn);
                 return Err(message);
             }
-            Err(Failure::Rpc(error)) => (SpoolFailure::Spawn, rpc_message(&error, "prompt")),
+            Err(Failure::Rpc(error)) => {
+                (SpoolFailure::Spawn, rpc_message(&error, "session/prompt"))
+            }
             Err(Failure::Exited) => (
                 SpoolFailure::Child,
                 "agy acp exited before the turn finished".into(),

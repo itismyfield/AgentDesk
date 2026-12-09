@@ -1,5 +1,12 @@
 {
   "version": 1,
   "global_core_skills": [],
-  "skills": {}
+  "skills": {
+    "adk-release": { "providers": ["claude", "codex"], "global": true },
+    "agentdesk-relay-e2e": { "providers": ["claude", "codex"], "global": true },
+    "agentdesk-runtime-ops": { "providers": ["claude", "codex"], "global": true },
+    "create-issue": { "providers": ["codex"], "global": true },
+    "decision-forum": { "providers": ["codex"], "global": true },
+    "relay-gap-diagnose": { "providers": ["claude", "codex"], "global": true }
+  }
 }
