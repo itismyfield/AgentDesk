@@ -307,12 +307,7 @@ impl BusyObservation {
         let Some(context) = self.context.as_ref() else {
             return false;
         };
-        if request.session != context.logical || !context.accepts_output() {
-            return false;
-        }
-        context
-            .bound_source()
-            .is_some_and(|source| source.id == expected.id)
+        request.session == context.logical && context.source_matches_before_key(expected)
     }
 
     fn target_changed(&self) -> BusyReport {

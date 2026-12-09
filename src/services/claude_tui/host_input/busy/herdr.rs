@@ -381,6 +381,19 @@ impl Context {
         .flatten()
     }
 
+    pub(super) fn source_matches_before_key(&self, expected: &Source) -> bool {
+        // A source refresh in progress is not evidence that the target changed.
+        self.target.execution_alive()
+            && crate::services::tmux_common::with_tmux_source_authority(
+                &self.logical,
+                |authority| {
+                    self.current_source(authority)
+                        .is_some_and(|source| source.id == expected.id)
+                },
+            )
+            && self.accepts_output()
+    }
+
     fn new(
         (channel, logical, nonce): (u64, &str, &str),
         (target, writer, attempt_target): (HerdrTarget, String, serde_json::Value),
