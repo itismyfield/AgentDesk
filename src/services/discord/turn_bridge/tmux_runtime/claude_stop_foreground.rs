@@ -60,6 +60,13 @@ impl ForegroundEvidence {
         }
     }
 
+    /// After the pane round trips, the same turn must still run in the foreground; records it
+    /// appended meanwhile do not revoke the stop.
+    pub(super) fn still_active(&self, session: &str, path: &str, nonce: Option<&str>) -> bool {
+        let now = Self::observe(session, path, nonce, None);
+        self.matches_source && now.matches_source && self.snapshot.same_turn(&now.snapshot)
+    }
+
     pub(super) fn current(&self) -> bool {
         self.matches_source && self.snapshot.try_current()
     }

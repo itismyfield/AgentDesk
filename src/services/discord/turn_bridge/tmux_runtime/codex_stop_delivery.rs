@@ -806,31 +806,33 @@ fn deliver(
             }
             match provider {
                 ProviderKind::Claude => {
-                    let screen = target.capture(-160);
-                    let phase = foreground
-                        .as_ref()
-                        .ok_or(Unobserved)?
-                        .phase(screen.as_deref());
+                    // An unread screen leaves the turn unobserved, never idle.
+                    let screen = target.capture(-160).ok_or_else(|| {
+                        unread.set(match identity {
+                            Some(_) => "screen",
+                            None => "turn_identity+screen",
+                        });
+                        unobserved()
+                    })?;
+                    let phase = foreground.as_ref().ok_or(Unobserved)?.phase(Some(&screen));
                     if phase != ClaudeTuiInterruptPhase::ActiveGeneration {
                         if identity.is_none() {
                             return Err(unobserved());
                         }
-                        if let Some(screen) = screen.as_deref() {
-                            let structured =
-                                crate::services::tui_turn_state::runtime_binding_turn_state(
-                                    provider, &current,
-                                );
-                            let (ready, active, draft) = claude_tui_stop_pane_evidence(screen);
-                            idle.set(Some(idle_evidence::IdleEvidence::new(
-                                token,
-                                provider,
-                                (channel, logical.as_str(), nonce),
-                                (&binding, &current),
-                                (structured, ready, active, draft),
-                                phase,
-                                screen,
-                            )));
-                        }
+                        let structured =
+                            crate::services::tui_turn_state::runtime_binding_turn_state(
+                                provider, &current,
+                            );
+                        let (ready, active, draft) = claude_tui_stop_pane_evidence(&screen);
+                        idle.set(Some(idle_evidence::IdleEvidence::new(
+                            token,
+                            provider,
+                            (channel, logical.as_str(), nonce),
+                            (&binding, &current),
+                            (structured, ready, active, draft),
+                            phase,
+                            &screen,
+                        )));
                         return Err(Idle);
                     }
                 }
@@ -849,9 +851,9 @@ fn deliver(
             target.pin(HerdrMutation::Cancel).map_err(|_| Gate)?;
             if !identity_current()
                 || !source_current()
-                || foreground
-                    .as_ref()
-                    .is_some_and(|evidence| !evidence.current())
+                || foreground.as_ref().is_some_and(|evidence| {
+                    !evidence.still_active(logical, &binding.output_path, Some(nonce))
+                })
             {
                 target.discard_pin();
                 return Err(Identity);
