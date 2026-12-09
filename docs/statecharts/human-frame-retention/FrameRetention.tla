@@ -1,0 +1,158 @@
+---------------------------- MODULE FrameRetention ----------------------------
+(* injected_frames.json retention and per-channel derived views.
+   An entry is AgentDesk's record of one injected frame. Its row in a native transcript is
+   judged by a reader: a recorded frame is AgentDesk's own, an unrecorded one a person's.
+   Live entries (queue-held, open native settlement) carry the rows still to be judged,
+   including the rows a restart replays. Passive entries are settled evidence.
+   Prune removes passive entries; a write publishes the file and invalidates derived views. *)
+EXTENDS Naturals, FiniteSets
+
+CONSTANTS
+    Prune,      \* "none" (current), "age" (time only, no protection), "survival" (proposed)
+    Views       \* "global" (one revision for the file), "channel" (revision per channel)
+
+Transcripts == {"t1", "t2"}
+Channels == {"c1", "c2"}
+Entries == {"e1", "e2", "e3"}
+NoPath == "none"
+\* e3 is a path-less entry: migrated V1 or an attempt never bound to a transcript.
+PathOf(e) == CASE e = "e1" -> "t1" [] e = "e2" -> "t2" [] e = "e3" -> NoPath
+ChanOf(e) == IF e = "e2" THEN "c2" ELSE "c1"
+Retention == 2
+MaxAge == 2
+
+VARIABLES
+    exists,     \* transcript file still on disk
+    age,        \* days since the transcript last changed
+    ledger,     \* "never" | "live" | "passive" | "pruned"
+    retired,    \* days a path-less entry has been passive
+    pending,    \* entries whose transcript row is not yet judged
+    misjudged,  \* a reader judged an AgentDesk row as a person's input
+    viewOk,     \* the channel's derived view is current
+    view,       \* the entries the channel's derived view answered from
+    foreign     \* a write invalidated a view of a channel it did not touch
+
+vars == <<exists, age, ledger, retired, pending, misjudged, viewOk, view, foreign>>
+
+Kept(e) == ledger[e] \in {"live", "passive"}
+KeptOf(c) == {e \in Entries : ChanOf(e) = c /\ Kept(e)}
+\* A transcript some live entry still reads (queue-held or open settlement).
+Protected(t) == \E e \in Entries : PathOf(e) = t /\ ledger[e] = "live"
+
+Retirable(e) ==
+    /\ ledger[e] = "passive"
+    /\ IF PathOf(e) = NoPath
+         THEN retired[e] >= Retention
+         ELSE \/ ~exists[PathOf(e)]
+              \/ (age[PathOf(e)] >= Retention /\ ~Protected(PathOf(e)))
+
+Prunable(e) ==
+    CASE Prune = "none" -> FALSE
+      [] Prune = "age" -> Kept(e) /\ IF PathOf(e) = NoPath THEN TRUE
+                                     ELSE ~exists[PathOf(e)] \/ age[PathOf(e)] >= Retention
+      [] Prune = "survival" -> Retirable(e)
+
+\* Publishing a change to entry e invalidates derived views.
+Invalidate(e) ==
+    IF Views = "global"
+      THEN /\ viewOk' = [c \in Channels |-> FALSE]
+           /\ foreign' = (foreign \/ \E c \in Channels : c # ChanOf(e) /\ viewOk[c])
+      ELSE /\ viewOk' = [viewOk EXCEPT ![ChanOf(e)] = FALSE]
+           /\ UNCHANGED foreign
+
+Init ==
+    /\ exists = [t \in Transcripts |-> TRUE]
+    /\ age = [t \in Transcripts |-> 0]
+    /\ ledger = [e \in Entries |-> "never"]
+    /\ retired = [e \in Entries |-> 0]
+    /\ pending = {}
+    /\ misjudged = FALSE
+    /\ viewOk = [c \in Channels |-> FALSE]
+    /\ view = [c \in Channels |-> {}]
+    /\ foreign = FALSE
+
+\* The frame is recorded before its paste reaches the transcript.
+Inject(e) ==
+    /\ ledger[e] = "never"
+    /\ IF PathOf(e) = NoPath THEN TRUE ELSE exists[PathOf(e)]
+    /\ ledger' = [ledger EXCEPT ![e] = "live"]
+    /\ pending' = pending \cup {e}
+    /\ age' = IF PathOf(e) = NoPath THEN age ELSE [age EXCEPT ![PathOf(e)] = 0]
+    /\ Invalidate(e)
+    /\ UNCHANGED <<exists, retired, misjudged, view>>
+
+JudgeRow(e) ==
+    /\ e \in pending
+    /\ pending' = pending \ {e}
+    /\ misjudged' = (misjudged \/ ~Kept(e))
+    /\ UNCHANGED <<exists, age, ledger, retired, viewOk, view, foreign>>
+
+Settle(e) ==
+    /\ ledger[e] = "live"
+    /\ e \notin pending
+    /\ ledger' = [ledger EXCEPT ![e] = "passive"]
+    /\ retired' = [retired EXCEPT ![e] = 0]
+    /\ Invalidate(e)
+    /\ UNCHANGED <<exists, age, pending, misjudged, view>>
+
+\* A restart replays the rows of every turn still in flight.
+Restart ==
+    /\ pending' = pending \cup {e \in Entries : ledger[e] = "live"}
+    /\ viewOk' = [c \in Channels |-> FALSE]
+    /\ UNCHANGED <<exists, age, ledger, retired, misjudged, view, foreign>>
+
+\* A session writing or resuming the transcript.
+Touch(t) ==
+    /\ exists[t]
+    /\ age[t] > 0
+    /\ age' = [age EXCEPT ![t] = 0]
+    /\ UNCHANGED <<exists, ledger, retired, pending, misjudged, viewOk, view, foreign>>
+
+Tick ==
+    /\ \/ \E t \in Transcripts : age[t] < MaxAge
+       \/ \E e \in Entries : ledger[e] = "passive" /\ retired[e] < MaxAge
+    /\ age' = [t \in Transcripts |-> IF age[t] < MaxAge THEN age[t] + 1 ELSE age[t]]
+    /\ retired' = [e \in Entries |->
+                     IF ledger[e] = "passive" /\ retired[e] < MaxAge
+                       THEN retired[e] + 1 ELSE retired[e]]
+    /\ UNCHANGED <<exists, ledger, pending, misjudged, viewOk, view, foreign>>
+
+\* A deleted transcript has no reader left; its rows are never judged.
+Delete(t) ==
+    /\ exists[t]
+    /\ exists' = [exists EXCEPT ![t] = FALSE]
+    /\ pending' = {e \in pending : PathOf(e) # t}
+    /\ UNCHANGED <<age, ledger, retired, misjudged, viewOk, view, foreign>>
+
+PruneEntry(e) ==
+    /\ Prunable(e)
+    /\ ledger' = [ledger EXCEPT ![e] = "pruned"]
+    /\ Invalidate(e)
+    /\ UNCHANGED <<exists, age, retired, pending, misjudged, view>>
+
+ReadView(c) ==
+    /\ ~viewOk[c]
+    /\ viewOk' = [viewOk EXCEPT ![c] = TRUE]
+    /\ view' = [view EXCEPT ![c] = KeptOf(c)]
+    /\ UNCHANGED <<exists, age, ledger, retired, pending, misjudged, foreign>>
+
+Next ==
+    \/ \E e \in Entries : Inject(e) \/ JudgeRow(e) \/ Settle(e) \/ PruneEntry(e)
+    \/ \E t \in Transcripts : Touch(t) \/ Delete(t)
+    \/ \E c \in Channels : ReadView(c)
+    \/ Restart
+    \/ Tick
+
+Spec == Init /\ [][Next]_vars /\ \A e \in Entries : WF_vars(PruneEntry(e))
+
+\* (a) No AgentDesk frame row of a transcript still being read is judged a person's input.
+NoMisjudge == ~misjudged
+\* (b) A current derived view answers exactly what the ledger holds for its channel.
+ViewConsistent == \A c \in Channels : viewOk[c] => view[c] = KeptOf(c)
+\* (b) A write to one channel's entries leaves every other channel's view current.
+NoForeignInvalidation == ~foreign
+
+\* Every entry that meets the deletion rule is eventually gone, so the file stays bounded.
+Retired(e) == Retirable(e)
+EventuallyPruned == \A e \in Entries : Retired(e) ~> (~Kept(e) \/ ~Retired(e))
+=============================================================================

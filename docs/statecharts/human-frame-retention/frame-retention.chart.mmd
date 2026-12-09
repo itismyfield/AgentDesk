@@ -1,0 +1,24 @@
+---
+title: "Injected-frame evidence: kept while a reader can meet its row"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Breaks NoMisjudge (time-only prune)
+    lg1: Breaks NoForeignInvalidation (one file revision)
+  }
+  class lg0 breaks
+  class lg1 breaks
+  s0: Not recorded
+  s1: Live (row still to be judged)
+  s2: Passive, transcript read or recent
+  s3: Passive, transcript gone or idle 7 days
+  s4: Pruned
+  [*] --> s0
+  s0 --> s1: Inject (recorded before the paste)
+  s1 --> s1: Restart replays its row
+  s1 --> s4: time-only prune of an idle transcript
+  s1 --> s2: Settle after the row is judged
+  s2 --> s3: transcript deleted, or 7 days unchanged with no live reader
+  s3 --> s2: a session writes the transcript again
+  s3 --> s4: PruneEntry (survival rule)
+  s2 --> s2: another channel's write keeps this channel's view
