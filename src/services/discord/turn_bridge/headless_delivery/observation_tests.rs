@@ -814,47 +814,30 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
     use crate::services::agent_protocol::RuntimeHandoffKind::{
         ClaudeTui, CodexTui, LegacyTmuxWrapper,
     };
+    use crate::services::discord::inflight::{clear_inflight_state, save_inflight_state};
     use crate::services::discord::outbound::raw_output::test_support as obs;
+    use crate::services::discord::tui_prompt_relay::bridge_gateway::terminal_notice_test_gateway;
     use crate::services::discord::turn_bridge::terminal_outcome_delivery::{
         delivery_epilogue_test_support::{ReplaceBehaviour, TerminalDeliveryDriver},
         run_terminal_outcome_delivery,
     };
-    use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
+    use crate::services::provider::ProviderKind::{Antigravity, Claude, Codex};
+    use crate::services::tui_o::channel_policy::{
+        Adoption::{Deferred, Pending, Released},
+        BootChannels,
+    };
+    use crate::services::tui_o::cutover::test_override::{force_boot, force_channels};
     let body = "x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 10);
     let cases = [
-        (ProviderKind::Claude, Some(ClaudeTui), Some(128), None, true),
-        (ProviderKind::Codex, Some(CodexTui), Some(128), None, true),
-        (ProviderKind::Claude, Some(ClaudeTui), None, None, true),
-        (ProviderKind::Codex, Some(CodexTui), None, None, true),
-        (
-            ProviderKind::Claude,
-            Some(ClaudeTui),
-            Some(128),
-            Some(Adoption::Deferred),
-            true,
-        ),
-        (
-            ProviderKind::Claude,
-            Some(ClaudeTui),
-            None,
-            Some(Adoption::Pending),
-            true,
-        ),
-        (
-            ProviderKind::Claude,
-            Some(ClaudeTui),
-            Some(128),
-            Some(Adoption::Released),
-            true,
-        ),
-        (
-            ProviderKind::Claude,
-            Some(LegacyTmuxWrapper),
-            Some(128),
-            None,
-            false,
-        ),
-        (ProviderKind::Antigravity, None, None, None, false),
+        (Claude, Some(ClaudeTui), Some(128), None, true),
+        (Codex, Some(CodexTui), Some(128), None, true),
+        (Claude, Some(ClaudeTui), None, None, true),
+        (Codex, Some(CodexTui), None, None, true),
+        (Claude, Some(ClaudeTui), Some(128), Some(Deferred), true),
+        (Claude, Some(ClaudeTui), None, Some(Pending), true),
+        (Claude, Some(ClaudeTui), Some(128), Some(Released), true),
+        (Claude, Some(LegacyTmuxWrapper), Some(128), None, false),
+        (Antigravity, None, None, None, false),
     ];
     for (provider, kind, end, state_opt, blocked) in cases {
         let replies = if blocked {
@@ -874,40 +857,27 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
             Some(st) => {
                 let cfg: crate::config::Config = serde_json::from_value(serde_json::json!({
                     "server": {}, "agents": [{"id": "d08", "name": "d08", "channels": {"claude": {"id": ch.to_string(), "runtime": "tui"}}}],
-                    "tui_o": {"writer": {"channels": [ch], "late_adopt": st == Adoption::Deferred}}
+                    "tui_o": {"writer": {"channels": [ch], "late_adopt": st == Deferred}}
                 })).unwrap();
-                let seed = if st == Adoption::Deferred {
-                    Adoption::Pending
-                } else {
-                    st
-                };
+                let seed = if st == Deferred { Pending } else { st };
                 let boot = BootChannels::validate(&cfg)
                     .unwrap()
-                    .seeded_for_test(&cfg, |_, _| {
-                        Ok(std::collections::BTreeMap::from([(ch, seed)]))
-                    })
+                    .seeded_for_test(&cfg, |_, _| Ok([(ch, seed)].into()))
                     .unwrap();
                 let cand = boot.candidate(ch).cloned();
                 assert_eq!(cand.as_ref().unwrap().peek(), st);
-                (
-                    cand,
-                    crate::services::tui_o::cutover::test_override::force_boot(boot),
-                )
+                (cand, force_boot(boot))
             }
-            None => (
-                None,
-                crate::services::tui_o::cutover::test_override::force_channels(&[]),
-            ),
+            None => (None, force_channels(&[])),
         };
         driver.inflight.provider = provider.as_str().to_string();
         driver.inflight.runtime_kind = kind;
         driver.inflight.turn_start_offset = end.map(|_| 10);
-        crate::services::discord::inflight::clear_inflight_state(&ProviderKind::Claude, ch);
-        crate::services::discord::inflight::clear_inflight_state(&provider, ch);
-        crate::services::discord::inflight::save_inflight_state(&driver.inflight).unwrap();
-        driver.gateway = crate::services::discord::tui_prompt_relay::bridge_gateway::terminal_notice_test_gateway(
-            Arc::new(obs::client(&mock)), Arc::clone(&driver.shared),
-        );
+        clear_inflight_state(&Claude, ch);
+        clear_inflight_state(&provider, ch);
+        save_inflight_state(&driver.inflight).unwrap();
+        driver.gateway =
+            terminal_notice_test_gateway(Arc::new(obs::client(&mock)), Arc::clone(&driver.shared));
         let (ctx, state) = driver.parts_for_long_delivery(provider.clone(), end);
         let out = run_terminal_outcome_delivery(ctx, state).await;
         let reqs = mock.requests();
@@ -920,8 +890,8 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
             assert_eq!(driver.shared.committed_relay_offset(ChannelId::new(ch)), 0);
             assert!(!out.terminal_delivery_committed && !out.preserve_inflight_for_cleanup_retry);
             assert_eq!(out.inflight_state.response_sent_offset, 0);
-            if state_opt == Some(Adoption::Pending) {
-                assert_eq!(cand.unwrap().peek(), Adoption::Pending);
+            if state_opt == Some(Pending) {
+                assert_eq!(cand.unwrap().peek(), Pending);
             }
         } else {
             assert_eq!(reqs.len(), 3, "{provider:?}/{kind:?}/{end:?}");
@@ -933,6 +903,6 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
                 );
             }
         }
-        crate::services::discord::inflight::clear_inflight_state(&provider, ch);
+        clear_inflight_state(&provider, ch);
     }
 }
