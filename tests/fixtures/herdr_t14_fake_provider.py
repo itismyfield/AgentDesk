@@ -81,9 +81,9 @@ assert isolation == expected_isolation, "T14 actual provider exec environment mu
 context = pathlib.Path(os.environ["AGENTDESK_BINDING_CONTEXT"]).resolve(strict=True)
 assert context.is_relative_to(ROOT), "T14 context must be in the owned scratch"
 herdr_all_env = {k: v for k, v in os.environ.items() if k.startswith("HERDR_")}
-herdr_env = {k: os.environ[k] for k in ("HERDR_ENV", "HERDR_PANE_ID", "HERDR_BIN_PATH", "HERDR_SOCKET_PATH", "HERDR_TAB_ID", "HERDR_WORKSPACE_ID", "HERDR_CONFIG_PATH") if k in os.environ}
-assert not herdr_env, "T14 ADK provider must have Herdr injection variables removed"
-assert not herdr_all_env, "T14 provider must not inherit server-only diagnostics"
+herdr_env = {k: os.environ[k] for k in ("HERDR_ENV", "HERDR_PANE_ID")}
+assert herdr_env["HERDR_ENV"] == "1" and herdr_env["HERDR_PANE_ID"], "T14 provider requires pane identity"
+assert herdr_all_env == herdr_env, "T14 provider must inherit only Herdr pane identity"
 seen = {"pid": os.getpid(), "pgid": os.getpgrp(), "ppid": os.getppid(),
         "provider": PROVIDER, "script": str(pathlib.Path(sys.argv[0]).resolve()),
         "argv": sys.argv, "context": str(context), "context_sha256": hashlib.sha256(context.read_bytes()).hexdigest(),
