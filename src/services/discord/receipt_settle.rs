@@ -314,13 +314,14 @@ async fn settle_marked(shared: &SharedData, state: &InflightTurnState) -> bool {
     let (Some(stamp), Some(provider)) = (state.terminal_receipt, state.provider_kind()) else {
         return false;
     };
-    if !record(
-        shared.pg_pool.as_ref(),
-        state,
-        stamp.outcome,
-        stamp.confirmed_at,
-    )
-    .await
+    if native_held(shared, state).await
+        || !record(
+            shared.pg_pool.as_ref(),
+            state,
+            stamp.outcome,
+            stamp.confirmed_at,
+        )
+        .await
         || native_held(shared, state).await
     {
         return false;
