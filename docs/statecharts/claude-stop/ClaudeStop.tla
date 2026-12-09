@@ -90,7 +90,9 @@ Samples == {
     <<"submitted", "empty">>, <<"generating", "wrapped">>, <<"generating", "unavailable">>,
     <<"tool", "wrapped">>, <<"tool", "footer">>, <<"background", "footer">>,
     <<"unknown", "footer">>, <<"idle", "footer">>, <<"generating", "draft">>,
-    <<"tool", "modal">>, <<"tool", "unavailable">>
+    <<"tool", "modal">>, <<"tool", "unavailable">>,
+    <<"completed_with_recent_progress", "footer">>, <<"foreground_agent", "wrapped">>,
+    <<"background_agent", "footer">>, <<"open_long_tool", "wrapped">>
 }
 
 ForegroundInit ==
@@ -103,7 +105,9 @@ ForegroundInit ==
 ScreenVeto == stop.pane \in {"draft", "modal"}
 ProtectedInput == ScreenVeto \/ stop.hidden
 Unread == stop.pane = "unavailable"
-LiveForeground == stop.activity \in {"generating", "tool"}
+\* Completion wins over a recent beat. An open matched call can outlast its hook lease.
+LiveForeground ==
+    stop.activity \in {"generating", "tool", "foreground_agent", "open_long_tool"}
 Permit ==
     CASE Policy = "foreground" -> LiveForeground /\ ~Unread /\ ~ScreenVeto
       [] Policy = "foreground_blind_read" -> LiveForeground /\ ~ScreenVeto
@@ -118,7 +122,7 @@ BeginStop ==
 
 LoseForeground ==
     /\ stop.phase = "checking" /\ LiveForeground
-    /\ \E activity \in {"background", "idle", "unknown"}:
+    /\ \E activity \in {"background", "idle", "unknown", "completed_with_recent_progress"}:
        stop' = [stop EXCEPT !.activity = activity]
     /\ UNCHANGED vars
 

@@ -174,24 +174,6 @@ impl ClaudeStopDeliveryDecision {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub(super) fn classify_tui_interrupt_phase(
-    structured_state: Option<TuiTurnState>,
-    pane_ready: bool,
-    pane_active: bool,
-) -> ClaudeTuiInterruptPhase {
-    match structured_state {
-        // A pane painting the turn live decides whatever the tail reads: a tool that returned at
-        // once, trailing session metadata and a late terminal record all sit under a running turn.
-        Some(_) if pane_active => ClaudeTuiInterruptPhase::ActiveGeneration,
-        Some(TuiTurnState::Idle) => ClaudeTuiInterruptPhase::PromptReady,
-        Some(TuiTurnState::UserSubmitted) => ClaudeTuiInterruptPhase::UserSubmitted,
-        Some(TuiTurnState::Streaming | TuiTurnState::Unknown) => ClaudeTuiInterruptPhase::Ambiguous,
-        None if pane_ready => ClaudeTuiInterruptPhase::PromptReady,
-        None => ClaudeTuiInterruptPhase::Ambiguous,
-    }
-}
-
 /// Pane evidence at a Claude TUI stop: `(prompt painted, interruptible turn, editable draft)`.
 pub fn claude_tui_stop_pane_evidence(pane: &str) -> (bool, bool, bool) {
     let (ready, active, draft) = super::claude_stop_pane::legacy_evidence(pane);
@@ -608,25 +590,22 @@ pub(super) mod herdr {
             return not_sent();
         };
         let (token_for_task, task_target) = (Arc::clone(token), target.clone());
-        let result = tokio::task::spawn_blocking(move || {
+        let result = super::super::claude_stop_foreground::spawn_blocking(move || {
             let target = &task_target;
             let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(
                 &target.session,
             )
             .ok_or_else(|| "no runtime binding for the Herdr turn".to_string())?;
-            let structured = crate::services::tui_turn_state::runtime_binding_turn_state(
-                &ProviderKind::Claude,
-                &binding,
-            );
             let identity = ClaudeStopTurnIdentity::capture(&binding.output_path);
             let pane_ref = HostSessionRef::herdr_pane(&target.pane);
             let pane = target.host.capture_screen(pane_ref, -160).ok();
-            let shows = |indicates: fn(&str) -> bool| pane.as_deref().is_some_and(indicates);
-            use crate::services::tmux_common as screen;
-            let ready = shows(screen::tmux_capture_indicates_claude_tui_ready_for_input)
-                || shows(screen::tmux_capture_indicates_claude_tui_prompt_draft);
-            let active = shows(screen::tmux_capture_indicates_claude_tui_actively_streaming);
-            let phase = classify_tui_interrupt_phase(structured, ready, active);
+            let evidence = super::super::claude_stop_foreground::ForegroundEvidence::observe(
+                &target.session,
+                &binding.output_path,
+                None,
+                None,
+            );
+            let phase = evidence.phase(pane.as_deref());
             let escape = ClaudeTurnInterruptDelivery::TuiEscape;
             let decision = decide_claimed_claude_stop_delivery(escape, phase);
             if decision != ClaudeStopDeliveryDecision::Deliver(escape) {
@@ -643,7 +622,12 @@ pub(super) mod herdr {
                 session,
                 escape,
                 identity.as_ref(),
-                || Ok(()),
+                || {
+                    evidence
+                        .current()
+                        .then_some(())
+                        .ok_or_else(|| "Claude foreground evidence changed before Escape".into())
+                },
                 write,
             )
         })
@@ -726,8 +710,8 @@ mod tests {
     #[test]
     fn prompt_ready_and_just_injected_never_escape_or_mutate_composer() {
         for phase in [
-            classify_tui_interrupt_phase(Some(TuiTurnState::Idle), true, false),
-            classify_tui_interrupt_phase(Some(TuiTurnState::UserSubmitted), false, false),
+            ClaudeTuiInterruptPhase::PromptReady,
+            ClaudeTuiInterruptPhase::UserSubmitted,
         ] {
             let token = CancelToken::new();
             let decision =
@@ -847,28 +831,22 @@ mod tests {
 
     #[test]
     fn ambiguous_or_unconfirmed_streaming_state_fails_safe_and_allows_retry() {
-        for phase in [
-            classify_tui_interrupt_phase(Some(TuiTurnState::Streaming), false, false),
-            classify_tui_interrupt_phase(Some(TuiTurnState::Unknown), false, false),
-            classify_tui_interrupt_phase(None, false, true),
-        ] {
-            let token = CancelToken::new();
-            assert_eq!(phase, ClaudeTuiInterruptPhase::Ambiguous);
-            assert_eq!(
-                reserved_decision(&token, ClaudeTurnInterruptDelivery::TuiEscape, phase, false,),
-                ClaudeStopDeliveryDecision::SkipAmbiguous
-            );
-            assert_eq!(
-                reserved_decision(
-                    &token,
-                    ClaudeTurnInterruptDelivery::TuiEscape,
-                    ClaudeTuiInterruptPhase::ActiveGeneration,
-                    true,
-                ),
-                ClaudeStopDeliveryDecision::Deliver(ClaudeTurnInterruptDelivery::TuiEscape),
-                "an ambiguous skip must roll back so a confirmed retry can deliver"
-            );
-        }
+        let phase = ClaudeTuiInterruptPhase::Ambiguous;
+        let token = CancelToken::new();
+        assert_eq!(
+            reserved_decision(&token, ClaudeTurnInterruptDelivery::TuiEscape, phase, false,),
+            ClaudeStopDeliveryDecision::SkipAmbiguous
+        );
+        assert_eq!(
+            reserved_decision(
+                &token,
+                ClaudeTurnInterruptDelivery::TuiEscape,
+                ClaudeTuiInterruptPhase::ActiveGeneration,
+                true,
+            ),
+            ClaudeStopDeliveryDecision::Deliver(ClaudeTurnInterruptDelivery::TuiEscape),
+            "an ambiguous skip must roll back so a confirmed retry can deliver"
+        );
     }
 
     #[test]

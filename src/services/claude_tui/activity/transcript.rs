@@ -18,6 +18,9 @@ pub(super) struct Turn {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Invocation {
     pub background: bool,
+    pub name: String,
+    pub offset: u64,
+    pub progress: Option<(u64, DateTime<Utc>)>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Frame {
@@ -27,9 +30,6 @@ pub(super) struct Frame {
     pub results: HashSet<String>,
     pub terminal: u64,
     pub progress: Option<(u64, DateTime<Utc>)>,
-    /// The latest root `bash_progress` record: a foreground command still running, whether or
-    /// not its tool call (a Code Mode `REPL`) already returned.
-    pub tool_progress: Option<DateTime<Utc>>,
     pub through: u64,
     pub partial: Vec<u8>,
     pub children: super::background::Children,
@@ -64,7 +64,6 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
         results: HashSet::new(),
         terminal: 0,
         progress: None,
-        tool_progress: None,
         through: 0,
         partial: Vec::new(),
         children: Default::default(),
@@ -132,7 +131,6 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
             frame.terminal = offset;
             frame.uses.clear();
             frame.progress = None;
-            frame.tool_progress = None;
             continue;
         }
         if row["type"] == "user" && results.is_empty() && row["isMeta"] != true {
@@ -145,14 +143,28 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
             frame.results.clear();
             frame.terminal = 0;
             frame.progress = None;
-            frame.tool_progress = None;
         }
         if row["type"] == "progress"
             && row["data"]["type"] == "bash_progress"
             && let (Some(turn), Some(at)) = (&frame.turn, time(&row))
             && at >= turn.at
         {
-            frame.tool_progress = Some(frame.tool_progress.map_or(at, |old| old.max(at)));
+            let reported = row["parentToolUseID"]
+                .as_str()
+                .or_else(|| row["toolUseID"].as_str());
+            // Older progress rows omit the ID. Use them only with an unambiguous owner.
+            let mut candidates = frame.uses.iter_mut().filter(|(id, invocation)| {
+                matches!(invocation.name.as_str(), "Bash" | "REPL")
+                    && reported.is_none_or(|reported| reported == id.as_str())
+            });
+            if let Some((id, invocation)) = candidates.next()
+                && candidates.next().is_none()
+                && !invocation.background
+                && (invocation.name == "REPL" || !frame.results.contains(id))
+                && invocation.progress.is_none_or(|(_, old)| at >= old)
+            {
+                invocation.progress = Some((offset, at));
+            }
         }
         for block in results {
             let id = block["tool_use_id"].as_str()?;
@@ -160,10 +172,12 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
                 return None;
             }
             frame.results.insert(id.into());
+            if let Some(invocation) = frame.uses.get_mut(id) {
+                invocation.progress = None;
+            }
         }
         if row["type"] == "assistant" {
             frame.progress = None;
-            frame.tool_progress = None;
             if frame.terminal > 0 {
                 if let Some(turn) = &mut frame.turn {
                     turn.floor = frame.terminal;
@@ -188,9 +202,10 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
                 frame.uses.insert(
                     id.into(),
                     Invocation {
-                        // Async/background classification is refined by the background observer.
-                        background: matches!(block["name"].as_str(), Some("Task" | "Agent"))
-                            || block["input"]["run_in_background"] == true,
+                        background: block["input"]["run_in_background"] == true,
+                        name: block["name"].as_str().unwrap_or_default().into(),
+                        offset,
+                        progress: None,
                     },
                 );
             }

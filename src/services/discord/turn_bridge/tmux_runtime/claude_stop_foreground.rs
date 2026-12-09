@@ -32,7 +32,7 @@ impl ForegroundEvidence {
         owned: Option<&SourceBinding>,
     ) -> Self {
         let path = Path::new(path);
-        let snapshot = activity::observe(session);
+        let snapshot = activity::observe_for_stop(session);
         let file = owned.map(|owned| (owned.source.dev, owned.source.ino));
         let channel = owned.map(|owned| owned.channel_id);
         let matches_source = owned.is_none_or(|owned| {

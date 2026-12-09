@@ -102,7 +102,7 @@ fn installable(entry: &Entry, source: &Source, frame: &Frame) -> bool {
             .as_ref()
             .is_none_or(|old| old.through <= frame.through)
 }
-fn foreground(entry: &Entry, frame: &Frame, now: DateTime<Utc>) -> Foreground {
+fn foreground(entry: &Entry, frame: &Frame, now: DateTime<Utc>, tool_active: bool) -> Foreground {
     if entry.tainted || !frame.caught_up() || entry.tools.uncertain() {
         return Foreground::Unknown;
     }
@@ -115,7 +115,7 @@ fn foreground(entry: &Entry, frame: &Frame, now: DateTime<Utc>) -> Foreground {
     if frame.terminal > turn.floor && frame.terminal > entry.continuation {
         return Foreground::Idle;
     }
-    if entry.tools.busy(frame, now) {
+    if tool_active {
         return Foreground::Tool;
     }
     if let Some((offset, at)) = frame.progress
@@ -319,7 +319,13 @@ impl Snapshot {
 }
 pub fn observe(session: &str) -> Snapshot {
     poll::start();
-    observe_at(session, clock(session))
+    observe_at(session, clock(session), false)
+}
+
+/// Observe the current execution for an explicit Escape request.
+pub fn observe_for_stop(session: &str) -> Snapshot {
+    poll::start();
+    observe_at(session, clock(session), true)
 }
 
 /// The activity clock; tests move one session's clock forward instead of sleeping past a lease.
@@ -351,7 +357,7 @@ pub fn advance_clock_for_tests(session: &str, by: chrono::Duration) {
         .entry(session.to_owned())
         .or_insert_with(chrono::Duration::zero) += by;
 }
-fn observe_at(session: &str, now: DateTime<Utc>) -> Snapshot {
+fn observe_at(session: &str, now: DateTime<Utc>, explicit_stop: bool) -> Snapshot {
     let Some(source) = Source::current(session) else {
         return Snapshot::unknown();
     };
@@ -373,7 +379,7 @@ fn observe_at(session: &str, now: DateTime<Utc>) -> Snapshot {
     if *entry != before {
         entry.revision += 1;
     }
-    let snapshot = make_snapshot(source, entry, now);
+    let snapshot = make_snapshot(source, entry, now, explicit_stop);
     drop(state);
     if snapshot.current() {
         snapshot
@@ -382,13 +388,20 @@ fn observe_at(session: &str, now: DateTime<Utc>) -> Snapshot {
     }
 }
 
-fn make_snapshot(source: Source, entry: &Entry, now: DateTime<Utc>) -> Snapshot {
+fn make_snapshot(
+    source: Source,
+    entry: &Entry,
+    now: DateTime<Utc>,
+    explicit_stop: bool,
+) -> Snapshot {
     let Some(frame) = &entry.frame else {
         return Snapshot::unknown();
     };
-    let foreground = foreground(entry, frame, now);
+    let lease = entry.tools.lease_end(frame, now, entry.continuation);
+    let open = explicit_stop && entry.tools.open_non_bash(frame, now, entry.continuation);
+    let foreground = foreground(entry, frame, now, lease.is_some() || open);
     let expires = match foreground {
-        Foreground::Tool => entry.tools.lease_end(frame, now),
+        Foreground::Tool if !open => lease,
         Foreground::Generating => frame
             .progress
             .map(|(_, at)| at + chrono::Duration::seconds(2)),
@@ -438,6 +451,7 @@ pub fn cached_for_channel(channel: u64) -> Option<Snapshot> {
         source.clone(),
         state.entries.get(&source)?,
         clock(&source.session),
+        false,
     );
     drop(state);
     snapshot.current().then_some(snapshot)

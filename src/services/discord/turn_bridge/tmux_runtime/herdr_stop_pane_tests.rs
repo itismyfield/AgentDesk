@@ -406,7 +406,23 @@ fn claude_stop_uses_current_foreground_evidence() {
             assert_eq!(snapshot.foreground, Foreground::Tool);
             let _registry = case.rig.registry_on_this_thread();
             if screen == "background" {
+                case.append_claude_row(json!({
+                    "type":"progress","timestamp":chrono::Utc::now(),"sessionId":"parent",
+                    "parentToolUseID":"fg","data":{"type":"bash_progress","elapsedTimeSeconds":1}
+                }));
+                assert_eq!(
+                    activity::observe_for_stop(&case.owner.logical_key).foreground,
+                    Foreground::Tool
+                );
                 case.claude_tool_hook(PostToolUse, "fg");
+                assert_eq!(
+                    activity::observe_for_stop(&case.owner.logical_key).foreground,
+                    Foreground::Unknown
+                );
+                case.append_claude_row(json!({
+                    "type":"user","timestamp":chrono::Utc::now(),"sessionId":"parent",
+                    "message":{"content":[{"type":"tool_result","tool_use_id":"fg","content":"done"}]}
+                }));
                 let snapshot = activity::observe(&case.owner.logical_key);
                 assert_eq!(snapshot.foreground, Foreground::Unknown);
                 assert_eq!(snapshot.background, Background::ChildPending);
@@ -495,33 +511,48 @@ fn claude_stop_keeps_its_turn_across_records_appended_during_the_pane_read() {
     });
 }
 
-// A foreground Bash past its 30s hook lease, still reporting progress with no
-// result row, keeps its Escape.
+// An open non-Bash call or a fresh foreground Bash beat can outlast the hook lease.
 #[test]
 fn claude_stop_escapes_a_foreground_command_past_its_hook_lease() {
     use crate::services::claude_tui::activity;
     use crate::services::claude_tui::hook_server::HookEventKind::PreToolUse;
 
     with_pool(|pool, root, runtime| {
-        let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, 805));
-        case.append_claude_row(json!({
-            "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[
-                {"type":"tool_use","id":"fg","name":"Bash","input":{"command":"sleep 90"}}
-            ]}
-        }));
-        case.claude_tool_hook(PreToolUse, "fg");
-        let later = chrono::Duration::seconds(31);
-        activity::advance_clock_for_tests(&case.owner.logical_key, later);
-        case.append_claude_row(json!({
-            "type":"progress","timestamp":chrono::Utc::now() + later,"sessionId":"parent",
-            "data":{"type":"bash_progress","elapsedTimeSeconds":31}
-        }));
-        let _registry = case.rig.registry_on_this_thread();
-        let wrapped = "⏺ Bash(sleep 90)\n  ⎿  Running\n✽ Running a long foreground\n  command… (31s · esc to\n  interrupt)\n─\n❯\n─";
-        case.rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":wrapped,"revision":3,"truncated":false}}));
-        let reply = runtime.block_on(run_slash_stop(&case.shared, &case.provider, case.channel));
-        runtime.block_on(reply.finish(&case.shared, &case.provider, case.channel));
-        assert_eq!(case.escapes(), 1);
+        for (n, name, background, nested, expected) in [
+            (805, "Bash", false, false, 1),
+            (820, "Agent", false, false, 1),
+            (821, "Agent", true, false, 0),
+            (822, "mcp__example__run", false, false, 1),
+            (823, "REPL", false, true, 1),
+        ] {
+            let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n));
+            case.append_claude_row(json!({
+                "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[
+                    {"type":"tool_use","id":"fg","name":name,"input":{"run_in_background":background}}
+                ]}
+            }));
+            case.claude_tool_hook(PreToolUse, "fg");
+            if nested {
+                case.append_claude_row(json!({
+                    "type":"user","timestamp":chrono::Utc::now(),"sessionId":"parent",
+                    "message":{"content":[{"type":"tool_result","tool_use_id":"fg","content":"started"}]}
+                }));
+            }
+            let later = chrono::Duration::seconds(31);
+            activity::advance_clock_for_tests(&case.owner.logical_key, later);
+            if name == "Bash" || nested {
+                case.append_claude_row(json!({
+                    "type":"progress","timestamp":chrono::Utc::now() + later,"sessionId":"parent",
+                    "parentToolUseID":"fg","data":{"type":"bash_progress","elapsedTimeSeconds":31}
+                }));
+            }
+            let _registry = case.rig.registry_on_this_thread();
+            case.screen(true);
+            let reply =
+                runtime.block_on(run_slash_stop(&case.shared, &case.provider, case.channel));
+            runtime.block_on(reply.finish(&case.shared, &case.provider, case.channel));
+            assert_eq!(case.escapes(), expected, "{name} background={background}");
+        }
     });
 }
 

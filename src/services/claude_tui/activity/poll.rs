@@ -6,7 +6,7 @@ use std::time::Duration;
 
 pub(super) fn tick() {
     visit_sources(|session| {
-        let _snapshot = super::observe_at(session, super::clock(session));
+        let _snapshot = super::observe_at(session, super::clock(session), false);
     });
 }
 
