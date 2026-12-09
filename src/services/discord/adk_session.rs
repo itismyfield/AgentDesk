@@ -658,6 +658,7 @@ fn trim_channel_suffix(input: &str) -> &str {
     input
         .strip_suffix("-cc")
         .or_else(|| input.strip_suffix("-cdx"))
+        .or_else(|| input.strip_suffix("-ag"))
         .unwrap_or(input)
 }
 
@@ -681,8 +682,21 @@ fn clean_nonempty(value: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod session_key_basis_tests {
-    use super::{build_namespaced_session_key, resolve_session_key_basis};
+    use super::{
+        build_namespaced_session_key, derive_adk_session_info, resolve_session_key_basis,
+        trim_channel_suffix,
+    };
     use crate::services::provider::ProviderKind;
+
+    #[test]
+    fn antigravity_channel_suffix_is_trimmed_from_the_task_label() {
+        assert_eq!(trim_channel_suffix("my-agent-ag"), "my-agent");
+        assert_eq!(trim_channel_suffix("my-ag-agent"), "my-ag-agent");
+        assert_eq!(
+            derive_adk_session_info(None, Some("my-agent-ag"), None),
+            "my-agent 작업 진행 중"
+        );
+    }
 
     // #4658 session-isolation guard. Mutation proof: make
     // `resolve_session_key_basis` ignore the override (always return the channel

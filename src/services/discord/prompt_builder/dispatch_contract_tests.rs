@@ -59,6 +59,35 @@ fn test_role_binding(role_id: &str) -> RoleBinding {
 }
 
 #[test]
+fn issue_4313_prompt_policy_contract() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let built = build_prompt_with_optional_manifest_for(None, Some("implementation"));
+    let prompt = built.system_prompt;
+    println!("Full prompt bytes={}", prompt.len());
+
+    assert!(prompt.contains(
+        "If another instruction says to plan first, write a brief plan in plain text and proceed without entering plan mode"
+    ));
+    assert_eq!(
+        prompt.matches("inspect `GET /api/docs`").count(),
+        1,
+        "the runtime prompt must have one canonical docs-first API order: {prompt}"
+    );
+    assert!(prompt.contains("docs override guessed CLI/source patterns"));
+    assert!(prompt.contains("Constrain output before invoking a tool"));
+    assert!(!prompt.contains("summarize the result instead of pasting raw output"));
+    assert!(!prompt.contains("10 lines"));
+    assert!(prompt.contains("one standalone `API_FRICTION: {...}` final-response line"));
+    assert!(prompt.contains("provider-managed automatic compaction uses its own contract"));
+    assert!(!prompt.contains("docs/memory-scope.md"));
+    assert!(
+        prompt.len() < 3_053,
+        "fixed Full prompt must shrink from the measured 3,053-byte baseline, got {}",
+        prompt.len()
+    );
+}
+
+#[test]
 fn secretary_channel_replaces_peer_directory() {
     use crate::config::snapshot_reader_support::{Fixture, isolated};
 
@@ -1298,4 +1327,86 @@ fn peer_directory_excludes_meeting_only_and_hidden_agents() {
     assert!(prompt.contains("(셰프)"));
     assert!(prompt.contains("(English)"));
     assert!(prompt.contains("(Fallback)"));
+}
+
+#[test]
+fn oversized_prompt_sources_mark_warn_and_flag_the_manifest() {
+    use std::fs::{self, File};
+    use std::sync::Mutex;
+
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let paths = [
+        ("role_prompt", root.path().join("role.md"), 12_000),
+        (
+            "shared_agent_rules",
+            crate::runtime_layout::shared_prompt_path(root.path()),
+            12_000,
+        ),
+        (
+            "agentdesk_runtime_guide",
+            root.path().join("prompts/agentdesk-runtime-guide.md"),
+            2_000,
+        ),
+        (
+            "review_tuning",
+            root.path().join("runtime/review-tuning-guidance.txt"),
+            2_000,
+        ),
+    ];
+    for (name, path, cap) in &paths {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            format!(
+                "{name}\n<!-- profile: all -->\n{}\n<!-- /profile -->\n",
+                "가".repeat(*cap)
+            ),
+        )
+        .unwrap();
+    }
+
+    let binding = RoleBinding {
+        prompt_file: paths[0].1.display().to_string(),
+        ..test_role_binding("oversized-role")
+    };
+    let log = root.path().join("warnings.log");
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(Mutex::new(File::create(&log).unwrap()))
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+    let built = tracing::subscriber::with_default(subscriber, || {
+        build_shared_prompt_profile_for_test(
+            Some(&binding),
+            DispatchProfile::ReviewLite,
+            SharedPromptProfile::ReviewLite,
+            None,
+            "oversized-prompts",
+        )
+    });
+    const MARKER: &str = "\n[... truncated]";
+    assert_eq!(built.system_prompt.matches(MARKER).count(), paths.len());
+    let manifest = built.manifest.unwrap();
+    let warnings = fs::read_to_string(log).unwrap();
+    for (name, path, cap) in paths {
+        let layer = manifest
+            .layers
+            .iter()
+            .find(|layer| layer.layer_name == name)
+            .unwrap();
+        assert!(layer.is_truncated, "{name}");
+        let path = path.to_str().unwrap();
+        assert!(
+            warnings.lines().any(|line| line.contains("WARN")
+                && line.contains(path)
+                && line.contains(&format!("max_chars={cap}"))),
+            "missing truncation warning for {name}: {warnings}",
+        );
+        if name == "role_prompt" {
+            let text = layer.full_content.as_deref().unwrap();
+            assert_eq!(text.chars().count(), cap);
+            assert!(text.ends_with(MARKER));
+        }
+    }
 }
