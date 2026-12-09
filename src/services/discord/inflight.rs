@@ -1575,20 +1575,6 @@ mod stall_recovery_tests {
         state
     }
 
-    fn loaded_status_message_id(root: &Path, channel_id: u64) -> Option<u64> {
-        load_inflight_states_from_root(root, &ProviderKind::Claude)
-            .into_iter()
-            .find(|s| s.channel_id == channel_id)
-            .and_then(|s| s.status_message_id)
-    }
-
-    fn loaded_status_panel_generation(root: &Path, channel_id: u64) -> Option<u64> {
-        load_inflight_states_from_root(root, &ProviderKind::Claude)
-            .into_iter()
-            .find(|s| s.channel_id == channel_id)
-            .map(|s| s.status_panel_generation)
-    }
-
     // ---- #3351: relay-placeholder (`current_msg_id`) compare-and-clear ----
 
     fn loaded_current_msg_id(root: &Path, channel_id: u64) -> Option<u64> {

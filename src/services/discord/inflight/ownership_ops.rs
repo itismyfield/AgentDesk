@@ -2,10 +2,7 @@ use std::path::Path;
 
 use crate::services::provider::ProviderKind;
 
-use super::{
-    inflight_runtime_root, inflight_state_path, load_inflight_state_unlocked,
-    lock_inflight_state_path, persist_under_lock,
-};
+use super::*;
 
 // ---------------------------------------------------------------------------
 // #3077: typed status-panel ownership writes.
@@ -107,7 +104,7 @@ pub(in crate::services::discord) fn clear_status_panel_if_owned_generation(
     provider: &ProviderKind,
     channel_id: u64,
     msg_id: u64,
-    identity: &super::InflightTurnIdentity,
+    identity: &InflightTurnIdentity,
     generation: u64,
 ) -> bool {
     let Some(root) = inflight_runtime_root() else {
@@ -124,7 +121,7 @@ pub(super) fn clear_status_panel_if_owned_generation_in_root(
     provider: &ProviderKind,
     channel_id: u64,
     msg_id: u64,
-    identity: &super::InflightTurnIdentity,
+    identity: &InflightTurnIdentity,
     generation: u64,
 ) -> bool {
     let path = inflight_state_path(root, provider, channel_id);

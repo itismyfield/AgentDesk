@@ -79,7 +79,7 @@ async fn exercise_status_panel_ledger_failure_4891(watcher_tail: bool) {
                 .render_status_panel(channel, &provider, 1700000000);
         }
         if let Some(id) = target {
-            orphans::enqueue_pending_bind(
+            orphans::tests::enqueue_pending_bind(
                 &provider,
                 &shared.token_hash,
                 channel.get(),
