@@ -619,6 +619,12 @@ impl TerminalDeliveryDriver {
     }
 }
 
+impl TerminalOutcomeDeliveryOutput {
+    pub fn preserves_inflight(&self) -> bool {
+        self.preserve_inflight_for_cleanup_retry
+    }
+}
+
 /// One real bridge stream tick over `inflight`'s body; returns the tick's offset and row.
 pub async fn drive_bridge_stream_tick(
     driver: &TerminalDeliveryDriver,

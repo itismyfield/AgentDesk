@@ -888,14 +888,14 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
                 "{provider:?}/{kind:?}/{state_opt:?}: {reqs:?}"
             );
             assert_eq!(driver.shared.committed_relay_offset(ChannelId::new(ch)), 0);
-            assert!(!out.terminal_delivery_committed && !out.preserve_inflight_for_cleanup_retry);
+            assert!(!out.terminal_delivery_committed && !out.preserves_inflight());
             assert_eq!(out.inflight_state.response_sent_offset, 0);
             if state_opt == Some(Pending) {
                 assert_eq!(cand.unwrap().peek(), Pending);
             }
         } else {
             assert_eq!(reqs.len(), 3, "{provider:?}/{kind:?}/{end:?}");
-            assert!(out.terminal_delivery_committed && !out.preserve_inflight_for_cleanup_retry);
+            assert!(out.terminal_delivery_committed && !out.preserves_inflight());
             if let Some(end) = end {
                 assert_eq!(
                     driver.shared.committed_relay_offset(ChannelId::new(ch)),
