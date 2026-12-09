@@ -450,7 +450,7 @@ async fn ledger_commit_failure_does_not_delete_a_completed_panel_4891() {
     ))
     .expect("persist the next turn's row");
     use crate::services::discord::status_panel_orphan_store as orphans;
-    orphans::enqueue_pending_bind(
+    orphans::tests::enqueue_pending_bind(
         &provider,
         &shared.token_hash,
         channel_id.get(),
