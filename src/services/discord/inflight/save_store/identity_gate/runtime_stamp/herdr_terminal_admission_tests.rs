@@ -501,8 +501,8 @@ fn unanswered_frame(case: &Case) -> StreamMessage {
     }
 }
 
-/// A stop delivered before any reply ends the quiet turn as an admitted abort; without that stop,
-/// or once the turn has a reply, only the transcript's own terminal ends it.
+/// A stop delivered before any reply ends the quiet turn as an admitted abort, even when its
+/// settlement cannot reach disk; once the turn has a reply only its own terminal ends it.
 #[tokio::test(flavor = "current_thread")]
 async fn a_stop_delivered_before_any_reply_ends_the_turn_as_aborted() {
     use crate::services::claude::herdr_unanswered_stop::QUIET;
@@ -546,8 +546,13 @@ async fn a_stop_delivered_before_any_reply_ends_the_turn_as_aborted() {
         (*kind, *source_start, *complete_record_end),
         (NativeTerminalKind::Aborted, 0, quiet.len() as u64)
     );
+    // The settlement file cannot be written once: the abort it explains still lands.
+    use crate::services::claude::herdr_unanswered_stop::{record_file, settled_end as settled};
+    let blocked = record_file(&std::fs::canonicalize(&case.path).unwrap());
+    std::fs::create_dir_all(&blocked).unwrap();
     assert_eq!(case.admit(frame).await, Some(NativeTerminalKind::Aborted));
-    let settled = crate::services::claude::herdr_unanswered_stop::settled_end;
+    assert_eq!(case.durable_kind(), Some(NativeTerminalKind::Aborted));
+    std::fs::remove_dir(&blocked).unwrap();
     assert_eq!(settled(&case.path), Some(quiet.len() as u64));
 
     let reply = claude(

@@ -165,7 +165,7 @@ fn file_identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
 }
 
 /// The settlement kept beside the session files, so a restarted daemon still reads it.
-fn record_file(key: &std::path::Path) -> std::path::PathBuf {
+pub fn record_file(key: &std::path::Path) -> std::path::PathBuf {
     use sha2::{Digest, Sha256};
     let digest = format!("{:x}", Sha256::digest(key.as_os_str().as_encoded_bytes()));
     let dir = crate::services::tmux_common::agentdesk_temp_dir();
@@ -559,6 +559,91 @@ mod tests {
         assert_eq!(settled(&path), Some(b));
     }
 
+    /// After a settled stop a pane that cannot be read holds no input: no Backspace reaches it and
+    /// the next input goes in.
+    #[test]
+    fn an_unread_pane_after_a_settled_stop_never_holds_the_next_input() {
+        use serde_json::json;
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::set_agentdesk_root_for_test(root.path());
+        let rig = HerdrRig::start();
+        let _registry = rig.registry_on_this_thread();
+        let context = rig.context(NONCE);
+        rig.run_provider(&context, false);
+        let logical = "unanswered-stop-unread-pane";
+        std::fs::write(
+            crate::services::tmux_common::session_temp_path(logical, "host_kind"),
+            "herdr",
+        )
+        .unwrap();
+        let target = bound_target(&rig, logical);
+        let _admission = crate::services::herdr_admission::force_for_test(
+            crate::services::herdr_admission::Admission::new(
+                true,
+                Some(root.path().join("no-stop")),
+            ),
+        );
+        let wait = &crate::services::claude::herdr_turn::composer::READY_WAIT_FOR_TESTS;
+        wait.with(|budget| budget.set(Some(Duration::from_millis(500))));
+        let border = "─".repeat(52);
+        let screen = |input: &str| {
+            let text = format!(
+                "\n\n{border}\n❯ {input}\n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+            );
+            json!({"type":"pane_read", "read":{"pane_id":PANE, "source":"recent_unwrapped",
+                "text":text, "revision":1, "truncated":false}})
+        };
+        rig.answer("pane.read", screen(""));
+        let plan = [
+            TuiInputAction::PasteBuffer("input".into()),
+            TuiInputAction::Enter,
+        ];
+        let path = root.path().join("unread-pane.jsonl");
+        crate::services::claude_tui::readiness::test_support::pre_source(logical, &path);
+        append(
+            &path,
+            &[
+                json!({"type":"assistant","message":{"content":"done"}}),
+                json!({"type":"system","subtype":"turn_duration"}),
+            ],
+        );
+        assert_eq!(
+            run_ready(logical, &path, &target, &plan, None),
+            InputRun::Applied
+        );
+        let sent = "[User: a] 멈춰";
+        append(
+            &path,
+            &[
+                json!({"type":"user","message":{"role":"user","content":sent}}),
+                json!({"type":"system","subtype":"api_request"}),
+            ],
+        );
+        let meta = std::fs::metadata(&path).unwrap();
+        record_settled(
+            &path,
+            (meta.dev(), meta.ino()),
+            meta.len(),
+            Some(sent.into()),
+        )
+        .unwrap();
+        settled_map().clear();
+
+        let sends = rig.sends().len();
+        rig.answer("pane.read", json!({"type":"ok"}));
+        assert_eq!(
+            run_ready(logical, &path, &target, &plan, None),
+            InputRun::Applied
+        );
+        assert_eq!(
+            rig.sends().len(),
+            sends + 2,
+            "paste and Enter, no Backspace"
+        );
+        wait.with(|budget| budget.set(None));
+    }
+
     /// A settled stop whose own prompt is still in the composer, as when the cleanup could not read
     /// the pane, does not hold the next input: that exact text is cleared and the input goes in.
     #[test]
@@ -630,17 +715,13 @@ mod tests {
         .unwrap();
         settled_map().clear();
 
-        // An unreadable pane sends no key, from the input or from a held input's watch.
+        // An unreadable pane gets no Backspace.
         let sends = rig.sends().len();
         rig.answer("pane.read", json!({"type":"ok"}));
         use crate::services::claude::herdr_stop_restored::{self as restored, Restored};
         assert_eq!(
             restored::clear_settled(&path, &restored::pane(&target)),
             Some(Restored::Unread)
-        );
-        assert_ne!(
-            run_ready(logical, &path, &target, &plan, None),
-            InputRun::Applied
         );
         assert_eq!(rig.sends().len(), sends, "no Backspace on an unread pane");
         // A cancelled input neither reads the pane nor clears it.
