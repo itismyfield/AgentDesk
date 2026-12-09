@@ -1,5 +1,6 @@
 # Source-text guards kept on purpose: test-policy rule 2 exception. Rows only leave.
 # <crate> <module path>::<test> | <tool: lexer|direct|include_str|scanner> | <why no behavior test gives the same guarantee>
+adk-runtime credential::tests::configured_bot_token_takes_precedence_over_file | include_str | the three Discord configuration callers live in crates that depend on this crate and identical local copies produce the same runtime results
 adk-runtime db::discarded_tx_result_scan_tests::transaction_statements_never_discard_their_result | direct | a crate-wide code-shape rule over every transaction; behavior tests cover single call sites, and no type or visibility rule stops `let _ =` on a statement inside a transaction
 adk-runtime services::legacy_body_census::tests::journal_initialization_is_pinned_before_recovery_and_drain | include_str | boot initialization must precede every recovery/drain entry and its delegated prepare/reap/restore leaf; behavior tests exercise chosen boot branches, while this kept guard enumerates their wiring without booting a control-plane server
 agentdesk server::database_fixture_invariant_tests::tests::cluster_fixtures_do_not_substitute_a_value_for_a_missing_base | lexer | a fallback value diverges only with the base and PGUSER unset, which needs process-wide env mutation and a fallback server that must not exist

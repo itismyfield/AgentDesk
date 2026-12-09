@@ -107,6 +107,27 @@ mod tests {
 
     #[test]
     fn configured_bot_token_takes_precedence_over_file() {
+        for (path, source) in [
+            (
+                "discord/agentdesk_config.rs",
+                include_str!("services/discord/agentdesk_config.rs"),
+            ),
+            (
+                "discord/settings.rs",
+                include_str!("services/discord/settings.rs"),
+            ),
+            (
+                "discord_config_audit.rs",
+                include_str!("services/discord_config_audit.rs"),
+            ),
+        ] {
+            assert!(
+                source.contains("adk_runtime::credential::resolve_bot_token(")
+                    && !source.contains("fn resolve_bot_token("),
+                "{path} must use the shared bot token resolver without a local copy"
+            );
+        }
+
         let temp = TempDir::new().expect("create credential test root");
         let _guard = crate::config::set_agentdesk_root_for_test(temp.path());
         crate::runtime_layout::ensure_credential_layout(temp.path())
