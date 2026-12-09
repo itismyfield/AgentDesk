@@ -1845,10 +1845,18 @@ adk-engine services::campaign_execution::view::tests::successors_distinguish_edg
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_warning_contains_exact_snapshot_used_by_gate | removed | keep-essential-tests-1202: 6범주 밖
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_window_reports_skips_and_drain_attempts_between_warnings | removed | keep-essential-tests-1202: 6범주 밖
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_window_uses_null_until_first_completed_drain | removed | keep-essential-tests-1202: 6범주 밖
+adk-engine services::kakao::transport_tests::schedule_validation_requires_loaded_credentials_without_network | removed | #8710: Removed the Kakao scheduled messaging configuration check.
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recursion_tests::terminal_managed_worktree_is_swept_via_recursion | removed | [platform=windows] Windows lacks process cwd inventory. terminal_managed_worktree_is_preserved_without_cwd_inventory covers checkout retention there. Linux and macOS retain the removal test.
+adk-engine services::operator_connectors::tests::connector_lookup_matches_capability_alias | removed | #8710: Removed the Kakao scheduled connector alias and retained coverage of connector lookup.
+adk-engine services::operator_connectors::tests::kakao_connector_is_disabled_by_default_without_exposing_secrets | removed | #8710: Removed the Kakao scheduled messaging configuration check.
+adk-engine services::operator_connectors::tests::kakao_connector_reports_ready_account_without_token_material | removed | #8710: Removed the Kakao scheduled messaging configuration check.
 adk-engine services::provider_error_transcript::tests::qwen_terminal_error_requires_latest_complete_wrapper_envelope | removed | #8466 C: The Qwen wrapper error frame is retired
 adk-engine services::qwen::* | removed | #8466 C: The Qwen CLI runtime and session lifecycle are retired
 adk-engine services::qwen_tmux_wrapper::* | removed | #8466 C: The Qwen managed tmux wrapper is retired
+adk-engine services::scheduled_messages::context_snapshot::* | removed | #8710: removed the scheduled message API and execution worker.
+adk-engine services::scheduled_messages::external_delivery::* | removed | #8710: removed the scheduled message API and execution worker.
+adk-engine services::scheduled_messages::provider_targets::* | removed | #8710: removed the scheduled message API and execution worker.
+adk-engine services::scheduled_messages::tests::* | removed | #8710: removed the scheduled message API and execution worker.
 adk-runtime config::config_path::tests::config_file_paths_are_built_only_by_the_resolver | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime config::config_path::tests::explicit_path_wins_over_every_root | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime config::config_path::tests::legacy_file_is_read_when_canonical_is_absent | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -3347,6 +3355,7 @@ adk-store provider_session_prompts::tests::system_prompt_concurrent_starts_remai
 adk-store provider_session_prompts::tests::system_prompt_sixth_session_retains_five_and_original_is_immutable_pg | removed | Refs #8462, #8463. Serial retention, immutability, provider and channel isolation, and clock rollback are covered by provider_session_prompts::tests::system_prompt_retention_serial_and_concurrent_pg.
 agentdesk cli::doctor::health::health_classification_tests::opencode_warm_server_reason_codes_classify_without_serve_overlap | removed | opencode provider retired (#8466 C): the warm-server degraded reason codes it classified are no longer emitted
 agentdesk cli::doctor::orchestrator::observation_tests::qwen_checks_keep_doctor_contract | removed | #8466 C: The Qwen doctor checks are retired
+agentdesk ke_routines_tests::scheduled_messages_postgres::* | removed | #8710: removed the scheduled message API and execution worker.
 agentdesk ke_services_test_host::claude_first_input::fresh_readiness_exhaustion_keeps_error_and_exact_attempt_budget | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk ke_services_test_host::claude_first_input::fresh_submit_held_never_retries_or_writes_payload | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk ke_services_test_host::claude_herdr_first_input::clear_before_actual_claude_herdr_submit_sends_no_keys | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -3360,6 +3369,7 @@ agentdesk krx_config_unix_tests::environment_tests::review_legacy_streaming_and_
 agentdesk krx_config_unix_tests::environment_tests::review_simple_onboarding_uses_template_in_opt_in | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk krx_config_unix_tests::lifecycle_tests::control_hmac_matches_rfc4231_case_one | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk krx_config_unix_tests::lifecycle_tests::lease_admission_requires_initialized_scope_and_preserves_normal_mode | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+agentdesk krx_db_tests::scheduled_messages_attachments_pg::image_create_json_preserves_optional_contract | removed | #8710: Removed the scheduled message API and execution worker.
 agentdesk krx_services_tests::cluster_fallback_route::input_fallback_cleanup_advance_plans_head_before_promotion_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk krx_services_tests::cluster_fallback_route::input_fallback_first_held_resumes_after_open_route_without_new_input_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk krx_services_tests::cluster_fallback_route::input_fallback_off_runtime_never_enters_and_keeps_existing_placement_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -3420,9 +3430,11 @@ agentdesk krx_tui_o_tests::transition_automatic::automatic_retention_uses_the_su
 agentdesk krx_tui_o_unix_tests::progress_drain_verified::a_verified_drain_held_on_a_busy_lease_for_300_s_is_a_delivery_stall | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk krx_tui_o_unix_tests::progress_drain_verified::a_verified_drain_posting_every_second_for_300_s_is_no_delivery_stall | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk server::codex_oauth_usage_tests::quota_contract_preserves_measured_zero_and_unknown_usage | removed | i8277-server-codex-usage-fetch-mm-2 (landing train): test removed by the item, justification row restored at assembly
+agentdesk server::outbox_worker::attachment_pg_tests::image_api_fire_outbox_authorized_wire_and_sent_cleanup_pg | removed | #8710: Removed the scheduled message API and execution worker.
 agentdesk server::routes::api_transport_tests::skills_trend_groups_direct_calls_by_kst_day_pg | removed | #8711: Removed the skill usage trend HTTP endpoint.
 agentdesk server::routes::health_api::tests::public_health_json_omits_opencode_warm_server_array | removed | #8466 C: The retired OpenCode warm-server producer is gone
 agentdesk server::routes::provider_auth_profiles::tests::unsupported_provider_account_is_not_reported_as_empty_usage | removed | #8466 C: The Qwen-only account usage fallback is retired
+agentdesk server::routes::scheduled_messages::* | removed | #8710: removed the scheduled message API and execution worker.
 agentdesk server::routes::stats::memento_feedback_stats_pg_tests::kanban_blocked_counts_only_open_cards_pg | removed | renamed to stats_kanban_counts_use_one_statement_pg (#8400): open-only blocked 단언을 같은 픽스처(done-today·cancelled의 needs:human)로 흡수
 agentdesk services::discord::agent_handoff::tests::handoff_turn_target_reaches_grok_mailbox | removed | #8466 C: Renamed to handoff_turn_target_reaches_antigravity_mailbox to keep the primary-channel contract
 agentdesk services::discord::agent_handoff::tests::handoff_turn_target_reaches_opencode_mailbox | removed | renamed to handoff_turn_target_reaches_grok_mailbox: the primary-channel mailbox contract now uses grok because opencode was retired (#8466 C)
