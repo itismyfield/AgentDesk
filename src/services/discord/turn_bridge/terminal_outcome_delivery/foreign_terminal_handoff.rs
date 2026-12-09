@@ -669,7 +669,7 @@ pub(super) async fn resume_with_gateway(
                                 return Err(error);
                             }
                             Err(ClassifiedOutboundPostError::Permanent(error)) => {
-                                tracing::warn!(channel = channel.get(), %error, "terminal guidance refused");
+                                tracing::warn!(channel_id = channel.get(), %error, "terminal guidance refused");
                                 return Ok(true);
                             }
                         }
