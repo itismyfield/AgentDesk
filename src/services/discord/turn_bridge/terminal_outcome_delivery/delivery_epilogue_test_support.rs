@@ -634,6 +634,9 @@ impl TerminalOutcomeDeliveryOutput {
     pub fn bridge_should_emit_completion(&self) -> bool {
         self.bridge_should_emit_completion
     }
+    pub fn has_scheduled_outcome(&self) -> bool {
+        self.inflight_state.scheduled.outcome().is_some()
+    }
 }
 
 /// One real bridge stream tick over `inflight`'s body; returns the tick's offset and row.

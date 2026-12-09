@@ -946,7 +946,7 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
             assert!(
                 !out.terminal_delivery_committed
                     && !out.preserves_inflight()
-                    && out.inflight_state.scheduled.outcome().is_none()
+                    && !out.has_scheduled_outcome()
             );
             assert_eq!(out.inflight_state.response_sent_offset, 0);
             if let Some(api) = api_mock {
