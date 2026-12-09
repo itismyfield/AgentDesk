@@ -290,9 +290,15 @@ async fn auto_queue_dispatched_completion_tick_recovers_and_advances_pg() {
     .await
     .unwrap();
     seed_card_pg(&pool, "card-recover-next", "requested").await;
-    // Plan creation exercises normal activation without fresh implementation worktree infrastructure.
-    sqlx::query("UPDATE kanban_cards SET metadata = '{\"scope_assessment_status\":\"completed\",\"scope_depth\":\"full\"}'::jsonb WHERE id = 'card-recover-next'")
-        .execute(&pool).await.unwrap();
+    let origin = crate::services::git::test_origin_fixture::OriginFixture::new("main");
+    sqlx::query(
+        "UPDATE kanban_cards SET repo_id = $1, github_issue_number = 761304
+         WHERE id = 'card-recover-next'",
+    )
+    .bind(origin.desk_dir())
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO auto_queue_entries (id, run_id, kanban_card_id, agent_id, status, priority_rank)
          VALUES ('entry-recover-next', 'run-recover-completed', 'card-recover-next', 'agent-1', 'pending', 2)"
@@ -534,7 +540,7 @@ async fn boot_queue_recovery_preserves_impl_but_resumes_completed_plan_pg() {
     assert_eq!(
         resumed,
         ("dispatched".to_string(), "implementation".to_string(), 0),
-        "plan_only resumes implementation without review"
+        "historical plan metadata does not create another plan or review"
     );
     let reviews: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM task_dispatches WHERE kanban_card_id = 'boot-impl' AND dispatch_type = 'review'")
         .fetch_one(&pool).await.unwrap();
