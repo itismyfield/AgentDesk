@@ -2,8 +2,8 @@
 
 The root package and its member crates stay in one Cargo call, as before. Each upper test package
 (`crates/adk-upper-*`) is archived by a Cargo call of its own: its dev-dependency on the root's
-test-support feature then never unifies into the root lib-test build, and the runner-memory sampler
-sees one package's rustc per phase.
+test-support feature then never unifies into the root lib-test build. The memory sampler records
+one phase per archive when requested.
 
   archive     build and list every archive; write the merged list, the archive arguments for `plan`
               and one evidence row per Cargo call
@@ -99,11 +99,19 @@ def cmd_archive(ci, args):
         argv = ["cargo", "nextest", "archive", "--lib", *selection, "--archive-file", str(archive)]
         _memory_phase(args.memory_phase and f"{args.memory_phase} / {stem}")
         started, started_at = time.monotonic(), _now()
-        code = subprocess.run(argv).returncode
+        cargo_session = None
+        if context["cold"]:
+            with subprocess.Popen(argv, start_new_session=True) as cargo:
+                cargo_session = cargo.pid
+                code = cargo.wait()
+        else:
+            code = subprocess.run(argv).returncode
         # The window lets cold-evidence drop the phase's pre-build `begin` sample.
         row = {"sha": sha, "archive": archive.name, "build": context, "cargo_args": argv[1:], "exit_code": code,
-               "elapsed_seconds": round(time.monotonic() - started, 1),
-               "build_started_at": started_at, "build_finished_at": _now()}
+               "elapsed_seconds": round(time.monotonic() - started, 1), "build_started_at": started_at,
+               "build_finished_at": _now()}
+        if cargo_session is not None:
+            row["cargo_session"] = cargo_session
         evidence.append(row)
         if code:
             break
@@ -222,8 +230,8 @@ def cmd_cold_evidence(ci, args):
         phase = f"{args.memory_phase} / {stem}"
         window = [sample for sample in samples if row and sample.get("phase") == phase
                   and _within(sample.get("timestamp"), row.get("build_started_at"), row.get("build_finished_at"))]
-        # Linkers run as rustc's children, so a window that never saw rustc never saw the build.
-        compiled = any((sample.get("rustc_processes") or 0) > 0 for sample in window)
+        cargo_session = row and row.get("cargo_session")
+        compiled = cargo_session is not None and any(cargo_session in (sample.get("rustc_sessions") or ()) for sample in window)
         peak = max((s for s in window if s.get("largest_hwm_bytes") is not None),
                    key=lambda s: s["largest_hwm_bytes"], default={}) if compiled else {}
         hwm, process = peak.get("largest_hwm_bytes"), peak.get("largest_hwm_process")

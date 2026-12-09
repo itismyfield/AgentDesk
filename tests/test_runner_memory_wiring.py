@@ -175,13 +175,14 @@ class RunnerMemoryWiring(unittest.TestCase):
             stems = [stem for stem, _ in nextest_archives.archive_groups(ROOT)]
             at = lambda second: f"2026-12-09T00:00:{second:02d}.000000+00:00"  # noqa: E731
             rows = [{"sha": "abc", "archive": f"{stem}.tar.zst", "exit_code": 0, "build": {"cold": True},
-                     "build_started_at": at(10), "build_finished_at": at(40)} for stem in stems]
+                     "cargo_session": i + 100, "build_started_at": at(10), "build_finished_at": at(40)}
+                    for i, stem in enumerate(stems)]
             (temp / "archives.json").write_text(json.dumps(rows))
             # `begin` samples the host before Cargo starts; its largest process is not the build's.
             begins = [{"phase": f"Archive, list and plan / {stem}", "timestamp": at(5), "largest_hwm_bytes": 20 * 2 ** 30,
                        "largest_hwm_process": {"name": "other"}} for stem in stems]
             builds = [{"phase": f"Archive, list and plan / {stem}", "timestamp": at(20), "largest_hwm_bytes": 2 ** 30 * (i + 1),
-                       "largest_hwm_process": {"comm": "rustc", "crate_name": stem}, "rustc_processes": 1}
+                       "largest_hwm_process": {"comm": "rustc", "crate_name": stem}, "rustc_sessions": [i + 100]}
                       for i, stem in enumerate(stems)]
 
             def verdict(lines):
@@ -199,11 +200,78 @@ class RunnerMemoryWiring(unittest.TestCase):
             self.assertEqual((rc, missing["failures"]), (1, [f"build_samples_missing:{stems[-1]}"]))
             self.assertEqual((missing["archives"][-1]["hwm_bytes"], missing["archives"][-1]["under_limit"]), (None, None))
             # Host processes alone inside the window are not the compiler's peak: no rustc seen, no measurement.
-            host_only = [{**sample, "largest_hwm_process": {"comm": "dockerd"}, "rustc_processes": 0} for sample in builds]
+            host_only = [{**sample, "largest_hwm_process": {"comm": "dockerd"}, "rustc_sessions": []} for sample in builds]
             rc, unobserved = verdict(begins + builds[:-1] + host_only[-1:])
             self.assertEqual((rc, unobserved["status"]), (1, "failed"))
             self.assertEqual(unobserved["failures"], [f"compiler_unobserved:{stems[-1]}"])
             self.assertEqual((unobserved["archives"][-1]["hwm_bytes"], unobserved["archives"][-1]["under_limit"]), (None, None))
+
+    @unittest.skipUnless(sys.platform == "linux", "requires Linux process counters")
+    def test_cold_evidence_requires_a_compiler_from_the_archive_session(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "scripts").symlink_to(ROOT / "scripts", target_is_directory=True)
+            # An open stdin keeps these named compiler stand-ins alive until the sample is written.
+            for name in ("rustc", "rustc-main"):
+                (root / name).symlink_to("/bin/cat")
+            cargo = root / "cargo"
+            cargo.write_text(f"#!{sys.executable}\n" + """\
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+if sys.argv[2] == "archive":
+    with ExitStack() as children:
+        if os.environ["ARCHIVE_COMPILER"] == "1":
+            children.enter_context(subprocess.Popen(["rustc-main"], stdin=subprocess.PIPE, process_group=0))
+        subprocess.run(["bash", "scripts/ci/runner-memory.sh", "checkpoint"], check=True)
+    Path(sys.argv[sys.argv.index("--archive-file") + 1]).write_text("archive")
+else:
+    print('{"rust-suites": {}}')
+""")
+            cargo.chmod(0o755)
+            with subprocess.Popen([str(root / "rustc")], stdin=subprocess.PIPE, start_new_session=True) as foreign:
+                for owned in ("0", "1"):
+                    with self.subTest(archive_compiler=owned):
+                        run = root / owned
+                        run.mkdir()
+                        env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "RUNNER_TEMP": str(run),
+                               "ADK_CI_COLD_BUILD": "1", "CARGO_TARGET_DIR": str(run / "target"),
+                               "RUSTC_WRAPPER": "", "RUSTC_WORKSPACE_WRAPPER": "", "ARCHIVE_COMPILER": owned,
+                               "RUNNER_MEMORY_PROC_ROOT": "/proc", "RUNNER_MEMORY_EXPORT_MINUTES": "",
+                               "RUNNER_MEMORY_INTERVAL_SECONDS": "5", "GITHUB_STEP_SUMMARY": ""}
+
+                        def command(*args, check=True):
+                            return subprocess.run(args, cwd=root, env=env, timeout=20, check=check,
+                                                  capture_output=True, text=True)
+
+                        sampler = ("bash", "scripts/ci/runner-memory.sh")
+                        cli = (sys.executable, "scripts/ci/nextest_ci.py")
+                        command(*sampler, "start")
+                        try:
+                            command(*cli, "archive", "--memory-phase", BUILD,
+                                    "--output", str(run), "--workspace-remap", str(root))
+                            samples = run / "runner-memory-checkpoint/samples.jsonl"
+                            sample = json.loads(samples.read_text().splitlines()[-1])
+                            self.assertGreater(sample["rustc_processes"], 0)
+                            self.assertEqual(sample["phase"], f"{BUILD} / lib-tests")
+                            result = command(*cli, "cold-evidence", "--memory-phase", BUILD,
+                                             "--archives", str(run / "archives.json"), "--samples", str(samples),
+                                             "--output", str(run / "verdict.json"), check=False)
+                            verdict = json.loads((run / "verdict.json").read_text())
+                            if owned == "0":
+                                self.assertEqual((result.returncode, verdict["status"]), (1, "failed"))
+                                self.assertEqual(verdict["failures"], ["compiler_unobserved:lib-tests"])
+                            else:
+                                self.assertEqual((result.returncode, verdict["status"]), (0, "measured"))
+                                self.assertGreaterEqual(verdict["archives"][0]["hwm_bytes"], sample["largest_hwm_bytes"])
+                            archive, = json.loads((run / "archives.json").read_text())
+                            self.assertIn(foreign.pid, sample["rustc_sessions"])
+                            self.assertEqual(archive["cargo_session"] in sample["rustc_sessions"], owned == "1")
+                        finally:
+                            command(*sampler, "finish")
 
 
 # #8464: a hung evidence upload (PR #8842, >2h) must not hold the landing gate.
