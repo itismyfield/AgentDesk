@@ -14,15 +14,12 @@ pub(super) fn initialize_agy_ownership(
 
 use crate::services::skills_manifest_audit::{audit_skill_manifest_agents, manifest_audit_request};
 
-/// Keeps the Claude nesting marker and macOS allocator diagnostics, which dyld already applied to
-/// this process, out of every child it spawns. Call before the Tokio runtime starts.
-pub(super) fn drop_child_env() {
-    for key in [
-        "CLAUDECODE",
-        "MallocStackLogging",
-        "MallocStackLoggingNoCompact",
-    ] {
-        // SAFETY: dcserver is still single-threaded; tests hold the shared env lock.
+/// Keeps macOS allocator diagnostics, which dyld already applied to this process, out of every
+/// child it spawns. Runs first in startup, while dcserver is still single-threaded.
+#[cfg(unix)]
+fn drop_child_env() {
+    for key in ["MallocStackLogging", "MallocStackLoggingNoCompact"] {
+        // SAFETY: no other thread exists yet; tests hold the shared env lock.
         unsafe { std::env::remove_var(key) };
     }
 }
@@ -32,6 +29,7 @@ pub(super) fn drop_child_env() {
 /// server never refuses to start over an rlimit tweak.
 #[cfg(unix)]
 pub(super) fn raise_fd_soft_limit(desired: u64) {
+    drop_child_env();
     // SAFETY: getrlimit/setrlimit with a valid resource id and a local rlimit
     // struct; no aliasing or lifetime concerns.
     unsafe {

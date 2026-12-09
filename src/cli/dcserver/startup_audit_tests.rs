@@ -105,7 +105,6 @@ fn dcserver_children_do_not_inherit_malloc_stack_logging() {
     let _restore = keys.map(|key| {
         TestEnvVarGuard::set_value_after_shared_test_env_lock(key, std::ffi::OsStr::new("1"))
     });
-    let _claude = TestEnvVarGuard::capture_after_shared_test_env_lock("CLAUDECODE");
 
     super::drop_child_env();
 
