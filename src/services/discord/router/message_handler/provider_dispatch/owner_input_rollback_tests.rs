@@ -115,7 +115,7 @@ impl IntakeRig {
         .await;
         let mailbox = &rig.mailbox;
         let mut original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
-            "message_id":1_479_671_302_387_076_000u64+id,"channel_id":id,
+            "message_id":1_200_000_000_100_000_000u64+id,"channel_id":id,
             "queued_generation":1,"text":PROMPT}))
         .unwrap();
         if bot == ProviderKind::Codex {
@@ -515,10 +515,10 @@ async fn owner_injection_matrix_pg() {
     let fresh_renderer = fresh_label.map(|label| new_launch_renderer(&rig, label));
 
     use discord::queue_io::input_owner::{admission, start};
-    let turn = format!("discord:{channel}:1479671302387076431");
+    let turn = format!("discord:{channel}:900000000000076431");
     let admitted = if source == "discord" {
         let original = serde_json::from_value(json!({"author_id":7,
-            "message_id":1479671302387076431_u64,"channel_id":channel,
+            "message_id":900000000000076431_u64,"channel_id":channel,
             "queued_generation":1,"text":PROMPT}))
         .unwrap();
         admit(&rig.mailbox, &original, AdmissionTicket::new()).await
