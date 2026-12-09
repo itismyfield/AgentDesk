@@ -138,20 +138,22 @@ async fn append_answer(requests: &Requests, codex: &CodexChannel, split_tick: bo
     );
     assert!(
         wait_for(Duration::from_secs(20), || {
-            deliveries(requests, codex.channel)
-                .iter()
-                .any(|(method, _, body)| {
-                    method == "PATCH"
-                        && serde_json::from_str::<serde_json::Value>(body).unwrap()["content"]
-                            == RESPONSE
+            inflight::load_inflight_state_read_only(&ProviderKind::Codex, codex.channel.get())
+                .is_some_and(|row| {
+                    row.full_response == RESPONSE && !row.terminal_delivery_committed
                 })
         })
         .await,
-        "{} split tick must observe the body PATCH before completion (tail starts: {}, body scans: {}): {:?}",
+        "{} split tick must persist the body before completion (tail starts: {}, body scans: {}): {:?}",
         codex.tmux,
         tail_starts(codex.channel),
         poll_notes(&codex.tmux, PollNote::BodyScan),
         requests.lock().unwrap()
+    );
+    assert!(
+        deliveries(requests, codex.channel).is_empty(),
+        "{} buffered body reached Discord before completion",
+        codex.tmux
     );
     append(
         &codex.rollout,
@@ -308,28 +310,25 @@ async fn assert_settled_answer(requests: &Requests, codex: &CodexChannel, anchor
         .collect();
     let bodies: Vec<_> = calls
         .iter()
-        .filter(|(_, method, path, content)| {
-            (*method == "PATCH" && path.ends_with(&anchor)) || content.contains(RESPONSE)
-        })
+        .filter(|(_, _, _, content)| content.contains(RESPONSE))
         .collect();
+    assert_eq!(bodies.len(), 1, "one terminal body edit: {requests:?}");
+    let final_body = bodies[0];
     assert!(
-        (1..=2).contains(&bodies.len()),
-        "one target's streaming and terminal edits: {requests:?}"
+        final_body.1 == "PATCH" && final_body.2.ends_with(&anchor),
+        "the body edits the claimed anchor: {requests:?}"
     );
-    for (_, method, path, content) in &bodies {
-        assert!(
-            *method == "PATCH" && path.ends_with(&anchor),
-            "the claimed anchor alone is edited: {requests:?}"
-        );
-        assert_eq!(
-            content, RESPONSE,
-            "retired footer leaves an exact body: {requests:?}"
-        );
-    }
-    let last = bodies.last().expect("final body edit");
     assert_eq!(
-        last.3, RESPONSE,
-        "the last body call settles the answer: {requests:?}"
+        final_body.3, RESPONSE,
+        "retired footer leaves an exact body: {requests:?}"
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .rev()
+            .find(|(_, method, path, _)| *method == "PATCH" && path.ends_with(&anchor)),
+        Some(final_body),
+        "the last anchor edit settles the body: {requests:?}"
     );
     let summaries: Vec<_> = calls
         .iter()
@@ -342,7 +341,7 @@ async fn assert_settled_answer(requests: &Requests, codex: &CodexChannel, anchor
         "summary is its own message: {requests:?}"
     );
     assert!(
-        summary.0 > last.0,
+        summary.0 > final_body.0,
         "summary follows the final body call: {requests:?}"
     );
     crate::services::turn_summary_line::assert_completed_footer(&summary.3);
