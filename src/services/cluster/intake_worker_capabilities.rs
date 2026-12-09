@@ -8,6 +8,7 @@ static ACTIVE_INTAKE_WORKER_PROVIDERS: LazyLock<RwLock<BTreeSet<String>>> =
     LazyLock::new(|| RwLock::new(BTreeSet::new()));
 
 const PRESERVE_ON_CANCEL_V1: &str = "preserve_on_cancel_v1";
+const SCHEDULED_MESSAGE_DISCORD_MENTION_CONSUMER_V1: &str = "discord_mention_consumer_v1";
 
 /// Providers whose resident owner control loop runs here, and whose owner REST credentials are loaded.
 static ROUTING_OWNER: LazyLock<RwLock<[BTreeSet<String>; 2]>> =
@@ -258,6 +259,21 @@ pub fn capabilities_with_runtime_state(base: &Value) -> Value {
         "discord_gateway".to_string(),
         json!({ "waiting_providers": gateway_waiters }),
     );
+    let scheduled_messages = capabilities
+        .entry("scheduled_messages".to_string())
+        .or_insert_with(|| json!({}));
+    if !scheduled_messages.is_object() {
+        *scheduled_messages = json!({});
+    }
+    if let Some(features) = scheduled_messages.as_object_mut() {
+        features.insert(
+            SCHEDULED_MESSAGE_DISCORD_MENTION_CONSUMER_V1.to_string(),
+            Value::Bool(true),
+        );
+    }
+    if let Some(features) = scheduled_messages.as_object_mut() {
+        features.insert("image_consumer_v1".to_string(), Value::Bool(true));
+    }
     let outbox = capabilities
         .entry("message_outbox".to_string())
         .or_insert_with(|| json!({}));
