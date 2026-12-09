@@ -40,7 +40,7 @@ pub(super) fn canonical_category(category: &str) -> &'static str {
         "routines" => "routines",
         "analytics" | "auth" | "cluster" | "docs" | "health" | "monitoring" | "stats"
         | "provider-cli" | "claude-accounts" => "ops",
-        "discord" | "github" | "github-dashboard" | "kakao-calendar" => "integrations",
+        "discord" | "github" | "github-dashboard" => "integrations",
         "memory" | "onboarding" | "policies" | "settings" | "skills" => "admin",
         _ => "ops",
     }
@@ -86,7 +86,7 @@ pub(super) fn category_to_group(category: &str) -> &'static str {
         // agents — agents, agent-setup, roles
         "agents" => "agents",
         // integrations — discord, github, provider, mcp
-        "discord" | "github" | "github-dashboard" | "kakao-calendar" => "integrations",
+        "discord" | "github" | "github-dashboard" => "integrations",
         // automation — auto-queue, policies, scheduler, cron, maintenance
         "auto-queue"
         | "automation-candidates"
