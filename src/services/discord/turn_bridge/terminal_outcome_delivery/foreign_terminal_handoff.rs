@@ -466,7 +466,7 @@ pub(super) async fn resume_with_gateway(
     let channel = ChannelId::new(snapshot.channel_id);
     let owner_channel = ChannelId::new(snapshot.watcher_owner_channel_id);
     let tui = matches!(
-        snapshot.local.body_runtime_kind(),
+        snapshot.local.body_runtime_kind(snapshot.local.channel_id),
         Some(ClaudeTui | CodexTui)
     );
     let claim = snapshot.local.tui_body_claim(snapshot.channel_id);
