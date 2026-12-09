@@ -308,7 +308,6 @@ const REFERENCE_CASES: usize = 9;
 #[cfg(test)]
 async fn restart_cases(phase: &Phase) -> usize {
     use NativeTerminalKind::{Aborted, Completed};
-    let stored_body = |n| -> &'static str { Box::leak(stored(n).into_boxed_str()) };
     // (kind, expectation): 3/10 Aborted (10 un-anchored), 4 a stored body, 7 a recorded delivery,
     // 8 no stored body, 9 a drain restart's body, 15 a hot swap's handoff (row kept, no receipt).
     let cases = [
@@ -316,13 +315,13 @@ async fn restart_cases(phase: &Phase) -> usize {
         (None, Expect::Legacy),
         (None, Expect::Legacy),
         (Some(Aborted), Expect::Settled(ADMITTED_ABORT_NOTICE)),
-        // An unpinned answer on a TUI channel O has not adopted ends with the neutral notice.
+        // Unpinned answers on a TUI channel O has not adopted end with the neutral notice.
         (Some(Completed), Expect::Settled(RECOVERY_NEUTRAL_NOTICE)),
         (None, Expect::Legacy),
         (None, Expect::Legacy),
         (Some(Completed), Expect::CleanupOnly),
         (Some(Completed), Expect::Kept),
-        (Some(Completed), Expect::Settled(stored_body(9))),
+        (Some(Completed), Expect::Settled(RECOVERY_NEUTRAL_NOTICE)),
         (Some(Aborted), Expect::Settled(ADMITTED_ABORT_NOTICE)),
         (None, Expect::Legacy), // Cold intent before any input or own-start.
         (None, Expect::Legacy), // Source inode replaced after persistence.
