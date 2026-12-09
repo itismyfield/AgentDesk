@@ -450,15 +450,21 @@ fn cleared(legacy: &dyn LegacyView, tmux: &str, channel: u64) -> bool {
     !marked && idle && legacy.session_ended(tmux) == Ok(true)
 }
 
-/// Whether every Pending in `events` is of a cleared session and no bound source holds a byte:
+/// Whether `path` holds no byte, where a missing file counts as `absent`.
+fn bare(p: &Path, absent: bool) -> bool {
+    (absent && p.try_exists().is_ok_and(|e| !e)) || std::fs::metadata(p).is_ok_and(|m| m.len() == 0)
+}
+
+/// Whether every Pending in `events` is of a cleared session and no transcript holds a byte:
 /// a launch that died before its transcript leaves nothing for O to start at.
 fn only_dead_pending(legacy: &dyn LegacyView, events: &[BindingEvent], channel: u64) -> bool {
-    let empty = |source: &SourceId| std::fs::metadata(&source.path).is_ok_and(|m| m.len() == 0);
     let dead = |event: &BindingEvent| match &event.record {
         BindingRecord::Bound { new, .. } if matches!(new, BindingTarget::Pending { .. }) => {
-            cleared(legacy, &event.tmux_session, channel)
+            let unwritten = matches!(new, BindingTarget::Pending { payload_transcript_path: p, .. } if bare(p, true));
+            unwritten && cleared(legacy, &event.tmux_session, channel)
         }
-        _ => crate::services::tui_o::writer::rotation::bound_source(event).is_none_or(empty),
+        _ => crate::services::tui_o::writer::rotation::bound_source(event)
+            .is_none_or(|source| bare(&source.path, false)),
     };
     events.iter().all(dead)
 }
