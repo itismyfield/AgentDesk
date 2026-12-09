@@ -90,18 +90,24 @@ Samples == {
     <<"submitted", "empty">>, <<"generating", "wrapped">>, <<"generating", "unavailable">>,
     <<"tool", "wrapped">>, <<"tool", "footer">>, <<"background", "footer">>,
     <<"unknown", "footer">>, <<"idle", "footer">>, <<"generating", "draft">>,
-    <<"tool", "modal">>
+    <<"tool", "modal">>, <<"tool", "unavailable">>
 }
 
 ForegroundInit ==
     /\ HistoryInit
     /\ \E host \in {"tmux", "herdr"}, sample \in Samples:
         stop = [host |-> host, phase |-> "initial", activity |-> sample[1],
-                pane |-> sample[2], sameExecution |-> TRUE, admitted |-> FALSE]
+                pane |-> sample[2], hidden |-> FALSE, sameExecution |-> TRUE, admitted |-> FALSE]
 
+\* A failed screen read ("unavailable") may hide a draft or modal the stop cannot see.
 ScreenVeto == stop.pane \in {"draft", "modal"}
+ProtectedInput == ScreenVeto \/ stop.hidden
+Unread == stop.pane = "unavailable"
 LiveForeground == stop.activity \in {"generating", "tool"}
-Permit == IF Policy = "foreground" THEN LiveForeground /\ ~ScreenVeto ELSE stop.pane = "footer"
+Permit ==
+    CASE Policy = "foreground" -> LiveForeground /\ ~Unread /\ ~ScreenVeto
+      [] Policy = "foreground_blind_read" -> LiveForeground /\ ~ScreenVeto
+      [] OTHER -> stop.pane = "footer"
 
 BeginStop ==
     /\ stop.phase = "initial"
@@ -121,6 +127,11 @@ ShowProtectedInput ==
     /\ \E pane \in {"draft", "modal"}: stop' = [stop EXCEPT !.pane = pane]
     /\ UNCHANGED vars
 
+HideProtectedInput ==
+    /\ stop.phase = "checking" /\ Unread /\ ~stop.hidden
+    /\ stop' = [stop EXCEPT !.hidden = TRUE]
+    /\ UNCHANGED vars
+
 ReplaceExecution ==
     /\ stop.phase = "checking" /\ stop.sameExecution
     /\ stop' = [stop EXCEPT !.sameExecution = FALSE]
@@ -137,13 +148,15 @@ StopDecided ==
     /\ UNCHANGED <<vars, stop>>
 
 ForegroundNext ==
-    BeginStop \/ LoseForeground \/ ShowProtectedInput \/ ReplaceExecution \/ DecideEscape \/ StopDecided
+    BeginStop \/ LoseForeground \/ ShowProtectedInput \/ HideProtectedInput \/ ReplaceExecution
+    \/ DecideEscape \/ StopDecided
 
 ForegroundStops ==
-    (stop.phase \in {"sent", "refused"} /\ stop.sameExecution /\ LiveForeground /\ ~ScreenVeto)
+    (stop.phase \in {"sent", "refused"} /\ stop.sameExecution /\ LiveForeground /\ ~Unread
+     /\ ~ScreenVeto)
     => stop.phase = "sent"
 
 EscapeNeedsForeground == stop.phase = "sent" => LiveForeground
-EscapeRespectsInput == stop.phase = "sent" => ~ScreenVeto
+EscapeRespectsInput == stop.phase = "sent" => ~ProtectedInput
 EscapeStaysInExecution == stop.phase = "sent" => stop.sameExecution
 =============================================================================

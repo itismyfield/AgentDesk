@@ -44,11 +44,13 @@ impl ForegroundEvidence {
         }
     }
 
+    /// An unread screen cannot clear the draft and modal vetoes, so it never authorizes Escape.
     pub(super) fn phase(&self, screen: Option<&str>) -> ClaudeTuiInterruptPhase {
         use ClaudeTuiInterruptPhase::*;
         match self.snapshot.foreground {
             Foreground::Generating | Foreground::Tool
-                if self.matches_source && !screen.is_some_and(super::claude_stop_pane::veto) =>
+                if self.matches_source
+                    && screen.is_some_and(|screen| !super::claude_stop_pane::veto(screen)) =>
             {
                 ActiveGeneration
             }
