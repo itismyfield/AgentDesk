@@ -377,14 +377,13 @@ async fn executed_native_cleanup_retries_without_a_new_stamp() {
     );
 }
 
-#[tokio::test]
-async fn a_pulled_native_turn_reoffers_then_warns_with_its_last_error_pg() {
+/// A watcher-owned native turn in custody whose transcript already proves it Done.
+async fn proven_terminal_watcher_turn(channel: u64) -> Rig {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::discord::{self as discord, inflight, turn_finalizer::watcher_backstop};
-    use crate::test_support::wait::{WAIT_CAP, await_within};
 
-    let mut rig = Rig::new(83850034, false).await;
-    let (key, actor) = rig.turn.clone();
+    let rig = Rig::new(channel, false).await;
+    let key = rig.turn.0;
     let channel = key.channel_id;
     let mut row =
         inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get()).unwrap();
@@ -425,7 +424,16 @@ async fn a_pulled_native_turn_reoffers_then_warns_with_its_last_error_pg() {
         &ProviderKind::Claude,
         false
     ));
+    rig
+}
 
+#[tokio::test]
+async fn a_pulled_native_turn_reoffers_then_warns_with_its_last_error_pg() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let mut rig = proven_terminal_watcher_turn(83850034).await;
+    let (key, actor) = rig.turn.clone();
+    let channel = key.channel_id;
     let (logs, _logs) = Captured::subscribe(tracing::Level::WARN);
     let successor = Arc::new(CancelToken::from_persisted_turn_nonce(
         actor.turn_nonce().map(str::to_owned),
@@ -468,6 +476,44 @@ async fn a_pulled_native_turn_reoffers_then_warns_with_its_last_error_pg() {
         stalled[0].contains("native primary episode/actor mismatch"),
         "{logs}"
     );
+    rig.close().await;
+}
+
+/// #8691: a soft-stopped turn (background work alive) whose native settlement never lands kept
+/// its lease after the re-offers, so the next person input waited on `turn_completion_pending`.
+#[tokio::test]
+async fn a_stalled_native_settlement_releases_its_own_actor_lease_pg() {
+    use crate::services::discord::inflight;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let rig = proven_terminal_watcher_turn(83850038).await;
+    let channel = rig.turn.0.channel_id;
+    let row = inflight::inflight_state_path(
+        &inflight::inflight_runtime_root().unwrap(),
+        &ProviderKind::Claude,
+        channel.get(),
+    );
+    let mailbox = rig.shared.mailbox(channel);
+    let mut events = completions(&rig.shared);
+    // The native port is never driven: its settlement stalls with the custody actor in place.
+    tokio::time::pause();
+    for seconds in [2, 15, 1, 1, 1, 2] {
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        tokio::task::yield_now().await;
+    }
+    tokio::time::resume();
+    let released = await_within(
+        async {
+            while mailbox.snapshot().await.cancel_token.is_some() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        },
+        WAIT_CAP,
+    );
+    released.await;
+    assert!(!row.exists(), "the stalled turn's inflight row is cleared");
+    let event = await_within(events.recv(), WAIT_CAP).await.unwrap();
+    assert!(event.queue_is_eligible(), "the held front is woken");
     rig.close().await;
 }
 
