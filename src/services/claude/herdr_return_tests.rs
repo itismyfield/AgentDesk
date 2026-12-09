@@ -2,18 +2,27 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use super::*;
-use crate::config::{TestEnvVarGuard, TestRuntimeRootGuard};
+use crate::config::TestEnvVarGuard;
+#[cfg(test)]
+use crate::config::TestRuntimeRootGuard;
+#[cfg(test)]
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record};
+#[cfg(test)]
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
 };
+#[cfg(test)]
 use crate::services::tmux_common::{self as tc, host_marker};
+#[cfg(test)]
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 #[cfg(test)]
 use crate::services::tui_prompt_dedupe::herdr_listed_execution;
+#[cfg(test)]
 use crate::services::tui_prompt_dedupe::install_herdr_execution;
 
+#[cfg(test)]
 const CHANNEL: u64 = 7_504;
+#[cfg(test)]
 const LOGICAL: &str = "AgentDesk-claude-return";
 
 /// One host's earlier Claude: running while `alive`, ended by an `/exit`.
@@ -91,12 +100,14 @@ impl EarlierExecution for View {
     }
 }
 
+#[cfg(test)]
 #[derive(Default)]
 struct Ports {
     herdr: Arc<Mutex<Side>>,
     tmux: Arc<Mutex<Side>>,
 }
 
+#[cfg(test)]
 impl ReturnPorts for Ports {
     fn herdr<'a>(&self, _record: &'a HostedExecution) -> Box<dyn EarlierExecution + 'a> {
         Box::new(View(self.herdr.clone()))
@@ -111,6 +122,7 @@ impl ReturnPorts for Ports {
     }
 }
 
+#[cfg(test)]
 /// A channel whose Claude session runs on Herdr: its row, launch context, account marker,
 /// transcript with an O cursor, Herdr listing and host marker, as a Herdr resume leaves them.
 struct Fixture {
@@ -125,6 +137,7 @@ struct Fixture {
     _root: TestRuntimeRootGuard,
 }
 
+#[cfg(test)]
 impl Fixture {
     fn new() -> Self {
         let root = TestRuntimeRootGuard::new();
@@ -255,6 +268,7 @@ impl Fixture {
     }
 }
 
+#[cfg(test)]
 impl Drop for Fixture {
     fn drop(&mut self) {
         if let Some(db) = self.db.take() {
@@ -271,6 +285,7 @@ fn running() -> Ports {
     ports
 }
 
+#[cfg(test)]
 fn on_herdr(marker: host_marker::HostKindMarker) -> bool {
     let herdr = crate::services::session_host::HostKind::Herdr;
     marker == host_marker::HostKindMarker::Known(herdr)

@@ -6,8 +6,7 @@ pub(crate) use followup_support::emit_claude_tui_zero_harvest;
 #[cfg(test)]
 pub(crate) use followup_support::{
     ClaudeTuiStrandedPromptDraftState, claude_tui_followup_busy_before_submit_from_snapshot,
-    claude_tui_followup_stranded_prompt_draft_state,
-    claude_tui_unknown_transcript_draft_recreate_allowed, claude_tui_warm_followup_submit_plan,
+    claude_tui_followup_stranded_prompt_draft_state, claude_tui_warm_followup_submit_plan,
 };
 pub use host_draft::FollowupHost;
 #[cfg(test)]
