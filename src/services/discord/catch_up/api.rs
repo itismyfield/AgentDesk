@@ -70,6 +70,7 @@ pub(super) trait CatchUpDiscordApi: Sync {
 
     async fn resolve_runtime_channel_binding_status(
         &self,
+        provider: &ProviderKind,
         channel_id: ChannelId,
     ) -> RuntimeChannelBindingStatus;
 
@@ -158,9 +159,10 @@ impl CatchUpDiscordApi for SerenityCatchUpDiscordApi<'_> {
 
     async fn resolve_runtime_channel_binding_status(
         &self,
+        provider: &ProviderKind,
         channel_id: ChannelId,
     ) -> RuntimeChannelBindingStatus {
-        resolve_runtime_channel_binding_status(self.http, channel_id).await
+        resolve_runtime_channel_binding_status(self.http, provider, channel_id).await
     }
 
     async fn fetch_messages(

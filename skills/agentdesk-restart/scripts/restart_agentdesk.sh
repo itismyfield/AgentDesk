@@ -17,7 +17,13 @@ case "$ENV" in
     RUNTIME_ROOT="$HOME/.adk/release"
     ;;
   preview)
-    LABEL="com.itismyfield.remotecc.dcserver.preview"
+    LABEL="${AGENTDESK_PREVIEW_LAUNCHD_LABEL:-}"
+    case "$LABEL" in
+      *[!A-Za-z0-9._-]*|.*)
+        echo 'REFUSE: invalid AGENTDESK_PREVIEW_LAUNCHD_LABEL' >&2; exit 2 ;;
+      *.preview) ;;
+      *) echo 'REFUSE: set AGENTDESK_PREVIEW_LAUNCHD_LABEL to the installed preview label (*.preview)' >&2; exit 2 ;;
+    esac
     ;;
   *)       echo "Usage: $0 [dev|release|preview]" >&2; exit 1 ;;
 esac

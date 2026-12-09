@@ -20,7 +20,7 @@ function orderedRows(rows) {
 }
 
 function readPage(rows, sql, params) {
-  if (!sql.includes("INTERVAL '6 hours'")) return [];
+  if (!sql.includes("EXTRACT(EPOCH FROM latest.last_seen_at)")) return [];
   if (sql.startsWith("SELECT DISTINCT s.instance_id")) return [{ instance_id: null }];
   const selected = sql.includes("s.hosted_execution IS NULL") ? rows.filter((row) => !row.hosted_execution) : rows;
   const after = sql.includes("::bigint") ? Number(params.at(-1)) : 0;
@@ -128,7 +128,7 @@ test("onTick5min settles a slow G query before idle-kill can issue a POST", () =
       finally { protectedWork = false; }
     },
     dbQuery(sql) {
-      if (!sql.includes("INTERVAL '6 hours'") && sql.includes("FROM task_dispatches WHERE status IN")) {
+      if (!sql.includes("EXTRACT(EPOCH FROM latest.last_seen_at)") && sql.includes("FROM task_dispatches WHERE status IN")) {
         hitG = true;
         consumed = true;
         throw Object.assign(new Error("PG deadline"), { deadline_exceeded: protectedWork });
@@ -314,7 +314,7 @@ for (const error of [
     const { policy, state } = loadPolicy("policies/timeouts.js", {
       config: { server_port: 8791 },
       dbQuery(sql) {
-        return sql.startsWith("SELECT s.session_key") && sql.includes("INTERVAL '6 hours'")
+        return sql.startsWith("SELECT s.session_key") && sql.includes("EXTRACT(EPOCH FROM latest.last_seen_at)")
           ? [1, 2, 3, 4, 5].map((index) => idleRow("deadline-" + index))
           : [];
       },

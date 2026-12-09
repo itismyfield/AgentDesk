@@ -89,7 +89,6 @@ pub struct RuntimeHandoffLoopState<'a> {
     pub tmux_last_offset: &'a mut Option<u64>,
     pub inflight_state: &'a mut InflightTurnState,
     pub watcher_owner_channel_id: &'a mut ChannelId,
-    pub standby_relay_owns_output: &'a mut bool,
     pub watcher_relay_available_for_turn: &'a mut bool,
     pub watcher_delivery_pin: &'a mut Option<WatcherClaimIncarnation>,
     pub watcher_handoff_claim_outcome: &'a mut WatcherHandoffClaimOutcome,
@@ -107,7 +106,6 @@ pub mod handoff_fixture_test_support;
 #[cfg(test)]
 pub(in crate::services::discord) mod tests;
 
-/// Whether the bot's gateway session is up; without it this process relays on standby.
 #[cfg(unix)]
 fn gateway_session_ready(shared: &SharedData) -> bool {
     #[cfg(any(test, feature = "test-support"))]
@@ -156,7 +154,6 @@ pub async fn handle_runtime_handoff_loop_message(
     let mut tmux_last_offset = *state.tmux_last_offset;
     let inflight_state = &mut *state.inflight_state;
     let mut watcher_owner_channel_id = *state.watcher_owner_channel_id;
-    let mut standby_relay_owns_output = *state.standby_relay_owns_output;
     let mut watcher_relay_available_for_turn = *state.watcher_relay_available_for_turn;
     let mut watcher_delivery_pin = state.watcher_delivery_pin.clone();
     let mut watcher_handoff_claim_outcome = *state.watcher_handoff_claim_outcome;
@@ -171,7 +168,6 @@ pub async fn handle_runtime_handoff_loop_message(
     let pre_frame_terminal_control_ready_observed = terminal_control_ready_observed;
     let pre_frame_tmux_last_offset = tmux_last_offset;
     let pre_frame_watcher_owner_channel_id = watcher_owner_channel_id;
-    let pre_frame_standby_relay_owns_output = standby_relay_owns_output;
     let pre_frame_watcher_relay_available_for_turn = watcher_relay_available_for_turn;
     let pre_frame_watcher_delivery_pin = watcher_delivery_pin.clone();
     let pre_frame_watcher_handoff_claim_outcome = watcher_handoff_claim_outcome;
@@ -235,12 +231,8 @@ pub async fn handle_runtime_handoff_loop_message(
             #[cfg(unix)]
             let on_standby = shared_owned.http.cached_serenity_ctx.get().is_none();
             #[cfg(unix)]
-            let intended_relay_owner = if relay_http_available {
-                if on_standby {
-                    super::inflight::RelayOwnerKind::StandbyRelay
-                } else {
-                    super::inflight::RelayOwnerKind::Watcher
-                }
+            let intended_relay_owner = if relay_http_available && !on_standby {
+                super::inflight::RelayOwnerKind::Watcher
             } else {
                 super::inflight::RelayOwnerKind::None
             };
@@ -386,120 +378,11 @@ pub async fn handle_runtime_handoff_loop_message(
                 if watcher_claimed && claim_persisted {
                     #[cfg(unix)]
                     {
-                        // Phase 5.3 of intake-node-routing
-                        // (issue #2011): on cluster-standby nodes
-                        // (no Discord gateway lease, no
-                        // `cached_serenity_ctx`), bypass the tmux
-                        // watcher entirely — its internal state
-                        // machine has multiple gateway-coupled
-                        // assumptions that prevent the relay step
-                        // from firing on standby (verified
-                        // 2026-05-10). Instead, leave
-                        // `watcher_relay_available_for_turn=false`
-                        // so the bridge delivers the response
-                        // itself via
-                        // `gateway.replace_message_with_outcome`
-                        // after the producer's `Done` event
-                        // populates `delivery_response`. The
-                        // bridge's REST gateway path already uses
-                        // `serenity_http_or_token_fallback()`
-                        // (Phase 5.2) so the post lands on Discord
-                        // even without the gateway runtime.
-                        //
-                        // Leader path is unchanged: when
-                        // `cached_serenity_ctx` is set, spawn the
-                        // watcher as before so streaming partial
-                        // output continues to work.
-                        let on_standby = shared_owned.http.cached_serenity_ctx.get().is_none();
                         if on_standby {
-                            // Phase 5.3 of intake-node-routing (issue #2011):
-                            // skip the watcher entirely on standby and
-                            // spawn the standalone JSONL → Discord relay
-                            // task instead. The watcher's leader-only
-                            // state machine prevents its relay step from
-                            // firing on standby nodes; bypassing it
-                            // sidesteps an entire class of
-                            // gateway-coupling bugs.
-                            let ts = chrono::Local::now().format("%H:%M:%S");
-                            tracing::info!(
-                                "  [{ts}] ⏭ standby relay: skipping tmux watcher spawn for channel {}; spawning JSONL→Discord standby_relay",
-                                channel_id
-                            );
-                            // Retire only this provisional watcher. Do not
-                            // cancel: the standby relay is the successor owner.
                             let _ = shared_owned
                                 .tmux_watchers
                                 .remove_tmux_session_if_current(&tmux_session_name, &cancel);
                             watcher_delivery_pin = None;
-                            if let Some(http_for_standby) =
-                                shared_owned.serenity_http_or_token_fallback()
-                            {
-                                let placeholder_msg_id_opt = if inflight_state.current_msg_id == 0 {
-                                    None
-                                } else {
-                                    Some(serenity::MessageId::new(inflight_state.current_msg_id))
-                                };
-                                let output_path_for_standby = output_path.clone();
-                                let turn_binding_for_standby =
-                                    super::standby_relay::StandbyRelayTurnBinding::from_state(
-                                        &inflight_state,
-                                    );
-                                // Use a fresh cancel Arc, independent
-                                // from the watcher's `cancel` (which
-                                // is shared via `handle.cancel`).
-                                let cancel_for_standby =
-                                    Arc::new(std::sync::atomic::AtomicBool::new(false));
-                                let shared_for_standby = shared_owned.clone();
-                                let provider_for_standby = provider.clone();
-                                super::task_supervisor::spawn_observed(
-                                    "turn_bridge_runtime_standby_relay",
-                                    super::standby_relay::run_standby_relay(
-                                        http_for_standby,
-                                        channel_id,
-                                        placeholder_msg_id_opt,
-                                        output_path_for_standby,
-                                        turn_binding_for_standby.clone(),
-                                        turn_binding_for_standby.polling_start_offset(last_offset),
-                                        cancel_for_standby,
-                                        shared_for_standby,
-                                        provider_for_standby,
-                                        // #2448: see TmuxReady branch
-                                        // — timeout demoted to safety
-                                        // backstop after broadcast
-                                        // exit signal landed.
-                                        std::time::Duration::from_secs(1800),
-                                    ),
-                                );
-                                standby_relay_owns_output = true;
-                                inflight_state.set_relay_owner_kind(
-                                    super::inflight::RelayOwnerKind::StandbyRelay,
-                                );
-                                // #2263: see the helper-fn
-                                // `handle_watcher_runtime_handoff`
-                                // standby branch — intentionally
-                                // leave `watcher_owns_live_relay = false`
-                                // because the standby_relay task
-                                // is not a tmux watcher, and the
-                                // yield-gate flag would over-claim
-                                // ownership for a watcher restored
-                                // by a different node, risking
-                                // duplicate Discord delivery.
-                                // Per-turn delivery ownership is
-                                // tracked both locally by
-                                // `standby_relay_owns_output` and
-                                // durably by `relay_owner_kind`.
-                            } else {
-                                let ts = chrono::Local::now().format("%H:%M:%S");
-                                tracing::info!(
-                                    "  [{ts}] ⚠ standby relay skipped: no Http source for channel {}",
-                                    channel_id
-                                );
-                            }
-                            // Leave watcher_relay_available_for_turn=false
-                            // and watcher_ready_for_relay=false so the
-                            // bridge does NOT delegate to a non-existent
-                            // watcher. The standby_relay task delivers
-                            // the response independently.
                         } else if let Some(http_bg) = shared_owned.serenity_http_or_token_fallback()
                         {
                             let shared_bg = shared_owned.clone();
@@ -723,7 +606,6 @@ pub async fn handle_runtime_handoff_loop_message(
                             inflight_state,
                             tmux_last_offset: &mut tmux_last_offset,
                             watcher_owner_channel_id: &mut watcher_owner_channel_id,
-                            standby_relay_owns_output: &mut standby_relay_owns_output,
                             watcher_relay_available_for_turn: &mut watcher_relay_available_for_turn,
                             watcher_delivery_pin: &mut watcher_delivery_pin,
                             watcher_handoff_claim_outcome: &mut watcher_handoff_claim_outcome,
@@ -764,7 +646,6 @@ pub async fn handle_runtime_handoff_loop_message(
                             inflight_state,
                             tmux_last_offset: &mut tmux_last_offset,
                             watcher_owner_channel_id: &mut watcher_owner_channel_id,
-                            standby_relay_owns_output: &mut standby_relay_owns_output,
                             watcher_relay_available_for_turn: &mut watcher_relay_available_for_turn,
                             watcher_delivery_pin: &mut watcher_delivery_pin,
                             watcher_handoff_claim_outcome: &mut watcher_handoff_claim_outcome,
@@ -803,7 +684,6 @@ pub async fn handle_runtime_handoff_loop_message(
                             inflight_state,
                             tmux_last_offset: &mut tmux_last_offset,
                             watcher_owner_channel_id: &mut watcher_owner_channel_id,
-                            standby_relay_owns_output: &mut standby_relay_owns_output,
                             watcher_relay_available_for_turn: &mut watcher_relay_available_for_turn,
                             watcher_delivery_pin: &mut watcher_delivery_pin,
                             watcher_handoff_claim_outcome: &mut watcher_handoff_claim_outcome,
@@ -934,7 +814,6 @@ pub async fn handle_runtime_handoff_loop_message(
         terminal_control_ready_observed = pre_frame_terminal_control_ready_observed;
         tmux_last_offset = pre_frame_tmux_last_offset;
         watcher_owner_channel_id = pre_frame_watcher_owner_channel_id;
-        standby_relay_owns_output = pre_frame_standby_relay_owns_output;
         watcher_relay_available_for_turn = pre_frame_watcher_relay_available_for_turn;
         watcher_delivery_pin = pre_frame_watcher_delivery_pin;
         watcher_handoff_claim_outcome = pre_frame_watcher_handoff_claim_outcome;
@@ -949,7 +828,6 @@ pub async fn handle_runtime_handoff_loop_message(
     *state.terminal_control_ready_observed = terminal_control_ready_observed;
     *state.tmux_last_offset = tmux_last_offset;
     *state.watcher_owner_channel_id = watcher_owner_channel_id;
-    *state.standby_relay_owns_output = standby_relay_owns_output;
     *state.watcher_relay_available_for_turn = watcher_relay_available_for_turn;
     *state.watcher_delivery_pin = watcher_delivery_pin;
     *state.watcher_handoff_claim_outcome = watcher_handoff_claim_outcome;
