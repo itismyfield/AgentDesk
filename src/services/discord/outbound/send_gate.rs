@@ -465,8 +465,10 @@ fn routine_hint_authorizes(
     discord_parent: Option<ChannelId>,
     routine_parent_hint: Option<ChannelId>,
 ) -> bool {
-    let _ = (discord_parent, routine_parent_hint);
-    false
+    discord_parent.is_none()
+        && routine_parent_hint.is_some_and(|parent| {
+            crate::services::discord::settings::resolve_role_binding(parent, None).is_some()
+        })
 }
 
 #[cfg(test)]
