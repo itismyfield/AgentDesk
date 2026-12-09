@@ -6,6 +6,7 @@ use crate::services::discord::host_teardown_gate::test_support::{busy_turn, chan
 use crate::services::discord::inflight::{
     InflightTurnState, inflight_runtime_root, inflight_state_path,
 };
+use crate::services::discord::recovery_engine::completion_delivery::RECOVERY_NEUTRAL_NOTICE;
 use crate::services::discord::recovery_engine::herdr_admitted_restart::ADMITTED_ABORT_NOTICE;
 use crate::services::discord::recovery_engine::herdr_admitted_restart::test_hooks::STOP_AFTER_ACK;
 use crate::services::discord::recovery_engine::o_cut_recorder::DiscordRecorder;
@@ -315,7 +316,8 @@ async fn restart_cases(phase: &Phase) -> usize {
         (None, Expect::Legacy),
         (None, Expect::Legacy),
         (Some(Aborted), Expect::Settled(ADMITTED_ABORT_NOTICE)),
-        (Some(Completed), Expect::Settled(stored_body(4))),
+        // An unpinned answer on a TUI channel O has not adopted ends with the neutral notice.
+        (Some(Completed), Expect::Settled(RECOVERY_NEUTRAL_NOTICE)),
         (None, Expect::Legacy),
         (None, Expect::Legacy),
         (Some(Completed), Expect::CleanupOnly),
@@ -524,6 +526,7 @@ async fn restart_cases(phase: &Phase) -> usize {
             let ended = match (expect, kind) {
                 (Expect::Kept, _) => None,
                 (_, Some(Aborted)) => Some("cancelled".to_string()),
+                (Expect::Settled(RECOVERY_NEUTRAL_NOTICE), _) => Some("failed".to_string()),
                 _ => Some("completed".to_string()),
             };
             let receipt: Option<(Vec<String>, String)> = sqlx::query_as(

@@ -16,7 +16,7 @@ use crate::services::turn_orchestrator::captured_ready_delivery::CapturedReadyDe
 use futures::future::BoxFuture;
 use tokio::sync::oneshot;
 
-pub(super) const RECOVERY_NEUTRAL_NOTICE: &str = "ℹ️ 이전 실행은 종료됐거나 입력 가능한 상태지만, 이전 요청의 완료 여부는 확인하지 못했습니다. 요청을 자동으로 다시 실행하지는 않았습니다.";
+pub const RECOVERY_NEUTRAL_NOTICE: &str = "ℹ️ 이전 실행은 종료됐거나 입력 가능한 상태지만, 이전 요청의 완료 여부는 확인하지 못했습니다. 요청을 자동으로 다시 실행하지는 않았습니다.";
 
 // Only the exact registered notice masks a body; a saved partial before it still counts.
 async fn registered_notice<T>(
