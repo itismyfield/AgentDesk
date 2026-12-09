@@ -7,7 +7,14 @@ use crate::test_support::wait::await_within;
 
 #[test]
 fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
-    for case in ["missing", "old", "foreign", "unknown", "prompt"] {
+    for case in [
+        "missing",
+        "old",
+        "foreign",
+        "unknown",
+        "prompt",
+        "capture-unavailable",
+    ] {
         let fx = Fixture::with_root(
             &format!("busy-active-rebind-{case}"),
             None,
@@ -121,6 +128,9 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
                 "{case}: {:?}",
                 observation.held_reason()
             );
+            if case == "capture-unavailable" {
+                fx.rig.answer("pane.read", json!({"type":"ok"}));
+            }
             let result = await_within(
                 dispatch::hand_busy(
                     (intake.mailbox.clone(), Some(fx.pool.clone())),

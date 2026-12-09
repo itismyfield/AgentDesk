@@ -456,7 +456,6 @@ fn a_resumed_session_takes_its_first_input_once_after_a_restart() {
     use crate::services::claude::herdr_turn::composer;
     use crate::services::claude_tui::host_input::InputRun;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let pane = "✻ Baked for 2s\n\n────────────────────────────────────────\n❯ \n────────────────────────────────────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)";
     let closed_turn: &dyn Fn(&Rig) = &|r| {
         typed(r);
         ended_turn(r, Utc::now(), &[(relay(r), QUIET)], quiet_summary());
@@ -483,7 +482,7 @@ fn a_resumed_session_takes_its_first_input_once_after_a_restart() {
                 let run = composer::when_idle(
                     &r.session,
                     &r.path,
-                    || Some(pane.into()),
+                    || None,
                     None,
                     || {
                         sent.set(sent.get() + 1);

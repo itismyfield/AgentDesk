@@ -491,8 +491,6 @@ const TURN_STARTING: &str = "❯ reply with the single word pong\n✽ Fiddle-fad
 const BACKGROUND_SHELL: &str =
     "  그때 따로 처리할게요.\n\n✻ Worked for 2m 10s · done 5:19 PM · 1 shell\n  still running";
 
-// The daemon restarted under a pane launched before it; nothing after the last hard
-// terminal, no Start of this run. The pinned transcript admits one input after restart.
 #[test]
 fn a_current_terminal_authorizes_one_input_without_a_capture() {
     use crate::services::claude_tui::readiness;
@@ -526,6 +524,8 @@ fn a_current_terminal_authorizes_one_input_without_a_capture() {
     assert_eq!((result, submissions), (InputRun::Applied, 1));
 }
 
+// The daemon restarted under a pane launched before it; nothing after the last hard
+// terminal, no Start of this run. The pinned transcript admits one input after restart.
 #[test]
 fn a_pane_that_outlived_the_restart_takes_one_input_only_on_an_idle_screen() {
     use crate::services::claude_tui::readiness;

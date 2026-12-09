@@ -181,7 +181,7 @@ pub(super) fn input_block(pane: &str) -> Option<InputBlock> {
     .then_some(InputBlock::DraftOrModal)
 }
 
-/// A restored or completed transcript makes a missing capture safe for preparation.
+/// Resume, compact and terminal evidence can authorize preparation without a capture.
 pub(super) fn capture_allows(
     pane: Option<&str>,
     proof: Option<(
@@ -195,6 +195,7 @@ pub(super) fn capture_allows(
             || composer_owner(pane) == ComposerOwner::Empty
     }) || proof.is_some_and(|(session, path, proof)| {
         proof.restart()
+            || proof.resumed_or_compacted()
             || crate::services::claude_tui::readiness::observe_terminal_completion(session, path)
     })
 }
