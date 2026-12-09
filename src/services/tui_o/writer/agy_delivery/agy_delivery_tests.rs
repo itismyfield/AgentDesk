@@ -2,13 +2,14 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::plan::{Seal, Terminal};
 use super::*;
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 use crate::services::tui_o::store::{Initialized, OEra, OStore, StoreConfig, fault};
 use crate::services::tui_o::writer::DeliveryLease;
+use crate::services::tui_o::writer::confirm::{HISTORY_PAGE, MAX_PAGES};
 use crate::test_support::wait::{WAIT_CAP, await_within};
 use uuid::Uuid;
 
@@ -96,9 +97,24 @@ impl Fixture {
 struct Wire {
     messages: Mutex<Vec<Evidence>>,
     calls: AtomicUsize,
+    history_access_denied: AtomicBool,
     next: Mutex<Option<Post>>,
     after_created: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     blocked: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+}
+
+impl Wire {
+    fn append_unrelated(&self, channel: u64, count: usize) {
+        let mut messages = self.messages.lock().unwrap();
+        let start = 1000 + messages.len() as u64;
+        messages.extend((start..start + count as u64).map(|message| Evidence {
+            id: id(message),
+            channel,
+            bot: 8,
+            content: "unrelated Discord message".into(),
+            correlation: None,
+        }));
+    }
 }
 
 impl Transport for Wire {
@@ -146,7 +162,7 @@ impl Transport for Wire {
             .iter()
             .rev()
             .filter(|item| before.is_none_or(|id| item.id < id))
-            .take(crate::services::tui_o::writer::confirm::HISTORY_PAGE)
+            .take(HISTORY_PAGE)
             .map(|item| Evidence {
                 id: item.id,
                 channel: item.channel,
@@ -158,7 +174,11 @@ impl Transport for Wire {
     }
 
     async fn check_history_access(&self, _channel: u64) -> Result<(), String> {
-        Ok(())
+        if self.history_access_denied.load(Ordering::Relaxed) {
+            Err("Discord history access denied".into())
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -220,7 +240,6 @@ async fn reject_first_receipt(
     wire: &Wire,
     effects: &Effects,
 ) {
-    replay.advance(wire, &Delivery, effects).await.unwrap();
     let (created, made) = tokio::sync::oneshot::channel();
     let (resume, blocked) = tokio::sync::oneshot::channel();
     *wire.after_created.lock().unwrap() = Some(created);
@@ -261,7 +280,19 @@ async fn receipt_write_rejection_recovers_the_exact_post() {
         &plan,
     )
     .unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    wire.history_access_denied.store(true, Ordering::Relaxed);
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(_)
+    ));
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 0);
+    wire.history_access_denied.store(false, Ordering::Relaxed);
     reject_first_receipt(&fixture, &mut replay, &wire, &effects).await;
+    wire.append_unrelated(fixture.key.destination.get(), HISTORY_PAGE - 1);
     drop(replay);
     let mut store = fixture.open_store();
     let mut replay = Replay::open(
@@ -272,29 +303,28 @@ async fn receipt_write_rejection_recovers_the_exact_post() {
         &plan,
     )
     .unwrap();
+    wire.history_access_denied.store(true, Ordering::Relaxed);
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(_)
+    ));
+    assert_eq!(replay.confirmed_bytes(), 0);
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+    wire.history_access_denied.store(false, Ordering::Relaxed);
     finish(&mut replay, &wire, &effects).await;
-    assert_eq!(wire.messages.lock().unwrap().len(), 2);
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 2);
 }
 
 #[tokio::test]
-async fn restart_after_long_send_debt_clear_before_terminal_mirror_does_not_repost() {
+async fn restart_confirms_first_synthetic_turn_piece_in_busy_discord_history() {
     let mut fixture = Fixture::new();
     fixture.key.id = id(1 << 63);
     fixture.lease.key = fixture.key;
     let plan = fixture.plan(&"long answer\n".repeat(400));
     assert!(plan.body.len() > 1);
     let wire = Wire::default();
-    let prior = super::super::confirm::HISTORY_PAGE * super::super::confirm::MAX_PAGES + 1;
-    wire.messages
-        .lock()
-        .unwrap()
-        .extend((0..prior).map(|i| Evidence {
-            id: id(1000 + i as u64),
-            channel: fixture.key.destination.get(),
-            bot: 8,
-            content: "prior Discord message".into(),
-            correlation: None,
-        }));
+    let prior = HISTORY_PAGE * MAX_PAGES + 1;
+    wire.append_unrelated(fixture.key.destination.get(), prior);
     let effects = Effects::default();
     let mut store = fixture.open_store();
     let mut replay = Replay::open(
@@ -305,6 +335,10 @@ async fn restart_after_long_send_debt_clear_before_terminal_mirror_does_not_repo
         &plan,
     )
     .unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
     reject_first_receipt(&fixture, &mut replay, &wire, &effects).await;
     drop(replay);
     drop(store);

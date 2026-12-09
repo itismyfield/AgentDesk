@@ -16,11 +16,11 @@ export function state({ agy }) {
       if (agy.discarded) return "사용자 폐기 기록";
       if (agy.alarm) return "실패 안내 기록됨";
       if (agy.offset === 3) return "모든 조각 확인됨";
-      if (agy.prepared && agy.offset === 0) {
+      if (agy.history.source !== "legacy" && agy.prepared && agy.offset === 0) {
         if (agy.history.source === "unreadable") return "게시 전 이력 확인 보류";
         if (agy.history.floor === "unset") return "Discord 이력 기준점 확인 중";
         if (!["unread", "exact"].includes(agy.history.verdict)) return "재게시 없이 영수증 보류";
-        return "첫 POST 영수증 대기";
+        return agy.history.posts === 0 ? "게시 기준점 저장됨" : "첫 POST 영수증 대기";
       }
       return "본문 분할 게시 중";
     case "finishing": return agy.authority ? "종료 의무 적용 중" : "새 게시 권한 대기";
@@ -47,6 +47,7 @@ const labels = {
   AgyRejectFinish: "종료 저장 거부",
   AgyRejectReceipt: "조각 영수증 저장 거부",
   AgyPrepare: "게시 시도 기록",
+  AgyHandOff: "Discord 이력 기준점과 작성자 기록",
   AgyPost: "메시지 생성",
   AgyReceipt: "조각 영수증과 오프셋 기록",
   AgyNotifyFailure: "실패를 운영 경로에 표시",
