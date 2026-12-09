@@ -7,6 +7,8 @@ use sqlx::Row;
 use crate::services::provider::ProviderKind;
 
 use super::SharedData;
+use super::outbound::body_census::{BodyOffer, BodySource};
+use crate::services::tui_o::cutover::{BodySend, BodySite, claim_then_send_at};
 
 fn preserve_dispatch_on_watcher_death(dispatch_type: Option<&str>) -> bool {
     matches!(dispatch_type, Some("review" | "phase-gate"))
@@ -219,22 +221,7 @@ async fn clear_restart_handoff_provider_session(
     provider_kind: &ProviderKind,
     state: &super::inflight::InflightTurnState,
 ) {
-    // #1085 (908-3): preserve provider session_id across watcher-death recovery.
-    //
-    // Previously this site cleared both the in-memory `DiscordSession.session_id`
-    // AND the DB-side `claude_session_id` via `clear_provider_session_id`, which
-    // forced the next user turn to start a fresh provider session even though
-    // the underlying tmux session (and the provider session running inside it)
-    // typically survives the watcher death. The provider session_id is just an
-    // opaque resume token: if the resume fails the CLI transparently falls
-    // back to creating a new session, so keeping it costs nothing and lets
-    // healthy resumes happen on the next turn.
-    //
-    // We still log the recovery event so the operator can correlate it with
-    // any subsequent resume failure, and we still let `clear_inflight_state`
-    // (called by the parent `start_restart_handoff_from_state`) drop the
-    // in-flight turn metadata — that part really must be cleared because the
-    // bound dispatch was just failed.
+    // Keep the provider resume token for the next turn and log it for diagnosis.
     let session_key =
         match build_restart_handoff_session_key(state, &shared.token_hash, provider_kind) {
             Some(key) => Some(key),
@@ -286,57 +273,67 @@ pub async fn start_restart_handoff_from_state(
     let Ok(_recovery) = super::live_bridge::try_recovery(provider_kind, state.channel_id) else {
         return false;
     };
-    // O posts this channel's TUI body, so the handoff notice keeps only its marker.
-    // A held destination identity keeps the inflight for retry, like a failed notice.
+    // A held destination identity keeps the inflight for retry.
     let body = state.tui_body_claim(channel_id.get());
     let target = restart_handoff_notice_target(&state);
     let Ok(o_owns_body) = body.peek_o_owns_tui_output_for_channel() else {
         return false;
     };
-    let stale_text =
-        super::turn_bridge::stale_inflight_message(if o_owns_body { "" } else { best_response });
     match target {
         RestartHandoffNoticeTarget::Edit(current_msg_id) => {
             let current_msg_id = serenity::MessageId::new(current_msg_id);
             forget_completion_footer_for_restart_handoff(channel_id, current_msg_id);
-            // Only a notice carrying the saved body claims the channel, as it is sent.
-            let claim = (!o_owns_body && !best_response.trim().is_empty()).then_some(body);
-            let replace = || {
-                let text = &stale_text;
-                crate::services::discord::outbound::body_census::BodySource::inherited().observe(
-                    crate::services::tui_o::cutover::BodySite::RestartHandoff,
-                    crate::services::discord::outbound::body_census::BodyOffer::Recovered,
-                    super::formatting::replace_long_message_raw(
+            if matches!(provider_kind, ProviderKind::Antigravity) {
+                let partial = if o_owns_body { "" } else { best_response };
+                let carries_body = !partial.trim().is_empty();
+                let stale_text = super::turn_bridge::stale_inflight_message(partial);
+                let replace = || {
+                    BodySource::inherited().observe(
+                        BodySite::RestartHandoff,
+                        BodyOffer::Recovered,
+                        super::formatting::replace_long_message_raw(
+                            http,
+                            channel_id,
+                            current_msg_id,
+                            &stale_text,
+                            shared,
+                        ),
+                    )
+                };
+                let relay = BodySource::from_state(&state)
+                    .observe(
+                        BodySite::RestartHandoff,
+                        BodyOffer::recovered(carries_body),
+                        claim_then_send_at(
+                            BodySite::RestartHandoff,
+                            carries_body.then_some(body),
+                            replace,
+                        ),
+                    )
+                    .await;
+                if !matches!(relay, Ok(BodySend::Sent(Ok(_)))) {
+                    tracing::warn!(
+                        channel = channel_id.get(),
+                        "agy restart handoff notice failed; preserving inflight for retry"
+                    );
+                    return false;
+                }
+            } else {
+                let marker = super::turn_bridge::stale_inflight_message("");
+                let settled = BodySource::from_state(&state).observe(
+                    BodySite::RestartHandoff,
+                    BodyOffer::NonBody,
+                    super::formatting::replace_with_restart_marker(
                         http,
                         channel_id,
                         current_msg_id,
-                        text,
+                        &marker,
                         shared,
                     ),
-                )
-            };
-            let relay_ok = matches!(
-                crate::services::discord::outbound::body_census::BodySource::from_state(&state)
-                    .observe(
-                        crate::services::tui_o::cutover::BodySite::RestartHandoff,
-                        crate::services::discord::outbound::body_census::BodyOffer::recovered(
-                            !o_owns_body && !best_response.trim().is_empty()
-                        ),
-                        crate::services::tui_o::cutover::claim_then_send_at(
-                            crate::services::tui_o::cutover::BodySite::RestartHandoff,
-                            claim,
-                            replace
-                        )
-                    )
-                    .await,
-                Ok(crate::services::tui_o::cutover::BodySend::Sent(Ok(_)))
-            );
-            if !relay_ok {
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::warn!(
-                    "  [{ts}] ⚠ watcher death recovery: handoff notice failed before dispatch failure — preserving inflight for retry"
                 );
-                return false;
+                if !settled.await {
+                    return false;
+                }
             }
         }
         RestartHandoffNoticeTarget::SkipRebindOrigin => {
@@ -510,16 +507,7 @@ pub async fn resume_aborted_restart_turn(
 ) -> bool {
     let Some(state) = super::inflight::load_inflight_state(provider_kind, channel_id.get()) else {
         let ts = chrono::Local::now().format("%H:%M:%S");
-        // #3014: there is no persisted inflight turn to hand off, but the pane
-        // may have died *mid-turn while Discord inputs were queued*. Without
-        // inflight there is nothing to resume, so the historical behavior just
-        // returned here — leaving the queued backlog orphaned until the next
-        // dcserver restart (or the next user message) finally triggered a
-        // kickoff. That produced multi-minute "stuck queue" stalls (71-minute
-        // case). Reuse the proven deferred idle-queue kickoff so the backlog
-        // drains on its own: the kickoff gate passes for a dead session
-        // (no live pane ⇒ not "busy", no active turn ⇒ kickable), and the
-        // dispatch path spawns a fresh session for the queued item.
+        // A dead pane can leave durable waiting inputs even without an inflight row.
         let snapshot = super::mailbox_snapshot(shared.as_ref(), channel_id).await;
         #[cfg(any(test, feature = "test-support"))]
         retirement_await::checkpoint("rowless_snapshot").await;
@@ -582,13 +570,20 @@ pub async fn resume_aborted_restart_turn(
         );
     }
 
-    let extracted_full = super::recovery::extract_response_from_output_pub(output_path, 0);
-    let best_response = if matches!(scope, RestartHandoffScope::ProviderChannelScopedFallback) {
-        state.full_response.clone()
-    } else if !extracted_full.trim().is_empty() {
-        extracted_full
+    let best_response = if matches!(provider_kind, ProviderKind::Antigravity) {
+        let extracted = match scope {
+            RestartHandoffScope::ExactMetadata => {
+                super::recovery::extract_response_from_output_pub(output_path, 0)
+            }
+            RestartHandoffScope::ProviderChannelScopedFallback => String::new(),
+        };
+        if extracted.trim().is_empty() {
+            state.full_response.clone()
+        } else {
+            extracted
+        }
     } else {
-        state.full_response.clone()
+        String::new()
     };
     start_restart_handoff_from_state(
         channel_id,
@@ -740,8 +735,7 @@ mod o_cut_tests {
 
     const BODY: &str = "ADK-A14B-handoff-body";
 
-    /// A watcher-death handoff on a listed channel whose TUI body O posts edits in only the
-    /// restart marker; flag off or an unlisted destination still carries the saved body.
+    /// Claude and Codex edit only the marker regardless of O membership. agy still relays W34.
     #[tokio::test(flavor = "current_thread")]
     async fn o_delegated_restart_handoff_keeps_only_the_marker() {
         use crate::services::discord::outbound::raw_output::tests as observation;
@@ -758,12 +752,23 @@ mod o_cut_tests {
         let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
         with_isolated_runtime_root(|| async move {
             let shared = crate::services::discord::make_shared_data_for_tests();
-            let handoff_contents = |channel: u64| {
+            let output = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(
+                output.path(),
+                serde_json::json!({"type":"assistant", "message":{"content":[
+                    {"type":"text", "text":BODY}
+                ]}})
+                .to_string(),
+            )
+            .unwrap();
+            let handoff = |channel: u64, provider: ProviderKind, kind: RuntimeHandoffKind| {
                 let shared = shared.clone();
+                let output_path = output.path().to_str().unwrap();
                 async move {
                     let recorder = start(channel).await;
+                    let session = provider.build_tmux_session_name(&format!("o-cut-{channel}"));
                     let mut state = InflightTurnState::new(
-                        ProviderKind::Codex,
+                        provider.clone(),
                         channel,
                         None,
                         1,
@@ -771,44 +776,66 @@ mod o_cut_tests {
                         9_425_911,
                         "restart me".to_string(),
                         None,
-                        Some(format!("AgentDesk-codex-o-cut-{channel}")),
+                        Some(session.clone()),
                         None,
                         None,
                         0,
                     );
-                    state.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
-                    let handled = super::start_restart_handoff_from_state(
-                        ChannelId::new(channel),
-                        &recorder.http,
-                        &shared,
-                        &ProviderKind::Codex,
-                        state,
-                        BODY,
-                    )
-                    .await;
-                    assert!(handled, "the handoff still completes its lifecycle clear");
-                    recorder.contents()
+                    state.runtime_kind = Some(kind);
+                    state.full_response = "saved older partial".to_string();
+                    super::super::inflight::save_inflight_state(&state).unwrap();
+                    let resume = || {
+                        super::resume_aborted_restart_turn(
+                            ChannelId::new(channel),
+                            &recorder.http,
+                            &shared,
+                            &provider,
+                            &session,
+                            output_path,
+                        )
+                    };
+                    assert!(resume().await, "the handoff completes its lifecycle clear");
+                    assert!(!resume().await, "the repeated watcher exit finds no row");
+                    let calls = recorder.calls();
+                    let [edit] = calls.as_slice() else {
+                        panic!("{provider:?} {channel}: expected one edit, got {calls:?}");
+                    };
+                    #[cfg(unix)]
+                    assert!(
+                        edit.route.starts_with("PATCH ")
+                            && edit
+                                .route
+                                .ends_with(&format!("/channels/{channel}/messages/9425911")),
+                        "{edit:?}"
+                    );
+                    edit.content.clone().unwrap()
                 }
             };
-            let flag_off = handoff_contents(9_425_021).await;
-            assert!(
-                flag_off.iter().any(|content| content.contains(BODY)),
-                "{flag_off:?}"
-            );
-            let _on = crate::services::tui_o::cutover::test_override::force_channels(&[(
-                9_425_022,
-                RuntimeHandoffKind::CodexTui,
-            )]);
-            assert_eq!(
-                handoff_contents(9_425_022).await,
-                vec![super::super::turn_bridge::stale_inflight_message("")],
-                "O owns the body: only the marker is edited in"
-            );
-            let outside = handoff_contents(9_425_023).await;
-            assert!(
-                outside.iter().any(|content| content.contains(BODY)),
-                "a destination outside the list keeps Legacy's body: {outside:?}"
-            );
+            let marker = super::super::turn_bridge::stale_inflight_message("");
+            for (channel, provider, kind) in [
+                (
+                    9_425_021,
+                    ProviderKind::Claude,
+                    RuntimeHandoffKind::ClaudeTui,
+                ),
+                (9_425_024, ProviderKind::Codex, RuntimeHandoffKind::CodexTui),
+            ] {
+                assert_eq!(handoff(channel, provider.clone(), kind).await, marker);
+                let _on = crate::services::tui_o::cutover::test_override::force_channels(&[(
+                    channel + 10,
+                    kind,
+                )]);
+                for destination in [channel + 10, channel + 20] {
+                    assert_eq!(handoff(destination, provider.clone(), kind).await, marker);
+                }
+            }
+            let agy = handoff(
+                9_425_025,
+                ProviderKind::Antigravity,
+                RuntimeHandoffKind::LegacyTmuxWrapper,
+            )
+            .await;
+            assert!(agy.contains(BODY), "{agy:?}");
         })
         .await;
         observation::flushed().await;
@@ -818,26 +845,21 @@ mod o_cut_tests {
             .map(|line| serde_json::from_str(line).unwrap())
             .filter(|row: &serde_json::Value| row["kind"] == "target")
             .collect();
-        assert_eq!(
-            recorded.len(),
-            4,
-            "the two saved bodies count; the O marker does not"
-        );
+        assert_eq!(recorded.len(), 2, "only agy's recovered body counts");
         for event in recorded {
-            assert_ne!(event["channel"], 9_425_022u64);
+            assert_eq!(event["channel"], 9_425_025u64);
             assert_eq!(event["census"]["site"], "W34");
             assert_eq!(event["census"]["output_class"], "RecoveredLegacyBody");
         }
     }
 
-    /// A cleanup that posts no notice leaves a pending adoption; the notice that carries the saved
-    /// body ends it before it is sent and shows that body once.
+    /// A Codex restart leaves adoption pending on every notice target.
     #[tokio::test(flavor = "current_thread")]
     async fn only_a_handoff_notice_with_the_body_ends_a_pending_adoption() {
         use crate::services::discord::recovery_engine::o_cut_recorder::start_watching;
         use crate::services::tui_o::channel_policy::{Adoption, BodyCheck};
         use crate::services::tui_o::cutover::test_override;
-        const CHANNEL: u64 = 9_425_031;
+        const CHANNEL: u64 = 9_425_061;
         let _boot = test_override::force_candidates(&[(CHANNEL, RuntimeHandoffKind::CodexTui)]);
         let check = BodyCheck::watch(CHANNEL, BODY);
         with_isolated_runtime_root(|| async move {
@@ -901,13 +923,13 @@ mod o_cut_tests {
                 );
             }
             let calls = handoff(false, 9_425_911).await;
-            let shown: Vec<_> = calls
-                .iter()
-                .filter(|call| call.content.as_deref().is_some_and(|c| c.contains(BODY)))
-                .collect();
-            assert_eq!(shown.len(), 1, "{calls:?}");
+            assert_eq!(calls.len(), 1, "{calls:?}");
+            assert_eq!(
+                calls[0].content,
+                Some(super::super::turn_bridge::stale_inflight_message(""))
+            );
             check.assert_settled();
-            assert_eq!(check.adoption(), Adoption::Released);
+            assert_eq!(check.adoption(), Adoption::Pending);
         })
         .await;
     }
