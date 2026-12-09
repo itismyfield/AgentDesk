@@ -37,7 +37,7 @@ _No findings._
 
 ## Giant file growth warnings (`giant_file_ratchet`)
 
-Files with >= 1000 production lines warn on raw growth or threshold crossing. Git exports compare production LoC to advisory references in scripts/audit_maintainability_giant_baseline.toml.
+Files with >= 1000 production lines warn on raw growth or threshold crossing against the Git comparison base.
 
 _No findings._
 

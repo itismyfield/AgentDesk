@@ -2,7 +2,9 @@
 
 Refs #8620. Baseline `59a4a5d6576a8517e72f0fbd1bd96a1a42d719f2`.
 
-[WriterWakeTransient.cfg](WriterWakeTransient.cfg) covers startup before writer registration and an execution-owner PG timeout before any verified permit. TLC passed the safety and liveness checks over 646 distinct states with both orders of lease and writer recovery. The deadline can win before recovery, or recovery can suppress the notice. A terminal store failure after custody emits one refusal and releases the original without execution. The model has one Discord source, one outage and a successful Discord notice receipt. The queue and Discord nonce are the implementation's custody and notice identities.
+[WriterWakeTransient.cfg](WriterWakeTransient.cfg) covers startup before writer registration and an execution-owner PG timeout before any verified permit. The deadline can win before delivery, or delivery can suppress the notice. A terminal store failure after custody emits one refusal and releases the original without execution. The model has one Discord source and one outage. It assumes Discord eventually acknowledges notice operations. The queue and Discord nonce are the implementation's custody and notice identities.
+
+TLC passed all invariants and temporal properties over 734 distinct states, including `TransientNoStaleNotice`.
 
 ```mermaid
 stateDiagram-v2
@@ -10,8 +12,11 @@ stateDiagram-v2
     Held --> Stored: Queue commit
     Stored --> Stored: Redelivery, checkpoint, or one notice at deadline
     Stored --> Ready: Readiness edge or post-commit recheck
+    Ready --> Ready: One notice at deadline if the source is still held
     Ready --> Executed: Current placement and queue claim
     Stored --> Refused: Terminal store failure and acknowledged notice
+    Executed --> NoticeCleared: Delete the posted notice when custody ends
+    Refused --> NoticeCleared: Delete the posted notice when custody ends
 ```
 
 | Model transition | Code |
@@ -25,6 +30,9 @@ stateDiagram-v2
 | `TransientLevel` | `src/services/discord/router/intake_dispatch/boot_custody.rs:94`, `:148` |
 | `TransientRedelivery` | `src/services/discord/router/intake_gate.rs:261` and `src/services/discord/queue_io/input_owner/ingress.rs:463` |
 | `TransientDeadline`, `TransientNotice` | `src/services/discord/router/intake_dispatch/boot_custody.rs:54`, `:70`, `:167` |
+| `TransientClearNotice` | `clear_notice` in `src/services/discord/router/intake_dispatch/boot_custody.rs` uses the journaled message ID or the marked reservation and retries deletion until Discord acknowledges it. An unmarked legacy reservation has no identifiable message to delete. |
+
+Recovered V2 queues resume notice cleanup for the busy head and each claimed follower, and for the original released after an acknowledged permanent writer refusal. Discord's missing-channel and forbidden responses end cleanup with a durable `DeleteUnavailable` outcome. A notice may remain visible when Discord denies deletion. The TLC model assumes access to the notice.
 | `TransientStartupFailed` | `host_channel` in `src/services/tui_o/writer/host.rs` records the failure, then `retry` in `src/services/discord/router/intake_dispatch/boot_custody.rs` logs it and wakes the held input. |
 | `TransientRefuse` | `src/services/discord/router/intake_dispatch/queued.rs:145` (V1), `:365` (V2), and `src/services/discord/router/intake_dispatch/notice.rs:116` for the acknowledged refusal. |
 | `TransientClaim` | `src/services/discord/router/intake_dispatch/queued.rs:93`, `:409` and `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:204` |

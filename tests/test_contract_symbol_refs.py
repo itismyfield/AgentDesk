@@ -538,6 +538,11 @@ class WiringTest(unittest.TestCase):
         self.assertIn("scripts/check_contract_symbol_refs.py", step)
         self.assertNotIn("ci_relax_safe", step)
         self.assertNotIn("if:", step)
+        # #8464: the unittest suite runs once, via the aggregate cargo shard.
+        script = (REPO_ROOT / "scripts" / "ci-script-checks.sh").read_text(encoding="utf-8")
+        suite = "-m unittest tests.test_contract_symbol_refs"
+        self.assertNotIn(suite, step)
+        self.assertEqual(script.count(suite), 1)
 
     def test_compile_existence_gate_is_a_required_ci_job(self) -> None:
         workflow = (REPO_ROOT / ".github" / "workflows" / "ci-pr.yml").read_text(

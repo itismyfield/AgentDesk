@@ -613,8 +613,16 @@ async fn native_8148_completion_empty_boot_ignores_watcher_mirror_and_retries_on
 
 #[tokio::test]
 async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
+    use crate::logging::pg_census::test_access::{acquire_census, census_pool};
+
     let fixture = CompletionFixture::new().await;
-    let shared = fixture.shared(2);
+    let measured = census_pool(&fixture.db.database_url, 4).await;
+    let mut shared = b2b_shared(Some(measured.clone()));
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .restart
+        .current_generation = 2;
+    let (dispatch, acquires) = acquire_census();
     let pool = &fixture.pool;
     for (index, (case, primary, channel_offset, records)) in [
         ("primary", "primary", 0, true),
@@ -673,6 +681,7 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
             &proof(&f, Some("restored answer"), Disposition::Executed),
         );
         if case == "alias" {
+            let _capture = tracing::dispatcher::set_default(&dispatch);
             during_registry_lock(
                 &fixture.root.join("injected_frames.json"),
                 fixture.restore(&shared),
@@ -692,7 +701,95 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
             assert_eq!(stored, None, "{case}");
         }
     }
+    measured.close().await;
     fixture.close().await;
+    let paths = [
+        "native_completion.scope",
+        "native_completion.transcript",
+        "native_completion.selector",
+        "native_completion.receipt",
+    ];
+    assert_eq!(
+        paths.map(|path| acquires(path) > 0),
+        [true; 4],
+        "native completion census attribution {paths:?}, unscoped={}",
+        acquires("unscoped")
+    );
+}
+
+#[test]
+fn native_completion_logs_delayed_actor_ack_with_stage_timings() {
+    use crate::logging::tests::capture_logs_with_default_filter;
+    use crate::services::discord::turn_finalizer::{
+        actor_state::FinalizeMsg, test_support::manual_inbox,
+    };
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let logs = capture_logs_with_default_filter(|| {
+        runtime.block_on(async {
+            let root = TestRuntimeRootGuard::new();
+            let f = Fixture::at(
+                root.path().join("runtime/injected_frames.json"),
+                81480536,
+                true,
+            );
+            let shared = b2b_shared(None);
+            let (key, actor) = b2b_active(&f, &shared).await;
+            b2b_row(&f);
+            let prepared = NativePrepared::capture(
+                &f.history,
+                NS,
+                f.ticket.clone(),
+                key,
+                Some(actor),
+                &shared,
+            )
+            .await
+            .unwrap();
+            prepared.any_key(&f.history).unwrap();
+            let batch = b2b_batch(&f);
+            let target = &f.ticket.source.as_ref().unwrap().target;
+            let work = prepared
+                .admit(&batch, &batch, 0, target, &f.history, &shared)
+                .await
+                .unwrap();
+            let (finalizer, mut inbox) = manual_inbox();
+            let actor = shared.turn_finalizer.tx.clone();
+            tokio::time::pause();
+            let (result, ()) = tokio::join!(
+                await_within(
+                    finalizer.submit_native(work, f.history.clone(), shared),
+                    WAIT_CAP
+                ),
+                async {
+                    let Some(msg @ FinalizeMsg::Native { .. }) =
+                        await_within(inbox.recv(), WAIT_CAP).await
+                    else {
+                        panic!("expected native cleanup request");
+                    };
+                    tokio::time::advance(Duration::from_secs(5)).await;
+                    assert!(actor.send(msg).is_ok());
+                },
+            );
+            assert!(result.unwrap());
+            assert!(cleanup_complete(&f) && on_disk(key.channel_id.get()).is_none());
+        });
+    });
+    let event = logs
+        .lines()
+        .find(|line| line.contains("[native] turn completion delayed"))
+        .unwrap_or_else(|| panic!("missing delayed native completion event: {logs}"));
+    for (field, expected) in [("prepare_ms", 0), ("records_ms", 0), ("cleanup_ms", 5_000)] {
+        let field = format!("{field}={expected}");
+        assert!(
+            event.split_whitespace().any(|part| part == field),
+            "{event}"
+        );
+    }
 }
 
 #[tokio::test]

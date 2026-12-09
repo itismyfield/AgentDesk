@@ -21,6 +21,7 @@ use crate::services::provider::ProviderKind;
 #[cfg(unix)]
 use crate::services::tmux_diagnostics::{tmux_session_exists, tmux_session_has_live_pane};
 use crate::services::turn_orchestrator::queued_head::compat::{self, SnapshotRead};
+use crate::utils::format::safe_prefix;
 
 #[cfg(not(unix))]
 fn tmux_session_has_live_pane(_name: &str) -> bool {
@@ -59,7 +60,7 @@ async fn tmux_state_label(
 
 fn shorten_session_identifier(value: &str) -> String {
     if value.len() > 24 {
-        format!("{}...", &value[..24])
+        format!("{}...", safe_prefix(value, 24))
     } else {
         value.to_string()
     }
@@ -409,15 +410,8 @@ pub(in crate::services::discord) async fn build_inflight_report(
     let channel_status = channel_inflight.map(|_| "saved").unwrap_or("none");
 
     let current_section = if let Some(state) = channel_inflight {
-        let session_id = state
-            .session_id
-            .clone()
-            .unwrap_or_else(|| "(none)".to_string());
-        let session_id_short = if session_id.len() > 24 {
-            format!("{}...", &session_id[..24])
-        } else {
-            session_id
-        };
+        let session_id = state.session_id.as_deref().unwrap_or("(none)");
+        let session_id_short = shorten_session_identifier(session_id);
         let tmux_name = state
             .tmux_session_name
             .clone()

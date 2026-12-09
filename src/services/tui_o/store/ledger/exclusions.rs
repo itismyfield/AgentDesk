@@ -1,6 +1,6 @@
 //! Exclusions share their channel, provider and kind across native keys.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap};
 
 use super::LedgerState;
 use super::exclusion_reason::{ExclusionReason, TOOL_CALL_CARD};
@@ -8,11 +8,12 @@ use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKeyRef, UnitKi
 use crate::services::tui_o::size_estimate::map_bytes;
 
 type Prefix = (u64, ShadowProvider, UnitKind);
-type NativeExclusions = BTreeMap<String, ExclusionReason>;
+/// Hashed, not ordered: the writer probes every piece per tick and readers collect into sets.
+type NativeExclusions = HashMap<String, ExclusionReason>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Exclusions {
-    groups: BTreeMap<Prefix, NativeExclusions>,
+    groups: HashMap<Prefix, NativeExclusions>,
 }
 
 impl Exclusions {

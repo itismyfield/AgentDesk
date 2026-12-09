@@ -214,6 +214,7 @@ PG_TUNNEL_ROLLBACK_JOB_LOADED=0
 PG_TUNNEL_ROLLBACK_MANUAL_KIND="none"
 PG_TUNNEL_ROLLBACK_MANUAL_CONFIG=""
 PG_TUNNEL_ROLLBACK_WRAPPER_SOURCE=""
+PG_TUNNEL_ROLLBACK_RESTORE_CONFIG=0
 DEPLOY_ALL_NODES="${AGENTDESK_DEPLOY_ALL_NODES:-0}"
 DEPLOY_PEERS_OVERRIDE=()
 DEPLOY_PEERS_FILE="${AGENTDESK_DEPLOY_PEERS_FILE:-$ADK_REL/config/deploy-peers.txt}"
@@ -1371,6 +1372,10 @@ _cleanup_owned_pg_tunnel_preflight() {
         wait "$pid" 2>/dev/null || true
     fi
     PG_TUNNEL_PREFLIGHT_PID=""
+    _cleanup_pg_tunnel_probe_files
+}
+
+_cleanup_pg_tunnel_probe_files() {
     [ -z "${PG_TUNNEL_PREFLIGHT_CONNINFO_DIR:-}" ] || rm -rf "$PG_TUNNEL_PREFLIGHT_CONNINFO_DIR" 2>/dev/null || true
     [ -z "${PG_TUNNEL_PREFLIGHT_PASSWORD_FILE:-}" ] || rm -f "$PG_TUNNEL_PREFLIGHT_PASSWORD_FILE" 2>/dev/null || true
     PG_TUNNEL_PREFLIGHT_CONNINFO_DIR=""
@@ -1384,6 +1389,17 @@ _reset_pg_tunnel_rollback_state() {
     PG_TUNNEL_ROLLBACK_MANUAL_KIND="none"
     PG_TUNNEL_ROLLBACK_MANUAL_CONFIG=""
     PG_TUNNEL_ROLLBACK_WRAPPER_SOURCE=""
+    PG_TUNNEL_ROLLBACK_RESTORE_CONFIG=0
+}
+
+# The SSH target a tunnel config names, as the wrapper resolves it.
+_pg_tunnel_config_target() {
+    (
+        # Operator-owned shell assignments; read in a subshell only.
+        # shellcheck disable=SC1090
+        . "$1" >/dev/null 2>&1 || exit 1
+        printf '%s\n' "${PG_TUNNEL_SSH_TARGET:-${PG_TUNNEL_HOST:-}}"
+    )
 }
 
 _pg_canonical_listener_absent() {
@@ -1444,6 +1460,18 @@ _rollback_pg_tunnel_migration() {
     elif ! rm -f "$plist" "$plist.tmp" 2>/dev/null; then
         echo "✗ Failed to remove newly installed PG tunnel launchd plist" >&2
         restore_ok=0
+    fi
+
+    # The previous tunnel reached the target it was started with; a config the
+    # operator retargeted for this deploy is set aside, not deleted.
+    if [ "$restore_ok" = 1 ] && [ "${PG_TUNNEL_ROLLBACK_RESTORE_CONFIG:-0}" = 1 ]; then
+        if ! mv -f "${PG_TUNNEL_CONFIG:-}" "${PG_TUNNEL_CONFIG:-}.rejected" 2>/dev/null \
+          || ! cp -p "$backup/config" "${PG_TUNNEL_CONFIG:-}" 2>/dev/null; then
+            echo "✗ Failed to restore the previous PG tunnel target config" >&2
+            restore_ok=0
+        else
+            echo "↩ PG tunnel config restored to the previous target; the new one is at ${PG_TUNNEL_CONFIG}.rejected" >&2
+        fi
     fi
 
     if [ "$restore_ok" = 1 ]; then
@@ -2844,14 +2872,13 @@ _pg_xml_escape() {
     printf '%s' "$s"
 }
 
-_install_pg_tunnel_plist() {
+_render_pg_tunnel_plist() {
     local label_x bin_x config_x root_x
     label_x=$(_pg_xml_escape "$PG_TUNNEL_LABEL") || return 1
     bin_x=$(_pg_xml_escape "$PG_TUNNEL_BIN") || return 1
     config_x=$(_pg_xml_escape "$PG_TUNNEL_CONFIG") || return 1
     root_x=$(_pg_xml_escape "$ADK_REL") || return 1
-    mkdir -p "$HOME/Library/LaunchAgents" || return 1
-    cat > "$PG_TUNNEL_PLIST_PATH.tmp" <<PLIST_EOF || return 1
+    cat <<PLIST_EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -2884,6 +2911,11 @@ _install_pg_tunnel_plist() {
 </dict>
 </plist>
 PLIST_EOF
+}
+
+_install_pg_tunnel_plist() {
+    mkdir -p "$HOME/Library/LaunchAgents" || return 1
+    _render_pg_tunnel_plist > "$PG_TUNNEL_PLIST_PATH.tmp" || return 1
     mv -f "$PG_TUNNEL_PLIST_PATH.tmp" "$PG_TUNNEL_PLIST_PATH" || return 1
 }
 
@@ -3012,6 +3044,13 @@ _pg_psql_bin() {
 }
 
 _pg_sql_probe() {
+    local rc=0
+    _pg_run_sql_probe "$@" || rc=$?
+    _cleanup_pg_tunnel_probe_files
+    return "$rc"
+}
+
+_pg_run_sql_probe() {
     local local_port=$1 minimum_wait_secs=${2:-5} conninfo_dir password_file psql_bin
     local attempt=0 max_attempts name value connect_timeout_seen=0
     local -a psql_env=(env -u DATABASE_URL)
@@ -3038,11 +3077,7 @@ _pg_sql_probe() {
     done
     conninfo_dir=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-pg-probe.XXXXXX") || return 1
     PG_TUNNEL_PREFLIGHT_CONNINFO_DIR="$conninfo_dir"
-    if ! password_file=$(mktemp "${TMPDIR:-/tmp}/agentdesk-pgpass.XXXXXX"); then
-        rm -rf "$conninfo_dir" 2>/dev/null || true
-        PG_TUNNEL_PREFLIGHT_CONNINFO_DIR=""
-        return 1
-    fi
+    password_file=$(mktemp "${TMPDIR:-/tmp}/agentdesk-pgpass.XXXXXX") || return 1
     PG_TUNNEL_PREFLIGHT_PASSWORD_FILE="$password_file"
     chmod 700 "$conninfo_dir" || return 1
     chmod 600 "$password_file" || return 1
@@ -3067,10 +3102,6 @@ _pg_sql_probe() {
     while [ "$attempt" -lt "$max_attempts" ]; do
         if "${psql_env[@]}" "$psql_bin" --no-psqlrc \
           -v ON_ERROR_STOP=1 -Atqc 'SELECT 1' >/dev/null 2>&1; then
-            rm -rf "$conninfo_dir"
-            rm -f "$password_file"
-            PG_TUNNEL_PREFLIGHT_CONNINFO_DIR=""
-            PG_TUNNEL_PREFLIGHT_PASSWORD_FILE=""
             return 0
         fi
         sleep 0.25
@@ -3080,7 +3111,8 @@ _pg_sql_probe() {
 }
 
 _migrate_pg_tunnel_before_release_stop() {
-    local probe_port wrapper_source="$REPO/scripts/pg_tunnel.sh"
+    local probe_port canonical_kind wrapper_source="$REPO/scripts/pg_tunnel.sh"
+    local running_target config_target
     [ -f "$PG_TUNNEL_CONFIG" ] || {
         echo "▸ PG tunnel config absent: $PG_TUNNEL_CONFIG"
         echo "  Supervisor NOT armed on this node (machine-local node gate)."
@@ -3091,6 +3123,18 @@ _migrate_pg_tunnel_before_release_stop() {
         echo "✗ PG tunnel config invalid: $PG_TUNNEL_CONFIG"
         return 1
     }
+
+    if [ -x "$PG_TUNNEL_BIN" ] \
+      && cmp -s "$wrapper_source" "$PG_TUNNEL_BIN" \
+      && cmp -s "$PG_TUNNEL_PLIST_PATH" <(_render_pg_tunnel_plist) \
+      && launchctl print "$PG_TUNNEL_LAUNCHD_DOMAIN/$PG_TUNNEL_LABEL" >/dev/null 2>&1 \
+      && canonical_kind=$("$wrapper_source" --canonical-kind) \
+      && [ "$canonical_kind" = unix ] \
+      && "$wrapper_source" --canonical-target-matches "$PG_TUNNEL_CONFIG" \
+      && _pg_sql_probe 15432 1; then
+        echo "✓ Existing PG tunnel is unchanged and SQL-ready"
+        return 0
+    fi
 
     probe_port=$((20000 + ($$ % 20000)))
     echo "▸ Proving remote PostgreSQL Unix-socket route on alternate port..."
@@ -3156,6 +3200,34 @@ _migrate_pg_tunnel_before_release_stop() {
                 return 1
                 ;;
         esac
+    fi
+    if ! running_target=$("$wrapper_source" --canonical-target 2>/dev/null) \
+      || ! config_target=$(_pg_tunnel_config_target "$PG_TUNNEL_CONFIG"); then
+        echo "✗ Failed to snapshot the running PG tunnel target"
+        rm -rf "$PG_TUNNEL_ROLLBACK_DIR" 2>/dev/null || true
+        _reset_pg_tunnel_rollback_state
+        return 1
+    fi
+    case "$running_target" in
+        -*|*[!A-Za-z0-9_.:@-]*)
+            echo "✗ Refusing an unsafe running PG tunnel target"
+            rm -rf "$PG_TUNNEL_ROLLBACK_DIR" 2>/dev/null || true
+            _reset_pg_tunnel_rollback_state
+            return 1
+            ;;
+    esac
+    # A retargeted config must not be what the rollback restarts the previous tunnel with.
+    if [ -n "$running_target" ] && [ "$running_target" != "$config_target" ]; then
+        # The leading newline ends a last line the operator left unterminated.
+        if ! printf '\nPG_TUNNEL_SSH_TARGET=%s\n' "$running_target" \
+            >> "$PG_TUNNEL_ROLLBACK_DIR/config"; then
+            echo "✗ Failed to record the running PG tunnel target"
+            rm -rf "$PG_TUNNEL_ROLLBACK_DIR" 2>/dev/null || true
+            _reset_pg_tunnel_rollback_state
+            return 1
+        fi
+        PG_TUNNEL_ROLLBACK_RESTORE_CONFIG=1
+        echo "▸ PG tunnel target changes from $running_target to $config_target"
     fi
     PG_TUNNEL_ROLLBACK_ARMED=1
     echo "▸ PG tunnel rollback armed; recovery material: $PG_TUNNEL_ROLLBACK_DIR"

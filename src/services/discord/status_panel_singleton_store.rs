@@ -6,11 +6,12 @@
 //! completed cards in the channel.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
+use crate::services::discord::runtime_store::channel_store_path::channel_file_path_in_root;
 #[cfg(test)]
 use crate::services::discord::status_panel_orphan_store::PendingBindCheckError;
 use crate::services::discord::{inflight, runtime_store};
@@ -22,19 +23,6 @@ static STORE_WRITE_LOCK: Mutex<()> = Mutex::new(());
 pub struct StatusPanelSingletonBinding {
     pub panel_message_id: u64,
     pub generation: u64,
-}
-
-fn provider_dir_in_root(root: &Path, provider: &ProviderKind, token_hash: &str) -> PathBuf {
-    root.join(provider.as_str()).join(token_hash)
-}
-
-fn channel_file_path_in_root(
-    root: &Path,
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-) -> PathBuf {
-    provider_dir_in_root(root, provider, token_hash).join(format!("{channel_id}.json"))
 }
 
 fn load_in_root(

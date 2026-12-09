@@ -31,17 +31,20 @@ VARIABLES
     inputs,    \* inputs the user still sends (bound)
     restarts,  \* dcserver restarts left (bound); a restart may change the mapping
     badResume, \* a resume continued another session than the one the leaving host ran
-    authSid    \* the session the .auth_session record vouches for (session_markers.rs:37-91)
+    authSid,   \* the session the .auth_session record vouches for (session_markers.rs:37-91)
+    mirror     \* independent #8681 boot-approval check (HostMigrationMirror.cfg)
 
 vars == <<mapping, row, tmuxP, tmuxSid, herdrP, herdrSid, marker, listed, chanSid, named,
           regName, pending, inputs, restarts, badResume, authSid>>
 
-Init ==
+LocalInit ==
     /\ mapping = "tmux" /\ row = "Legacy" /\ marker = "tmux" /\ listed = FALSE
     /\ tmuxP \in {"run", "dead"} /\ tmuxSid = "A" /\ chanSid = "A"
     /\ herdrP = "none" /\ herdrSid = "A"
     /\ named = TRUE /\ regName \in (IF AllowIdOnly THEN BOOLEAN ELSE {TRUE})
     /\ pending = 0 /\ inputs = 3 /\ restarts = 2 /\ badResume = FALSE /\ authSid = "A"
+
+Init == LocalInit /\ mirror = "outside this check"
 
 \* turn_host.rs:114-127 — a Retired row has finished moving back when its marker names tmux and
 \* the process lists it no more.
@@ -59,7 +62,7 @@ TurnStarts == pending > 0 /\ (named \/ ~(mapping = "tmux" /\ HerdrHeld))
 ---------------------------------------------------------------------------
 UserSends ==
     /\ inputs > 0 /\ pending' = pending + 1 /\ inputs' = inputs - 1
-    /\ UNCHANGED <<mapping, row, tmuxP, tmuxSid, herdrP, herdrSid, marker, listed, chanSid,
+    /\ UNCHANGED <<mirror, mapping, row, tmuxP, tmuxSid, herdrP, herdrSid, marker, listed, chanSid,
                    named, regName, restarts, badResume, authSid>>
 
 \* bootstrap + migration.rs:208-235: processes outlive the restart (shutdown.rs keeps tmux); the
@@ -70,7 +73,7 @@ Restart ==
     /\ mapping' \in IF mapping = "herdr" /\ row = "Pending" THEN {"herdr"} ELSE {"tmux", "herdr"}
     /\ listed' = (row \in {"Pending", "Bound"})
     /\ named' = regName
-    /\ UNCHANGED <<row, tmuxP, tmuxSid, herdrP, herdrSid, marker, chanSid, regName, pending,
+    /\ UNCHANGED <<mirror, row, tmuxP, tmuxSid, herdrP, herdrSid, marker, chanSid, regName, pending,
                    inputs, badResume, authSid>>
 
 ---------------------------------------------------------------------------
@@ -81,7 +84,7 @@ ForwardReady == mapping = "herdr" /\ TurnStarts /\ row \in {"Legacy", "Retired"}
 ForwardEndsTmux ==
     /\ ForwardReady /\ tmuxP = "run" /\ Mut /= "noExitBeforeLaunch"
     /\ tmuxP' = "dead"
-    /\ UNCHANGED <<mapping, row, tmuxSid, herdrP, herdrSid, marker, listed, chanSid, named,
+    /\ UNCHANGED <<mirror, mapping, row, tmuxSid, herdrP, herdrSid, marker, listed, chanSid, named,
                    regName, pending, inputs, restarts, badResume, authSid>>
 
 \* herdr_turn.rs:571 launch_herdr_session (Pending CAS, marker herdr at herdr_launch.rs:686, create)
@@ -92,21 +95,21 @@ ForwardLaunchResume ==
     /\ marker' = "herdr" /\ listed' = TRUE
     /\ badResume' = (badResume \/ chanSid /= tmuxSid)
     /\ authSid' = chanSid   \* herdr_turn.rs:562-564
-    /\ UNCHANGED <<mapping, tmuxP, tmuxSid, chanSid, named, regName, pending, inputs, restarts>>
+    /\ UNCHANGED <<mirror, mapping, tmuxP, tmuxSid, chanSid, named, regName, pending, inputs, restarts>>
 
 \* herdr_turn.rs:538-543: resumed_session answers None, so a fresh session and no /exit.
 ForwardLaunchFresh ==
     /\ ForwardReady /\ AllowFresh
     /\ row' = "Pending" /\ herdrP' = "run" /\ herdrSid' = "B"
     /\ marker' = "herdr" /\ listed' = TRUE /\ authSid' = "B"
-    /\ UNCHANGED <<mapping, tmuxP, tmuxSid, chanSid, named, regName, pending, inputs, restarts,
+    /\ UNCHANGED <<mirror, mapping, tmuxP, tmuxSid, chanSid, named, regName, pending, inputs, restarts,
                    badResume>>
 
 \* herdr_turn.rs:575-576 resumed SessionStart then attach: Pending -> Bound.
 Attach ==
     /\ row = "Pending" /\ herdrP = "run"
     /\ row' = "Bound"
-    /\ UNCHANGED <<mapping, tmuxP, tmuxSid, herdrP, herdrSid, marker, listed, chanSid, named,
+    /\ UNCHANGED <<mirror, mapping, tmuxP, tmuxSid, herdrP, herdrSid, marker, listed, chanSid, named,
                    regName, pending, inputs, restarts, badResume, authSid>>
 
 \* A Herdr turn answers; channel_writeback.rs:220-221 stores the session it ran.
@@ -114,7 +117,7 @@ HerdrServes ==
     /\ mapping = "herdr" /\ TurnStarts /\ row = "Bound" /\ herdrP = "run"
     /\ pending' = pending - 1
     /\ chanSid' = herdrSid /\ named' = TRUE   \* a turn writes its core session
-    /\ UNCHANGED <<mapping, row, tmuxP, tmuxSid, herdrP, herdrSid, marker, listed, regName,
+    /\ UNCHANGED <<mirror, mapping, row, tmuxP, tmuxSid, herdrP, herdrSid, marker, listed, regName,
                    inputs, restarts, badResume, authSid>>
 
 ---------------------------------------------------------------------------
@@ -127,27 +130,27 @@ ReturnReady == Due /\ TurnStarts /\
 ReturnEndsHerdr ==
     /\ ReturnReady /\ row = "Bound" /\ herdrP = "run"
     /\ herdrP' = "dead"
-    /\ UNCHANGED <<mapping, row, tmuxP, tmuxSid, herdrSid, marker, listed, chanSid, named,
+    /\ UNCHANGED <<mirror, mapping, row, tmuxP, tmuxSid, herdrSid, marker, listed, chanSid, named,
                    regName, pending, inputs, restarts, badResume, authSid>>
 
 \* herdr_return.rs:74-79: retire_pg only after end_by_exit returned Ok.
 ReturnRetires ==
     /\ ReturnReady /\ row = "Bound" /\ (herdrP /= "run" \/ Mut = "retireBeforeExit")
     /\ row' = "Retired"
-    /\ UNCHANGED <<mapping, tmuxP, tmuxSid, herdrP, herdrSid, marker, listed, chanSid, named,
+    /\ UNCHANGED <<mirror, mapping, tmuxP, tmuxSid, herdrP, herdrSid, marker, listed, chanSid, named,
                    regName, pending, inputs, restarts, badResume, authSid>>
 
 \* herdr_return.rs:83 release_herdr_execution, then :88 mark_returned_to_tmux.
 ReturnReleases ==
     /\ ReturnReady /\ row = "Retired" /\ listed
     /\ listed' = FALSE
-    /\ UNCHANGED <<mapping, row, tmuxP, tmuxSid, herdrP, herdrSid, marker, chanSid, named,
+    /\ UNCHANGED <<mirror, mapping, row, tmuxP, tmuxSid, herdrP, herdrSid, marker, chanSid, named,
                    regName, pending, inputs, restarts, badResume, authSid>>
 
 ReturnMarksTmux ==
     /\ ReturnReady /\ row = "Retired" /\ ~listed /\ marker = "herdr"
     /\ marker' = "tmux"
-    /\ UNCHANGED <<mapping, row, tmuxP, tmuxSid, herdrP, herdrSid, listed, chanSid, named,
+    /\ UNCHANGED <<mirror, mapping, row, tmuxP, tmuxSid, herdrP, herdrSid, listed, chanSid, named,
                    regName, pending, inputs, restarts, badResume, authSid>>
 
 \* The tmux turn: claude.rs:1770,1831-1855 resumes chanSid in place of the dead pane; host_gate
@@ -157,19 +160,19 @@ TmuxLaunch ==
     /\ tmuxP' = "run" /\ tmuxSid' = chanSid
     /\ badResume' = (badResume \/ (row = "Retired" /\ chanSid /= herdrSid))
     /\ authSid' = chanSid   \* claude.rs:1860-1864
-    /\ UNCHANGED <<mapping, row, herdrP, herdrSid, marker, listed, chanSid, named, regName,
+    /\ UNCHANGED <<mirror, mapping, row, herdrP, herdrSid, marker, listed, chanSid, named, regName,
                    pending, inputs, restarts>>
 
 TmuxServes ==
     /\ mapping = "tmux" /\ TurnStarts /\ ~HerdrHeld /\ marker = "tmux" /\ tmuxP = "run"
     /\ pending' = pending - 1 /\ chanSid' = tmuxSid /\ named' = TRUE
-    /\ UNCHANGED <<mapping, row, tmuxP, tmuxSid, herdrP, herdrSid, marker, listed, regName,
+    /\ UNCHANGED <<mirror, mapping, row, tmuxP, tmuxSid, herdrP, herdrSid, marker, listed, regName,
                    inputs, restarts, badResume, authSid>>
 
 \* Nothing owed and nothing more to send.
 Done ==
     /\ pending = 0 /\ inputs = 0 /\ restarts = 0
-    /\ UNCHANGED vars
+    /\ UNCHANGED <<vars, mirror>>
 
 Next ==
     \/ UserSends \/ Restart
@@ -192,4 +195,73 @@ RecordMatchesProcesses ==
     /\ (row \in {"Legacy", "Retired"} => herdrP /= "run")
 
 \* Rule 3 is TLC's deadlock check: a pending input that nothing can serve.
+
+---------------------------------------------------------------------------
+\* #8681: a changed projection with a live Herdr row. See the report for the entrypoints.
+MirrorEndpoint == <<"execution-node", "default", "/herdr.sock", "agentdesk">>
+MirrorExecution == [owner |-> "owner-1", pane |-> "pane-1", session |-> "session-1"]
+MirrorCases == {"matching", "local execution", "changed local node", "unknown local node",
+                "wrong node", "wrong key", "wrong socket", "wrong session", "unknown location",
+                "pending row", "approved source changed", "unresolved hold"}
+
+MirrorLocation(scenario) ==
+    CASE scenario = "wrong node" -> [MirrorEndpoint EXCEPT ![1] = "another-node"]
+      [] scenario = "wrong key" -> [MirrorEndpoint EXCEPT ![2] = "another-endpoint"]
+      [] scenario = "wrong socket" -> [MirrorEndpoint EXCEPT ![3] = "/another.sock"]
+      [] scenario = "wrong session" -> [MirrorEndpoint EXCEPT ![4] = "another-session"]
+      [] scenario = "unknown location" -> <<>>
+      [] OTHER -> MirrorEndpoint
+
+MirrorInit ==
+    /\ LocalInit /\ tmuxP = "dead"
+    /\ \E scenario \in MirrorCases, entry \in {"boot", "cli", "doctor"}:
+        mirror = [scenario |-> scenario, entry |-> entry, stage |-> "pending",
+                  approved |-> "previous", applied |-> "previous", writes |-> 0,
+                  execution |-> MirrorExecution]
+
+\* The shortcut in blocks applies only to a first mapping. A previously approved source in
+\* this check is an endpoint whose mode or home would change.
+MirrorRowAllows ==
+    LET scenario == mirror.scenario
+        local == CASE scenario = "local execution" -> MirrorEndpoint[1]
+                   [] scenario = "unknown local node" -> ""
+                   [] OTHER -> "mirror-node"
+        previousLocal == IF scenario = "changed local node" THEN "old-mirror-node" ELSE local
+    IN  /\ previousLocal = local
+        /\ MirrorLocation(scenario) = MirrorEndpoint
+        /\ local /= "" /\ local /= MirrorEndpoint[1]
+        /\ scenario /= "pending row"
+        /\ scenario /= "approved source changed"
+
+ApproveMirror ==
+    /\ mirror.stage = "pending" /\ mirror.entry = "boot"
+    /\ MirrorRowAllows /\ mirror.scenario /= "unresolved hold"
+    /\ mirror' = [mirror EXCEPT !.stage = "approved", !.approved = "candidate",
+                                !.applied = "candidate", !.writes = @ + 1]
+    /\ UNCHANGED vars
+
+RefuseMirror ==
+    /\ mirror.stage = "pending" /\ mirror.entry = "boot"
+    /\ (~MirrorRowAllows \/ mirror.scenario = "unresolved hold")
+    /\ mirror' = [mirror EXCEPT !.stage = "refused"]
+    /\ UNCHANGED vars
+
+ObserveMirror ==
+    /\ mirror.stage = "pending" /\ mirror.entry /= "boot"
+    /\ mirror' = [mirror EXCEPT !.stage = "observed"]
+    /\ UNCHANGED vars
+
+MirrorDone == mirror.stage /= "pending" /\ UNCHANGED <<vars, mirror>>
+
+MirrorNext == ApproveMirror \/ RefuseMirror \/ ObserveMirror \/ MirrorDone
+
+MirrorKeepsExecution == mirror.execution = MirrorExecution
+
+MirrorRejectsUnsafe ==
+    (mirror.scenario /= "matching" \/ mirror.entry /= "boot") =>
+        /\ mirror.approved = "previous" /\ mirror.applied = "previous" /\ mirror.writes = 0
+
+MirrorBootApprovesMatch ==
+    (mirror.stage /= "pending" /\ mirror.scenario = "matching" /\ mirror.entry = "boot") =>
+        /\ mirror.approved = "candidate" /\ mirror.applied = "candidate" /\ mirror.writes = 1
 =============================================================================
