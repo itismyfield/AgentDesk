@@ -61,11 +61,11 @@ fn turn_event(kind: &str, turn: &str, text: Option<&str>) -> String {
     )
 }
 
-/// An HTTP start joins the running native turn; `after_enter` writes the rollout records that follow
-/// the pasted input. Returns every delivered text, directly or through the outbox.
+/// An HTTP start joins the running native turn; `after_enter` writes, `quiet` after Enter, the rollout
+/// records that follow the pasted input. Returns every delivered text, directly or through the outbox.
 async fn join_native_turn(
     (test, channel, origin): (&str, u64, &str),
-    after_enter: impl FnOnce(&str) -> String,
+    (quiet, after_enter): (Duration, impl FnOnce(&str) -> String),
 ) -> Option<Vec<String>> {
     let path =
         "services::discord::router::message_handler::provider_dispatch::owner_input::tests::";
@@ -129,6 +129,7 @@ async fn join_native_turn(
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     });
+    tokio::time::sleep(quiet).await;
     append(&rig.transcript, &after_enter(&body));
     tokio::time::timeout(Duration::from_secs(90), bridge)
         .await
@@ -169,7 +170,11 @@ async fn http_start_joins_a_native_codex_turn_without_a_mailbox_turn_pg() {
     const ANSWER: &str = "joined native turn answer";
     let test = "http_start_joins_a_native_codex_turn_without_a_mailbox_turn_pg";
     let tail = |_: &str| answer(ANSWER) + &turn_event("task_complete", "native-turn", Some(ANSWER));
-    let Some(written) = join_native_turn((test, 7_772_221, "codex-native-origin"), tail).await
+    let Some(written) = join_native_turn(
+        (test, 7_772_221, "codex-native-origin"),
+        (Duration::ZERO, tail),
+    )
+    .await
     else {
         return;
     };
@@ -180,9 +185,21 @@ async fn http_start_joins_a_native_codex_turn_without_a_mailbox_turn_pg() {
 /// The joined turn ends between paste and Enter, so Enter opens a new turn with the input.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_join_whose_turn_ends_before_enter_answers_from_the_new_turn_pg() {
+    let test = "a_codex_join_whose_turn_ends_before_enter_answers_from_the_new_turn_pg";
+    answers_from_the_new_turn((test, 7_772_222, "codex-race-origin"), Duration::ZERO).await;
+}
+
+/// The same race written only after a quiet stretch longer than the old 15 s wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_join_answers_from_the_new_turn_written_after_a_quiet_stretch_pg() {
+    let test = "a_codex_join_answers_from_the_new_turn_written_after_a_quiet_stretch_pg";
+    let quiet = Duration::from_secs(17);
+    answers_from_the_new_turn((test, 7_772_224, "codex-quiet-origin"), quiet).await;
+}
+
+async fn answers_from_the_new_turn(at: (&str, u64, &str), quiet: Duration) {
     const OLD: &str = "the ended turn's own answer";
     const NEW: &str = "the new turn's answer to the input";
-    let test = "a_codex_join_whose_turn_ends_before_enter_answers_from_the_new_turn_pg";
     let tail = |body: &str| {
         let user = row(
             json!({"type":"response_item","payload":{"type":"message","role":"user",
@@ -198,7 +215,7 @@ async fn a_codex_join_whose_turn_ends_before_enter_answers_from_the_new_turn_pg(
         ]
         .concat()
     };
-    let Some(written) = join_native_turn((test, 7_772_222, "codex-race-origin"), tail).await else {
+    let Some(written) = join_native_turn(at, (quiet, tail)).await else {
         return;
     };
     assert_eq!(count(&written, OLD), 0, "{written:?}");
