@@ -1,4 +1,8 @@
+use super::super::api_transport_tests::pg_route_state;
 use super::*;
+use crate::config::test_env::TestRuntimeRootGuard;
+use crate::dispatch::test_support::DispatchPostgresTestDb;
+use crate::test_support::wait::{WAIT_CAP, await_within};
 
 fn body(path: &Path, id: &str) -> AgentSetupBody {
     AgentSetupBody {
@@ -53,4 +57,283 @@ fn setup_accepts_managed_symlinks_and_rejects_lexical_escape() {
     assert!(SetupContext::from_body(body(Path::new("../outside.md"), "valid")).is_err());
     let ctx = SetupContext::from_body(body(Path::new("alias.md"), "valid")).unwrap();
     assert_eq!(ctx.prompt_template_path, root.join("alias.md"));
+}
+
+const AGENT: &str = "setup-golden";
+const CHANNEL: &str = "123456789012345678";
+
+struct ExpectedStep {
+    name: &'static str,
+    action: &'static str,
+    target: String,
+    created: &'static str,
+}
+
+impl ExpectedStep {
+    fn record(&self, status: &str, validation: &str) -> Value {
+        let target_key = self.target.replace(
+            |ch: char| !ch.is_ascii_alphanumeric() && !"-_:.".contains(ch),
+            "_",
+        );
+        json!({
+            "step": self.name,
+            "idempotency_key": format!("agent-setup:{AGENT}:claude:{}:{target_key}", self.name),
+            "target": self.target,
+            "action": self.action,
+            "status": status,
+            "rollback_available": true,
+            "validation": validation,
+        })
+    }
+}
+
+fn setup_fixture(root: &Path) -> AgentSetupBody {
+    std::fs::write(root.join("template.md"), "fixture prompt").unwrap();
+    for skill in ["first", "second"] {
+        std::fs::create_dir_all(root.join("skills").join(skill)).unwrap();
+    }
+    AgentSetupBody {
+        skills: vec!["first".into(), "second".into()],
+        ..body(Path::new("template.md"), AGENT)
+    }
+}
+
+fn expected_steps(root: &Path) -> [ExpectedStep; 7] {
+    [
+        (
+            "agentdesk_yaml",
+            "upsert_agent_config",
+            crate::runtime_layout::config_file_path(root)
+                .display()
+                .to_string(),
+            "agent added to agentdesk.yaml",
+        ),
+        (
+            "discord_binding",
+            "register_existing_channel_binding",
+            format!("discord_channel:{CHANNEL}"),
+            "channel binding added through agentdesk.yaml",
+        ),
+        (
+            "prompt_file",
+            "copy_prompt_template",
+            root.join("config/agents")
+                .join(AGENT)
+                .join("IDENTITY.md")
+                .display()
+                .to_string(),
+            "prompt template copied",
+        ),
+        (
+            "workspace_seed",
+            "create_agent_workspace",
+            root.join("workspaces").join(AGENT).display().to_string(),
+            "workspace created",
+        ),
+        (
+            "db_seed",
+            "seed_agent_row",
+            format!("agents:{AGENT}"),
+            "agent row inserted",
+        ),
+        (
+            "skill_mapping",
+            "map_skill_to_agent_workspace",
+            "skills:first".into(),
+            "skill mapped to agent workspace",
+        ),
+        (
+            "skill_mapping",
+            "map_skill_to_agent_workspace",
+            "skills:second".into(),
+            "skill mapped to agent workspace",
+        ),
+    ]
+    .map(|(name, action, target, created)| ExpectedStep {
+        name,
+        action,
+        target,
+        created,
+    })
+}
+
+#[tokio::test]
+async fn setup_dry_run_returns_ordered_plan_without_writing_pg() {
+    let db = await_within(
+        DispatchPostgresTestDb::create("setup_plan", "setup plan"),
+        WAIT_CAP,
+    )
+    .await;
+    let pool = await_within(db.connect_and_migrate(), WAIT_CAP).await;
+    let state = pg_route_state(pool.clone(), None);
+    let root = TestRuntimeRootGuard::with_isolated_config();
+    let request = setup_fixture(root.path());
+    let steps = expected_steps(root.path());
+    std::fs::create_dir_all(&steps[3].target).unwrap();
+
+    let (status, Json(body)) =
+        await_within(setup_agent(State(state), Json(request)), WAIT_CAP).await;
+    let mut planned: Vec<_> = steps
+        .iter()
+        .map(|step| step.record("planned", "validated"))
+        .collect();
+    planned[3] = steps[3].record("skipped", "idempotent match");
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({
+            "ok": true, "dry_run": true, "created": [], "skipped": [], "rolled_back": [], "errors": [],
+            "planned": planned, "transaction": {"audit_log": null},
+        })
+    );
+    assert!(!Path::new(&steps[0].target).exists());
+    assert!(!Path::new(&steps[2].target).exists());
+    assert!(!root.path().join("skills/manifest.json").exists());
+    assert!(!root.path().join("config/.audit").exists());
+    assert_agent_absent(&pool).await;
+    drop(root);
+    await_within(pool.close(), WAIT_CAP).await;
+    await_within(db.drop(), WAIT_CAP).await;
+}
+
+#[tokio::test]
+async fn setup_failures_report_created_skipped_and_rollback_order_pg() {
+    let db = await_within(
+        DispatchPostgresTestDb::create("setup_rollback", "setup rollback"),
+        WAIT_CAP,
+    )
+    .await;
+    let pool = await_within(db.connect_and_migrate(), WAIT_CAP).await;
+    let state = pg_route_state(pool.clone(), None);
+
+    // Change the fixture after preflight so each failure reaches the executor.
+    let cases: [(usize, &[usize], &[usize], &[usize]); 5] = [
+        (0, &[], &[], &[]),
+        (2, &[0, 1], &[], &[1, 0]),
+        (3, &[0, 1, 2], &[], &[2, 1, 0]),
+        (4, &[0, 1, 3], &[2], &[3, 1, 0]),
+        (5, &[0, 1, 2, 3, 4, 5], &[], &[4, 3, 2, 1, 0]),
+    ];
+    for (failed, created, skipped, rolled_back) in cases {
+        let root = TestRuntimeRootGuard::with_isolated_config();
+        let request = setup_fixture(root.path());
+        let steps = expected_steps(root.path());
+        let config_path = Path::new(&steps[0].target);
+        let prompt_path = Path::new(&steps[2].target);
+        let workspace_path = Path::new(&steps[3].target);
+        if failed == 4 {
+            std::fs::create_dir_all(prompt_path.parent().unwrap()).unwrap();
+            std::fs::write(prompt_path, "fixture prompt").unwrap();
+        }
+        let ctx = SetupContext::from_body(request).unwrap();
+        let plan = await_within(build_setup_plan(&state, &ctx), WAIT_CAP).await;
+        assert!(plan.errors.is_empty(), "{:?}", plan.errors);
+
+        let mut apply_state = state.clone();
+        let (kind, message) = match failed {
+            0 => {
+                std::fs::create_dir_all(config_path).unwrap();
+                (
+                    "io",
+                    format!(
+                        "write '{}': Failed to read config {}",
+                        config_path.display(),
+                        config_path.display()
+                    ),
+                )
+            }
+            2 => {
+                std::fs::create_dir_all(prompt_path).unwrap();
+                (
+                    "conflict",
+                    format!(
+                        "prompt destination '{}' is a directory",
+                        prompt_path.display()
+                    ),
+                )
+            }
+            3 => {
+                std::fs::create_dir_all(workspace_path.parent().unwrap()).unwrap();
+                std::fs::write(workspace_path, "fixture obstruction").unwrap();
+                (
+                    "conflict",
+                    format!(
+                        "workspace target '{}' exists and is not a directory",
+                        workspace_path.display()
+                    ),
+                )
+            }
+            4 => {
+                apply_state.pg_pool = None;
+                ("db", "postgres pool unavailable".to_owned())
+            }
+            5 => {
+                std::fs::remove_dir(root.path().join("skills/second")).unwrap();
+                (
+                    "conflict",
+                    format!(
+                        "skill 'second' does not exist under '{}'",
+                        root.path().join("skills").display()
+                    ),
+                )
+            }
+            _ => unreachable!(),
+        };
+        let report = await_within(execute_setup(&apply_state, ctx, plan.records), WAIT_CAP).await;
+        let Json(body) =
+            setup_json_response(StatusCode::INTERNAL_SERVER_ERROR, false, false, report).1;
+        let records = |indices: &[usize], status, validation: Option<&str>| -> Vec<Value> {
+            indices
+                .iter()
+                .map(|&index| {
+                    steps[index].record(status, validation.unwrap_or(steps[index].created))
+                })
+                .collect()
+        };
+        let errors = json!([{"step": steps[failed].name, "message": message, "kind": kind}]);
+        assert_eq!(body["errors"], errors);
+        assert_eq!(body["created"], records(created, "created", None));
+        assert_eq!(
+            body["skipped"],
+            records(skipped, "skipped", Some("already present"))
+        );
+        assert_eq!(
+            body["rolled_back"],
+            records(rolled_back, "rolled_back", Some("rollback applied"))
+        );
+
+        let audit_path = Path::new(body["transaction"]["audit_log"].as_str().unwrap());
+        assert_eq!(
+            audit_path.parent(),
+            Some(root.path().join("config/.audit").as_path())
+        );
+        let audit: Value = serde_json::from_slice(&std::fs::read(audit_path).unwrap()).unwrap();
+        assert_eq!(
+            audit,
+            json!({
+                "kind": "agent_setup", "ok": false, "agent_id": AGENT, "provider": "claude", "channel_id": CHANNEL,
+                "created": body["created"], "skipped": body["skipped"], "rolled_back": body["rolled_back"],
+                "errors": errors, "planned": body["planned"],
+            })
+        );
+        assert_eq!(config_path.exists(), failed == 0);
+        assert_eq!(prompt_path.exists(), matches!(failed, 2 | 4));
+        assert_eq!(workspace_path.exists(), failed == 3);
+        assert!(!root.path().join("skills/manifest.json").exists());
+        assert_agent_absent(&pool).await;
+    }
+    await_within(pool.close(), WAIT_CAP).await;
+    await_within(db.drop(), WAIT_CAP).await;
+}
+
+async fn assert_agent_absent(pool: &sqlx::PgPool) {
+    let exists: bool = await_within(
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE id = $1)")
+            .bind(AGENT)
+            .fetch_one(pool),
+        WAIT_CAP,
+    )
+    .await
+    .unwrap();
+    assert!(!exists);
 }
