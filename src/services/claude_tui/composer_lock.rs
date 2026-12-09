@@ -285,14 +285,20 @@ mod claude_tui_composer_lock_tests {
             format!("{:>50}", "✔ Update installed · Restart"),
         ] {
             let pane = |composer: &str| {
-                format!("{above}\n{border}\n{composer}\n{border}\n  🤖 Opus(H) │ 7%")
+                format!(
+                    "{above}\n{border}\n{composer}\n{border}\n  🤖 Opus(H) │ 7%\n  ⏵⏵ bypass permissions on"
+                )
             };
             guard_draft(&session, DraftGuard::DraftRestored);
             let typed = pane("❯ typed then deleted");
-            assert_ne!(
-                composer_admission(&session, || Some(typed)),
-                ComposerAdmission::Held
+            assert_eq!(
+                super::super::busy_inject::composer_owner(&typed),
+                super::super::busy_inject::ComposerOwner::Person
             );
+            assert!(matches!(
+                composer_admission(&session, || Some(typed)),
+                ComposerAdmission::Held | ComposerAdmission::StashOnly
+            ));
             guard_draft(&session, DraftGuard::DraftRestored);
             assert_eq!(
                 composer_admission(&session, || Some(pane("❯ "))),
@@ -307,14 +313,17 @@ mod claude_tui_composer_lock_tests {
             composer_admission(&session, || Some(faint)),
             ComposerAdmission::Any
         );
-        let stashed = format!(
-            "{:>50}\n{border}\n❯ \n{border}\n  🤖 Opus(H) │ 7%",
-            "› stashed"
-        );
-        guard_draft(&session, DraftGuard::DraftRestored);
-        assert_eq!(
-            composer_admission(&session, || Some(stashed)),
-            ComposerAdmission::Held
-        );
+        for stashed in [
+            format!("› stashed\n{border}\n❯ \n{border}"),
+            format!("  › stashed (ctrl+s to restore)\n{border}\n❯ \n{border}"),
+            format!("{border}\n❯ \n{border}\n  › stashed (ctrl+s to restore)"),
+        ] {
+            guard_draft(&session, DraftGuard::DraftRestored);
+            assert_eq!(
+                composer_admission(&session, || Some(stashed)),
+                ComposerAdmission::Held
+            );
+            assert!(draft_guarded(&session));
+        }
     }
 }

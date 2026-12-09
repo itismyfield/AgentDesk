@@ -16,7 +16,7 @@ const IN_FLIGHT_WARN_AFTER: Duration = Duration::from_secs(60);
 pub(crate) trait Ports {
     fn confirmed(&self) -> bool;
     fn capture(&self) -> Option<String>;
-    /// Gated backspaces over our own frame.
+    /// Gated backspaces, or a single line kill for a complete header longer than the batch.
     fn clear(&self, count: usize) -> Keys;
     fn notice(&self, hold_id: &str) -> Result<i64, String>;
 }
@@ -35,7 +35,12 @@ impl Ports for LivePorts<'_> {
         self.target.capture_ansi(-80)
     }
     fn clear(&self, count: usize) -> Keys {
-        let plan = [crate::services::claude_tui::input::TuiInputAction::Backspace(count)];
+        use crate::services::claude_tui::input::TuiInputAction;
+        let plan = [if count > CLEAR_BATCH {
+            TuiInputAction::CtrlU
+        } else {
+            TuiInputAction::Backspace(count)
+        }];
         match crate::services::claude_tui::host_input::run_herdr(self.target, &plan, None) {
             super::InputRun::Applied => Keys::Applied,
             run if run.unsent() => Keys::Refused,
@@ -213,12 +218,13 @@ fn warn_scanned(scanned: &HoldRecord) {
 const CLEAR_BATCH: usize = 32;
 
 /// Only a prefix with a complete user header can survive as ownership evidence.
-fn framed_prefix(text: &str) -> bool {
+fn framed_header_len(text: &str) -> Option<usize> {
     text.lines()
         .next()
         .and_then(|row| row.strip_prefix("[User: "))
         .and_then(|header| header.split_once(']'))
-        .is_some_and(|(name, _)| !name.trim().is_empty())
+        .filter(|(name, _)| !name.trim().is_empty())
+        .map(|(name, _)| "[User: ]".chars().count() + name.chars().count())
 }
 
 /// Clears an expired frame in batches, checking the exact body before each write.
@@ -232,7 +238,7 @@ fn own_frame_gone(record: &mut HoldRecord, ports: &dyn Ports) -> Result<bool, St
     let ours = |seen: &str, record: &HoldRecord| {
         let hash = digest(seen);
         (hash == record.frame_sha256).then_some(None).or_else(|| {
-            if !framed_prefix(seen) {
+            if framed_header_len(seen).is_none() {
                 return None;
             }
             record
@@ -261,11 +267,17 @@ fn own_frame_gone(record: &mut HoldRecord, ports: &dyn Ports) -> Result<bool, St
     let mut text = seen + &" ".repeat(left.unwrap_or(shown).saturating_sub(shown));
     loop {
         let count = text.chars().count();
-        let batch = count.min(CLEAR_BATCH);
+        let batch = match framed_header_len(&text) {
+            Some(header) if count > CLEAR_BATCH && count > header => {
+                CLEAR_BATCH.min(count - header)
+            }
+            Some(header) if count == header => count,
+            _ => count.min(CLEAR_BATCH),
+        };
         let next: String = text.chars().take(count - batch).collect();
         // A crash at the write can recover a framed prefix; a short fragment stays local.
         let part = (digest(&next), count - batch);
-        let added = framed_prefix(&next) && !record.residue.contains(&part);
+        let added = framed_header_len(&next).is_some() && !record.residue.contains(&part);
         if added {
             record.residue.push(part.clone());
             hold_record::write(record)?;

@@ -228,7 +228,7 @@ fn busy_inject_judges_only_its_own_execution_hold() {
 
 /// The bottom of a Claude pane whose composer shows `composer` on one row, under a status line.
 fn screen(composer: &str) -> Option<String> {
-    let border = "─".repeat(52.max(composer.chars().count() + 8));
+    let border = "─".repeat(52.max(unicode_width::UnicodeWidthStr::width(composer) + 8));
     Some(format!(
         "✻ Baked for 2s\n\n{border}\n❯ {composer}\n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
     ))
@@ -389,9 +389,40 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
     let left: String = long.chars().take(33).collect();
     let fake = start("lost", &long, vec![screen(&long)], vec![unknown]);
     assert_eq!(resolve("hold-session", "lost", &fake), Ok(Verdict::Kept));
-    (fake.screens.borrow_mut()).extend([screen(&left), screen(&left[..1]), screen("")]);
+    (fake.screens.borrow_mut()).extend([screen(&left), screen("[User: a]"), screen("")]);
     assert_eq!(resolve("hold-session", "lost", &fake), undelivered);
-    assert_eq!(*fake.cleared.borrow(), [32, 32, 1]);
+    assert_eq!(*fake.cleared.borrow(), [32, 24, 9]);
+
+    let frame =
+        crate::services::tui_input::human_frame::idle("0hbujang", "900000000004865321", "확인해줘");
+    let header = frame.split_once(']').unwrap().0;
+    let header = format!("{header}]");
+    let tail = frame.chars().count() - header.chars().count();
+    for (nonce, keys, seen) in [
+        (
+            "discord-late",
+            applied,
+            vec![screen(&frame), screen(&frame)],
+        ),
+        ("discord-unknown", unknown, vec![screen(&frame)]),
+    ] {
+        let fake = start(nonce, &frame, seen, vec![keys]);
+        assert_eq!(resolve("hold-session", nonce, &fake), Ok(Verdict::Kept));
+        assert_eq!(*fake.cleared.borrow(), [tail]);
+        fake.screens
+            .borrow_mut()
+            .extend([screen(&header), screen("")]);
+        assert_eq!(resolve("hold-session", nonce, &fake), undelivered);
+        assert_eq!(*fake.cleared.borrow(), [tail, header.chars().count()]);
+    }
+
+    let folded = screen(FRAME).unwrap().replace(
+        "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
+        "  paste again to expand",
+    );
+    let fake = start("folded", FRAME, vec![Some(folded)], vec![]);
+    assert_eq!(resolve("hold-session", "folded", &fake), undelivered);
+    assert!(fake.cleared.borrow().is_empty());
 
     // A later batch not applied, or applied but not yet drawn, leaves an earlier part shown.
     let wide = format!("[User: a] {}", "w".repeat(80));
@@ -489,4 +520,51 @@ fn claude_hold_scan_after_a_releasing_pass_warns_once() {
         1,
         "{warned}"
     );
+}
+
+#[test]
+fn hold_resolve_enter_refused_from_real_reserve_clears_paste_settles_reservation_next_input_submits_once()
+ {
+    use crate::services::claude::herdr_turn::composer::when_idle;
+    use crate::services::claude_tui::host_input::InputRun;
+    use crate::services::claude_tui::readiness;
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let path = root.path().join("turn.jsonl");
+    let other_path = root.path().join("other.jsonl");
+    readiness::test_support::pre_source("hold-session", &path);
+    readiness::test_support::pre_source("other-session", &other_path);
+    let reserve = |session, path: &std::path::Path| {
+        readiness::observe(session, Some(path)).and_then(readiness::reserve)
+    };
+    let other = reserve("other-session", &other_path).unwrap();
+    let record = hold("reserved", SendOutcome::EnterRefused, &path);
+    write(&record).unwrap();
+    entrust(&record.hold_id, reserve("hold-session", &path).unwrap());
+    assert!(reserve("hold-session", &path).is_none());
+    let ports = Fake {
+        screens: RefCell::new([screen(FRAME), screen("")].into()),
+        ..Fake::default()
+    };
+    assert_eq!(
+        resolve("hold-session", "reserved", &ports),
+        Ok(Verdict::Clear(Some(Disposition::Undelivered)))
+    );
+    assert!(other.current());
+    let sends = Cell::new(0);
+    assert_eq!(
+        when_idle(
+            "hold-session",
+            &path,
+            || screen(""),
+            None,
+            || {
+                sends.set(sends.get() + 1);
+                InputRun::Applied
+            }
+        ),
+        InputRun::Applied
+    );
+    assert_eq!(sends.get(), 1);
+    assert_eq!(*ports.cleared.borrow(), [FRAME.chars().count()]);
 }

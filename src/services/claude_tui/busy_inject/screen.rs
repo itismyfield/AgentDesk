@@ -201,12 +201,7 @@ pub(super) fn read(capture: &str) -> Screen {
 /// A box with nothing typed and no stash shown above it; an unrecognized status line, footer or
 /// placeholder leaves it empty, and only a recognized stash row counts as a stash.
 pub(super) fn empty_without_stash(capture: &str) -> bool {
-    let rows: Vec<Row> = capture.lines().map(row).collect();
-    let stashed = box_bounds(&rows).is_some_and(|(prompt, _)| {
-        let width = rows[prompt - 1].plain.trim_end().chars().count();
-        (prompt.checked_sub(2)).is_some_and(|row| stash(&rows[row].plain, width) == Stash::Present)
-    });
-    !stashed && typed(capture) == Some(false)
+    !shows_stash(capture) && typed(capture) == Some(false)
 }
 
 /// Whether the stash marker shows beside the box, right above it or under it; scrollback above
@@ -227,9 +222,7 @@ pub(super) fn typed_body(capture: &str) -> Option<String> {
     let Composer::Text(lines) = screen.composer else {
         return None;
     };
-    if screen.stash != Stash::AbsentInRecognizedLayout
-        && (screen.footer != Footer::Normal || shows_stash(capture))
-    {
+    if screen.footer != Footer::Normal || shows_stash(capture) {
         return None;
     }
     let rows: Vec<Row> = capture.lines().map(row).collect();

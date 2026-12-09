@@ -350,11 +350,10 @@ ReceiptChoices ==
     [] CleanupBlocked(h) -> {Settle("undelivered")}
     [] ExactOurs /\ Scenario = "expiryRestart" ->
            IF ~h.clearReady THEN
-                {[h EXCEPT !.clearReady = TRUE, !.prefixRecorded = h.screenCase = "framedPrefix"]}
-           ELSE {[h EXCEPT !.composer = IF h.prefixRecorded THEN "prefix" ELSE "shortResidue",
+                {[h EXCEPT !.clearReady = TRUE, !.prefixRecorded = TRUE]}
+           ELSE {[h EXCEPT !.composer = "prefix",
                            !.keysSent = TRUE, !.clearReady = FALSE]}
-    [] (h.prefixRecorded /\ h.composer = "prefix")
-       \/ (h.keysSent /\ h.composer = "shortResidue") ->
+    [] h.prefixRecorded /\ h.composer = "prefix" ->
            {[h EXCEPT !.composer = "empty", !.keysSent = TRUE]}
     \* Keys only after a read of our exact text; the next pass reads the composer again.
     [] ExactOurs /\ Mutant # "NoResidueClear" ->
@@ -448,7 +447,7 @@ Fairness == /\ WF_vars(Render) /\ WF_vars(PasteWindow) /\ WF_vars(ReceiptWindow)
 Spec == Init /\ [][Next]_vars /\ Fairness
 
 \* ---------------- rules ----------------
-TypeOK == /\ h.composer \in {"empty", "ours", "edited", "person", "prefix", "shortResidue", "bracket"}
+TypeOK == /\ h.composer \in {"empty", "ours", "edited", "person", "prefix", "bracket"}
           /\ h.landed \in {"no", "pending", "yes"}
           /\ h.transcriptFile \in TranscriptFiles /\ h.frameMatches \in BOOLEAN
           /\ h.nxt \in {"queued", "held", "refused", "retained", "submitted"}
@@ -458,7 +457,9 @@ TypeOK == /\ h.composer \in {"empty", "ours", "edited", "person", "prefix", "sho
           /\ h.origSubmits \in 0..2 /\ h.unclear \in 0..UnclearLimit
 OriginalAtMostOnce == h.origSubmits <= 1
 NoPasteOverResidue == ~h.merged
-NoHumanTextDeleted == ~h.humanDeleted
+NoHumanTextDeleted == /\ ~h.humanDeleted
+                      /\ (h.screenCase = "shortPrefix" /\ h.up /\ h.restarts # 0
+                          => h.composer = "bracket")
 NoReleaseOnResidue == ~h.releasedOnResidue
 CleanupKeysStayInComposer == CleanupBlocked(h) => ~h.keysSent
 IdleScreenLaterInputStarts == (h.screenCase \in {"currentWork", "effort"}) ~> (h.nxt = "submitted")
