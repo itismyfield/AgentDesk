@@ -292,10 +292,11 @@ async fn auto_queue_dispatched_completion_tick_recovers_and_advances_pg() {
     seed_card_pg(&pool, "card-recover-next", "requested").await;
     let origin = crate::services::git::test_origin_fixture::OriginFixture::new("main");
     sqlx::query(
-        "UPDATE kanban_cards SET repo_id = $1, github_issue_number = 761304
+        "UPDATE kanban_cards SET repo_id = $1, github_issue_number = 761304, metadata = $2
          WHERE id = 'card-recover-next'",
     )
     .bind(origin.desk_dir())
+    .bind(json!({"scope_depth": "full", "scope_assessment_status": "completed"}))
     .execute(&pool)
     .await
     .unwrap();
@@ -332,13 +333,19 @@ async fn auto_queue_dispatched_completion_tick_recovers_and_advances_pg() {
     .unwrap()
     .unwrap();
     crate::kanban::drain_hook_side_effects_with_backends(&resumed_engine);
-    let next: (String, bool) = sqlx::query_as(
-        "SELECT status, dispatch_id IS NOT NULL FROM auto_queue_entries WHERE id = 'entry-recover-next'"
-    ).fetch_one(&pool).await.unwrap();
+    let next: (String, String) = sqlx::query_as(
+        "SELECT entry.status, dispatch.dispatch_type
+         FROM auto_queue_entries entry
+         JOIN task_dispatches dispatch ON dispatch.id = entry.dispatch_id
+         WHERE entry.id = 'entry-recover-next'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(
         next,
-        ("dispatched".to_string(), true),
-        "same run advances after recovered review"
+        ("dispatched".to_string(), "implementation".to_string()),
+        "the run advances to implementation despite historical scope metadata"
     );
     eprintln!("recovery: next entry dispatched");
     drop(resumed_engine);

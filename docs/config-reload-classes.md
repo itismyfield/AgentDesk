@@ -131,6 +131,7 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.semaphores.*.capacity` | live | `src/server/task_dispatch_claims/config_read.rs` claim_task_dispatches (config::snapshot per claim) |
 | `cluster.semaphores.*.scope` | live | `src/server/task_dispatch_claims/config_read.rs` claim_task_dispatches (config::snapshot per claim) |
 | `kanban.manager_channel_id` | restart | `src/services/kanban_cards.rs` require_explicit_bearer_token, `src/server/routes/kanban.rs` log_kanban_identity_consumption, `src/services/auto_queue/order_routes.rs` submit_order_with_pg (live runtime_config()); `src/services/auto_queue/control_routes.rs` repair_phase_gates (boot AppState.config authorization) |
+| `kanban.deadlock_manager_channel_id` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv deadlock_manager_channel_id |
 | `kanban.relay_alert_threshold` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv kanban_relay_alert_threshold |
 | `review.enabled` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv review_enabled |
 | `review.max_rounds` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv max_review_rounds |

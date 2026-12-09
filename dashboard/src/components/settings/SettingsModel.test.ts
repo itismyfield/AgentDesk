@@ -32,8 +32,9 @@ describe("settings catalog", () => {
     expect(resolveCategory(new URLSearchParams("category=nope"))).toBe("all");
   });
 
-  it("sends unknown keys to other with no description", () => {
+  it("hides the retired deadlock key and sends unknown keys to other with no description", () => {
     const items = configItems([
+      entry("deadlock_manager_channel_id"),
       entry("max_review_rounds", { value: "30", baseline: "3", baseline_source: "hardcoded", override_active: true }),
       entry("brand_new_key"),
       entry("server_port", { editable: false, restart_behavior: "config-only" }),

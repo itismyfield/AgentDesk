@@ -14,6 +14,9 @@ export const SETTINGS_CATEGORIES = [
 ] as const;
 export type SettingsCategory = (typeof SETTINGS_CATEGORIES)[number]["id"];
 
+// The deadlock manager is retired (11-19); its server key stays, the catalog never lists it.
+export const HIDDEN_SETTING_KEYS = new Set(["deadlock_manager_channel_id"]);
+
 export interface RelatedSetting {
   key: string;
   noteKo?: string;

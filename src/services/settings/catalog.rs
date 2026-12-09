@@ -21,6 +21,14 @@ pub(super) struct ConfigKey {
 
 pub(super) const CONFIG_KEYS: &[ConfigKey] = &[
     ConfigKey {
+        key: "deadlock_manager_channel_id",
+        category: "pipeline",
+        label_ko: "데드락 매니저 채널 ID",
+        label_en: "Deadlock Manager Channel ID",
+        description_ko: "데드락 매니저 알림을 보낼 Discord 채널입니다.",
+        default_value: None,
+    },
+    ConfigKey {
         key: "agent_quality_monitoring_channel_id",
         category: "quality",
         label_ko: "GitHub 동기화 알림 채널 ID",
