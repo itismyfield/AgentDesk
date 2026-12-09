@@ -196,6 +196,25 @@ fn digest_of(digests: impl Iterator<Item = u64>) -> u64 {
 }
 
 impl Views {
+    pub(super) fn is_indexed(&self) -> bool {
+        self.index.is_some()
+    }
+
+    /// Entries and shallow byte estimates for the retained maps, results and index.
+    pub(super) fn usage(&self) -> (usize, usize) {
+        let mut entries = self.channels.len() + self.own.len() + self.other.len();
+        let mut bytes = self.channels.len() * size_of::<(u64, (u64, u64))>()
+            + self.own.len() * size_of::<(u64, [Option<Derived>; 2])>()
+            + self.other.len() * size_of::<(u64, Result<(), String>)>();
+        if let Some(index) = &self.index {
+            entries += index.items.len();
+            bytes += size_of_val(index.items.as_slice())
+                + index.channels.len() * size_of::<(u64, Vec<usize>)>()
+                + (index.items.len() + index.dynamic.len()) * size_of::<usize>();
+        }
+        (entries, bytes)
+    }
+
     /// The snapshot is about to change; kept results stay keyed by item content.
     pub(super) fn invalidate(&mut self) {
         self.index = None;

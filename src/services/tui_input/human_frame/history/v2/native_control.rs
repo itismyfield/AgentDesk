@@ -392,6 +392,7 @@ impl Registry {
                 }
             };
             if cached.raw() == Some(candidate.as_str()) {
+                cached.measure();
                 self.confirm_native_durability()?;
                 return Ok(result);
             }

@@ -144,6 +144,51 @@ async fn claude_large_retained_source_alarms_after_two_hours_only_if_old() {
     }
 }
 
+/// Replaced, fully read Claude sources quiet for days retire after a restart only once their dialogue
+/// is a week old, whether the pane still runs its last execution or the thread's session is gone.
+#[tokio::test(start_paused = true)]
+async fn claude_replaced_aged_sources_retire_without_retention_alarm() {
+    use crate::services::tui_o::writer::rotation::RETIRE_QUIET;
+    use chrono::TimeDelta;
+    use std::time::{Duration, SystemTime};
+
+    let reason = format!("tui_o:reader_retention_stalled:{CHANNEL}");
+    for pane in ["tmux", "ended-thread"] {
+        for (age, retires) in [(2, false), (8, true)] {
+            let (harness, ids, bindings) = fixture(MAX_READERS + 1);
+            let now = Utc::now();
+            let run = |seq: u64| (pane, format!("execution-{seq}"));
+            executions_with(&harness, &bindings, &ids, run, |i| {
+                row_at(&format!("m{i}"), "dialogue", now - TimeDelta::days(age))
+            });
+            let quiet_since = SystemTime::now() - Duration::from_secs(age as u64 * 86_400);
+            for source in &ids {
+                let file = std::fs::OpenOptions::new().append(true).open(&source.path);
+                file.unwrap().set_modified(quiet_since).unwrap();
+            }
+            let (mut sources, (mut writer, health, _), _) = restarted(&harness, bindings);
+            for _ in 0..3 {
+                tokio::time::advance(RETIRE_QUIET).await;
+                sources.tend(&mut writer).unwrap();
+            }
+            tokio::time::advance(Duration::from_secs(2 * 3600)).await;
+            sources.tend(&mut writer).unwrap();
+            let store = writer.store();
+            let (current, old) = ids.split_last().unwrap();
+            let retired: Vec<_> = old
+                .iter()
+                .map(|s| store.cursor(s).unwrap().retired)
+                .collect();
+            assert_eq!(retired, vec![retires; old.len()], "{pane}, {age} days");
+            assert!(
+                !store.cursor(current).unwrap().retired,
+                "{pane}, {age} days"
+            );
+            assert!(!active(&health).contains(&reason), "{pane}, {age} days");
+        }
+    }
+}
+
 /// A log that cannot be watched, as a failed subscription leaves it.
 struct Unwatched(Arc<FakeBindings>);
 

@@ -1,6 +1,7 @@
 //! The registry's decoded history is reused without reading while the file keeps the stamp its
 //! bytes were read under. A mutable snapshot drops its derived views before publication.
 use super::*;
+use crate::services::process_boot::{Gauge, cache};
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use std::io::Read;
 use std::time::{Duration, SystemTime};
@@ -24,6 +25,8 @@ pub(super) struct Cache {
     /// Native evidence results and channel revisions, kept across writes to other channels.
     #[cfg(unix)]
     views: super::channel_views::Views,
+    gauge: Gauge<{ cache::READ_STAMP }>,
+    snapshot: Gauge<{ cache::SNAPSHOT }>,
     /// History reads and registration results computed through this cache, for the cost tests.
     #[cfg(test)]
     pub(super) reads: usize,
@@ -64,10 +67,52 @@ impl Cache {
 
     pub(super) fn clear(&mut self) {
         self.kept = None;
+        self.measure();
     }
 
     pub(super) fn take_raw(&mut self) -> Option<String> {
-        self.kept.take().map(|kept| kept.raw)
+        let raw = self.kept.take().map(|kept| kept.raw);
+        self.measure();
+        raw
+    }
+
+    /// Reports the kept bytes, derived views and snapshot rows to the process memory samples.
+    pub(super) fn measure(&self) {
+        self.measure_read_stamp();
+        self.measure_snapshot();
+    }
+
+    fn measure_read_stamp(&self) {
+        #[cfg(unix)]
+        let (views, view_bytes) = self.views.usage();
+        #[cfg(not(unix))]
+        let (views, view_bytes) = (0, 0);
+        let raw = self.raw();
+        self.gauge.set(
+            usize::from(raw.is_some()) + views,
+            raw.map_or(0, str::len) + view_bytes,
+        );
+    }
+
+    fn measure_snapshot(&self) {
+        let Some(kept) = &self.kept else {
+            self.snapshot.set(0, 0);
+            return;
+        };
+        let state = &kept.state;
+        let encoded: usize = state
+            .passive
+            .iter()
+            .filter_map(|p| p.encoded.as_ref())
+            .map(|(raw, _)| raw.len())
+            .sum();
+        self.snapshot.set(
+            state.live.len() + state.planned.len() + state.passive.len(),
+            size_of_val(state.live.as_slice())
+                + size_of_val(state.planned.as_slice())
+                + size_of_val(state.passive.as_slice())
+                + encoded,
+        );
     }
 
     pub(super) fn legacy(&self) -> bool {
@@ -84,6 +129,7 @@ impl Cache {
         {
             kept.revision = next_revision();
         }
+        self.measure();
         Ok(())
     }
 
@@ -133,6 +179,7 @@ impl Cache {
         if self.raw() != Some(raw.as_str()) {
             let decoded = migration::decode(&raw)?;
             self.replace(raw, decoded);
+            self.measure();
         }
         if let Some(kept) = &mut self.kept {
             kept.stamp = stamp;
@@ -224,13 +271,11 @@ impl Cache {
 
     /// The revision of `channel`'s classification, unchanged by writes to other channels.
     pub(super) fn channel_revision(&mut self, channel: u64) -> Result<u64, String> {
-        let kept = self.kept.as_mut().ok_or("history cache missing")?;
-        self.views.revision(&mut kept.state, channel)
+        self.with_views(|views, state| views.revision(state, channel))
     }
 
     pub(super) fn has_open_barrier(&mut self, channel: u64) -> Result<bool, String> {
-        let kept = self.kept.as_mut().ok_or("history cache missing")?;
-        self.views.has_open_barrier(&mut kept.state, channel)
+        self.with_views(|views, state| views.has_open_barrier(state, channel))
     }
 
     pub(super) fn evidence(
@@ -238,13 +283,36 @@ impl Cache {
         classify: bool,
         channel: Option<u64>,
     ) -> Result<Vec<native::EvidenceRegistration>, String> {
+        #[cfg(test)]
+        let mut derived = 0;
+        let result = self.with_views(|views, state| {
+            views.evidence(state, classify, channel, || {
+                #[cfg(test)]
+                {
+                    derived += 1;
+                }
+            })
+        });
+        #[cfg(test)]
+        {
+            self.derived += derived;
+        }
+        result
+    }
+
+    fn with_views<T>(
+        &mut self,
+        apply: impl FnOnce(&mut super::channel_views::Views, &mut Snapshot) -> Result<T, String>,
+    ) -> Result<T, String> {
         let kept = self.kept.as_mut().ok_or("history cache missing")?;
-        self.views.evidence(&mut kept.state, classify, channel, || {
-            #[cfg(test)]
-            {
-                self.derived += 1;
-            }
-        })
+        let rebuild = !self.views.is_indexed();
+        let result = apply(&mut self.views, &mut kept.state);
+        self.measure_read_stamp();
+        if rebuild {
+            // Indexing can cache passive encodings in the snapshot.
+            self.measure_snapshot();
+        }
+        result
     }
 }
 

@@ -13,6 +13,7 @@ from .profile import AGY_ACP_PROFILE, profile_spec
 HERDR_CONFIG = "[session]\nresume_agents_on_restore = false\n"
 
 
+CLAUDE_SLOTS = '.adk/dev/claude-login'
 TMUX_FORMULA_BINS = (Path('/opt/homebrew/opt/tmux/bin'), Path('/usr/local/opt/tmux/bin'))
 
 
@@ -46,7 +47,7 @@ def validate_claude_login(value, home, root=None):
     if value is None:
         return None
     keys = {'mode', 'account_slot', 'login_home', 'config_dir', 'cli'}
-    if (type(value) is not dict or set(value) != keys or value['mode'] != 'default_active'
+    if (type(value) is not dict or set(value) != keys or value['mode'] not in ('default_active', 'test_slot')
             or type(value['account_slot']) is not int or value['account_slot'] not in (2, 3)):
         raise InstanceError('explicit non-company Claude login required')
     home = safe_absolute(home)
@@ -54,6 +55,8 @@ def validate_claude_login(value, home, root=None):
     allowed_data = {home / '.claude'}
     if root is not None:
         allowed_data.add(provider_home(safe_absolute(root), 'claude'))
+    if value['mode'] == 'test_slot':
+        allowed_data = {claude_slot_dir(home, value['account_slot'])}
     if (safe_absolute(value['login_home']) != home
             or safe_absolute(value['config_dir']) not in allowed_data
             or not safe_absolute(value['cli']).is_relative_to(home / '.local')):
@@ -79,6 +82,51 @@ def active_claude_login(home):
     return validate_claude_login({'mode': 'default_active', 'account_slot': slot,
         'login_home': str(home), 'config_dir': str(home / '.claude'),
         'cli': str((home / '.local/bin/claude').resolve(strict=True))}, home)
+
+
+def claude_slot_dir(home, slot):
+    return safe_absolute(home) / CLAUDE_SLOTS / f'slot-{slot}'
+
+
+class BlockedClaudeLogin(InstanceError):
+    """The dedicated Claude test slot carries no one-time login yet."""
+
+    def __init__(self, value):
+        super().__init__('Claude test login slot has no login')
+        slot = value['config_dir']
+        self.login = [f'install -d -m 700 {slot}', f'CLAUDE_CONFIG_DIR={slot} {value["cli"]} --dangerously-skip-permissions',
+                      'accept the prompts, run /login once, then /exit']
+
+
+def test_slot_claude_login(home, slot):
+    """Hosts without a Keychain bind a dedicated slot directory, never the operating `~/.claude`."""
+    home = safe_absolute(home)
+    try:
+        cli = str((home / '.local/bin/claude').resolve(strict=True))
+    except OSError:
+        raise InstanceError('Claude CLI is unavailable') from None
+    return validate_claude_login({'mode': 'test_slot', 'account_slot': slot, 'login_home': str(home),
+                                  'config_dir': str(claude_slot_dir(home, slot)), 'cli': cli}, home)
+
+
+def host_claude_login(home, slot):
+    return active_claude_login(home) if sys.platform == 'darwin' else test_slot_claude_login(home, slot)
+
+
+def check_claude_slot(value):
+    """Admit a test slot by metadata only; its credential file is never opened."""
+    if value['mode'] != 'test_slot':
+        return
+    slot = safe_absolute(value['config_dir'])
+    try:
+        for path, kind in ((slot, stat.S_ISDIR), (slot / '.credentials.json', stat.S_ISREG)):
+            metadata = path.lstat()
+            if not kind(metadata.st_mode) or metadata.st_uid != os.geteuid() or metadata.st_mode & 0o077:
+                raise ValueError()
+        if metadata.st_nlink != 1 or metadata.st_size == 0:
+            raise ValueError()
+    except (OSError, ValueError):
+        raise BlockedClaudeLogin(value) from None
 
 
 class BlockedAgyLogin(InstanceError):
