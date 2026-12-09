@@ -312,7 +312,13 @@ pub(super) fn finish_turn_if_matches(
         super::policy_close::admit_control_with_notice(state, channel_id, preserve_queue, notice)
     };
     let allowed = match commit {
-        Some(ReleaseCommit::Verify(prove)) => prove().and_then(|()| admit(None)),
+        Some(ReleaseCommit::Verify(prove)) => {
+            if state.control_custody.is_some() {
+                prove().and_then(|()| admit(None))
+            } else {
+                Err("native control custody missing".into())
+            }
+        }
         Some(ReleaseCommit::HoldBound { notice_id, apply }) => {
             admit(Some(notice_id)).and_then(|()| apply())
         }
