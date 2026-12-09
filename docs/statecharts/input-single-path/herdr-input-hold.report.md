@@ -454,6 +454,21 @@ tla2tools 1.7.4에서 신규 2개 설정과 기존 6개 설정(`EnqueueFail`, `R
 | 3-3 P2 초안 시험이 Unread 분기만 탐 | 정상 footer를 붙여 글이 `Person`으로 읽히고 자동 작업이 `Held` 또는 `StashOnly`인지 확인한다. |
 | 3-4 P2 예약 정산 회귀 삭제 | ② `hold_resolve_enter_refused_from_real_reserve_clears_paste_settles_reservation_next_input_submits_once`를 현재 만료 계약에 맞춰 복원했다. 실제 readiness 예약을 넘겨 후속 제출 1회와 다른 세션의 예약 보존을 확인한다. |
 
+### PR #8915 CI 실패 4건 판정
+
+`origin/main`(`c013e4576f`)을 병합한 뒤 각 시험을 `origin/main`·수리 전(`631141e5c6`)·수리 후에서 GCP로 돌려 갈랐다. `origin/main`에서는 5건 모두 통과했다.
+
+| 시험 | 판정 | 근거와 처리 |
+|---|---|---|
+| `readiness_tests.rs` `a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn` | 계약 변경(시험 갱신) | `idle::shows_no_turn`이 빈 화면을 더는 판독 불가로 보지 않는다(#8832 `7faabbeb2f`·`d6255e1c7e`, 판독 실패는 보류 사유 아님). 빈 화면 기대를 `Unproven(Refused)`로 바꾸고, 도는 턴이 보이는 화면은 `Waits(Screen)`로 남는 사례를 더했다. |
+| `claude_row_claim_tests.rs` `owned_entry_sends_no_key_on_a_screen_it_cannot_prove_submits` | 계약 변경(시험 갱신) | `before_paste_by`가 캡처·모드 판독 실패에 `ScreenUnread`를 내지 않는다. `fail.cap.1`·`fail.mode`는 `Injected`(키 2개), 복사 모드는 `CopyMode`·키 0개 그대로다. |
+| `capture_race` 후속 실행(`..._not_retired_or_discarded_by_the_old_probe_pg`) | 제품 회귀(복원) | 진단 출력 `result=Ok(()) sends_delta=2`: 옛 탐침이 사라진 pane에 붙여넣기와 Enter를 보냈다(#8832 `d0bd0b9477`가 판독 실패 거절을 통째로 없앤 탓). 판독이 실패하고 완전한 스냅샷이 pane을 보여 주지 않으면 `NotSent(PaneUnavailable)`로 쓰지 않는다([services/claude_tui/host_input/busy/herdr.rs:60](../../../src/services/claude_tui/host_input/busy/herdr.rs#L60)). |
+| `capture_race` 미확인 스냅샷(`..._does_not_retire_or_discard_pg`) | 제품 회귀(복원) | 위 수리에 더해, 감시가 읽는 busy 관측도 같은 조건(판독 실패+pane 미확인)에서 `HeldReason::PaneUnproven`으로 보류한다([services/claude_tui/host_input/busy/herdr/observation.rs:15](../../../src/services/claude_tui/host_input/busy/herdr/observation.rs#L15)). 감시는 `Keep`으로 남아 퇴역·폐기가 없다. |
+
+- 후속 입력 퇴역·폐기 방지 불변식은 약화하지 않았다. 두 복원은 판독 실패 **그리고** pane 미확인일 때만 걸리고, 스냅샷이 pane을 보여 주는 판독 실패는 그대로 진행한다(`owner_herdr_failed_pane_read_still_submits_once`의 고정값이 바인딩된 pane을 스냅샷에 보이게 했다).
+- 같은 묶음의 `a_pane_lost_after_early_busy_capture_rejudges_the_idle_front_once_pg`(CI 목록 밖, 수리 전 실패)와 `an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg`도 수리 후 통과한다.
+- 미해결(범위 밖, 후속): `external_herdr_http_driver_rechecks_idle_after_its_new_reservation_pg`는 `origin/main`에서 통과, 수리 전부터 이 가지에서 실패한다. proof만 기다리는 `when_idle`이 owner의 head 기록보다 먼저 예약해, 시험이 head 소유 중 예약에 거는 훅이 걸리지 않는다. 키 전 `reservation.current()` 재검사는 그대로다. 시험 훅 재설계 또는 예약·head 기록 순서 정리가 필요하다.
+
 ### 배포 직후 관측 계획
 
 - 대상: 배포 직후 업데이트 알림 상태줄이 보이는 Claude Herdr 채널 1개 이상과 일반 채널 1개.
