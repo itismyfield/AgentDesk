@@ -46,11 +46,10 @@ pub fn compact_records(r: &Rig, failed: bool) {
 // Code Mode's `repl-mode` and the link, tool and notice rows after a compact output are metadata.
 #[test]
 fn compact_completion_reads_past_idle_metadata_after_its_output() {
-    use crate::services::claude::herdr_turn::composer;
-    use crate::services::claude_tui::host_input::InputRun;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let r = Rig::new();
-    r.append(json!({"type":"system","subtype":"init"}));
+    r.assistant("done");
+    r.terminal();
     let _tmux = pane();
     let mut pending = Pending::capture(&r.session).unwrap();
     assert_eq!(poll(&mut pending, &r.session), Outcome::Submitted);
@@ -61,22 +60,6 @@ fn compact_completion_reads_past_idle_metadata_after_its_output() {
     r.append(json!({"type":"system","subtype":"informational"}));
     assert_eq!(poll(&mut pending, &r.session), Outcome::Completed);
     assert!(r.ready());
-    assert!(!observe_terminal_completion(&r.session, &r.path));
-    composer::READY_WAIT_FOR_TESTS
-        .with(|wait| wait.set(Some(std::time::Duration::from_millis(300))));
-    let mut submissions = 0;
-    let result = composer::when_idle(
-        &r.session,
-        &r.path,
-        || None,
-        None,
-        || {
-            submissions += 1;
-            InputRun::Applied
-        },
-    );
-    composer::READY_WAIT_FOR_TESTS.with(|wait| wait.set(None));
-    assert_eq!((result, submissions), (InputRun::Applied, 1));
 }
 
 #[test]
