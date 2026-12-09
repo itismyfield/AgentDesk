@@ -501,9 +501,14 @@ impl<E: Effects> Supervisor<E> {
             for action in actions {
                 self.act(channel, &presence, action).await;
             }
+            // An unchanged Idle or unbound hold reads PG again only at the refresh.
             #[cfg(unix)]
             if matches!(waiting, (false, None, _))
-                && reading.observed.activity == Activity::Idle
+                && (reading.observed.activity == Activity::Idle
+                    || matches!(
+                        reading.observed.reason,
+                        "watcher_unbound" | "session_identity_unresolved"
+                    ))
                 && let Some(stamp) = reading.unbound
             {
                 lock(&self.quiet_unbound).insert(channel, (now, Arc::new(stamp)));

@@ -9,9 +9,6 @@ use std::time::{Duration, SystemTime};
 /// A later write lands at least this far past a settled time, so no clock tick repeats a stamp.
 const SETTLED: Duration = Duration::from_secs(2);
 
-#[cfg(unix)]
-type View = Vec<Option<Result<native::EvidenceRegistration, String>>>;
-
 struct Kept {
     raw: String,
     state: Snapshot,
@@ -20,14 +17,14 @@ struct Kept {
     revision: u64,
     /// The read descriptor's stamp, kept only once both of its times had settled.
     stamp: Option<Fingerprint>,
-    /// Evidence and classification results per registration, in query order.
-    #[cfg(unix)]
-    views: [View; 2],
 }
 
 #[derive(Default)]
 pub(super) struct Cache {
     kept: Option<Kept>,
+    /// Native evidence results and channel revisions, kept across writes to other channels.
+    #[cfg(unix)]
+    views: super::channel_views::Views,
     gauge: Gauge<{ cache::READ_STAMP }>,
     snapshot: Gauge<{ cache::SNAPSHOT }>,
     /// History reads and registration results computed through this cache, for the cost tests.
@@ -50,7 +47,7 @@ impl Cache {
     pub(super) fn state_mut(&mut self) -> Option<&mut Snapshot> {
         let kept = self.kept.as_mut()?;
         #[cfg(unix)]
-        kept.views.iter_mut().for_each(Vec::clear);
+        self.views.invalidate();
         Some(&mut kept.state)
     }
 
@@ -63,9 +60,9 @@ impl Cache {
             #[cfg(unix)]
             revision: next_revision(),
             stamp: None,
-            #[cfg(unix)]
-            views: Default::default(),
         });
+        #[cfg(unix)]
+        self.views.invalidate();
     }
 
     pub(super) fn clear(&mut self) {
@@ -80,25 +77,34 @@ impl Cache {
     }
 
     /// Reports the kept bytes, derived views and snapshot rows to the process memory samples.
-    fn measure(&self) {
+    pub(super) fn measure(&self) {
+        self.measure_read_stamp();
+        self.measure_snapshot();
+    }
+
+    fn measure_read_stamp(&self) {
+        #[cfg(unix)]
+        let (views, view_bytes) = self.views.usage();
+        #[cfg(not(unix))]
+        let (views, view_bytes) = (0, 0);
+        let raw = self.raw();
+        self.gauge.set(
+            usize::from(raw.is_some()) + views,
+            raw.map_or(0, str::len) + view_bytes,
+        );
+    }
+
+    fn measure_snapshot(&self) {
         let Some(kept) = &self.kept else {
-            self.gauge.set(0, 0);
             self.snapshot.set(0, 0);
             return;
         };
-        #[cfg(unix)]
-        let (views, view_bytes) = kept.views.iter().fold((0, 0), |(n, bytes), view| {
-            (n + view.len(), bytes + size_of_val(view.as_slice()))
-        });
-        #[cfg(not(unix))]
-        let (views, view_bytes) = (0, 0);
-        self.gauge.set(1 + views, kept.raw.len() + view_bytes);
         let state = &kept.state;
         let encoded: usize = state
             .passive
             .iter()
             .filter_map(|p| p.encoded.as_ref())
-            .map(String::len)
+            .map(|(raw, _)| raw.len())
             .sum();
         self.snapshot.set(
             state.live.len() + state.planned.len() + state.passive.len(),
@@ -150,7 +156,6 @@ impl Cache {
         missing_is_empty: bool,
         check_raw: impl FnOnce(&str) -> Result<(), String>,
     ) -> Result<bool, String> {
-        self.measure();
         let stamp = self.kept.as_ref().and_then(|kept| kept.stamp.as_ref());
         if let Some(stamp) = stamp
             && std::fs::metadata(path)
@@ -214,7 +219,7 @@ impl Registry {
 }
 
 #[cfg(unix)]
-fn next_revision() -> u64 {
+pub(super) fn next_revision() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
@@ -256,76 +261,6 @@ fn settled(stamp: &Fingerprint, now: SystemTime) -> bool {
 }
 
 #[cfg(unix)]
-type Item<'a> = (&'a Registration, Option<&'a Entry>, &'a native::Settlement);
-
-#[cfg(unix)]
-fn settlement_items(state: &Snapshot, include_abandoned: bool) -> impl Iterator<Item = Item<'_>> {
-    let registrations = state
-        .live
-        .iter()
-        .map(|b| (&b.registration, Some(&b.entry)))
-        .chain(state.planned.iter().map(|r| (r, None)))
-        .chain(
-            state
-                .passive
-                .iter()
-                .filter(move |p| include_abandoned || p.state != collision::ABANDONED)
-                .filter_map(|p| p.registration.as_ref().map(|r| (r, p.entry.as_ref()))),
-        );
-    registrations.filter_map(|(registration, entry)| {
-        registration
-            .native_settlement
-            .as_ref()
-            .map(|s| (registration, entry, s))
-    })
-}
-
-#[cfg(unix)]
-fn evidence_items(state: &Snapshot, classify: bool) -> impl Iterator<Item = Item<'_>> {
-    settlement_items(state, false).filter(move |(_, _, s)| classify || evidence_open(s))
-}
-
-#[cfg(unix)]
-fn evidence_open(settlement: &native::Settlement) -> bool {
-    settlement.outcome.is_none() && !settlement.cleanup_complete && !settlement.not_sent()
-}
-
-#[cfg(unix)]
-fn evidence_item(
-    (registration, entry, settlement): Item<'_>,
-) -> Result<native::EvidenceRegistration, String> {
-    settlement.validate(registration)?;
-    let open = evidence_open(settlement);
-    Ok(native::EvidenceRegistration {
-        devices: Vec::new(),
-        namespace: registration.namespace.clone(),
-        candidate: open && !settlement.extra.contains_key("foreign_prompt_barrier"),
-        not_sent: settlement.not_sent(),
-        barrier: match open {
-            true => settlement.known_barrier(&registration.namespace)?,
-            false => None,
-        },
-        ticket: settlement.ticket.clone(),
-        frame_hash: registration.frame.class_hash.clone(),
-        exact_frame_hash: registration.frame.hash.clone(),
-        receipts: entry
-            .into_iter()
-            .flat_map(|e| e.events.iter())
-            .filter(|e| matches!(e.kind.as_str(), "user" | "command"))
-            .filter_map(|e| e.row.clone())
-            .collect(),
-    })
-}
-
-#[cfg(unix)]
-pub(super) fn evidence_registrations(
-    state: &Snapshot,
-    classify: bool,
-) -> Result<Vec<native::EvidenceRegistration>, String> {
-    evidence_items(state, classify).map(evidence_item).collect()
-}
-
-#[cfg(unix)]
 impl Cache {
     pub(super) fn revision(&self) -> Result<u64, String> {
         self.kept
@@ -334,71 +269,50 @@ impl Cache {
             .ok_or("history cache missing".into())
     }
 
-    pub(super) fn has_open_barrier(&self, channel: u64) -> Result<bool, String> {
-        let state = self.state().ok_or("history cache missing")?;
-        Ok(settlement_items(state, true).any(|(_, _, settlement)| {
-            settlement.ticket.channel_id == channel
-                && settlement.outcome.is_none()
-                && settlement.extra.contains_key("foreign_prompt_barrier")
-        }))
+    /// The revision of `channel`'s classification, unchanged by writes to other channels.
+    pub(super) fn channel_revision(&mut self, channel: u64) -> Result<u64, String> {
+        self.with_views(|views, state| views.revision(state, channel))
     }
 
-    /// `evidence_registrations`, keeping each result the snapshot decides; a held stored barrier
-    /// rechecks only its source file. Other channels' completed barriers need only stored data.
+    pub(super) fn has_open_barrier(&mut self, channel: u64) -> Result<bool, String> {
+        self.with_views(|views, state| views.has_open_barrier(state, channel))
+    }
+
     pub(super) fn evidence(
         &mut self,
         classify: bool,
         channel: Option<u64>,
     ) -> Result<Vec<native::EvidenceRegistration>, String> {
         let kept = self.kept.as_mut().ok_or("history cache missing")?;
-        let view = &mut kept.views[usize::from(classify)];
-        let mut registrations = Vec::new();
-        for (at, item) in evidence_items(&kept.state, classify).enumerate() {
-            let stored = item.2.extra.contains_key("foreign_prompt_barrier");
-            if channel.is_some_and(|channel| channel != item.2.ticket.channel_id) {
-                let completed = item.2.cleanup_complete && item.2.outcome.is_some();
-                match view.get(at).and_then(Option::as_ref) {
-                    Some(known) if !stored => {
-                        known.as_ref().map_err(Clone::clone)?;
-                    }
-                    Some(Ok(_)) if classify && completed => {}
-                    Some(Ok(_)) => source_still_named(item.2)?,
-                    _ if classify => item.2.validate_for_other_channel(item.0)?,
-                    _ => item.2.validate(item.0)?,
-                }
-                continue;
+        let rebuild = !self.views.is_indexed();
+        let result = self.views.evidence(&mut kept.state, classify, channel, || {
+            #[cfg(test)]
+            {
+                self.derived += 1;
             }
-            if view.len() <= at {
-                view.resize_with(at + 1, || None);
-            }
-            let result = match &view[at] {
-                Some(known) if !stored => known.clone(),
-                Some(Ok(known)) => source_still_named(item.2).map(|()| known.clone()),
-                _ => {
-                    #[cfg(test)]
-                    {
-                        self.derived += 1;
-                    }
-                    let fresh = evidence_item(item);
-                    if !stored || fresh.is_ok() {
-                        view[at] = Some(fresh.clone());
-                    }
-                    fresh
-                }
-            };
-            registrations.push(result?);
-        }
-        Ok(registrations)
+        });
+        self.measure_views(rebuild);
+        result
     }
-}
 
-/// The part of a stored barrier's validation that reads outside the snapshot: the ticket's source
-/// file must still be the one named, as `Source::validate` checks it inside `evidence_item`.
-#[cfg(unix)]
-fn source_still_named(settlement: &native::Settlement) -> Result<(), String> {
-    let ticket = &settlement.ticket;
-    let source = ticket.source.as_ref().ok_or("barrier source missing")?;
-    source.validate(&ticket.key)
+    fn with_views<T>(
+        &mut self,
+        apply: impl FnOnce(&mut super::channel_views::Views, &mut Snapshot) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let kept = self.kept.as_mut().ok_or("history cache missing")?;
+        let rebuild = !self.views.is_indexed();
+        let result = apply(&mut self.views, &mut kept.state);
+        self.measure_views(rebuild);
+        result
+    }
+
+    fn measure_views(&self, rebuild: bool) {
+        self.measure_read_stamp();
+        if rebuild {
+            // Indexing can cache passive encodings in the snapshot.
+            self.measure_snapshot();
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

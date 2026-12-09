@@ -94,6 +94,12 @@ pub struct TickReport {
     pub(crate) waiting: Vec<(PieceKey, String)>,
     /// Receipts were read and no slot is open, a receipted key's included: no expiry to settle.
     pub(crate) settled: bool,
+    /// An open slot or a pass cut by its page budget: the next turn reads again.
+    pub(crate) urgent: bool,
+    /// The earliest pass a waiting probe has scheduled.
+    pub(crate) due: Option<Instant>,
+    /// A wait with no schedule: a present or incomplete pass, or evidence no grant took.
+    pub(crate) unscheduled: bool,
 }
 
 impl TickReport {
@@ -207,6 +213,7 @@ impl Runner {
                 Ok(scope) => scope,
                 Err(slot) => {
                     self.probes.remove(key);
+                    report.urgent = true;
                     report
                         .waiting
                         .push((key.clone(), format!("slot {slot} is open")));
@@ -238,6 +245,15 @@ impl Runner {
             for found in entry.1.attribution().found.values() {
                 let outcome = o_piece_delivery::record_receipt(&self.pool, &found.receipt).await?;
                 report.recorded.push((found.receipt.message_id, outcome));
+            }
+            match &progress {
+                Progress::Waiting { until: at } | Progress::FirstPassDone { second_from: at } => {
+                    report.due = Some(report.due.map_or(*at, |due| due.min(*at)));
+                }
+                Progress::Partial => report.urgent = true,
+                Progress::Present | Progress::Incomplete(_) | Progress::Absent(_) => {
+                    report.unscheduled = true;
+                }
             }
             match progress {
                 Progress::Absent(evidence) => report.ready.push(*evidence),
@@ -369,15 +385,15 @@ struct Inputs {
     admitted: bool,
 }
 
-/// A full tick that found nothing to do, kept while the next turns see the same inputs.
+/// A full tick that sent nothing, kept until its next scheduled read while the inputs stay.
 struct QuietMark {
     inputs: Inputs,
-    at: Instant,
+    until: Instant,
 }
 
 impl QuietMark {
     fn holds(&self, inputs: &Inputs) -> bool {
-        !inputs.admitted && self.inputs == *inputs && self.at.elapsed() < QUIET_REFRESH
+        !inputs.admitted && self.inputs == *inputs && Instant::now() < self.until
     }
 }
 
@@ -395,8 +411,11 @@ pub struct ChannelTurn<T> {
     log: Option<ProvenanceLog>,
     /// Whether this runner recorded its activation in the open sidecar.
     activated: bool,
-    /// Set by an idle tick; a new runner starts without one, so its first turn reads PostgreSQL.
+    /// Set by a tick that sent nothing; a new runner starts without one, so its first turn reads
+    /// PostgreSQL.
     quiet: Option<QuietMark>,
+    /// Unscheduled waits in a row on the same inputs; each doubles the next quiet up to the refresh.
+    strikes: u32,
 }
 
 impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
@@ -410,6 +429,7 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
             log: None,
             activated: false,
             quiet: None,
+            strikes: 0,
         }
     }
 
@@ -444,11 +464,16 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
             writer.set_live(false);
             return;
         };
-        // Same inputs as an idle tick: nothing to read, settle or send until they change.
-        if self.quiet.as_ref().is_some_and(|mark| mark.holds(&inputs)) {
-            return;
+        // Same inputs as a tick that sent nothing: nothing to read until they change or it is due.
+        if let Some(mark) = self.quiet.take() {
+            if mark.holds(&inputs) {
+                self.quiet = Some(mark);
+                return;
+            }
+            if mark.inputs != inputs {
+                self.strikes = 0;
+            }
         }
-        self.quiet = None;
         if self.io.is_none() {
             self.io = (self.open)();
         }
@@ -462,10 +487,7 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
         let Ok(Tick::Ran(report)) = ticked.await else {
             return;
         };
-        if report.idle() {
-            let at = Instant::now();
-            self.quiet = Some(QuietMark { inputs, at });
-        }
+        let quiet = self.quiet_until(&report);
         for evidence in report.ready {
             // An excluded unit is never sent again, by the writer or by a re-post.
             if writer
@@ -493,6 +515,29 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
                 _ => {}
             }
         }
+        if let Some(until) = quiet {
+            self.quiet = Some(QuietMark { inputs, until });
+        }
+    }
+
+    /// When a turn that sends nothing reads again: a scheduled pass when it comes due, an
+    /// unscheduled wait after a doubling backoff, and every wait by the refresh at the latest.
+    fn quiet_until(&mut self, report: &TickReport) -> Option<Instant> {
+        let now = Instant::now();
+        if report.idle() {
+            self.strikes = 0;
+            return Some(now + QUIET_REFRESH);
+        }
+        if report.urgent || !report.settled || !report.recorded.is_empty() {
+            return None;
+        }
+        let mut until = now + QUIET_REFRESH;
+        if report.unscheduled {
+            let backoff = Duration::from_secs(1 << self.strikes.min(5));
+            until = until.min(now + backoff);
+            self.strikes = self.strikes.saturating_add(1);
+        }
+        Some(report.due.map_or(until, |due| until.min(due)))
     }
 
     /// Finishes admissions a crash or an outage left pending, then admits each piece whose latest
@@ -648,6 +693,7 @@ where
 
     fn wake(&mut self) {
         self.quiet = None;
+        self.strikes = 0;
     }
 }
 
