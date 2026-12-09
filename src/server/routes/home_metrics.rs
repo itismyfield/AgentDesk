@@ -4,11 +4,7 @@
 //! No history is kept for card status or rate limits, so `in_progress` counts dispatches
 //! created per day as a proxy, and `rate_limit` repeats each provider's latest cached value.
 
-use axum::{
-    Json,
-    extract::{Query, State},
-    http::StatusCode,
-};
+use axum::extract::{Query, State};
 use chrono::{Duration, Local, NaiveDate, TimeZone};
 use serde::Deserialize;
 use serde_json::json;
@@ -16,6 +12,7 @@ use sqlx::Row;
 use std::collections::BTreeMap;
 
 use super::AppState;
+use super::respond::{Reply, ok, pool_unavailable};
 
 /// Default lookback window for the home KPI sparklines.
 const DEFAULT_DAYS: i64 = 14;
@@ -33,17 +30,14 @@ pub struct HomeKpiTrendsQuery {
 pub async fn home_kpi_trends(
     State(state): State<AppState>,
     Query(params): Query<HomeKpiTrendsQuery>,
-) -> (StatusCode, Json<serde_json::Value>) {
+) -> Reply {
     let days = params
         .days
         .unwrap_or(DEFAULT_DAYS)
         .clamp(MIN_DAYS, MAX_DAYS);
 
     let Some(pool) = state.pg_pool_ref() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "postgres pool unavailable"})),
-        );
+        return pool_unavailable();
     };
 
     let now = chrono::Utc::now();
@@ -117,7 +111,7 @@ pub async fn home_kpi_trends(
         "rate_limit": rate_limit_payload,
     });
 
-    (StatusCode::OK, Json(body))
+    ok(body)
 }
 
 /// Round `days` up to a canonical token-analytics period so the lookup hits the cache slot
