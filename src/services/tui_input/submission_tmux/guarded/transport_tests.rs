@@ -455,6 +455,17 @@ impl FixtureServer {
 
 #[tokio::test]
 async fn cgb2_fixture_reaps_owned_servers_and_renderers() {
+    verify_cgb2_fixture_teardown(false).await;
+}
+
+#[tokio::test]
+#[ignore = "measures the real 600-second fixture limit"]
+async fn cgb2_fixture_reaps_after_sigkill_within_600_seconds() {
+    verify_cgb2_fixture_teardown(true).await;
+}
+
+#[cfg(test)]
+async fn verify_cgb2_fixture_teardown(full_lifetime: bool) {
     use crate::test_support::wait::{await_within, poll_within};
     use std::os::unix::process::ExitStatusExt;
     use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -464,8 +475,11 @@ async fn cgb2_fixture_reaps_owned_servers_and_renderers() {
     const READY: &str = "cgb2-fixture-ready ";
     const CHILD_TIMEOUT: Duration = Duration::from_secs(10);
 
-    fn attached(fixture: &Fixture, alarm: u64) -> [FixtureServer; 2] {
-        let command = format!("{} {alarm}", fixture.receiver("renderer"));
+    fn attached(fixture: &Fixture, alarm: Option<u64>) -> [FixtureServer; 2] {
+        let mut command = fixture.receiver("renderer");
+        if let Some(alarm) = alarm {
+            command.push_str(&format!(" {alarm}"));
+        }
         fixture.tmux(&["new-session", "-d", "-s", "renderer", &command]);
         fixture.wait_ready("renderer");
         fixture.attach("renderer");
@@ -489,14 +503,14 @@ async fn cgb2_fixture_reaps_owned_servers_and_renderers() {
             .tempdir_in(parent_dir)
             .unwrap();
         let fixture = Fixture::with_root(root, Some(lock));
-        let servers = attached(&fixture, 5);
+        let servers = attached(&fixture, (!full_lifetime).then_some(5));
         println!("\n{READY}{}", serde_json::to_string(&servers).unwrap());
         std::io::stdin().read_line(&mut String::new()).unwrap();
         return;
     }
 
     let fixture = Fixture::new();
-    let servers = attached(&fixture, 10);
+    let servers = attached(&fixture, Some(10));
     drop(fixture);
     for server in &servers {
         server.exited().expect("normal Drop must finish teardown");
@@ -505,7 +519,7 @@ async fn cgb2_fixture_reaps_owned_servers_and_renderers() {
     let mut servers = None;
     let unwind = catch_unwind(AssertUnwindSafe(|| {
         let fixture = Fixture::new();
-        servers = Some(attached(&fixture, 10));
+        servers = Some(attached(&fixture, Some(10)));
         resume_unwind(Box::new("fixture unwind"));
     }));
     assert_eq!(
@@ -521,9 +535,17 @@ async fn cgb2_fixture_reaps_owned_servers_and_renderers() {
     let root = tempfile::tempdir_in("/tmp").unwrap();
     let mut parent = {
         let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        tokio::process::Command::new(std::env::current_exe().unwrap())
+        let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+        if full_lifetime {
+            command.args([
+                "services::tui_input::submission_tmux::guarded::transport_tests::cgb2_fixture_reaps_after_sigkill_within_600_seconds",
+                "--ignored",
+            ]);
+        } else {
+            command.arg("cgb2_fixture_reaps_owned_servers_and_renderers");
+        }
+        command
             .args([
-                "cgb2_fixture_reaps_owned_servers_and_renderers",
                 "--nocapture",
                 "--skip",
                 &format!("{CHILD}{}", root.path().display()),
@@ -547,6 +569,7 @@ async fn cgb2_fixture_reaps_owned_servers_and_renderers() {
         CHILD_TIMEOUT,
     )
     .await;
+    let killed_at = Instant::now();
     parent.start_kill().unwrap();
     let status = await_within(parent.wait(), CHILD_TIMEOUT).await.unwrap();
     assert_eq!(status.signal(), Some(libc::SIGKILL));
@@ -554,13 +577,24 @@ async fn cgb2_fixture_reaps_owned_servers_and_renderers() {
         fixture_pid_exists(servers[0].panes[0]),
         "renderer must survive its parent to hit its alarm"
     );
+    let cap = if full_lifetime {
+        Duration::from_secs(600).saturating_sub(killed_at.elapsed())
+    } else {
+        CHILD_TIMEOUT
+    };
     poll_within(
         async || servers.iter().try_for_each(FixtureServer::exited),
-        CHILD_TIMEOUT,
+        cap,
         "cgb2 fixture exit after renderer alarm",
     )
     .await
     .unwrap();
+    if full_lifetime {
+        println!(
+            "SIGKILL fixture elapsed_ms={} orphan_processes=0 orphan_state_sockets=0",
+            killed_at.elapsed().as_millis()
+        );
+    }
 }
 
 #[tokio::test]
