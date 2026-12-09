@@ -821,6 +821,12 @@ input-single-path/HerdrWatcherCompletionAfter.cfg	HerdrWatcherCompletion	-	-
 input-single-path/HerdrWatcherCompletionBefore.cfg	HerdrWatcherCompletion	NoSilentLoss	HeldEventuallyDelivered
 input-single-path/HerdrWatcherCompletionBoundaries.cfg	HerdrWatcherCompletion	-	-
 input-single-path/HerdrWatcherCompletionIgnoreIdentity.cfg	HerdrWatcherCompletion	ExactFrameAuthority	-
+input-single-path/HerdrWatcherCompletionLateOutputAfter.cfg	HerdrWatcherCompletion	-	-
+input-single-path/HerdrWatcherCompletionLateOutputBefore.cfg	HerdrWatcherCompletion	ReconcileKeepsLeaseAndRow,RefusalKeepsHistory	RefusedTurnEventuallyCompletes
+input-single-path/HerdrWatcherCompletionNativeStallAfter.cfg	HerdrWatcherCompletion	-	-
+input-single-path/HerdrWatcherCompletionNativeStallBefore.cfg	HerdrWatcherCompletion	-	HeldEventuallyDelivered
+input-single-path/HerdrWatcherCompletionNativeStallIgnoreActor.cfg	HerdrWatcherCompletion	SuccessorKeepsLease	-
+input-single-path/HerdrWatcherCompletionNativeStallSuccessor.cfg	HerdrWatcherCompletion	-	-
 input-single-path/HerdrWatcherCompletionRestart.cfg	HerdrWatcherCompletion	-	-
 input-single-path/HumanHoldBoundCurrentClearDrop.cfg	HumanHoldBound	NoSilentLoss	IdleEventuallyDelivered
 input-single-path/HumanHoldBoundCurrentIdleDue.cfg	HumanHoldBound	NoSilentLoss	-
@@ -2443,6 +2449,7 @@ tui-o-writer/WriterAgyDualOwner.cfg	WriterAdoption	AgyNoDuplicate	-
 tui-o-writer/WriterAgyEarlyPurge.cfg	WriterAdoption	AgyNoSilentLoss	-
 tui-o-writer/WriterAgyFailed.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyHeadless.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAgyHistoryConfirm.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyHistoryFloor.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyHistoryFloorNoAnchor.cfg	WriterAdoption	AgyFirstPostHasHistory	-
 tui-o-writer/WriterAgyHistoryFloorRepost.cfg	WriterAdoption	AgyNoRepostWhenUnconfirmed	-
@@ -2498,6 +2505,8 @@ tui-o-writer/WriterCodexLateEarlyBinding.cfg	WriterAdoption	LateBoundBeforeNever
 tui-o-writer/WriterCodexLateFencedDesign.cfg	WriterAdoption	-	-
 tui-o-writer/WriterCodexLateTimeoutMut.cfg	WriterAdoption	-	LateModalExplained
 tui-o-writer/WriterCodexLateUnfencedMut.cfg	WriterAdoption	LateNoUnsafeCommit	-
+tui-o-writer/WriterD03After.cfg	WriterAdoption	-	-
+tui-o-writer/WriterD03Before.cfg	WriterAdoption	D03NoTuiEdit,D03NoTuiFallback	-
 tui-o-writer/WriterIdleBackoff.cfg	WriterIdle	IdleWithinOne	-
 tui-o-writer/WriterIdleBefore.cfg	WriterIdle	IdlePromptWake	-
 tui-o-writer/WriterIdleFixed.cfg	WriterIdle	-	-
@@ -2643,6 +2652,8 @@ turn-presence/TurnPresenceM1.cfg	TurnPresence	NoProgressIdentityUnknown,NoProgre
 turn-presence/TurnPresenceM2.cfg	TurnPresence	-	PublicationContinues
 turn-presence/TurnPresenceM3.cfg	TurnPresence	NoOldProofAfterObservedBoundary,NoWrongAdmission,NoWrongPublication	-
 turn-presence/TurnPresenceMain.cfg	TurnPresence	NoProgressIdentityUnknown,NoProgressIdentityNotice	EventuallyStableBusy,PublicationContinues
+turn-presence/TurnPresenceOwnedBusyBefore.cfg	TurnPresenceOwnedBusy	-	FrontJoins
+turn-presence/TurnPresenceOwnedBusyFixed.cfg	TurnPresenceOwnedBusy	-	-
 turn-presence/TurnPresenceRestart.cfg	TurnPresence	-	-
 turn-presence/TurnPresenceRetiredBefore.cfg	TurnPresence	RetiredOnlyQuietNotUnknown	NewInputEventuallyStarts
 turn-presence/TurnPresenceRetiredBeforeLiveness.cfg	TurnPresence	-	NewInputEventuallyStarts

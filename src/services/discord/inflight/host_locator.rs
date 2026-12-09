@@ -148,7 +148,7 @@ impl InflightTurnState {
         if self.process_thread_scope(destination).is_some() {
             return None;
         }
-        self.body_runtime_kind(destination)
+        self.body_runtime_kind_for(destination)
     }
 
     pub(in crate::services::discord) fn is_confirmed_claude_or_codex_tui(
@@ -167,12 +167,12 @@ impl InflightTurnState {
 
     pub(in crate::services::discord) fn has_pane_body_runtime(&self, destination: u64) -> bool {
         matches!(
-            self.body_runtime_kind(destination),
+            self.body_runtime_kind_for(destination),
             Some(RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::CodexTui)
         )
     }
 
-    fn body_runtime_kind(&self, destination: u64) -> Option<RuntimeHandoffKind> {
+    fn body_runtime_kind_for(&self, destination: u64) -> Option<RuntimeHandoffKind> {
         if self.channel_id != destination || self.runtime_kind_unknown_on_disk {
             return None;
         }
@@ -196,10 +196,15 @@ impl InflightTurnState {
         if self.channel_id != destination {
             return BodyClaim::new(destination, None);
         }
-        BodyClaim::new(destination, self.destination_runtime_kind(destination))
+        let session = self.tmux_session_name.as_deref();
+        BodyClaim::new(destination, self.body_runtime_kind_for(destination))
             .for_turn(self.turn_nonce.as_deref())
             .for_source(self.output_path.as_deref())
-            .for_tmux_session(self.tmux_session_name.as_deref())
+            .for_tmux_session(session)
+    }
+
+    pub(in crate::services::discord) fn body_runtime_kind(&self) -> Option<RuntimeHandoffKind> {
+        self.body_runtime_kind_for(self.channel_id)
     }
 }
 

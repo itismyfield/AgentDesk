@@ -26,6 +26,7 @@ pub(crate) enum Progress {
 pub(crate) enum Error {
     Authority,
     Store(StoreError),
+    Unconfirmed(String),
 }
 
 impl From<StoreError> for Error {
@@ -242,7 +243,8 @@ impl<'a> Replay<'a> {
             Some(Attempt::HandedOff | Attempt::HandedOffWithHistory { .. }) => {
                 match self.confirm(port, piece, bot).await {
                     Ok(id) => id,
-                    Err(reason) => return Ok(Progress::Held(reason)),
+                    Err(Error::Unconfirmed(reason)) => return Ok(Progress::Held(reason)),
+                    Err(error) => return Err(error),
                 }
             }
         };
@@ -273,13 +275,15 @@ impl<'a> Replay<'a> {
         port: &impl Transport,
         piece: &Piece,
         bot: NonZeroU64,
-    ) -> Result<NonZeroU64, String> {
+    ) -> Result<NonZeroU64, Error> {
         let channel = self.plan.key.destination.get();
         let state = self.journal.state();
         let (after, anchored) = match state.attempt {
             Some(Attempt::HandedOffWithHistory { floor, bot: saved }) => {
                 if saved != bot {
-                    return Err("agy delivery bot differs from saved attempt".into());
+                    return Err(Error::Unconfirmed(
+                        "agy delivery bot differs from saved attempt".into(),
+                    ));
                 }
                 let after = match floor {
                     HistoryFloor::Empty => 0,
@@ -297,34 +301,55 @@ impl<'a> Replay<'a> {
         };
         let mut before = None;
         let mut candidate = None;
-        for _ in 0..super::confirm::MAX_PAGES {
-            let page = super::confirm::bounded(port.history_before(channel, before)).await?;
+        loop {
+            let page = guarded(
+                self.gate,
+                self.epoch,
+                super::confirm::bounded(port.history_before(channel, before)),
+                || Ok(()),
+            )
+            .await?
+            .map_err(Error::Unconfirmed)?;
+            if let Some(before) = before
+                && page.iter().any(|evidence| evidence.id >= before)
+            {
+                return Err(Error::Unconfirmed("agy history did not advance".into()));
+            }
             for evidence in page.iter().filter(|evidence| evidence.id.get() > after) {
-                if evidence.channel == channel
-                    && evidence.bot == bot.get()
-                    && evidence.correlation.as_deref() == Some(piece.correlation.as_str())
-                    && (hash(&evidence.content) != piece.payload_hash
-                        || candidate.replace(evidence.id).is_some())
+                if evidence.channel != channel
+                    || evidence.bot != bot.get()
+                    || evidence.correlation.as_deref() != Some(piece.correlation.as_str())
                 {
-                    return Err("agy receipt correlation conflict".into());
+                    continue;
                 }
+                if hash(&evidence.content) != piece.payload_hash
+                    || candidate.is_some_and(|id| id != evidence.id)
+                {
+                    return Err(Error::Unconfirmed(
+                        "agy receipt correlation conflict".into(),
+                    ));
+                }
+                candidate = Some(evidence.id);
             }
             let oldest = page.iter().map(|evidence| evidence.id).min();
             if page.len() < super::confirm::HISTORY_PAGE
                 || oldest.is_some_and(|id| id.get() <= after)
             {
                 if anchored && page.is_empty() && candidate.is_some() {
-                    super::confirm::bounded(port.check_history_access(channel)).await?;
+                    guarded(
+                        self.gate,
+                        self.epoch,
+                        super::confirm::bounded(port.check_history_access(channel)),
+                        || Ok(()),
+                    )
+                    .await?
+                    .map_err(Error::Unconfirmed)?;
                 }
-                return candidate.ok_or_else(|| "agy POST remains unconfirmed".into());
+                return candidate
+                    .ok_or_else(|| Error::Unconfirmed("agy POST remains unconfirmed".into()));
             }
-            before = Some(
-                oldest
-                    .filter(|&oldest| before.is_none_or(|before| oldest < before))
-                    .ok_or("agy history did not advance")?,
-            );
+            before = oldest;
         }
-        Err("agy confirmation history exceeded page limit".into())
     }
 
     async fn project(

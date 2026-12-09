@@ -165,6 +165,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "formatting/delivery.rs": {".say": 2, "dispatch_channel_message": 1, "send_channel_message*": 6, "send_long_message*": 2},
     "formatting/long_send_rollback.rs": {"send_channel_message*": 6, "send_long_message*": 3},
     "formatting/replace_long_message.rs": {"edit_channel_message*": 1, "replace_long_message*": 5, "send_channel_message*": 1, "send_long_message*": 1},
+    "formatting/restart_marker.rs": {"edit_channel_message*": 1, "send_channel_message*": 1},
     "gateway.rs": {".edit_message": 1, ".send_message": 2, "TurnGateway::send_message": 2, "send_terminal_notice_http_once": 1, "replace_long_message*": 2, "replace_message_with_outcome": 1, "send_long_message*": 1, "send_outbound_message": 1},
     "gateway/headless_exact.rs": {"TurnGateway::send_message": 1, "TurnGateway::edit_message": 1, "replace_message_with_outcome": 1, "send_long_message*": 1},
     "health/recovery.rs": {"edit_channel_message*": 1, "send_channel_message*": 1},
@@ -282,6 +283,7 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "formatting/delivery.rs": ("W19", "KEEP_TRANSPORT"),
     "formatting/long_send_rollback.rs": ("W19", "KEEP_TRANSPORT"),
     "formatting/replace_long_message.rs": ("W19", "KEEP_TRANSPORT"),
+    "formatting/restart_marker.rs": ("W34", "KEEP_NONBODY"),
     "gateway.rs": ("W19", "KEEP_TRANSPORT"),
     "gateway/headless_exact.rs": ("W19", "KEEP_TRANSPORT"),
     "health/recovery.rs": ("W33", "CUT_D"),
@@ -370,7 +372,7 @@ CENSUS: dict[str, tuple[str, ...]] = {
         "CUT_D",
         "turn_bridge/terminal_controller_cutover/o_body.rs",
     ),
-    "turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs": ("W11", "CUT_D"),
+    "turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs": ("W11", "KEEP_36"),
     "turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs": ("W13", "CUT_D"),
     "turn_bridge/terminal_outcome_delivery/recovery_retry.rs": ("W18", "KEEP_NONBODY"),
     "turn_bridge/two_message_panel.rs": ("1-B-panel", "KEEP_NONBODY"),
@@ -490,6 +492,7 @@ EXPECTED_GATES: dict[str, tuple[str, ...]] = {
     ),
     "src/services/discord/turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs": (
         "handle_cancel_prompt_replace:peek",
+        # The remaining body claim is reachable only outside Claude/Codex TUI.
         "handle_cancel_prompt_replace:claim",
     ),
     "src/services/discord/turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs": (
