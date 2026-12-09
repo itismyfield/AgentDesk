@@ -8,6 +8,8 @@ VARIABLE restartNotices, boots, bodyProbe, committedAnchor, idlePartial
 restartState == <<boots, bodyProbe, committedAnchor, idlePartial>>
 restartVars == <<vars, restartNotices, restartState>>
 Episodes == 1..2
+WatcherProviders == {"claude", "codex", "agy"}
+NoticeSources == IF Mut \in {"none", "beforeD21"} THEN {"boot"} \cup WatcherProviders ELSE {"boot"}
 W35 == Mut \in {"w35Before", "w35After"}
 
 CBSweepInit == CompletionWakeInit /\ CB.op = "staleCancel" /\ CB.wake
@@ -21,14 +23,23 @@ RestartInit == /\ CBSweepInit /\ boots = 0
         /\ bodyProbe = (IF W35 THEN "outside" ELSE "ready")
         /\ committedAnchor = (IF W35 THEN "committed" ELSE "outside")
         /\ idlePartial = (IF W35 THEN "outside" ELSE "unseen")
-        /\ \E interrupted \in SUBSET Episodes :
+        /\ \E interrupted \in SUBSET Episodes, source \in NoticeSources :
              restartNotices = [e \in Episodes |-> [interrupted |-> e \in interrupted,
-                 phase |-> "unseen", copies |-> 0, mayMiss |-> TRUE]]
+                 source |-> source, phase |-> "unseen", copies |-> 0, mayMiss |-> TRUE,
+                 partialPosted |-> FALSE]]
 
 RecoverNotice(e) ==
     /\ restartNotices[e].phase = "unseen"
-    /\ restartNotices' = [restartNotices EXCEPT ![e].phase =
-         IF restartNotices[e].interrupted /\ Mut # "noNotice" THEN "owed" ELSE "closed"]
+    /\ LET notice == restartNotices[e]
+       IN IF notice.interrupted /\ notice.source \in WatcherProviders
+          THEN \E result \in {"acked", "unknownLanded", "unknownMissed"} :
+              LET landed == result # "unknownMissed"
+              IN restartNotices' = [restartNotices EXCEPT
+                  ![e].phase = IF result = "acked" THEN "closed" ELSE "unknown",
+                  ![e].copies = IF landed THEN 1 ELSE 0,
+                  ![e].partialPosted = landed /\ (notice.source = "agy" \/ Mut = "beforeD21")]
+          ELSE restartNotices' = [restartNotices EXCEPT ![e].phase =
+              IF notice.interrupted /\ Mut # "noNotice" THEN "owed" ELSE "closed"]
     /\ UNCHANGED <<vars, restartState>>
 
 Prepare(e) ==
@@ -66,7 +77,8 @@ GiveUp(e) ==
 
 (* The model's delivery port resolves an uncertain request before permitting
    any new create. One repeat boot may lose the prepared send permission while
-   retaining its receipt or the fact that delivery is uncertain. *)
+   retaining its receipt or the fact that delivery is uncertain. The old PATCH
+   keeps its marker/partial outcome, and the durable waiting input stays put. *)
 Reboot ==
     /\ boots = 0
     /\ boots' = 1
@@ -97,6 +109,7 @@ IdlePartialTick ==
     /\ idlePartial' = "kept"
     /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor>>
 
+\* Queue drive and sweep leave marker and partial publication independent.
 Queue == IdlePartialTick \/ (CBSweepNext /\ UNCHANGED <<restartNotices, restartState>>)
 DropInput ==
     /\ Mut = "dropInput" /\ CB.pending /\ CB.pastes = 0
@@ -149,6 +162,8 @@ NoProbeBodyReattach == bodyProbe # "reattachRequested"
 (* P2-1: duplicate suppression holds in every state; delivery is claimed only when closed. *)
 NoticeAtMostOnce == \A e \in Episodes :
     restartNotices[e].copies <= (IF restartNotices[e].interrupted THEN 1 ELSE 0)
+ClaudeCodexNoWatcherPartial == \A e \in Episodes :
+    restartNotices[e].source \in {"claude", "codex"} => ~restartNotices[e].partialPosted
 ClosedNoticeWasDelivered == \A e \in Episodes :
     restartNotices[e].phase = "closed" /\ restartNotices[e].interrupted => restartNotices[e].copies = 1
 NoInputLoss == CB.pending \/ CB.pastes = 1
