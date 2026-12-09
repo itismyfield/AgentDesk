@@ -920,9 +920,9 @@ async fn a_herdr_claude_root_restarted_after_ended_legacy_sessions_posts_only_ne
 }
 
 /// A Legacy session that ended over `legacy` before the restart, torn down by `!clear` or leaving
-/// its spawn markers, with no delivered frontier read, starts O at its end: the first input posts once.
+/// its spawn markers, with `delivered` short of its end, starts O at its end: the first input posts once.
 #[cfg(unix)]
-async fn restarted_after_a_legacy_clear(ch: u64, legacy: Vec<u8>, clear: bool) {
+async fn restarted_after_a_legacy_clear(ch: u64, legacy: Vec<u8>, clear: bool, delivered: u64) {
     use crate::services::tmux_common::spawn_markers::{
         read_generation_file_mtime_ns, stamp_spawn_markers,
     };
@@ -946,7 +946,7 @@ async fn restarted_after_a_legacy_clear(ch: u64, legacy: Vec<u8>, clear: bool) {
             }
             Some(source_id_for(SESSION, &old).unwrap())
         },
-        |_, _, settled| settled.delivered.store(0, Ordering::SeqCst),
+        |_, _, settled| settled.delivered.store(delivered, Ordering::SeqCst),
     )
     .await;
     let old = old.unwrap();
@@ -977,17 +977,17 @@ async fn a_herdr_claude_root_restarted_after_a_legacy_clear_takes_its_first_inpu
 #[tokio::test(start_paused = true)]
 async fn a_herdr_claude_root_restarted_after_a_clear_cut_an_open_turn_takes_its_first_input() {
     let open = [prompt_in(SESSION, "u-old"), answer("old", "cut off")].concat();
-    restarted_after_a_legacy_clear(8_657_008, open, true).await;
+    restarted_after_a_legacy_clear(8_657_008, open, true, 0).await;
 }
 
-/// A session that ended without `!clear` keeps its spawn markers, and a quiet record after its last
-/// turn leaves the delivered frontier short of the end: it still starts O at its end.
+/// A session that ended without `!clear` keeps its spawn markers, and its delivered frontier, read off
+/// an earlier transcript, ends mid-record short of a quiet tail: it still starts O at its end.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_herdr_claude_root_restarted_after_a_legacy_session_ended_unclear_takes_its_first_input()
 {
     let quiet = [closed_reply(SESSION, "old", "old answer"), turn_end()].concat();
-    restarted_after_a_legacy_clear(8_657_012, quiet, false).await;
+    restarted_after_a_legacy_clear(8_657_012, quiet, false, 7).await;
 }
 
 /// A Legacy launch that ended before it wrote a transcript, cleared by `!clear` or leaving its spawn
