@@ -235,53 +235,6 @@ pub(in crate::services::discord) enum SuppressedPanelRelease {
     Unverified(PendingBindCheckError),
 }
 
-/// Clears pending-bind residue first, then the inflight and singleton bindings by
-/// identity and generation, so no later drain can turn the kept panel into a delete.
-#[cfg(test)]
-pub(in crate::services::discord) fn release_suppressed_panel_binding(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    panel_msg_id: u64,
-    identity: &inflight::InflightTurnIdentity,
-    generation: u64,
-) -> SuppressedPanelRelease {
-    use super::status_panel_orphan_store::{
-        PendingBindOwnedRemovalOutcome, remove_pending_bind_if_owned_checked,
-    };
-    match remove_pending_bind_if_owned_checked(
-        provider,
-        token_hash,
-        channel_id,
-        panel_msg_id,
-        identity,
-    ) {
-        Err(error) => return SuppressedPanelRelease::Unverified(error),
-        Ok(PendingBindOwnedRemovalOutcome::OwnershipMismatch) => {
-            return SuppressedPanelRelease::OwnerChanged;
-        }
-        Ok(_) => {}
-    }
-    if !inflight::clear_status_panel_if_owned_generation(
-        provider,
-        channel_id,
-        panel_msg_id,
-        identity,
-        generation,
-    ) {
-        return SuppressedPanelRelease::OwnerChanged;
-    }
-    SuppressedPanelRelease::Released {
-        singleton_cleared: clear_if_current_generation(
-            provider,
-            token_hash,
-            channel_id,
-            panel_msg_id,
-            generation,
-        ),
-    }
-}
-
 pub fn load(
     provider: &ProviderKind,
     token_hash: &str,
@@ -294,6 +247,52 @@ pub fn load(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Clears pending-bind residue first, then the inflight and singleton bindings by
+    /// identity and generation, so no later drain can turn the kept panel into a delete.
+    fn release_suppressed_panel_binding(
+        provider: &ProviderKind,
+        token_hash: &str,
+        channel_id: u64,
+        panel_msg_id: u64,
+        identity: &inflight::InflightTurnIdentity,
+        generation: u64,
+    ) -> SuppressedPanelRelease {
+        use crate::services::discord::status_panel_orphan_store::tests::{
+            PendingBindOwnedRemovalOutcome, remove_pending_bind_if_owned_checked,
+        };
+        match remove_pending_bind_if_owned_checked(
+            provider,
+            token_hash,
+            channel_id,
+            panel_msg_id,
+            identity,
+        ) {
+            Err(error) => return SuppressedPanelRelease::Unverified(error),
+            Ok(PendingBindOwnedRemovalOutcome::OwnershipMismatch) => {
+                return SuppressedPanelRelease::OwnerChanged;
+            }
+            Ok(_) => {}
+        }
+        if !inflight::clear_status_panel_if_owned_generation(
+            provider,
+            channel_id,
+            panel_msg_id,
+            identity,
+            generation,
+        ) {
+            return SuppressedPanelRelease::OwnerChanged;
+        }
+        SuppressedPanelRelease::Released {
+            singleton_cleared: clear_if_current_generation(
+                provider,
+                token_hash,
+                channel_id,
+                panel_msg_id,
+                generation,
+            ),
+        }
+    }
 
     fn test_state(
         channel_id: u64,
@@ -615,7 +614,7 @@ mod tests {
         inflight::save_inflight_state(&owner).expect("persist owner");
         let identity = inflight::InflightTurnIdentity::from_state(&owner);
         bind_if_owned(&provider, token_hash, channel_id, panel_id, None).expect("bind singleton");
-        orphans::enqueue_pending_bind(
+        orphans::tests::enqueue_pending_bind(
             &provider,
             token_hash,
             channel_id,
