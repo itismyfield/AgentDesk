@@ -121,7 +121,7 @@ O_TUI_WRITER_FILES = {
 # or primitive owner, cut at its callers. DEFER_*: ungated for now; census passes
 # but flip_ready stays false.
 TARGETS = {
-    "CUT_D", "CUT_T", "KEEP_36", "KEEP_NONBODY", "KEEP_TRANSPORT", "UNREACH_G",
+    "CUT_D", "CUT_T", "KEEP_36", "KEEP_MIXED", "KEEP_NONBODY", "KEEP_TRANSPORT", "UNREACH_G",
 }
 DEFER_RE = re.compile(r"DEFER_[A-Z0-9_]+")
 R_EVID = (
@@ -277,7 +277,8 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "commands/tui_passthrough.rs": ("CMD", "KEEP_NONBODY"),
     "delegation_card.rs": ("DELEGATION-CARD", "KEEP_NONBODY"),
     "discord_io.rs": ("W19", "KEEP_TRANSPORT"),
-    "footer_view_reconciler/mod.rs": ("1-B-panel", "KEEP_NONBODY"),
+    # W04 still edits bodyless panels and body-bearing targets outside confirmed Claude/Codex TUI.
+    "footer_view_reconciler/mod.rs": ("1-B-panel/W04", "KEEP_MIXED"),
     "formatting/delivery.rs": ("W19", "KEEP_TRANSPORT"),
     "formatting/long_send_rollback.rs": ("W19", "KEEP_TRANSPORT"),
     "formatting/replace_long_message.rs": ("W19", "KEEP_TRANSPORT"),
