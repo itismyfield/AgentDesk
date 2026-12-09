@@ -475,11 +475,13 @@ impl Agent {
         let channel = target.id();
         let can_connect = matches!(target, serenity::Channel::Guild(c) if matches!(c.kind, ChannelType::Text | ChannelType::News));
         // Keep the button hidden until the child transcript can relay to its thread.
-        let msg = super::http::send_channel_message_with_components(
-            http,
-            channel,
-            &self.content("진행 중", None),
-            Vec::new(),
+        let msg = super::outbound::notification_policy::progress(
+            super::http::send_channel_message_with_components(
+                http,
+                channel,
+                &self.content("진행 중", None),
+                Vec::new(),
+            ),
         )
         .await?;
         if can_connect {
