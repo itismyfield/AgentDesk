@@ -246,10 +246,11 @@ impl DiscordHealthSnapshot {
     /// Adds native restart evidence at the authenticated detail response boundary.
     pub(crate) async fn add_restart_drain_evidence(
         json: &mut serde_json::Value,
+        registry: &HealthRegistry,
         deadline: tokio::time::Instant,
     ) {
-        let probe = tokio::task::spawn_blocking(health_observation::active_native_channels);
-        let Ok(Ok(channels)) = tokio::time::timeout_at(deadline, probe).await else {
+        let probe = health_observation::active_native_channels(registry);
+        let Ok(channels) = tokio::time::timeout_at(deadline, probe).await else {
             return;
         };
         if !channels.is_empty() {

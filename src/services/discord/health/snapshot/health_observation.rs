@@ -72,7 +72,7 @@ impl MailboxReadFailure {
 }
 
 /// Local native turns can run without a mailbox token or an inflight row.
-pub(super) fn active_native_channels() -> Vec<String> {
+fn active_native_candidates() -> Vec<(u64, String)> {
     use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::tui_prompt_dedupe::{
         owner_channel_for_tmux_session, runtime_bindings_for_kind,
@@ -87,12 +87,71 @@ pub(super) fn active_native_channels() -> Vec<String> {
             crate::services::tui_turn_state::native_notification_turn_open(std::path::Path::new(
                 binding.relay_output_path(),
             ))
-            .then_some(channel)
+            .then_some((channel, session))
         })
+        .collect()
+}
+
+pub(super) async fn active_native_channels(registry: &HealthRegistry) -> Vec<String> {
+    let Ok(candidates) = tokio::task::spawn_blocking(active_native_candidates).await else {
+        return Vec::new();
+    };
+    let channels = join_all(candidates.into_iter().map(|(channel, session)| async move {
+        (!native_host_ended(registry, channel, &session).await).then_some(channel)
+    }))
+    .await;
+    channels
+        .into_iter()
+        .flatten()
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .map(|channel| channel.to_string())
         .collect()
+}
+
+async fn native_host_ended(registry: &HealthRegistry, channel: u64, session: &str) -> bool {
+    use crate::db::dispatched_session_canonical_identity::{
+        CanonicalSessionIdentity, SessionIdentityKind,
+    };
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
+    };
+    let Some(shared) = registry
+        .shared_for_provider_on_channel(&ProviderKind::Claude, ChannelId::new(channel))
+        .await
+    else {
+        return false;
+    };
+    let Some(pool) = &shared.pg_pool else {
+        return false;
+    };
+    let channel = channel.to_string();
+    let key = HostedLookupKey::Canonical {
+        provider: "claude",
+        identity: CanonicalSessionIdentity {
+            kind: SessionIdentityKind::DiscordChannel,
+            discord_token_hash: &shared.token_hash,
+            channel_id: &channel,
+        },
+    };
+    let HostedLookup::Found(observed) = load_hosted_execution_pg(pool, key).await else {
+        return false;
+    };
+    let HostedRecord::Known(record) = observed.record else {
+        return false;
+    };
+    if record.owner.logical_key != session {
+        return false;
+    }
+    if record.state == HostedState::Retired {
+        return true;
+    }
+    let Some(view) = crate::services::session_host::herdr_endpoints().view(&record) else {
+        return false;
+    };
+    tokio::task::spawn_blocking(move || view.ended(&record, &view.read_execution()))
+        .await
+        .unwrap_or(false)
 }
 
 impl HealthRegistry {
