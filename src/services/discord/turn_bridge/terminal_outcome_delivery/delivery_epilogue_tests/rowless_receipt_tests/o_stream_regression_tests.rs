@@ -684,3 +684,161 @@ async fn i7453_o_done_after_saved_frontier_5311_pg() {
         live_case("a".repeat(5311), false, "partial5311").await;
     }
 }
+
+/// A TUI-direct answer without an O writer retains its body and queued input for recovery.
+async fn unowned_long_synthetic_case() {
+    use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
+    use crate::services::tui_o::cutover::intake_route::{IntakeRoute, route};
+
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "agents": [{"id": "writer", "name": "Writer", "channels": {
+            "codex": {"id": DRIVER_CHANNEL_ID.to_string(), "runtime": "tui"}
+        }}],
+        "tui_o": {"writer": {"channels": [DRIVER_CHANNEL_ID], "late_adopt": true}}
+    }))
+    .unwrap();
+    let boot = BootChannels::validate(&config)
+        .unwrap()
+        .seeded_for_test(&config, |_, _| {
+            Ok([(DRIVER_CHANNEL_ID, Adoption::Pending)].into())
+        })
+        .unwrap();
+    assert_eq!(
+        boot.candidate(DRIVER_CHANNEL_ID).unwrap().peek(),
+        Adoption::Deferred
+    );
+    let _boot = test_override::force_boot(boot);
+    assert_eq!(route("codex", DRIVER_CHANNEL_ID), IntakeRoute::Unselected);
+
+    let mut driver =
+        TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0);
+    let db = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        "agentdesk_i7651_unowned_synth",
+        "unowned long synthetic actor",
+    )
+    .await
+    .expect("PG required, never skip");
+    Arc::get_mut(&mut driver.shared).unwrap().pg_pool = Some(db.connect_and_migrate().await);
+    let _rest = crate::services::discord::shared_state::test_rest::recording_mock(
+        4_600_000,
+        DRIVER_CHANNEL_ID,
+    )
+    .await;
+    let fake =
+        crate::services::provider_teardown::test_support::FakeTmux::install(DRIVER_TMUX_SESSION);
+    fake.enable_fixture_launch();
+    *driver.queued_dispatches.lock().unwrap() = Some(0);
+    let channel = ChannelId::new(DRIVER_CHANNEL_ID);
+    let synthetic =
+        crate::services::discord::tui_direct_pending_start::TUI_DIRECT_SYNTHETIC_OWNER_USER_ID;
+    inflight::clear_inflight_state(&ProviderKind::Claude, DRIVER_CHANNEL_ID);
+    let body = "long answer ".repeat(900);
+    let path = driver._temp.path().join("driver.jsonl");
+    let raw = format!(
+        "{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_started\",\"turn_id\":\"native-7651\"}}}}\n{}{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_complete\"}}}}\n",
+        assistant(&body, "message-7651")
+    );
+    std::fs::write(&path, &raw).unwrap();
+    driver.inflight.provider = "codex".into();
+    driver.inflight.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
+    driver.inflight.turn_start_offset = Some(0);
+    driver.inflight.output_path = Some(path.display().to_string());
+    driver.inflight.last_offset = raw.len() as u64;
+    driver.inflight.turn_source = inflight::TurnSource::ExternalInput;
+    driver.inflight.external_turn_id = Some("external-7651".into());
+    driver.inflight.injected_prompt_message_id = Some(DRIVER_USER_MSG_ID);
+    driver.inflight.request_owner_user_id = synthetic;
+    inflight::save_inflight_state(&driver.inflight).unwrap();
+    let actor = Arc::new(CancelToken::from_persisted_turn_nonce(
+        driver.inflight.turn_nonce.clone(),
+    ));
+    assert!(
+        mailbox_try_start_turn(
+            &driver.shared,
+            channel,
+            actor.clone(),
+            UserId::new(synthetic),
+            MessageId::new(DRIVER_USER_MSG_ID)
+        )
+        .await
+    );
+    crate::services::discord::increment_global_active(&driver.shared, "unowned long synthetic");
+    let queued = crate::services::turn_orchestrator::Intervention {
+        author_id: UserId::new(3),
+        author_is_bot: false,
+        message_id: MessageId::new(DRIVER_USER_MSG_ID + 70),
+        queued_generation: crate::services::discord::runtime_store::process_generation(),
+        source_message_ids: vec![MessageId::new(DRIVER_USER_MSG_ID + 70)],
+        source_message_queued_generations: Vec::new(),
+        source_text_segments: Vec::new(),
+        text: "queued behind the unowned long answer".into(),
+        mode: crate::services::turn_orchestrator::InterventionMode::Soft,
+        created_at: std::time::Instant::now(),
+        reply_context: None,
+        has_reply_boundary: false,
+        merge_consecutive: false,
+        pending_uploads: Vec::new(),
+    };
+    let enqueued = crate::services::discord::mailbox_enqueue_intervention(
+        &driver.shared,
+        &ProviderKind::Claude,
+        channel,
+        queued,
+    )
+    .await;
+    assert!(enqueued.enqueued && enqueued.persistence_error.is_none());
+    let mut bridge = context(&driver);
+    bridge.is_external_input_tui_direct = true;
+    let (completed_tx, completed_rx) = tokio::sync::oneshot::channel();
+    bridge.completion_tx = Some(completed_tx);
+    let (tx, rx) = std::sync::mpsc::channel();
+    for message in producer(&path) {
+        tx.send(message).unwrap();
+    }
+    spawn_turn_bridge(driver.shared.clone(), actor.clone(), rx, bridge);
+    // The TUI-direct forwarder keeps its sender while it drains frames after Done.
+    let signal = tokio::time::timeout(Duration::from_secs(12), completed_rx)
+        .await
+        .expect("bridge completion")
+        .expect("signal");
+    drop(tx);
+    let events: Vec<_> = STREAM_TEST_EVENTS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(ch, _)| *ch == DRIVER_CHANNEL_ID)
+        .map(|(_, event)| event.clone())
+        .filter(|event| !event.starts_with("done-body="))
+        .collect();
+    // Legacy POST 0 and no fake receipt or offset advance.
+    assert!(
+        !driver
+            .published_bodies
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|text| text.contains("long answer")),
+        "unowned long body reached the legacy bridge post"
+    );
+    assert_eq!(driver.shared.committed_relay_offset(channel), 0);
+    assert_eq!(signal, BridgeCompletionSignal::Unresolved, "{events:?}");
+    let retained = inflight::load_inflight_state(&ProviderKind::Codex, DRIVER_CHANNEL_ID)
+        .expect("the unowned answer must remain recoverable");
+    assert_eq!(retained.full_response.trim(), body.trim());
+    assert!(!retained.terminal_delivery_committed);
+    assert_eq!(*driver.queued_dispatches.lock().unwrap(), Some(0));
+    let mailbox = mailbox_snapshot(&driver.shared, channel).await;
+    assert_eq!(mailbox.intervention_queue.len(), 1);
+}
+
+#[tokio::test]
+async fn i7651_tui_direct_unowned_long_preserves_answer_and_queue_pg() {
+    let name = concat!(
+        module_path!(),
+        "::i7651_tui_direct_unowned_long_preserves_answer_and_queue_pg"
+    );
+    if isolated(name, false) {
+        unowned_long_synthetic_case().await;
+    }
+}
