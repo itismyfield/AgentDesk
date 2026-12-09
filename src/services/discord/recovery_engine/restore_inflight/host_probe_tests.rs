@@ -319,3 +319,79 @@ async fn runtime_kind_skip_warns_and_notifies_once_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn restart_recovers_existing_turn_when_host_appears_on_recheck_pg() {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::session_host::test_support::{
+        InjectedLivenessGuard, InjectedPresenceGuard,
+    };
+    use crate::services::session_host::{HostLiveness, HostPresence, HostSessionRef};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _legacy_output = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = shared_on(&pool).await;
+    let channel = ChannelId::new(1_479_671_301_776_700_090);
+    let provider = ProviderKind::Codex;
+    shared.settings.write().await.provider = provider.clone();
+    let channel_name = "boot-host-recheck-cdx";
+    let name = provider.build_tmux_session_name(channel_name);
+    let session = HostSessionRef::tmux(&name);
+    let _presence =
+        InjectedPresenceGuard::sequence(session, [HostPresence::Missing, HostPresence::Present]);
+    let _pane = InjectedLivenessGuard::set(session, HostLiveness::Live);
+    let key = crate::services::discord::adk_session::build_namespaced_session_key(
+        &shared.token_hash,
+        &provider,
+        &name,
+    );
+    seed(&pool, &key, &name, channel.get(), Stored::Legacy).await;
+    let transcript = tempfile::NamedTempFile::new().unwrap();
+    let mut row = inflight::InflightTurnState::new(
+        provider.clone(),
+        channel.get(),
+        Some(channel_name.into()),
+        7,
+        channel.get() + 1,
+        channel.get() + 2,
+        "restore original turn".into(),
+        None,
+        Some(name),
+        Some(transcript.path().display().to_string()),
+        None,
+        0,
+    );
+    row.born_generation = 0;
+    row.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
+    row.session_key = Some(key.clone());
+    inflight::save_inflight_state_create_new(&row).unwrap();
+    let discord = o_cut_recorder::start(channel.get()).await;
+
+    restore_inflight_turns(&discord.http, &shared, &provider).await;
+
+    let watcher = shared.tmux_watchers.get(&channel).unwrap_or_else(|| {
+        panic!(
+            "reattach the original turn; notices: {:?}",
+            discord.contents()
+        )
+    });
+    assert_eq!(watcher.output_path, row.output_path.as_deref().unwrap());
+    drop(watcher);
+    let kept = inflight::load_inflight_state_read_only(&provider, channel.get())
+        .expect("the turn stays in flight");
+    assert_eq!(kept.user_msg_id, row.user_msg_id);
+    assert!(!kept.terminal_delivery_completed());
+    assert!(discord.contents().is_empty(), "no interruption notice");
+    let terminations: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM session_termination_events WHERE session_key = $1",
+    )
+    .bind(&key)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(terminations, 0, "no termination audit for a recovered turn");
+    pool.close().await;
+    db.drop().await;
+}

@@ -1,7 +1,7 @@
 //! Per-destination actor: owns one `agy acp` child and its session, fences replies by
 //! incarnation, and enforces the inactivity and cancel deadlines.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use super::Launch;
 use super::child::{self, Owned};
+use super::model::ModelOptions;
 use super::rpc::{self, Inbound, RpcError};
 use super::wire::{self, StopReason, Update};
 
@@ -29,6 +30,7 @@ pub(super) struct TurnRequest {
     pub turn: u64,
     pub launch: Launch,
     pub text: String,
+    pub model: Option<String>,
     pub system: Option<String>,
     /// The agy recording stores conversation ids as UUIDs; other ids fail before the prompt.
     pub uuid_session: bool,
@@ -44,7 +46,7 @@ pub(super) enum TurnEvent {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Failure {
-    /// Spawn, a held orphan sweep, or the handshake failed before any prompt was written.
+    /// Setup failed before any prompt was written.
     Start(String),
     Rpc(RpcError),
     Exited,
@@ -102,6 +104,10 @@ pub(super) fn spawn(record_dir: Option<PathBuf>, deadlines: Deadlines) -> Handle
 enum Step {
     Initialize,
     NewSession,
+    /// A model write for this turn; its reply is acted on only while the turn still owns it.
+    SetModel {
+        turn: u64,
+    },
     Prompt,
 }
 
@@ -110,6 +116,8 @@ struct Resident {
     next_id: u64,
     session: Option<String>,
     system_hash: Option<u64>,
+    executing: HashSet<String>,
+    model_options: ModelOptions,
 }
 
 struct Open {
@@ -208,7 +216,6 @@ impl Actor {
             Event::Eof { incarnation } | Event::Exited { incarnation }
                 if incarnation == self.live() =>
             {
-                self.pending.retain(|(owner, _), _| *owner != incarnation);
                 self.lost(Failure::Exited);
             }
             // Another incarnation's line or exit, or a stale turn's control.
@@ -244,7 +251,7 @@ impl Actor {
             .as_ref()
             .is_some_and(|resident| resident.session.is_some())
         {
-            return self.prompt();
+            return self.select_model();
         }
         self.stop_child();
         if let Some(record) = &self.record
@@ -267,6 +274,8 @@ impl Actor {
                     next_id,
                     session,
                     system_hash,
+                    executing: HashSet::new(),
+                    model_options: ModelOptions::default(),
                 });
                 self.request(Step::Initialize, "initialize", wire::initialize_params());
             }
@@ -305,8 +314,18 @@ impl Actor {
                 }
             }
             Inbound::Notification { method, params } if method == "session/update" => {
-                let session = self.resident.as_ref().and_then(|r| r.session.as_deref());
-                let update = session.and_then(|session| wire::parse_update(&params, session));
+                if let Some(resident) = &mut self.resident
+                    && resident
+                        .session
+                        .as_deref()
+                        .is_some_and(|id| params["sessionId"] == id)
+                    && params["update"]["sessionUpdate"] == "config_option_update"
+                {
+                    resident.model_options.update(&params["update"]);
+                }
+                let update = self.resident.as_mut().and_then(|r| {
+                    wire::parse_update(&params, r.session.as_deref()?, &mut r.executing)
+                });
                 match (&self.turn, update) {
                     (_, None | Some(Update::Other)) => {}
                     (Some(open), Some(update)) if open.prompts > 0 => {
@@ -322,7 +341,7 @@ impl Actor {
                     let cancelling = self.turn.as_ref().is_none_or(|o| o.cancelling.is_some());
                     rpc::response(&id, wire::permission_outcome(&params, cancelling))
                 } else {
-                    rpc::error_response(&id, -32601, "not supported by AgentDesk")
+                    rpc::error_response(&id, rpc::METHOD_NOT_FOUND, "not supported by AgentDesk")
                 };
                 self.write(&reply);
             }
@@ -361,13 +380,43 @@ impl Actor {
                 Ok(session) => {
                     if let Some(resident) = &mut self.resident {
                         resident.session = Some(session);
+                        resident.model_options.update(&result);
                     }
-                    self.prompt();
+                    self.select_model();
                 }
                 Err(error) => self.fail_start(error),
             },
-            (Step::Initialize | Step::NewSession, Err(error)) => {
-                self.fail_start(rpc::rpc_message(&error, "handshake"))
+            (step @ (Step::Initialize | Step::NewSession), Err(error)) => {
+                let method = match step {
+                    Step::Initialize => "initialize",
+                    _ => "session/new",
+                };
+                self.fail_start(rpc::rpc_message(&error, method))
+            }
+            (Step::SetModel { turn }, _) if !self.owns(turn) => {}
+            (Step::SetModel { .. }, Ok(result)) => {
+                let model = self
+                    .turn
+                    .as_ref()
+                    .and_then(|open| open.request.model.clone())
+                    .unwrap_or_default();
+                let Some(resident) = &mut self.resident else {
+                    return;
+                };
+                // The child's model is unknown after a reply that does not confirm it; a new
+                // child reports its options afresh instead of a cache that may be wrong.
+                if !resident.model_options.update(&result) {
+                    self.fail_start("agy acp model selection returned no configOptions".into());
+                } else if resident.model_options.applied(&model) {
+                    self.prompt();
+                } else {
+                    self.fail_start(format!(
+                        "agy acp model selection did not apply model '{model}'"
+                    ));
+                }
+            }
+            (Step::SetModel { .. }, Err(error)) => {
+                self.reject(rpc::rpc_message(&error, "model selection"))
             }
             (Step::Prompt, outcome) => {
                 let Some(open) = &mut self.turn else { return };
@@ -386,6 +435,32 @@ impl Actor {
     fn fail_start(&mut self, error: String) {
         self.stop_child();
         self.finish(Err(Failure::Start(error)));
+    }
+
+    /// A model refused before any write, or an error reply that left it unchanged, ends only
+    /// this turn; the resident session stays for the next one.
+    fn reject(&mut self, error: String) {
+        self.finish(Err(Failure::Start(error)));
+    }
+
+    fn select_model(&mut self) {
+        let (Some(open), Some(resident)) = (&self.turn, &self.resident) else {
+            return;
+        };
+        let Some(session) = resident.session.as_deref() else {
+            return;
+        };
+        match resident
+            .model_options
+            .selection(session, open.request.model.as_deref())
+        {
+            Ok(Some(params)) => {
+                let turn = open.request.turn;
+                self.request(Step::SetModel { turn }, "session/set_config_option", params)
+            }
+            Ok(None) => self.prompt(),
+            Err(error) => self.reject(error),
+        }
     }
 
     fn prompt(&mut self) {
@@ -429,15 +504,26 @@ impl Actor {
             Some(session) => {
                 self.write(&rpc::notification(
                     "session/cancel",
-                    serde_json::json!({ "sessionId": session }),
+                    wire::cancel_params(&session),
                 ));
             }
             // Nothing was prompted yet: the input is not written at all.
-            None => self.finish(Err(Failure::Cancelled)),
+            None => {
+                // An unacknowledged write could still change the model on this child.
+                if self
+                    .pending
+                    .values()
+                    .any(|step| matches!(step, Step::SetModel { .. }))
+                {
+                    self.stop_child();
+                }
+                self.finish(Err(Failure::Cancelled));
+            }
         }
     }
 
     fn stop_child(&mut self) {
+        self.pending.clear();
         if let Some(mut resident) = self.resident.take() {
             resident.child.terminate();
         }

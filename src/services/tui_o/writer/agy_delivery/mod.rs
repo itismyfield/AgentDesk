@@ -10,7 +10,9 @@ pub use plan::{DONE_FOOTER, Piece, Plan, hash};
 
 use crate::services::tui_o::ownership::OwnershipGate;
 pub use crate::services::tui_o::store::agy_delivery::TurnLease;
-use crate::services::tui_o::store::agy_delivery::{Attempt, Journal, Receipt, Stage, State};
+use crate::services::tui_o::store::agy_delivery::{
+    Attempt, HistoryFloor, Journal, Receipt, Stage, State,
+};
 use crate::services::tui_o::store::{ChannelStore, StoreError};
 
 const CONFIRM_PAGES_PER_ADVANCE: usize = 10;
@@ -56,6 +58,9 @@ pub trait Transport {
         channel: u64,
         before: Option<NonZeroU64>,
     ) -> impl Future<Output = Result<Vec<Evidence>, String>> + Send;
+    /// Discord can return an empty page when the bot lacks history permission.
+    fn check_history_access(&self, channel: u64)
+    -> impl Future<Output = Result<(), String>> + Send;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,17 +221,21 @@ impl<'a> Replay<'a> {
         let message = match self.journal.state().attempt {
             None => return self.commit(|state| state.attempt = Some(Attempt::Prepared)),
             Some(Attempt::Prepared) => {
+                let floor = if self.journal.state().receipts.is_empty() {
+                    match history_floor(port, channel).await {
+                        Ok(floor) => Some(floor),
+                        Err(reason) => return Ok(Progress::Held(reason)),
+                    }
+                } else {
+                    None
+                };
                 let gate = self.gate;
                 let epoch = self.epoch;
                 let post = guarded(
                     gate,
                     epoch,
                     async { port.post(channel, piece).await },
-                    || {
-                        Ok(self
-                            .journal
-                            .commit(|state| state.attempt = Some(Attempt::HandedOff))?)
-                    },
+                    || Ok(self.journal.commit(|state| state.hand_off(floor, bot))?),
                 );
                 let outcome = tokio::time::timeout(super::deliver::POST_TIMEOUT, post)
                     .await
@@ -242,10 +251,12 @@ impl<'a> Replay<'a> {
                     }
                 }
             }
-            Some(Attempt::HandedOff) => match self.confirm(port, piece, bot).await {
-                Ok(id) => id,
-                Err(reason) => return Ok(Progress::Held(reason)),
-            },
+            Some(Attempt::HandedOff | Attempt::HandedOffWithHistory { .. }) => {
+                match self.confirm(port, piece, bot).await {
+                    Ok(id) => id,
+                    Err(reason) => return Ok(Progress::Held(reason)),
+                }
+            }
         };
         let state = self.journal.state();
         if state
@@ -276,12 +287,26 @@ impl<'a> Replay<'a> {
         bot: NonZeroU64,
     ) -> Result<NonZeroU64, String> {
         let channel = self.plan.key.destination.get();
-        let after = self
-            .journal
-            .state()
-            .receipts
-            .last()
-            .map_or(self.plan.key.id.get(), |receipt| receipt.message.get());
+        let state = self.journal.state();
+        let (after, anchored) = match state.attempt {
+            Some(Attempt::HandedOffWithHistory { floor, bot: saved }) => {
+                if saved != bot {
+                    return Err("agy delivery bot differs from saved attempt".into());
+                }
+                let after = match floor {
+                    HistoryFloor::Empty => 0,
+                    HistoryFloor::After(id) => id.get(),
+                };
+                (after, true)
+            }
+            _ => (
+                state
+                    .receipts
+                    .last()
+                    .map_or(self.plan.key.id.get(), |receipt| receipt.message.get()),
+                false,
+            ),
+        };
         let search = &mut self.confirmation;
         if search.bot != Some(bot) {
             *search = Confirmation {
@@ -316,6 +341,9 @@ impl<'a> Replay<'a> {
             if page.len() < super::confirm::HISTORY_PAGE
                 || oldest.is_some_and(|id| id.get() <= after)
             {
+                if anchored && page.is_empty() && candidate.is_some() {
+                    super::confirm::bounded(port.check_history_access(channel)).await?;
+                }
                 *search = Confirmation::default();
                 return candidate.ok_or_else(|| "agy POST remains unconfirmed".into());
             }
@@ -351,6 +379,18 @@ impl<'a> Replay<'a> {
             .ok_or(Error::Authority)??;
         Ok(Progress::More)
     }
+}
+
+async fn history_floor(port: &impl Transport, channel: u64) -> Result<HistoryFloor, String> {
+    let page = super::confirm::bounded(port.history_before(channel, None)).await?;
+    if page.iter().any(|evidence| evidence.channel != channel) {
+        return Err("agy history differs from destination".into());
+    }
+    if let Some(latest) = page.iter().map(|evidence| evidence.id).max() {
+        return Ok(HistoryFloor::After(latest));
+    }
+    super::confirm::bounded(port.check_history_access(channel)).await?;
+    Ok(HistoryFloor::Empty)
 }
 
 async fn guarded<T>(

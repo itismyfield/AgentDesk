@@ -19,6 +19,7 @@ use poise::serenity_prelude as serenity;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
+pub(super) use super::picker_components::{ephemeral_reply, selected_string_value};
 use super::{Data, Error, check_auth};
 
 /// Host Macs offered by the picker; each name is also its SSH alias.
@@ -307,31 +308,6 @@ pub(super) fn is_sidecar_custom_id(custom_id: &str) -> bool {
     custom_id.starts_with("sidecar:")
 }
 
-fn selected_string_value(component: &serenity::ComponentInteraction) -> Option<String> {
-    match &component.data.kind {
-        serenity::ComponentInteractionDataKind::StringSelect { values } => values.first().cloned(),
-        _ => None,
-    }
-}
-
-async fn ephemeral_reply(
-    ctx: &serenity::Context,
-    component: &serenity::ComponentInteraction,
-    message: impl Into<String>,
-) -> Result<(), Error> {
-    component
-        .create_response(
-            ctx,
-            serenity::CreateInteractionResponse::Message(
-                serenity::CreateInteractionResponseMessage::new()
-                    .content(message)
-                    .ephemeral(true),
-            ),
-        )
-        .await?;
-    Ok(())
-}
-
 fn sidecar_remote_command(action: &str, device: &str) -> String {
     use crate::services::process::shell_escape;
     format!(
@@ -456,7 +432,7 @@ pub(super) async fn handle_sidecar_interaction(
 
     match action {
         "mac" => {
-            let Some(mac) = selected_string_value(component) else {
+            let Some(mac) = selected_string_value(&component.data.kind) else {
                 component
                     .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
                     .await?;
@@ -486,7 +462,7 @@ pub(super) async fn handle_sidecar_interaction(
             Ok(())
         }
         "device" => {
-            if let Some(value) = selected_string_value(component)
+            if let Some(value) = selected_string_value(&component.data.kind)
                 && let Some(mut state) = SIDECAR_PENDING.get_mut(&message_id)
             {
                 state.device = Some(value);

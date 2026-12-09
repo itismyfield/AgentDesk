@@ -163,6 +163,9 @@ fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool>
         // and the session markers. Require the reply itself across those markers.
         let closing = reply_close_metadata(&record);
         if !closing && !idle_metadata(&record) {
+            if !opens_turn(&record) {
+                note_unlisted(&record);
+            }
             return Some(false);
         }
         metadata = true;
@@ -447,6 +450,8 @@ pub(crate) fn idle_metadata(record: &Value) -> bool {
             | "pr-link"
             | "frame-link"
             | "repl-mode"
+            | "api-request-route"
+            | "data-flow-incomplete"
             | "data-flow-records"
             | "derived-from",
         ) => true,

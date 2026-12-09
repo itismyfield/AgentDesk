@@ -15,6 +15,9 @@ agy-acp/AgyAcpForceCancelFirst.cfg	AgyAcpSession	-	ForceEndsChild
 agy-acp/AgyAcpForceFirstOnly.cfg	AgyAcpSession	-	ForceEndsTurn
 agy-acp/AgyAcpForceNoWatchdog.cfg	AgyAcpSession	-	-
 agy-acp/AgyAcpLoadLeak.cfg	AgyAcpSession	AtMostOnePost	-
+agy-acp/AgyAcpModelNoFence.cfg	AgyAcpSession	ModelConfirmedBeforePrompt	-
+agy-acp/AgyAcpModelSelection.cfg	AgyAcpSession	-	-
+agy-acp/AgyAcpModelStaleWitness.cfg	AgyAcpSession	NoStaleModelReply	-
 agy-acp/AgyAcpMutants.cfg	AgyAcpSession	AtMostOnePost,NoDuplicateExecution,NoForeignResponse,NoPromptToClearedSession,NoReviveAfterClear	-
 agy-acp/AgyAcpNoFence.cfg	AgyAcpSession	NoForeignResponse	-
 agy-acp/AgyAcpNoWatchdog.cfg	AgyAcpSession	-	EveryInputSettles
@@ -365,6 +368,7 @@ herdr-durable-lock/HerdrDurableLockBefore.cfg	HerdrDurableLock	CurrentInodeAcces
 host-migration/HostMigration.cfg	HostMigration	NoDeadlock,RecordMatchesProcesses	-
 host-migration/HostMigrationClean.cfg	HostMigration	-	-
 host-migration/HostMigrationIdOnly.cfg	HostMigration	NoDeadlock	-
+host-migration/HostMigrationMirror.cfg	HostMigration	-	-
 hosted-cleanup/HostedCleanupAfter.cfg	HostedCleanup	-	-
 hosted-cleanup/HostedCleanupAfterGaps.cfg	HostedCleanup	AllAliasesRechecked,BulkLockWaitMarkerNotMissed,ExplicitActivePreserved,LegacyCurrentMarkerSafe	-
 hosted-cleanup/HostedCleanupBefore.cfg	HostedCleanup	-	-
@@ -851,6 +855,7 @@ input-single-path/HumanHoldBoundTargetRowPane.cfg	HumanHoldBound	-	-
 input-single-path/HumanHoldBoundTargetRunLive.cfg	HumanHoldBound	-	-
 input-single-path/HumanHoldBoundTargetRunning.cfg	HumanHoldBound	-	-
 input-single-path/I7651RestartAfter.cfg	I7651Restart	-	-
+input-single-path/I7651RestartBeforeD22.cfg	I7651Restart	NoProbeBodyReattach	-
 input-single-path/I7651RestartBlindRetry.cfg	I7651Restart	ClosedNoticeWasDelivered,NoticeAtMostOnce	-
 input-single-path/I7651RestartDecisive.cfg	I7651Restart	-	-
 input-single-path/I7651RestartDeleteOnly.cfg	I7651Restart	ClosedNoticeWasDelivered	-
@@ -858,6 +863,8 @@ input-single-path/I7651RestartDropInput.cfg	I7651Restart	NoInputLoss	NextInputEv
 input-single-path/I7651RestartNoSweep.cfg	I7651Restart	-	NextInputEventuallyProcessed
 input-single-path/I7651RestartNotFoundRetry.cfg	I7651Restart	ClosedNoticeWasDelivered,NoticeAtMostOnce	NoticesEventuallySettled
 input-single-path/I7651RestartUnknownForever.cfg	I7651Restart	-	NoticesEventuallyClosed
+input-single-path/I7651RestartW35After.cfg	I7651Restart	-	-
+input-single-path/I7651RestartW35Before.cfg	I7651Restart	-	-
 input-single-path/InputCancelSelection.cfg	InputCancelSelection	-	-
 input-single-path/InputCancelSelectionAmbiguous.cfg	InputCancelSelection	NoAmbiguousExecution,NoAmbiguousOffer	-
 input-single-path/InputCancelSelectionLegacyGuarded.cfg	InputCancelSelection	LegacyFrontRemoved	-
@@ -1711,6 +1718,7 @@ routine-run/RoutineRunCancelAfterKey.cfg	RoutineRun	NoLateDispatch	-
 routine-run/RoutineRunChannel.cfg	RoutineRun	-	-
 routine-run/RoutineRunChannelPrejudge.cfg	RoutineRun	-	-
 routine-run/RoutineRunChannelTeardown.cfg	RoutineRun	SharedSessionPreserved	-
+routine-run/RoutineRunCheckWindow.cfg	RoutineRun	-	-
 routine-run/RoutineRunConsumedAsAgent.cfg	RoutineRun	SuccessfulAgentExactlyOne	-
 routine-run/RoutineRunDropHeld.cfg	RoutineRun	NoSilentLoss	-
 routine-run/RoutineRunHeadless.cfg	RoutineRun	-	-
@@ -1755,6 +1763,8 @@ session-activity/ActivityPhysicalRace.cfg	SessionActivity	NoEscUnlessGenerationO
 session-activity/ActivityPhysicalRaceCurrent.cfg	SessionActivity	NoEscUnlessGenerationOrForegroundTool	-
 session-activity/ActivityProposed.cfg	SessionActivity	-	-
 session-activity/ActivityRestart.cfg	SessionActivity	-	-
+session-activity/ActivityRowlessRepairAfter.cfg	SessionActivity	-	-
+session-activity/ActivityRowlessRepairBefore.cfg	SessionActivity	NoRowlessPaneApproval	EventuallyDeferRowlessRepair
 session-activity/ActivityStopWitness.cfg	SessionActivity	NeverEscape	-
 session-activity/ActivitySubmitted.cfg	SessionActivity	-	-
 session-activity/ActivityToolPair.cfg	SessionActivity	-	-
@@ -2426,6 +2436,9 @@ tui-o-writer/WriterAgyEarlyPurge.cfg	WriterAdoption	AgyNoSilentLoss	-
 tui-o-writer/WriterAgyFailed.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyHeadless.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyHistoryConfirm.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAgyHistoryFloor.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAgyHistoryFloorNoAnchor.cfg	WriterAdoption	AgyFirstPostHasHistory	-
+tui-o-writer/WriterAgyHistoryFloorRepost.cfg	WriterAdoption	AgyNoRepostWhenUnconfirmed	-
 tui-o-writer/WriterAgyHttpDuplicate.cfg	WriterAdoption	AgyHttpOnce	-
 tui-o-writer/WriterAgyHttpMissing.cfg	WriterAdoption	-	AgyHttpDisposition
 tui-o-writer/WriterAgyHttpOff.cfg	WriterAdoption	-	-

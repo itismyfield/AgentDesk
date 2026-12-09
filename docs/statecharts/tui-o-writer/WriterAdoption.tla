@@ -127,11 +127,12 @@ ReEval == /\ Booted /\ turn = "held" /\ Answer # "held" /\ Judge("held")
           /\ UNCHANGED <<store, oStart, otherCustody, op, dispatchSettled, attempts,
                           restarts, recovered, rejected, commitWithOther, hturn, hp>>
 
-\* Restart recovery of a held row, once per boot (completion_delivery.rs:117-151).
+\* Restart recovery of a held row, once per boot (completion_delivery.rs:117-151), and W33
+\* (health/recovery.rs:460): Legacy never re-sends a typed TUI row (#7651 D20).
 Counts == Fix = "main" \/ Mut = "countWaiting"
 RecoveryBody ==
     /\ Booted /\ turn = "held" /\ restarts >= 1 /\ ~recovered /\ recovered' = TRUE
-    /\ IF Answer # "held"
+    /\ IF Answer = "owned"
        THEN /\ Judge("held") /\ UNCHANGED attempts
        ELSE IF Counts
             THEN /\ attempts' = attempts + 1
@@ -248,6 +249,34 @@ HeldTurnAnswered == [](turn = "held" /\ Adoptable => <>(op = 1 \/ rejected))
 AdoptionSettles == [](adopt = "Deferred" /\ Adoptable /\ turn # "none"
                       => <>(adopt = "Committed" \/ rejected))
 RowEventuallySettled == [](op = 1 => <>rowCleared)
+
+\* D04: the long, full-body watcher fallback after a missing sink acknowledgement.
+\* The old controller and direct sends have the same delivery effect here.
+WatcherLongCapture ==
+    /\ turn = "running" /\ turn' = "held"
+    /\ UNCHANGED <<sel, site, root, exec, bound, store, adopt, oStart, waitMark,
+                   otherCustody, lp, op, rowCleared, dispatchSettled, attempts,
+                   restarts, recovered, rejected, commitWithOther, hturn, hp>>
+
+WatcherLongBodyBefore ==
+    /\ Mut = "watcherLongBefore" /\ turn = "held" /\ Answer = "legacy" /\ ~Evidence
+    /\ Judge("held")
+    /\ Fixed
+    /\ UNCHANGED <<store, oStart, otherCustody, op, dispatchSettled, attempts,
+                   restarts, recovered, rejected, commitWithOther, hturn, hp>>
+
+WatcherLongProvedEnd ==
+    /\ turn = "held" /\ op = 1
+    /\ rowCleared' = TRUE /\ turn' = "done"
+    /\ UNCHANGED <<sel, site, root, exec, bound, store, adopt, oStart, waitMark,
+                   otherCustody, lp, op, dispatchSettled, attempts, restarts,
+                   recovered, rejected, commitWithOther, hturn, hp>>
+
+\* With the cut in effect, an unproved fallback stutters. The existing O path can settle.
+WatcherLongNext ==
+    /\ (Input \/ WatcherLongCapture \/ WatcherLongBodyBefore \/ OPost \/ WatcherLongProvedEnd \/ Rest)
+    /\ UNCHANGED <<lateVars, agy>>
+WatcherLongSpec == Init /\ [][WatcherLongNext]_<<vars, lateVars, agy>>
 
 \* Cold-launch domain: codex-late-launch.report.md entry census. Native records and Discord
 \* sends are distinct. lateBuffered changes prefix acceptance, not the argv/input protocol.
@@ -444,16 +473,19 @@ LateClaudeEligibleCommits ==
 \* Antigravity has a durable logical owner before a one-shot child can run.
 \* One unit has one or three ordered pieces; counts stand for remote effects,
 \* not POST attempts. Store/authority interruptions preserve durable debt.
-AgyPages == IF Fix \in {"short", "history"} THEN 1 ELSE 3
+AgyPagedHistory == Fix = "history"
+AgyPages == IF Fix = "short" \/ AgyPagedHistory THEN 1 ELSE 3
 AgyTurnLimit == IF Fix = "two" THEN 2 ELSE 1
 AgyZero == [i \in 1..AgyPages |-> 0]
-AgyHistoryStart == [batch |-> 0, matches |-> 0, verdict |-> "pending"]
+AgyConfirmationStart == [batch |-> 0, matches |-> 0, verdict |-> "pending"]
 AgyHistoryCases == {"early", "late", "missing", "duplicate", "failed"}
 AgyHttpOn == Fix = "httpOn"
 AgyHttpFixture == Fix \in {"httpOn", "httpOff"}
 AgyHttpOrigin == agy.ingress = "authenticatedHttp"
 AgyHttpCustody == AgyHttpOn /\ AgyHttpOrigin /\ agy.http.valid /\ agy.http.writer
 AgyOPath == agy.ingress = "discordForeground" \/ AgyHttpCustody
+AgyHistoryFloor == Fix = "historyFloor" \/ AgyPagedHistory
+AgyUnconfirmed == {"overflow", "unreadable", "missing", "conflict", "mismatch"}
 AgyTurn(id, phase) ==
     [id |-> id, phase |-> phase, oldDebt |-> phase = "waiting" /\ Fix # "short",
      ingress |-> "discordForeground", accepted |-> FALSE,
@@ -462,7 +494,9 @@ AgyTurn(id, phase) ==
      remote |-> AgyZero, offset |-> 0, frontier |-> 0, ends |-> 0, effects |-> 0, answers |-> 0,
      applied |-> 0, releases |-> 0, claims |-> 0, kicked |-> FALSE, receiptRejected |-> FALSE,
      authority |-> TRUE, interrupted |-> FALSE, reconcile |-> FALSE,
-     history |-> AgyHistoryStart, historyCase |-> "late",
+     history |-> [source |-> "legacy", floor |-> "unset", bot |-> 0,
+                  verdict |-> "unread", posts |-> 0, postsAtRestore |-> 0],
+     confirmation |-> AgyConfirmationStart, historyCase |-> "late",
      rejected |-> FALSE, retried |-> FALSE,
      legacy |-> 0, alarm |-> FALSE, stale |-> FALSE,
      http |-> [valid |-> FALSE, key |-> 0, busy |-> FALSE, writer |-> FALSE,
@@ -477,9 +511,13 @@ AgyInit == /\ LegacyIdle /\ QuietLate
               ELSE IF Fix = "headless"
               THEN \E ingress \in {"routine", "authenticatedHttp"} :
                   agy = [AgyTurn(1, "ready") EXCEPT !.ingress = ingress]
-              ELSE IF Fix = "history"
+              ELSE IF AgyPagedHistory
               THEN \E evidence \in AgyHistoryCases :
-                  agy = [AgyTurn(1, "waiting") EXCEPT !.historyCase = evidence]
+                  agy = [AgyTurn(1, "waiting") EXCEPT !.history.source = "busy",
+                                                     !.historyCase = evidence]
+              ELSE IF AgyHistoryFloor
+              THEN \E source \in {"busy", "empty", "unreadable"} :
+                  agy = [AgyTurn(1, "waiting") EXCEPT !.history.source = source]
               ELSE agy = AgyTurn(1, "waiting")
 
 AgyLegacyReceipt ==
@@ -569,44 +607,59 @@ AgyPrepare ==
     /\ agy.phase = "delivery" /\ agy.terminal = "done" /\ agy.authority /\ ~agy.discarded
     /\ ~agy.prepared /\ agy.offset < AgyPages
     /\ agy' = [agy EXCEPT !.prepared = TRUE]
+AgyHandOff ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ AgyHistoryFloor /\ agy.phase = "delivery" /\ agy.prepared /\ agy.authority /\ agy.offset = 0
+    /\ agy.history.floor = "unset" /\ agy.history.source # "unreadable"
+    /\ agy' = [agy EXCEPT
+        !.history.floor = IF agy.history.source = "empty" THEN "empty" ELSE "latest",
+        !.history.bot = 1]
 AgyPost ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ agy.phase = "delivery" /\ agy.prepared /\ agy.authority /\ agy.offset < AgyPages
     /\ ~agy.reconcile
     /\ agy.remote[agy.offset + 1] = 0
-    /\ agy' = [agy EXCEPT !.remote[agy.offset + 1] = 1]
+    /\ (AgyHistoryFloor /\ agy.offset = 0) =>
+        (agy.history.floor # "unset" \/ Mut = "postWithoutHistory")
+    /\ agy' = [agy EXCEPT !.remote[agy.offset + 1] = 1,
+        !.history.posts = IF agy.offset = 0 THEN @ + 1 ELSE @]
 AgyPostedPiece ==
     /\ agy.phase = "delivery" /\ agy.prepared /\ agy.authority /\ agy.offset < AgyPages
     /\ agy.remote[agy.offset + 1] > 0
 AgyUnknownResponse ==
     /\ UNCHANGED <<vars, lateVars>>
-    /\ AgyPostedPiece /\ ~agy.reconcile
+    /\ AgyPagedHistory /\ AgyPostedPiece /\ ~agy.reconcile
     /\ agy' = [agy EXCEPT !.reconcile = TRUE]
-AgySearching == AgyPostedPiece /\ agy.reconcile /\ agy.history.verdict = "pending"
+AgySearching == AgyPagedHistory /\ AgyPostedPiece /\ agy.reconcile
+                /\ agy.confirmation.verdict = "pending"
 \* Two batches stand for up to ten pages each, with the lower bound in the second batch.
 AgyHistoryPage ==
     /\ UNCHANGED <<vars, lateVars>>
-    /\ AgySearching /\ agy.history.batch = 0
-    /\ agy' = [agy EXCEPT !.history.batch = 1,
-                           !.history.matches = IF agy.historyCase \in {"early", "duplicate", "failed"}
-                                               THEN 1 ELSE 0]
+    /\ AgySearching /\ agy.confirmation.batch = 0
+    /\ agy' = [agy EXCEPT !.confirmation.batch = 1,
+                           !.confirmation.matches = IF agy.historyCase \in {"early", "duplicate", "failed"}
+                                                     THEN 1 ELSE 0]
 AgyHistoryBoundary ==
     /\ UNCHANGED <<vars, lateVars>>
-    /\ AgySearching /\ agy.history.batch = 1 /\ agy.historyCase # "failed"
-    /\ LET matches == agy.history.matches + IF agy.historyCase \in {"late", "duplicate"} THEN 1 ELSE 0
-       IN agy' = [agy EXCEPT !.history.batch = 2, !.history.matches = matches,
-                              !.history.verdict = IF matches = 1 THEN "unique" ELSE "held"]
+    /\ AgySearching /\ agy.confirmation.batch = 1 /\ agy.historyCase # "failed"
+    /\ LET matches == agy.confirmation.matches + IF agy.historyCase \in {"late", "duplicate"} THEN 1 ELSE 0
+       IN agy' = [agy EXCEPT !.confirmation.batch = 2, !.confirmation.matches = matches,
+                              !.confirmation.verdict = IF matches = 1 THEN "unique" ELSE "held"]
 AgyHistoryReadFailed ==
     /\ UNCHANGED <<vars, lateVars>>
-    /\ AgySearching /\ agy.history.batch = 1 /\ agy.historyCase = "failed"
-    /\ agy' = [agy EXCEPT !.history.verdict = "held"]
+    /\ AgySearching /\ agy.confirmation.batch = 1 /\ agy.historyCase = "failed"
+    /\ agy' = [agy EXCEPT !.confirmation.verdict = "held"]
+AgySavedHistory == agy.history.floor \in {"latest", "empty"} /\ agy.history.bot = 1
 AgyCanReceipt ==
-    AgyPostedPiece /\ ((~agy.reconcile /\ Fix # "history") \/ agy.history.verdict = "unique")
+    /\ AgyPostedPiece
+    /\ IF AgyPagedHistory
+       THEN AgySavedHistory /\ agy.confirmation.verdict = "unique"
+       ELSE ~AgyHistoryFloor \/ ~agy.reconcile \/ agy.offset # 0 \/
+            (AgySavedHistory /\ agy.history.verdict = "exact")
 AgyReceipt ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ AgyCanReceipt
     /\ agy' = [agy EXCEPT !.prepared = FALSE, !.reconcile = FALSE, !.offset = @ + 1,
-                           !.history = AgyHistoryStart,
                            !.frontier = IF agy.offset < @ THEN @ ELSE agy.offset + 1]
 AgyRejectReceipt ==
     /\ UNCHANGED <<vars, lateVars>>
@@ -625,11 +678,20 @@ AgyLoseAuthority ==
     /\ Mut = "abandon" => agy.terminal = "done"
     /\ agy.authority /\ ~agy.interrupted
     /\ agy' = [agy EXCEPT !.authority = FALSE, !.interrupted = TRUE,
-                           !.reconcile = IF agy.prepared THEN agy.remote[agy.offset + 1] > 0 ELSE FALSE]
+         !.reconcile = agy.prepared /\ (agy.remote[agy.offset + 1] > 0 \/
+             (AgyHistoryFloor /\ agy.offset = 0 /\ agy.history.floor # "unset"))]
 AgyRestore ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ ~agy.authority /\ Mut # "abandon"
-    /\ agy' = [agy EXCEPT !.authority = TRUE, !.history = AgyHistoryStart]
+    /\ LET first == ~AgyPagedHistory /\ agy.reconcile /\ agy.offset = 0 /\ agy.history.verdict = "unread"
+           verdicts == IF AgyHistoryFloor /\ first
+                       THEN IF agy.remote[1] = 0 THEN {"missing"} ELSE AgyUnconfirmed \cup {"exact"}
+                       ELSE {"exact"}
+       IN \E verdict \in verdicts :
+           agy' = [agy EXCEPT !.authority = TRUE,
+                               !.confirmation = IF agy.offset = 0 THEN AgyConfirmationStart ELSE @,
+                               !.history.verdict = IF first THEN verdict ELSE @,
+                               !.history.postsAtRestore = IF first THEN agy.history.posts ELSE @]
 AgyRejectFinish ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ (AgyCanFinish \/ agy.phase = "finishing") /\ agy.authority /\ ~agy.rejected
@@ -677,7 +739,8 @@ AgyBlindRepost ==
     /\ Mut = "repost" /\ agy.phase = "delivery" /\ agy.prepared
     /\ agy.reconcile /\ agy.authority /\ agy.offset < AgyPages
     /\ agy.remote[agy.offset + 1] = 1
-    /\ agy' = [agy EXCEPT !.remote[agy.offset + 1] = 2]
+    /\ agy' = [agy EXCEPT !.remote[agy.offset + 1] = 2,
+                          !.history.posts = IF agy.offset = 0 THEN @ + 1 ELSE @]
 AgyRepeatDone ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ agy.terminal = "done" /\ agy.spool /\ ~agy.retried /\ agy.offset >= 2
@@ -697,7 +760,7 @@ AgyRest == UNCHANGED <<agy, vars, lateVars>>
 AgyNext ==
        \/ AgyLegacyReceipt \/ AgyAdopt \/ AgyReserve \/ AgySpawn \/ AgyAppendDelta
        \/ AgyObserveSuccess \/ AgyAppendDone \/ AgyObserveFailure \/ AgyChildFailed \/ AgyDiscard
-       \/ AgyReadSeal \/ AgyPrepare \/ AgyPost \/ AgyReceipt \/ AgyRejectReceipt
+       \/ AgyReadSeal \/ AgyPrepare \/ AgyHandOff \/ AgyPost \/ AgyReceipt \/ AgyRejectReceipt
        \/ AgyUnknownResponse \/ AgyHistoryPage \/ AgyHistoryBoundary \/ AgyHistoryReadFailed
        \/ AgyNotifyFailure \/ AgyLoseAuthority \/ AgyRestore \/ AgyRejectFinish \/ AgyFinish
        \/ AgyApplyEnd \/ AgyAckEnd
@@ -708,7 +771,7 @@ AgySpec == AgyInit /\ [][AgyNext]_agy
     /\ WF_agy(AgyLegacyReceipt) /\ WF_agy(AgyAdopt) /\ WF_agy(AgyReserve) /\ WF_agy(AgySpawn)
     /\ WF_agy(AgyAppendDelta) /\ WF_agy(AgyObserveSuccess \/ AgyObserveFailure)
     /\ WF_agy(AgyAppendDone) /\ WF_agy(AgyReadSeal)
-    /\ WF_agy(AgyPrepare) /\ WF_agy(AgyPost) /\ WF_agy(AgyReceipt) /\ WF_agy(AgyRestore)
+    /\ WF_agy(AgyPrepare) /\ WF_agy(AgyHandOff) /\ WF_agy(AgyPost) /\ WF_agy(AgyReceipt) /\ WF_agy(AgyRestore)
     /\ WF_agy(AgyUnknownResponse) /\ WF_agy(AgyHistoryPage)
     /\ WF_agy(AgyHistoryBoundary \/ AgyHistoryReadFailed)
     /\ WF_agy(AgyFinish) /\ WF_agy(AgyApplyEnd) /\ WF_agy(AgyAckEnd)
@@ -728,12 +791,22 @@ AgyNoDuplicate ==
     AgyOPath => /\ agy.legacy = 0
                 /\ \A i \in 1..AgyPages : agy.remote[i] <= 1
 AgyHistoryReceiptIsUnique ==
-    /\ agy.history.verdict = "unique" => agy.history.batch = 2 /\ agy.history.matches = 1
+    /\ agy.confirmation.verdict = "unique" => agy.confirmation.batch = 2 /\ agy.confirmation.matches = 1
+    /\ agy.offset > 0 => agy.confirmation.verdict = "unique"
     /\ (agy.historyCase \notin {"early", "late"}) => agy.offset = 0
 AgyHistoryAdvances ==
     \A i \in 0..(AgyPages - 1) :
         (agy.remote[i + 1] = 1 /\ agy.offset = i /\ agy.historyCase \in {"early", "late"})
         ~> (agy.offset > i)
+AgyFirstPostHasHistory ==
+    /\ agy.history.source = "unreadable" => agy.history.posts = 0
+    /\ agy.history.posts > 0 => agy.history.bot = 1 /\
+           agy.history.floor = (IF agy.history.source = "empty" THEN "empty" ELSE "latest")
+AgyNoRepostWhenUnconfirmed ==
+    agy.history.verdict \in AgyUnconfirmed =>
+        agy.history.posts = agy.history.postsAtRestore /\ agy.offset = 0
+AgyFirstReceiptRecovers ==
+    (agy.reconcile /\ agy.offset = 0 /\ agy.history.verdict = "exact") ~> (agy.offset > 0)
 AgyNoSilentLoss ==
     /\ agy.accepted => agy.spool \/ agy.phase = "ended"
     /\ (AgyOPath /\ agy.phase # "waiting") => ~agy.oldDebt

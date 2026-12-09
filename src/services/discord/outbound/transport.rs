@@ -13,12 +13,28 @@ use serenity::{ChannelId, MessageId};
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
+use crate::domain::conversation::ConversationId;
 use crate::domain::outbound::intent::OutboundIntent;
 use crate::domain::outbound::port::{
     DiscordOutboundClient, DispatchMessagePostError, DispatchMessagePostErrorKind, OutboundDelivery,
 };
 use crate::domain::outbound::result::DeliveryResult;
 use crate::services::discord::SharedData;
+use crate::services::discord::id_bridge::discord_channel_from_conversation;
+
+pub(in crate::services::discord) fn parse_channel_id(
+    raw: &str,
+) -> Result<ChannelId, DispatchMessagePostError> {
+    let key = raw.parse::<u64>().map_err(|error| {
+        DispatchMessagePostError::new(
+            DispatchMessagePostErrorKind::Other,
+            format!("invalid Discord channel id {raw}: {error}"),
+        )
+    })?;
+    discord_channel_from_conversation(ConversationId::new(key)).map_err(|error| {
+        DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error.to_string())
+    })
+}
 
 pub async fn post_serenity_message_with_nonce(
     http: &Arc<serenity::Http>,

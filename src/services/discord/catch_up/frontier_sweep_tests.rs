@@ -46,6 +46,7 @@ type EnqueueRecord = (u64, bool, Option<EnqueueRefusalReason>);
 
 struct StrictApi {
     unowned: bool,
+    binding_http: Option<Arc<serenity::Http>>,
     fetch_failure: Option<(bool, String)>,
     before_recent: Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
     shared: Arc<SharedData>,
@@ -60,6 +61,7 @@ impl StrictApi {
     fn new(shared: &Arc<SharedData>) -> Self {
         Self {
             unowned: false,
+            binding_http: None,
             fetch_failure: None,
             before_recent: Mutex::new(None),
             shared: Arc::clone(shared),
@@ -108,8 +110,13 @@ impl CatchUpDiscordApi for StrictApi {
 
     async fn resolve_runtime_channel_binding_status(
         &self,
-        _channel_id: ChannelId,
+        provider: &ProviderKind,
+        channel_id: ChannelId,
     ) -> RuntimeChannelBindingStatus {
+        if let Some(http) = &self.binding_http {
+            return discord::resolve_runtime_channel_binding_status(http, provider, channel_id)
+                .await;
+        }
         if self.unowned {
             RuntimeChannelBindingStatus::Unowned
         } else {
@@ -642,6 +649,7 @@ pub(super) mod exhausted_recovery_tests {
 
         async fn resolve_runtime_channel_binding_status(
             &self,
+            provider: &ProviderKind,
             channel_id: ChannelId,
         ) -> RuntimeChannelBindingStatus {
             if self
@@ -651,7 +659,7 @@ pub(super) mod exhausted_recovery_tests {
                 return RuntimeChannelBindingStatus::Unknown;
             }
             self.strict
-                .resolve_runtime_channel_binding_status(channel_id)
+                .resolve_runtime_channel_binding_status(provider, channel_id)
                 .await
         }
 

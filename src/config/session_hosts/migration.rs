@@ -250,15 +250,26 @@ fn blocks(row: &MigrationRow, old: &BootSessionHosts, new: &BootSessionHosts) ->
                 let bound = record.state == HostedState::Bound;
                 return !(kept && local && claude && bound && old.local_node == new.local_node);
             };
+            if old.local_node != new.local_node || !locator_matches(endpoint) {
+                return true;
+            }
+            // A mirror can first approve a mapping for an execution already bound elsewhere.
+            let remote = new
+                .local_node()
+                .is_some_and(|node| node != location.execution_node);
+            if remote
+                && record.state == HostedState::Bound
+                && !old.channels.contains_key(&row.channel)
+            {
+                return false;
+            }
             let source = |boot: &BootSessionHosts| {
                 boot.channels
                     .get(&row.channel)
                     .and_then(|ep| boot.config.herdr.endpoints.get(&ep.key))
                     .map(|ep| (ep.mode, ep.herdr_home.clone()))
             };
-            old.local_node != new.local_node
-                || !locator_matches(endpoint)
-                || source(old) != source(new)
+            source(old) != source(new)
         }
     }
 }

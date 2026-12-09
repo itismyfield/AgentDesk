@@ -17,7 +17,7 @@
 | PROPERTY `AgyAcceptedEnds` | 인수한 각 원본이 답, 명시적 실패 또는 사용자 폐기와 함께 결국 1회 종료되고 effect들이 적용된다. 후속 턴의 입장은 이전 턴의 종료를 증명한다. |
 | PROPERTY `AgySecondTurnEnds`, `AgyFailedEnds`, `AgyHeadlessKept` | 두 번째 입력도 종료, Done 없는 실패가 표시되고 종료, opt-out 루틴과 인증된 HTTP가 기존 답을 완료. |
 
-모델의 분할 길이는 1·3개다. `AgyReceipt` 두 번 뒤 `AgyRepeatDone`이 가능하고 세 번째 조각만 남는다. `AgyPost`와 receipt 사이에 권한이 사라질 수 있으며, 재시작한 writer는 Prepared를 유지한다. `AgyFinish`는 CAS, `AgyApplyEnd`의 세 단계는 footer 처리, inflight·lease 정리, 큐 알림을 뜻한다. `AgyRejectFinish`는 CAS 앞과 projection 사이에 한 번 실패할 수 있다. child 종료·실패 관측, authority 회복과 재시도, 검증 가능한 송신 결과, 열린 이전 Legacy receipt에 약한 공정성을 둔다. 정상 Long에서도 spawn 실패와 실행 중 child 소실, 그 전후의 권한 회복을 선택할 수 있다. Clear의 처분은 기존 생성 및 receipt 증거를 보존하고 Prepared를 조사 상태에 남긴다. 후속 입력은 TTL이나 스풀 삭제에 의존하지 않는다.
+모델의 분할 길이는 1·3개다. `AgyReceipt` 두 번 뒤 `AgyRepeatDone`이 가능하고 세 번째 조각만 남는다. `AgyPost`와 receipt 사이에 권한이 사라질 수 있으며, 재시작한 writer는 게시 시도 기록을 유지한다. `AgyFinish`는 CAS, `AgyApplyEnd`의 세 단계는 footer 처리, inflight·lease 정리, 큐 알림을 뜻한다. `AgyRejectFinish`는 CAS 앞과 projection 사이에 한 번 실패할 수 있다. child 종료·실패 관측, authority 회복과 재시도, 검증 가능한 송신 결과, 열린 이전 Legacy receipt에 약한 공정성을 둔다. 정상 Long에서도 spawn 실패와 실행 중 child 소실, 그 전후의 권한 회복을 선택할 수 있다. Clear의 처분은 기존 생성 및 receipt 증거를 보존하고 Prepared를 조사 상태에 남긴다. 후속 입력은 TTL이나 스풀 삭제에 의존하지 않는다.
 
 ## TLC 1.7.4 결과
 
@@ -47,7 +47,7 @@
 
 ## 조각 3에서 추가한 전이
 
-- `AgyRejectReceipt`는 외부 생성 뒤 영수증 저장을 거부한다. 새 owner는 Prepared를 보존해 이미 생성된 조각을 확인하고 연속 오프셋을 진전시킨다.
+- `AgyRejectReceipt`는 외부 생성 뒤 영수증 저장을 거부한다. 새 owner는 게시 시도 기록을 보존해 이미 생성된 조각을 확인하고 연속 오프셋을 진전시킨다.
 - `AgyApplyEnd`는 footer·해제·큐 알림을 적용하고, `AgyAckEnd`는 해당 단계의 완료를 저장한다. 그 사이 종료 저장을 거부하거나 권한을 회수할 수 있다. 큐의 다음 durable claim은 앞선 lease 해제에 의존한다.
 - `WriterAgyDoubleRelease.cfg`는 해제 적용 뒤 저장 거부에서 복원하여 같은 lease 해제를 다시 적용하는 돌연변이다. `AgyEndOnce`가 반례를 검출한다.
 
@@ -80,38 +80,59 @@ cd docs/statecharts/tui-o-writer
 | `WriterAgyHttpDuplicate.cfg` | 예상 RED. 같은 원본의 후착 요청을 새 실행으로 세면 `AgyHttpOnce` 위반이다. |
 | `WriterAgyHttpMissing.cfg` | 예상 RED. 원본 없는 활성 요청에 거절 응답을 내지 않으면 `AgyHttpDisposition` 위반이다. |
 
-TLC 1.7.4에서 기존 및 신규 `WriterAdoption` cfg 44개가 기대와 일치했다. 바이트·SQL 일치, 운영 watcher의 현재 wire 형식 및 writer 세대 배선은 구현·활성화 증거로 별도 확인한다. [조각 1b 설계](../../design/i8274/slice-1b.md)
+HTTP iMessage 조각 당시 TLC 1.7.4에서 `WriterAdoption` 관련 cfg 44개가 기대와 일치했다. 바이트·SQL 일치, 운영 watcher의 현재 wire 형식 및 writer 세대 배선은 구현·활성화 증거로 별도 확인한다. [조각 1b 설계](../../design/i8274/slice-1b.md)
 
-## 게시 응답 유실 뒤 이력 확인
+## #8339 첫 ACP 출력 POST 확인
 
-`WriterAgyHistoryConfirm.cfg`는 한 조각의 확인 이력을 두 묶음으로 모델링한다. 두 번째 묶음에서만 하한을 확정한다. 이른 고유 일치, 늦은 고유 일치, 일치 없음, 서로 다른 두 일치, 후보를 찾은 뒤 읽기 실패를 탐색한다. `AgyNoDuplicate`와 `AgyHistoryReceiptIsUnique`는 두 번째 POST와 불확실한 영수증을 금지한다. `AgyHistoryAdvances`는 고유 일치가 있는 읽기 가능한 이력에서 영수증이 오프셋을 전진시키는지 검사한다. 지속되는 읽기 실패와 불일치는 보류로 추상화한다.
+`WriterAgyHistoryFloor.cfg`는 Discord 메시지가 이미 1,000건을 넘는 대상, 확인된 빈 이력, 이력 읽기 실패에서 시작한다. `AgyHandOff`가 최신 메시지 ID나 확인된 빈 이력과 bot ID를 저장하면 `AgyPost`가 첫 요청을 보낸다. 모델은 첫 영수증을 저장한 뒤에도 검증용 기준점 사본과 POST 횟수를 보관한다. 실제 저널은 영수증을 저장할 때 시도 기록을 지운다.
+
+| 전이 | 구현 좌표 |
+|---|---|
+| `AgyPrepare` | `deliver`가 시도를 `Prepared`로 저장한다. [mod.rs:221](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L221) |
+| `AgyHandOff`, `AgyPost` | Discord 이력 하한을 읽고, `guarded`가 POST의 첫 poll 전에 하한과 봇 ID를 시도와 함께 저장한다. [mod.rs:223](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L223), [mod.rs:396](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L396), [agy_delivery.rs:79](../../../src/services/tui_o/store/agy_delivery.rs#L79) |
+| `AgyReceipt` | `confirm`은 저장된 봇과 하한을 읽고 대상·작성자·상관 키·본문 해시가 일치하는 영수증을 찾는다. `deliver`는 영수증 추가와 시도 해제를 함께 기록한다. [mod.rs:283](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L283), [mod.rs:325](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L325), [mod.rs:271](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L271) |
+| `AgyRejectReceipt` | 저널 쓰기 실패 뒤 호출자가 재개한다. `receipt_write_rejection_recovers_the_exact_post`는 Discord 생성 직후 이 쓰기에 실패를 주입한다. [agy_delivery.rs:192](../../../src/services/tui_o/store/agy_delivery.rs#L192), [agy_delivery_tests.rs:238](../../../src/services/tui_o/writer/agy_delivery/agy_delivery_tests.rs#L238) |
+| `AgyLoseAuthority` | `advance`와 `guarded`가 현재 epoch를 검사한다. [mod.rs:151](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L151), [mod.rs:396](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L396) |
+| `AgyRestore` | `Replay::open`과 `Replay::recover`는 같은 저널에서 저장 형식과 턴의 소유권 키를 검증한 뒤 `HandedOff` 또는 `HandedOffWithHistory`를 확인한다. [mod.rs:101](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L101), [agy_delivery.rs:108](../../../src/services/tui_o/store/agy_delivery.rs#L108), [mod.rs:254](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L254) |
+
+| 진입점 | Discord 이력 기준점까지의 경로 |
+|---|---|
+| Discord 원본 요청 | `src/services/discord/router/intake_dispatch.rs:172`에서 사용자 메시지 ID를 인수한다. writer의 `Replay::advance`는 본문과 footer에 같은 게시 경로를 사용하고 Discord 어댑터는 실제 destination에서 이력을 읽고 게시한다. [mod.rs:151](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L151), [agy.rs:38](../../../src/services/discord/outbound/o_writer_io/agy.rs#L38), [agy.rs:63](../../../src/services/discord/outbound/o_writer_io/agy.rs#L63) |
+| 합성 요청과 대기 복원 | `src/services/discord/queue_io/input_owner/origin.rs:68`과 `:100`에서 합성 ID를 만들고, `src/services/imsg_reply/agy_input.rs:169`에서 대기 원본을 복원한다. 게시 계획은 전체 턴 키를 사용하고 Discord 조회는 키의 destination을 사용한다. [plan.rs:54](../../../src/services/tui_o/writer/agy_delivery/plan.rs#L54), [mod.rs:217](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L217) |
+
+Discord 원본과 합성 요청에서 게시 API까지의 운영 연결 및 부팅 시 저널 열거는 후속 S4 작업이다. 모델의 이력 결과는 저장한 경계 뒤 정확한 일치, 한도 초과, 읽기 실패, 일치 없음, 상관 충돌, 식별 정보 불일치로 축약했다. 기준점 저장 뒤 HTTP 호출 전에 권한을 잃는 경우도 확인 결과가 없으므로 보류한다. 기존 cfg에는 이전 영수증 가드를 적용하고 v1 저널 해석은 구현에 남겨 둔다.
+
+| cfg | 검증할 규칙 |
+|---|---|
+| `WriterAgyHistoryFloor.cfg` | `AgyNoDuplicate`, `AgyFirstPostHasHistory`, `AgyNoRepostWhenUnconfirmed`, `AgyFirstReceiptRecovers`가 유지된다. |
+| `WriterAgyHistoryFloorNoAnchor.cfg` | 기준점 저장 전 POST를 허용하면 `AgyFirstPostHasHistory`가 위반된다. |
+| `WriterAgyHistoryFloorRepost.cfg` | 불명 영수증에서 재POST하면 복원 직전에 기록한 POST 횟수가 증가해 `AgyNoRepostWhenUnconfirmed`가 위반된다. |
+| `WriterAgyPreview.cfg` | Done 전 게시는 기존 `AgyNoPrematureBody`를 위반한다. 해당 cfg의 종료 진행성 `AgyAcceptedEnds`는 유지된다. |
+
+위 재현 명령에서 `--config`를 바꾸면 각 구성을 검사할 수 있다. 개별 진행성 속성까지 기대값과 대조하려면 저장소의 `scripts/ci/statecharts_tlc.py`를 사용한다.
+
+이력 기준점 변경 당시에는 TLC 1.7.4로 `WriterAdoption`, `WriterAgy`, `WriterThreadPrep` 구성 49개를 확인했다. 모든 결과가 `expected.tsv`와 일치했다.
+
+## 게시 응답 유실 뒤 여러 묶음의 이력 확인
+
+`WriterAgyHistoryConfirm.cfg`는 첫 POST 전에 하한을 저장하고, 응답 유실 뒤 하한까지의 이력을 두 묶음으로 조회한다. 이른 고유 일치, 늦은 고유 일치, 일치 없음, 서로 다른 두 일치, 후보를 찾은 뒤 읽기 실패를 탐색한다. `AgyFirstPostHasHistory`, `AgyNoDuplicate`, `AgyHistoryReceiptIsUnique`가 하한 저장, 중복 방지, 영수증 확정 조건을 검사한다. `AgyHistoryAdvances`는 읽기 가능한 이력에서 고유 일치가 발견되면 오프셋이 전진하는지 검사한다. 모델은 영수증 확정에 사용한 조회 결과를 검증용으로 보존한다.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Prepared
-    Prepared --> HandedOff: POST를 인계하고 응답 유실
+    Prepared --> HandedOff: 이력 하한을 저장하고 POST를 인계한 뒤 응답 유실
     HandedOff --> LaterBatch: 후보와 다음 조회 위치 보존
     LaterBatch --> Settled: 하한까지 고유 ID 한 건 확인
     LaterBatch --> Held: 읽기 실패 또는 일치가 0건이나 복수
-    LaterBatch --> HandedOff: 저널을 다시 열어 최신 이력부터 확인
-    Held --> HandedOff: 저널을 다시 열어 확인
+    LaterBatch --> HandedOff: 저널 재열기 뒤 저장된 하한으로 다시 조회
+    Held --> HandedOff: 저널 재열기 뒤 다시 조회
 ```
 
-| 게시·복구 모델 전이 | 코드 좌표와 동작 |
+| 모델 전이 | 확인 경로 |
 |---|---|
-| `AgyReadSeal`, `AgyPrepare` | [plan.rs:54](../../../src/services/tui_o/writer/agy_delivery/plan.rs#L54)에서 조각 계획을 만들고 [mod.rs:217](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L217)에서 `Prepared`를 저장한다. |
-| `AgyPost`, `AgyUnknownResponse` | [mod.rs:218](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L218)에서 `HandedOff`를 저장하고 첫 POST를 진행한다. [mod.rs:233](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L233)에서 제한 시간 초과를 `Unknown`으로 처리하고 [mod.rs:240](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L240)에서 보류한다. |
-| `AgyHistoryPage` | [mod.rs:292](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L292)에서 호출당 최대 10쪽을 읽고 [mod.rs:322](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L322)에서 후보와 다음 `before`를 보존한다. |
-| `AgyHistoryBoundary` | [mod.rs:300](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L300)에서 대상·봇·상관 키·본문 해시를 확인하고 [mod.rs:315](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L315)에서 기존 하한 또는 마지막 페이지에 도달한 경우에만 고유 ID를 반환한다. 충돌과 일치 없음은 보류한다. |
-| `AgyHistoryReadFailed` | [mod.rs:293](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L293)의 읽기 실패 또는 잘못된 커서는 [mod.rs:245](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L245)에서 보류한다. 다음 호출은 마지막으로 성공한 위치를 사용한다. |
-| `AgyReceipt`, `AgyRejectReceipt` | [mod.rs:261](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L261)에서 본문 또는 footer 영수증을 커밋한다. 저장 실패가 나면 저널을 다시 연다. [agy_delivery.rs:159](../../../src/services/tui_o/store/agy_delivery.rs#L159) |
-| `AgyLoseAuthority`, `AgyRestore` | [mod.rs:152](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L152)와 [mod.rs:365](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L365)에서 소유권을 검사한다. 재열기는 [mod.rs:124](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L124)의 저널과 [mod.rs:134](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L134)의 빈 조회 상태에서 시작한다. |
-| `AgyFinish`, `AgyApplyEnd`, `AgyAckEnd` | [mod.rs:180](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L180)에서 footer 단계로 진입하고 [mod.rs:187](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L187)과 [mod.rs:328](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L328)에서 종료 효과를 적용하고 기록한다. |
+| `AgyUnknownResponse` | Discord `Uncertain` 또는 POST 제한 시간 초과가 `Unknown`으로 처리된다. 다음 `advance`가 저장된 시도의 확인을 시작한다. [agy.rs:56](../../../src/services/discord/outbound/o_writer_io/agy.rs#L56), [mod.rs:240](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L240), [mod.rs:254](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L254) |
+| `AgyHistoryPage` | `advance` 한 번에 최대 10쪽을 읽는다. 범위를 더 읽어야 하면 보류한 뒤 다음 `advance`에서 후보와 `before`를 이어 쓴다. [mod.rs:317](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L317), [mod.rs:350](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L350) |
+| `AgyHistoryBoundary` | 저장된 하한이나 마지막 쪽에 도달하면 고유 후보를 확정한다. 저장된 하한을 사용한 조회에서 마지막 쪽이 비어 있고 후보가 있으면 이력 접근 권한을 확인한다. [mod.rs:340](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L340) |
+| `AgyHistoryReadFailed`, `AgyRestore` | 읽기 실패나 잘못된 커서에서 보류하면 같은 `Replay`의 다음 호출은 마지막으로 성공한 위치를 사용한다. 저널을 다시 열면 저장된 하한을 유지하고 최신 이력부터 다시 조회한다. [mod.rs:318](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L318), [mod.rs:121](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L121) |
 
-| 진입점 | 최초 POST·응답 유실·재열기 경로 |
-|---|---|
-| 최초 POST | 본문과 footer 모두 `Replay::advance → deliver → guarded → Transport::post`를 사용한다. [mod.rs:172](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L172), [agy.rs:35](../../../src/services/discord/outbound/o_writer_io/agy.rs#L35) |
-| 응답 유실 | Discord의 `Uncertain` 또는 writer의 POST 제한 시간 초과가 `Unknown`이 된다. 다음 `advance`는 `HandedOff`의 `confirm → history_before`로 진입한다. [agy.rs:56](../../../src/services/discord/outbound/o_writer_io/agy.rs#L56), [mod.rs:233](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L233), [mod.rs:245](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L245), [agy.rs:60](../../../src/services/discord/outbound/o_writer_io/agy.rs#L60) |
-| 재열기 | lease를 가진 `Replay::open`과 저널에 의존하는 `Replay::recover`가 `open_journal`을 사용한다. 두 진입점은 `HandedOff`를 보존하고 최신 이력부터 조회한다. 현재 코드에는 운영 actor 호출자가 없으며 시험에서 이 진입점을 실행한다. [mod.rs:96](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L96), [mod.rs:107](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L107), [agy_delivery_tests.rs:260](../../../src/services/tui_o/writer/agy_delivery/agy_delivery_tests.rs#L260) |
-
-위 차트는 직접 POST 성공, 권한 회수, 종료 효과를 생략한다. TLC 재현은 위 검증 명령의 cfg를 `WriterAgyHistoryConfirm.cfg`로 바꾸고 `--view`를 생략한다.
+병합 뒤 TLC 1.7.4에서 `WriterAgyHistoryConfirm.cfg`, `WriterAgyHistoryFloor.cfg`, `WriterAgyLong.cfg`가 기대와 일치했다. `exact_receipt_survives_more_than_1000_later_messages`는 합성 요청의 첫 POST 뒤 메시지 1,001건이 추가돼도, 저널을 재개한 writer가 여러 조회 묶음에 걸쳐 원래 메시지의 영수증을 저장하고 POST가 한 번에 머무는지 검사한다. [agy_delivery_tests.rs:365](../../../src/services/tui_o/writer/agy_delivery/agy_delivery_tests.rs#L365)

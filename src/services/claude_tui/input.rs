@@ -10,11 +10,9 @@ use super::{
 
 #[cfg(unix)]
 pub mod compact;
-mod literal_chunks;
 mod preparation_hold;
 pub mod submission;
 mod user_receipt;
-use literal_chunks::split_literal_chunks;
 #[cfg(unix)]
 pub use preparation_hold::EffectPhase;
 pub use preparation_hold::PreparationHold;
@@ -32,6 +30,7 @@ pub(super) use draft_hold::{confirm_workspace_trust, dismiss_startup_dialog};
 mod timeout_draft_tests;
 
 use crate::services::provider::{CancelToken, cancel_requested};
+use crate::services::tui_input::literal_chunks::split_literal_chunks;
 
 const DEFAULT_LITERAL_CHUNK_CHARS: usize = 1800;
 const PROMPT_READY_CAPTURE_SCROLLBACK: i32 = -80;
@@ -107,10 +106,6 @@ impl PromptReadinessKind {
 
     fn is_followup(self) -> bool {
         matches!(self, Self::Followup | Self::ProvenWarmFollowup)
-    }
-
-    fn allows_stale_mcp_auth_warning(self) -> bool {
-        matches!(self, Self::ProvenWarmFollowup)
     }
 }
 
@@ -468,51 +463,29 @@ fn pane_looks_ready_for_prompt(pane: &str) -> bool {
 }
 
 pub(super) fn prompt_marker_confirms_prompt_ready(
-    readiness: PromptReadinessKind,
+    _readiness: PromptReadinessKind,
     snapshot: &PromptReadinessSnapshot,
 ) -> bool {
     snapshot.prompt_marker_detected
         && !snapshot.prompt_draft_detected
-        && snapshot_allows_prompt_readiness(readiness, snapshot)
+        && snapshot_allows_prompt_readiness(snapshot)
 }
 
-/// A live, captured pane whose marker passes the follow-up send's draft, busy and auth vetoes.
+/// A live, captured pane whose marker passes the follow-up send's draft and busy vetoes.
 pub fn final_prompt_ready(snapshot: &PromptReadinessSnapshot) -> bool {
     snapshot.tmux_pane_alive
         && snapshot.capture_available
         && prompt_marker_confirms_prompt_ready(PromptReadinessKind::Followup, snapshot)
 }
 
-/// #3889/#4528: an MCP-auth warning blocks readiness unless the caller proves
-/// this is hosted reuse after a recorded turn. A plain Followup intent can also
-/// target a genuine cold/auth-blocked pane, so it receives no exemption. Draft
-/// and live busy evidence still veto this shared renderer used by adjacent UI paths.
-fn snapshot_allows_prompt_readiness(
-    readiness: PromptReadinessKind,
-    snapshot: &PromptReadinessSnapshot,
-) -> bool {
-    if snapshot.prompt_draft_detected {
-        return false;
-    }
-    if crate::services::claude_tui::prompt_readiness::pane_has_foreground_busy_evidence(
-        &snapshot.pane_tail,
-        snapshot.capture_available,
-        None,
-    ) {
-        return false;
-    }
-    readiness.allows_stale_mcp_auth_warning() || !snapshot_indicates_mcp_auth_block(snapshot)
-}
-
-/// Whether the snapshot's captured pane shows the MCP-authentication-required
-/// cold-boot welcome banner (`⚠ N MCP server(s) need authentication · run
-/// /mcp`). Derived from `pane_tail`, which always includes the bottom chrome
-/// where the warning renders (just above the composer); a blind capture
-/// (`capture_available == false`) can claim nothing and reports `false`.
-fn snapshot_indicates_mcp_auth_block(snapshot: &PromptReadinessSnapshot) -> bool {
-    snapshot.capture_available
-        && crate::services::tmux_common::tmux_capture_indicates_claude_tui_mcp_auth_required(
+/// Draft and live busy evidence veto this shared renderer used by adjacent UI paths. An
+/// MCP auth banner is no veto; the submit's own receipt window settles a dropped prompt unconfirmed.
+fn snapshot_allows_prompt_readiness(snapshot: &PromptReadinessSnapshot) -> bool {
+    !snapshot.prompt_draft_detected
+        && !crate::services::claude_tui::prompt_readiness::pane_has_foreground_busy_evidence(
             &snapshot.pane_tail,
+            snapshot.capture_available,
+            None,
         )
 }
 
@@ -608,147 +581,74 @@ mod tests {
         ));
     }
 
-    // #3889: the MCP-authentication-required cold-boot welcome screen paints
-    // composer chrome that the legacy readiness predicate reads as ready, yet
-    // Claude Code drops every submission into it. The readiness gate must refuse
-    // such a snapshot as ready-to-submit (so we never false-submit and then
-    // blind-wait/retry), while a genuine empty composer still confirms ready.
+    // An MCP auth banner above an empty composer, at full or wrapped narrow width, no longer
+    // holds the first key; the same submit's receipt window settles a dropped prompt unconfirmed.
     #[test]
-    fn mcp_auth_cold_boot_welcome_is_not_ready_but_normal_composer_is() {
-        let mcp_auth_pane = "\
-╭─── Claude Code v2.1.195 ───────────────────────────╮
-│            Welcome back 오부장!                    │
-│   Opus 4.8 (1M context) · Claude Max               │
-╰────────────────────────────────────────────────────
-
- ⚠ 1 MCP server needs authentication · run /mcp
-
-────────────────────────────────────────────────────
-❯ [Pasted text #1 +59 lines]
-────────────────────────────────────────────────────
-  🤖 Opus(H) │ 0% │ MCP: 2 │ ⏵⏵ bypass permissions on";
-
-        // Marker/draft signals as the live snapshot would compute them on this
-        // pane (composer chrome ⇒ marker true, draft folded into idle chrome ⇒
-        // draft false): without the gate this is the exact false-ready that made
-        // the fresh turn submit into a dead screen.
-        let blocked = PromptReadinessSnapshot {
-            prompt_marker_detected: true,
-            prompt_draft_detected: false,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: mcp_auth_pane.to_string(),
-        };
-        assert!(snapshot_indicates_mcp_auth_block(&blocked));
-        assert!(
-            !prompt_marker_confirms_prompt_ready(PromptReadinessKind::FreshTurn, &blocked),
-            "MCP-auth cold-boot welcome screen must not be classified ready-to-submit"
+    fn mcp_banner_does_not_block_prompt_submission() {
+        use crate::services::tui_input::actor::gate::{PaneVerdict, judge_pane};
+        use crate::services::tui_o::shadow::ShadowProvider;
+        let rule = "─".repeat(52);
+        let wide = format!(
+            "╭─── Claude Code v2.1.195 ───╮\n╰────────────────────────────\n\n \
+             ⚠ 1 MCP server needs authentication · run /mcp\n\n{rule}\n❯\u{a0}\n{rule}\n  \
+             🤖 Opus(H) │ 0% │ MCP: 2 │ ⏵⏵ bypass permissions on"
         );
-
-        // A genuine, connected, empty composer is unaffected and still ready.
-        let ready = PromptReadinessSnapshot {
-            prompt_marker_detected: true,
-            prompt_draft_detected: false,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: "\
-────────────────────────────────────────────────────
-❯
-────────────────────────────────────────────────────
-  🤖 Opus(H) │ 0% │ MCP: 2 │ ⏵⏵ bypass permissions on"
-                .to_string(),
-        };
-        assert!(!snapshot_indicates_mcp_auth_block(&ready));
-        assert!(
-            prompt_marker_confirms_prompt_ready(PromptReadinessKind::FreshTurn, &ready),
-            "a normal empty composer must still confirm ready"
+        let narrow_rule = "─".repeat(30);
+        let narrow = format!(
+            " ⚠ 1 MCP server needs\n authentication · run /mcp\n\n{narrow_rule}\n❯\u{a0}\n\
+             {narrow_rule}\n  🤖 Opus(H) │ 0% │ MCP: 2\n  ⏵⏵ bypass permissions on\n  \
+             (shift+tab to cycle)"
         );
-
-        // A blind capture cannot assert the banner is present, so it must not be
-        // flagged as auth-blocked (the unavailable-capture path owns that case).
-        let blind = PromptReadinessSnapshot {
-            capture_available: false,
-            pane_tail: "<capture unavailable>".to_string(),
-            ..blocked.clone()
-        };
-        assert!(!snapshot_indicates_mcp_auth_block(&blind));
-    }
-
-    // #4528: Claude Code v2.1.209 can keep the MCP-auth warning visible after a
-    // successful turn. Only a caller with recorded-turn warm provenance may
-    // accept the idle composer; plain Followup remains a cold/auth-blocked pane.
-    // Positive busy chrome vetoes every kind.
-    #[test]
-    fn mcp_auth_warning_requires_warm_provenance_and_idle_pane() {
-        let idle_pane = "\
-╭─── Claude Code v2.1.209 ───────────────────────────╮
-│            Welcome back 오부장!                    │
-╰────────────────────────────────────────────────────
-
- ⚠ 1 MCP server needs authentication · run /mcp
-
-────────────────────────────────────────────────────
-❯
-────────────────────────────────────────────────────
-  🤖 Opus(H) │ 7% │ MCP: 2 │ ⏵⏵ bypass permissions on";
-        let idle = PromptReadinessSnapshot {
-            prompt_marker_detected: pane_looks_ready_for_prompt(idle_pane),
-            prompt_draft_detected:
-                crate::services::tmux_common::tmux_capture_indicates_claude_tui_prompt_draft(
-                    idle_pane,
-                ),
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: idle_pane.to_string(),
-        };
-
-        assert!(snapshot_indicates_mcp_auth_block(&idle));
-        assert!(
-            !prompt_marker_confirms_prompt_ready(PromptReadinessKind::Followup, &idle),
-            "Followup intent alone must not bypass a genuine cold auth block"
-        );
-        assert!(
-            prompt_marker_confirms_prompt_ready(PromptReadinessKind::ProvenWarmFollowup, &idle,),
-            "recorded-turn warm provenance may ignore a persistent warning"
-        );
-        assert!(
-            !prompt_marker_confirms_prompt_ready(PromptReadinessKind::FreshTurn, &idle),
-            "the same warning must keep the #3889 cold-boot FreshTurn guard"
-        );
-
-        let busy_pane = "\
- ⚠ 1 MCP server needs authentication · run /mcp
- ⏺ Running 1 shell command…
- · Actioning… (4m 7s · esc to interrupt)
-────────────────────────────────────────────────────
-❯
-────────────────────────────────────────────────────
-  🤖 Opus(H) │ 7% │ MCP: 2 │ ⏵⏵ bypass permissions on";
-        let busy = PromptReadinessSnapshot {
-            // Exercise the readiness boundary directly with the stale marker
-            // bit observed in the #4528 trace; the pane body must still veto it.
-            prompt_marker_detected: true,
-            prompt_draft_detected:
-                crate::services::tmux_common::tmux_capture_indicates_claude_tui_prompt_draft(
-                    busy_pane,
-                ),
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: busy_pane.to_string(),
-        };
-
-        assert!(snapshot_indicates_mcp_auth_block(&busy));
-        assert!(crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(busy_pane));
-        for readiness in [
-            PromptReadinessKind::FreshTurn,
-            PromptReadinessKind::Followup,
-            PromptReadinessKind::ProvenWarmFollowup,
-        ] {
-            assert!(
-                !prompt_marker_confirms_prompt_ready(readiness, &busy),
-                "positive generating chrome must veto readiness for {readiness:?}"
+        for (width, pane) in [("wide", &wide), ("narrow", &narrow)] {
+            let snapshot = prompt_readiness_snapshot_from_capture(Some(pane), true);
+            for readiness in [
+                PromptReadinessKind::FreshTurn,
+                PromptReadinessKind::Followup,
+                PromptReadinessKind::ProvenWarmFollowup,
+            ] {
+                assert!(
+                    prompt_marker_confirms_prompt_ready(readiness, &snapshot),
+                    "{width} banner must not hold {readiness:?}: {snapshot:?}"
+                );
+            }
+            assert_eq!(
+                judge_pane(ShadowProvider::Claude, pane),
+                PaneVerdict::Ready,
+                "{width} banner is chrome, not a modal"
             );
         }
+        // The submit's own receipt window settles it: unconfirmed until its frame is recorded.
+        use crate::services::claude_tui::busy_inject::{ReceiptError, await_receipt, frame};
+        let _runtime = crate::config::TestRuntimeRootGuard::new();
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("transcript.jsonl");
+        std::fs::write(&transcript, "").unwrap();
+        let nonce = "a8081b01";
+        let text = frame("discord", "8081", "ann", nonce, "question");
+        let session = format!("mcp-banner-{}", uuid::Uuid::new_v4());
+        crate::services::tui_input::human_frame::history::register(
+            ("claude", &session, nonce, "8081"),
+            &transcript,
+            0,
+            &text,
+        )
+        .unwrap();
+        let window = || std::time::Instant::now() + Duration::from_millis(50);
+        let poll = Duration::from_millis(10);
+        assert_eq!(
+            await_receipt((&transcript, 0, nonce, &text), window(), poll),
+            Err(ReceiptError::NotObserved)
+        );
+        let record = serde_json::json!({"type": "user", "message": {"content": text}});
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        std::io::Write::write_all(&mut file, format!("{record}\n").as_bytes()).unwrap();
+        assert_eq!(
+            await_receipt((&transcript, 0, nonce, &text), window(), poll),
+            Ok(())
+        );
     }
 
     #[test]
