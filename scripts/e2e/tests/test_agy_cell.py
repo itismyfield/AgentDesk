@@ -244,11 +244,33 @@ class DeployRequests(CellFixture):
         with self.assertRaises(InstanceError):
             instance.ensure(config, "HEAD", execute=execute)
 
-    def hook(self, agy_config):
+    def test_instance_env_prioritizes_its_python_and_keeps_an_environment_allowlist(self):
+        python_bin = Path("/usr/local/bin")
+        homebrew_bins = (Path("/opt/homebrew/bin"), Path("/opt/homebrew/opt/postgresql@17/bin"))
+        existing_dirs = (*homebrew_bins, python_bin)
+        debug_bin = self.root / "worktree/target/debug"
+        with (
+            mock.patch.object(sys, "executable", str(python_bin / "python3")),
+            mock.patch.object(Path, "is_dir", autospec=True, side_effect=existing_dirs.__contains__),
+            mock.patch.dict(os.environ, {"HOME": str(self.root), "PATH": "/caller/bin",
+                                         "GEMINI_API_KEY": "fixture-value", "UNRELATED": "fixture-value"}, clear=True),
+        ):
+            env = instance.instance_env({"worktree": self.root / "worktree"})
+        expected_path = os.pathsep.join(map(str, (debug_bin, python_bin, *homebrew_bins, "/usr/bin", "/bin")))
+        self.assertEqual(env, {"PATH": expected_path, "HOME": str(self.root), "LC_ALL": "C"})
+
+    def hook(self, agy_config, *, launchctl_print_rc=0):
         tools = self.root / "tools"
         tools.mkdir(exist_ok=True)
         (tools / "python3").write_text(f"#!/bin/sh\nexec {sys.executable} \"$@\"\n")
         (tools / "python3").chmod(0o755)
+        (tools / "launchctl").write_text(
+            "#!/bin/sh\n"
+            "printf '%s\\n' \"$*\" >> \"$HOME/launchctl.log\"\n"
+            f'[ "$1" = print ] && exit {launchctl_print_rc}\n'
+            "exit 0\n"
+        )
+        (tools / "launchctl").chmod(0o755)
         env = {"HOME": str(self.root), "PATH": f"{tools}:/usr/bin:/bin",
                "AGENTDESK_E2E_CONTINUOUS_CONFIG": str(self.root / "absent.json"),
                "AGENTDESK_E2E_AGY_CONFIG": str(agy_config)}
@@ -259,6 +281,10 @@ class DeployRequests(CellFixture):
         done = self.hook(self.config)
         self.assertEqual(done.returncode, 0)
         self.assertEqual(read_json(self.root / "state/inbox/deploy-s1.json", {})["deploy_sha"], HEAD)
+        launchctl_log = self.root / "launchctl.log"
+        service = f"gui/{os.geteuid()}/com.agentdesk.e2e-continuous-agy"
+        calls = [f"bootout {service}", f"print {service}"]
+        self.assertEqual(launchctl_log.read_text().splitlines(), calls)
         (self.root / "state/inbox/deploy-s1.json").unlink()
         self.save(False)
         done = self.hook(self.config)
@@ -266,6 +292,7 @@ class DeployRequests(CellFixture):
         self.assertFalse((self.root / "state/inbox/deploy-s1.json").exists())
         done = self.hook(self.root / "missing.json")
         self.assertEqual((done.returncode, done.stdout), (0, ""))
+        self.assertEqual(launchctl_log.read_text().splitlines(), calls)
 
 
 E66_KEYS = [f"E-66/{name}" for name in ("T1", "L", "T2", "scenario")]
@@ -557,12 +584,7 @@ class AgyRotation(CellFixture):
         return self.config
 
     def test_one_config_feeds_the_deploy_hook_queue_its_tick_job_and_the_tick(self):
-        tools = self.root / "tools"
-        tools.mkdir()
-        (tools / "launchctl").write_text(f"#!/bin/sh\necho \"$@\" >> {self.root}/launchctl.log\n"
-                                         "[ \"$1\" = print ] && exit 1\nexit 0\n")
-        (tools / "launchctl").chmod(0o755)
-        done = DeployRequests.hook(self, self.unified())
+        done = DeployRequests.hook(self, self.unified(), launchctl_print_rc=1)
         self.assertIn('"status": "SUBMITTED"', done.stdout)
         plist = (self.root / "Library/LaunchAgents/com.agentdesk.e2e-continuous-agy.plist").read_text()
         self.assertIn(f"<string>{self.config}</string>", plist)
