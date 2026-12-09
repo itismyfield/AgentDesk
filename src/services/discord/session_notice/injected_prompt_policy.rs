@@ -7,7 +7,7 @@
 //! parent, which re-imports this module from `session_notice`,
 //! so call sites are unchanged.
 
-use super::super::response_sanitizer::subagent_notification_card;
+use super::super::response_sanitizer::{starts_with_xmlish_tag, subagent_notification_card};
 use super::super::tui_task_card::strip_terminal_controls;
 use crate::utils::format::normalize_line_separators;
 
@@ -246,16 +246,6 @@ pub fn is_start_anchored_task_notification(prompt: &str) -> bool {
 /// tag mid-body remains a normal TUI-direct prompt.
 pub fn is_start_anchored_subagent_notification(prompt: &str) -> bool {
     subagent_notification_card::is_start_anchored_subagent_notification(prompt)
-}
-
-fn starts_with_xmlish_tag(text: &str, tag: &str) -> bool {
-    let Some(rest) = text.strip_prefix('<') else {
-        return false;
-    };
-    let Some(rest) = rest.strip_prefix(tag) else {
-        return false;
-    };
-    rest.starts_with('>') || rest.chars().next().is_some_and(char::is_whitespace)
 }
 
 fn normalized_start_anchored_injection(prompt: &str) -> String {
