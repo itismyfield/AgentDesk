@@ -2,8 +2,17 @@ use super::*;
 use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::response::IntoResponse;
 use axum::{Json, Router, routing::get};
+use std::future::{Future, poll_fn};
+use std::task::Poll;
+
+use crate::services::discord::shared_state::gateway_lease_diagnostics::LeaseResult;
 
 pub(super) async fn advance_lease_keepalive() {
+    // The lease interval is 15s.
+    advance_clock(Duration::from_secs(15)).await;
+}
+
+async fn advance_clock(by: Duration) {
     struct ResumeClock;
     impl Drop for ResumeClock {
         fn drop(&mut self) {
@@ -11,10 +20,72 @@ pub(super) async fn advance_lease_keepalive() {
         }
     }
 
-    // The lease interval is 15s. Resume before observing real PostgreSQL or gateway I/O.
+    // Resume before observing real PostgreSQL or gateway I/O.
     tokio::time::pause();
     let _resume = ResumeClock;
-    tokio::time::advance(Duration::from_secs(15)).await;
+    tokio::time::advance(by).await;
+}
+
+pub(super) async fn backup_after_handback_grace(fixture: &Fixture) -> Running {
+    let shared =
+        super::super::super::make_shared_data_for_tests_with_storage(Some(fixture.pool.clone()));
+    let diagnostics = &shared.restart.gateway_lease_diagnostics;
+    let mut breaker = fixture.breaker();
+    let grace = Duration::from_secs(fixture.config.cluster.gateway_yield_grace_secs);
+    let acquires = || {
+        diagnostics
+            .projection()
+            .results
+            .get(&LeaseResult::Acquired)
+            .copied()
+            .unwrap_or(0)
+    };
+    let started = tokio::time::Instant::now();
+    let acquired = {
+        let mut acquire = std::pin::pin!(fixture.acquire(&shared, &mut breaker));
+        let waiting = await_within(
+            poll_fn(|cx| {
+                assert!(
+                    acquire.as_mut().poll(cx).is_pending(),
+                    "backup must first yield"
+                );
+                let status = diagnostics.projection();
+                // The first holder snapshot completes in the same poll that parks at the grace timer.
+                if status.results.contains_key(&LeaseResult::Waiting)
+                    && status.snapshot_at.is_some()
+                {
+                    Poll::Ready(tokio::time::Instant::now())
+                } else {
+                    Poll::Pending
+                }
+            }),
+            WAIT_CAP,
+        )
+        .await;
+
+        // The grace deadline falls between these two observations plus the configured duration.
+        let before = started + grace - Duration::from_millis(100);
+        advance_clock(before.saturating_duration_since(tokio::time::Instant::now())).await;
+        assert!(
+            poll_fn(|cx| Poll::Ready(acquire.as_mut().poll(cx).is_pending())).await,
+            "backup must still be waiting before grace expires"
+        );
+        assert_eq!(acquires(), 0, "no reacquisition before grace expires");
+        assert!(
+            fixture.holder().await.is_none(),
+            "no PostgreSQL lease before grace expires"
+        );
+
+        let after = waiting + grace + Duration::from_millis(100);
+        advance_clock(after.saturating_duration_since(tokio::time::Instant::now())).await;
+        let GatewayLeaseOutcome::Proceed(Some(acquired)) = await_within(acquire, grace / 2).await
+        else {
+            panic!("backup acquires the lease after grace expires")
+        };
+        acquired
+    };
+    assert_eq!(acquires(), 1, "one reacquisition after grace expires");
+    Running::start(shared, acquired, Some(breaker)).await
 }
 
 #[derive(Clone, Default)]

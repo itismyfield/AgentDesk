@@ -23,6 +23,7 @@ from typing import Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rust_test_sources  # noqa: E402
+import workspace_deps  # noqa: E402
 
 # Classifier false positives: exact test ID -> reason. An entry the classifier no longer reports is stale.
 EXEMPT = {
@@ -559,30 +560,6 @@ def _use_tree_entries(raw: str) -> list[str]:
             full = prefix if path == "self" else f"{prefix}::{path}" if prefix else path
             entries.append(f"{full} as {alias.strip()}" if separator else full)
     return entries
-
-
-def workspace_dependencies(
-    repo_root: Path, binary: str, libraries: dict[str, tuple[Path, rust_test_sources.Inventory]]
-) -> dict[str, rust_test_sources.Inventory]:
-    """Crate name -> inventory of every workspace library ``binary`` can name, re-exports followed transitively.
-
-    The name is the Cargo dependency key, as Rust code names it; the package name only links the inventory."""
-    names = {}
-    for manifest, cargo in rust_test_sources.workspace_packages(repo_root.resolve()):
-        tables = [cargo, *cargo.get("target", {}).values()]
-        names[cargo.get("package", {}).get("name", "agentdesk")] = {
-            (key, dep.get("package", key)) for table in tables
-            for kind in ("dependencies", "dev-dependencies")
-            for key, dep in table.get(kind, {}).items() if isinstance(dep, dict) and "path" in dep}
-    seen, pending = {}, [*names.get(binary, ())]
-    while pending:
-        key, name = pending.pop()
-        if key in seen and seen[key] != name:
-            raise ValueError(f"dependency key {key} names both {seen[key]} and {name}; crate-local aliases are not modelled")
-        if name in libraries and name != binary and key not in seen:
-            seen[key] = name
-            pending.extend(names.get(name, ()))
-    return {key.replace("-", "_"): libraries[name][1] for key, name in sorted(seen.items())}
 
 
 def discover_pg_inventory(
@@ -1213,14 +1190,16 @@ def classify(repo_root: Path, exempt: dict[str, str] | None = None, *,
     exempt = EXEMPT if exempt is None else exempt
     findings: list[Finding] = []
     libraries = rust_test_sources.lib_tests_by_binary(repo_root) if inventory is None or workspace_crates is None else {}
+    table = workspace_deps.dependency_table(repo_root) if libraries else {}
     if workspace_crates is None:
         workspace_crates = {name.replace("-", "_") for name in libraries}
-        workspace_crates |= {key for binary in libraries for key in workspace_dependencies(repo_root, binary, libraries)}
+        workspace_crates |= {key for binary in libraries
+                             for key in workspace_deps.library_dependencies(table, binary, libraries)}
     if inventory is None:
         primary = next(iter(libraries), None)
         inventory = libraries[primary][1] if primary else None
         if dependencies is None and primary:
-            dependencies = workspace_dependencies(repo_root, primary, libraries)
+            dependencies = workspace_deps.library_dependencies(table, primary, libraries)
     inventory = discover_pg_inventory(repo_root, findings, inventory=inventory, dependencies=dependencies,
                                       workspace_crates=workspace_crates)
     problems = [f"{f.kind}: {f.source}: {f.detail}" for f in findings if f.kind in UNANALYZABLE]
@@ -1249,15 +1228,15 @@ def main(argv=None):
     primary = next(iter(libraries))
     pg_by_binary = {}
     try:
-        crates = {name.replace("-", "_") for name in libraries}
-        crates |= {key for binary in libraries for key in workspace_dependencies(repo_root, binary, libraries)}
+        table = workspace_deps.dependency_table(repo_root)
+        dependencies = {binary: workspace_deps.library_dependencies(table, binary, libraries) for binary in libraries}
     except ValueError as exc:
         print(f"ERROR {exc}", file=sys.stderr)
         return 1
+    crates = {name.replace("-", "_") for name in libraries} | {key for deps in dependencies.values() for key in deps}
     for binary, (_, inventory) in libraries.items():
         pg, errors = classify(repo_root, EXEMPT if binary == primary else {}, inventory=inventory,
-                              dependencies=workspace_dependencies(repo_root, binary, libraries),
-                              workspace_crates=crates)
+                              dependencies=dependencies[binary], workspace_crates=crates)
         pg_by_binary[binary] = dict(sorted(pg.items()))
         problems.extend(f"{binary}: {error}" if len(libraries) > 1 else error for error in errors)
     result = {"pg": pg_by_binary[primary], "pg_by_binary": pg_by_binary,

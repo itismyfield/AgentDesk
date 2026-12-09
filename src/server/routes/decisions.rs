@@ -9,7 +9,7 @@ use axum::{
 use serde_json::{Value, json};
 
 use super::AppState;
-use super::agents_turn_target::resolve_agent_turn_target;
+use super::agents_turn_target::{resolve_agent_turn_target, target_error as failure};
 use super::auth::HumanInputCaller;
 use crate::services::discord::decisions::{self, Ask, AskError, requester};
 
@@ -22,10 +22,6 @@ struct AskResponse {
     created: bool,
     #[serde(flatten)]
     publication: crate::db::decisions::requests::Publication,
-}
-
-fn failure(status: StatusCode, error: &str) -> RouteResponse {
-    (status, Json(json!({"ok": false, "error": error})))
 }
 
 /// The caller extractor answers before the body is read. The body names the agent and target;

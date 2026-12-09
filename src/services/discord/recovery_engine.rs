@@ -55,8 +55,6 @@ mod phase_policy;
 // recovery start-offset helper cluster into a leaf module.
 #[path = "recovery_engine/terminal_watcher.rs"]
 mod terminal_watcher;
-#[path = "recovery_engine/tmux_probe.rs"]
-pub mod tmux_probe;
 // #3479 item-2: behavior-preserving extraction of the inflight-state derivation
 // helper cluster (handoff message, ready-for-input probes, worktree info /
 // spawn-cwd derivation) into a leaf module.
@@ -169,7 +167,6 @@ use self::output_path_detect::{
 };
 use self::phase_policy::{
     can_fast_path_captured_full_response, recovery_has_post_work_ready_evidence,
-    recovery_phase_after_output_scan, recovery_phase_after_tmux_probe,
     recovery_phase_for_existing_inflight_rebind, recovery_ready_without_output_already_delivered,
     recovery_ready_without_output_has_captured_response,
     recovery_terminal_delivery_already_committed,
@@ -238,7 +235,6 @@ pub use self::restore_inflight::{finish_recovered_turn_mailbox, restore_inflight
 use self::restore_persist_outcome::{RestorePersistOutcome, restore_codex_rollout_output_path};
 pub use self::runtime::reregister_active_turn_from_inflight;
 pub use self::terminal_text_idempotency::RecoveryDeliveryContext;
-use self::tmux_probe::observe_liveness_with_retry;
 // #3479: re-import the analytics + transcript helpers so root call sites stay
 // byte-identical. `recovered_transcript_turn_id` is gated on test builds — the root
 // reaches it only from its unit test (prod calls it inside analytics_transcript).
@@ -323,6 +319,116 @@ impl RecoveryPhase {
     pub fn from_optional_str(value: Option<&str>) -> Option<Self> {
         value.and_then(Self::from_str)
     }
+}
+
+use crate::services::discord::host_liveness;
+use crate::services::provider::session_probe::SessionLiveness;
+use crate::services::session_host::HostPresence;
+
+/// Restart decisions with side effects use the shared execution guard. An unclear
+/// observation on a host-aware turn leaves its row and restart report in place.
+async fn restart_execution_alive(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    row: &inflight::InflightTurnState,
+    name: Option<&str>,
+    require_live_pane: bool,
+) -> Option<bool> {
+    let Some(name) = name else {
+        return Some(false);
+    };
+    let typed = host_aware_restart(provider, name);
+    let owned_name = name.to_owned();
+    let owned_row = row.clone();
+    let observed = tokio::task::spawn_blocking(move || {
+        let row = typed.then_some(&owned_row);
+        if require_live_pane {
+            match retry_liveness(|| host_liveness::observe_liveness(&owned_name, row)) {
+                SessionLiveness::Alive => Some(true),
+                SessionLiveness::Missing => Some(false),
+                _ => None,
+            }
+        } else {
+            let presence = retry_host_observation(
+                || host_liveness::observe_presence(&owned_name, row),
+                |presence| {
+                    matches!(
+                        presence,
+                        Some(HostPresence::Missing | HostPresence::ProbeFailed)
+                    )
+                },
+            );
+            match presence {
+                Some(HostPresence::Present) => Some(true),
+                Some(HostPresence::Missing) => Some(false),
+                _ => None,
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+    if !typed {
+        return Some(observed.unwrap_or(true));
+    }
+    if observed == Some(false)
+        && matches!(
+            host_liveness::tmux_verdict_gate(
+                shared,
+                provider,
+                row.channel_id,
+                name,
+                SessionLiveness::Missing,
+                if require_live_pane {
+                    "restore_inflight_pane"
+                } else {
+                    "restore_inflight_session"
+                },
+            )
+            .await,
+            inflight::KeyedTeardown::Kept,
+        )
+    {
+        return None;
+    }
+    observed
+}
+
+fn host_aware_restart(provider: &ProviderKind, name: &str) -> bool {
+    match provider {
+        ProviderKind::Claude => true,
+        ProviderKind::Codex => {
+            crate::services::turn_host::herdr_turn_switched_on_for(provider)
+                && !host_liveness::local_tmux(name, None)
+        }
+        _ => false,
+    }
+}
+
+fn retry_host_observation<T>(mut observe: impl FnMut() -> T, retry: impl Fn(&T) -> bool) -> T {
+    let mut observed = observe();
+    for attempt in 1..=2 {
+        if !retry(&observed) {
+            break;
+        }
+        std::thread::sleep(recovery_retry_backoff(attempt));
+        observed = observe();
+    }
+    observed
+}
+
+fn retry_liveness(observe: impl FnMut() -> SessionLiveness) -> SessionLiveness {
+    retry_host_observation(observe, |liveness| {
+        matches!(
+            liveness,
+            SessionLiveness::Missing | SessionLiveness::ProbeFailed
+        )
+    })
+}
+
+// Explicit rebind still requires positive liveness before it can claim a watcher.
+fn observe_liveness_with_retry(name: &str) -> SessionLiveness {
+    retry_liveness(|| host_liveness::observe_liveness(name, None))
 }
 
 fn recovery_input_fifo_for_runtime(

@@ -123,11 +123,8 @@ async fn an_origin_the_contract_cannot_name_is_refused_before_any_lookup() {
         (&*format!("?origin_id={long}"), "origin_id_too_long"),
     ] {
         let (status, body) = local_get(&app, &format!("/agents/a/input-result{query}")).await;
-        assert_eq!(
-            (status, body["error"].as_str()),
-            (StatusCode::BAD_REQUEST, Some(error)),
-            "{query}"
-        );
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+        assert_eq!(body, json!({"ok": false, "error": error}), "{query}");
     }
 }
 

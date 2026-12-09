@@ -645,7 +645,13 @@ pub fn postgres_test_database_url_base() -> Option<String> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+mod test_database_create;
+#[cfg(any(test, feature = "test-support"))]
 mod test_db_reclaim;
+#[cfg(any(test, feature = "test-support"))]
+pub(in crate::db) use test_database_create::clone_test_database;
+#[cfg(any(test, feature = "test-support"))]
+pub use test_database_create::create_test_database;
 #[cfg(any(test, feature = "test-support"))]
 const TEST_POSTGRES_OP_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(any(test, feature = "test-support"))]
@@ -951,61 +957,6 @@ pub async fn connect_test_pool(database_url: &str, label: &str) -> Result<PgPool
         )
         .await,
     )
-}
-
-#[cfg(any(test, feature = "test-support"))]
-// SAFETY (await_holding_lock): `lock_test_setup()` is a std Mutex held across
-// the pool-connect/query awaits *on purpose* — it serializes concurrent
-// PG-backed test DB create/drop so they cannot race. Dropping the guard before
-// the awaits would reintroduce the CI race this lock was added to fix. Test-only.
-#[allow(clippy::await_holding_lock)]
-/// Created through `test_db_reclaim`, whose first-create sweep reclaims databases of provably dead test processes.
-pub async fn create_test_database(
-    admin_url: &str,
-    database_name: &str,
-    label: &str,
-) -> Result<(), String> {
-    // CI failures were caused by many PG-backed tests racing to create/drop
-    // isolated databases at the same time. Serialize setup/teardown at the
-    // shared helper boundary so every test module benefits from the guard.
-    let _guard = lock_test_setup();
-    let result = async {
-        let admin_options = parse_test_postgres_options(admin_url, &format!("{label} admin"))?;
-        let admin_pool = connect_test_pool_with_options(
-            admin_options.clone(),
-            &format!("{label} admin"),
-            TEST_POSTGRES_ADMIN_POOL_MAX_CONNECTIONS,
-        )
-        .await?;
-        test_db_reclaim::reclaim_once_per_process(&admin_pool, label).await;
-        let create_result = test_db_reclaim::create_marked(&admin_pool, database_name, label).await;
-
-        if let Err(error) = create_result {
-            if let Err(close_error) = close_test_pool(admin_pool, &format!("{label} admin")).await {
-                tracing::warn!(
-                    label,
-                    close_error,
-                    "failed to close postgres admin pool after test database create error"
-                );
-            }
-            // CREATE failed, so this test never owned `database_name`; in
-            // particular, DuplicateDatabase must not trigger a destructive
-            // cleanup of a pre-existing database.
-            return Err(error);
-        }
-
-        // Only a successful CREATE grants this test an ownership token. Every
-        // later best-effort or explicit cleanup path must consume that token.
-        register_test_database_ownership(&admin_options, admin_url, database_name);
-
-        if let Err(error) = close_test_pool(admin_pool, &format!("{label} admin")).await {
-            best_effort_drop_owned_test_database(&admin_options, database_name, label).await;
-            return Err(error);
-        }
-        Ok(())
-    }
-    .await;
-    require_pg_guard(result)
 }
 
 #[cfg(any(test, feature = "test-support"))]

@@ -51,13 +51,14 @@ impl KeyLookupOutcome {
 pub(in crate::services::decision_gate) async fn load(
     captured: Option<SecretString>,
     command: &mut Command,
+    reference: &str,
     cancel: &CancellationToken,
 ) -> (Option<SecretString>, KeyLookupOutcome) {
     if captured.is_some() {
         return (captured, KeyLookupOutcome::On);
     }
     command
-        .args(["read", "op://AgentDesk/Gemini API/credential"])
+        .args(["read", reference])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -97,8 +98,8 @@ pub(in crate::services::decision_gate) async fn load(
 
 /// # Safety
 /// Call only on the initial single-threaded binary path, before starting children.
-pub unsafe fn capture_initial_key() -> Option<SecretString> {
-    unsafe { initial_env::take() }.and_then(SecretString::new)
+pub unsafe fn capture_initial_keys() -> [Option<SecretString>; 2] {
+    unsafe { initial_env::take() }.map(|key| key.and_then(SecretString::new))
 }
 
 #[cfg(all(test, unix))]

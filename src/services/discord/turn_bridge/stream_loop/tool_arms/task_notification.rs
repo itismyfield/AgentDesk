@@ -85,7 +85,7 @@ pub(super) async fn handle_stream_task_notification(
                 release_task_notification_kind(context.inflight_state.task_notification_kind, kind);
         }
     }
-    push_transcript_event(
+    SessionTranscriptEvent::append(
         context.transcript_events,
         SessionTranscriptEvent {
             summary: Some(summary.clone()),

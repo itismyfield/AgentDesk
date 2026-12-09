@@ -62,7 +62,10 @@ pub mod fresh_notice;
 #[cfg(unix)]
 pub mod herdr_return;
 #[cfg(unix)]
+pub mod herdr_stop_restored;
+#[cfg(unix)]
 pub mod herdr_turn;
+pub mod herdr_unanswered_stop;
 pub mod host_gate;
 #[cfg(unix)]
 pub mod session_handoff;
