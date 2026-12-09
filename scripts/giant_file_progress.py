@@ -10,19 +10,17 @@ import tarfile
 import tempfile
 from pathlib import Path
 import generate_inventory_docs as inventory
-from ratchet_admission import parse_cap_table
 from ci.merge_candidate import pr_comparison_base as resolve_pr_base
 ROOT = Path(__file__).resolve().parent.parent
 EVIDENCE = ROOT / "target/giant-file-progress/evidence.json"
 REGISTRY = "scripts/giant_file_registry.toml"
 EVALUATOR = "scripts/giant_file_progress.py"
 METADATA = "scripts/giant_file_issue_metadata.json"
-GIANT_PIN = "scripts/audit_maintainability_giant_baseline.toml"
 TRANSITION = "scripts/giant_file_closed_issue_transition_list.txt"
-LEDGER = frozenset({REGISTRY, METADATA, TRANSITION, GIANT_PIN})
-def git(*args: str, binary: bool = False) -> str | bytes:
+LEDGER = frozenset({REGISTRY, METADATA, TRANSITION})
+def git(*args: str, binary: bool = False, repo_root: Path | None = None) -> str | bytes:
     result = subprocess.run(
-        ["git", *args], cwd=ROOT, check=True, capture_output=True, text=not binary
+        ["git", *args], cwd=repo_root or ROOT, check=True, capture_output=True, text=not binary
     )
     return result.stdout
 def oid(ref: str, suffix: str = "commit") -> str:
@@ -32,8 +30,9 @@ def pr_comparison_base(candidate: str, event_base: str, head: str,
     """Use the shared immutable candidate provenance contract."""
     return resolve_pr_base(candidate, event_base, head, parents, git)
 
-def archive(ref: str, destination: Path) -> None:
-    with tarfile.open(fileobj=io.BytesIO(git("archive", "--format=tar", ref, binary=True))) as bundle:
+def archive(ref: str, destination: Path, *, repo_root: Path | None = None) -> None:
+    data = git("archive", "--format=tar", ref, binary=True, repo_root=repo_root)
+    with tarfile.open(fileobj=io.BytesIO(data)) as bundle:
         members = bundle.getmembers()
         unsafe = any(item.name.startswith("/") or ".." in Path(item.name).parts
                      or not (item.isfile() or item.isdir()) for item in members)
@@ -47,17 +46,12 @@ def diff_facts(base: str, candidate: str) -> dict[str, object]:
                     if row.split("\t", 1)[0].isdigit())
     return {"changed": changed, "additions": additions}
 
-def base_pins(root: Path) -> dict[str, int]:
-    """Read advisory references, rejecting malformed measurement inputs."""
-    try:
-        from audit_maintainability.checks.giant_file_ratchet import load_giant_baseline
-        pins = parse_cap_table((root / GIANT_PIN).read_text(encoding="utf-8"),
-                               "giant_file_ratchet")
-        if not pins or load_giant_baseline(root / GIANT_PIN) != pins:
-            raise ValueError("strict and audit giant pin maps differ or are empty")
-        return pins
-    except Exception as error:
-        raise inventory.ParseError(f"invalid giant-file pins: {error}") from error
+def giant_growth_kind(old_loc: int, loc: int, old_raw: int, raw: int) -> str | None:
+    if loc < inventory.GIANT_FILE_THRESHOLD:
+        return None
+    if old_loc < inventory.GIANT_FILE_THRESHOLD:
+        return "new giant"
+    return "giant growth" if raw > old_raw else None
 
 def giant_growth_warnings(base: dict[str, object],
                           candidate: dict[str, object]) -> list[str]:
@@ -66,15 +60,9 @@ def giant_growth_warnings(base: dict[str, object],
     for path, loc in sorted(candidate_loc.items()):
         old = base_loc.get(path, 0)
         raw, old_raw = candidate["raw_modules"][path], base["raw_modules"].get(path, 0)
-        if loc >= 1000 and (old < 1000 or raw > old_raw):
-            kind = "new giant" if old < 1000 else "giant growth"
+        if kind := giant_growth_kind(old, loc, old_raw, raw):
             warnings.append(f"{kind}: {path}: {raw - old_raw:+d} raw lines "
                             f"({old_raw} -> {raw}); production LoC {old} -> {loc}")
-    for path, cap in sorted(candidate.get("pins", {}).items()):
-        old = base.get("pins", {}).get(path)
-        if old is not None and cap > old:
-            warnings.append(f"giant reference increased: {path}: +{cap - old} "
-                            f"production lines ({old} -> {cap})")
     return warnings
 
 def planning_warnings(base: dict[str, object], candidate: dict[str, object],
@@ -168,8 +156,6 @@ def main() -> int:
                 base_root = Path(temporary) / "base"
                 base_root.mkdir(); archive(base_sha, base_root)
                 base = inventory.giant_file_snapshot(base_root, evaluation_date=today)
-                base["pins"] = base_pins(base_root)
-                candidate["pins"] = base_pins(candidate_root)
                 facts = diff_facts(base_sha, candidate_sha)
                 selector, warnings = pr_evaluation(base, candidate, facts)
                 payload["warnings"] = warnings

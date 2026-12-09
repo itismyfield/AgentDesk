@@ -143,7 +143,7 @@ def _run_git(repo_root: Path, args: list[str]) -> subprocess.CompletedProcess[st
     )
 
 
-def comparison_base(repo_root: Path) -> tuple[str | None, str | None]:
+def comparison_base(repo_root: Path, *, local_ref: str | None = None) -> tuple[str | None, str | None]:
     """Resolve one immutable comparison SHA; explicit or CI inputs never fall back."""
     if os.environ.get("GFP_EVENT_NAME") == "pull_request":
         try:
@@ -166,7 +166,7 @@ def comparison_base(repo_root: Path) -> tuple[str | None, str | None]:
             return lineage[1], None
         except ValueError as error:
             return None, str(error)
-    configured = os.environ.get("RATCHET_ADMISSION_BASE_REF")
+    configured = local_ref or os.environ.get("RATCHET_ADMISSION_BASE_REF")
     github_base = os.environ.get("GITHUB_BASE_REF")
     candidates = ([configured] if configured else
                   ([f"origin/{github_base}"] if github_base else ["origin/main", "main"]))
