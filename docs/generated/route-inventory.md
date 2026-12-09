@@ -11,7 +11,7 @@
 | `GET` | `/api/agents` | `agents_crud::list_agents` | `src/server/routes/agents_crud.rs:388` | `src/server/routes/domains/agents.rs:16` |
 | `POST` | `/api/agents` | `agents_crud::create_agent` | `src/server/routes/agents_crud.rs:426` | `src/server/routes/domains/agents.rs:16` |
 | `GET` | `/api/agents/diag/{identifier}` | `agents::agent_diag` | `src/server/routes/agents.rs:150` | `src/server/routes/domains/agents.rs:21` |
-| `POST` | `/api/agents/setup` | `agents_setup::setup_agent` | `src/server/routes/agents_setup.rs:112` | `src/server/routes/domains/agents.rs:20` |
+| `POST` | `/api/agents/setup` | `agents_setup::setup_agent` | `src/server/routes/agents_setup.rs:204` | `src/server/routes/domains/agents.rs:20` |
 | `DELETE` | `/api/agents/{id}` | `agents_crud::delete_agent` | `src/server/routes/agents_crud.rs:907` | `src/server/routes/domains/agents.rs:22` |
 | `GET` | `/api/agents/{id}` | `agents_crud::get_agent` | `src/server/routes/agents_crud.rs:403` | `src/server/routes/domains/agents.rs:22` |
 | `PATCH` | `/api/agents/{id}` | `agents_crud::update_agent` | `src/server/routes/agents_crud.rs:492` | `src/server/routes/domains/agents.rs:22` |
