@@ -15,6 +15,7 @@ struct Fake {
     cleared: RefCell<Vec<usize>>,
     /// Batch results in order; an exhausted script applies every batch.
     keys: RefCell<VecDeque<Keys>>,
+    crash_before_keys: bool,
     /// The hold whose file each batch finds on disk as its keys go out.
     watched: String,
     at_keys: RefCell<Vec<HoldRecord>>,
@@ -30,6 +31,7 @@ impl Ports for Fake {
     }
 
     fn clear(&self, count: usize) -> Keys {
+        assert!(!self.crash_before_keys, "interrupted before sending keys");
         if let Ok(Some(Held::V2(record))) = read(&self.watched) {
             self.at_keys.borrow_mut().push(*record);
         }
@@ -231,6 +233,62 @@ fn screen(composer: &str) -> Option<String> {
     Some(format!(
         "✻ Baked for 2s\n\n{border}\n❯ {composer}\n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
     ))
+}
+
+#[test]
+fn hold_resolve_current_work_in_input_and_history_clears_at_expiry() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let frame = "[User: a] current work";
+    let nonce = "idle-current-work";
+    let mut record = hold(nonce, SendOutcome::EnterRefused, root.path());
+    record.frame_sha256 = hold_record::sha256_hex(frame.as_bytes());
+    write(&record).unwrap();
+    let shown = format!("A note about current work\n{}", screen(frame).unwrap());
+    let ports = Fake {
+        screens: RefCell::new([Some(shown), screen("")].into()),
+        ..Fake::default()
+    };
+
+    assert_eq!(
+        resolve("hold-session", nonce, &ports),
+        Ok(Verdict::Clear(Some(Disposition::Undelivered)))
+    );
+    assert_eq!(*ports.cleared.borrow(), [frame.chars().count()]);
+    assert_eq!(read(nonce), Ok(None));
+}
+
+#[test]
+fn hold_resolve_crash_before_clear_preserves_a_new_bracket_draft() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let frame = format!("[User: a] {}", "x".repeat(23));
+    assert_eq!(frame.chars().count(), 33);
+    let nonce = "interrupted-clear";
+    let mut record = hold(nonce, SendOutcome::EnterRefused, root.path());
+    record.frame_sha256 = hold_record::sha256_hex(frame.as_bytes());
+    write(&record).unwrap();
+    let interrupted = Fake {
+        screens: RefCell::new([screen(&frame)].into()),
+        crash_before_keys: true,
+        ..Fake::default()
+    };
+    let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        resolve("hold-session", nonce, &interrupted)
+    }));
+    assert!(crash.is_err());
+    assert!(interrupted.cleared.borrow().is_empty());
+
+    let restarted = Fake {
+        screens: RefCell::new([screen("[")].into()),
+        ..Fake::default()
+    };
+    assert_eq!(
+        resolve("hold-session", nonce, &restarted),
+        Ok(Verdict::Clear(Some(Disposition::Undelivered)))
+    );
+    assert!(restarted.cleared.borrow().is_empty());
+    assert_eq!(read(nonce), Ok(None));
 }
 
 /// Expiry clears only our own frame by batches, resuming only from a part applied keys left;

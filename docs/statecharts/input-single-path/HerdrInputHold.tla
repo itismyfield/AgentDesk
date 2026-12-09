@@ -73,6 +73,9 @@ Recorded(landed, pasted) ==
            clearReceipt |-> FALSE,           \* receipt window since the clearing record
            readable |-> Scenario # "unreadable",
            blind |-> FALSE,
+           screenCase |-> "plain",
+           clearReady |-> FALSE,
+           prefixRecorded |-> FALSE,
            person |-> "none",
            pasteSettled |-> FALSE, receiptSettled |-> FALSE,
            origSubmits |-> IF landed = "pending" THEN 1 ELSE 0,
@@ -96,9 +99,13 @@ Recorded(landed, pasted) ==
 Init == IF Legacy
         THEN \E pasted \in (IF PasteMay THEN {TRUE, FALSE} ELSE {TRUE}) :
                 h = Recorded("no", pasted)
-        ELSE h = [Recorded("no", FALSE) EXCEPT !.sendStep = "held", !.writer = TRUE,
-                                               !.composer = "empty", !.rendered = TRUE,
-                                               !.reserved = TRUE]
+        ELSE \E screenCase \in
+             (CASE Scenario = "expiryScreen" -> {"currentWork", "effort", "modal", "busyFooter"}
+                [] Scenario = "expiryRestart" -> {"shortPrefix", "framedPrefix"}
+                [] OTHER -> {"plain"}) :
+             h = [Recorded("no", FALSE) EXCEPT !.sendStep = "held", !.writer = TRUE,
+                       !.composer = "empty", !.rendered = TRUE, !.reserved = TRUE,
+                       !.screenCase = screenCase]
 
 Live == h.up /\ ~h.ended
 Resolving == Policy \in {"fixed", "transcript"}
@@ -110,6 +117,7 @@ InFlight == h.sendStep # "recorded"
 \* Enter may have gone: a recorded enter_send_failed, or an outcome never recorded.
 EnterMayNow == EnterMay \/ InFlight
 Busy(r) == r.busy \/ r.otherBusy
+CleanupBlocked(r) == r.screenCase \in {"modal", "busyFooter"}
 \* The existing classifier: an unrendered paste reads empty; a stash does not show on Empty.
 Existing(r) == IF ~r.readable THEN "unread"
                ELSE IF r.composer = "ours" /\ ~r.rendered THEN "empty"
@@ -231,8 +239,9 @@ StartBefore == /\ Policy = "before" /\ Live /\ ~Busy(h) /\ ~Writing(h)
                                  !.nxt = IF h.nxt = "refused" THEN "retained" ELSE "refused"]
 \* The transcript policy reads the screen only for a draft it can see: an unread one is no veto.
 NoDraftSeen == Existing(h) = "empty" \/ (Policy = "transcript" /\ Existing(h) = "unread")
+               \/ h.screenCase = "effort"
 \* src/services/claude/herdr_turn/composer.rs `when_idle`
-Paste == /\ Live /\ ~Busy(h) /\ ~Writing(h) /\ h.nxt \in {"queued", "held"}
+Paste == /\ Live /\ ~Busy(h) /\ ~CleanupBlocked(h) /\ ~Writing(h) /\ h.nxt \in {"queued", "held"}
          /\ ~h.hold /\ ~h.reserved /\ ~h.lock /\ NoDraftSeen
          /\ h' = [h EXCEPT !.nxt = "submitted",
                            !.merged = @ \/ h.composer \in {"ours", "edited", "person"}]
@@ -252,7 +261,12 @@ Crash == /\ Restart /\ h.up
                [] CrashWindow = "inFlightTwice" -> TRUE
                [] CrashWindow = "afterRecord" -> h.sendStep = "recorded"
                [] OTHER -> TRUE
+         /\ (Scenario # "expiryRestart"
+             \/ (h.screenCase = "shortPrefix" /\ h.clearReady)
+             \/ (h.screenCase = "framedPrefix" /\ h.composer = "prefix"))
          /\ h' = [h EXCEPT !.up = FALSE, !.restarts = @ + 1]
+PersonReplacesPrefix == /\ ~h.up /\ h.screenCase = "shortPrefix" /\ h.composer = "ours"
+                        /\ h' = [h EXCEPT !.composer = "bracket"]
 \* The write registers the held front's watch after its pass (first_input.rs). Its basis is the
 \* evidence the pass decided on, so a change in between wakes it (design), or the evidence read
 \* when armed, which loses that change (mutant FreshBasis).
@@ -264,6 +278,7 @@ Arm == /\ h.up /\ h.arming
 \* "earlierBoot" represents a changed device, equal inode and known pre-boot record at
 \* src/services/claude_tui/source_verify/renumber.rs:21. Other identity observations use the same path.
 Boot == /\ ~h.up
+        /\ (h.screenCase # "shortPrefix" \/ h.composer = "bracket")
         /\ LET mayChange == CrashWindow = "inFlightOrReboot" /\ h.sendStep = "entered"
                             /\ h.landed = "yes"
            IN \E source \in (IF mayChange THEN TranscriptFiles ELSE {"same"}),
@@ -271,6 +286,7 @@ Boot == /\ ~h.up
                 h' = [h EXCEPT !.up = TRUE, !.reserved = FALSE, !.lock = FALSE,
                               !.watch = FALSE, !.arming = FALSE, !.missed = FALSE,
                               !.keysSent = FALSE, !.writer = FALSE, !.clearReceipt = FALSE,
+                              !.clearReady = FALSE,
                               !.trigger = TRUE, !.transcriptFile = source, !.frameMatches = exact]
 
 \* ---------------- design: resolve where the hold is read ----------------
@@ -296,8 +312,8 @@ Bump(r) == LET u == IF r.unclear < UnclearLimit THEN r.unclear + 1 ELSE r.unclea
 \* The transcript policy cannot see an unread composer, so only a readable residue counts there.
 Unhold(r) == [r EXCEPT !.hold = FALSE, !.lock = FALSE,
                        !.releasedOnResidue = @ \/
-                           ((Policy # "transcript" \/ r.readable)
-                            /\ (r.stash \/ r.composer \in {"ours", "edited"}))]
+                           ((Policy # "transcript" \/ (r.readable /\ ~CleanupBlocked(r)))
+                            /\ (r.stash \/ r.composer \in {"ours", "edited", "prefix"}))]
 \* src/services/claude/herdr_turn/hold_resolve.rs:310,320,339.
 DeliveredSeen == \/ /\ Identity = "digest" /\ Mutant # "IgnoreTranscript"
                     /\ h.transcriptFile \in {"same", "earlierBoot"}
@@ -330,6 +346,16 @@ ReceiptChoices ==
     [] ~h.receiptSettled \/ ~PasteOK -> {Keep(h)}
     [] ~h.enqueued -> {[h EXCEPT !.intent = TRUE, !.trigger = TRUE,
                                  !.noticeWhy = "unconfirmed"]}
+    [] CleanupBlocked(h) \/ h.screenCase = "currentWork" -> {Keep(h)}
+    [] h.screenCase = "effort" -> {Settle("undelivered")}
+    [] ExactOurs /\ Scenario = "expiryRestart" ->
+           IF ~h.clearReady THEN {[h EXCEPT !.clearReady = TRUE, !.prefixRecorded = TRUE]}
+           ELSE IF h.screenCase = "framedPrefix" THEN
+                  {[h EXCEPT !.composer = "prefix", !.keysSent = TRUE, !.clearReady = FALSE]}
+                ELSE {h}
+    [] h.prefixRecorded /\ h.composer \in {"prefix", "bracket"} ->
+           {[h EXCEPT !.composer = "empty", !.keysSent = TRUE,
+                      !.humanDeleted = @ \/ h.composer = "bracket"]}
     \* Keys only after a read of our exact text; the next pass reads the composer again.
     [] ExactOurs /\ Mutant # "NoResidueClear" ->
            {[h EXCEPT !.composer = "empty", !.keysSent = TRUE,
@@ -407,7 +433,7 @@ Next == Render \/ PasteWindow \/ ReceiptWindow \/ TranscriptWrite \/ TurnEnd
         \/ PersonSubmitsOurs \/ ClearReceiptWindow
         \/ PasteKey \/ EnterKey \/ RecordOutcome \/ EnqueueNotice \/ RecordEnqueued
         \/ StartBefore \/ Paste \/ BusyInject \/ End \/ Crash \/ Boot
-        \/ Resolve \/ Unlink \/ Arm \/ Stay
+        \/ Resolve \/ Unlink \/ Arm \/ PersonReplacesPrefix \/ Stay
 
 Fairness == /\ WF_vars(Render) /\ WF_vars(PasteWindow) /\ WF_vars(ReceiptWindow)
             /\ WF_vars(TranscriptWrite) /\ WF_vars(TurnEnd) /\ WF_vars(LoadEnds)
@@ -417,11 +443,12 @@ Fairness == /\ WF_vars(Render) /\ WF_vars(PasteWindow) /\ WF_vars(ReceiptWindow)
             /\ WF_vars(EnqueueNotice) /\ WF_vars(RecordEnqueued)
             /\ WF_vars(StartBefore) /\ WF_vars(Paste) /\ WF_vars(BusyInject)
             /\ WF_vars(End) /\ WF_vars(Boot) /\ WF_vars(Resolve) /\ WF_vars(Unlink)
-            /\ WF_vars(Arm)
+            /\ WF_vars(Arm) /\ WF_vars(PersonReplacesPrefix)
+            /\ (Scenario # "expiryRestart" \/ WF_vars(Crash))
 Spec == Init /\ [][Next]_vars /\ Fairness
 
 \* ---------------- rules ----------------
-TypeOK == /\ h.composer \in {"empty", "ours", "edited", "person"}
+TypeOK == /\ h.composer \in {"empty", "ours", "edited", "person", "prefix", "bracket"}
           /\ h.landed \in {"no", "pending", "yes"}
           /\ h.transcriptFile \in TranscriptFiles /\ h.frameMatches \in BOOLEAN
           /\ h.nxt \in {"queued", "held", "refused", "retained", "submitted"}
@@ -433,6 +460,9 @@ OriginalAtMostOnce == h.origSubmits <= 1
 NoPasteOverResidue == ~h.merged
 NoHumanTextDeleted == ~h.humanDeleted
 NoReleaseOnResidue == ~h.releasedOnResidue
+CleanupKeysStayInComposer == CleanupBlocked(h) => ~h.keysSent
+RestartedPrefixCleared == (h.screenCase = "framedPrefix" /\ h.restarts = 1)
+                          ~> (~h.hold /\ h.nxt = "submitted")
 ReceiptExpiryNoticed == (Policy = "transcript" /\ h.disposition = "undelivered")
                          => (h.receiptSettled /\ h.enqueued /\ h.sentFor[h.holdId] = 1)
 UndeliveredIsTrue == h.disposition = "undelivered" => h.landed = "no"

@@ -735,6 +735,8 @@ input-single-path/HerdrInputHoldBefore.cfg	HerdrInputHold	-	HoldEventuallyReleas
 input-single-path/HerdrInputHoldBeforeEnds.cfg	HerdrInputHold	-	LaterInputStarts
 input-single-path/HerdrInputHoldEnqueueFail.cfg	HerdrInputHold	NoPasteOverResidue	-
 input-single-path/HerdrInputHoldEnterSendFail.cfg	HerdrInputHold	-	-
+input-single-path/HerdrInputHoldExpiryRestart.cfg	HerdrInputHold	-	-
+input-single-path/HerdrInputHoldExpiryScreen.cfg	HerdrInputHold	-	-
 input-single-path/HerdrInputHoldFixed.cfg	HerdrInputHold	-	-
 input-single-path/HerdrInputHoldLegacy.cfg	HerdrInputHold	-	HoldEventuallyReleased,LaterInputStarts
 input-single-path/HerdrInputHoldLoadSpike.cfg	HerdrInputHold	-	-

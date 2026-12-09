@@ -23,6 +23,11 @@ fn hold_resolve_clears_its_left_frame_then_the_next_input_submits_once() {
     crash_then_next_input(Left::Cleared);
 }
 
+#[test]
+fn hold_resolve_clears_its_frame_below_an_effort_row_before_the_next_input() {
+    crash_then_next_input(Left::Effort);
+}
+
 /// A capture that reads but shows no composer after the clearing keys releases the hold too.
 #[test]
 fn hold_resolve_releases_when_the_pane_reads_unread_after_its_clearing_keys() {
@@ -36,16 +41,22 @@ enum Left {
     Unread,
     /// Our frame, then an empty composer after the keys.
     Cleared,
+    Effort,
     /// Our frame, then a pane whose composer no longer reads.
     UnreadAfterKeys,
 }
 
 const LEFT: &str = "[User: a] earlier input";
 
-fn screen(composer: &str) -> serde_json::Value {
-    let border = "─".repeat(52);
+fn screen(composer: &str, case: Left) -> serde_json::Value {
+    let (width, status) = if case == Left::Effort {
+        (46, format!("{:>44}", "◆ medium · /effort"))
+    } else {
+        (52, String::new())
+    };
+    let border = "─".repeat(width);
     let text = format!(
-        "✻ Baked for 2s\n\n{border}\n❯ {composer}\n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+        "✻ Baked for 2s\n{status}\n{border}\n❯ {composer}\n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
     );
     serde_json::json!({"type":"pane_read","read":{"pane_id":crate::services::session_host::herdr_socket_rig_tests::PANE,"source":"recent_unwrapped","text":text,"revision":1,"truncated":false}})
 }
@@ -73,6 +84,7 @@ fn crash_then_next_input(case: Left) {
     let entered = runtime.enter();
     let (channel, logical) = match case {
         Left::Cleared => (727489, "herdr-hold-residue"),
+        Left::Effort => (727491, "herdr-hold-effort"),
         Left::UnreadAfterKeys => (727490, "herdr-hold-unread-after"),
         Left::Unread => (727488, "herdr-hold-resolve"),
     };
@@ -92,10 +104,15 @@ fn crash_then_next_input(case: Left) {
         channel,
     );
     runtime.block_on(fixture).unwrap();
-    rig.answer("pane.read", screen(""));
+    rig.answer("pane.read", screen("", case));
     let (_, attached) = regression_attached(&rig, logical, &transcript);
     let ago = chrono::Utc::now() - chrono::Duration::hours(1);
-    let mut left = held_record_for_test(logical, &attached, LEFT, 0, ago);
+    let frame = if case == Left::Effort {
+        "[User: a] hold me"
+    } else {
+        LEFT
+    };
+    let mut left = held_record_for_test(logical, &attached, frame, 0, ago);
     left.recorded_at = ago.to_rfc3339();
     hold_record::write(&left).unwrap();
     let notices = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -146,12 +163,12 @@ fn crash_then_next_input(case: Left) {
     });
     if residue {
         let after = match case {
-            Left::Cleared => screen(""),
+            Left::Cleared | Left::Effort => screen("", case),
             _ => {
                 serde_json::json!({"type":"pane_read","read":{"pane_id":PANE,"source":"recent_unwrapped","text":"✻ Baked for 2s\n\nloading","revision":2,"truncated":false}})
             }
         };
-        rig.answer("pane.read", screen(LEFT));
+        rig.answer("pane.read", screen(frame, case));
         rig.answer_after_key("backspace", "pane.read", after);
     } else {
         // The same execution's next capture can fail while the transcript still proves readiness.
@@ -175,7 +192,7 @@ fn crash_then_next_input(case: Left) {
         .sum();
     assert_eq!(
         backspaces,
-        if residue { LEFT.chars().count() } else { 0 },
+        if residue { frame.chars().count() } else { 0 },
         "{sends:?}"
     );
     assert!(
@@ -183,6 +200,8 @@ fn crash_then_next_input(case: Left) {
         "{sends:?}"
     );
     assert_eq!(input.len(), 2, "{sends:?}");
+    assert_eq!(input[0]["text"], "\u{1b}[200~next input\u{1b}[201~");
+    assert_eq!(input[1]["keys"], serde_json::json!(["enter"]));
     assert_eq!(*notices.lock().unwrap(), vec![left.hold_id.clone()]);
     assert_eq!(hold_record::read(&left.execution_nonce), Ok(None));
     let (_, attached) = regression_attached(&rig, logical, &transcript);
