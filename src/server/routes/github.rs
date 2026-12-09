@@ -4,13 +4,14 @@ use axum::{
     http::StatusCode,
 };
 use serde::Deserialize;
-use serde_json::json;
-use sqlx::Row;
+use serde_json::{Value, json};
+use sqlx::{Row, postgres::PgRow};
 use std::collections::BTreeSet;
 
 mod issue_duplicate;
 
 use super::AppState;
+use super::respond::{self, Reply};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::github;
 use crate::services::github_issue_creation::{
@@ -18,8 +19,6 @@ use crate::services::github_issue_creation::{
     IssueCreationError, KanbanCardSync, KanbanCardSyncOptions,
     create_github_issue_with_side_effects, resolve_known_agent_id_pg,
 };
-
-// ── Body types ─────────────────────────────────────────────────
 
 #[derive(Debug, Deserialize)]
 pub struct RegisterRepoBody {
@@ -243,7 +242,7 @@ fn collect_issue_body_validation_errors(body: &CreateIssueBody) -> Vec<String> {
     errors
 }
 
-fn issue_create_capabilities() -> serde_json::Value {
+fn issue_create_capabilities() -> Value {
     json!({
         "auto_dispatch": false,
         "block_on": true,
@@ -251,14 +250,6 @@ fn issue_create_capabilities() -> serde_json::Value {
         "duplicate_candidate_status": 409,
         "unsupported_features": ISSUE_CREATE_UNSUPPORTED_FEATURES,
     })
-}
-
-fn requested_unsupported_issue_create_features(body: &CreateIssueBody) -> Vec<&'static str> {
-    let mut features = Vec::new();
-    if body.auto_dispatch.unwrap_or(false) {
-        features.push("auto_dispatch");
-    }
-    features
 }
 
 fn unsupported_issue_create_warnings(features: &[&str]) -> Vec<String> {
@@ -277,35 +268,8 @@ fn unsupported_issue_create_error(features: &[&str]) -> String {
     )
 }
 
-fn issue_validation_error(error: String, dry_run: bool) -> (StatusCode, Json<serde_json::Value>) {
-    if dry_run {
-        let warning = error.clone();
-        (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({
-                "dry_run": true,
-                "duplicate_check": {"outcome": "not_run", "reason": "dry_run"},
-                "error": error,
-                "validation_warnings": [warning],
-                "capabilities": issue_create_capabilities(),
-                "unsupported_features": [],
-            })),
-        )
-    } else {
-        (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"error": error})),
-        )
-    }
-}
-
-// ── Handlers ───────────────────────────────────────────────────
-
 /// POST /api/github/issues/create
-pub async fn create_issue(
-    state: State<AppState>,
-    body: Json<CreateIssueBody>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+pub async fn create_issue(state: State<AppState>, body: Json<CreateIssueBody>) -> AppResult<Reply> {
     create_issue_with_check(
         state,
         body,
@@ -327,136 +291,98 @@ async fn create_issue_with_check<F, Fut>(
     State(state): State<AppState>,
     Json(body): Json<CreateIssueBody>,
     check: F,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)>
+) -> AppResult<Reply>
 where
     F: FnOnce(String, String, String, bool) -> Fut,
     Fut: std::future::Future<Output = issue_duplicate::DuplicateCheck>,
 {
     let dry_run = body.dry_run.unwrap_or(false);
-    let unsupported_features = requested_unsupported_issue_create_features(&body);
+    let unsupported_features: Vec<&str> = body
+        .auto_dispatch
+        .unwrap_or(false)
+        .then_some("auto_dispatch")
+        .into_iter()
+        .collect();
     if !dry_run && !unsupported_features.is_empty() {
-        return Ok((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({
-                "error": unsupported_issue_create_error(&unsupported_features),
-                "capabilities": issue_create_capabilities(),
-                "unsupported_features": unsupported_features,
-            })),
-        ));
+        return Ok(unprocessable(json!({
+            "error": unsupported_issue_create_error(&unsupported_features),
+            "capabilities": issue_create_capabilities(),
+            "unsupported_features": unsupported_features,
+        })));
     }
+    let agent_id = body.agent_id.as_deref().and_then(trim_non_empty);
+    let applied_labels: Vec<String> = agent_id.iter().map(|id| format!("agent:{id}")).collect();
+    let announcement_channel_id = body
+        .announcement_channel_id
+        .as_deref()
+        .and_then(trim_non_empty);
 
     if dry_run {
-        let unsupported_feature_warnings = unsupported_issue_create_warnings(&unsupported_features);
         let mut validation_warnings = Vec::new();
-        let repo = match resolve_issue_repo(&body.repo) {
-            Ok(repo) => Some(repo),
-            Err(error) => {
-                validation_warnings.push(error);
-                None
-            }
-        };
+        let repo = resolve_issue_repo(&body.repo)
+            .map_err(|error| validation_warnings.push(error))
+            .ok();
         if trim_non_empty(&body.title).is_none() {
             validation_warnings.push("title is required".to_string());
         }
         validation_warnings.extend(collect_issue_body_validation_errors(&body));
         let block_on_issue_numbers = normalize_block_on_issue_numbers(&body).unwrap_or_default();
-
-        if !validation_warnings.is_empty() {
-            let error = validation_warnings
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "validation failed".to_string());
-            validation_warnings.extend(unsupported_feature_warnings);
-            return Ok((
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({
-                    "dry_run": true,
-                    "duplicate_check": {"outcome": "not_run", "reason": "dry_run"},
-                    "error": error,
-                    "validation_warnings": validation_warnings,
-                    "capabilities": issue_create_capabilities(),
-                    "unsupported_features": unsupported_features,
-                    "block_on": block_on_issue_numbers,
-                })),
-            ));
+        let mut reply = json!({
+            "dry_run": true,
+            "duplicate_check": {"outcome": "not_run", "reason": "dry_run"},
+            "capabilities": issue_create_capabilities(),
+            "unsupported_features": unsupported_features,
+            "block_on": block_on_issue_numbers,
+        });
+        if let Some(error) = validation_warnings.first().cloned() {
+            validation_warnings.extend(unsupported_issue_create_warnings(&unsupported_features));
+            reply["error"] = json!(error);
+            reply["validation_warnings"] = json!(validation_warnings);
+            return Ok(unprocessable(reply));
         }
 
-        let repo = repo.expect("validated repo must exist");
         let issue_body = build_pmd_issue_body(&body).expect("validated issue body must render");
-        let applied_labels = body
-            .agent_id
-            .as_deref()
-            .and_then(trim_non_empty)
-            .map(|agent_id| vec![format!("agent:{agent_id}")])
-            .unwrap_or_default();
-        if let (Some(pool), Some(agent_id)) = (
-            state.pg_pool_ref(),
-            body.agent_id.as_deref().and_then(trim_non_empty),
-        ) {
-            match resolve_known_agent_id_pg(pool, Some(&agent_id)).await {
+        if let (Some(pool), Some(agent_id)) = (state.pg_pool_ref(), agent_id.as_deref()) {
+            match resolve_known_agent_id_pg(pool, Some(agent_id)).await {
                 Ok(Some(_)) => {}
-                Ok(None) => {
-                    validation_warnings.push(format!("unknown agent_id: {agent_id}"));
-                }
+                Ok(None) => validation_warnings.push(format!("unknown agent_id: {agent_id}")),
                 Err(error) => {
-                    validation_warnings.push(format!("agent_id validation failed: {error}"));
+                    validation_warnings.push(format!("agent_id validation failed: {error}"))
                 }
             }
         }
-        validation_warnings.extend(unsupported_feature_warnings);
-        let announcement_channel_id = body
-            .announcement_channel_id
-            .as_deref()
-            .and_then(trim_non_empty);
-
-        return Ok((
-            StatusCode::OK,
-            Json(json!({
-                "dry_run": true,
-                "duplicate_check": {"outcome": "not_run", "reason": "dry_run"},
-                "issue": {
-                    "number": null,
-                    "url": null,
-                    "repo": repo,
-                },
-                "kanban_card_id": null,
-                "kanban_card_sync_error": null,
-                "announcement_channel_id": announcement_channel_id,
-                "announcement_message_id": null,
-                "announcement_sync_error": null,
-                "applied_labels": applied_labels,
-                "rendered_body": issue_body,
-                "validation_warnings": validation_warnings,
-                "capabilities": issue_create_capabilities(),
-                "unsupported_features": unsupported_features,
-                "block_on": block_on_issue_numbers,
-                "issue_format_version": ISSUE_FORMAT_VERSION,
-                // deprecated alias kept for transition; remove after clients migrate
-                "pmd_format_version": ISSUE_FORMAT_VERSION,
-            })),
-        ));
+        validation_warnings.extend(unsupported_issue_create_warnings(&unsupported_features));
+        let extra = json!({
+            "issue": {"number": null, "url": null, "repo": repo},
+            "kanban_card_id": null,
+            "kanban_card_sync_error": null,
+            "announcement_channel_id": announcement_channel_id,
+            "announcement_message_id": null,
+            "announcement_sync_error": null,
+            "applied_labels": applied_labels,
+            "rendered_body": issue_body,
+            "validation_warnings": validation_warnings,
+            "issue_format_version": ISSUE_FORMAT_VERSION,
+            // deprecated alias kept for transition; remove after clients migrate
+            "pmd_format_version": ISSUE_FORMAT_VERSION,
+        });
+        if let (Some(reply), Value::Object(extra)) = (reply.as_object_mut(), extra) {
+            reply.extend(extra);
+        }
+        return Ok(respond::ok(reply));
     }
 
-    let repo = match resolve_issue_repo(&body.repo) {
-        Ok(repo) => repo,
-        Err(error) => return Ok(issue_validation_error(error, dry_run)),
-    };
-    let title = match trim_non_empty(&body.title) {
-        Some(title) => title,
-        None => {
-            return Ok(issue_validation_error(
-                "title is required".to_string(),
-                dry_run,
-            ));
-        }
-    };
-    let issue_body = match build_pmd_issue_body(&body) {
-        Ok(issue_body) => issue_body,
-        Err(error) => return Ok(issue_validation_error(error, dry_run)),
-    };
-    let block_on_issue_numbers = match normalize_block_on_issue_numbers(&body) {
-        Ok(block_on_issue_numbers) => block_on_issue_numbers,
-        Err(error) => return Ok(issue_validation_error(error, dry_run)),
+    let validated = (|| {
+        Ok::<_, String>((
+            resolve_issue_repo(&body.repo)?,
+            trim_non_empty(&body.title).ok_or_else(|| "title is required".to_string())?,
+            build_pmd_issue_body(&body)?,
+            normalize_block_on_issue_numbers(&body)?,
+        ))
+    })();
+    let (repo, title, issue_body, block_on_issue_numbers) = match validated {
+        Ok(validated) => validated,
+        Err(error) => return Ok(respond::error(StatusCode::UNPROCESSABLE_ENTITY, error)),
     };
 
     let duplicate_check = match check(
@@ -481,84 +407,67 @@ where
         }
     };
 
-    let applied_labels = body
-        .agent_id
-        .as_deref()
-        .and_then(trim_non_empty)
-        .map(|agent_id| vec![format!("agent:{agent_id}")])
-        .unwrap_or_default();
-
-    let issue_create_request = GitHubIssueCreateRequest::new(
-        "api_github_issues_create",
-        repo.clone(),
-        title.clone(),
-        issue_body.clone(),
-    )
-    .with_labels(applied_labels.clone())
-    .with_kanban(KanbanCardSync::enabled(issue_kanban_sync_options(
-        body.agent_id.as_deref().and_then(trim_non_empty),
-        &applied_labels,
-        &block_on_issue_numbers,
-    )))
-    .with_announcement(IssueAnnouncementSync::enabled(
-        IssueAnnouncementSyncOptions {
-            agent_id: body.agent_id.as_deref().and_then(trim_non_empty),
-            announcement_channel_id: body
-                .announcement_channel_id
-                .as_deref()
-                .and_then(trim_non_empty),
-            complete_if_closed: true,
-        },
-    ));
+    let issue_create_request =
+        GitHubIssueCreateRequest::new("api_github_issues_create", repo.clone(), title, issue_body)
+            .with_labels(applied_labels.clone())
+            .with_kanban(KanbanCardSync::enabled(issue_kanban_sync_options(
+                agent_id.clone(),
+                &applied_labels,
+                &block_on_issue_numbers,
+            )))
+            .with_announcement(IssueAnnouncementSync::enabled(
+                IssueAnnouncementSyncOptions {
+                    agent_id,
+                    announcement_channel_id,
+                    complete_if_closed: true,
+                },
+            ));
 
     match create_github_issue_with_side_effects(state.pg_pool_ref(), issue_create_request).await {
-        Ok(result) => {
-            let issue = result.issue;
-            let kanban = result.kanban;
-            let announcement = result.announcement;
-            let kanban_card_id = kanban.card_id.clone();
-            let kanban_card_sync_error = kanban.error.clone();
-            let announcement_channel_id = announcement.channel_id.clone();
-            let announcement_message_id = announcement.message_id.clone();
-            let announcement_sync_error = announcement.error.clone();
-
-            Ok((
-                StatusCode::CREATED,
-                Json(json!({
-                    "issue": {
-                        "number": issue.number,
-                        "url": issue.url,
-                        "repo": repo,
-                    },
-                    "kanban_card_id": kanban_card_id,
-                    "kanban_card_sync_error": kanban_card_sync_error,
-                    "announcement_channel_id": announcement_channel_id,
-                    "announcement_message_id": announcement_message_id,
-                    "announcement_sync_error": announcement_sync_error,
-                    "applied_labels": result.applied_labels,
-                    "block_on": block_on_issue_numbers,
-                    "issue_creation_origin": result.origin,
-                    "issue_creation_mode": result.mode,
-                    "duplicate_check": duplicate_check,
-                    "kanban_card_sync": kanban,
-                    "announcement_sync": announcement,
-                    "issue_format_version": ISSUE_FORMAT_VERSION,
-                    // deprecated alias kept for transition; remove after clients migrate
-                    "pmd_format_version": ISSUE_FORMAT_VERSION,
-                })),
-            ))
-        }
-        Err(IssueCreationError::GhUnavailable) => Err(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Config,
-            "gh CLI is not available on this system",
+        Ok(result) => Ok((
+            StatusCode::CREATED,
+            Json(json!({
+                "issue": {
+                    "number": result.issue.number,
+                    "url": result.issue.url,
+                    "repo": repo,
+                },
+                "kanban_card_id": result.kanban.card_id,
+                "kanban_card_sync_error": result.kanban.error,
+                "announcement_channel_id": result.announcement.channel_id,
+                "announcement_message_id": result.announcement.message_id,
+                "announcement_sync_error": result.announcement.error,
+                "applied_labels": result.applied_labels,
+                "block_on": block_on_issue_numbers,
+                "issue_creation_origin": result.origin,
+                "issue_creation_mode": result.mode,
+                "duplicate_check": duplicate_check,
+                "kanban_card_sync": result.kanban,
+                "announcement_sync": result.announcement,
+                "issue_format_version": ISSUE_FORMAT_VERSION,
+                // deprecated alias kept for transition; remove after clients migrate
+                "pmd_format_version": ISSUE_FORMAT_VERSION,
+            })),
         )),
+        Err(IssueCreationError::GhUnavailable) => Err(gh_unavailable()),
         Err(IssueCreationError::GitHub(error)) => Err(AppError::new(
             StatusCode::BAD_GATEWAY,
             ErrorCode::Internal,
             format!("gh issue create failed: {error}"),
         )),
     }
+}
+
+fn unprocessable(body: Value) -> Reply {
+    (StatusCode::UNPROCESSABLE_ENTITY, Json(body))
+}
+
+fn gh_unavailable() -> AppError {
+    AppError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        ErrorCode::Config,
+        "gh CLI is not available on this system",
+    )
 }
 
 #[cfg(test)]
@@ -726,6 +635,53 @@ Write-Error "unexpected gh args: $Rest"; exit 2
     }
 
     #[tokio::test]
+    async fn create_issue_validation_errors_keep_their_422_bodies() {
+        let cases: [(fn(&mut CreateIssueBody), &str); 5] = [
+            (
+                |b| b.repo = "nope".into(),
+                "repo must be ADK, CH, or owner/repo",
+            ),
+            (|b| b.title = " ".into(), "title is required"),
+            (|b| b.background = String::new(), "background is required"),
+            (|b| b.dod = vec![], "dod must contain at least one item"),
+            (
+                |b| b.block_on = Some(vec![0]),
+                "block_on issue numbers must be positive",
+            ),
+        ];
+        for (edit, error) in cases {
+            let mut body = base_issue_body();
+            edit(&mut body);
+            let (status, Json(response)) = create_issue(State(test_state()), Json(body))
+                .await
+                .expect("validation reply");
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(response, json!({"error": error}));
+        }
+
+        let mut body = base_issue_body();
+        body.title = String::new();
+        body.block_on = Some(vec![9, 9]);
+        body.dry_run = Some(true);
+        let (status, Json(response)) = create_issue(State(test_state()), Json(body))
+            .await
+            .expect("dry-run validation reply");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            response,
+            json!({
+                "dry_run": true,
+                "duplicate_check": {"outcome": "not_run", "reason": "dry_run"},
+                "error": "title is required",
+                "validation_warnings": ["title is required"],
+                "capabilities": issue_create_capabilities(),
+                "unsupported_features": [],
+                "block_on": [9],
+            })
+        );
+    }
+
+    #[tokio::test]
     async fn create_issue_non_dry_run_maps_shared_service_success_response() {
         let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let temp = tempfile::TempDir::new().expect("tempdir");
@@ -799,17 +755,24 @@ Write-Error "unexpected gh args: $Rest"; exit 2
     }
 }
 
+fn database_error(error: impl std::fmt::Display) -> AppError {
+    AppError::internal(error.to_string()).with_code(ErrorCode::Database)
+}
+
+fn repo_json(row: &PgRow) -> Value {
+    json!({
+        "id": row.try_get::<String, _>("id").unwrap_or_default(),
+        "display_name": row.try_get::<Option<String>, _>("display_name").ok().flatten(),
+        "sync_enabled": row.try_get::<Option<bool>, _>("sync_enabled").ok().flatten().unwrap_or(true),
+        "last_synced_at": row.try_get::<Option<String>, _>("last_synced_at").ok().flatten(),
+    })
+}
+
 /// GET /api/github/repos
-pub async fn list_repos(
-    State(state): State<AppState>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = state.pg_pool_ref().ok_or_else(|| {
-        AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Config,
-            "postgres pool unavailable",
-        )
-    })?;
+pub async fn list_repos(State(state): State<AppState>) -> AppResult<Reply> {
+    let pool = state
+        .pg_pool_ref()
+        .ok_or_else(respond::pool_unavailable_error)?;
     let rows = sqlx::query(
         "SELECT id, display_name, sync_enabled, last_synced_at::text AS last_synced_at
          FROM github_repos
@@ -817,42 +780,26 @@ pub async fn list_repos(
     )
     .fetch_all(pool)
     .await
-    .map_err(|error| AppError::internal(format!("{error}")).with_code(ErrorCode::Database))?;
-    let items: Vec<serde_json::Value> = rows
-        .into_iter()
-        .map(|row| {
-            json!({
-                "id": row.try_get::<String, _>("id").unwrap_or_default(),
-                "display_name": row.try_get::<Option<String>, _>("display_name").ok().flatten(),
-                "sync_enabled": row.try_get::<Option<bool>, _>("sync_enabled").ok().flatten().unwrap_or(true),
-                "last_synced_at": row.try_get::<Option<String>, _>("last_synced_at").ok().flatten(),
-            })
-        })
-        .collect();
-    Ok((StatusCode::OK, Json(json!({"repos": items}))))
+    .map_err(database_error)?;
+    let items: Vec<Value> = rows.iter().map(repo_json).collect();
+    Ok(respond::ok(json!({"repos": items})))
 }
 
 /// POST /api/github/repos
 pub async fn register_repo(
     State(state): State<AppState>,
     Json(body): Json<RegisterRepoBody>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<Reply> {
     if body.id.is_empty() || !body.id.contains('/') {
         return Err(AppError::bad_request("id must be in 'owner/repo' format"));
     }
-
-    let pool = state.pg_pool_ref().ok_or_else(|| {
-        AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Config,
-            "postgres pool unavailable",
-        )
-    })?;
+    let pool = state
+        .pg_pool_ref()
+        .ok_or_else(respond::pool_unavailable_error)?;
     crate::db::postgres::register_repo(pool, &body.id)
         .await
-        .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?;
-
-    match sqlx::query(
+        .map_err(database_error)?;
+    let row = sqlx::query(
         "SELECT id, display_name, sync_enabled, last_synced_at::text AS last_synced_at
          FROM github_repos
          WHERE id = $1",
@@ -860,66 +807,32 @@ pub async fn register_repo(
     .bind(&body.id)
     .fetch_one(pool)
     .await
-    {
-        Ok(row) => Ok((
-            StatusCode::CREATED,
-            Json(json!({
-                "repo": {
-                    "id": row.try_get::<String, _>("id").unwrap_or_default(),
-                    "display_name": row.try_get::<Option<String>, _>("display_name").ok().flatten(),
-                    "sync_enabled": row.try_get::<Option<bool>, _>("sync_enabled").ok().flatten().unwrap_or(true),
-                    "last_synced_at": row.try_get::<Option<String>, _>("last_synced_at").ok().flatten(),
-                }
-            })),
-        )),
-        Err(error) => Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database)),
-    }
+    .map_err(database_error)?;
+    Ok((StatusCode::CREATED, Json(json!({"repo": repo_json(&row)}))))
 }
 
 /// POST /api/github/repos/:owner/:repo/sync
 pub async fn sync_repo(
     State(state): State<AppState>,
     Path((owner, repo)): Path<(String, String)>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<Reply> {
     let repo_id = format!("{owner}/{repo}");
-
-    // Check repo exists
-    let pool = state.pg_pool_ref().ok_or_else(|| {
-        AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Config,
-            "postgres pool unavailable",
-        )
-    })?;
-    let exists =
-        match sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM github_repos WHERE id = $1")
-            .bind(&repo_id)
-            .fetch_one(pool)
-            .await
-        {
-            Ok(count) => count > 0,
-            Err(error) => {
-                return Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database));
-            }
-        };
-
-    if !exists {
+    let pool = state
+        .pg_pool_ref()
+        .ok_or_else(respond::pool_unavailable_error)?;
+    let count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM github_repos WHERE id = $1")
+        .bind(&repo_id)
+        .fetch_one(pool)
+        .await
+        .map_err(database_error)?;
+    if count == 0 {
         return Err(AppError::not_found(format!(
-            "repo '{}' not registered",
-            repo_id
+            "repo '{repo_id}' not registered"
         )));
     }
-
-    // Check if gh is available
     if !github::gh_available() {
-        return Err(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Config,
-            "gh CLI is not available on this system",
-        ));
+        return Err(gh_unavailable());
     }
-
-    // Fetch issues
     let issues = github::sync::fetch_issues(&repo_id).map_err(|e| {
         AppError::new(
             StatusCode::BAD_GATEWAY,
@@ -927,32 +840,24 @@ pub async fn sync_repo(
             format!("gh fetch failed: {e}"),
         )
     })?;
-
     let triaged = github::triage::triage_new_issues_pg(pool, &repo_id, &issues)
         .await
-        .map_err(|error| {
-            AppError::internal(format!("triage failed: {error}")).with_code(ErrorCode::Database)
-        })?;
+        .map_err(|error| database_error(format!("triage failed: {error}")))?;
     let sync_result = github::sync::sync_github_issues_for_repo_pg(pool, &repo_id, &issues)
         .await
-        .map_err(|error| {
-            AppError::internal(format!("sync failed: {error}")).with_code(ErrorCode::Database)
-        })?;
+        .map_err(|error| database_error(format!("sync failed: {error}")))?;
 
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "synced": true,
-            "repo": repo_id,
-            "issues_fetched": issues.len(),
-            "cards_created": triaged,
-            "cards_closed": sync_result.closed_count,
-            "inconsistencies": sync_result.inconsistency_count,
-            "stale_card_issue_checks": sync_result.stale_card_issue_check_count,
-            "stale_card_issue_batches": sync_result.stale_card_issue_batch_count,
-            "stale_card_issue_errors": sync_result.stale_card_issue_error_count,
-            "campaign_nodes": sync_result.campaign_nodes,
-            "campaign_nodes_failed": sync_result.campaign_nodes.failed(),
-        })),
-    ))
+    Ok(respond::ok(json!({
+        "synced": true,
+        "repo": repo_id,
+        "issues_fetched": issues.len(),
+        "cards_created": triaged,
+        "cards_closed": sync_result.closed_count,
+        "inconsistencies": sync_result.inconsistency_count,
+        "stale_card_issue_checks": sync_result.stale_card_issue_check_count,
+        "stale_card_issue_batches": sync_result.stale_card_issue_batch_count,
+        "stale_card_issue_errors": sync_result.stale_card_issue_error_count,
+        "campaign_nodes": sync_result.campaign_nodes,
+        "campaign_nodes_failed": sync_result.campaign_nodes.failed(),
+    })))
 }
