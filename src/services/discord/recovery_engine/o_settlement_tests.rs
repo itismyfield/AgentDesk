@@ -9,20 +9,6 @@ thread_local! {
     static TAKEOVER: std::cell::RefCell<Option<crate::services::tui_o::cutover::test_override::ChannelsGuard>> = const { std::cell::RefCell::new(None) };
 }
 
-pub(in crate::services::discord) fn arm_takeover(
-    channel: u64,
-    kind: crate::services::agent_protocol::RuntimeHandoffKind,
-) {
-    BEFORE_CLAIM.with(|slot| {
-        *slot.borrow_mut() = Some(Box::new(move || {
-            TAKEOVER.with(|held| *held.borrow_mut() = Some(force_channels(&[(channel, kind)])));
-        }))
-    });
-}
-pub(in crate::services::discord) fn reset_takeover() {
-    TAKEOVER.with(|held| drop(held.borrow_mut().take()));
-}
-
 #[tokio::test]
 async fn i7441b_recovery_early_o_return_preserves_context_without_marker_receipt() {
     let root = tempfile::tempdir().unwrap();
