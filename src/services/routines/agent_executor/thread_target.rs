@@ -65,15 +65,11 @@ pub(super) async fn saved_route(
                 "saved routine thread {thread_id} has no Discord thread parent"
             ))
         })?;
+    // A readable thread under a parent no provider provably owns is never replaced.
     let (provider, channel) = channels
         .registered_parent(parent.get(), reader.as_ref())
         .ok_or_else(|| {
-            let message = format!("agent {agent_id} does not own a unique provider for routine thread {thread_id} parent {parent}");
-            if channels.splits_providers() {
-                refused(message)
-            } else {
-                unusable(message)
-            }
+            refused(format!("agent {agent_id} does not own a unique provider for routine thread {thread_id} parent {parent}"))
         })?;
     if let Some(chosen) = chosen.filter(|chosen| chosen != &provider) {
         return Err(refused(format!(
