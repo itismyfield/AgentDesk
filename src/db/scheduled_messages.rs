@@ -4,7 +4,6 @@
 //! lives here. Route handlers and the scheduler worker delegate to these
 //! functions and never issue SQL directly.
 //!
-//! Design: docs/design/scheduled-messages.md — definition + delivery rows
 //! (routines/routine_runs pattern), at-most-once firing per
 //! (message, fire slot) via `uq_smdel_fire_slot` and `FOR UPDATE SKIP LOCKED`.
 

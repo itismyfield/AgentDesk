@@ -197,10 +197,6 @@ const SETTING_KEY_META: Record<string, SettingKeyMeta> = {
     category: "connections", labelKo: "Obsidian 스킬 폴더", labelEn: "Obsidian skill folder",
     descKo: "스킬(SKILL.md)을 Obsidian 보관함에서 읽어요.", descEn: "Reads skills (SKILL.md) from your Obsidian vault.",
   },
-  kakao_scheduled_delivery: {
-    category: "connections", labelKo: "Kakao 메시지 보내기", labelEn: "Kakao messages",
-    descKo: "정해진 시간에 Kakao 메시지로 알림을 보내요.", descEn: "Sends scheduled notices as Kakao messages.",
-  },
 };
 
 export function settingKeyMeta(key: string): SettingKeyMeta | undefined {
@@ -245,15 +241,11 @@ export function usageBucketLabel(name: string, tr: Tr): string {
 
 const CONNECTOR_REASONS: Record<string, [string, string]> = {
   disabled: ["꺼져 있어요.", "Turned off."],
-  missing_credentials: ["Kakao 인증 정보가 없어요.", "Kakao credentials are missing."],
   home_unavailable: ["홈 폴더를 찾지 못했어요.", "The home folder could not be found."],
   missing_path: ["지정한 폴더가 없어요.", "The configured folder does not exist."],
   missing_config: ["아직 경로를 정하지 않았어요.", "No path is configured yet."],
   missing_skill_files: ["폴더에 스킬 파일(SKILL.md)이 없어요.", "The folder has no SKILL.md files."],
   invalid_configuration: ["설정 값이 올바르지 않아요.", "The configuration is invalid."],
-  unknown_account: ["Kakao 계정을 찾지 못했어요.", "The Kakao account was not found."],
-  reauthorization_required: ["Kakao에 다시 로그인해야 해요.", "Sign in to Kakao again."],
-  consent_required: ["Kakao 메시지 권한 동의가 필요해요.", "Kakao messaging consent is required."],
 };
 
 export function connectorReason(reason: string, tr: Tr): string {
@@ -270,19 +262,7 @@ export function connectorSetupSteps(connector: ConnectorSetupInput, isKo: boolea
   return steps ? { steps, translated: true } : { steps: connector.setup_actions, translated: false };
 }
 
-function koreanSetupSteps({ id, state, reason, env_var: env, source }: ConnectorSetupInput): string[] | null {
-  if (id === "kakao_scheduled_delivery") {
-    if (reason === "disabled") return ["Kakao 인증 정보를 넣은 뒤 AGENTDESK_KAKAO_ENABLED=true로 켜세요."];
-    if (reason === "missing_credentials") return [
-      "KAKAO_REST_API_KEY와 KAKAO_REFRESH_TOKEN을 넣으세요(권장). 잠깐만 쓸 거라면 KAKAO_ACCESS_TOKEN을 넣어도 돼요.",
-      "Kakao 환경 변수를 바꾼 뒤 AgentDesk를 다시 시작하세요.",
-    ];
-    if (state === "invalid_config") return [
-      "AGENTDESK_KAKAO_ACCOUNTS, AGENTDESK_KAKAO_DEFAULT_ACCOUNT, AGENTDESK_KAKAO_LANDING_URL 값을 확인하세요.",
-      "고친 뒤 AgentDesk를 다시 시작하세요.",
-    ];
-    return null;
-  }
+function koreanSetupSteps({ id, reason, env_var: env, source }: ConnectorSetupInput): string[] | null {
   if (reason === "home_unavailable") return [`${env}를 이미 있는 폴더로 지정하세요.`];
   if (reason === "missing_path" && source) return [`지정한 폴더를 만드세요: ${source}`, `${env}를 지우거나 이미 있는 폴더로 바꾸세요.`];
   if (reason === "missing_skill_files" && source) return [`${source} 아래에 SKILL.md가 든 스킬 폴더를 하나 이상 넣으세요.`];

@@ -71,15 +71,24 @@ pub(super) async fn ensure_provider_registered(
     .into())
 }
 
+fn is_runtime_unavailable_message(message: &str) -> bool {
+    [
+        "provider runtime not registered",
+        "provider runtime is not ready",
+        "matched runtime is not ready",
+        "provider token unavailable",
+    ]
+    .into_iter()
+    .any(|needle| message.contains(needle))
+}
+
 pub(crate) fn classify_headless_start_error(
     error: &HeadlessTurnStartError,
 ) -> Option<TransientStartKind> {
     match error {
         HeadlessTurnStartError::Conflict(_) => Some(TransientStartKind::MailboxBusy),
         error if error.is_original_start_deferred() => Some(TransientStartKind::MailboxBusy),
-        HeadlessTurnStartError::Internal(message)
-            if crate::services::scheduled_messages::is_runtime_unavailable_message(message) =>
-        {
+        HeadlessTurnStartError::Internal(message) if is_runtime_unavailable_message(message) => {
             Some(TransientStartKind::ProviderNotReady)
         }
         HeadlessTurnStartError::Internal(_) | HeadlessTurnStartError::InvalidTarget(_) => None,

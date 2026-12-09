@@ -144,18 +144,6 @@ pub struct KakaoClient {
 }
 
 impl KakaoClient {
-    /// Offline settings probe. Does not claim the credential-store lock or read secrets from disk.
-    pub(crate) fn configured_account(account: Option<&str>) -> Result<String, KakaoError> {
-        let environment = KakaoEnvironment::from_process(account)?;
-        if environment.credential("ACCESS_TOKEN").is_none()
-            && (environment.credential("REFRESH_TOKEN").is_none()
-                || environment.credential("REST_API_KEY").is_none())
-            && std::env::var_os("AGENTDESK_KAKAO_TOKEN_STORE_DIR").is_none()
-        {
-            return Err(KakaoError::MissingCredentials);
-        }
-        Ok(environment.account_id)
-    }
     fn from_environment(environment: KakaoEnvironment) -> Result<Self, KakaoError> {
         let rest_api_key = environment.credential("REST_API_KEY");
         let client_secret = environment.credential("CLIENT_SECRET");
@@ -224,7 +212,8 @@ impl KakaoClient {
     }
 
     /// Validate the loaded credential owner without sending or refreshing tokens.
-    pub(crate) async fn validate_credentials(&self) -> Result<(), KakaoError> {
+    #[cfg(test)]
+    async fn validate_credentials(&self) -> Result<(), KakaoError> {
         let tokens = self.tokens.lock().await;
         if tokens.persistence_failed {
             return Err(KakaoError::CredentialPersistence);

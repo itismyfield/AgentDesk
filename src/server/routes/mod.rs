@@ -66,7 +66,6 @@ pub mod reviews;
 pub mod routines;
 #[cfg(test)]
 mod runtime_profile_tests;
-pub mod scheduled_messages;
 mod search;
 mod server_campaigns;
 pub(crate) mod session_activity;

@@ -22,12 +22,6 @@ pub struct DiscordConfig {
     pub owner_id: Option<u64>,
     #[serde(
         default,
-        alias = "scheduledMessageRequiredMentionUserIds",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    pub scheduled_message_required_mention_user_ids: Vec<String>,
-    #[serde(
-        default,
         skip_serializing_if = "decisions::DecisionsConfig::is_default"
     )]
     pub decisions: decisions::DecisionsConfig,

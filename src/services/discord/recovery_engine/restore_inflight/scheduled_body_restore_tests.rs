@@ -10,7 +10,7 @@ use crate::services::discord::restart_report;
 use crate::services::discord::scheduled_turn::{SKIP_FALLBACK_SETTLE_IN_TASK, ScheduledTurnMark};
 use crate::services::provider::ProviderKind;
 use crate::services::scheduled_messages::turn_completion::tests::{
-    delivery_state, launch_agent_delivery, poll_once,
+    delivery_state, launch_agent_delivery,
 };
 use crate::services::session_host::test_support::{InjectedLivenessGuard, InjectedPresenceGuard};
 use crate::services::session_host::{HostLiveness, HostPresence, HostSessionRef};
@@ -133,10 +133,6 @@ async fn each_direct_body_restore_records_before_its_visible_completion_pg() {
         transcripts, 0,
         "an isolated answer writes no channel transcript"
     );
-    assert!(poll_once(&pool).await);
-    for (path, _, turn, _) in &cases {
-        assert_eq!(delivery_state(&pool, turn).await.0, "sent", "{path:?}");
-    }
     drop(probes);
     pool.close().await;
     db.drop().await;
