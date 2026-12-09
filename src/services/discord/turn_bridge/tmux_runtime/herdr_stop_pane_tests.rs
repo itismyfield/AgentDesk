@@ -426,7 +426,7 @@ fn claude_stop_uses_current_foreground_evidence() {
     });
 }
 
-// #8081 review P1-1: a foreground Bash past its 30s hook lease, still reporting progress with no
+// A foreground Bash past its 30s hook lease, still reporting progress with no
 // result row, keeps its Escape.
 #[test]
 fn claude_stop_escapes_a_foreground_command_past_its_hook_lease() {

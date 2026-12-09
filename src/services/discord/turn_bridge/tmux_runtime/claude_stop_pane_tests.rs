@@ -105,7 +105,7 @@ fn claude_tui_session_stop_refuses_a_replaced_source_under_a_live_pane() {
     writeln!(transcript, "{}", serde_json::json!({"type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[]}})).unwrap();
     fx.pane(STREAMING_FOOTER);
     run(async {
-        // #8081 review P1-3: an unreadable pane cannot clear the draft and modal vetoes.
+        // An unreadable pane cannot clear the draft and modal vetoes.
         for (replaced, unread, sent) in [(0, true, false), (0, false, true), (1, false, false)] {
             fx.reject_capture(unread);
             let (session_id, path, ino) = ("parent".into(), path.clone(), ino + replaced);
