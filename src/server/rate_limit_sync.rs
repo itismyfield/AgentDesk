@@ -181,8 +181,18 @@ async fn sync_antigravity_rate_limits_loop(pg_pool: &PgPool) {
 }
 
 /// True when an agent's default provider or a channel binding resolves to Antigravity.
-fn config_uses_antigravity(_config: &crate::config::Config) -> bool {
-    true
+fn config_uses_antigravity(config: &crate::config::Config) -> bool {
+    let is_agy = |raw: &str| ProviderKind::from_str(raw) == Some(ProviderKind::Antigravity);
+    config.agents.iter().any(|agent| {
+        is_agy(&agent.provider)
+            || agent
+                .channels
+                .iter()
+                .any(|(key, channel)| match channel.provider() {
+                    Some(provider) => is_agy(&provider),
+                    None => is_agy(key) && channel.target().is_some(),
+                })
+    })
 }
 
 fn antigravity_usage_command() -> anyhow::Result<std::process::Command> {
