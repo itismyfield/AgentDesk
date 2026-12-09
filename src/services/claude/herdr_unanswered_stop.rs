@@ -228,23 +228,23 @@ pub fn forget_settled(path: &std::path::Path, expected: &Settlement) {
     forget(&key, expected);
 }
 
-/// Admission took a stop that met its turn unanswered at `end` of `file`; kept on disk first, so a
-/// failed write keeps nothing and the abort is refused. Readiness then spends that turn's fence.
+/// Admission took a stop that met its turn unanswered at `end` of `file`. A failed disk write never
+/// costs the abort: the settlement still stands in memory. Readiness then spends that turn's fence.
 pub fn record_settled(
     path: &std::path::Path,
     file: (u64, u64),
     end: u64,
     prompt: Option<String>,
-) -> Result<Settlement, String> {
+) -> Settlement {
     let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let settled = Settlement { file, end, prompt };
     {
         let mut map = settled_map();
-        store(&key, Some(&settled))?;
+        let _ = store(&key, Some(&settled));
         map.insert(key, settled.clone());
     }
     crate::services::claude_tui::readiness::settle_unanswered_stop(path, end);
-    Ok(settled)
+    settled
 }
 
 /// What the transcript holds after a settled stop's end.
@@ -462,7 +462,7 @@ mod tests {
 
         use std::os::unix::fs::MetadataExt;
         let meta = std::fs::metadata(&path).unwrap();
-        record_settled(&path, (meta.dev(), meta.ino()), meta.len(), None).unwrap();
+        record_settled(&path, (meta.dev(), meta.ino()), meta.len(), None);
         // A daemon restart loses what it held in memory; the settlement still stands.
         settled_map().clear();
         assert_eq!(observe_claude_jsonl_turn_state(&path), TuiTurnState::Idle);
@@ -505,7 +505,7 @@ mod tests {
         let prompt = serde_json::json!({"type":"user","message":{"role":"user","content":"멈춰"}});
         append(&path, std::slice::from_ref(&prompt));
         let meta = std::fs::metadata(&path).unwrap();
-        record_settled(&path, (meta.dev(), meta.ino()), meta.len(), None).unwrap();
+        record_settled(&path, (meta.dev(), meta.ino()), meta.len(), None);
         let write = |text: &str| {
             let mut file = std::fs::OpenOptions::new()
                 .append(true)
@@ -543,10 +543,10 @@ mod tests {
         append(&path, &[prompt("[User: a] 하나")]);
         let meta = std::fs::metadata(&path).unwrap();
         let file = (meta.dev(), meta.ino());
-        let a = record_settled(&path, file, meta.len(), Some("[User: a] 하나".into())).unwrap();
+        let a = record_settled(&path, file, meta.len(), Some("[User: a] 하나".into()));
         append(&path, &[prompt("[User: a] 둘")]);
         let end = std::fs::metadata(&path).unwrap().len();
-        let b = record_settled(&path, file, end, Some("[User: a] 둘".into())).unwrap();
+        let b = record_settled(&path, file, end, Some("[User: a] 둘".into()));
 
         let key = std::fs::canonicalize(&path).unwrap();
         forget(&key, &a);
@@ -626,8 +626,7 @@ mod tests {
             (meta.dev(), meta.ino()),
             meta.len(),
             Some(sent.into()),
-        )
-        .unwrap();
+        );
         settled_map().clear();
 
         let sends = rig.sends().len();
@@ -711,8 +710,7 @@ mod tests {
             (meta.dev(), meta.ino()),
             meta.len(),
             Some(sent.into()),
-        )
-        .unwrap();
+        );
         settled_map().clear();
 
         // An unreadable pane gets no Backspace.
@@ -868,8 +866,7 @@ mod tests {
             (meta.dev(), meta.ino()),
             meta.len(),
             Some("[User: a] 멈춰".into()),
-        )
-        .unwrap();
+        );
 
         let sends = rig.sends().len();
         assert_eq!(

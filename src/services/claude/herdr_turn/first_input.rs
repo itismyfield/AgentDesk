@@ -411,8 +411,13 @@ fn write(
                         ),
                         Some(proof) => proof.is_some(),
                     };
+                    // After a settled stop an unread screen is no reason to keep holding.
+                    let settled = || {
+                        crate::services::claude::herdr_unanswered_stop::settled_end(&clear_path)
+                            .is_some()
+                    };
                     if ready
-                        && pane.capture_ansi(-80).as_deref().is_some_and(|capture|
+                        && pane.capture_ansi(-80).as_deref().map_or_else(settled, |capture|
                             crate::services::claude_tui::readiness::empty_draft(capture)
                             && !crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(capture)
                             && !composer::dialog_open(capture)

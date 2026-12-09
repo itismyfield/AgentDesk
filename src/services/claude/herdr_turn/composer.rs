@@ -192,7 +192,15 @@ pub(crate) fn when_idle(
                 return ControlFlow::Continue(());
             }
             let Some(pane) = capture() else {
-                return ControlFlow::Continue(());
+                // An unread screen never holds the input after a settled stop: its source is idle.
+                let settled = || crate::services::claude::herdr_unanswered_stop::settled_end(path);
+                return match proof.filter(|_| settled().is_some()) {
+                    Some(proof) => readiness::reserve(proof)
+                        .map_or(ControlFlow::Continue(()), |held| {
+                            ControlFlow::Break(Some(held))
+                        }),
+                    None => ControlFlow::Continue(()),
+                };
             };
             first = false;
             // A covered composer reads Unread and would wait out the budget.
