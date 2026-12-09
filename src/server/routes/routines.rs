@@ -62,88 +62,55 @@ pub struct AttachRoutineBody {
 pub struct PatchRoutineBody {
     pub name: Option<String>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    fallback_agent_id: PatchField<Option<String>>,
+    fallback_agent_id: Option<Option<String>>,
     pub max_retries: Option<i32>,
     pub execution_strategy: Option<String>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    schedule: PatchField<Option<String>>,
+    schedule: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    next_due_at: PatchField<Option<DateTime<Utc>>>,
+    next_due_at: Option<Option<DateTime<Utc>>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    checkpoint: PatchField<Option<Value>>,
+    checkpoint: Option<Option<Value>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    discord_thread_id: PatchField<Option<String>>,
+    discord_thread_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    timeout_secs: PatchField<Option<i32>>,
+    timeout_secs: Option<Option<i32>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    execution_mode: PatchField<Option<String>>,
+    execution_mode: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    runner: PatchField<Option<Value>>,
+    runner: Option<Option<Value>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    headless_failure_notice_limit: PatchField<Option<i32>>,
+    headless_failure_notice_limit: Option<Option<i32>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    agent_id: PatchField<Option<String>>,
+    agent_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    provider: PatchField<Option<String>>,
+    provider: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    model: PatchField<Option<String>>,
+    model: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    execution_node: PatchField<Option<String>>,
+    execution_node: Option<Option<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 pub struct ResumeRoutineBody {
-    /// PATCH semantics: only update `next_due_at` when the caller explicitly
-    /// includes the field. A missing field preserves the existing value so a
-    /// bare `{}` body never strands the routine by nulling `next_due_at`
-    /// (#2395).
+    /// A missing field keeps the stored `next_due_at`; only an explicit null clears it.
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    next_due_at: PatchField<Option<DateTime<Utc>>>,
+    next_due_at: Option<Option<DateTime<Utc>>>,
 }
 
 impl ResumeRoutineBody {
     fn next_due_at_update(&self) -> Option<Option<DateTime<Utc>>> {
-        match &self.next_due_at {
-            PatchField::Missing => None,
-            PatchField::Present(value) => Some(*value),
-        }
+        self.next_due_at
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum PatchField<T> {
-    Missing,
-    Present(T),
-}
-
-impl<T> Default for PatchField<T> {
-    fn default() -> Self {
-        Self::Missing
-    }
-}
-
-impl<T> PatchField<T> {
-    fn as_present(&self) -> Option<&T> {
-        match self {
-            Self::Missing => None,
-            Self::Present(value) => Some(value),
-        }
-    }
-
-    fn into_option(self) -> Option<T> {
-        match self {
-            Self::Missing => None,
-            Self::Present(value) => Some(value),
-        }
-    }
-}
-
-fn deserialize_patch_field<'de, D, T>(deserializer: D) -> Result<PatchField<T>, D::Error>
+/// With `#[serde(default)]`, a missing field stays `None` and an explicit null becomes `Some(None)`.
+fn deserialize_patch_field<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
 {
-    T::deserialize(deserializer).map(PatchField::Present)
+    T::deserialize(deserializer).map(Some)
 }
 
 impl PatchRoutineBody {
@@ -153,15 +120,12 @@ impl PatchRoutineBody {
         current: &StoredExecutionDefinition,
     ) -> Result<(Option<ExecutionDefinition>, Option<i32>), String> {
         let definition = definition_for_patch(
-            self.execution_mode
-                .as_present()
-                .map(|value| value.as_deref()),
-            self.runner.as_present().map(Option::as_ref),
+            self.execution_mode.as_ref().map(|value| value.as_deref()),
+            self.runner.as_ref().map(Option::as_ref),
             self.execution_strategy.as_deref(),
             current,
         )?;
-        let limit =
-            notice_limit_for_patch(self.headless_failure_notice_limit.as_present().copied())?;
+        let limit = notice_limit_for_patch(self.headless_failure_notice_limit)?;
         Ok((definition, limit))
     }
 
@@ -170,8 +134,8 @@ impl PatchRoutineBody {
         &self,
         current: &ProviderChoice,
     ) -> Result<Option<ProviderChoice>, String> {
-        let provider = self.provider.as_present().map(Option::as_deref);
-        let model = self.model.as_present().map(Option::as_deref);
+        let provider = self.provider.as_ref().map(Option::as_deref);
+        let model = self.model.as_ref().map(Option::as_deref);
         if provider.is_none() && model.is_none() {
             return Ok(None);
         }
@@ -186,18 +150,18 @@ impl PatchRoutineBody {
         RoutinePatch {
             execution_definition,
             headless_failure_notice_limit,
-            agent_id: self.agent_id.into_option().flatten(),
+            agent_id: self.agent_id.flatten(),
             provider_choice: None,
-            execution_node: self.execution_node.into_option(),
+            execution_node: self.execution_node,
             name: self.name,
-            fallback_agent_id: self.fallback_agent_id.into_option(),
+            fallback_agent_id: self.fallback_agent_id,
             max_retries: self.max_retries,
             execution_strategy: self.execution_strategy,
-            schedule: self.schedule.into_option(),
-            next_due_at: self.next_due_at.into_option(),
-            checkpoint: self.checkpoint.into_option(),
-            discord_thread_id: self.discord_thread_id.into_option(),
-            timeout_secs: self.timeout_secs.into_option(),
+            schedule: self.schedule,
+            next_due_at: self.next_due_at,
+            checkpoint: self.checkpoint,
+            discord_thread_id: self.discord_thread_id,
+            timeout_secs: self.timeout_secs,
         }
     }
 }
