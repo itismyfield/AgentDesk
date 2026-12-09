@@ -1,6 +1,6 @@
 use super::settings::{
-    load_review_tuning_guidance, load_role_prompt, load_shared_prompt_with_bindings,
-    render_peer_agent_guidance, render_secretary_delegation,
+    load_review_tuning_guidance_with_status, load_role_prompt_with_status,
+    load_shared_prompt_with_bindings, render_peer_agent_guidance, render_secretary_delegation,
 };
 use super::*;
 use crate::db::prompt_manifests::{PromptContentVisibility, PromptManifest};
@@ -346,18 +346,22 @@ pub fn build_system_prompt_with_manifest(
             // Injecting into review-decision would bias the labeler's accept/dispute/dismiss judgment,
             // contaminating the FP/TP dataset that the guidance itself is derived from.
             if dispatch_type != Some("review-decision") {
-                if let Some(guidance) = load_review_tuning_guidance() {
-                    let section =
-                        format!("[Review Tuning — 과거 리뷰 정확도 기반 가이던스]\n{guidance}");
+                if let Some(guidance) = load_review_tuning_guidance_with_status() {
+                    let section = format!(
+                        "[Review Tuning — 과거 리뷰 정확도 기반 가이던스]\n{}",
+                        guidance.text
+                    );
                     system_prompt_owned.push_str("\n\n");
                     system_prompt_owned.push_str(&section);
-                    prompt_manifest_layers.push(prompt_manifest_layer(
+                    let mut layer = prompt_manifest_layer(
                         "review_tuning",
                         "settings.load_review_tuning_guidance",
                         None,
                         PromptContentVisibility::AdkProvided,
                         &section,
-                    ));
+                    );
+                    layer.is_truncated = guidance.truncated;
+                    prompt_manifest_layers.push(layer);
                 }
             }
         } else if profile == DispatchProfile::Lite {
@@ -383,7 +387,7 @@ pub fn build_system_prompt_with_manifest(
                     view_model.render(&section)
                 })
             {
-                let shared_rules = format!("\n\n[Shared Agent Rules]\n{shared_prompt}");
+                let shared_rules = format!("\n\n[Shared Agent Rules]\n{}", shared_prompt.text);
                 if dedupe_tracker.record("shared_agent_rules", &shared_rules) {
                     tracing::info!(
                         "  [role-map] Injected {} shared agent rules ({} chars) for channel {}",
@@ -392,13 +396,15 @@ pub fn build_system_prompt_with_manifest(
                         channel_id.get()
                     );
                     system_prompt_owned.push_str(&shared_rules);
-                    prompt_manifest_layers.push(prompt_manifest_layer(
+                    let mut layer = prompt_manifest_layer(
                         "shared_agent_rules",
                         "settings.load_shared_prompt_for_profile",
                         Some(format!("profile={shared_profile}")),
                         PromptContentVisibility::AdkProvided,
                         &shared_rules,
-                    ));
+                    );
+                    layer.is_truncated = shared_prompt.truncated;
+                    prompt_manifest_layers.push(layer);
                 }
             } else {
                 // #4314: the shared-rules index now depends on the agent's cwd —
@@ -426,15 +432,14 @@ pub fn build_system_prompt_with_manifest(
             match if inspection {
                 binding.inspection_prompt()
             } else {
-                load_role_prompt(binding)
+                load_role_prompt_with_status(binding)
             } {
-                Some(role_prompt) => {
-                    let role_prompt = view_model.render(&role_prompt);
-                    prompt_manifest_layers.push(role_prompt_manifest_layer(
-                        binding,
-                        true,
-                        Some(role_prompt.clone()),
-                    ));
+                Some(loaded) => {
+                    let role_prompt = view_model.render(&loaded.text);
+                    let mut layer =
+                        role_prompt_manifest_layer(binding, true, Some(role_prompt.clone()));
+                    layer.is_truncated = loaded.truncated;
+                    prompt_manifest_layers.push(layer);
                     let role_binding_contract = "[Channel Role Binding]\n\
                          The following role definition is authoritative for this Discord channel.\n\
                          You MUST answer as this role, stay within its scope, and follow its response contract.\n\

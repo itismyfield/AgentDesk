@@ -8,6 +8,7 @@ use serde_json::json;
 use sqlx::Row;
 
 use super::AppState;
+use super::respond::{POOL_UNAVAILABLE, Reply, ok};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::github;
 
@@ -33,20 +34,10 @@ pub async fn list_repos(State(_state): State<AppState>) -> Json<serde_json::Valu
         }));
     }
 
-    // viewer login
-    let viewer_login = match github::viewer_login() {
-        Ok(value) => value,
-        Err(_) => "unknown".to_string(),
-    };
-
-    // repos
-    let repos = match github::list_dashboard_repos() {
-        Ok(repos) => match serde_json::to_value(repos) {
-            Ok(value) => value,
-            Err(_) => serde_json::Value::Array(vec![]),
-        },
-        Err(_) => serde_json::Value::Array(vec![]),
-    };
+    let viewer_login = github::viewer_login().unwrap_or_else(|_| "unknown".to_string());
+    let repos = github::list_dashboard_repos().ok();
+    let repos = repos.and_then(|repos| serde_json::to_value(repos).ok());
+    let repos = repos.unwrap_or_else(|| json!([]));
 
     Json(json!({
         "viewer_login": viewer_login,
@@ -84,13 +75,9 @@ pub async fn list_issues(
     let state_filter = params.state.unwrap_or_else(|| "open".to_string());
     let limit = params.limit.unwrap_or(20);
 
-    let issues = match github::list_issue_summaries(&repo, &state_filter, limit) {
-        Ok(entries) => match serde_json::to_value(entries) {
-            Ok(value) => value,
-            Err(_) => serde_json::Value::Array(vec![]),
-        },
-        Err(_) => serde_json::Value::Array(vec![]),
-    };
+    let issues = github::list_issue_summaries(&repo, &state_filter, limit).ok();
+    let issues = issues.and_then(|entries| serde_json::to_value(entries).ok());
+    let issues = issues.unwrap_or_else(|| json!([]));
 
     Json(json!({
         "issues": issues,
@@ -104,7 +91,7 @@ pub async fn list_issues(
 pub async fn close_issue(
     State(_state): State<AppState>,
     Path((owner, repo, number)): Path<(String, String, u64)>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<Reply> {
     let full_repo = format!("{owner}/{repo}");
 
     if !github::gh_available() {
@@ -115,25 +102,13 @@ pub async fn close_issue(
         ));
     }
 
-    match github::close_issue(&full_repo, number as i64) {
-        Ok(_) => Ok((
-            StatusCode::OK,
-            Json(json!({
-                "ok": true,
-                "repo": full_repo,
-                "number": number,
-            })),
-        )),
-        Err(e) => Ok((
+    Ok(match github::close_issue(&full_repo, number as i64) {
+        Ok(_) => ok(json!({"ok": true, "repo": full_repo, "number": number})),
+        Err(e) => (
             StatusCode::BAD_GATEWAY,
-            Json(json!({
-                "ok": false,
-                "error": e,
-                "repo": full_repo,
-                "number": number,
-            })),
-        )),
-    }
+            Json(json!({"ok": false, "error": e, "repo": full_repo, "number": number})),
+        ),
+    })
 }
 
 // ── GET /api/github-closed-today ────────────────────────────────
@@ -144,7 +119,7 @@ pub async fn closed_today(State(state): State<AppState>) -> Json<serde_json::Val
         return Json(json!({
             "count": 0,
             "issues": [],
-            "error": "postgres pool unavailable"
+            "error": POOL_UNAVAILABLE
         }));
     };
 

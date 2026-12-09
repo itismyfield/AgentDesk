@@ -33,6 +33,7 @@ async fn rest_worker_terminal_edits_once_without_a_headless_duplicate() {
         yields_per_call: 1,
         check: driver.body_check.clone(),
         queued_dispatches: driver.queued_dispatches.clone(),
+        notice_nonces: driver.notice_nonces.clone(),
     });
     let (ctx, state) = driver.parts();
     let output = tokio::time::timeout(DRIVER_TIMEOUT, run_terminal_outcome_delivery(ctx, state))

@@ -1067,6 +1067,8 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "constraint:audit_logs_discord_event_key_key",
             ],
         ),
+        (223, &["index:idx_intake_outbox_execution_authority"]),
+        (224, &["index:idx_sessions_legacy_identity"]),
     ];
     assert_eq!(
         expected

@@ -373,7 +373,7 @@ CENSUS: dict[str, tuple[str, ...]] = {
         "turn_bridge/terminal_controller_cutover/o_body.rs",
     ),
     "turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs": ("W11", "KEEP_36"),
-    "turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs": ("W13", "CUT_D"),
+    "turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs": ("W13", "KEEP_36"),
     "turn_bridge/terminal_outcome_delivery/recovery_retry.rs": ("W18", "KEEP_NONBODY"),
     "turn_bridge/two_message_panel.rs": ("1-B-panel", "KEEP_NONBODY"),
     "turn_presence/supervisor.rs": ("1-D-notice", "KEEP_NONBODY"),

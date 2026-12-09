@@ -931,9 +931,42 @@ fn age_tree(path: &Path, timestamp: i64) {
     filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(timestamp, 0)).unwrap();
 }
 
-// Delivered custody expires after seven days; unknown and undelivered episodes keep their bytes.
+#[tokio::test]
+async fn archive_expiry_moves_old_tui_direct_custody_without_delivery_proof() {
+    let env = Env::new();
+    let root = custody(&env);
+    old_notice(&root, 7_264_010, "old-direct", false);
+    old_notice(&root, 7_264_011, "recent-direct", false);
+    let old = root.join("old-direct");
+    age_tree(&old, chrono::Utc::now().timestamp() - 8 * 24 * 60 * 60);
+    let before = snapshot(&old);
+    assert_eq!(notices(&root, &CLAUDE).len(), 2);
+
+    for _ in 0..2 {
+        assert_eq!(enqueue_custody_notices(&root, &CLAUDE, None).await, 0);
+        assert!(
+            !old.exists(),
+            "old TUI-direct custody must leave the active tree"
+        );
+        assert!(root.join("recent-direct/episode.json").is_file());
+        assert_eq!(notices(&root, &CLAUDE).len(), 1);
+        let archive = root.with_file_name("archive").join("claude");
+        let archived: Vec<_> = fs::read_dir(archive)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(archived.len(), 1);
+        let copy = archived[0].path().join("old-direct");
+        let expected: Vec<_> = before
+            .iter()
+            .map(|(path, bytes)| (copy.join(path.strip_prefix(&old).unwrap()), bytes.clone()))
+            .collect();
+        assert_eq!(snapshot(&copy), expected);
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
-async fn custody_retention_requires_old_delivery_and_keeps_unknown_episodes_pg() {
+async fn custody_retention_archives_all_old_delivery_states_pg() {
     let (env, db, pool) = harness("custody retention states")
         .await
         .expect("mandatory PostgreSQL fixture");
@@ -967,15 +1000,14 @@ async fn custody_retention_requires_old_delivery_and_keeps_unknown_episodes_pg()
     fs::create_dir_all(&malformed).unwrap();
     fs::write(malformed.join("episode.json"), "{bad").unwrap();
     age_tree(&root, old.timestamp());
-    let removed_bytes: u64 = snapshot(&root.join("old-sent"))
+    let mut expected: Vec<_> = cases
         .iter()
-        .map(|(_, bytes)| bytes.len() as u64)
-        .sum();
-    let kept: Vec<_> = cases
-        .iter()
-        .skip(1)
-        .map(|(name, ..)| (root.join(name), snapshot(&root.join(name))))
+        .map(|(name, ..)| *name)
+        .chain(["no-outbox-proof"])
+        .flat_map(|name| snapshot(&root.join(name)))
+        .map(|(path, bytes)| (path.strip_prefix(&root).unwrap().to_owned(), bytes))
         .collect();
+    expected.sort();
     let unknown = snapshot(&malformed);
     let logs = Logs::default();
     let writer = logs.clone();
@@ -986,51 +1018,41 @@ async fn custody_retention_requires_old_delivery_and_keeps_unknown_episodes_pg()
         .finish();
     crate::logging::test_capture::pin_callsite_interest();
     let guard = tracing::subscriber::set_default(subscriber);
-    enqueue_custody_notices(&root, &CLAUDE, Some(&pool)).await;
+    assert_eq!(
+        enqueue_custody_notices(&root, &CLAUDE, Some(&pool)).await,
+        0
+    );
     drop(guard);
-    assert!(
-        !root.join("old-sent").exists(),
-        "old terminal custody must be removed"
-    );
-    assert!(
-        root.join("no-outbox-proof/episode.json").is_file(),
-        "unproven custody must remain"
-    );
-    for (dir, before) in kept {
-        assert!(
-            dir.exists(),
-            "undelivered or recent custody must remain: {}",
-            dir.display()
-        );
-        assert_eq!(
-            snapshot(&dir),
-            before,
-            "undelivered or recent custody must remain: {}",
-            dir.display()
-        );
-    }
-    assert_eq!(
-        snapshot(&malformed),
-        unknown,
-        "unparseable custody must remain"
-    );
+    assert_eq!(episode_dirs(&env), vec![malformed.clone()]);
+    assert_eq!(snapshot(&malformed), unknown);
+    let archive = root.with_file_name("archive").join("claude");
+    let mut archived: Vec<_> = snapshot(&archive)
+        .into_iter()
+        .map(|(path, bytes)| {
+            let relative: PathBuf = path
+                .strip_prefix(&archive)
+                .unwrap()
+                .components()
+                .skip(1)
+                .collect();
+            (relative, bytes)
+        })
+        .collect();
+    archived.sort();
+    assert_eq!(archived, expected);
     let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-    assert!(
-        text.lines()
-            .any(|line| line.contains("custody retention removed")
-                && line.contains("removed=1")
-                && line.contains(&format!("bytes={removed_bytes}"))),
-        "removal totals must be logged together: {text}"
-    );
-    let statuses: Vec<String> = rows(&pool).await.into_iter().map(|row| row.6).collect();
-    assert_eq!(
-        statuses
-            .iter()
-            .filter(|status| *status == "pending")
-            .count(),
-        4,
-        "failed, cancelled and unknown notices still recover"
-    );
+    let audits: Vec<_> = text
+        .lines()
+        .filter(|line| line.contains("expired runtime record archived"))
+        .collect();
+    assert_eq!(audits.len(), cases.len() + 1, "{text}");
+    assert!(audits.iter().all(|line| {
+        line.contains("reason=\"custody_expired\"")
+            && line.contains("age_seconds=")
+            && line.contains("path=")
+            && line.contains("archive=")
+    }));
+    assert_eq!(rows(&pool).await.len(), cases.len());
     finish(db, pool).await;
 }
 
@@ -1038,7 +1060,7 @@ async fn custody_retention_requires_old_delivery_and_keeps_unknown_episodes_pg()
 #[cfg(unix)]
 #[test]
 fn custody_retention_boundary_and_symlinks_never_follow_external_paths() {
-    use super::custody_notice::{notices, retention::remove_expired};
+    use super::custody_notice::{notices, retention::archive_expired};
     use crate::services::discord::inflight::stale_read_test_support::CLAUDE;
     use serde_json::json;
     use std::os::unix::fs::symlink;
@@ -1061,21 +1083,13 @@ fn custody_retention_boundary_and_symlinks_never_follow_external_paths() {
     let cutoff = UNIX_EPOCH + Duration::from_secs(seconds);
     let now: SystemTime = cutoff + Duration::from_secs(7 * 24 * 60 * 60);
     age_tree(&dir, seconds as i64);
-    assert_eq!(
-        remove_expired(&dir, cutoff + Duration::from_nanos(1), now).unwrap(),
-        None,
-        "recent delivery must stay"
-    );
+    assert!(!archive_expired(&dir, now, || true).unwrap());
     filetime::set_file_mtime(
         dir.join("copy"),
         filetime::FileTime::from_unix_time(seconds as i64, 1),
     )
     .unwrap();
-    assert_eq!(
-        remove_expired(&dir, cutoff, now).unwrap(),
-        None,
-        "recent custody copy must stay"
-    );
+    assert!(!archive_expired(&dir, now + Duration::from_nanos(1), || true).unwrap());
     age_tree(&dir, seconds as i64);
     symlink(&outside, dir.join("linked-revision")).unwrap();
     filetime::set_symlink_file_times(
@@ -1085,15 +1099,9 @@ fn custody_retention_boundary_and_symlinks_never_follow_external_paths() {
     )
     .unwrap();
     filetime::set_file_mtime(&dir, filetime::FileTime::from_unix_time(seconds as i64, 0)).unwrap();
-    let bytes = 4 + fs::symlink_metadata(dir.join("linked-revision"))
-        .unwrap()
-        .len();
-    assert_eq!(
-        remove_expired(&dir, cutoff, now).unwrap(),
-        Some(bytes),
-        "exactly seven days expires without traversing links"
-    );
-    assert!(!dir.exists(), "retirement removes the entire episode");
+    assert!(!archive_expired(&dir, now, || true).unwrap());
+    assert!(archive_expired(&dir, now + Duration::from_nanos(1), || true).unwrap());
+    assert!(!dir.exists());
     assert_eq!(
         fs::read(outside.join("sentinel")).unwrap(),
         b"external bytes"
@@ -1104,7 +1112,7 @@ fn custody_retention_boundary_and_symlinks_never_follow_external_paths() {
         "linked episode roots are never scanned"
     );
     assert!(
-        remove_expired(&dir, cutoff, now).is_err(),
+        archive_expired(&dir, now, || true).is_err(),
         "linked episode roots are never retired"
     );
     assert!(fs::symlink_metadata(&dir).unwrap().is_symlink());

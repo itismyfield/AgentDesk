@@ -24,6 +24,37 @@ pub fn regular_file_expired(path: &Path, cutoff: SystemTime) -> bool {
     regular_file_modified(path).is_some_and(|timestamp| expired(timestamp, cutoff))
 }
 
+/// Atomically move a locked record out of its active scan directory.
+pub fn archive(path: &Path, age: Duration, reason: &str) -> io::Result<()> {
+    let active = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let scope = active.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let archive = active.with_file_name("archive");
+    let scoped = archive.join(scope);
+    for dir in [&archive, &scoped] {
+        match fs::create_dir(dir) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+            _ => {}
+        }
+        if !fs::symlink_metadata(dir)?.is_dir() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+    }
+    let slot = scoped.join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&slot)?;
+    let destination = slot.join(name);
+    // A failed rename leaves only an empty slot under archive/, which no sweep scans.
+    fs::rename(path, &destination)?;
+    tracing::info!(
+        path = %path.display(),
+        archive = %destination.display(),
+        age_seconds = age.as_secs(),
+        reason,
+        "expired runtime record archived"
+    );
+    Ok(())
+}
+
 pub fn checked_owner_file<T: DeserializeOwned>(
     path: &Path,
     matches_owner: impl FnOnce(&T) -> bool,

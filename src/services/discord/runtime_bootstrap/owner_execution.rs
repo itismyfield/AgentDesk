@@ -247,8 +247,38 @@ async fn read_authority(
     local: &str,
 ) -> Option<std::collections::HashMap<u64, Authority>> {
     let ids: Vec<String> = channels.iter().map(u64::to_string).collect();
-    let read = sqlx::query_as::<_, (String, bool, Option<String>, Option<i64>, Option<serde_json::Value>)>(
-        "SELECT c.ch, EXISTS(SELECT 1 FROM intake_outbox x WHERE x.provider=$1 AND x.channel_id=c.ch AND x.routing_receipt_id IS NOT NULL), o.owner_instance_id, o.generation, (SELECT r.replay_preserved #> '{projection,binding}' FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id WHERE d.provider=$1 AND d.channel_id=c.ch AND d.owner_instance_id=$3 AND d.owner_generation=o.generation AND r.replay_preserved #> '{projection,binding}' IS NOT NULL ORDER BY d.id DESC LIMIT 1) FROM UNNEST($2::TEXT[]) AS c(ch) LEFT JOIN LATERAL (SELECT owner_instance_id,generation FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=c.ch AND status='active' LIMIT 1) o ON TRUE",
+    let read = sqlx::query_as::<
+        _,
+        (
+            String,
+            bool,
+            Option<String>,
+            Option<i64>,
+            Option<serde_json::Value>,
+        ),
+    >(
+        "WITH managed AS MATERIALIZED (
+             SELECT DISTINCT channel_id FROM intake_outbox
+             WHERE provider = $1 AND channel_id = ANY($2::TEXT[])
+               AND routing_receipt_id IS NOT NULL
+         )
+         SELECT c.ch, m.channel_id IS NOT NULL, o.owner_instance_id, o.generation,
+                CASE WHEN m.channel_id IS NOT NULL AND o.generation IS NOT NULL THEN (
+                    SELECT r.replay_preserved #> '{projection,binding}'
+                    FROM intake_outbox d JOIN intake_outbox r ON r.id = d.routing_receipt_id
+                    WHERE d.provider = $1 AND d.channel_id = c.ch
+                      AND d.owner_instance_id = $3 AND d.owner_generation = o.generation
+                      AND d.routing_receipt_id IS NOT NULL
+                      AND r.replay_preserved #> '{projection,binding}' IS NOT NULL
+                    ORDER BY d.id DESC LIMIT 1
+                ) END
+         FROM UNNEST($2::TEXT[]) AS c(ch)
+         LEFT JOIN managed m ON m.channel_id = c.ch
+         LEFT JOIN LATERAL (
+             SELECT owner_instance_id, generation FROM intake_session_owners
+             WHERE provider = $1 AND raw_channel_id = c.ch AND status = 'active'
+             LIMIT 1
+         ) o ON TRUE",
     )
     .bind(provider)
     .bind(&ids)

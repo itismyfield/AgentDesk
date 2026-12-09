@@ -66,6 +66,7 @@ use crate::services::discord::session_banner::DiscordTurnSessionBanner;
 use terminal_controller_cutover::{bridge_body_claim, bridge_o_body_peek_decision, o_body};
 
 const TERMINAL_DELIVERY_LOG_TARGET: &str = module_path!();
+const ANCHORLESS_RECOVERY_NOTICE: &str = "↻ 세션 복구 중... 잠시 후 자동으로 이어갑니다.";
 
 fn record_delivered_input(provider: &ProviderKind, channel: ChannelId, input: &InflightTurnState) {
     if input.user_msg_id == 0
@@ -424,7 +425,7 @@ pub async fn run_terminal_outcome_delivery(
         if auto_retry.queued()
             && current_message_anchor::turn_mode_anchorless(channel_id, current_msg_id)
         {
-            let notice = "↻ 세션 복구 중... 잠시 후 자동으로 이어갑니다.".to_string();
+            let notice = ANCHORLESS_RECOVERY_NOTICE.to_string();
             (terminal_empty_response_notice, delivery_response) = (Some(notice.clone()), notice);
         }
         // Recovery wrote `claude_tui_busy_requeue_pending` back through its state
