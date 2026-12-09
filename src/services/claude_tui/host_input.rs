@@ -291,12 +291,11 @@ fn herdr_written(result: Result<HostMutation, HostError>) -> Result<Output, Stri
             stdout: Vec::new(),
             stderr: Vec::new(),
         }),
-        Ok(HostMutation::Refused(refusal)) => Err(format!("{HERDR_UNSENT}: refused {refusal:?}")),
+        Ok(HostMutation::Refused(refusal)) => Err(format!("herdr input refused: {refusal:?}")),
         Ok(HostMutation::Indeterminate(detail)) => {
             Err(format!("herdr input may have landed: {detail}"))
         }
-        Err(HostError::Transport(error)) => Err(format!("{HERDR_UNSENT}: {error}")),
-        Err(error) => Err(format!("herdr input failed: {error:?}")),
+        Err(error) => Err(format!("herdr input not sent: {error:?}")),
     }
 }
 
@@ -401,14 +400,8 @@ pub enum StopCause {
 impl InputRun {
     /// No byte reached the pane: refused before any write, or a first Herdr write never sent.
     pub fn unsent(&self) -> bool {
-        match self {
-            Self::Refused(_) => true,
-            Self::Indeterminate {
-                confirmed: 0,
-                cause: StopCause::Send(error),
-            } => error.starts_with(HERDR_UNSENT),
-            _ => false,
-        }
+        let _ = HERDR_UNSENT;
+        matches!(self, Self::Refused(_))
     }
 
     /// The `Result` legacy tmux callers return, with their original error text.

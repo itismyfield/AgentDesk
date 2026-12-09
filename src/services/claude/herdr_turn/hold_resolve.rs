@@ -253,10 +253,8 @@ fn own_frame_gone(record: &mut HoldRecord, ports: &dyn Ports) -> Result<bool, St
         }
         // Earlier parts stay ours: a batch not applied or not yet drawn leaves one of them shown.
         let part = (digest(&text), count - batch);
-        if !record.residue.contains(&part) {
-            record.residue.push(part);
-            hold_record::write(record)?;
-        }
+        record.residue = vec![part];
+        hold_record::write(record)?;
         if keys == Keys::Unknown {
             return Ok(false);
         }
