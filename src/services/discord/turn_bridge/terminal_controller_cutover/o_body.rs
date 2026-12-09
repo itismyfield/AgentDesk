@@ -30,20 +30,12 @@ pub(in crate::services::discord::turn_bridge) fn bridge_body_claim(
 }
 
 /// Retires confirmed Claude or Codex TUI long answers before W10c/W10d without stalling queue drain.
-pub(in crate::services::discord::turn_bridge) async fn retire_confirmed_tui_long_body(
-    gateway: &dyn TurnGateway,
+pub(in crate::services::discord::turn_bridge) fn retire_confirmed_tui_long_body(
     channel_id: ChannelId,
-    current_msg_id: MessageId,
     inflight: &InflightTurnState,
     notice_only: bool,
 ) -> bool {
-    if notice_only || !inflight.is_confirmed_claude_or_codex_tui(channel_id.get()) {
-        return false;
-    }
-    if optional_durable_current_msg_id_from_detached(current_msg_id).is_some() {
-        let _ = gateway.delete_message(channel_id, current_msg_id).await;
-    }
-    true
+    !notice_only && inflight.is_confirmed_claude_or_codex_tui(channel_id.get())
 }
 
 /// A bridge body sent under `claim`; O owning the channel or a held identity sent nothing, which
