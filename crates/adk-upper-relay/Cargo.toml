@@ -12,8 +12,10 @@ path = "../../src/upper_relay_lib.rs"
 [lints]
 workspace = true
 
+# Same features as the root lib-test build, so this package's archive reuses its compiled dependencies.
 [dev-dependencies]
-adk-discord = { path = "../adk-discord" }
-adk-runtime = { path = "../adk-runtime" }
+adk-discord = { path = "../adk-discord", features = ["test-support"] }
+adk-runtime = { path = "../adk-runtime", features = ["test-support"] }
 serde_json = "1"
 serde_yaml = "0.9"
+tower-http = { version = "0.6", features = ["fs", "cors", "compression-gzip"] }
