@@ -919,12 +919,12 @@ async fn a_herdr_claude_root_restarted_after_ended_legacy_sessions_posts_only_ne
     assert!(f.io.alarms.halted().is_empty());
 }
 
-/// A Legacy session `!clear` tore down over `legacy` before the restart, with no delivered frontier
-/// this process can read, starts O at its end: the first input is not held and posts once.
+/// A Legacy session that ended over `legacy` before the restart, torn down by `!clear` or leaving
+/// its spawn markers, with no delivered frontier read, starts O at its end: the first input posts once.
 #[cfg(unix)]
-async fn restarted_after_a_legacy_clear(ch: u64, legacy: Vec<u8>) {
+async fn restarted_after_a_legacy_clear(ch: u64, legacy: Vec<u8>, clear: bool) {
     use crate::services::tmux_common::spawn_markers::{
-        read_generation_file_mtime_ns, stamp_session_generation_marker,
+        read_generation_file_mtime_ns, stamp_spawn_markers,
     };
     use crate::services::tui_o::cutover::intake_route;
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -938,9 +938,12 @@ async fn restarted_after_a_legacy_clear(ch: u64, legacy: Vec<u8>) {
                 hooked(ch, SESSION, &old, "startup"),
                 p5::Committed::Appended
             );
-            assert!(stamp_session_generation_marker(&tmux).is_some_and(|at| at != 0));
-            crate::services::tmux_common::cleanup_session_temp_files(&tmux);
-            assert_eq!(read_generation_file_mtime_ns(&tmux), 0);
+            stamp_spawn_markers(&tmux, None).unwrap();
+            assert_ne!(read_generation_file_mtime_ns(&tmux), 0);
+            if clear {
+                crate::services::tmux_common::cleanup_session_temp_files(&tmux);
+                assert_eq!(read_generation_file_mtime_ns(&tmux), 0);
+            }
             Some(source_id_for(SESSION, &old).unwrap())
         },
         |_, _, settled| settled.delivered.store(0, Ordering::SeqCst),
@@ -964,7 +967,8 @@ async fn restarted_after_a_legacy_clear(ch: u64, legacy: Vec<u8>) {
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_herdr_claude_root_restarted_after_a_legacy_clear_takes_its_first_input() {
-    restarted_after_a_legacy_clear(8_657_007, closed_reply(SESSION, "old", "old answer")).await;
+    restarted_after_a_legacy_clear(8_657_007, closed_reply(SESSION, "old", "old answer"), true)
+        .await;
 }
 
 /// A turn `!clear` cut off before its end record stays open in the transcript for good; the cleared
@@ -973,28 +977,49 @@ async fn a_herdr_claude_root_restarted_after_a_legacy_clear_takes_its_first_inpu
 #[tokio::test(start_paused = true)]
 async fn a_herdr_claude_root_restarted_after_a_clear_cut_an_open_turn_takes_its_first_input() {
     let open = [prompt_in(SESSION, "u-old"), answer("old", "cut off")].concat();
-    restarted_after_a_legacy_clear(8_657_008, open).await;
+    restarted_after_a_legacy_clear(8_657_008, open, true).await;
 }
 
-/// A Legacy launch `!clear` ended before it wrote a transcript leaves a Pending its markers can no
-/// longer restore: it holds nothing, so the root's prelaunch init commits and its first input posts.
+/// A session that ended without `!clear` keeps its spawn markers, and a quiet record after its last
+/// turn leaves the delivered frontier short of the end: it still starts O at its end.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_herdr_claude_root_restarted_after_a_legacy_session_ended_unclear_takes_its_first_input()
+{
+    let quiet = [closed_reply(SESSION, "old", "old answer"), turn_end()].concat();
+    restarted_after_a_legacy_clear(8_657_012, quiet, false).await;
+}
+
+/// A Legacy launch that ended before it wrote a transcript, cleared by `!clear` or leaving its spawn
+/// markers, leaves a Pending that holds nothing: the root's prelaunch init commits, its input posts.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_dead_legacy_pending_does_not_hold_a_herdr_claude_roots_first_input() {
-    use crate::services::tmux_common::spawn_markers::stamp_session_generation_marker;
-    const CH: u64 = 8_657_010;
+    dead_pending_restart(8_657_010, true).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_dead_unclear_legacy_pending_does_not_hold_a_herdr_claude_roots_first_input() {
+    dead_pending_restart(8_657_013, false).await;
+}
+
+#[cfg(unix)]
+async fn dead_pending_restart(ch: u64, clear: bool) {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = Binds::new(CH).tmux;
+    let tmux = Binds::new(ch).tmux;
     let (f, _hosts, _, _) = prelaunched(
-        CH,
+        ch,
         |root, binds| {
             let dead = p5::BindingTarget::Pending {
                 payload_session_id: "dead0000-0000-4000-8000-000000008657".into(),
                 payload_transcript_path: None,
             };
             binds.bind(root, "dead-launch", dead);
-            assert!(stamp_session_generation_marker(&tmux).is_some());
-            crate::services::tmux_common::cleanup_session_temp_files(&tmux);
+            crate::services::tmux_common::spawn_markers::stamp_spawn_markers(&tmux, None).unwrap();
+            if clear {
+                crate::services::tmux_common::cleanup_session_temp_files(&tmux);
+            }
             None
         },
         |_, _, _| (),
