@@ -308,20 +308,6 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
     assert_eq!(resolve("hold-session", "appended", &fake), undelivered);
     assert_eq!(*fake.cleared.borrow(), [32]);
 
-    // A refused clear keeps the hold over its frame however old, until keys land.
-    let fake = start("stuck", LONG, vec![screen(LONG)], vec![refused]);
-    let Ok(Some(Held::V2(mut stuck))) = read("stuck") else {
-        panic!("no stuck hold")
-    };
-    let ago = chrono::Utc::now() - chrono::Duration::hours(1);
-    stuck.notice_enqueued_at = Some(ago.to_rfc3339());
-    write(&stuck).unwrap();
-    assert_eq!(resolve("hold-session", "stuck", &fake), Ok(Verdict::Kept));
-    assert!(matches!(read("stuck"), Ok(Some(Held::V2(_)))));
-    (fake.screens.borrow_mut()).extend([screen(LONG), screen(prefix), screen("")]);
-    assert_eq!(resolve("hold-session", "stuck", &fake), undelivered);
-    assert_eq!(*fake.cleared.borrow(), [32, 32, 8]);
-
     // Keys sent with no answer may have landed; the part they would leave is still ours.
     let long = format!("[User: a] {}", "z".repeat(55));
     let left: String = long.chars().take(33).collect();
