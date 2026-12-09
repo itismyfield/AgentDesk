@@ -165,22 +165,27 @@ pub(super) fn watcher_inflight_is_non_managed_tui_mirror_for_session(
         })
 }
 
+pub(super) struct OrphanTurnEvidence {
+    pub range: std::ops::Range<u64>,
+    pub source: WatcherSourceAuthority,
+    pub terminal_without_response: bool,
+}
+
 /// Shared orphan decision for a watcher-owned external-input panel and placeholder.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn watcher_external_input_turn_abandoned(
     provider: &ProviderKind,
     channel_id: ChannelId,
     tmux_session_name: &str,
     output_path: &str,
-    range: std::ops::Range<u64>,
     expected_identity: Option<&crate::services::discord::inflight::InflightTurnIdentity>,
     host: &HostSnapshot,
-    source: WatcherSourceAuthority,
-    terminal_without_response: bool,
+    evidence: OrphanTurnEvidence,
 ) -> bool {
-    if terminal_without_response && *provider != ProviderKind::Claude {
-        return true;
-    }
+    let OrphanTurnEvidence {
+        range,
+        source,
+        terminal_without_response,
+    } = evidence;
     #[cfg(any(test, feature = "test-support"))]
     pause_before_abandon_check();
     let recent_stop =

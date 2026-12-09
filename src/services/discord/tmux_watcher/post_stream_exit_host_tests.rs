@@ -625,3 +625,57 @@ async fn claude_orphan_requires_same_turn_evidence() {
         );
     }
 }
+
+// The abandonment check shared by the status tick and terminal preflight re-reads the host: a
+// marked non-Claude Herdr pane is not captured, and only the turn's own stop tombstone abandons it.
+#[tokio::test]
+async fn a_marked_herdr_pane_is_abandoned_only_by_its_stop_tombstone() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let tmux = crate::services::discord::host_defer_gate::tests::ScriptedTmux::install();
+    let channel = ChannelId::new(6_284_193);
+    let provider = ProviderKind::Codex;
+    let name = provider.build_tmux_session_name("p8-abandon");
+    let host = HostSnapshot::new(WatchHost::Legacy);
+    let abandoned = || {
+        watcher_external_input_turn_abandoned(
+            &provider,
+            channel,
+            &name,
+            "/absent",
+            None,
+            &host,
+            OrphanTurnEvidence {
+                range: 0..1,
+                source: WatcherSourceAuthority::for_test(
+                    crate::services::cluster::stream_relay::SourceFileIdentity::Unavailable,
+                    read_generation_file_mtime_ns(&name),
+                    0,
+                    None,
+                ),
+                terminal_without_response: false,
+            },
+        )
+    };
+    let calls = || {
+        let calls = tmux.take_calls().into_iter();
+        calls.filter(|call| call.contains(&name)).count()
+    };
+    assert!(
+        abandoned(),
+        "a Legacy pane that cannot be captured reads idle"
+    );
+    assert!(calls() > 0, "Legacy captures the pane");
+    let marker = session_temp_path(&name, "host_kind");
+    std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
+    std::fs::write(marker, "herdr").unwrap();
+    assert!(!abandoned(), "an unknown pane is no abandonment evidence");
+    std::fs::write(session_temp_path(&name, "generation"), "p8").unwrap();
+    crate::services::discord::tmux::tmux_kill_policy::record_recent_turn_stop(
+        channel,
+        Some(&name),
+        "p8 test stop",
+    )
+    .await;
+    assert!(abandoned(), "the turn's own stop tombstone abandons it");
+    assert_eq!(calls(), 0, "no capture once the marker says Herdr");
+}

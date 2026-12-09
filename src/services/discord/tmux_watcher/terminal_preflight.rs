@@ -555,19 +555,37 @@ pub(super) async fn run_terminal_preflight_prepare(
         has_assistant_response,
         &*state.last_edit_text,
     );
+    let terminal_without_response = !has_assistant_response && task_notification_kind.is_none();
     let terminal_orphan_context = turn_is_external_input_for_session
         && (state.status_panel_msg_id.is_some() || terminal_placeholder_reclaim)
-        && watcher_external_input_turn_abandoned(
-            &watcher_provider,
-            channel_id,
-            &tmux_session_name,
-            &output_path,
-            data_start_offset..terminal_event_consumed_offset(current_offset, all_data),
-            turn_identity_for_panel.as_ref(),
-            context.host,
-            source_authority,
-            !has_assistant_response && task_notification_kind.is_none(),
+        && ((terminal_without_response && *watcher_provider != ProviderKind::Claude)
+            || watcher_external_input_turn_abandoned(
+                watcher_provider,
+                channel_id,
+                tmux_session_name,
+                output_path,
+                turn_identity_for_panel.as_ref(),
+                context.host,
+                OrphanTurnEvidence {
+                    range: data_start_offset
+                        ..terminal_event_consumed_offset(current_offset, all_data),
+                    source: source_authority,
+                    terminal_without_response,
+                },
+            ));
+    if *watcher_provider == ProviderKind::Claude
+        && turn_is_external_input_for_session
+        && terminal_without_response
+        && inflight_before_relay.is_none()
+        && !terminal_orphan_context
+        && let Some(panel_id) = *state.status_panel_msg_id
+    {
+        tracing::info!(
+            channel_id = channel_id.get(),
+            panel_id = panel_id.get(),
+            "watcher: kept rowless Claude panel without terminal evidence"
         );
+    }
     let terminal_panel_reclaim_committed =
         if terminal_orphan_context && state.status_panel_msg_id.is_some() {
             cleanup_orphan_external_input_status_panel(
