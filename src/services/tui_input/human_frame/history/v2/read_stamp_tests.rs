@@ -189,8 +189,35 @@ fn a_stored_barrier_is_validated_on_every_call_beside_kept_registrations() {
             std::fs::rename(&aside, &transcript).unwrap();
         }
     }
-    // The barred registration is derived on every call; the other one only on the first.
-    assert_eq!(seen, [(Some(2), 2), (Some(2), 1), (None, 1), (Some(2), 1)]);
+    // The barred source is checked on every call, so a missing transcript still fails it, but
+    // neither registration is derived again for the same generation.
+    assert_eq!(seen, [(Some(2), 2), (Some(2), 0), (None, 0), (Some(2), 0)]);
+
+    // A write to the barred settlement is a new generation, derived at once.
+    let barrier = |view: &[native::EvidenceRegistration]| {
+        let found = view.iter().find(|r| r.ticket == barred.ticket).unwrap();
+        found.barrier.is_some()
+    };
+    assert!(barrier(
+        &barred
+            .history
+            .native_classification_registrations()
+            .unwrap()
+    ));
+    let outcome = Fixture::outcome(Disposition::Cancelled);
+    assert_eq!(
+        barred
+            .history
+            .record_native_outcome(NS, &barred.ticket, &outcome),
+        Ok(true)
+    );
+    let before = derived();
+    let view = barred
+        .history
+        .native_classification_registrations()
+        .unwrap();
+    assert_eq!(derived() - before, 2);
+    assert!(!barrier(&view), "a settled barrier is no longer offered");
 }
 
 #[test]

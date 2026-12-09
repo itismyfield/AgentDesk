@@ -582,3 +582,54 @@ async fn a_refused_boot_record_is_tried_once_until_its_input_changes_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+/// The real port names an idle registry by one generation, so a seed's fingerprint memo holds,
+/// and a history write is a new generation on the very next snapshot.
+#[tokio::test]
+async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
+    use crate::services::discord::turn_finalizer::terminal_handler::native_supply;
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let path = runtime.path().join("runtime/generation.json");
+    let f = Fixture::at(path.clone(), 83850061, true);
+    supply_rows(&f, false, true);
+    let shared = b2b_shared(None);
+    let (key, actor) = b2b_active(&f, &shared).await;
+    b2b_row(&f);
+    supply_register(&f, &shared, key, Some(actor)).await;
+    let capture = SupplyCapture::new(&f, &runtime.path().join("generation-store"), true);
+    let port = native_supply::port(
+        f.ticket.channel_id,
+        shared.clone(),
+        capture.bindings.clone(),
+    );
+    let s = f.ticket.source.as_ref().unwrap();
+    let origin = NoticeOrigin {
+        record: crate::services::tui_o::shadow::SourceRange {
+            source: SourceId {
+                session_id: s.session_id.clone(),
+                path: s.transcript.clone(),
+                dev: s.file[0],
+                ino: s.file[1],
+            },
+            start: 0,
+            end: 0,
+        },
+        logical_session: "fixture-pane".into(),
+        binding_seq: 1,
+        execution_nonce: "incarnation-1".into(),
+    };
+    let idle = port.inner.snapshot(origin.clone()).await.unwrap();
+    assert!(!idle.registry_revisions.is_empty() && !idle.registrations.is_empty());
+    for _ in 0..3 {
+        let again = port.inner.snapshot(origin.clone()).await.unwrap();
+        assert_eq!(again.registry_revisions, idle.registry_revisions);
+    }
+    let known = Some(idle.registry_revisions.as_slice());
+    let unchanged = port.inner.snapshot_since(origin.clone(), known).await;
+    assert!(unchanged.unwrap().is_none());
+
+    Fixture::at(path, 83850062, true);
+    let moved = port.inner.snapshot_since(origin.clone(), known).await;
+    let moved = moved.unwrap().expect("a write is a new generation");
+    assert_ne!(moved.registry_revisions, idle.registry_revisions);
+}
