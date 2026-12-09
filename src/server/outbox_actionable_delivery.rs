@@ -297,6 +297,37 @@ mod tests {
     }
 
     #[test]
+    fn forbidden_delivery_fails_on_first_attempt_while_transient_errors_retry() {
+        let row = super::PendingMessageOutboxRow {
+            id: 43057,
+            target: "channel:1578903802566803607".into(),
+            content: "루틴 실패".into(),
+            bot: "claude".into(),
+            source: "routine-runtime".into(),
+            reason_code: Some("routine_run_attention".into()),
+            session_key: None,
+            retry_count: 0,
+            attachment: Ok(None),
+            claim_owner: "fixture".into(),
+            claimed_at: chrono::Utc::now(),
+        };
+        assert!(matches!(
+            super::failure_action(&row, "403 Forbidden"),
+            super::super::MessageOutboxFailureAction::Fail { retry_count: 0 }
+        ));
+        for status in [
+            "429 Too Many Requests",
+            "502 Bad Gateway",
+            "500 Internal Server Error",
+        ] {
+            assert!(matches!(
+                super::failure_action(&row, status),
+                super::super::MessageOutboxFailureAction::Retry { .. }
+            ));
+        }
+    }
+
+    #[test]
     fn notify_fallback_requires_a_failed_actionable_announce_delivery() {
         assert!(should_fallback_to_notify(
             "500 Internal Server Error",

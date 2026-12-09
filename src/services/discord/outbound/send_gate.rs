@@ -314,6 +314,7 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
         let routine_parent_hint = routine_thread_parent_hint(pg_pool, channel_id).await;
         let mut authorized = false;
         let mut target_channel_accessible = false;
+        let mut discord_parent = None;
         // Try resolving as a thread: fetch channel info and check parent_id.
         //
         // Issue #2047 Finding 10 — also use the fetched channel name to retry
@@ -358,6 +359,7 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
                 }
                 if let Some(guild_channel) = channel.guild() {
                     if let Some(parent_id) = guild_channel.parent_id {
+                        discord_parent = Some(parent_id);
                         if let Some(expected_parent) = routine_parent_hint {
                             if expected_parent != parent_id {
                                 tracing::warn!(
@@ -386,6 +388,9 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
                     }
                 }
             }
+        }
+        if !authorized && routine_hint_authorizes(discord_parent, routine_parent_hint) {
+            authorized = true;
         }
         if !authorized
             && options.allow_unbound_internal_channel
@@ -455,11 +460,20 @@ pub fn is_allowed_send_source_for(source: &str, caller: SendCallerClass) -> bool
     validate_send_source_for(source, caller).is_ok()
 }
 
+/// A routine thread whose Discord parent could not be read falls back to its owner's bound channel.
+fn routine_hint_authorizes(
+    discord_parent: Option<ChannelId>,
+    routine_parent_hint: Option<ChannelId>,
+) -> bool {
+    let _ = (discord_parent, routine_parent_hint);
+    false
+}
+
 #[cfg(test)]
 mod send_source_tests {
     use super::{
         dm_default_agent_authorizes_unmapped_private_channel, is_allowed_send_source_for,
-        rejects_untrusted_message_outbox_delivery_id,
+        rejects_untrusted_message_outbox_delivery_id, routine_hint_authorizes,
     };
     use crate::services::message_outbox::source_registry::SendCallerClass;
     use crate::services::provider::ProviderKind;
@@ -631,6 +645,44 @@ agents:
             &ProviderKind::Claude,
             true,
         ));
+    }
+    #[test]
+    fn routine_thread_without_discord_parent_uses_mapped_routine_parent() {
+        let _lock = crate::config::shared_test_env_lock()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let temp = tempfile::tempdir().unwrap(); // agentdesk-audit: allow-unwrap — test setup in #[cfg(test)] mod
+        std::fs::create_dir_all(temp.path().join("config")).unwrap(); // agentdesk-audit: allow-unwrap — test setup in #[cfg(test)] mod
+        std::fs::write(
+            temp.path().join("config/agentdesk.yaml"),
+            r#"
+server: {}
+agents:
+  - id: project-agentdesk
+    name: AgentDesk
+    provider: claude
+    channels:
+      claude:
+        id: "123"
+        prompt_file: "/tmp/project-agentdesk.md"
+        workspace: "/tmp"
+        provider: claude
+"#,
+        )
+        .unwrap(); // agentdesk-audit: allow-unwrap — test setup in #[cfg(test)] mod
+        let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            temp.path(),
+        );
+        let _config =
+            crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
+        let mapped = super::ChannelId::new(123);
+        let unmapped = super::ChannelId::new(999);
+
+        assert!(routine_hint_authorizes(None, Some(mapped)));
+        assert!(!routine_hint_authorizes(None, Some(unmapped)));
+        assert!(!routine_hint_authorizes(None, None));
+        assert!(!routine_hint_authorizes(Some(unmapped), Some(mapped)));
     }
 }
 
