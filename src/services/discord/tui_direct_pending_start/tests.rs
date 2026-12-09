@@ -661,7 +661,7 @@ fn committed_leaked_foreign_row_clears_then_pending_start_claims() {
         assert!(!stale_token.cancelled.load(Ordering::Acquire));
 
         use super::super::outbound::delivery_record::{
-            ExactJsonlSourceIdentity, record_current_pinned_delivery,
+            ExactJsonlSourceIdentity, record_historical_pinned_delivery,
             record_pinned_delivery_metadata,
         };
         let mut source = ExactJsonlSourceIdentity {

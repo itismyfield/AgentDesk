@@ -759,9 +759,17 @@ async fn a_locked_receipt_row_never_holds_another_channels_terminal_pg() {
         .native_settlement("native-fixture", &other.ticket)
         .unwrap();
     assert!(other_saved.cleanup_complete);
-    let ready = events.try_recv().unwrap();
-    assert_eq!(ready.channel_id, other_key.channel_id);
-    assert!(ready.queue_is_eligible());
+    let notices: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    assert!(
+        notices
+            .iter()
+            .any(|event| { event.channel_id == other_key.channel_id && event.queue_is_eligible() })
+    );
+    assert!(
+        !notices
+            .iter()
+            .any(|event| { event.channel_id == channel && event.queue_is_eligible() })
+    );
     let waits: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM pg_stat_activity
          WHERE datname = current_database() AND wait_event_type = 'Lock'",
