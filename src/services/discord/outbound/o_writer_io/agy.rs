@@ -33,12 +33,10 @@ impl Transport for GatewayPort {
     }
 
     async fn post(&self, channel: u64, piece: &Piece) -> Post {
-        let (Some(scope), Some(origin)) = (&self.owner, &piece.output_origin) else {
-            return Post::NotSent(
-                "agy output requires a gateway owner scope and origin stamp".into(),
-            );
-        };
-        if scope.provider != ProviderKind::Antigravity.as_str()
+        if self
+            .owner
+            .as_ref()
+            .is_some_and(|scope| scope.provider != ProviderKind::Antigravity.as_str())
             || piece.payload_hash != hash(&piece.payload)
         {
             return Post::NotSent("agy output scope or payload hash changed".into());
@@ -57,7 +55,7 @@ impl Transport for GatewayPort {
             true => NoticeClass::Progress,
             false => NoticeClass::Answer,
         };
-        let post = port.post_origin(channel, piece.payload.clone(), Some(origin.clone()));
+        let post = port.post_origin(channel, piece.payload.clone(), piece.output_origin.clone());
         match scoped(class, post).await {
             PostOutcome::Created(message) => {
                 NonZeroU64::new(message.id).map_or(Post::Unknown, Post::Created)

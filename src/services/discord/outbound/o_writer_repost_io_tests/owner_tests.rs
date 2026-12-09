@@ -46,15 +46,24 @@ async fn agy_post_checks_current_db_owner_pg() {
         payload_hash: hash(payload),
         output_origin: Some(origin.seal(payload)),
     };
-    let body = json!({
-        "id": "9001", "channel_id": CHANNEL.to_string(), "content": payload,
-        "author": {"id": "42", "username": "bot", "discriminator": "0001", "avatar": null},
-        "timestamp": "2026-11-02T00:00:00+00:00", "edited_timestamp": null,
-        "tts": false, "mention_everyone": false, "mentions": [], "mention_roles": [],
-        "attachments": [], "embeds": [{"type": "rich", "footer": {"text": correlation}}],
-        "pinned": false, "type": 0
-    });
-    let mock = Mock::start(vec![reply("200 OK", &[], &body.to_string())]).await;
+    const DIRECT_CHANNEL: u64 = CHANNEL + 1;
+    let response = |channel: u64, id: u64| {
+        let body = json!({
+            "id": id.to_string(), "channel_id": channel.to_string(), "content": payload,
+            "author": {"id": "42", "username": "bot", "discriminator": "0001", "avatar": null},
+            "timestamp": "2026-11-02T00:00:00+00:00", "edited_timestamp": null,
+            "tts": false, "mention_everyone": false, "mentions": [], "mention_roles": [],
+            "attachments": [], "embeds": [{"type": "rich", "footer": {"text": correlation}}],
+            "pinned": false, "type": 0
+        });
+        reply("200 OK", &[], &body.to_string())
+    };
+    let mock = Mock::start(vec![
+        response(CHANNEL, 9001),
+        response(DIRECT_CHANNEL, 9002),
+        response(DIRECT_CHANNEL, 9003),
+    ])
+    .await;
     let unscoped = GatewayPort::new(
         Arc::new(
             serenity::HttpBuilder::new("test-token")
@@ -97,12 +106,24 @@ async fn agy_post_checks_current_db_owner_pg() {
         Post::NotSent(_)
     ));
     piece.output_origin = None;
-    assert!(matches!(port.post(CHANNEL, &piece).await, Post::NotSent(_)));
+    assert!(
+        matches!(port.post(CHANNEL, &piece).await, Post::NotSent(reason) if reason.contains("managed output has no origin stamp"))
+    );
     piece.output_origin = Some(origin.seal("other payload"));
     assert!(
         matches!(port.post(CHANNEL, &piece).await, Post::NotSent(reason) if reason.contains("scope or payload changed"))
     );
     assert_eq!(mock.requests().len(), 1);
+    piece.output_origin = None;
+    assert!(
+        matches!(port.post(DIRECT_CHANNEL, &piece).await, Post::Created(id) if id.get() == 9002),
+        "unmanaged direct agy output was withheld"
+    );
+    assert!(
+        matches!(unscoped.post(DIRECT_CHANNEL, &piece).await, Post::Created(id) if id.get() == 9003),
+        "direct agy output without PG was withheld"
+    );
+    assert_eq!(mock.requests().len(), 3);
     pool.close().await;
 }
 
