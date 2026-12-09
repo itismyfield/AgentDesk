@@ -450,6 +450,35 @@ async fn o_delegated_captured_recovery_range_is_consumed_without_send() {
                 assert!(inflight::load_inflight_state(&provider, channel).is_none());
             }
         }
+
+        // A receipt the database refuses keeps the marked row, the only evidence of its receipt,
+        // until the next admission commits it and frees the channel.
+        let channel = 9_425_015;
+        let blocked = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(50))
+            .connect_lazy("postgres://agentdesk@127.0.0.1:1/blocked")
+            .unwrap();
+        let down = crate::services::discord::make_shared_data_for_tests_with_storage(Some(blocked));
+        let recorder = start(channel).await;
+        let kind = RuntimeHandoffKind::ClaudeTui;
+        inflight::save_inflight_state(&recovery_state(channel, channel + 9, kind)).unwrap();
+        let state = inflight::load_inflight_state(&provider, channel).unwrap();
+        let (http, row, claude) = (&recorder.http, &state, &provider);
+        let relay = |text: String| {
+            let down = &down;
+            async move {
+                relay_captured_recovery_terminal_notice(http, down, claude, row, &text).await
+            }
+        };
+        let settle = super::idle_captured_response::settle_ready_without_output;
+        assert!(settle(&down, &provider, &state, relay).await);
+        let kept = inflight::load_inflight_state(&provider, channel).expect("the marked row stays");
+        let failed = crate::db::turns::TerminalOutcome::Failed;
+        assert_eq!(kept.terminal_receipt.map(|stamp| stamp.outcome), Some(failed));
+        assert!(!kept.terminal_delivery_committed);
+        let settle_marked = crate::services::discord::receipt_settle::settle_marked_row;
+        assert!(settle_marked(&shared, &provider, channel).await);
+        assert!(inflight::load_inflight_state(&provider, channel).is_none());
     })
     .await;
 }
