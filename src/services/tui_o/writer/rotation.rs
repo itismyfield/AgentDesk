@@ -19,7 +19,7 @@ use super::renumbered::{self, Logged, Names, Reopen, reopen};
 use super::{AlarmSink, DeliveryLease, DiscordPort, ReaderConfig, WriterAlarm};
 use crate::services::claude_tui::hook_server::HookEventKind;
 use crate::services::tui_o::shadow::SourceAnomalyKind;
-use crate::services::tui_o::shadow::capture::{Fingerprint, SourceCapture};
+use crate::services::tui_o::shadow::capture::{Fingerprint, SourceCapture, same_file};
 use crate::services::tui_o::shadow::identity::{RecordFact, classify};
 use crate::services::tui_o::shadow::{
     CaptureBatch, CaptureOutcome, CaptureSource, MAX_READ_BYTES, ShadowProvider, SourceId, UnitKind,
@@ -621,7 +621,8 @@ impl<B: BindingEvents> Sources<B> {
         if let Some(r) = self.readers.iter_mut().find(|r| r.source == new) {
             (r.rotated_at, r.quiet, r.drain_to, r.growth_alarmed) = (None, None, None, false);
         }
-        if let Some(old) = old.filter(|old| **old != new) {
+        let settled = old.is_some_and(|old| self.prelaunch_predecessor(writer.store(), old, &new));
+        if let Some(old) = old.filter(|old| **old != new && !settled) {
             let through = writer
                 .store()
                 .cursor(old)
@@ -676,6 +677,22 @@ impl<B: BindingEvents> Sources<B> {
             }
             Some(_) => Ok(()),
         }
+    }
+
+    /// A predecessor a prelaunch init settled: unread, bound at least once and only at or below the
+    /// init's own floor, which later checkpoints never raise, and not `new`'s file.
+    fn prelaunch_predecessor(&self, store: &ChannelStore, old: &SourceId, new: &SourceId) -> bool {
+        let Some(floor) = store.init().binding_floor(None) else {
+            return false;
+        };
+        let log = self.bindings.binding_events_since(self.channel, 0);
+        // A source the log never bound was never settled below the floor: its cursor stays owed.
+        let only_settled = log.is_ok_and(|events| {
+            let binds = events.iter().filter(|e| bound_source(e) == Some(old));
+            let mut binds = binds.peekable();
+            binds.peek().is_some() && binds.all(|event| event.seq <= floor)
+        });
+        old != new && !same_file(old, new) && store.cursor(old).is_none() && only_settled
     }
 
     /// A parked predecessor may use only the alias its applied prefix already confirmed.

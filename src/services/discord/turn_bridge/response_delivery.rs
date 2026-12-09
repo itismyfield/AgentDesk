@@ -1,7 +1,4 @@
-//! #3479: pure response-delivery + transcript-event helpers, moved verbatim out
-//! of turn_bridge/mod.rs (behavior-preserving — only visibility prefixes set to
-//! `pub(super)` and the two `super::` discord-level refs deepened to
-//! `super::super::` from the child). All deps reached via `use super::*;`.
+//! Response-delivery helpers for the turn bridge.
 
 use super::*;
 
@@ -32,33 +29,6 @@ pub(super) fn prompt_too_long_detail_from_guidance(guidance: &str) -> Option<&st
         .strip_prefix('\n')
         .unwrap_or(folded_detail)
         .strip_suffix("\n```||")
-}
-
-pub(super) fn push_transcript_event(
-    events: &mut Vec<SessionTranscriptEvent>,
-    event: SessionTranscriptEvent,
-) {
-    let has_payload = !event.content.trim().is_empty()
-        || event
-            .summary
-            .as_deref()
-            .is_some_and(|value| !value.trim().is_empty())
-        || event
-            .tool_name
-            .as_deref()
-            .is_some_and(|value| !value.trim().is_empty());
-    if has_payload
-        || matches!(
-            event.kind,
-            SessionTranscriptEventKind::Thinking
-                | SessionTranscriptEventKind::Result
-                | SessionTranscriptEventKind::Error
-                | SessionTranscriptEventKind::Task
-                | SessionTranscriptEventKind::System
-        )
-    {
-        events.push(event);
-    }
 }
 
 pub(super) fn response_portion_after_offset(
@@ -153,7 +123,44 @@ mod tests {
         done_result_requires_full_terminal_replay, prompt_too_long_detail_from_guidance,
         prompt_too_long_guidance, terminal_delivery_response_after_offset,
     };
+    use crate::db::session_transcripts::{SessionTranscriptEvent, SessionTranscriptEventKind};
     use crate::domain::message_split::DISCORD_MSG_LIMIT;
+
+    #[test]
+    fn transcript_event_append_preserves_payload_and_kind() {
+        use SessionTranscriptEventKind::{
+            Assistant, Error, Result, System, Task, Thinking, ToolUse,
+        };
+
+        let cases = [
+            (Assistant, "  reply\n", None, None, None, true),
+            (Assistant, " \t\n", None, None, Some("info"), false),
+            (Assistant, "", Some(" summary "), None, None, true),
+            (ToolUse, "", Some(" \n"), Some(" tool "), None, true),
+            (ToolUse, "", Some(" \n"), Some("\t "), None, false),
+            (Thinking, "", None, None, Some("info"), true),
+            (Result, "", None, None, None, true),
+            (Error, "", None, None, None, true),
+            (Task, "", None, None, Some("running"), true),
+            (System, "", None, None, None, true),
+        ];
+        let mut events = Vec::new();
+        let mut expected = Vec::new();
+        for (kind, content, summary, tool_name, status, keep) in cases {
+            let event = SessionTranscriptEvent {
+                content: content.to_owned(),
+                summary: summary.map(str::to_owned),
+                tool_name: tool_name.map(str::to_owned),
+                status: status.map(str::to_owned),
+                ..SessionTranscriptEvent::new(kind)
+            };
+            if keep {
+                expected.push(event.clone());
+            }
+            SessionTranscriptEvent::append(&mut events, event);
+        }
+        assert_eq!(events, expected);
+    }
 
     #[test]
     fn terminal_delivery_after_rollover_includes_authoritative_tail() {

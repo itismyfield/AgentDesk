@@ -10,6 +10,7 @@ Pair == Scenario = "pair"
 Background == Scenario = "background"
 Race == Scenario = "physical-race"
 Restarting == Scenario = "restart"
+WatcherOrphan == Scenario = "watcher-orphan"
 RowlessReadyPane == Scenario = "rowless-ready-pane"
 InitialActual == IF Scenario = "missing" THEN "idle" ELSE IF Pair THEN "tool" ELSE IF Background THEN "idle" ELSE IF Scenario = "submitted" THEN "submitted" ELSE "generation"
 Normalize(a) == IF a \in {"tool", "generation", "submitted"} THEN "busy" ELSE "idle"
@@ -24,9 +25,19 @@ Initial == [mode |-> Mode, actual |-> InitialActual, transcript |-> Normalize(In
             oldHook |-> FALSE, restarted |-> FALSE, watcher |-> FALSE,
             stopRead |-> FALSE, stopAllowed |-> FALSE, stopActual |-> "idle", stopEpoch |-> 0, stopProof |-> "unknown", esc |-> FALSE,
             stopSent |-> FALSE, badEvidence |-> FALSE, badPhysical |-> FALSE,
-            cleaned |-> FALSE, badKill |-> FALSE, idleRepair |-> "unchecked"]
+            cleaned |-> FALSE, badKill |-> FALSE, idleRepair |-> "unchecked",
+            orphanEntry |-> "tick", orphanHost |-> "tmux", orphanRow |-> "missing",
+            orphanEvidence |-> "unknown", orphanStop |-> "none", orphanResult |-> "pending"]
 vars == <<r>>
-Init == r = Initial
+Init == IF WatcherOrphan
+        THEN \E entry \in {"tick", "bodiless-terminal"},
+                host \in {"tmux", "herdr"},
+                row \in {"missing", "present"},
+                evidence \in {"active", "terminal", "unknown", "other-execution"},
+                stop \in {"none", "other-range"} :
+            r = [Initial EXCEPT !.orphanEntry = entry, !.orphanHost = host,
+                  !.orphanRow = row, !.orphanEvidence = evidence, !.orphanStop = stop]
+        ELSE r = Initial
 
 \* Native user submission is not proof of generation; it only wakes observation.
 UserPromptSubmit ==
@@ -56,11 +67,24 @@ LosePostToolUse ==
 
 \* A matching terminal cursor closes unresolved foreground pairs only after
 \* re-observation; silence/timeout by itself never grants idle authority.
+OrphanReclaim ==
+    IF r.orphanRow = "present"
+    THEN r.orphanEntry = "bodiless-terminal" \/ r.orphanStop = "same-range"
+    ELSE IF Mode = "orphan-before"
+         THEN r.orphanEntry = "bodiless-terminal" \/ r.orphanHost = "tmux" \/ r.orphanStop = "same-range"
+         ELSE CASE r.orphanEvidence = "active" -> FALSE
+                [] r.orphanEvidence = "terminal" -> TRUE
+                [] OTHER -> r.orphanStop = "same-range"
 ObserveActivity ==
-    /\ r' = [r EXCEPT !.observed = IF ~Readable THEN "unknown" ELSE IF Proposed THEN IF r.expired /\ r.transcript = "busy" THEN "unknown" ELSE r.transcript ELSE "unknown",
-                     !.checkedEpoch = IF Readable THEN r.epoch ELSE @,
-                     !.open = IF Proposed /\ r.transcript = "idle" THEN FALSE ELSE @,
-                     !.closed = IF Proposed /\ r.transcript = "idle" THEN TRUE ELSE @]
+    IF WatcherOrphan
+    THEN r' = [r EXCEPT !.orphanResult = IF OrphanReclaim THEN "reclaimed" ELSE "kept"]
+    ELSE r' = [r EXCEPT !.observed = IF ~Readable THEN "unknown" ELSE IF Proposed THEN IF r.expired /\ r.transcript = "busy" THEN "unknown" ELSE r.transcript ELSE "unknown",
+                       !.checkedEpoch = IF Readable THEN r.epoch ELSE @,
+                       !.open = IF Proposed /\ r.transcript = "idle" THEN FALSE ELSE @,
+                       !.closed = IF Proposed /\ r.transcript = "idle" THEN TRUE ELSE @]
+RecordWatcherStop ==
+    /\ r.orphanResult = "kept" /\ r.orphanStop # "same-range"
+    /\ r' = [r EXCEPT !.orphanStop = "same-range", !.orphanResult = "pending"]
 StopHook ==
     /\ r.transcript = "idle" /\ ~r.stopHook
     /\ r' = [r EXCEPT !.stopHook = TRUE]
@@ -157,9 +181,10 @@ ActivityNext == UserPromptSubmit \/ LoseSubmit \/ PreToolUse \/ LosePreToolUse \
         StopHook \/ Timeout \/ ProgressArrival \/ ProbeChildPresence \/ ObserveExactChildTerminal \/ BackgroundFinishes \/ SubagentStop \/
         OldIncarnationHook \/ Restart \/ WatcherReacquire \/ StopRead \/
         ProviderFinishesBetweenReadAndSend \/ StopSend \/ IdleCleanup \/ GenerationFinishes \/ TerminalArrives
-Next == IF RowlessReadyPane
-        THEN RowlessIdleRepair \/ (r.idleRepair # "unchecked" /\ UNCHANGED r)
-        ELSE ActivityNext
+Next == IF WatcherOrphan THEN ObserveActivity \/ RecordWatcherStop
+        ELSE IF RowlessReadyPane
+             THEN RowlessIdleRepair \/ (r.idleRepair # "unchecked" /\ UNCHANGED r)
+             ELSE ActivityNext
 ActivityFairness == WF_vars(ObserveActivity) /\ WF_vars(ObserveExactChildTerminal) /\ WF_vars(ProbeChildPresence) /\
             WF_vars(Timeout) /\ WF_vars(ProgressArrival) /\ WF_vars(WatcherReacquire) /\
             WF_vars(ToolFinishes) /\ WF_vars(BackgroundFinishes) /\
@@ -185,6 +210,16 @@ EventuallyReacquires == (~Pair /\ ~Background /\ ~Race) => <>(r.watcher)
 BackgroundEventuallySettles == Background => <>[](r.bg = "none")
 MissingEventuallyCleanup == (Scenario = "missing") => <>(r.cleaned)
 NoPresentIdleCleanup == (Proposed /\ Mode # "live-kill" /\ r.presence = "present") => ~r.cleaned
+Rowless == r.orphanRow = "missing"
+NoReclaimWhileActive == (Rowless /\ r.orphanEvidence = "active") => r.orphanResult # "reclaimed"
+NoReclaimWithoutTurnEvidence ==
+    (Rowless /\ r.orphanEvidence \in {"unknown", "other-execution"} /\ r.orphanStop # "same-range")
+    => r.orphanResult # "reclaimed"
+SameTurnTerminalReclaims ==
+    (Rowless /\ r.orphanEvidence = "terminal") => r.orphanResult # "kept"
+ScopedStopReclaimsUnknown ==
+    (Rowless /\ r.orphanEvidence \in {"unknown", "other-execution"} /\ r.orphanStop = "same-range")
+    => r.orphanResult # "kept"
 NoRowlessPaneApproval == RowlessReadyPane => r.idleRepair # "approved"
 EventuallyDeferRowlessRepair == RowlessReadyPane => <>(r.idleRepair = "deferred")
 =============================================================================
