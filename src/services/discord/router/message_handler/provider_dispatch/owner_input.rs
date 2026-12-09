@@ -985,12 +985,7 @@ async fn start_idle(
         .map(|transport| transport.intake_deps(&shared));
     let deps = deps.ok_or("NotSent(\"discord_unavailable\")")?;
     let mailbox = shared.mailbox(channel);
-    // A routine, scheduled or HTTP start keeps its provenance; a user's input keeps none.
-    let kept = match front.0.clone() {
-        Some(ticket) => mailbox.v2_admission_context(front.1.clone(), ticket).await,
-        None => Ok(None),
-    };
-    let kept = kept.map_err(effect::unsent)?;
+    let kept = start_wait::checked_context(&shared, (channel, deps.http), &mailbox, &front).await?;
     preclaim_wait::before_claim(&shared, channel, &front).await?;
     // A start waits unclaimed behind a turn it did not start; that turn's idle wakes the owner.
     let wait = match &kept {
