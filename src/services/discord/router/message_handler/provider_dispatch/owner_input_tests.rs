@@ -17,13 +17,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[path = "owner_input_effort_refused_tests.rs"]
-mod effort_refused_tests;
-
-pub(super) const PROMPT: &str = "owner busy question";
+pub(in super::super) const PROMPT: &str = "owner busy question";
 pub(super) const AUTHOR: &str = "7";
 pub(super) const NAME: &str = "tester";
-const BUSY: &str = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go\"}}\n\
+pub(in super::super) const BUSY: &str = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go\"}}\n\
     {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}]}}\n";
 const IDLE: &str = "{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n";
 /// Short confirm windows; a lock retry list, without which the busy entry never takes the lock.
@@ -69,12 +66,35 @@ pub(super) struct Rig {
 
 /// A known pane over `transcript` and an owner with one admitted original.
 fn rig(name: &str, channel: u64, mode: &str, before: String, transcript: &str) -> Rig {
+    rig_with_id(
+        name,
+        channel,
+        mode,
+        before,
+        transcript,
+        synthetic_id(channel),
+    )
+}
+
+fn synthetic_id(channel: u64) -> u64 {
+    8_000_000_000_000_005_000 + channel % 1000
+}
+
+/// As `rig`, with the admitted original under message `id`.
+fn rig_with_id(
+    name: &str,
+    channel: u64,
+    mode: &str,
+    before: String,
+    transcript: &str,
+    id: u64,
+) -> Rig {
     let f = Fixture::after_shared_test_env_lock();
     let nonce = format!("{:032x}", channel);
     let shown =
         crate::services::claude_tui::busy_inject::frame("discord", AUTHOR, NAME, &nonce, PROMPT);
     let renderer = renderer_with(&f, name, mode, before, transcript, &shown);
-    owned(f, name, channel, renderer, "claude")
+    owned_with_id(f, name, channel, renderer, "claude", id)
 }
 
 /// An owner with one admitted original over the `provider` pane in session `name`. Its tmux fails
@@ -86,6 +106,17 @@ pub(super) fn owned(
     channel: u64,
     renderer: std::path::PathBuf,
     provider: &str,
+) -> Rig {
+    owned_with_id(f, name, channel, renderer, provider, synthetic_id(channel))
+}
+
+fn owned_with_id(
+    f: Fixture,
+    name: &str,
+    channel: u64,
+    renderer: std::path::PathBuf,
+    provider: &str,
+    id: u64,
 ) -> Rig {
     let nonce = format!("{:032x}", channel);
     let pane = f.tmux(&[
@@ -143,7 +174,6 @@ pub(super) fn owned(
     let entered = runtime.enter();
     let registry = ChannelMailboxRegistry::default();
     let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
-    let id = 8_000_000_000_000_005_000 + channel % 1000;
     let original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
         "message_id":id,"channel_id":channel,"source_message_ids":[id],
         "queued_generation":1,"text":PROMPT,"queue_notice_claimed":false}))
@@ -439,15 +469,6 @@ impl Rig {
         Some(result)
     }
 
-    /// The original kept at the queue front for the next wake with no attempt bound, and no key sent.
-    pub(super) fn waits_not_sent(&self) {
-        let snapshot = self.snapshot();
-        assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-        assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
-        assert_eq!(snapshot["items"][0]["text"], PROMPT, "{snapshot}");
-        assert!(self.events().is_empty(), "no key: {:?}", self.events());
-    }
-
     /// Content may have gone: the head stays, Unknown, and nothing is queued or sent again.
     pub(super) fn uncertain(&self) {
         let snapshot = self.snapshot();
@@ -728,6 +749,190 @@ fn owned_failure_after_a_key_keeps_the_created_session() {
     rig.kept(&owner);
 }
 
+/// A Discord mock, a prior process's posted custody notice `posted` for the rig's original, and
+/// the custody watch over it, on the rig's mailbox.
+struct CustodyWatch {
+    posts: crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::DiscordMockState,
+    server: tokio::task::AbortHandle,
+    _shared: Arc<crate::services::discord::SharedData>,
+}
+
+impl CustodyWatch {
+    fn start(rig: &Rig, posted: u64) -> Self {
+        use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+        use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared).unwrap().mailboxes = rig._registry.clone();
+        let posts = discord_mock::DiscordMockState::new();
+        posts.allow_channel(rig.channel);
+        let server = rig.runtime.block_on(async {
+            let (rest, gateway, server) = discord_mock::start(posts.clone()).await;
+            let ctx = discord_mock::serenity_context(rest, gateway).await;
+            assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+            server.abort_handle()
+        });
+        let channel = poise::serenity_prelude::ChannelId::new(rig.channel);
+        let input = rig.original.message_id;
+        let notices = pending_queue_file_path(&ProviderKind::Claude, &shared.token_hash, channel)
+            .unwrap()
+            .with_extension("custody-notices");
+        fs::create_dir_all(&notices).unwrap();
+        posts.seed_message(posted, "custody notice from prior process");
+        fs::write(
+            notices.join(format!("{input}.json")),
+            json!({"first_held_ms":0,"delivery":{"Posted":posted}}).to_string(),
+        )
+        .unwrap();
+        let http = shared.serenity_http_or_token_fallback().unwrap();
+        {
+            let _entered = rig.runtime.enter();
+            crate::services::discord::router::intake_dispatch::watch_notice_sources(
+                (&shared, &http),
+                &ProviderKind::Claude,
+                channel,
+                poise::serenity_prelude::MessageId::new(input),
+                [],
+            );
+        }
+        Self {
+            posts,
+            server,
+            _shared: shared,
+        }
+    }
+
+    /// The notice is still up after the watch has rechecked twice.
+    fn assert_kept(&self, posted: u64, why: &str) {
+        std::thread::sleep(Duration::from_secs(5));
+        assert!(!self.posts.deleted().contains(&posted), "{why}");
+    }
+
+    fn assert_deleted(&self, rig: &Rig, posted: u64, what: &str) {
+        rig.runtime
+            .block_on(crate::test_support::wait::poll_within(
+                async || {
+                    self.posts
+                        .deleted()
+                        .contains(&posted)
+                        .then_some(())
+                        .ok_or_else(|| "custody notice still visible".to_string())
+                },
+                Duration::from_secs(8),
+                what,
+            ))
+            .unwrap();
+    }
+}
+
+impl Drop for CustodyWatch {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+/// An unconfirmed input the owner moved from its queue into retention keeps its custody notice;
+/// only the owner's delivered settle lets the watch delete it.
+#[test]
+fn retained_unconfirmed_input_keeps_its_custody_notice_until_settled() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let dialog = "Resume from summary\n❯ 1. Resume from summary\n  2. Resume full session\n\
+        Enter to confirm · Esc to cancel\n";
+    let rig = rig_with_id(
+        "rc-keyed",
+        7_272_597,
+        "startup",
+        dialog.into(),
+        IDLE,
+        1_500_000_000_000_000_597,
+    );
+    let _driver = rig.trace_driver();
+    let owner = rig.f.root.path().join("rc-keyed-marker");
+    fs::write(&owner, "owner").unwrap();
+    assert!(start_failure::run_keyed_load_refusal(&rig, &owner).is_err());
+    rig.uncertain();
+    let due = rig.snapshot()["head_injection"]["confirmation_deadline_ms"]
+        .as_u64()
+        .unwrap_or(0);
+    let retained = rig
+        .runtime
+        .block_on(rig.mailbox.v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            owner.tick(due)?;
+            owner.json()
+        }))
+        .unwrap();
+    assert_eq!(retained["items"], json!([]), "{retained}");
+    let entry = &retained["retained_inputs"][0];
+    assert_eq!(entry["notice"]["enqueued"], false, "{retained}");
+    let key = json!({"identity": entry["input"]["identity"], "attempt": entry["input"]["attempt"]});
+
+    let watch = CustodyWatch::start(&rig, 301);
+    watch.assert_kept(301, "a retained, unsettled input keeps its custody notice");
+    rig.runtime
+        .block_on(rig.mailbox.v2_request(move |slot| {
+            let key = serde_json::from_value(key).map_err(|e| e.to_string())?;
+            slot.as_mut().ok_or("no owner")?.settle(&key, true, due + 1)
+        }))
+        .unwrap();
+    watch.assert_deleted(&rig, 301, "the delivered settle clears the custody notice");
+}
+
+/// A proven-unsent input kept for a retry keeps its custody notice; once `/cancel-queued` clears
+/// it, nothing will deliver it and the watch deletes the notice.
+#[test]
+fn cancelled_known_not_sent_input_clears_its_custody_notice() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let rig = rig_with_id(
+        "rc-cancel",
+        7_272_598,
+        "normal",
+        view("", false),
+        IDLE,
+        1_500_000_000_000_000_598,
+    );
+    let retained = rig
+        .runtime
+        .block_on(rig.mailbox.v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let front = owner.front().ok_or("no front")?;
+            owner.grant_front(&front)?;
+            owner
+                .claim_turn(front.1.message_id, &front)
+                .ok_or("no claim")?;
+            let kind =
+                serde_json::from_value(json!("endpoint_not_local")).map_err(|e| e.to_string())?;
+            let number = owner.claim_number();
+            let members = std::slice::from_ref(&front.1);
+            owner.start_failed(&front, number, members, None, kind, "typed refusal")?;
+            owner.json()
+        }))
+        .unwrap();
+    assert_eq!(
+        retained["retained_inputs"][0]["disposition"], "known_not_sent",
+        "{retained}"
+    );
+
+    let watch = CustodyWatch::start(&rig, 302);
+    watch.assert_kept(
+        302,
+        "a retained retry-required input keeps its custody notice",
+    );
+    // The transition `/cancel-queued` without an ID commits.
+    let cleared = rig
+        .runtime
+        .block_on(rig.mailbox.v2_request(|slot| {
+            slot.as_mut().ok_or("no owner")?.clear_waiting()?;
+            slot.as_ref().ok_or("no owner")?.json()
+        }))
+        .unwrap();
+    assert_eq!(
+        cleared["retained_inputs"][0]["notice"]["kind"], "cleared",
+        "{cleared}"
+    );
+    watch.assert_deleted(&rig, 302, "a cancelled input leaves no custody notice");
+}
+
 /// The turn's inflight row as the running turn records it: its pane and live transcript.
 fn running_row(rig: &Rig, pane: &str) {
     let transcript = rig.transcript().display().to_string();
@@ -752,18 +957,37 @@ fn running_row(rig: &Rig, pane: &str) {
 /// attempt; input that never merges, or arrives after the claim, waits for the next.
 #[test]
 fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
+    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+    use crate::test_support::wait::poll_within;
+
     let _root = crate::config::TestRuntimeRootGuard::new();
     let rig = &rig("hb-unit", 7_272_596, "normal", view("", false), BUSY);
     running_row(rig, &rig.name);
+    let mut shared = crate::services::discord::make_shared_data_for_tests();
+    Arc::get_mut(&mut shared).unwrap().mailboxes = rig._registry.clone();
+    let posts = discord_mock::DiscordMockState::new();
+    posts.allow_channel(rig.channel);
+    let server = rig.runtime.block_on(async {
+        let (rest, gateway, server) = discord_mock::start(posts.clone()).await;
+        let ctx = discord_mock::serenity_context(rest, gateway).await;
+        assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+        server.abort_handle()
+    });
     let hand = |front: Front| {
         let owner = (rig.mailbox.clone(), None);
-        let handed = hand_busy(owner, ProviderKind::Claude, (rig.channel, front), None);
+        let handed = hand_busy(
+            owner,
+            ProviderKind::Claude,
+            (rig.channel, front),
+            Some(shared.clone()),
+        );
         rig.runtime.block_on(handed)
     };
     assert_eq!(hand(rig.granted_front()), Ok(()));
     let queue = |offset: u64, text: &str, merge: bool| {
         let mut item = rig.original.clone();
-        item.message_id += offset;
+        item.message_id = 1_500_000_000_000_000_000 + offset;
         item.source_message_ids = vec![item.message_id];
         (item.text, item.merge_consecutive) = (text.into(), merge);
         let ticket = AdmissionTicket::new();
@@ -782,6 +1006,20 @@ fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
     };
     let (a, b) = (queue(1, "UNIT-A", true), queue(2, "UNIT-B", true));
     let _never_merges = queue(3, "UNIT-C", false);
+    let channel = poise::serenity_prelude::ChannelId::new(rig.channel);
+    let notices = pending_queue_file_path(&ProviderKind::Claude, &shared.token_hash, channel)
+        .unwrap()
+        .with_extension("custody-notices");
+    fs::create_dir_all(&notices).unwrap();
+    for (offset, posted) in [(1, 201), (2, 202)] {
+        let input = 1_500_000_000_000_000_000_u64 + offset;
+        posts.seed_message(posted, "custody notice from prior process");
+        fs::write(
+            notices.join(format!("{input}.json")),
+            json!({"first_held_ms":0,"delivery":{"Posted":posted}}).to_string(),
+        )
+        .unwrap();
+    }
     assert_eq!(hand(rig.granted_front()), Ok(()));
     let pasted = fs::read_to_string(rig.renderer.join("body")).unwrap();
     let at = |part: &str| (pasted.matches(part).count(), pasted.find(part));
@@ -792,6 +1030,19 @@ fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
     assert!(!pasted.contains("UNIT-C"), "{pasted}");
     assert!(matches!(a(), TurnBind::Settled(_)), "{:?}", a());
     assert_eq!(a(), b(), "one attempt settles both");
+    rig.runtime
+        .block_on(poll_within(
+            async || {
+                let deleted = posts.deleted();
+                (deleted.contains(&201) && deleted.contains(&202))
+                    .then_some(())
+                    .ok_or_else(|| format!("prior custody notices still visible: {deleted:?}"))
+            },
+            Duration::from_secs(6),
+            "busy handoff clears the head and merged follower notices",
+        ))
+        .unwrap();
+    server.abort();
     assert_eq!(
         hand(rig.granted_front()),
         Ok(()),
@@ -815,70 +1066,14 @@ fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
     assert_eq!(rig.snapshot()["items"].as_array().unwrap().len(), 1);
 }
 
-#[path = "owner_input_not_sent_tests.rs"]
-mod not_sent;
-
 #[path = "owner_input_idle_tests.rs"]
 pub(super) mod idle;
 
-/// One input admitted, granted and claimed on `channel`'s own owner, carried as the turn the drive's
-/// idle start hands over; the receiver hears that input's settlement.
-pub(in crate::services::discord) async fn claimed_owner_turn(
-    channel: u64,
-    text: &str,
-) -> (
-    OwnerTurn,
-    tokio::sync::oneshot::Receiver<Result<(), String>>,
-) {
-    let registry = Box::leak(Box::new(ChannelMailboxRegistry::default()));
-    let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
-    let dir = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
-    let path = dir.join(format!("claude/claimed-owner/{channel}.json"));
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    mailbox.v2_adopt(path, "input-owner".into()).await.unwrap();
-    let original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
-        "message_id":channel,"channel_id":channel,"source_message_ids":[channel],
-        "queued_generation":1,"text":text}))
-    .unwrap();
-    let admitted = admit(&mailbox, &original, AdmissionTicket::new()).await;
-    use crate::services::discord::queue_io::input_owner::admission::Admission;
-    assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
-    let granted = mailbox.v2_request(|slot| {
-        let owner = slot.as_mut().ok_or("no owner")?;
-        let front = owner.front().ok_or("no front")?;
-        owner.grant_front(&front).map(|_| front)
-    });
-    let front = granted.await.unwrap();
-    let claim = claim_turn(&mailbox, front.1.message_id, &front).await;
-    let claim = claim.unwrap().expect("the granted front's claim");
-    let (settled, answer) = tokio::sync::oneshot::channel();
-    let owner = OwnerTurn {
-        mailbox,
-        runtime: None,
-        claim,
-        settled,
-        origin: InputOrigin::Discord,
-        late: Default::default(),
-        recovery: Default::default(),
-        refusal: Default::default(),
-    };
-    (owner, answer)
-}
-
 #[path = "owner_input_rollback_tests.rs"]
-mod rollback;
-
-#[path = "owner_input_parent_tests.rs"]
-mod parent;
+pub(in super::super) mod rollback;
 
 #[path = "owner_start_failure_tests.rs"]
 mod start_failure;
-
-#[path = "owner_input_stop_gate_tests.rs"]
-mod stop_gate;
-
-#[path = "owner_input_turn_mode_tests.rs"]
-mod turn_mode;
 
 #[path = "owner_input_settled_front_tests.rs"]
 mod settled_front;
@@ -956,9 +1151,6 @@ fn busy_native_pin_submitted_write_arms_before_its_answer_observer() {
     );
     assert_eq!(events, ["paste", "Enter"]);
 }
-
-#[path = "owner_input_busy_race_tests.rs"]
-mod busy_race_tests;
 
 mod early_hourglass {
     use super::*;
@@ -1621,3 +1813,6 @@ async fn execute_cold_retry_for_test(
         .expect("cold turn panicked");
     result.unwrap_or(finished)
 }
+
+#[path = "owner_input_stop_gate_tests.rs"]
+mod stop_gate;

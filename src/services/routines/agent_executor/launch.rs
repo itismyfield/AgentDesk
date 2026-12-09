@@ -94,9 +94,8 @@ impl RoutineAgentExecutor {
         );
         start_deferral::ensure_provider_registered(runtime, &provider).await?;
         let primary_channel = route.channel.clone();
-        let Some(channel_id_num) =
-            crate::services::dispatches::outbox_route::resolve_channel_alias_pub(&primary_channel)
-                .or_else(|| primary_channel.parse::<u64>().ok())
+        let Some(channel_id_num) = crate::config::resolve_channel_alias(&primary_channel)
+            .or_else(|| primary_channel.parse::<u64>().ok())
         else {
             return Err(anyhow!(
                 "agent {agent_id} primary channel is invalid: {primary_channel}"

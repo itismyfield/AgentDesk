@@ -1,23 +1,49 @@
 //! One authenticated native prefix with the analysis of its last input. The memo lives and dies
 //! with the seed, so a reopened source never answers from an older file.
 use super::super::super::input_facts::native::{
-    Barrier, Evidence, MembershipReceipt, Projection, Registration, terminal::RawWitness,
+    Barrier, Evidence, MembershipReceipt, Projection, Registration, registrations_fingerprint,
+    terminal::RawWitness,
 };
 use crate::services::tui_o::shadow::CapturedRecord;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub(super) type Analyzed = Result<(Vec<Evidence>, Vec<Barrier>, Vec<MembershipReceipt>), String>;
 
 #[derive(PartialEq)]
 struct Key {
     through: u64,
-    registrations: Vec<u8>,
+    registrations: Arc<[u8]>,
     raw: Option<RawWitness>,
+}
+
+/// Which registrations of a snapshot a stamp spells: those observed from this source, or those
+/// a channel's reply anchors settle over.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Use {
+    Observed,
+    Anchored,
+}
+
+/// A registry generation: revisions come from one process-wide counter on every load and
+/// publication, so equal non-empty revisions name equal registrations.
+#[derive(PartialEq)]
+struct Generation {
+    revisions: Vec<u64>,
+    channel: u64,
+    devices: Vec<u64>,
+}
+
+/// The registrations' fingerprint and, for observation only, their spelling as the analysis key.
+#[derive(Clone)]
+pub(super) struct Stamp {
+    pub(super) spelled: Option<Arc<[u8]>>,
+    pub(super) fingerprint: String,
 }
 
 #[derive(Default)]
 struct Memo {
     kept: Option<(Key, Analyzed)>,
+    stamped: [Option<(Generation, Stamp)>; 2],
     /// Inputs reduced through this seed, for the cost tests.
     #[cfg(any(test, feature = "test-support"))]
     reduced: usize,
@@ -51,11 +77,46 @@ impl Seed {
         }
     }
 
+    /// The stamp of `registrations`, computed once per registry generation of a channel's
+    /// devices; a snapshot without revisions has no generation and is stamped every time.
+    pub(super) fn stamp(
+        &self,
+        used: Use,
+        (revisions, channel, devices): (&[u64], u64, &[u64]),
+        registrations: &[Registration],
+    ) -> Result<Stamp, String> {
+        let generation = (!revisions.is_empty()).then(|| Generation {
+            revisions: revisions.to_vec(),
+            channel,
+            devices: devices.to_vec(),
+        });
+        let mut memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = &mut memo.stamped[used as usize];
+        if let Some(generation) = &generation
+            && let Some((kept, stamp)) = slot
+            && kept == generation
+        {
+            return Ok(stamp.clone());
+        }
+        let stamp = Stamp {
+            spelled: (used == Use::Observed)
+                .then(|| spelled(registrations).map(Arc::from))
+                .flatten(),
+            fingerprint: registrations_fingerprint(registrations)?,
+        };
+        if let Some(generation) = generation {
+            *slot = Some((generation, stamp.clone()));
+        }
+        Ok(stamp)
+    }
+
     /// The closed analysis and receipt candidates, reduced once per input: they are a function
-    /// of the prefix, every registration field in order and the whole raw witness.
+    /// of the prefix, every registration field in order (`spelled`, from [`Self::stamp`]) and the
+    /// whole raw witness.
     pub(super) fn analyzed(
         &self,
         registrations: &[Registration],
+        spelled: Option<Arc<[u8]>>,
         raw: Option<&RawWitness>,
     ) -> Analyzed {
         let projection = self.projection()?;
@@ -64,7 +125,7 @@ impl Seed {
             let receipts = projection.receipts(registrations);
             Ok((analysis.evidence, analysis.barriers, receipts))
         };
-        let Some(registrations) = spelled(registrations) else {
+        let Some(registrations) = spelled else {
             return reduce();
         };
         let key = Key {

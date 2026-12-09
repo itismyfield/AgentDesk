@@ -91,16 +91,10 @@ mod session_relay_sink;
 #[cfg(unix)]
 pub(crate) use session_relay_sink::journal::append_exact_metadata;
 #[cfg(all(test, unix))]
+pub(crate) use session_relay_sink::journal::exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt;
+#[cfg(all(test, unix))]
 pub(crate) use session_relay_sink::journal::install_exact_append;
-#[cfg(all(test, unix))]
-pub(crate) use session_relay_sink::journal::{
-    exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt,
-    exact_namespace_pg_old_reader_and_legacy_binding_bytes_unchanged,
-};
 mod sidecar_interaction;
-// #2011 Phase 5.3: standalone JSONL → Discord relay loop on cluster-standby nodes (leader uses tmux_watcher's relay path).
-#[cfg(all(test, unix))]
-use adk_discord::services::discord::standby_relay;
 // #1074: landing zone for the future recovery-engine module split (restart / runtime / manual_rebind; see `docs/recovery-paths.md`). Named `recovery_paths` to avoid shadowing the `recovery_engine as recovery` alias until the split lands.
 use adk_discord::services::discord::recovery_engine;
 #[cfg(test)]
@@ -146,6 +140,8 @@ pub(crate) use adk_runtime::services::discord::session_notice;
 pub(crate) mod session_notice_delivery;
 mod status_panel_transition_v2;
 use adk_discord::services::discord::task_notification_delivery;
+#[cfg(unix)]
+mod subagent_card;
 pub(in crate::services::discord) use adk_discord::services::discord::task_supervisor;
 use adk_engine::services::discord::synthetic_headless_message_id;
 mod terminal_coordinate;
@@ -228,6 +224,12 @@ use adk_discord::services::discord::turn_finalizer;
 pub(crate) use adk_runtime::services::discord::replay_policy;
 #[cfg(all(test, unix))]
 pub(crate) use tui_prompt_relay::run_codex_rehydrate_pass_for_tests;
+#[cfg(unix)]
+#[path = "queue_io/input_owner/hold_bound.rs"]
+mod hold_bound;
+#[cfg(all(test, unix))]
+#[path = "queue_io/input_owner/admission_tests.rs"]
+mod input_owner_admission_tests;
 pub(crate) mod turn_lease;
 use adk_discord::services::discord::turn_view_reconciler;
 #[cfg(test)]

@@ -33,17 +33,6 @@ pub(crate) struct AdmittedQueuedIntake {
     /// The Decision event this start is journaled under, when the original is one.
     decision: Option<uuid::Uuid>,
 }
-#[cfg(test)]
-impl AdmittedQueuedIntake {
-    /// The uploads the local execution body receives, and whether it runs here.
-    pub(crate) fn local_uploads(
-        &self,
-    ) -> Option<&crate::services::cluster::attachment_transfer::uploads::PendingUploads> {
-        self.local_permit
-            .as_ref()
-            .map(|_| &self.submission.preloaded_uploads)
-    }
-}
 struct QueuedRestoreOwner {
     original: Intervention,
     provider: ProviderKind,
@@ -104,6 +93,7 @@ pub(crate) async fn admit_queued_intake(
 ) -> QueuedAdmissionDisposition {
     let owner = (request_owner, request_owner_name);
     let flags = (defer_watcher_resume, wait_for_completion);
+    super::boot_custody::watch_queued_notices(deps, &provider, channel_id, intervention);
     // A Decision original runs once, as PG approved it and while its event is open; the journal
     // is taken here, before any node can start it, and every return to the queue gives it back.
     let pool = deps.shared.pg_pool.as_ref();
@@ -386,6 +376,18 @@ pub(in crate::services::discord) async fn fail_writer_front(
             )
             .await?
             .ok_or("front_not_granted")?;
+            super::boot_custody::watch_notice_sources(
+                (shared, &http),
+                provider,
+                serenity::ChannelId::new(channel),
+                serenity::MessageId::new(input),
+                front
+                    .1
+                    .source_message_ids
+                    .iter()
+                    .copied()
+                    .map(serenity::MessageId::new),
+            );
             super::notice::notify_failed_writer_custody(
                 &http,
                 provider.as_str(),
@@ -413,6 +415,7 @@ pub(crate) async fn start_owner_front(
     request_owner_name: String,
     owner: super::super::message_handler::OwnerTurn,
 ) -> Result<super::super::IntakeExecution, super::super::super::Error> {
+    super::boot_custody::watch_queued_notices(deps, &provider, channel_id, intervention);
     // start_idle joins each claimed follower's text into this input, so equal text means none.
     if intervention.text == owner.front().1.text
         && turn_completed(deps, channel_id, intervention.message_id).await
@@ -586,8 +589,6 @@ async fn finish_admitted(
     }
 }
 
-#[cfg(test)]
-mod clear_discard_tests;
 #[cfg(test)]
 mod decision_tests;
 #[cfg(test)]

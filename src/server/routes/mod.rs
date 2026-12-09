@@ -22,7 +22,6 @@ mod decision_api;
 mod decisions;
 #[cfg(test)]
 mod decisions_tests;
-pub mod departments;
 pub mod discord;
 pub mod dispatched_sessions;
 pub mod dispatches;

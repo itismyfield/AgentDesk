@@ -1,6 +1,6 @@
 import { useId, useMemo, useState } from "react";
 import { ChevronDown, RotateCcw, X } from "lucide-react";
-import type { Department, DispatchedSession } from "../../types";
+import type { DispatchedSession } from "../../types";
 import { getProviderMeta } from "../../app/providerTheme";
 import { formatRelativeTime } from "../../app/shellFormatting";
 import { computePromptCacheStatus, formatPromptCacheLabel } from "../../lib/agentObservability";
@@ -20,7 +20,6 @@ import {
 
 interface Props {
   sessions: DispatchedSession[];
-  departments?: Department[];
   locale: string;
   tr: Translator;
   isKo: boolean;

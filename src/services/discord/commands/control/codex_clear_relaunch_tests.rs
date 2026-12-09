@@ -413,7 +413,7 @@ impl CanaryFixture {
         fs::write(&cli, format!(r#"#!/bin/sh
 if [ "${{1-}}" = --version ]; then echo 'codex-cli 0.157.1'; exit 0; fi
 if [ "${{1-}} ${{2-}}" = 'resume --help' ]; then echo '--dangerously-bypass-hook-trust'; exit 0; fi
-python3 - "$@" <<'PY'
+exec python3 - "$@" 2>"$0.stderr" <<'PY'
 import datetime, json, os, pathlib, sys
 context_path = pathlib.Path(os.environ['AGENTDESK_BINDING_CONTEXT'])
 context = json.loads(context_path.read_text())
@@ -427,7 +427,7 @@ rows = [
 path = pathlib.Path(context['provider_root']) / ('rollout-' + identity + '.jsonl')
 path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
 (root / 'fresh-argv.json').write_text(json.dumps(sys.argv[1:]))
-# The test polls fresh-context, so it must never be visible half-written.
+# A receipt of the CLI reading its immutable context and writing its rollout.
 fresh = root / 'fresh-context.tmp'
 fresh.write_text(str(context_path))
 os.replace(fresh, root / 'fresh-context')
@@ -465,19 +465,16 @@ PY
     }
 
     pub(in crate::services::discord) async fn wait_new_context(&self) -> BindingContext {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if let Ok(path) = fs::read_to_string(self.root.path().join("fresh-context")) {
-                    let context: BindingContext = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-                    if crate::services::tui_prompt_dedupe::binding_context::observe_spawn_nonce_marker(CANARY_TMUX)
-                        == SpawnNonceMarker::Known(context.execution_nonce.clone()) {
-                        eprintln!("E51_LAUNCH_STAMP nonce={} root={:?}", context.execution_nonce, context.provider_root);
-                        break context;
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        }).await.expect("the actual cold launch did not publish its fresh nonce")
+        let context = absent_launch_tests::auxiliary_tests::wait_context_after(
+            self,
+            &self.context.execution_nonce,
+        )
+        .await;
+        eprintln!(
+            "E51_LAUNCH_STAMP nonce={} root={:?}",
+            context.execution_nonce, context.provider_root
+        );
+        context
     }
 
     async fn publish_context(

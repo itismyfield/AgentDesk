@@ -22,7 +22,7 @@
 | 세션 전환 완료 및 thread lease 해제 | `src/services/discord/router/transition_wake.rs:17-38`, `src/services/session_resume.rs:346`, `src/services/discord/commands/effort_restart/tmux.rs:80`, `src/services/discord/router/message_handler/intake_turn/runtime_transition.rs:36-73`, `src/services/discord/router/intake_gate/thread_guard_release.rs:178`, `src/services/discord/tui_prompt_relay/session_rotation_settle.rs:219` | gate와 Wake는 별개로 움직인다. 반례는 전환 완료 후 wake가 없는 경우를 비롯한다. |
 | 압축 시작·완료와 준비 재개 | `src/services/claude_tui/readiness/mod.rs:533`, `src/services/claude_tui/readiness/compact.rs:172-195`, `src/services/claude_tui/hosting/warm_followup.rs:117`, `src/services/discord/tmux_watcher/terminal_token_update.rs:28`, `src/services/discord/tmux_watcher/terminal_commit_epilogue.rs:548-562` | hook/ledger·composer lock 해제가 준비 근거를 바꾼다. compact 내부 Notify는 compact worker용이다. owner가 받는 턴 완료의 Wake는 별도다. |
 | Herdr 종료·서버 교체·동의 및 recovery kick | `src/services/discord/herdr_terminate/retired_wake.rs:46-52`, `src/services/discord/herdr_terminate.rs:444,623`, `src/services/discord/recovery_engine/herdr_server_replaced.rs:162`, `src/services/discord/router/herdr_consent.rs:267`, `src/services/discord/router/herdr_consent/custody.rs:274`, `src/services/discord/health/recovery.rs:190`, `src/services/discord/health/recovery/channel_runtime.rs:234`, `src/services/discord/health/recovery/watchdog_pass.rs:427`, `src/services/discord/relay_recovery/apply.rs:162` | 기존 권한으로 해제된 뒤 선택적 Wake다. |
-| deferred kickoff 및 fallback fan-in | `src/services/discord/queue_io/backstop.rs:214-248,328-384,425-440,786-857`, `src/services/discord/commands/text_commands.rs:54`, `src/services/discord/mailbox_finish.rs:255`, `src/services/discord/mailbox_ops.rs:287,360`, `src/services/discord/outbound/o_writer_io/agy.rs:152`, `src/services/discord/queue_exit.rs:343`, `src/services/discord/router/intake_gate.rs:1093`, `src/services/discord/router/message_handler/intake_turn/stale_dispatch_guard.rs:66`, `src/services/discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:63`, `src/services/discord/router/turn_start.rs:639`, `src/services/discord/tmux_restart_handoff.rs:492,550`, `src/services/discord/tui_direct_pending_start.rs:595`, `src/services/discord/tui_prompt_relay.rs:327`, `src/services/discord/tui_prompt_relay/bridge_gateway.rs:209`, `src/services/discord/tui_prompt_relay/rehydration.rs:460`, `src/services/discord/turn_bridge/finalize_epilogue.rs:169,218`, `src/services/discord/turn_bridge/followup_requeue.rs:79`, `src/services/discord/turn_bridge/followup_requeue/draft_release.rs:104,108`, `src/services/discord/turn_finalizer/cleanup.rs:108`, `src/services/discord/zombie_foreground_release.rs:334` | 설치된 owner이면 같은 wake 분기로 모인다. V1 fallback의 동작은 그 조건 그대로다. |
+| deferred kickoff 및 fallback fan-in | `src/services/discord/queue_io/backstop.rs:214-248,328-384,425-440,786-857`, `src/services/discord/commands/text_commands.rs:54`, `src/services/discord/mailbox_finish.rs:255`, `src/services/discord/mailbox_ops.rs:287,360`, `src/services/discord/outbound/o_writer_io/agy.rs:152`, `src/services/discord/queue_exit.rs:343`, `src/services/discord/router/intake_gate.rs:1093`, `src/services/discord/router/message_handler/intake_turn/stale_dispatch_guard.rs:66`, `src/services/discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:63`, `src/services/discord/router/turn_start.rs`의 `release_mailbox_after_hosted_tui_busy_pre_submit`, `src/services/discord/tmux_restart_handoff.rs:492,550`, `src/services/discord/tui_direct_pending_start.rs:595`, `src/services/discord/tui_prompt_relay.rs:327`, `src/services/discord/tui_prompt_relay/bridge_gateway.rs:209`, `src/services/discord/tui_prompt_relay/rehydration.rs:460`, `src/services/discord/turn_bridge/finalize_epilogue.rs:169,218`, `src/services/discord/turn_bridge/followup_requeue.rs:79`, `src/services/discord/turn_bridge/followup_requeue/draft_release.rs:104,108`, `src/services/discord/turn_finalizer/cleanup.rs:108`, `src/services/discord/zombie_foreground_release.rs:334` | 설치된 owner이면 같은 wake 분기로 모인다. V1 fallback의 동작은 그 조건 그대로다. |
 | 실제 전달, 취소·clear 뒤 빈 큐 | `src/services/discord/queue_io/input_owner/effect.rs:121-172`, `src/services/turn_orchestrator/queued_head/v2/retained.rs:96-150`, `src/services/turn_orchestrator/queued_head/v2/control.rs:197,387`, `src/services/discord/queue_io/input_owner/drive.rs:117-128` | `sends` ∈ 0..1. 의도적 제거를 별도 terminal로 둔다. 이미 admissible인 원본에 대한 외부 취소 경쟁은 이번 liveness 투영에 없다. |
 
 [부작용 전수표와 구현 설계](drive-recheck.design.md)
@@ -45,11 +45,21 @@ python3 scripts/ci/statecharts_tlc.py --base c7ad3ff2e1f550c4a050067d4c0131257bf
   --jar ~/.cache/tla2tools/tla2tools.jar --jobs 2
 ```
 
-## 조각 A의 타이머 생명주기 모델
+## S4 채널 drive
 
-[InputDriveLifecycle](InputDriveLifecycle.tla)은 조각 B에서 검증할 행동을 별도 명세에 둔다. 수락과 복원은 owner의 실행 요청을 만들고, 단일 runner가 timer를 재무장한다. clear와 retire는 그 timer를 취소한다. 새 owner의 요청은 옛 runner의 종료와 늦은 결과에도 유지된다.
+채널당 한 drive가 mailbox에서 선두 원본과 세대, grant 차단 사유, 기존 due를 읽는다. 외부 wake는 즉시 재판정을 요청하고 backoff를 1초로 되돌린다. 자발 재판정은 1, 2, 5, 10초 간격으로 같은 grant와 claim 경로를 사용한다. 영속 retry wait는 기존 due 또는 관측으로 풀린다. 진행 중인 handoff의 due도 같은 drive에서 처리하며, 일시적인 tick 오류 뒤에는 5초 후 다시 정산한다.
 
-[현재 cfg](InputDriveLifecycleDormant.cfg)는 `Enabled = FALSE`로 시작 상태만 확인한다. 기존 여덟 cfg는 기존 투영을 확인한다. 시작·복원·빈 큐 종료·후속 owner 인계는 조각 B에서 활성 전이, liveness 및 해당 연결 제거 뮤턴트로 검증한다.
+mailbox commit은 drive의 관측을 갱신한다. 선두가 사라지면 이전 watch를 폐기하고 빈 큐에서 drive를 해제한다. actor 퇴역 시 진행 중인 handoff를 정산한 뒤 새 actor의 요청을 받는다. 관측한 보류가 120초 이어지면 원본 세대와 사유를 한 번 경고한다.
+
+| 계약 | 검증 |
+| --- | --- |
+| writer 준비가 조용히 회복하면 선두 원본을 한 번 제출한다 | `held_front_rechecks_without_wake_or_arm` |
+| 외부 wake는 자발 재판정 전에 선두 원본을 깨운다 | `an_external_wake_rechecks_a_held_front_before_the_timer` |
+| writer 교체 중 처리한 보류 효과는 판정에 쓰인 세대에 귀속된다 | `hold_effects_run_once_per_writer_generation_even_when_the_writer_changes_mid_notice` |
+| retry due는 host 준비와 독립적으로 소비된다 | [InputDriveRecheck](InputDriveRecheck.tla)의 `ExactDue`와 `QueueEventuallyDelivered` |
+| 빈 drive가 종료되고 퇴역한 actor의 타이머가 새 actor에 영향을 주지 않는다 | [InputDriveLifecycle](InputDriveLifecycle.tla)의 `EmptyEventuallyStops`, `NoTimerWithoutLiveWork`, `NoForeignRequest` |
+
+Lifecycle의 [Before](InputDriveLifecycleBefore.cfg)는 `ReadyEventuallyJudged`의 반례를, [After](InputDriveLifecycleAfter.cfg)는 재판정을 통한 진행을 검사한다.
 
 ## #8323 외부 Claude 턴
 

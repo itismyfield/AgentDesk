@@ -112,3 +112,26 @@ class RunnerMemoryWiring(unittest.TestCase):
             next(s for s in job["steps"] if s.get("name") == name)[field] = replacement
             with self.subTest(mutation=name), self.assertRaises(AssertionError):
                 self.assert_job("ci-pr.yml", "rust_build", job)
+
+
+
+# #8464: a hung evidence upload (PR #8842, >2h) must not hold the landing gate.
+PR_EVIDENCE = ("Upload landing regeneration diff", "Upload giant-file progress evidence", "Upload maintainability audit artifact")
+MAIN_EVIDENCE = ("Upload giant-file progress evidence", "Upload maintainability audit artifact")
+
+
+class EvidenceUploadsAreBounded(unittest.TestCase):
+    def steps(self, workflow):
+        steps = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())["jobs"]["scripts"]["steps"]
+        return {step.get("name"): step for step in steps}
+
+    def test_required_needs_evidence_uploads_are_bounded_and_non_failing(self):
+        for workflow, names, non_failing in (("ci-pr.yml", PR_EVIDENCE, True), ("ci-main.yml", MAIN_EVIDENCE, False)):
+            steps = self.steps(workflow)
+            for name in names:
+                with self.subTest(workflow=workflow, step=name):
+                    step = steps[name]
+                    self.assertTrue(step["uses"].startswith("actions/upload-artifact"))
+                    self.assertEqual(step.get("timeout-minutes"), 10)
+                    if non_failing:
+                        self.assertIs(step.get("continue-on-error"), True)

@@ -50,14 +50,13 @@ module.exports = function attachIdleKill(timeouts, helpers) {
         agentdesk.log.error("[idle-kill] server_port missing — cannot call kill-tmux API");
         return;
       }
+      var idleMinutes = agentdesk.config.get("idle_workspace_minutes");
       var ownerEligible = loadOwnerGuard(apiPort, deadlineReserveMs);
       if (!ownerEligible) return;
       var agents = loadAgentDirectory(deadlineReserveMs);
       backfillMissingSessionAgentIds(agents, deadlineReserveMs);
 
       // Sessions table is PostgreSQL (SQLite path retired in #1239 series).
-      // Threshold raised from 60min → 6h: shorter values churn through
-      // user-active sessions during natural away periods (lunch / meeting).
       //
       // Cleanup mode: kill-tmux only (not force-kill). force-kill atomically
       // disconnects the session row and clears retry metadata, which was
@@ -81,10 +80,10 @@ module.exports = function attachIdleKill(timeouts, helpers) {
         "AND active_dispatch_id IS NULL " +
         "AND s.hosted_execution IS NULL " +
         mainChannelSqlGuard +
-        "AND latest.last_seen_at < NOW() - INTERVAL '6 hours' ";
+        "AND EXTRACT(EPOCH FROM latest.last_seen_at) < EXTRACT(EPOCH FROM NOW()) - ?::text::numeric * 60 ";
       // Exclude unavailable owners before LIMIT so an offline node's backlog
       // cannot occupy all 50 slots and starve healthy/local owners (#5714).
-      var owners = agentdesk.db.query("SELECT DISTINCT s.instance_id " + idleFromWhere, [], deadlineReserveMs);
+      var owners = agentdesk.db.query("SELECT DISTINCT s.instance_id " + idleFromWhere, [idleMinutes], deadlineReserveMs);
       ownerEligible.retainOwners(owners);
       var excludedOwners = owners.filter(function(s) { return !ownerEligible(s.instance_id); })
         .map(function(s) { return s.instance_id.trim(); });
@@ -98,7 +97,7 @@ module.exports = function attachIdleKill(timeouts, helpers) {
           "SELECT s.session_key, s.agent_id, s.provider, s.instance_id, s.active_dispatch_id, s.thread_channel_id, latest.last_seen_at, " +
           "latest.last_seen_at::text AS idle_cursor_at, s.id::text AS idle_cursor_id " +
           idleFromWhere + ownerSqlGuard + after + "ORDER BY latest.last_seen_at ASC, s.id ASC LIMIT 64",
-          scanAfter ? excludedOwners.concat(scanAfter) : excludedOwners,
+          [idleMinutes].concat(excludedOwners, scanAfter || []),
           deadlineReserveMs
         );
       }
@@ -272,7 +271,7 @@ module.exports = function attachIdleKill(timeouts, helpers) {
           }
           decisions = candidates.decisions;
         }
-        if (!killTmuxIdleSessions(page, decisions, 360, "idle 6시간 경과 (active_dispatch_id 없음)", 3)) return;
+        if (!killTmuxIdleSessions(page, decisions, Number(idleMinutes), "active_dispatch_id 없음", 3)) return;
         if (page.length < 64) {
           scanAfter = null;
           return;

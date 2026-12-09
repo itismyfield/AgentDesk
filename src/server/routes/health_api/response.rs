@@ -57,25 +57,10 @@ pub(super) async fn registry_response(
         let snapshot = snapshot.await;
         let wire = snapshot.wire();
         let late = db_collection::read_late(state, detailed, &wire.1, deadline).await;
-        (snapshot, wire, late)
+        (wire, late)
     };
-    let (initial, (snapshot, wire, late)) =
+    let (initial, (wire, late)) =
         db_collection::read_initial_alongside(state, deadline, alongside).await;
-    // Owner-only probes use the time left after both the mailbox and database reads.
-    #[cfg(unix)]
-    let wire = match snapshot {
-        RegistrySnapshot::Live(mut snapshot) => {
-            if snapshot.settle_idle_relay_votes(deadline).await {
-                snapshot_wire(&snapshot)
-            } else {
-                wire
-            }
-        }
-        #[cfg(test)]
-        RegistrySnapshot::Injected(_) => wire,
-    };
-    #[cfg(not(unix))]
-    let _ = snapshot;
     let (status, json) = wire;
     assemble(
         state,
@@ -151,6 +136,15 @@ async fn assemble(
         if let Some(lookups) = &late.sessions {
             health_diagnostics::enrich_mailbox_sessions(&mut json, lookups).await;
         }
+        if let Some(mailboxes) = json["mailboxes"].as_array_mut() {
+            for mailbox in mailboxes
+                .iter_mut()
+                .filter_map(serde_json::Value::as_object_mut)
+            {
+                mailbox.remove("tmux_present");
+                mailbox.remove("process_present");
+            }
+        }
         let mut degraded_reasons = json["degraded_reasons"]
             .as_array()
             .cloned()
@@ -162,12 +156,6 @@ async fn assemble(
             detailed,
         );
         health::attach_o_stall_reasons(&mut status, &mut degraded_reasons);
-        health::attach_tmux_probe_preflight(
-            registry,
-            &mut status,
-            &mut degraded_reasons,
-            &mut json,
-        );
         // Read from the snapshot's reasons before the `retain` below drops
         // `no_providers_registered` on a standby node.
         let cluster_standby_without_gateway = late.standby_without_gateway && server_up;

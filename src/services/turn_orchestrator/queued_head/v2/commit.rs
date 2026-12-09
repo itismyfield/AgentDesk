@@ -87,6 +87,8 @@ impl Owner {
         }
         self.bytes = Some(candidate);
         self.snapshot = next;
+        #[cfg(unix)]
+        self.drive_changes.send_replace(());
         self.last_success_sequence = self.last_success_sequence.saturating_add(1);
         self.warm |= std::mem::take(&mut self.warming);
         Ok(())
@@ -125,6 +127,8 @@ impl Owner {
             let (bytes, snapshot) = self.pending.take().ok_or("candidate disappeared")?;
             self.bytes = Some(bytes);
             self.snapshot = snapshot;
+            #[cfg(unix)]
+            self.drive_changes.send_replace(());
             self.last_success_sequence = self.last_success_sequence.saturating_add(1);
             self.warm |= std::mem::take(&mut self.warming);
             self.project_slots();

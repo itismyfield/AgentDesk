@@ -46,6 +46,14 @@ pub(super) async fn running(
         shared.map_or("", |shared| shared.token_hash.as_str()),
     );
     let state = observation.state();
+    if state == BusyState::Idle && matches!(host, TurnHost::Herdr(_)) {
+        let channel = ChannelId::new(channel);
+        let reason = "turn_completion_pending";
+        decided(channel, "wait", reason, &observation);
+        // The queue-eligible completion event wakes the held front through the owner drive.
+        hold_start(mailbox, channel, front).await;
+        return Err(reason.into());
+    }
     if state == BusyState::Busy
         && let Ok(registered) = prepare(
             mailbox.clone(),

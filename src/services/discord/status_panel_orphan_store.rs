@@ -25,7 +25,7 @@
 //! temp root instead of mutating the global `AGENTDESK_ROOT_DIR` env var.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use poise::serenity_prelude as serenity;
@@ -33,6 +33,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::services::discord::inflight::{InflightTurnIdentity, InflightTurnState};
 use crate::services::discord::runtime_store;
+use crate::services::discord::runtime_store::channel_store_path::{
+    channel_file_path_in_root, provider_dir_in_root,
+};
 use crate::services::provider::ProviderKind;
 
 /// Serializes the read-modify-write of `enqueue`/`remove` across the watcher
@@ -52,6 +55,7 @@ enum StatusPanelOrphanKind {
     #[default]
     Stranded,
     PendingBind,
+    SubagentCard,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,19 +125,6 @@ fn identity_matches_state(identity: &InflightTurnIdentity, state: &InflightTurnS
         && identity.turn_start_offset == state.turn_start_offset
 }
 
-fn provider_dir_in_root(root: &Path, provider: &ProviderKind, token_hash: &str) -> PathBuf {
-    root.join(provider.as_str()).join(token_hash)
-}
-
-fn channel_file_path_in_root(
-    root: &Path,
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-) -> PathBuf {
-    provider_dir_in_root(root, provider, token_hash).join(format!("{channel_id}.json"))
-}
-
 fn load_channel_in_root(
     root: &Path,
     provider: &ProviderKind,
@@ -180,6 +171,8 @@ fn upsert_entry_in_root(
     let mut entries = load_channel_in_root(root, provider, token_hash, channel_id);
     if let Some(existing) = entries.iter_mut().find(|existing| existing.id == entry.id) {
         match (existing.kind, entry.kind) {
+            (StatusPanelOrphanKind::SubagentCard, _) => {}
+            (_, StatusPanelOrphanKind::SubagentCard) => *existing = entry,
             // A duplicate panel that failed to bind/delete must become an ordinary
             // stranded orphan immediately; otherwise the pending-bind live-panel
             // protection would delay self-heal for a panel no inflight row owns.
@@ -488,6 +481,79 @@ pub fn enqueue(provider: &ProviderKind, token_hash: &str, channel_id: u64, panel
         return;
     };
     enqueue_in_root(&root, provider, token_hash, channel_id, panel_msg_id);
+}
+
+pub const SUBAGENT_RUNNING_TITLE: &str = "**백그라운드 서브에이전트 · 진행 중**";
+
+async fn reclaim_subagent_card(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<crate::services::discord::SharedData>,
+    channel: serenity::ChannelId,
+    id: serenity::MessageId,
+) -> bool {
+    let boot = adk_runtime::services::process_boot::initialize()
+        .started_at_ms
+        .div_euclid(1000);
+    if id.created_at().unix_timestamp() >= boot {
+        return false;
+    }
+    let msg = match channel.message(http, id).await {
+        Ok(msg) => msg,
+        Err(error) => return super::http::is_unknown_message(&error),
+    };
+    if !http
+        .get_current_user()
+        .await
+        .is_ok_and(|bot| bot.id == msg.author.id)
+    {
+        return false;
+    }
+    if msg.content.lines().next() != Some(SUBAGENT_RUNNING_TITLE) {
+        return true;
+    }
+    if msg
+        .edited_timestamp
+        .unwrap_or(msg.timestamp)
+        .unix_timestamp()
+        >= boot
+    {
+        return false;
+    }
+    matches!(
+        super::gateway::edit_outbound_message_classified(
+            http.clone(),
+            shared.clone(),
+            channel,
+            id,
+            &msg.content.replacen("진행 중", "알 수 없음", 1),
+        )
+        .await,
+        Ok(()) | Err(super::gateway::ClassifiedOutboundEditError::ConfirmedMissing(_))
+    )
+}
+
+/// Track a live status card for restart finalization through the orphan store.
+pub fn record_subagent_card(token_hash: &str, channel: u64, message: u64) {
+    if let Some(root) = runtime_store::discord_status_panel_orphans_root() {
+        let mut entry = StatusPanelOrphanEntry::stranded(message);
+        entry.kind = StatusPanelOrphanKind::SubagentCard;
+        upsert_entry_in_root(&root, &ProviderKind::Claude, token_hash, channel, entry);
+    }
+}
+
+pub fn subagent_cards(token_hash: &str) -> Vec<(u64, u64)> {
+    runtime_store::discord_status_panel_orphans_root().map_or_else(Vec::new, |root| {
+        load_pending_entries_in_root(&root, &ProviderKind::Claude, token_hash)
+            .into_iter()
+            .filter_map(|(channel, entry)| {
+                (entry.kind == StatusPanelOrphanKind::SubagentCard).then_some((channel, entry.id))
+            })
+            .collect()
+    })
+}
+
+pub fn forget_subagent_card(token_hash: &str, channel: u64, message: u64) {
+    remove(&ProviderKind::Claude, token_hash, channel, message);
 }
 
 /// Record a just-sent panel id as a pending bind: it is live-protected until the
@@ -829,6 +895,13 @@ async fn drain_with(
     let mut cleared = 0usize;
     for (channel_id, entry) in pending {
         let panel_msg_id = entry.id;
+        if entry.kind == StatusPanelOrphanKind::SubagentCard {
+            if reclaim_subagent_card(http, shared, channel_id.into(), panel_msg_id.into()).await {
+                forget_subagent_card(token_hash, channel_id, panel_msg_id);
+                cleared += 1;
+            }
+            continue;
+        }
         // #3003 (codex P2 r26): re-validate against the live store immediately
         // before deleting. Between `load_pending` and here, the completion path may
         // have removed this record (the panel was completed and is now valid);

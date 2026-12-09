@@ -1,8 +1,6 @@
 # Test files that still wait without a cap (.join()/.recv() outside test_support::wait).
 # Rows only leave: the check fails when a listed file has no such wait, and new files cannot join.
-src/cli/args.rs
 src/cli/dcserver/startup_audit_tests.rs
-src/cli/herdr_probe_tests.rs
 src/config.rs
 src/config/runtime_root_tests.rs
 src/config/test_env/teardown_probe.rs
@@ -71,18 +69,9 @@ src/services/discord/recovery_engine/restore_inflight.rs
 src/services/discord/recovery_engine/terminal_watcher.rs
 src/services/discord/replay_policy/live/observer_tests.rs
 src/services/discord/router/intake_dispatch/queued/transition_busy_tests.rs
-src/services/discord/router/message_handler/provider_dispatch/owner_input_carried_restart_tests.rs
 src/services/discord/router/message_handler/provider_dispatch/owner_input_codex_tests.rs
-src/services/discord/router/message_handler/provider_dispatch/owner_input_herdr_tests.rs
-src/services/discord/router/message_handler/provider_dispatch/owner_input_stop_gate_tests.rs
 src/services/discord/router/message_handler/provider_dispatch_codex_herdr_tests.rs
-src/services/discord/router/message_handler/provider_dispatch_codex_t14_actual_tests.rs
 src/services/discord/router/message_handler/provider_dispatch_herdr_tests.rs
-src/services/discord/router/message_handler/provider_dispatch_herdr_tmux_launch_tests.rs
-src/services/discord/router/message_handler/provider_dispatch_idle_stash_tests.rs
-src/services/discord/router/message_handler/provider_isolation_seed_save_tests.rs
-src/services/discord/router/message_handler/root_replaced_recovery_tests.rs
-src/services/discord/router/message_handler/root_replaced_recovery_tests/clear_tests.rs
 src/services/discord/router/message_handler/root_replaced_recovery_tests/preclaim_tests.rs
 src/services/discord/runtime_bootstrap/gateway_handback_mock.rs
 src/services/discord/runtime_bootstrap/o_writer_host/tests/owner_execution/refresh_tests.rs
@@ -90,7 +79,6 @@ src/services/discord/runtime_bootstrap/o_writer_host_takeover_tests.rs
 src/services/discord/runtime_store.rs
 src/services/discord/runtime_store_checkpoint_lock_tests.rs
 src/services/discord/session_relay_sink/o_adoption_e2e_tests.rs
-src/services/discord/standby_relay.rs
 src/services/discord/tmux_reaper/retirement_await_tests.rs
 src/services/discord/tmux_watcher/o_evidence_tests.rs
 src/services/discord/tmux_watcher/panel_decisions.rs
@@ -102,23 +90,9 @@ src/services/discord/tui_prompt_relay/relay_e2e/herdr_stop_activation_http_e2e_t
 src/services/discord/tui_prompt_relay/tests/native_pin_retry_tests.rs
 src/services/discord/tui_prompt_relay/tests/synthetic_bridge_handoff_pg_tests.rs
 src/services/discord/tui_prompt_relay/tests/synthetic_terminal_ordering_tests.rs
-src/services/discord/turn_bridge/before_start_stop_policy_tests.rs
-src/services/discord/turn_bridge/before_start_stop_reconcile_tests.rs
-src/services/discord/turn_bridge/before_start_stop_tail_tests.rs
-src/services/discord/turn_bridge/before_start_stop_tests.rs
-src/services/discord/turn_bridge/entry_abort_mailbox_tests.rs
-src/services/discord/turn_bridge/finalize_epilogue/r1_transition_busy_tests.rs
-src/services/discord/turn_bridge/resume_pin_tests.rs
-src/services/discord/turn_bridge/runtime_handoff_loop/herdr_owner_tests.rs
-src/services/discord/turn_bridge/stream_tick/lock_liveness_tests.rs
-src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/codex_empty_tests.rs
 src/services/discord/turn_bridge/tmux_runtime/claude_stop_delivery.rs
-src/services/discord/turn_bridge/tmux_runtime/codex_stop_delivery_tests.rs
 src/services/discord/turn_bridge/tmux_runtime/herdr_stop_pane_tests.rs
 src/services/discord/turn_bridge/tmux_runtime/native_stop_contract_tests.rs
-src/services/discord/turn_bridge/tmux_runtime/native_stop_identity_tests.rs
-src/services/discord/turn_bridge/tmux_runtime/session_stop_tests.rs
-src/services/discord/turn_bridge/tmux_runtime/stop_host_tests.rs
 src/services/discord/turn_finalizer/episode.rs
 src/services/discord/turn_presence/activity/unbound/cross_runtime_owner_e2e_tests.rs
 src/services/discord/turn_presence/activity/unbound/herdr_chain_tests.rs

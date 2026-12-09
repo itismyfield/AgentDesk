@@ -280,7 +280,17 @@ def resource_spec(value):
     return dict(value)
 
 
-def validate(base, instance_id, ambient, require_credentials=False, check_ports=True, live_sockets=None, check_head=True, allow_missing_directories=False):
+def _legacy_config(config, expected, profile):
+    """An agy-acp config written before `discord.owner_id` was declared, otherwise identical (teardown only)."""
+    if ("human_user" not in profile or not isinstance(config, dict) or not isinstance(config.get("discord"), dict)
+            or "owner_id" in config["discord"] or "owner_id" not in expected["discord"]):
+        return False
+    older = {**expected, "discord": {key: value for key, value in expected["discord"].items() if key != "owner_id"}}
+    return same_json(config, older)
+
+
+def validate(base, instance_id, ambient, require_credentials=False, check_ports=True, live_sockets=None, check_head=True,
+             allow_missing_directories=False, teardown=False):
     reject_database_env(ambient)
     root = instance_root(base, instance_id)
     validate_tree(root, require_credentials=require_credentials, live_sockets=live_sockets)
@@ -297,8 +307,8 @@ def validate(base, instance_id, ambient, require_credentials=False, check_ports=
         if check_head and worktree_identity(manifest["worktree"]) != manifest["head"]:
             raise InstanceError("worktree head changed")
         config = read_json(root / "config/agentdesk.yaml")
-        if not same_json(config, build_config(root, manifest["profile"], manifest["api"]["port"],
-                                             manifest["postgres"]["port"], instance_id)):
+        declared = build_config(root, manifest["profile"], manifest["api"]["port"], manifest["postgres"]["port"], instance_id)
+        if not same_json(config, declared) and not (teardown and _legacy_config(config, declared, manifest["profile"])):
             raise InstanceError("explicit config differs from its declaration")
         if not same_json(read_org(root / "config/org.yaml"), build_org(root, manifest["profile"], manifest.get("claude_login"),
                                                                        manifest.get("agy_login"))):

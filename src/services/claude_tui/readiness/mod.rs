@@ -133,17 +133,23 @@ impl Proof {
     }
 }
 pub fn observe(session: &str, path: Option<&Path>) -> Option<Proof> {
-    evidence(session, path, None)
+    evidence(session, path, None, false)
+}
+
+/// A turn of the current source ended, including a hard terminal followed by session metadata.
+#[cfg(unix)]
+pub fn observe_terminal_completion(session: &str, path: &Path) -> bool {
+    evidence(session, Some(path), None, true).is_some()
 }
 /// Herdr only: current evidence, else a pane that outlived the daemon restart idling on its
 /// last hard terminal.
 pub fn observe_restored(session: &str, path: Option<&Path>) -> Option<Proof> {
-    evidence(session, path, Some(ProofOrigin::RestoredHard))
+    evidence(session, path, Some(ProofOrigin::RestoredHard), false)
         .or_else(|| observe_restored_reply(session, path))
 }
 /// Only a pinned reply of this launch; never the composer's historical hard-terminal proof.
 pub fn observe_restored_reply(session: &str, path: Option<&Path>) -> Option<Proof> {
-    evidence(session, path, Some(ProofOrigin::RestoredReply))
+    evidence(session, path, Some(ProofOrigin::RestoredReply), false)
         .filter(|proof| proof.origin == ProofOrigin::RestoredReply)
 }
 /// The shared observer stops at a `permission-mode`; a session-state block after a hard
@@ -164,7 +170,12 @@ fn launched_before_run(nonce: &str) -> bool {
     crate::services::tui_prompt_dedupe::binding_context::execution_context("claude", nonce)
         .is_ok_and(|ctx| ctx.created_at < *STARTED)
 }
-fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> Option<Proof> {
+fn evidence(
+    session: &str,
+    path: Option<&Path>,
+    origin: Option<ProofOrigin>,
+    terminal_only: bool,
+) -> Option<Proof> {
     let restart_ok = origin == Some(ProofOrigin::RestoredHard);
     let source = Source::current(session, path)?;
     let clear = clear::current(&source)?;
@@ -313,7 +324,14 @@ fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> 
                 && compact::completion::read(&source.path, &done.floor, &source.native, true)
                     .is_some()
         });
-    let settled = compact_ready
+    // A stop that ended its turn unanswered leaves no terminal; it settles only that turn's fence.
+    let stopped = native_idle
+        && blocked.is_none()
+        && entry.compact_ticket.is_none()
+        && crate::services::claude::herdr_unanswered_stop::settled_end(&source.path)
+            .is_some_and(|end| entry.pending.is_none_or(|(floor, _)| floor < end));
+    let settled = stopped
+        || (!terminal_only && compact_ready)
         || (native_idle
             && entry.compact_ticket.is_none()
             && match &tail {
@@ -336,10 +354,11 @@ fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> 
                         || (tail.end == End::Summary
                             && final_stop.is_some_and(|floor| tail.activity <= floor));
                     (terminal && after_clear && recovered && after_pending && after_continuation)
-                        || (entry.start_open() && tail.empty && blocked.is_none())
+                        || (!terminal_only && entry.start_open() && tail.empty && blocked.is_none())
                 }
                 None => {
-                    entry.start_open()
+                    !terminal_only
+                        && entry.start_open()
                         && entry.file.is_none()
                         && matches!(source.path.try_exists(), Ok(false))
                 }
@@ -348,6 +367,9 @@ fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> 
             && entry.resumed.is_none_or(|(floor, _)| {
                 tail.as_ref().is_none_or(|tail| tail.activity > floor)
             });
+    if terminal_only && !settled {
+        return None;
+    }
     // A resumed session idles at its composer whatever its old history ends with.
     let resumed = !settled
         && entry.compact_ticket.is_none()
@@ -406,6 +428,7 @@ pub fn reserve(proof: Proof) -> Option<Reservation> {
         &proof.source.session,
         Some(&proof.source.path),
         Some(proof.origin),
+        false,
     )?;
     if current.source != proof.source
         || current.origin != proof.origin
@@ -770,6 +793,27 @@ pub fn note_hook(
         }
     }
     changed(&mut state);
+}
+
+/// A stop settled the unanswered turn ending at `end` of `path`: a fence at or before `end` (its
+/// own input and UserPromptSubmit hook) is spent; one past `end` belongs to a later input and stays.
+pub fn settle_unanswered_stop(path: &Path, end: u64) {
+    let canonical = std::fs::canonicalize(path).ok();
+    let same = |other: &Path| {
+        other == path || canonical.is_some() && std::fs::canonicalize(other).ok() == canonical
+    };
+    let mut state = ledger();
+    let mut moved = false;
+    for (source, entry) in &mut state.entries {
+        if entry.pending.is_some_and(|(floor, _)| floor <= end) && same(&source.path) {
+            entry.pending = None;
+            entry.revision += 1;
+            moved = true;
+        }
+    }
+    if moved {
+        changed(&mut state);
+    }
 }
 
 /// A complete empty input box is draft evidence even when the status footer is clipped.

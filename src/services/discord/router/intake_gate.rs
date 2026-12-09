@@ -164,6 +164,10 @@ pub(in crate::services::discord) async fn handle_event(
             }
         }
         serenity::FullEvent::Message { new_message } => {
+            #[cfg(unix)]
+            if super::super::subagent_card::is_output_thread(new_message.channel_id) {
+                return Ok(());
+            }
             // ── Universal message-ID dedup ─────────────────────────────
             // Guards against the same Discord message being processed twice,
             // which can happen when thread messages are delivered as both a
@@ -411,7 +415,12 @@ pub(in crate::services::discord) async fn handle_event(
             }
             let mut deferred_attachment_unbound_check = false;
             if !is_dm {
-                match resolve_runtime_channel_binding_status(&ctx.http, effective_channel_id).await
+                match resolve_runtime_channel_binding_status(
+                    &ctx.http,
+                    &data.provider,
+                    effective_channel_id,
+                )
+                .await
                 {
                     RuntimeChannelBindingStatus::Owned => {}
                     RuntimeChannelBindingStatus::Unowned => {

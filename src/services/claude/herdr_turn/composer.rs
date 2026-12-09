@@ -103,7 +103,7 @@ fn observation(capture: Option<&str>, exit: bool) -> ControlFlow<bool> {
 
 /// S1, a restart proof's screen: the prompt marker, an empty composer, no modal and no live turn.
 /// A stale MCP auth banner is no veto: the pane already finished a turn on this source.
-pub(crate) fn restored_screen_idle(pane: &str) -> bool {
+pub fn restored_screen_idle(pane: &str) -> bool {
     let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(pane);
     let plain =
         crate::services::claude_tui::prompt_readiness::normalize_prompt_readiness_panel_in_capture(
@@ -118,7 +118,7 @@ pub(crate) fn restored_screen_idle(pane: &str) -> bool {
 
 /// A dialog open at the bottom of the pane, a permission prompt among them: a question, at least
 /// two numbered choices from `1.`, then its `Esc to cancel` footer with no composer below it.
-pub(crate) fn dialog_open(pane: &str) -> bool {
+pub fn dialog_open(pane: &str) -> bool {
     let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(pane);
     let lines: Vec<&str> = (plain.lines().map(str::trim))
         .filter(|line| !line.is_empty())
@@ -147,7 +147,8 @@ pub(crate) fn dialog_open(pane: &str) -> bool {
         && !(lines[footer + 1..].iter()).any(|line| line.starts_with('\u{276f}'))
 }
 
-/// The capture precedes the gated paste; it never clears a draft or confirms a dialog.
+/// The capture precedes the gated paste; it never clears a draft or confirms a dialog. Only the
+/// input a settled stop's own turn left behind, which is no draft, is cleared first.
 pub fn run_ready(
     session: &str,
     path: &std::path::Path,
@@ -155,6 +156,11 @@ pub fn run_ready(
     plan: &[TuiInputAction],
     cancel: Option<&CancelToken>,
 ) -> InputRun {
+    use crate::services::claude::herdr_stop_restored;
+    // A cancelled input reads and sends nothing, this cleanup included.
+    if !cancel_requested(cancel) {
+        let _ = herdr_stop_restored::clear_settled(path, &herdr_stop_restored::pane(target));
+    }
     when_idle(
         session,
         path,
@@ -185,7 +191,16 @@ pub(crate) fn when_idle(
             if proof.is_none() && !std::mem::take(&mut first) {
                 return ControlFlow::Continue(());
             }
-            let Some(pane) = capture() else {
+            let pane = capture();
+            let proof = match proof {
+                Some(proof) if unread_after_settled_stop(path, pane.as_deref()) => {
+                    return readiness::reserve(proof).map_or(ControlFlow::Continue(()), |held| {
+                        ControlFlow::Break(Some(held))
+                    });
+                }
+                proof => proof,
+            };
+            let Some(pane) = pane else {
                 return ControlFlow::Continue(());
             };
             first = false;
@@ -269,6 +284,14 @@ pub(crate) fn when_idle(
         }
         _ => InputRun::Refused(InputRefusal::Unknown),
     }
+}
+
+/// After a settled stop a screen with no composer box to read, absent or broken, is no reason to
+/// hold unless a real dialog covers it; leftover confirm text is not one. A read draft stays held.
+pub(crate) fn unread_after_settled_stop(path: &std::path::Path, pane: Option<&str>) -> bool {
+    use crate::services::claude_tui::busy_inject::composer_unreadable;
+    let unread = pane.is_none_or(|pane| composer_unreadable(pane) && !dialog_open(pane));
+    unread && crate::services::claude::herdr_unanswered_stop::settled_end(path).is_some()
 }
 
 /// Whether an unproven wait saw the session's own turn: its transcript moved, or its screen shows a

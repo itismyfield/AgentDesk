@@ -1,10 +1,9 @@
 use super::dto::{
     AnalyticsResponse, AuditLogDailyCount, AuditLogsParams, AuditLogsResponse, InvariantsResponse,
-    ObservabilityResponse, PolicyHooksParams, PolicyHooksResponse, SkillsTrendResponse,
+    ObservabilityResponse, PolicyHooksParams, PolicyHooksResponse,
 };
 use serde_json::{Value, json};
 use sqlx::{PgPool, QueryBuilder, Row};
-use std::collections::BTreeMap;
 
 pub async fn query_analytics_pg(
     pool: &PgPool,
@@ -466,41 +465,5 @@ fn build_audit_summary(
         format!("{entity_type} {action}")
     } else {
         format!("{entity_type}:{entity_id} {action}")
-    }
-}
-
-pub fn skills_trend_from_days(days: impl IntoIterator<Item = String>) -> SkillsTrendResponse {
-    let mut by_day = BTreeMap::<String, i64>::new();
-    for day in days {
-        *by_day.entry(day).or_default() += 1;
-    }
-
-    let trend = by_day
-        .into_iter()
-        .map(|(day, count)| json!({ "day": day, "count": count }))
-        .collect();
-
-    SkillsTrendResponse { trend }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn skills_trend_from_days_counts_days_in_order() {
-        let response = skills_trend_from_days([
-            "2026-05-02".to_string(),
-            "2026-05-01".to_string(),
-            "2026-05-02".to_string(),
-        ]);
-
-        assert_eq!(
-            response.trend,
-            vec![
-                json!({"day": "2026-05-01", "count": 1}),
-                json!({"day": "2026-05-02", "count": 2}),
-            ]
-        );
     }
 }

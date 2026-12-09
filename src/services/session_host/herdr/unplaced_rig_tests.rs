@@ -595,7 +595,10 @@ async fn a_lost_create_reply_leaves_one_shell_that_is_removed_before_one_fresh_l
 
     assert_eq!(rig.resolve(&host, &n).await, Resolution::Retired);
     assert_eq!(rig.state().removed, vec![residue]);
-    assert_eq!(rig.state().workspaces[0].panes, [personal.clone()]);
+    assert_eq!(
+        rig.state().workspaces[0].panes.as_slice(),
+        std::slice::from_ref(&personal)
+    );
     assert_eq!(
         (rig.record().await.state, rig.record().await.execution_nonce),
         (HostedState::Retired, n.clone())

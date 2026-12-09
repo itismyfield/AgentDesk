@@ -1,7 +1,9 @@
 //! A hold (same original, typed reason, mailbox actor, writer claim) logs, notices and arms once;
 //! A→B→A or a new original is a new hold, and this in-memory record resets on restart.
 #![cfg(unix)]
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 use super::drive::Front;
@@ -13,6 +15,7 @@ use crate::services::turn_orchestrator::{ChannelMailboxHandle, RecoveryDoneSigna
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reason {
     hold: Option<Hold>,
+    custody_retry: bool,
     tag: String,
 }
 
@@ -25,8 +28,14 @@ impl Reason {
             .collect();
         Self {
             hold: Hold::from_refusal(error),
+            custody_retry: error == super::ingress::TRANSIENT_HELD,
             tag,
         }
+    }
+
+    /// Transient admission already starts a custody retry on its own clock.
+    pub(super) fn waits_for_custody_retry(&self) -> bool {
+        self.custody_retry
     }
 }
 
@@ -69,9 +78,25 @@ fn recent() -> std::sync::MutexGuard<'static, HashMap<u64, Episode>> {
     RECENT.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Whether `episode` is the hold the channel's last pass already ended in; its effects are done.
-pub fn repeats(channel: u64, episode: &Episode) -> bool {
-    recent().get(&channel) == Some(episode)
+tokio::task_local! {
+    static JUDGED: RefCell<Option<Episode>>;
+}
+
+/// Returns the hold identity evaluated by this handoff, including its writer generation.
+pub(super) async fn judge<T>(handoff: impl Future<Output = T>) -> (T, Option<Episode>) {
+    JUDGED
+        .scope(RefCell::new(None), async {
+            let result = handoff.await;
+            (result, JUDGED.with(RefCell::take))
+        })
+        .await
+}
+
+/// Checks the effect decision and carries its original identity back to the drive.
+pub fn effects_repeated(channel: u64, episode: Episode) -> bool {
+    let repeated = recent().get(&channel) == Some(&episode);
+    let _ = JUDGED.try_with(|judged| judged.replace(Some(episode)));
+    repeated
 }
 
 /// Records how the channel's pass ended: a hold, or `None` for anything else, which ends it.

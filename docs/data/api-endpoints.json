@@ -5639,104 +5639,6 @@
     "subcategory": "github-dashboard"
   },
   {
-    "category": "admin",
-    "description": "List departments",
-    "method": "GET",
-    "path": "/api/departments",
-    "subcategory": "departments"
-  },
-  {
-    "category": "admin",
-    "description": "Create department",
-    "example": {
-      "request": {
-        "body": {
-          "name": "Platform"
-        }
-      },
-      "response": {
-        "department": {
-          "id": "dept-platform",
-          "name": "Platform"
-        }
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "path": "/api/departments",
-    "subcategory": "departments"
-  },
-  {
-    "category": "admin",
-    "description": "Reorder departments",
-    "example": {
-      "request": {
-        "body": {
-          "order": [
-            {
-              "id": "dept-platform",
-              "sort_order": 1
-            }
-          ]
-        }
-      },
-      "response": {
-        "ok": true,
-        "updated": 1
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "PATCH",
-    "path": "/api/departments/reorder",
-    "subcategory": "departments"
-  },
-  {
-    "category": "admin",
-    "description": "Update department",
-    "example": {
-      "request": {
-        "body": {
-          "name": "Runtime"
-        },
-        "path": {
-          "id": "dept-platform"
-        }
-      },
-      "response": {
-        "department": {
-          "id": "dept-platform",
-          "name": "Runtime"
-        }
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "PATCH",
-    "path": "/api/departments/{id}",
-    "subcategory": "departments"
-  },
-  {
-    "category": "admin",
-    "description": "Delete department",
-    "example": {
-      "request": {
-        "path": {
-          "id": "dept-platform"
-        }
-      },
-      "response": {
-        "ok": true
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "DELETE",
-    "path": "/api/departments/{id}",
-    "subcategory": "departments"
-  },
-  {
     "category": "ops",
     "description": "Get system stats",
     "method": "GET",
@@ -9731,32 +9633,6 @@
       }
     },
     "path": "/api/release-notes/{id}",
-    "subcategory": "analytics"
-  },
-  {
-    "category": "ops",
-    "description": "Skill usage trend by day",
-    "example": {
-      "request": {
-        "query": {
-          "days": 30
-        }
-      },
-      "response": {
-        "days": 30,
-        "trend": [
-          {
-            "calls": 4,
-            "date": "2026-07-08",
-            "skill_name": "memory-read"
-          }
-        ]
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "path": "/api/skills-trend",
     "subcategory": "analytics"
   },
   {

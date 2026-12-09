@@ -190,7 +190,7 @@ macOS Discord 앱을 조작해 run nonce가 있는 B를 보내 수행한다. 사
 무인 회차는 human 시나리오의 A를 시작하지 않고 해당 칸을 `NOT_RUN_HUMAN`, coverage 0으로 남긴다.
 수정 레인의 실제 intake/owner fixture RED도 원인 증거로 연결하되 live human E2E로 승격하지 않는다.
 
-E1b 앞의 E1-ingress는 기존 `intake_gate/live_entry_tests.rs:337`–:346의
+E1b 앞의 E1-ingress는 기존 `intake_gate/live_entry_tests.rs`의
 `FullEvent::Message → router::handle_event` 진입점을 시험 전용 adapter로 재사용한다.
 #8124 receipt의 instance/boot·실제 parent·run nonce를 검증하고, 동일 nonce의 원래 bot 이벤트와 중복 실행을 막는다.
 controlled input에서 실제 host submit·REST reaction·Notify 관측까지 연결하되 ingress provenance는

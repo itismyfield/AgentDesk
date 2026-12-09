@@ -249,6 +249,62 @@ pub(super) fn clear_inflight_state_if_matches_identity_turn_nonce_for_reconcile_
     )
 }
 
+#[cfg(unix)]
+pub(in crate::services::discord) fn commit_hold_bound_release(
+    provider: &ProviderKind,
+    channel: u64,
+    (turn, nonce): (u64, &str),
+    expected: Option<&InflightTurnIdentity>,
+    pending: &std::path::Path,
+) -> Result<GuardedClearOutcome, String> {
+    use crate::services::discord::runtime_store::{self, durable_publish::sync_moved};
+
+    let root = runtime_store::runtime_root().ok_or("runtime root unavailable")?;
+    let inflight_root = inflight_runtime_root().ok_or("inflight root unavailable")?;
+    let path = inflight_state_path(&inflight_root, provider, channel);
+    let _lock = lock_inflight_state_path(&path)?;
+    let bytes = match fs::read_to_string(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let receipt = pending.with_extension("json");
+            fs::rename(pending, &receipt).map_err(|error| error.to_string())?;
+            sync_moved(&root, pending, &receipt);
+            return Ok(GuardedClearOutcome::Missing);
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    if super::super::raw_before_start_receipt(&bytes) {
+        return Err("inflight row carries a before-start receipt".into());
+    }
+    let row = super::snapshot::parse_row(provider, channel, &bytes)
+        .map_err(|_| "inflight row unreadable")?;
+    let observed = InflightTurnIdentity::from_state(&row);
+    if row.turn_nonce.as_deref() != Some(nonce)
+        || row.effective_finalizer_turn_id() != turn
+        || guarded_identity_clear_outcome(&row, expected.unwrap_or(&observed), Some(nonce))
+            != GuardedClearOutcome::Cleared
+        || receipt_protected_path(&path)
+    {
+        return Err("inflight row no longer permits hold-bound release".into());
+    }
+    // Moving the guarded row both clears it and proves which pending notice committed.
+    let proof = pending.with_extension("released");
+    log_inflight_remove(
+        provider,
+        channel,
+        row.user_msg_id,
+        "hold_bound_release",
+        &path,
+    );
+    crate::services::discord::inflight::row_removed::unlink(&path, || {
+        fs::rename(&path, &proof)?;
+        sync_moved(&root, &path, &proof);
+        Ok(())
+    })
+    .map_err(|error| error.to_string())?;
+    Ok(GuardedClearOutcome::Cleared)
+}
+
 pub fn clear_inflight_state_for_captured_episode(
     provider: &ProviderKind,
     channel_id: u64,

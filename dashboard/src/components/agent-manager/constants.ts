@@ -49,7 +49,6 @@ export const BLANK: FormData = {
   name_ko: "",
   name_ja: "",
   name_zh: "",
-  department_id: "",
   cli_provider: "claude",
   avatar_emoji: "🤖",
   personality: "",

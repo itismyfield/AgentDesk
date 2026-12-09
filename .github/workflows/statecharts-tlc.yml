@@ -82,6 +82,7 @@ jobs:
           key: tla2tools-${{ env.TLA2TOOLS_VERSION }}-${{ env.TLA2TOOLS_SHA256 }}
 
       - name: Checker self-tests
+        if: ${{ matrix.shard == 0 }}
         run: python3 -m unittest tests.test_statecharts_tlc
 
       - name: Check models against expected.tsv
