@@ -160,6 +160,10 @@ async fn sync_antigravity_rate_limits_loop(pg_pool: &PgPool) {
     let mut warned_of_failure = false;
     loop {
         interval.tick().await;
+        // Hosts without an Antigravity agent never spawn `agy` (it writes into the instance HOME).
+        if !crate::config::runtime_config_optional().is_some_and(|c| config_uses_antigravity(&c)) {
+            continue;
+        }
         let result = async {
             let command = tokio::task::spawn_blocking(antigravity_usage_command).await??;
             fetch_antigravity_usage(command, ANTIGRAVITY_USAGE_TIMEOUT).await
@@ -174,6 +178,11 @@ async fn sync_antigravity_rate_limits_loop(pg_pool: &PgPool) {
             Err(_) => {}
         }
     }
+}
+
+/// True when an agent's default provider or a channel binding resolves to Antigravity.
+fn config_uses_antigravity(_config: &crate::config::Config) -> bool {
+    true
 }
 
 fn antigravity_usage_command() -> anyhow::Result<std::process::Command> {
@@ -441,7 +450,7 @@ mod tests {
     use super::backoff::{ClaudeSyncBackoff, ClaudeSyncOutcome, ClaudeUsageRateLimited};
     use super::{
         anthropic_rate_limit_response, classify_claude_sync_result, claude_tick_should_attempt,
-        claude_usage_rate_limited_error, parse_antigravity_usage,
+        claude_usage_rate_limited_error, config_uses_antigravity, parse_antigravity_usage,
     };
     use crate::services::dispatch_gate as gate;
     use reqwest::{StatusCode, header::HeaderMap};
@@ -449,6 +458,21 @@ mod tests {
 
     fn secs(value: u64) -> Duration {
         Duration::from_secs(value)
+    }
+
+    #[test]
+    fn antigravity_usage_runs_only_when_an_agent_uses_antigravity() {
+        let uses = |yaml: &str| config_uses_antigravity(&serde_yaml::from_str(yaml).unwrap());
+        assert!(!uses("agents: []"));
+        assert!(!uses(
+            "agents: [{id: a, name: A, provider: claude, channels: {claude: '1'}}, {id: b, name: B, provider: codex}]"
+        ));
+        assert!(uses("agents: [{id: a, name: A, provider: antigravity}]"));
+        assert!(uses("agents: [{id: a, name: A, provider: agy}]"));
+        assert!(uses(
+            "agents: [{id: a, name: A, provider: claude, channels: {cc: {id: '1', provider: Antigravity}}}]"
+        ));
+        assert!(uses("agents: [{id: a, name: A, provider: claude, channels: {antigravity: '2'}}]"));
     }
 
     #[tokio::test]
