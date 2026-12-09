@@ -138,6 +138,9 @@ pub struct Batch {
     stamp: Option<Stamp>,
     scopes: Vec<Scope>,
     native: census::Cache,
+    gauge: crate::services::process_boot::Gauge<
+        { crate::services::process_boot::cache::NOTICE_BATCH },
+    >,
 }
 
 fn file_stamp(path: &Path) -> Option<Stamp> {
@@ -327,6 +330,30 @@ impl Batch {
         if before != stamp() {
             self.scopes.clear();
         }
+        self.measure();
+    }
+
+    /// Reports kept scopes and census sources to the process memory samples.
+    fn measure(&self) {
+        let (sources, census_bytes) = self.native.size();
+        let answer = size_of::<(String, (u64, Vec<String>, Decision))>();
+        let scope_bytes = self.scopes.iter().map(|scope| {
+            let owners: usize = scope
+                .owners
+                .iter()
+                .map(|(row, owner)| row.len() + owner.len())
+                .sum();
+            let answers = scope.exact.len() + scope.census.len();
+            size_of::<Scope>()
+                + scope.prefix.len()
+                + owners
+                + answers * answer
+                + scope.executions.len() * size_of::<(PathBuf, ContextObservation)>()
+        });
+        self.gauge.set(
+            self.scopes.len() + sources,
+            scope_bytes.sum::<usize>() + census_bytes,
+        );
     }
 
     pub(crate) fn transient(&self, source: &crate::services::tui_o::shadow::SourceId) -> bool {
