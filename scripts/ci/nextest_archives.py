@@ -222,8 +222,10 @@ def cmd_cold_evidence(ci, args):
         phase = f"{args.memory_phase} / {stem}"
         window = [sample for sample in samples if row and sample.get("phase") == phase
                   and _within(sample.get("timestamp"), row.get("build_started_at"), row.get("build_finished_at"))]
+        # Linkers run as rustc's children, so a window that never saw rustc never saw the build.
+        compiled = any((sample.get("rustc_processes") or 0) > 0 for sample in window)
         peak = max((s for s in window if s.get("largest_hwm_bytes") is not None),
-                   key=lambda s: s["largest_hwm_bytes"], default={})
+                   key=lambda s: s["largest_hwm_bytes"], default={}) if compiled else {}
         hwm, process = peak.get("largest_hwm_bytes"), peak.get("largest_hwm_process")
         if row is None:
             failures.append(f"archive_evidence_missing:{stem}")
@@ -231,6 +233,8 @@ def cmd_cold_evidence(ci, args):
             failures.append(f"build_failed:{stem}")
         elif not window:
             failures.append(f"build_samples_missing:{stem}")
+        elif not compiled:
+            failures.append(f"compiler_unobserved:{stem}")
         elif hwm is None:
             failures.append(f"hwm_evidence_missing:{stem}")
         archives.append({"archive": stem, "exit_code": row and row["exit_code"], "build_samples": len(window),

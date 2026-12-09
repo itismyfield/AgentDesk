@@ -181,7 +181,8 @@ class RunnerMemoryWiring(unittest.TestCase):
             begins = [{"phase": f"Archive, list and plan / {stem}", "timestamp": at(5), "largest_hwm_bytes": 20 * 2 ** 30,
                        "largest_hwm_process": {"name": "other"}} for stem in stems]
             builds = [{"phase": f"Archive, list and plan / {stem}", "timestamp": at(20), "largest_hwm_bytes": 2 ** 30 * (i + 1),
-                       "largest_hwm_process": {"crate": stem}} for i, stem in enumerate(stems)]
+                       "largest_hwm_process": {"comm": "rustc", "crate_name": stem}, "rustc_processes": 1}
+                      for i, stem in enumerate(stems)]
 
             def verdict(lines):
                 (temp / "samples.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines) + "{partial")
@@ -197,6 +198,12 @@ class RunnerMemoryWiring(unittest.TestCase):
             rc, missing = verdict(begins + builds[:-1])
             self.assertEqual((rc, missing["failures"]), (1, [f"build_samples_missing:{stems[-1]}"]))
             self.assertEqual((missing["archives"][-1]["hwm_bytes"], missing["archives"][-1]["under_limit"]), (None, None))
+            # Host processes alone inside the window are not the compiler's peak: no rustc seen, no measurement.
+            host_only = [{**sample, "largest_hwm_process": {"comm": "dockerd"}, "rustc_processes": 0} for sample in builds]
+            rc, unobserved = verdict(begins + builds[:-1] + host_only[-1:])
+            self.assertEqual((rc, unobserved["status"]), (1, "failed"))
+            self.assertEqual(unobserved["failures"], [f"compiler_unobserved:{stems[-1]}"])
+            self.assertEqual((unobserved["archives"][-1]["hwm_bytes"], unobserved["archives"][-1]["under_limit"]), (None, None))
 
 
 # #8464: a hung evidence upload (PR #8842, >2h) must not hold the landing gate.
