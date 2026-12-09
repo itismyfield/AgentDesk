@@ -545,3 +545,53 @@ fn status_reports_the_cleanup_phase_an_earlier_resolve_recorded() {
         assert_eq!(summary["cleanup_phase"], shown, "{nonce}");
     }
 }
+
+// A frame its refused keys left at release is cleared before the next input, which submits once.
+#[test]
+fn a_frame_left_at_release_is_cleared_before_the_next_input_submits_once() {
+    use crate::services::claude::herdr_turn::composer::when_idle;
+    use crate::services::claude_tui::host_input::InputRun;
+    use crate::services::claude_tui::readiness;
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let path = root.path().join("turn.jsonl");
+    readiness::test_support::pre_source("hold-session", &path);
+    let record = hold("left", SendOutcome::EnterRefused, &path);
+    write(&record).unwrap();
+    let reserved = readiness::observe("hold-session", Some(&path)).and_then(readiness::reserve);
+    entrust(&record.hold_id, reserved.unwrap());
+    let refused = Fake {
+        screens: RefCell::new([screen(FRAME)].into()),
+        keys: RefCell::new([Keys::Refused].into()),
+        ..Fake::default()
+    };
+    assert_eq!(
+        resolve("hold-session", "left", &refused),
+        Ok(Verdict::Clear(Some(Disposition::Undelivered)))
+    );
+    assert_eq!(read("left"), Ok(None));
+    assert!(hold_record::read_leftover("left").unwrap().is_some());
+
+    // The keys work again; the next input clears the frame first.
+    let next = Fake {
+        screens: RefCell::new([screen(FRAME), screen("")].into()),
+        ..Fake::default()
+    };
+    clear_leftover("left", &next).unwrap();
+    assert_eq!(*next.cleared.borrow(), [FRAME.chars().count()]);
+    assert_eq!(hold_record::read_leftover("left"), Ok(None));
+    let sends = Cell::new(0);
+    let run = when_idle(
+        "hold-session",
+        &path,
+        || screen(""),
+        None,
+        || {
+            sends.set(sends.get() + 1);
+            InputRun::Applied
+        },
+    );
+    assert_eq!(run, InputRun::Applied);
+    assert_eq!(sends.get(), 1);
+    assert_eq!(*refused.notices.borrow(), [record.hold_id.clone()]);
+}

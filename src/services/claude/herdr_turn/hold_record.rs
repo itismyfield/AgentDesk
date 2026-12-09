@@ -132,8 +132,41 @@ pub fn read(nonce: &str) -> Result<Option<Held>, String> {
 
 /// Temp file, sync, rename, directory sync: a crash leaves the old or the new record whole.
 pub fn write(record: &HoldRecord) -> Result<PathBuf, String> {
+    write_at(record, hold_path(&record.execution_nonce)?)
+}
+
+/// A released hold's frame left on screen keeps its clearing evidence here, apart from holds.
+fn leftover_path(nonce: &str) -> Result<PathBuf, String> {
+    let hold = hold_path(nonce)?;
+    let runtime = (hold.parent().and_then(Path::parent)).ok_or("herdr turn: no runtime dir")?;
+    Ok(runtime.join("herdr_input_leftovers").join(nonce))
+}
+
+pub(crate) fn write_leftover(record: &HoldRecord) -> Result<PathBuf, String> {
+    write_at(record, leftover_path(&record.execution_nonce)?)
+}
+
+pub(crate) fn read_leftover(nonce: &str) -> Result<Option<HoldRecord>, String> {
+    match std::fs::read(leftover_path(nonce)?) {
+        Ok(text) => serde_json::from_slice(&text)
+            .map(Some)
+            .map_err(|error| format!("herdr turn: leftover frame malformed: {error}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("herdr turn: leftover frame unreadable: {error}")),
+    }
+}
+
+pub(crate) fn remove_leftover(nonce: &str) -> Result<(), String> {
+    match std::fs::remove_file(leftover_path(nonce)?) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("herdr turn: leftover frame not removed: {error}"))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn write_at(record: &HoldRecord, path: PathBuf) -> Result<PathBuf, String> {
     use std::io::Write;
-    let path = hold_path(&record.execution_nonce)?;
     let dir = path.parent().unwrap_or(Path::new("."));
     let temp = dir.join(format!(".{}.tmp", record.execution_nonce));
     let body = serde_json::to_vec(record).map_err(|error| error.to_string())?;

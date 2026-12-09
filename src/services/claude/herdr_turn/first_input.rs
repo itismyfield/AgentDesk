@@ -312,6 +312,9 @@ fn write(
                     crate::services::claude_tui::host_input::InputRefusal::Unknown,
                 );
             }
+            if let Err(error) = hold_resolve::clear_leftover(&attached.nonce, &ports) {
+                tracing::warn!(logical, %error, "herdr turn: leftover frame not cleared");
+            }
             if let Err(error) = hold_record::write(&record) {
                 *failed.borrow_mut() = Some(error);
                 return InputRun::Refused(
@@ -704,7 +707,12 @@ pub(crate) fn held_input_screen(
         session,
         || {
             use crate::services::claude::herdr_stop_restored as restored;
-            restored::clear_settled(clear_path, &restored::pane(pane))
+            restored::clear_settled(clear_path, &restored::pane(pane));
+            let ports = hold_resolve::LivePorts {
+                target: pane,
+                notice: None,
+            };
+            let _ = hold_resolve::clear_leftover(epoch, &ports);
         },
     );
     let restart = (!clearing).then(|| {

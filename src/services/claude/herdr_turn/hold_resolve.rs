@@ -159,13 +159,17 @@ pub(crate) fn judge(
     if !receipt_elapsed(&record) || !secure_notice(&mut record, ports)? {
         return Ok(Verdict::Kept);
     }
-    // Clearing is best effort: a frame still shown is logged, never a reason to keep the hold.
-    if !own_frame_gone(&mut record, ports)? {
+    // Clearing is best effort: a frame still shown never keeps the hold. Its evidence outlives
+    // the hold so the next input or its watch clears it.
+    if !own_frame_gone(&mut record, ports, hold_record::write)? {
         tracing::warn!(
             logical,
             nonce,
             "herdr turn: held frame left on screen at release"
         );
+        if let Err(error) = hold_record::write_leftover(&record) {
+            tracing::warn!(logical, nonce, %error, "herdr turn: leftover frame not recorded");
+        }
     }
     release(record, Disposition::Undelivered)
 }
@@ -226,8 +230,23 @@ fn framed_header_len(text: &str) -> Option<usize> {
         .map(|(name, _)| "[User: ]".chars().count() + name.chars().count())
 }
 
+/// Clears what a released hold left of its own frame; gone, foreign or unread ends the record.
+pub(crate) fn clear_leftover(nonce: &str, ports: &dyn Ports) -> Result<(), String> {
+    let Some(mut record) = hold_record::read_leftover(nonce)? else {
+        return Ok(());
+    };
+    if ports.confirmed() && own_frame_gone(&mut record, ports, hold_record::write_leftover)? {
+        hold_record::remove_leftover(nonce)?;
+    }
+    Ok(())
+}
+
 /// Clears an expired frame in batches, checking the exact body before each write.
-fn own_frame_gone(record: &mut HoldRecord, ports: &dyn Ports) -> Result<bool, String> {
+fn own_frame_gone(
+    record: &mut HoldRecord,
+    ports: &dyn Ports,
+    save: fn(&HoldRecord) -> Result<std::path::PathBuf, String>,
+) -> Result<bool, String> {
     use crate::services::claude_tui::busy_inject::{interrupt_footer, modal, typed_body};
     if !record.screen_exact {
         return Ok(true);
@@ -279,13 +298,13 @@ fn own_frame_gone(record: &mut HoldRecord, ports: &dyn Ports) -> Result<bool, St
         let added = framed_header_len(&next).is_some() && !record.residue.contains(&part);
         if added {
             record.residue.push(part.clone());
-            hold_record::write(record)?;
+            save(record)?;
         }
         let keys = ports.clear(batch);
         if keys == Keys::Refused {
             if added {
                 record.residue.retain(|kept| *kept != part);
-                hold_record::write(record)?;
+                save(record)?;
             }
             return Ok(false);
         }
