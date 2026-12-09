@@ -559,10 +559,27 @@ mod tests {
         assert_eq!(settled(&path), Some(b));
     }
 
-    /// After a settled stop a pane that cannot be read holds no input: no Backspace reaches it and
-    /// the next input goes in.
+    /// After a settled stop a pane that cannot be read, absent or unparsable, holds no input: no
+    /// Backspace reaches it and the next input goes in.
     #[test]
     fn an_unread_pane_after_a_settled_stop_never_holds_the_next_input() {
+        let garbled = serde_json::json!({"type":"pane_read", "read":{"pane_id":PANE,
+            "source":"recent_unwrapped", "text":"unparseable pane without prompt or border",
+            "revision":1, "truncated":false}});
+        for (case, pane) in [
+            ("none", serde_json::json!({"type":"ok"})),
+            ("garbled", garbled),
+        ] {
+            assert_eq!(
+                after_settled_stop(case, pane),
+                (InputRun::Applied, 2),
+                "{case}"
+            );
+        }
+    }
+
+    /// The next input's run and its key count once a stop settled and the pane answers `pane`.
+    fn after_settled_stop(case: &str, pane: serde_json::Value) -> (InputRun, usize) {
         use serde_json::json;
         use std::os::unix::fs::MetadataExt;
         let root = tempfile::tempdir().unwrap();
@@ -571,7 +588,7 @@ mod tests {
         let _registry = rig.registry_on_this_thread();
         let context = rig.context(NONCE);
         rig.run_provider(&context, false);
-        let logical = "unanswered-stop-unread-pane";
+        let logical = &format!("unanswered-stop-unread-{case}");
         std::fs::write(
             crate::services::tmux_common::session_temp_path(logical, "host_kind"),
             "herdr",
@@ -599,7 +616,7 @@ mod tests {
             TuiInputAction::PasteBuffer("input".into()),
             TuiInputAction::Enter,
         ];
-        let path = root.path().join("unread-pane.jsonl");
+        let path = root.path().join(format!("unread-{case}.jsonl"));
         crate::services::claude_tui::readiness::test_support::pre_source(logical, &path);
         append(
             &path,
@@ -630,17 +647,10 @@ mod tests {
         settled_map().clear();
 
         let sends = rig.sends().len();
-        rig.answer("pane.read", json!({"type":"ok"}));
-        assert_eq!(
-            run_ready(logical, &path, &target, &plan, None),
-            InputRun::Applied
-        );
-        assert_eq!(
-            rig.sends().len(),
-            sends + 2,
-            "paste and Enter, no Backspace"
-        );
+        rig.answer("pane.read", pane);
+        let run = run_ready(logical, &path, &target, &plan, None);
         wait.with(|budget| budget.set(None));
+        (run, rig.sends().len() - sends)
     }
 
     /// A settled stop whose own prompt is still in the composer, as when the cleanup could not read
