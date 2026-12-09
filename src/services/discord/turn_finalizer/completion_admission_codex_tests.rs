@@ -38,6 +38,8 @@ fn finished_turn() -> LedgerEntry {
         #[cfg(unix)]
         native_inputs: HashMap::new(),
         #[cfg(unix)]
+        native_control: None,
+        #[cfg(unix)]
         native_boot_inputs: HashMap::new(),
         recovery_lease: None,
         phase: Phase::Finalized,

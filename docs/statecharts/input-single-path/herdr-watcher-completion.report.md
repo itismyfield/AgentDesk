@@ -84,3 +84,76 @@ suffix=After
   --view "$scratch_dir/input-single-path/herdr-watcher-completion.view.mjs" \
   --out "$(mktemp -d)"
 ```
+
+## native settlement 정체 (#8691)
+
+`soft_stop_hook_summary`로 끝났지만 백그라운드 작업이 남은 Claude Herdr 턴은 watcher terminal이 native custody로 미뤄지고(`turn_finalizer/terminal_handler.rs:73–83`), native 정산이 오지 않으면 strict probe 두 번 뒤 native 재제안 세 번을 거쳐 `native_settlement_stalled`에서 deadline을 지운 채 lease를 계속 쥐었다(`turn_finalizer/reconcile.rs:395–413`). 다음 사람 입력은 `owned_busy.rs:48–56`의 `turn_completion_pending`으로 `QueueEligible`만 기다리므로 120초 보류와 #8430 상한까지 갔다.
+
+수리: 정체 지점에서 strict 재확인(`watcher_backstop_turn_is_terminal(.., false)`)이 여전히 Done이고, mailbox lease가 native custody에 등록된 바로 그 actor·message id·episode nonce일 때만 기존 operator release CAS(`operator_release.rs:269–306` `release_stalled_native` → `release_on_actor`)로 lease를 놓는다(`reconcile.rs:110–140`). 같은 nonce로 복원된 다른 actor(재시작 successor)는 놓지 않는다.
+
+1. `OperatorRelease::claim`에서 strict terminal을 확인한다.
+2. `finish_turn_if_matches`가 token·message id·nonce를 대조한다. 같은 mailbox 단계의 `ReleaseCommit::Verify`가 transcript를 다시 읽고 통과한 경우에만 durable control admission을 호출한다.
+3. 재검증 거절은 control intent·outcome을 남기지 않는다. 다음 reconcile도 lease·inflight를 유지한다.
+4. `native_policy::reconcile`이 턴별 작업 하나에 PG 영수증과 inflight CAS를 맡긴다. 자동 해제와 후속 tick은 같은 영수증을 별도로 쓰지 않는다. actor는 완료된 작업의 결과만 수집해 front를 깨운다.
+
+기존 strict probe 간격은 15초, `GATE_BACKSTOP`은 8초, native 재제안 및 reconcile 간격은 1초다. 거절된 정체 해제는 1·2·4·8초 간격으로 재검증하고, control 작업이 끝나면 다음 1초 reconcile에서 결과를 수집한다.
+
+| 진입점 | 모델 값 또는 전이 | 코드 |
+| --- | --- | --- |
+| `SoftStopHookSummary` 생성 | watcher terminal 후보 | `tmux_output_stream.rs:583–595`(`stop_hook_summary` → `soft_terminal_candidate`) |
+| `SoftStopHookSummary` 확정 | watcher terminal 제출 | `tmux_watcher/turn_stream_collector/stream_chunk.rs:206–214`, `idle_read.rs:141–148`(ready-for-input), `idle_read.rs:216–226`(debounce) |
+| watcher terminal의 native 유예 | `NativeDeferred`: `frame = Submitted`가 `TerminalAvailable`이 아님 | `terminal_handler.rs:73–83` |
+| strict probe와 재제안 소진 | `ProbeBackstop` → `KeepNativeCustody` (`deadline = NativeCustody`) | `reconcile.rs:330–418` |
+| 정체 lease 해제와 재시도 | `NativeStallRelease` (`deadline = NativeReleased`), actor 일치 조건 | `reconcile.rs`의 `release_stalled`, `operator_release.rs`의 `claim`, `native_policy.rs`의 `reconcile`과 `settle_control` |
+| 보류된 사람 입력(완료 대기) | `OwnerHoldsFront` → `OwnerDeliversFront` | `owned_busy.rs:48–56`, `owner_input.rs:313–330` |
+| busy 구간 owner 깨우기(별도 조각) | 이 모델 밖(`turn-presence/TurnPresenceOwnedBusy`). busy 구간마다 소유 front당 한 번 owner를 깨운다 | `turn_presence/supervisor.rs:690–700` |
+| 화면 판독 Held 보류(기존, 이번 범위 밖) | 이 모델 밖. `Held` 판독은 `hold`로 front를 잡고 watch가 다시 판독한다 | `claude_tui/host_input/busy/herdr/observation.rs:14–18`(`CaptureUnreadable`·`Modal`), `owned_busy.rs:73–99`(`source_hold` → `hold`), `owned_busy.rs:479–495`(`hold`의 `hold_start`·readiness). #8818·#8081로 인계한다 |
+| 보류 상한 해제 판독의 모달 유지(기존, 이번 범위 밖) | 이 모델 밖. 모달·draft·실행 중 화면은 `not_idle`로 30초 뒤 재시도한다 | `queue_io/input_owner/hold_bound/witness.rs:87–101`(Codex), `:105–119`(Claude), `hold_bound.rs:402–410`(`Retry("not_idle", …)`), `hold_bound.rs:208–221`(`RETRY` 재무장) |
+
+조각 B는 기존 화면 판독의 보류 결정을 아래 표에 기록한다.
+
+| cfg (`HerdrWatcherCompletion…`) | 실제 탈락 규칙 | TLC 실행 수 | 초 |
+| --- | --- | ---: | ---: |
+| `After.cfg` | - | 3 | 4.3 |
+| `Before.cfg` | HeldEventuallyDelivered, NoSilentLoss | 4 | 5.0 |
+| `Boundaries.cfg` | - | 1 | 1.0 |
+| `IgnoreIdentity.cfg` | ExactFrameAuthority | 2 | 1.8 |
+| `LateOutputAfter.cfg` | - | 2 | 2.5 |
+| `LateOutputBefore.cfg` | ReconcileKeepsLeaseAndRow, RefusalKeepsHistory, RefusedTurnEventuallyCompletes | 4 | 4.3 |
+| `NativeStallAfter.cfg` | - | 3 | 3.4 |
+| `NativeStallBefore.cfg` | HeldEventuallyDelivered | 3 | 3.3 |
+| `NativeStallIgnoreActor.cfg` | SuccessorKeepsLease | 2 | 1.8 |
+| `NativeStallSuccessor.cfg` | - | 1 | 0.9 |
+| `Restart.cfg` | - | 3 | 3.7 |
+
+GCP `i8691-fx2-verify`의 TLC 1.7.4가 11개 cfg 전수에서 기대 결과와 일치했다. 17.6초, `STEP_RC=0 statecharts`.
+
+### 화면 판독 실패의 보류 유지
+
+| 화면 판독 분기 | `hold_bound/witness.rs` 반환 위치 | 판정 |
+| --- | --- | --- |
+| 공통 캡처 없음·빈 문자열·공백 | `panes_and_transcript`, 69–70행 | `Unknown("capture_failed")` |
+| Herdr 캡처 호출 오류 | `read_herdr`, 325–328행의 `Err(())` | `Unknown("capture_failed")` |
+| Codex 입력창 판독 실패 | `codex_screen`, 101행의 `Composer::Unread` | `Unknown("composer_unread")` |
+| Claude 입력창 판독 실패 | `claude_screen`, 119행의 `HeldRead::Unread` | `Unknown("composer_unread")` |
+| Claude 빈 입력창의 준비 검증 실패 | `claude_screen`, 120–128행. Herdr는 `restored_screen_idle`, tmux는 `final_prompt_ready` | `Unknown("prompt_unready")` |
+
+각 `Unknown(reason)`은 `hold_bound.rs:410`에서 `Retry("observation_unknown", Some(reason))`으로 변환된다. 208–221행의 재시도 처리에서 해당 보류를 찾아 217행에서 30초 뒤 재시도를 예약한다. Herdr의 `Ok(None)`은 327행에서 `NotIdle("running")`으로 반환되어 `hold_bound.rs:409`의 `not_idle` 재시도를 따른다.
+
+### 늦은 출력과 다음 reconcile
+
+`ResumeDuringRelease`가 첫 terminal 증명과 mailbox의 최종 증명 사이에 출력을 재개한다. `RefuseRelease`에서 R2는 `control_intent`와 `OperatorReleased` outcome을 남겨 `ReconcileAfterRefusal`이 lease·inflight를 회수하고 `Failed` 영수증을 쓴다. 수정 모드는 거절 뒤 같은 lease·행·history를 유지한다. `NativeCompletes`가 그 턴의 실제 완료를 받아 `Completed`를 쓰고 front를 깨운다. Rust에서 CAS 순서는 `episode_identity.rs`의 `finish_turn_if_matches`, 후속 영수증 소유권은 `native_policy.rs`의 `reconcile`이 갖는다.
+
+시험 인스턴스는 W2(#8894) 차단 상태다.
+
+### 회귀 시험의 증명 범위
+
+`a_stalled_native_settlement_releases_its_own_actor_lease_pg`는 정체 턴의 비상 해제, `OperatorReleased`의 `Failed` 영수증, inflight 제거, `QueueEligible`, 일치하는 부모 세션의 `idle`을 확인한다. 사람 입력의 실제 provider 전달과 백그라운드 Task 생존은 배포 관측에서 확인한다. 정상 `Completed` 영수증은 별도의 `late_output_after_the_stall_proof_keeps_the_lease_pg`가 실제 native port로 증명한다.
+
+`idle_released_turn_pg`는 일치하는 `session_key`·provider·turn nonce의 부모 행을 정리한다. 완료된 child의 `turn_active` 잔존 여부는 별도 검증 항목이다. `operator_release_retires_only_the_observed_open_transcript`는 관측된 transcript 경계와 successor 보호를 확인한다. 실제 Esc 및 `turn-lease/release`·`reconcile-stale-turn` 운영 진입점의 독립 RED→GREEN 증거는 아직 없다.
+
+### 배포 후 합격 판정
+
+배포 완료 시각부터 7일간 대상 운영 채널을 관측한다. 분모는 Claude Herdr에서 `SoftStopHookSummary` 종료 뒤 백그라운드 Task가 살아 있고 다음 사람 입력이 2초 안에 접수된 사례의 수다. 정상 사례와 정체 사례를 모두 포함하고 `(채널 ID, 이전 turn nonce, 다음 입력 메시지 ID)`로 중복을 제거한다. watcher terminal 기록, Task 상태, 입력 접수 시각을 연결한다. `native_settlement_stalled`와 `native_stall_release`는 정체 사례를 분류하는 데 쓴다.
+
+입력 접수부터 provider 전달이 확인될 때까지의 경과 시간과 해당 메시지의 `2분째`·`미전달` 안내 횟수, `✅` 부착 횟수를 기록한다. 집계는 사례 수, 40초 이내 전달 수, 40초 초과 수, 미전달 수, 두 안내 각각의 건수, `✅` 횟수 위반 건수를 포함한다. 모든 사례가 40초 안에 전달되고 두 안내와 미전달이 각각 0건이며 `✅`가 입력마다 한 번이면 합격이다. 사례가 0건이거나 전달 증거가 빠진 경우는 판정 보류다. 40초 기준은 backstop 상한이며, 2초 안에 접수된 입력의 실제 전달 지연과 정상 native 정산 비율은 별도로 기록한다. 배포 실측은 아직 수행하지 않았다.
