@@ -218,6 +218,8 @@ pub struct Presence {
     last_kick_at: Option<Instant>,
     /// The queue head the latest wakes were for and how many there were.
     woken_head: Option<(u64, u32)>,
+    /// The owned front this busy spell already handed to its owner for a mid-turn inject.
+    busy_woken: Option<u64>,
     queue_held: Option<(&'static str, DateTime<Utc>, Instant)>,
     held_noticed: bool,
     mismatch: Option<(String, String)>,
@@ -244,6 +246,7 @@ impl Presence {
             kickoffs_total: 0,
             last_kick_at: None,
             woken_head: None,
+            busy_woken: None,
             queue_held: None,
             held_noticed: false,
             mismatch: None,
@@ -669,6 +672,7 @@ pub fn apply(
         presence.activity = observed.activity;
         presence.activity_since = Utc::now();
         presence.woken_head = None;
+        presence.busy_woken = None;
         presence.queue_held = None;
         presence.held_noticed = false;
         match observed.activity {
@@ -686,6 +690,13 @@ pub fn apply(
     if observed.activity == Activity::Idle {
         let at = (now, moved || first);
         wake(presence, at, (token, head, owned), &mut actions);
+    }
+    // A turn the pane started itself holds no token: its owned front joins it mid-turn.
+    if observed.activity == Activity::Busy
+        && let Some(head) = head.filter(|_| owned && !token)
+        && presence.busy_woken.replace(head) != Some(head)
+    {
+        actions.push(Action::WakeOwner);
     }
     actions
 }
