@@ -127,11 +127,12 @@ ReEval == /\ Booted /\ turn = "held" /\ Answer # "held" /\ Judge("held")
           /\ UNCHANGED <<store, oStart, otherCustody, op, dispatchSettled, attempts,
                           restarts, recovered, rejected, commitWithOther, hturn, hp>>
 
-\* Restart recovery of a held row, once per boot (completion_delivery.rs:117-151).
+\* Restart recovery of a held row, once per boot (completion_delivery.rs:117-151), and W33
+\* (health/recovery.rs:460): Legacy never re-sends a typed TUI row (#7651 D20).
 Counts == Fix = "main" \/ Mut = "countWaiting"
 RecoveryBody ==
     /\ Booted /\ turn = "held" /\ restarts >= 1 /\ ~recovered /\ recovered' = TRUE
-    /\ IF Answer # "held"
+    /\ IF Answer = "owned"
        THEN /\ Judge("held") /\ UNCHANGED attempts
        ELSE IF Counts
             THEN /\ attempts' = attempts + 1

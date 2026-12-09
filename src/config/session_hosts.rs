@@ -19,9 +19,12 @@ const RETIRED_GUARD_KEY: &str = "session_hosts.claude_guard_channels";
 const RETIRED_GUARD_ENV: &str = "AGENTDESK_CLAUDE_SUBMIT_GUARD_CHANNEL_IDS";
 
 pub mod approval_store;
+mod idle_cleanup;
 pub mod migration;
 pub(crate) mod projection;
 mod user_default;
+
+pub use idle_cleanup::{IdleCleanupThreshold, idle_cleanup_threshold};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -85,7 +88,7 @@ pub struct HerdrSection {
     /// Discord channel id to endpoint key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub channels: BTreeMap<String, String>,
-    /// Close owned workspaces after this many idle minutes. Defaults to 60.
+    /// Idle cleanup threshold in minutes for workspaces and sessions. Defaults to 360.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_workspace_minutes: Option<u64>,
 }

@@ -362,6 +362,76 @@ fn a_clear_discarded_late_held_original_never_returns_on_verified_clear_pg() {
 
 struct WatchPassObserver;
 
+#[test]
+fn an_idle_herdr_front_waits_for_queue_eligible_turn_completion_pg() {
+    use crate::services::discord::queue_io::{
+        self, cancel_backstop_test_support, input_owner::held_watch,
+    };
+
+    let fx = Fixture::new("busy-idle-active-release", None);
+    let launcher = Arc::new(Launcher::default());
+    let (nonce, started) = reconnect::launch(&fx, &launcher);
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let intake = Intake::with_parked_writer(&fx, &started);
+    let channel = ChannelId::new(CHANNEL);
+    intake.runtime.block_on(async {
+        let observed = cancel_backstop_test_support::KickoffCompletion::install(channel);
+        queue_io::spawn_turn_completion_idle_queue_listener(
+            intake.shared.clone(),
+            ProviderKind::Claude,
+        );
+        observed.listener_ready(LIMIT).await;
+        let session = uuid();
+        let path = awaited(&fx, &nonce, &session).await;
+        intake.install_holder(&fx, &started).await;
+        let heads = write_on_enter(&fx, &intake, &session, &path, true);
+        let original = queued(&intake).await;
+        let (drive, _, mut passes) = actual_drive(&intake);
+        wake(drive.clone());
+        let held = next_handoff_pass(&mut passes).await;
+        assert_eq!(held, Some(Err("turn_completion_pending".into())));
+        assert!(
+            !held_watch::has_watch(CHANNEL),
+            "a verified Idle source needs no screen watch"
+        );
+        assert_eq!(state(&intake).await["items"], json!([original]));
+        assert!(heads.lock().unwrap().is_empty());
+
+        let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).unwrap();
+        let released =
+            discord::mailbox_finish_turn(&intake.shared, &ProviderKind::Claude, channel).await;
+        assert!(released.removed_token.is_some());
+        let cleared = inflight::clear_inflight_state_for_snapshot(&ProviderKind::Claude, &row);
+        assert_eq!(cleared, inflight::GuardedClearOutcome::Cleared);
+        assert!(!path.exists());
+        let previous = cancel_backstop_test_support::set_owner_wake_for_tests(
+            channel,
+            Some(Arc::new(move || wake(drive.clone()))),
+        );
+        use discord::turn_completion_events::{TurnCompletionEvent, publish_turn_completion_event};
+        publish_turn_completion_event(
+            &intake.shared,
+            TurnCompletionEvent::queue_eligible(channel, Some(MESSAGE - 1)),
+        );
+        observed.processed(1, LIMIT).await;
+        cancel_backstop_test_support::set_owner_wake_for_tests(channel, previous);
+        crate::test_support::wait::poll_within(
+            async || {
+                if heads.lock().unwrap().len() == 2 && path.exists() {
+                    Ok(())
+                } else {
+                    Err("the first drain has not pasted and pressed Enter".into())
+                }
+            },
+            LIMIT,
+            "the completion event starts the waiting front",
+        )
+        .await
+        .unwrap();
+    });
+}
+
 impl Drop for WatchPassObserver {
     fn drop(&mut self) {
         dispatch::OwnerTurn::set_drive_pass_observer(CHANNEL, None);

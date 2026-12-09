@@ -78,20 +78,6 @@ fn route_json(status: StatusCode, Json(value): Json<Value>) -> Result<Value, Str
     }
 }
 
-fn parse_health_status_code(status: &str) -> StatusCode {
-    match status {
-        "200 OK" => StatusCode::OK,
-        "400 Bad Request" => StatusCode::BAD_REQUEST,
-        "403 Forbidden" => StatusCode::FORBIDDEN,
-        "404 Not Found" => StatusCode::NOT_FOUND,
-        "422 Unprocessable Entity" => StatusCode::UNPROCESSABLE_ENTITY,
-        "500 Internal Server Error" => StatusCode::INTERNAL_SERVER_ERROR,
-        "502 Bad Gateway" => StatusCode::BAD_GATEWAY,
-        "503 Service Unavailable" => StatusCode::SERVICE_UNAVAILABLE,
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
-    }
-}
-
 fn maybe_infer_repo_from_git() -> Option<String> {
     let repo_dir = crate::services::platform::resolve_repo_dir()?;
     let output = GitCommand::new()
@@ -330,7 +316,7 @@ pub(crate) async fn cmd_send(
         let response = response.to_string();
         let value: Value =
             serde_json::from_str(&response).unwrap_or_else(|_| json!({"error": response}));
-        let status = parse_health_status_code(status);
+        let status = crate::utils::http_status::parse_health_status_code(status);
         if status.is_success() {
             Ok(value)
         } else {

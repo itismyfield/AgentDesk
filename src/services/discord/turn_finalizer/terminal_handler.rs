@@ -575,11 +575,13 @@ pub(in crate::services::discord::turn_finalizer) async fn record_native_terminal
     row: &super::super::inflight::InflightTurnState,
     disposition: &crate::services::tui_input::human_frame::history::v2::native::Disposition,
 ) -> Option<bool> {
+    use tracing::Instrument;
     let committed = crate::services::discord::receipt_settle::settle_terminal(
         shared.pg_pool.as_ref(),
         row,
         native_terminal_outcome(disposition),
     )
+    .instrument(crate::logging::pg_census::path("native_completion.receipt"))
     .await;
     if committed.is_none() {
         native_supply::native_resubmit::note_db_failure(row.channel_id);
