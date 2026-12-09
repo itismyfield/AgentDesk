@@ -141,8 +141,8 @@ impl Fixture {
         assert_eq!(body_prefix.len(), 34_650);
         assert_eq!(body_prefix.get(33_809..), Some(current_body.as_str()));
         assert_eq!(final_body.len(), 699);
-        // The saved preview is already visible. Delivery resumes with no
-        // editable placeholder and uses the remaining transcript suffix.
+        // The saved preview is already visible. Keep the durable recovery
+        // anchor; the watcher starts at the unread suffix without an edit seed.
         frozen_bodies.push(current_body);
         let timestamp = (chrono::Utc::now() - chrono::Duration::seconds(10)).to_rfc3339();
         let mut native = vec![
@@ -212,7 +212,7 @@ impl Fixture {
             Some("adk-cdx".into()),
             OWNER,
             channel.get() + 1,
-            0,
+            channel.get() + 2,
             PROMPT.into(),
             Some(SESSION.into()),
             Some(tmux.clone()),
