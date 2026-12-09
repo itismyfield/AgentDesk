@@ -24,6 +24,17 @@ struct RegisteredCompletionFooter {
     consecutive_edit_failures: u8,
 }
 
+impl RegisteredCompletionFooter {
+    fn suppress_body_reedit(&self) -> bool {
+        matches!(self.provider, ProviderKind::Claude | ProviderKind::Codex)
+            && self
+                .census
+                .as_ref()
+                .is_some_and(|tag| tag["binding_mode"] == "TUI")
+            && !self.base_body.trim().is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompletionFooterOwner {
     pub(in crate::services::discord) user_msg_id: u64,
@@ -143,26 +154,18 @@ pub fn register_completion_footer_target_for_owner(
         return None;
     }
     if has_unfinished_entries {
+        let previous_same = previous
+            .as_ref()
+            .filter(|target| target.message_id == message_id);
+        let provider = previous_same.map_or(provider, |target| &target.provider);
         let base_body = smp::completion_footer_base_body(base_body, provider);
-        let owner = previous
-            .as_ref()
-            .filter(|target| target.message_id == message_id)
-            .map(|target| target.owner)
-            .unwrap_or(owner);
-        let last_committed_text = previous
-            .as_ref()
-            .filter(|target| target.message_id == message_id)
-            .and_then(|target| target.last_committed_text.clone());
-        let registered_at_unix = previous
-            .as_ref()
-            .filter(|target| target.message_id == message_id)
-            .map(|target| target.registered_at_unix)
-            .unwrap_or(registered_at_unix);
-        let consecutive_edit_failures = previous
-            .as_ref()
-            .filter(|target| target.message_id == message_id)
-            .map(|target| target.consecutive_edit_failures)
-            .unwrap_or(0);
+        let owner = previous_same.map_or(owner, |target| target.owner);
+        let last_committed_text =
+            previous_same.and_then(|target| target.last_committed_text.clone());
+        let registered_at_unix =
+            previous_same.map_or(registered_at_unix, |target| target.registered_at_unix);
+        let consecutive_edit_failures =
+            previous_same.map_or(0, |target| target.consecutive_edit_failures);
         if let Some(target) = previous.as_ref() {
             if target.message_id == message_id {
                 tracing::debug!(
@@ -205,9 +208,6 @@ pub fn register_completion_footer_target_for_owner(
                 "completion footer edit target registered"
             );
         }
-        let previous_same = previous
-            .as_ref()
-            .filter(|target| target.message_id == message_id);
         let census = previous_same
             .map(|target| target.census.clone())
             .unwrap_or_else(current_census);
@@ -243,7 +243,7 @@ pub fn register_completion_footer_target_for_owner(
     }
     previous
         .filter(|target| target.message_id != message_id)
-        .map(supersede_edit_from_registered_target)
+        .and_then(supersede_edit_from_registered_target)
 }
 
 pub fn completion_footer_supersede_registered_target_for_owner(
@@ -286,7 +286,7 @@ pub fn completion_footer_supersede_registered_target_for_owner(
         reason = "explicit_supersede",
         "completion footer edit target superseded"
     );
-    Some(supersede_edit_from_registered_target(target))
+    supersede_edit_from_registered_target(target)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -347,6 +347,9 @@ pub fn completion_footer_edit_for_registered_target_at_for_owner(
             reason = "owner_mismatch",
             "completion footer edit skipped because caller does not own the target"
         );
+        return None;
+    }
+    if target.suppress_body_reedit() {
         return None;
     }
     let idle_expired =
@@ -591,13 +594,16 @@ fn completion_footer_record_edit_result_with_block(
 
 fn supersede_edit_from_registered_target(
     target: RegisteredCompletionFooter,
-) -> CompletionFooterEdit {
+) -> Option<CompletionFooterEdit> {
+    if target.suppress_body_reedit() {
+        return None;
+    }
     let completion_block = target
         .last_completion_block
         .as_deref()
         .map(freeze_completion_footer_block);
     let text = smp::compose_completion_footer_text(&target.base_body, completion_block.as_deref());
-    CompletionFooterEdit {
+    Some(CompletionFooterEdit {
         message_id: target.message_id,
         census: target.census.clone(),
         carries_body: !target.base_body.trim().is_empty(),
@@ -612,7 +618,7 @@ fn supersede_edit_from_registered_target(
         // a confirmed live delivery, or (failed-edit race) render once more on
         // the new target and evict on that delivery; a ✓ is never lost.
         delivered_terminal_ids: Vec::new(),
-    }
+    })
 }
 
 fn freeze_completion_footer_block(block: &str) -> String {
