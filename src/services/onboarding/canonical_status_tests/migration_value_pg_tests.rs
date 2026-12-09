@@ -55,6 +55,8 @@ async fn onboarding_status_is_accepted_by_migrated_constraint_pg() {
 /// the saved command token is read back from the owner-only credential file.
 #[tokio::test(flavor = "current_thread")]
 async fn onboarding_bot_tokens_never_rest_in_kv_meta_pg() {
+    let root = tempfile::tempdir().expect("runtime root");
+    let _root_guard = crate::config::set_agentdesk_root_for_test(root.path());
     let fixture = TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let token_keys = [
@@ -87,8 +89,6 @@ async fn onboarding_bot_tokens_never_rest_in_kv_meta_pg() {
         .expect("count token rows");
     assert_eq!(remaining, 0, "kv_meta must hold no onboarding bot token");
 
-    let root = tempfile::tempdir().expect("runtime root");
-    let _root_guard = crate::config::set_agentdesk_root_for_test(root.path());
     super::super::write_credential_token(root.path(), "command", Some("file-command-token"))
         .expect("write command credential");
     assert_eq!(
