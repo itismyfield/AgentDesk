@@ -472,17 +472,22 @@ mod tests {
 
     #[test]
     fn antigravity_usage_runs_only_when_an_agent_uses_antigravity() {
-        let uses = |yaml: &str| config_uses_antigravity(&serde_yaml::from_str(yaml).unwrap());
-        assert!(!uses("agents: []"));
+        let uses = |agents: &str| {
+            let yaml = format!("server: {{port: 41}}\nagents: {agents}");
+            config_uses_antigravity(&serde_yaml::from_str(&yaml).unwrap())
+        };
+        assert!(!uses("[]"));
         assert!(!uses(
-            "agents: [{id: a, name: A, provider: claude, channels: {claude: '1'}}, {id: b, name: B, provider: codex}]"
+            "[{id: a, name: A, provider: claude, channels: {claude: '1'}}, {id: b, name: B, provider: codex}]"
         ));
-        assert!(uses("agents: [{id: a, name: A, provider: antigravity}]"));
-        assert!(uses("agents: [{id: a, name: A, provider: agy}]"));
+        assert!(uses("[{id: a, name: A, provider: antigravity}]"));
+        assert!(uses("[{id: a, name: A, provider: agy}]"));
         assert!(uses(
-            "agents: [{id: a, name: A, provider: claude, channels: {cc: {id: '1', provider: Antigravity}}}]"
+            "[{id: a, name: A, provider: claude, channels: {cc: {id: '1', provider: Antigravity}}}]"
         ));
-        assert!(uses("agents: [{id: a, name: A, provider: claude, channels: {antigravity: '2'}}]"));
+        assert!(uses(
+            "[{id: a, name: A, provider: claude, channels: {antigravity: '2'}}]"
+        ));
     }
 
     #[tokio::test]
