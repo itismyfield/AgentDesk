@@ -501,9 +501,12 @@ pub fn decide_unbound(
     if let Some(absence) = hosted {
         return Verdict::Absent(absence);
     }
-    // Only a name in this provider's tmux namespace can be this channel's session under a name
-    // its own evidence lacks; a session it names or owns already held above.
-    let namespace = scope.provider.build_tmux_session_name("");
+    // Only a name in AgentDesk's tmux namespace can be this channel's session under a name its
+    // own evidence lacks; a session it names or owns already held above.
+    let namespace = format!(
+        "{}-",
+        crate::domain::provider::naming::tmux_session_prefix()
+    );
     if names.iter().any(|name| {
         name.starts_with(&namespace)
             && !matches!(owners.get(name), Some(Some(owner)) if *owner != candidates.channel)

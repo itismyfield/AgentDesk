@@ -135,7 +135,7 @@ fn bound(name: &str, seq: u64) -> BindingEvent {
 }
 
 // Herdr Legacy history ignores unrelated orphan tmux; own name/binding in tmux, an unread
-// listing, or a local history (same-provider orphans) still holds.
+// listing, or a local history (any AgentDesk orphan, cross-runtime) still holds.
 #[test]
 fn historical_absence_ignores_unrelated_orphan_tmux() {
     let name = ProviderKind::Claude.build_tmux_session_name("s0u-host");
@@ -163,11 +163,9 @@ fn historical_absence_ignores_unrelated_orphan_tmux() {
         assert_eq!(herdr(failed()), Verdict::Hold("probe_failed"));
     }
     let local = |inventory| decide(&named, Scope::HistoricalInventory, inventory);
-    assert_eq!(
-        local(live(&codex)),
-        Verdict::Absent(Absence::LocalInventory)
-    );
-    assert_eq!(local(live(&claude)), Verdict::Hold("owner_unresolved"));
+    for orphan in [&codex, &claude] {
+        assert_eq!(local(live(orphan)), Verdict::Hold("owner_unresolved"));
+    }
 }
 
 // A Herdr Legacy history still holds while a tmux an earlier binding of its channel named runs.
