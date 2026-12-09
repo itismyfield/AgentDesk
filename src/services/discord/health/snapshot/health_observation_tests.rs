@@ -460,7 +460,7 @@ fn restart_drain_waits_for_an_autonomous_claude_turn() {
         let observe_detail = || async {
             let mut json = detail(&registry).await.0;
             super::DiscordHealthSnapshot::add_restart_drain_evidence(
-                &mut json, tokio::time::Instant::now() + Duration::from_secs(2),
+                &mut json, &registry, tokio::time::Instant::now() + Duration::from_secs(2),
             ).await;
             json
         };
