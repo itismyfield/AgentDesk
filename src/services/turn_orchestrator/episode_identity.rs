@@ -35,7 +35,7 @@ pub(super) fn turn_nonce_guard_matches(
 }
 
 pub struct ReleaseCommit {
-    pub notice_id: uuid::Uuid,
+    pub notice_id: Option<uuid::Uuid>,
     pub apply: Box<dyn FnOnce() -> Result<(), String> + Send>,
 }
 
@@ -308,7 +308,7 @@ pub(super) fn finish_turn_if_matches(
         state,
         channel_id,
         preserve_queue,
-        commit.as_ref().map(|commit| commit.notice_id),
+        commit.as_ref().and_then(|commit| commit.notice_id),
     )
     .and_then(|()| commit.map_or(Ok(()), |commit| (commit.apply)()));
     if let Err(error) = allowed {

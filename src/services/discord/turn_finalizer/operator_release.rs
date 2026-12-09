@@ -73,7 +73,11 @@ pub struct OperatorRelease {
     pub observed_before: Instant,
     pub hold_bound_receipt: Option<(std::path::PathBuf, uuid::Uuid)>,
     pub clear_outcome: Arc<OnceLock<inflight::GuardedClearOutcome>>,
+    /// Set for a stalled native turn: re-proves it terminal right before the receipt and CAS.
+    pub native_stall: Option<StallCheck>,
 }
+
+pub type StallCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 
 impl std::fmt::Debug for OperatorRelease {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -239,7 +243,7 @@ pub async fn release_on(
     channel: ChannelId,
     request: ReleaseRequest,
 ) -> Result<serde_json::Value, LeaseError> {
-    release_on_actor(shared, provider, channel, request, None, None).await
+    release_on_actor(shared, provider, channel, request, None, (None, None)).await
 }
 
 #[cfg(unix)]
@@ -257,6 +261,48 @@ pub async fn identity_for_hold_bound(
         let _ = matching_inflight_for_hold_bound(provider, expected)?;
     }
     Ok(lease)
+}
+
+/// Releases the lease of a proven-terminal turn whose native settlement stalled, only while the
+/// mailbox still holds the exact actor its native custody registered for this episode.
+#[cfg(unix)]
+pub async fn release_stalled_native(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    key: TurnKey,
+    actor: &Arc<CancelToken>,
+) -> Result<serde_json::Value, LeaseError> {
+    let channel = key.channel_id;
+    let Some(lease) = active_lease(shared, provider, channel, None).await? else {
+        return Ok(serde_json::json!({"released": false, "status": "already_released"}));
+    };
+    if !Arc::ptr_eq(&lease.token, actor)
+        || lease.identity.user_message_id != key.user_msg_id
+        || !key.matches_episode_nonce(Some(&lease.identity.turn_nonce))
+    {
+        return Err("lease is not the stalled native custody actor".into());
+    }
+    let (check_shared, check_provider) = (shared.clone(), provider.clone());
+    let still_terminal: StallCheck = Arc::new(move || {
+        super::watcher_backstop_turn_is_terminal(&check_shared, key, &check_provider, false)
+    });
+    if !still_terminal() {
+        return Err("stalled native turn is no longer proven terminal".into());
+    }
+    let request = ReleaseRequest {
+        expected: lease.identity,
+        reason: "native_stall_release".into(),
+    };
+    let mailbox = Some(&lease.mailbox);
+    release_on_actor(
+        shared,
+        provider,
+        channel,
+        request,
+        mailbox,
+        (None, Some(still_terminal)),
+    )
+    .await
 }
 
 #[cfg(unix)]
@@ -283,7 +329,7 @@ pub async fn release_for_hold_bound(
         channel,
         request,
         Some(mailbox),
-        Some((receipt, notice_id)),
+        (Some((receipt, notice_id)), None),
     )
     .await
     .map_err(|error| error.to_string())?;
@@ -296,11 +342,16 @@ async fn release_on_actor(
     channel: ChannelId,
     request: ReleaseRequest,
     mailbox: Option<&ChannelMailboxHandle>,
-    hold_bound_receipt: Option<(std::path::PathBuf, uuid::Uuid)>,
+    (hold_bound_receipt, native_stall): (
+        Option<(std::path::PathBuf, uuid::Uuid)>,
+        Option<StallCheck>,
+    ),
 ) -> Result<serde_json::Value, LeaseError> {
     if request.reason.trim().is_empty() {
         return Err("operator reason is required".into());
     }
+    // A stalled turn's row clears only after its receipt commits, off this call.
+    let row_after_receipt = native_stall.is_some();
     if request.expected.generation != shared.restart.current_generation {
         return Err("runtime generation changed; inspect again".into());
     }
@@ -351,6 +402,7 @@ async fn release_on_actor(
         hold_bound_receipt,
         observed_before: Instant::now(),
         clear_outcome: clear_outcome.clone(),
+        native_stall,
     }));
     match shared
         .turn_finalizer
@@ -372,7 +424,8 @@ async fn release_on_actor(
                 Some(
                     inflight::GuardedClearOutcome::Cleared | inflight::GuardedClearOutcome::Missing
                 )
-            ) {
+            ) && !(row_after_receipt && clear_outcome.get().is_none())
+            {
                 return Err(LeaseError::Conflict(format!(
                     "lease released but inflight cleanup is incomplete ({:?}); provider preserved",
                     clear_outcome.get()
@@ -455,6 +508,24 @@ impl OperatorRelease {
             return None;
         }
         let commit = self.hold_bound_commit(provider, key, row.as_ref());
+        #[cfg(unix)]
+        let commit = match &self.native_stall {
+            Some(still_terminal) => {
+                row.as_ref().filter(|_| still_terminal())?;
+                #[cfg(any(test, feature = "test-support"))]
+                pause_stall_release().await;
+                // The mailbox step that would remove the token reads the transcript once more.
+                let recheck = still_terminal.clone();
+                Some(crate::services::turn_orchestrator::ReleaseCommit {
+                    notice_id: None,
+                    apply: Box::new(move || match recheck() {
+                        true => Ok(()),
+                        false => Err("late output after the stall proof".into()),
+                    }),
+                })
+            }
+            None => commit,
+        };
         let result = handle
             .release_turn_lease_if_matches(
                 MessageId::new(key.user_msg_id),
@@ -473,6 +544,17 @@ impl OperatorRelease {
         }
         result.removed_token.as_ref()?;
         handle.recovery_done().mark_done();
+        #[cfg(unix)]
+        if let Some(row) = row.clone().filter(|_| self.native_stall.is_some()) {
+            settle_stalled(
+                shared,
+                provider.clone(),
+                key,
+                row,
+                self.clear_outcome.clone(),
+            );
+            return Some(result);
+        }
         let cleared = if let Some(outcome) = self.clear_outcome.get() {
             *outcome
         } else {
@@ -531,7 +613,7 @@ impl OperatorRelease {
             let outcome = self.clear_outcome.clone();
             let expected = row.map(inflight::InflightTurnIdentity::from_state);
             Some(crate::services::turn_orchestrator::ReleaseCommit {
-                notice_id,
+                notice_id: Some(notice_id),
                 apply: Box::new(move || {
                     #[cfg(any(test, feature = "test-support"))]
                     if HOLD_BOUND_COMMIT_INTERRUPT.with(|slot| slot.take())
@@ -556,6 +638,49 @@ impl OperatorRelease {
             let _ = (provider, key, row);
             None
         }
+    }
+}
+
+/// The released turn's `Failed` receipt commits off the finalizer loop, then its row clears.
+#[cfg(unix)]
+fn settle_stalled(
+    shared: &SharedData,
+    provider: ProviderKind,
+    key: TurnKey,
+    row: inflight::InflightTurnState,
+    outcome: Arc<OnceLock<inflight::GuardedClearOutcome>>,
+) {
+    use crate::services::tui_input::human_frame::history::v2::native::Disposition;
+    let pool = shared.pg_pool.clone();
+    let failed = super::terminal_handler::native_terminal_outcome(&Disposition::OperatorReleased);
+    tokio::spawn(async move {
+        let mut backoff = std::time::Duration::from_secs(1);
+        let settle = crate::services::discord::receipt_settle::settle_terminal;
+        while settle(pool.as_ref(), &row, failed).await.is_none() {
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(std::time::Duration::from_secs(8));
+        }
+        let identity = inflight::InflightTurnIdentity::from_state(&row);
+        let channel = key.channel_id.get();
+        let nonce = row.turn_nonce.as_deref();
+        let cleared = inflight::clear_inflight_state_for_captured_episode(
+            &provider, channel, &identity, nonce,
+        );
+        let _ = outcome.set(cleared);
+    });
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    pub static STALL_RELEASE_PAUSE: std::cell::RefCell<Option<ClaimPause>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(all(unix, any(test, feature = "test-support")))]
+async fn pause_stall_release() {
+    let pause = STALL_RELEASE_PAUSE.with(|slot| slot.borrow().clone());
+    if let Some(pause) = pause {
+        pause.0.notify_one();
+        pause.1.notified().await;
     }
 }
 
