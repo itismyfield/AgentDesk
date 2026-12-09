@@ -410,17 +410,6 @@ fn write(
             let mut held = before_payload(logical, &detail, unproven);
             if let SubmissionError::Held(hold) = &mut held {
                 hold.modal = modal;
-                if crate::services::claude_tui::owner_input::scope_pre_key_hold_enabled()
-                    && matches!(
-                        stopped,
-                        InputRun::Refused(InputRefusal::Waits(
-                            crate::services::claude_tui::readiness::WaitCause::Screen
-                        ))
-                    )
-                {
-                    hold.reason =
-                        crate::services::claude_tui::input::PreparationHold::HERDR_SCREEN_UNPROVEN;
-                }
             }
             return Err(held);
         }
@@ -690,7 +679,7 @@ pub(super) fn observe_cold_for_tests(
 }
 
 /// A held input's recheck: a settled stop's own prompt is cleared first, then the same
-/// restart-aware proof and screen check the composer admits.
+/// restart-aware proof and visible composer protections the first write uses.
 pub(crate) fn held_input_screen(
     session: &str,
     pane: &HerdrTarget,
@@ -708,27 +697,22 @@ pub(crate) fn held_input_screen(
         },
     );
     use crate::services::claude_tui::readiness;
-    let proof = (!clearing)
-        .then(|| readiness::observe_restored(session, Some(watched_path)))
-        .flatten();
     let ready = if clearing {
         readiness::clear_wakeable(session, epoch, clear_path)
     } else {
-        proof.is_some()
+        readiness::observe_restored(session, Some(watched_path)).is_some()
     };
-    if !ready {
+    if !ready || !pane.present() || !pane.execution_alive() {
         return Screen::Unknown;
     }
     let capture = pane.capture_ansi(-80);
     let capture = capture.as_deref();
-    let evidence = proof.as_ref().map(|proof| (session, watched_path, proof));
     if composer::unread_after_settled_stop(clear_path, capture)
-        || (capture.and_then(composer::input_block).is_none()
-            && composer::capture_allows(capture, evidence))
+        || capture.and_then(composer::input_block).is_none()
     {
         Screen::Ready
     } else {
-        Screen::Unknown
+        Screen::Blocked
     }
 }
 

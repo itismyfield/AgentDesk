@@ -107,7 +107,7 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
                     .as_deref(),
             )
             .await;
-            let expected = if matches!(case, "foreign" | "unknown") {
+            let expected = if case == "foreign" {
                 BusyState::Held
             } else {
                 BusyState::Busy
@@ -170,10 +170,15 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
                     );
                     assert_eq!(head["attempt"]["source"]["file"], json!([pin.dev, pin.ino]));
                 }
-                assert!(
-                    crate::services::tui_turn_state::observe_claude_jsonl_running_turn_state(&path)
-                        .is_busy()
-                );
+                use crate::services::tui_turn_state::{
+                    TuiTurnState, observe_claude_jsonl_running_turn_state,
+                };
+                let turn = observe_claude_jsonl_running_turn_state(&path);
+                if case == "unknown" {
+                    assert_eq!(turn, TuiTurnState::Unknown);
+                } else {
+                    assert!(turn.is_busy(), "{case}: {turn:?}");
+                }
             }
             assert_eq!(intake.mailbox.has_active_turn().await, Ok(true));
         });

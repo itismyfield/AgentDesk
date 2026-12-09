@@ -54,17 +54,13 @@ impl Adapter {
         if let Err(reason) = owner_input::bind_writer(writer) {
             return Err(BusyReport::refused(reason));
         }
-        let capture = self.target.capture_ansi(-80);
-        if capture.is_none()
-            && !(self.observation.is_some()
-                && self.target.present()
-                && self.target.execution_alive())
-        {
+        if !self.target.present() || !self.target.execution_alive() {
             return Err(BusyReport::not_sent(
                 Veto::PaneUnavailable,
                 self.observation.as_ref().map(BusyObservation::probe),
             ));
         }
+        let capture = self.target.capture_ansi(-80);
         if capture.as_deref().is_some_and(busy_inject::modal) {
             let target = self.target.clone();
             let probe = move || match target.capture_ansi(-80) {

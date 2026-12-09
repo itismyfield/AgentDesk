@@ -57,14 +57,15 @@ impl Context {
         if current().is_none_or(|again| again.id != source.id) {
             return Reading::held(HeldReason::SourceChanged);
         }
-        let (state, held_reason) = match state {
-            TuiTurnState::Idle => (BusyState::Idle, None),
-            state if state.is_busy() => (BusyState::Busy, None),
-            _ => (BusyState::Held, Some(HeldReason::JsonlUnknown)),
+        // Route an undecided turn through the same receipt-tracked write as an active turn.
+        let state = if state == TuiTurnState::Idle {
+            BusyState::Idle
+        } else {
+            BusyState::Busy
         };
         Reading {
             state,
-            held_reason,
+            held_reason: None,
             source: Some(source),
             idle_verified: false,
         }

@@ -25,7 +25,6 @@ pub struct PreparationHold {
 impl PreparationHold {
     pub const IDLE_EVIDENCE_PENDING: &str = "idle_evidence_pending";
     pub const COLD_PANE_UNOBSERVED: &str = "cold_pane_unobserved";
-    pub const HERDR_SCREEN_UNPROVEN: &str = "herdr_screen_unproven";
     pub const OWNER_READINESS_DEADLINE: &str = "readiness_deadline";
 
     pub fn waits_for_idle_evidence(&self) -> bool {

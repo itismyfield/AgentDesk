@@ -1,4 +1,4 @@
-//! A person's draft and every unreadable or busy composer stay untouched.
+//! Herdr first input uses transcript readiness and protects visible drafts and dialogs.
 use crate::services::claude_tui::busy_inject::{ComposerOwner, composer_owner, draft_sighting};
 use crate::services::claude_tui::composer_lock::DraftSighting;
 use crate::services::claude_tui::host_input::{InputRefusal, InputRun, run_herdr};
@@ -187,28 +187,6 @@ pub(super) fn input_block(pane: &str) -> Option<InputBlock> {
     .then_some(InputBlock::DraftOrModal)
 }
 
-/// Resume, compact and terminal evidence can authorize preparation without a capture.
-pub(super) fn capture_allows(
-    pane: Option<&str>,
-    proof: Option<(
-        &str,
-        &std::path::Path,
-        &crate::services::claude_tui::readiness::Proof,
-    )>,
-) -> bool {
-    pane.is_some_and(|pane| {
-        crate::services::claude_tui::readiness::empty_draft(pane)
-            || composer_owner(pane) == ComposerOwner::Empty
-    }) || (pane.is_none_or(crate::services::claude_tui::busy_inject::composer_unreadable)
-        && proof.is_some_and(|(session, path, proof)| {
-            proof.restart()
-                || proof.resumed_or_compacted()
-                || crate::services::claude_tui::readiness::observe_terminal_completion(
-                    session, path,
-                )
-        }))
-}
-
 /// Readiness comes from the current source; the capture only protects a person's composer.
 pub(crate) fn when_idle(
     session: &str,
@@ -243,9 +221,6 @@ pub(crate) fn when_idle(
             let Some(proof) = proof else {
                 return ControlFlow::Continue(());
             };
-            if !settled_stop && !capture_allows(pane.as_deref(), Some((session, path, &proof))) {
-                return ControlFlow::Continue(());
-            }
             match readiness::reserve(proof) {
                 Some(reservation) => ControlFlow::Break(Some(reservation)),
                 None => ControlFlow::Continue(()),
@@ -254,14 +229,9 @@ pub(crate) fn when_idle(
         if !matches!(stop, Err(WaitStop::TimedOut)) {
             break stop;
         }
-        // A dialog opened during the wait holds before any settlement.
-        if capture().is_some_and(|pane| dialog_open(&pane)) {
-            dialog.set(true);
-            break Ok(None);
-        }
-        match watched.expired(&mut capture) {
+        match watched.expired_for_herdr() {
             Expiry::Requiet => budget = budget.min(readiness::WINDOW),
-            Expiry::Unproven(end) if own_turn(end, &mut capture, pre_key_hold) => {
+            Expiry::Unproven(end) if end == readiness::Unproven::Refused && !pre_key_hold => {
                 let cause = readiness::WaitCause::OwnTurn;
                 tracing::info!(session, ?end, ?cause, "herdr composer readiness wait held");
                 return InputRun::Refused(InputRefusal::Waits(cause));
@@ -309,24 +279,6 @@ pub(crate) fn unread_after_settled_stop(path: &std::path::Path, pane: Option<&st
     use crate::services::claude_tui::busy_inject::composer_unreadable;
     let unread = pane.is_none_or(|pane| composer_unreadable(pane) && !dialog_open(pane));
     unread && crate::services::claude::herdr_unanswered_stop::settled_end(path).is_some()
-}
-
-/// Whether an unproven wait saw the session's own turn: its transcript moved, or its screen shows a
-/// turn over unchanged bytes. The front then waits for that turn's end instead of ending.
-fn own_turn(
-    end: crate::services::claude_tui::readiness::Unproven,
-    capture: impl FnOnce() -> Option<String>,
-    pre_key_hold: bool,
-) -> bool {
-    use crate::services::claude_tui::readiness::Unproven;
-    match end {
-        Unproven::Refused => !pre_key_hold,
-        Unproven::Retained => capture().is_some_and(|pane| {
-            let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(&pane);
-            crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(&plain)
-        }),
-        Unproven::Lost => false,
-    }
 }
 
 /// Sends `/exit` only after its existing composer and stash checks.

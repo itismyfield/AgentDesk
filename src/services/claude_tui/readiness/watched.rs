@@ -159,6 +159,20 @@ impl Watched {
 
     /// `pane` is read only to settle a wait whose transcript moved: its screen must show no turn.
     pub(crate) fn expired(&mut self, pane: impl FnOnce() -> Option<String>) -> Expiry {
+        self.expired_with(|| {
+            match pane().is_some_and(|capture| super::idle::shows_no_turn(&capture)) {
+                true => Expiry::Unproven(Unproven::Refused),
+                false => Expiry::Waits(WaitCause::Screen),
+            }
+        })
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn expired_for_herdr(&mut self) -> Expiry {
+        self.expired_with(|| Expiry::Unproven(Unproven::Refused))
+    }
+
+    fn expired_with(&mut self, quiet: impl FnOnce() -> Expiry) -> Expiry {
         let Some((source, stamp)) = &self.seen else {
             // For an opted-in caller, an execution older than this run has nothing in flight to
             // publish a source: retained with its resend ask instead of held for good.
@@ -258,11 +272,7 @@ impl Watched {
             }
             return Expiry::Requiet;
         }
-        // A quiet window, or every window spent: the transcript shows no turn, so the screen decides.
-        match pane().is_some_and(|capture| super::idle::shows_no_turn(&capture)) {
-            true => Expiry::Unproven(Unproven::Refused),
-            false => Expiry::Waits(WaitCause::Screen),
-        }
+        quiet()
     }
 }
 

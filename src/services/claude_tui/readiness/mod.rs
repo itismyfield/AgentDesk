@@ -122,20 +122,7 @@ pub struct Proof {
     clear: Option<clear::Evidence>,
     /// Rests on a resume start alone: the transcript's terminal belongs to an earlier run.
     resumed: bool,
-    compacted: bool,
     origin: ProofOrigin,
-}
-impl Proof {
-    pub(crate) fn resumed_or_compacted(&self) -> bool {
-        self.resumed || self.compacted
-    }
-
-    pub(crate) fn restart(&self) -> bool {
-        matches!(
-            self.origin,
-            ProofOrigin::RestoredHard | ProofOrigin::RestoredReply
-        )
-    }
 }
 pub fn observe(session: &str, path: Option<&Path>) -> Option<Proof> {
     evidence(session, path, None, false)
@@ -413,7 +400,6 @@ fn evidence(
         revision: entry.revision,
         clear,
         resumed,
-        compacted: !terminal_only && compact_ready,
         origin: if settled {
             ProofOrigin::Current
         } else if resumed {

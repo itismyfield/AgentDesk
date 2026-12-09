@@ -176,7 +176,6 @@ enum_labels!(
         SourceAuthorityBusy => "source_authority_busy",
         SourceMissing => "source_missing",
         SourceChanged => "source_changed",
-        JsonlUnknown => "jsonl_unknown",
     }
     pub(crate) fn as_str(self) -> &'static str
 );
@@ -258,7 +257,7 @@ impl BusyObservation {
         Box::new(move || {
             if context.as_ref().is_some_and(|context| {
                 let read = context.read();
-                read.state == BusyState::Busy || read.idle_verified
+                read.source.is_some() || read.idle_verified
             }) {
                 Screen::Ready
             } else {
