@@ -1,5 +1,4 @@
-//! The committed-anchor repost follows the anchor's real Discord channel: an O-owned channel is
-//! never reposted by Legacy, and an unknown selected kind preserves the row for retry.
+//! Committed anchors use their real Discord destination and its saved runtime kind.
 
 use super::restart::{AnchorRepostOutcome, try_recover_anchor_repost};
 use super::shared::RecoveryRelayOutcome;
@@ -76,6 +75,7 @@ fn committed_row(
     state.turn_start_offset = Some(0);
     state.watcher_owner_channel_id = Some(owner);
     state.runtime_kind = kind;
+    state.terminal_delivery_committed = true;
     inflight::save_inflight_state(&state).unwrap();
     delivery_record::record_watcher_owner_channel_context(
         &provider,
@@ -124,8 +124,8 @@ async fn o_delegated_anchor_repost_is_skipped() {
             9_435_120,
             9_435_121,
             codex,
-            AnchorRepostOutcome::Relayed(RecoveryRelayOutcome::Delivered),
-            true,
+            AnchorRepostOutcome::NotReposted,
+            false,
         ),
         (
             "listed_unknown_kind",
@@ -134,6 +134,14 @@ async fn o_delegated_anchor_repost_is_skipped() {
             None,
             AnchorRepostOutcome::RefusedPreserveRow,
             false,
+        ),
+        (
+            "unlisted_legacy_destination",
+            9_435_160,
+            9_435_161,
+            Some(RuntimeHandoffKind::LegacyTmuxWrapper),
+            AnchorRepostOutcome::Relayed(RecoveryRelayOutcome::Delivered),
+            true,
         ),
     ];
     for (name, destination, listed, kind, expected, reposts) in cases {
@@ -144,18 +152,35 @@ async fn o_delegated_anchor_repost_is_skipped() {
         let outcome =
             try_recover_anchor_repost(&recorder.http, &shared, &ProviderKind::Codex, &state, BODY)
                 .await;
-        assert_eq!(outcome, expected, "{name}");
-        let posted = recorder
-            .contents()
+        let calls = recorder.calls();
+        let probe_route = format!("/channels/{destination}/messages/{}", destination + 9);
+        assert!(
+            calls.iter().any(|call| {
+                call.route.starts_with("GET ") && call.route.ends_with(&probe_route)
+            }),
+            "{name}: the probe must use the recorded destination"
+        );
+        let body_posts = calls
             .iter()
-            .any(|content| content.contains(BODY));
-        assert_eq!(posted, reposts, "{name}");
+            .filter(|call| {
+                call.route.starts_with("POST ")
+                    && call
+                        .content
+                        .as_ref()
+                        .is_some_and(|content| content.contains(BODY))
+            })
+            .count();
         let row = inflight::load_inflight_state_read_only(&ProviderKind::Codex, destination)
             .expect("the committed row stays for the caller's disposition");
         assert_eq!(
-            row.anchor_repost_attempts,
-            u32::from(reposts),
-            "{name}: only a Legacy repost spends an attempt"
+            (
+                outcome,
+                body_posts,
+                row.anchor_repost_attempts,
+                row.anchor_reposted
+            ),
+            (expected, usize::from(reposts), u32::from(reposts), reposts),
+            "{name}: (outcome, body POSTs, attempts, repost marker)"
         );
     }
     observation::flushed().await;
@@ -165,16 +190,15 @@ async fn o_delegated_anchor_repost_is_skipped() {
         .map(|line| serde_json::from_str(line).unwrap())
         .filter(|row: &serde_json::Value| row["kind"] == "target")
         .collect();
-    assert_eq!(recorded.len(), 2, "only the unlisted destination reposts");
+    assert_eq!(recorded.len(), 2, "only the legacy destination reposts");
     for event in recorded {
-        assert_eq!(event["channel"], 9_435_120u64);
+        assert_eq!(event["channel"], 9_435_160u64);
         assert_eq!(event["census"]["site"], "W35");
         assert_eq!(event["census"]["output_class"], "RecoveredLegacyBody");
     }
 }
 
-/// A repost refused before its send (its attempt was not recorded) leaves a pending adoption; the
-/// repost that posts ends it first and shows the answer once.
+/// Skipping a committed TUI anchor leaves the pending adoption available to its normal owner.
 #[tokio::test(flavor = "current_thread")]
 async fn only_an_anchor_repost_that_posts_ends_a_pending_adoption() {
     use crate::services::tui_o::channel_policy::{Adoption, BodyCheck};
@@ -182,45 +206,22 @@ async fn only_an_anchor_repost_that_posts_ends_a_pending_adoption() {
         return;
     }
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let codex = Some(RuntimeHandoffKind::CodexTui);
-    for (destination, refused) in [(9_435_140u64, true), (9_435_150, false)] {
-        let state = committed_row(destination, destination + 1, codex);
-        if refused {
-            assert!(inflight::delete_inflight_state_file(
-                &ProviderKind::Codex,
-                destination
-            ));
-        }
-        let _pending = crate::services::tui_o::cutover::test_override::force_candidates(&[(
-            destination,
-            RuntimeHandoffKind::CodexTui,
-        )]);
-        let check = BodyCheck::watch(destination, BODY);
-        let recorder = start_watching(destination, check.clone(), true).await;
-        let outcome =
-            try_recover_anchor_repost(&recorder.http, &shared, &ProviderKind::Codex, &state, BODY)
-                .await;
-        let shown = recorder.contents();
-        let posts = shown
-            .iter()
-            .filter(|content| content.contains(BODY))
-            .count();
-        check.assert_settled();
-        if refused {
-            assert_eq!(outcome, AnchorRepostOutcome::RefusedPreserveRow);
-            assert_eq!(
-                (posts, check.adoption()),
-                (0, Adoption::Pending),
-                "{shown:?}"
-            );
-        } else {
-            let delivered = AnchorRepostOutcome::Relayed(RecoveryRelayOutcome::Delivered);
-            assert_eq!(outcome, delivered);
-            assert_eq!(
-                (posts, check.adoption()),
-                (1, Adoption::Released),
-                "{shown:?}"
-            );
-        }
-    }
+    let destination = 9_435_150;
+    let kind = RuntimeHandoffKind::CodexTui;
+    let state = committed_row(destination, destination + 1, Some(kind));
+    let _pending =
+        crate::services::tui_o::cutover::test_override::force_candidates(&[(destination, kind)]);
+    let check = BodyCheck::watch(destination, BODY);
+    let recorder = start_watching(destination, check.clone(), true).await;
+    let outcome =
+        try_recover_anchor_repost(&recorder.http, &shared, &ProviderKind::Codex, &state, BODY)
+            .await;
+    let shown = recorder.contents();
+    check.assert_settled();
+    assert_eq!(outcome, AnchorRepostOutcome::NotReposted);
+    assert_eq!(check.adoption(), Adoption::Pending, "{shown:?}");
+    assert!(
+        !shown.iter().any(|content| content.contains(BODY)),
+        "{shown:?}"
+    );
 }

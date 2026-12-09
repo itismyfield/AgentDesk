@@ -222,6 +222,7 @@ async fn catch_up_live_entry(reserved: bool) {
     assert_eq!(
         crate::services::discord::resolve_runtime_channel_binding_status(
             &transport.ctx.http,
+            &ProviderKind::Claude,
             channel,
         )
         .await,

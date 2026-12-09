@@ -3,6 +3,7 @@ use std::path::Path;
 use std::path::PathBuf;
 #[cfg(test)]
 use std::process::Command;
+#[cfg(test)]
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
@@ -12,10 +13,12 @@ use super::actor::{self, Event};
 use super::actor::{Deadlines, Handle, TurnRequest};
 #[cfg(test)]
 use super::rpc::Inbound;
+#[cfg(test)]
 use super::*;
 use crate::services::process::ProcessGroupProbe;
 #[cfg(test)]
 use crate::services::process::{ProcessIdentity, process_group_probe};
+#[cfg(test)]
 use crate::services::provider::CancelToken;
 #[cfg(test)]
 use crate::services::stream_json_cli::codec::{AgyCodec, StreamJsonCodec};
@@ -23,59 +26,245 @@ use crate::test_support::wait::WAIT_CAP;
 #[cfg(test)]
 use crate::test_support::wait::{join_within, recv_within};
 
-/// Scripted ACP agent: answers the handshake, then behaves per mode.
-const AGENT: &str = r#"mode=$1; log=$2; echo $$ > "$log.pid"; held=; sid=sess-1
-[ "$mode" = uuid ] && sid=7c9e6679-7425-40de-944b-e07fc1f90ae7
-send() { printf '%s\n' "$1"; }
-chunk() { send "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$sid\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}}}"; }
-stop() { send "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":{\"stopReason\":\"$2\"}}"; }
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$log"
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  case "$line" in
-  *'"method":"initialize"'*) [ "$mode" = auth ] && { send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"see https://login\"}}"; continue; }
-    v=1; [ "$mode" = v2 ] && v=2; cap='{}'
-    [ "$mode" = append ] && cap='{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}'
-    send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":$v,\"agentCapabilities\":$cap}}" ;;
-  *'"method":"session/new"'*) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"$sid\"}}" ;;
-  *'"method":"session/prompt"'*) case "$mode" in
-    eof) exit 0 ;;
-    hang|cancel) held=$id ;;
-    deaf) exec sleep 1000 ;;
-    group|gcancel) sleep 1000 & echo $! > "$log.grandchild"; held=$id ;;
-    perm) held=$id; send '{"jsonrpc":"2.0","id":"p","method":"session/request_permission","params":{"options":[{"optionId":"always","kind":"allow_always"},{"optionId":"once","kind":"allow_once"}]}}' ;;
-    empty) stop $id end_turn ;;
-    long) i=0; while [ $i -lt 30 ]; do chunk "line $i of a long answer\\n"; i=$((i+1)); done; stop $id end_turn ;;
-    *) chunk hello; stop $id end_turn ;;
-    esac ;;
-  *'"outcome"'*) chunk hello; stop $held end_turn ;;
-  *'"method":"session/cancel"'*) case "$mode" in cancel|gcancel) stop $held cancelled ;; esac ;;
-  esac
-done
-"#;
-
 #[cfg(test)]
 const QUICK: Deadlines = Deadlines {
     inactivity: Duration::from_secs(2),
     cancel: Duration::from_millis(300),
 };
 
-pub fn fake_launch(dir: &Path, mode: &str) -> Launch {
-    let script = dir.join("agent.sh");
-    std::fs::write(&script, AGENT).unwrap();
-    let log = dir.join(format!("{mode}.log"));
-    Launch {
-        program: "/bin/sh".into(),
-        resolution: None,
-        args: vec![
-            script.display().to_string(),
-            mode.into(),
-            log.display().to_string(),
-        ],
-        cwd: dir.into(),
-        env: Vec::new(),
-        unset_env: Vec::new(),
+pub use super::fake_agent::{acp_turn, fake_launch};
+
+#[test]
+fn acp_model_selection_precedes_prompt() {
+    use super::fake_agent::acp_turn_with_model;
+    use crate::test_support::wait::{WAIT_CAP, join_within};
+    use serde_json::{Value, json};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let model = "gemini-3.8-flash-high";
+    let destination = rand::random();
+    let turn = acp_turn_with_model(destination, dir, "model", None, Some(model));
+    // The permission round trip drains requests written before the model response.
+    let ready = dir.join("model.log.ready");
+    assert!(eventually(WAIT_CAP, || {
+        ready.exists() || log(dir, "model").contains("session/prompt")
+    }));
+    let before = log(dir, "model");
+    assert_eq!(before.matches("session/prompt").count(), 0, "{before}");
+    assert!(ready.exists(), "{before}");
+    let selection = before
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|line| line["method"] == "session/set_config_option")
+        .unwrap();
+    assert_eq!(
+        selection["params"],
+        json!({"sessionId":"sess-1","configId":"model","value":model})
+    );
+
+    std::fs::write(dir.join("model.log.approve"), []).unwrap();
+    let (result, messages) = join_within(turn, WAIT_CAP);
+    assert_eq!(result, Ok(()), "{messages:?}");
+    let after = log(dir, "model");
+    assert_eq!(after.matches("session/prompt").count(), 1, "{after}");
+    assert!(
+        after
+            .split_once("model-approved")
+            .unwrap()
+            .1
+            .contains("session/prompt")
+    );
+    actor_for(destination).send(actor::Event::Shutdown);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let destination = rand::random();
+    let turn = acp_turn_with_model(
+        destination,
+        tmp.path(),
+        "model",
+        None,
+        Some("missing-model"),
+    );
+    let (result, messages) = join_within(turn, WAIT_CAP);
+    assert!(
+        result
+            .unwrap_err()
+            .contains("model 'missing-model' is unavailable")
+    );
+    assert!(messages.is_empty(), "{messages:?}");
+    let transcript = log(tmp.path(), "model");
+    assert!(transcript.contains("session/new"), "{transcript}");
+    assert_eq!(
+        transcript.matches("session/prompt").count(),
+        0,
+        "{transcript}"
+    );
+    actor_for(destination).send(actor::Event::Shutdown);
+}
+
+#[test]
+fn a_model_reply_that_did_not_apply_the_model_sends_no_prompt() {
+    use super::fake_agent::acp_turn_with_model;
+
+    // `model_lite` reports `flash` for a `flash-lite` write: a listed family is no prefix match.
+    let cases = [
+        ("model_keep", "gemini-3.8-flash"),
+        ("model_empty", "gemini-3.8-flash"),
+        ("model_lite", "gemini-3.8-flash-lite"),
+    ];
+    for (mode, model) in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let destination = rand::random();
+        let turn = acp_turn_with_model(destination, tmp.path(), mode, None, Some(model));
+        let (result, messages) = join_within(turn, WAIT_CAP);
+        let error = result.unwrap_err();
+        assert!(error.contains("did not apply"), "{mode}: {error}");
+        assert!(messages.is_empty(), "{mode}: {messages:?}");
+        let transcript = log(tmp.path(), mode);
+        assert!(
+            transcript.contains("session/set_config_option"),
+            "{mode}: {transcript}"
+        );
+        assert!(
+            !transcript.contains("session/prompt"),
+            "{mode}: {transcript}"
+        );
+        actor_for(destination).send(actor::Event::Shutdown);
     }
+}
+
+#[test]
+fn a_refused_model_keeps_the_resident_session_for_the_next_turn() {
+    use super::fake_agent::acp_turn_with_model;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let destination = rand::random();
+    let first = acp_turn_with_model(destination, dir, "model", None, None);
+    assert_eq!(join_within(first, WAIT_CAP).0, Ok(()));
+    let pid = pid_file(dir, "model.log.pid");
+
+    let refused = acp_turn_with_model(destination, dir, "model", None, Some("missing-model"));
+    let error = join_within(refused, WAIT_CAP).0.unwrap_err();
+    assert!(error.contains("'missing-model' is unavailable"), "{error}");
+
+    std::fs::write(dir.join("model.log.approve"), []).unwrap();
+    let next = acp_turn_with_model(destination, dir, "model", None, Some("gemini-3.8-flash"));
+    let (result, messages) = join_within(next, WAIT_CAP);
+    assert_eq!(result, Ok(()), "{messages:?}");
+    let transcript = log(dir, "model");
+    assert_eq!(
+        transcript.matches("\"method\":\"initialize\"").count(),
+        1,
+        "{transcript}"
+    );
+    assert_eq!(transcript.matches("session/new").count(), 1, "{transcript}");
+    assert_eq!(
+        transcript.matches("session/prompt").count(),
+        2,
+        "{transcript}"
+    );
+    assert!(alive(pid));
+    actor_for(destination).send(actor::Event::Shutdown);
+}
+
+#[test]
+fn a_broken_model_reply_leaves_no_cached_model_for_the_next_turn() {
+    use super::fake_agent::acp_turn_with_model;
+
+    for (mode, error) in [
+        ("model_empty", "did not apply"),
+        ("model_missing", "no configOptions"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let destination = rand::random();
+        let broken = acp_turn_with_model(destination, dir, mode, None, Some("gemini-3.8-pro"));
+        let refused = join_within(broken, WAIT_CAP).0.unwrap_err();
+        assert!(refused.contains(error), "{mode}: {refused}");
+
+        std::fs::write(dir.join(format!("{mode}.log.approve")), []).unwrap();
+        let next = acp_turn_with_model(destination, dir, mode, None, Some("gemini-3.8-flash"));
+        let (result, messages) = join_within(next, WAIT_CAP);
+        assert_eq!(result, Ok(()), "{mode}: {messages:?}");
+        // After the broken reply the prompt waits for a fresh session or a new write.
+        let transcript = log(dir, mode);
+        let (_, after) = transcript.split_once("session/set_config_option").unwrap();
+        let (before_prompt, _) = after.split_once("session/prompt").unwrap();
+        assert!(
+            before_prompt.contains("session/new"),
+            "{mode}: {transcript}"
+        );
+        assert_eq!(
+            transcript.matches("session/prompt").count(),
+            1,
+            "{mode}: {transcript}"
+        );
+        actor_for(destination).send(actor::Event::Shutdown);
+    }
+}
+
+#[test]
+fn an_earlier_childs_model_reply_never_answers_the_next_childs_write() {
+    use super::actor::TurnEvent;
+    use super::rpc::RpcError;
+
+    let handle = actor::spawn(None, QUICK);
+    let start = |turn: u64, dir: &Path| {
+        let (events, rx) = channel();
+        let request = TurnRequest {
+            turn,
+            launch: fake_launch(dir, "model"),
+            text: "hi".into(),
+            model: Some("gemini-3.8-flash".into()),
+            system: None,
+            uuid_session: false,
+            events,
+        };
+        assert!(handle.send(Event::Turn(Box::new(request))));
+        rx
+    };
+    let finished = |rx: &std::sync::mpsc::Receiver<TurnEvent>| loop {
+        match recv_within(rx, WAIT_CAP) {
+            TurnEvent::Finished(result) => return result,
+            _ => continue,
+        }
+    };
+
+    // The first child's write (id 3: initialize, session/new, set_config_option) is cancelled.
+    let first = tempfile::tempdir().unwrap();
+    let rx = start(1, first.path());
+    let ready = first.path().join("model.log.ready");
+    assert!(eventually(WAIT_CAP, || ready.exists()));
+    assert!(handle.send(Event::Cancel { turn: 1 }));
+    assert_eq!(finished(&rx), Err(actor::Failure::Cancelled));
+
+    // The next child numbers its write 3 too; the first child's late error must not end it.
+    let second = tempfile::tempdir().unwrap();
+    let rx = start(2, second.path());
+    let ready = second.path().join("model.log.ready");
+    assert!(eventually(WAIT_CAP, || ready.exists()));
+    let stale = Event::Line {
+        incarnation: 1,
+        inbound: Inbound::Response {
+            id: 3,
+            outcome: Err(RpcError {
+                code: -32000,
+                message: "stale".into(),
+            }),
+        },
+    };
+    assert!(handle.send(stale));
+    std::fs::write(second.path().join("model.log.approve"), []).unwrap();
+    assert_eq!(finished(&rx), Ok(super::wire::StopReason::EndTurn));
+    let transcript = log(second.path(), "model");
+    assert_eq!(
+        transcript.matches("session/prompt").count(),
+        1,
+        "{transcript}"
+    );
+    assert!(handle.send(Event::Shutdown));
 }
 
 pub fn log(dir: &Path, mode: &str) -> String {
@@ -108,48 +297,6 @@ pub fn alive(pid: u32) -> bool {
     crate::services::process::unix_process_presence(pid) == ProcessGroupProbe::Live
 }
 
-/// A turn on `destination`'s production actor, run as `run_turn` runs it, cancelled by `cancel`.
-pub fn acp_turn(
-    destination: u64,
-    dir: &Path,
-    mode: &str,
-    cancel: std::sync::Arc<CancelToken>,
-) -> std::thread::JoinHandle<(Result<(), String>, Vec<String>)> {
-    use crate::services::provider_auth_profile::ProviderAuthOverlay;
-    let request = ProviderTurnRequest {
-        provider: crate::services::provider::ProviderKind::Antigravity,
-        prompt: "hi".into(),
-        system_prompt: None,
-        tool_policy: Default::default(),
-        model: None,
-        working_directory: dir.into(),
-        session: None,
-        timeout: Duration::ZERO,
-        cancel: Some(cancel),
-        auth_overlay: ProviderAuthOverlay::default_for(
-            crate::services::provider::ProviderKind::Antigravity,
-        ),
-    };
-    let launch = Some(fake_launch(dir, mode));
-    std::thread::spawn(move || {
-        let (sender, rx) = channel();
-        let turn = AcpTurn {
-            destination,
-            request,
-            shared_session: None,
-            launch,
-            spool: None,
-        };
-        let result = run_turn(turn, sender);
-        (
-            result,
-            rx.try_iter()
-                .map(|message| format!("{message:?}"))
-                .collect(),
-        )
-    })
-}
-
 #[cfg(test)]
 fn run(
     handle: &Handle,
@@ -164,6 +311,7 @@ fn run(
         turn: rand::random(),
         launch,
         text: "hi".into(),
+        model: None,
         system: system.map(str::to_owned),
         uuid_session: false,
         events,
@@ -382,6 +530,7 @@ fn the_agy_recording_holds_an_acp_turn_and_refuses_a_non_uuid_session() {
             turn: 1,
             launch,
             text: "hi".into(),
+            model: None,
             system: None,
             uuid_session: true,
             events,
@@ -485,6 +634,7 @@ fn hard_stop_kills_only_that_destination_child_and_its_descendants() {
                 turn: i as u64 + 1,
                 launch,
                 text: "hi".into(),
+                model: None,
                 system: None,
                 uuid_session: false,
                 events,

@@ -9,7 +9,7 @@ use crate::cli::dcserver;
 #[cfg(target_os = "macos")]
 use serde_json::{Value, json};
 #[cfg(target_os = "macos")]
-use std::{collections::BTreeSet, path::PathBuf};
+use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
 pub(super) const FD_HEADROOM_WARN_PERCENT: u64 = 80;
@@ -101,35 +101,6 @@ fn launchagent_plist_nofile_limit(label: &str) -> Option<u64> {
         .trim()
         .parse::<u64>()
         .ok()
-}
-
-#[cfg(not(target_os = "macos"))]
-#[allow(dead_code, reason = "Retained for cross-platform lint path resolution")]
-pub(super) fn tmux_server_pids() -> Vec<u32> {
-    Vec::new()
-}
-
-#[cfg(target_os = "macos")]
-fn tmux_server_pids() -> Vec<u32> {
-    let owner_marker = crate::services::tmux_common::current_tmux_owner_marker();
-    let sessions = match crate::services::platform::tmux::list_sessions_with_server_pid() {
-        Ok(sessions) => sessions,
-        Err(_) => return Vec::new(),
-    };
-    let mut pids = BTreeSet::new();
-    for session in sessions {
-        if session.server_pid == 0 || !session.session_name.starts_with("AgentDesk-") {
-            continue;
-        }
-        let owner_path = crate::services::tmux_common::tmux_owner_path(&session.session_name);
-        let belongs_to_current_runtime = std::fs::read_to_string(owner_path)
-            .map(|value| value.trim() == owner_marker)
-            .unwrap_or(false);
-        if belongs_to_current_runtime {
-            pids.insert(session.server_pid);
-        }
-    }
-    pids.into_iter().collect()
 }
 
 #[cfg(target_os = "macos")]
@@ -270,8 +241,6 @@ pub(super) fn check_file_descriptor_headroom() -> Check {
         launchd_soft_limit
     };
     // dcserver itself is the launchd job and inherits the per-job plist limit.
-    // tmux server PIDs are scoped to current-runtime AgentDesk sessions, not
-    // all user tmux daemons, so they can use the same resolved limit/source.
     let resolved_limit_source = if launchd_job_loaded && plist_nofile_limit.is_some() {
         "launchd_plist"
     } else {
@@ -290,18 +259,6 @@ pub(super) fn check_file_descriptor_headroom() -> Check {
             });
         }
     }
-    for pid in tmux_server_pids() {
-        if let Some(open_files) = open_file_count_for_pid(pid) {
-            samples.push(FdUsageSample {
-                process: "tmux",
-                pid,
-                open_files,
-                soft_limit: dcserver_soft_limit,
-                limit_source: resolved_limit_source,
-            });
-        }
-    }
-
     let evidence = file_descriptor_evidence(
         launchd_limit,
         launchd_job_loaded,
@@ -315,7 +272,7 @@ pub(super) fn check_file_descriptor_headroom() -> Check {
             CheckGroup::Core,
             "File Descriptor Headroom",
             "launchctl maxfiles limit unavailable",
-            "macOS launchd 한도를 읽을 수 없어 tmux/dcserver FD 사용량을 한도와 비교하지 못했습니다.",
+            "macOS launchd 한도를 읽을 수 없어 dcserver FD 사용량을 한도와 비교하지 못했습니다.",
         )
         .with_expected_actual("launchctl limit maxfiles readable", "unavailable")
         .with_evidence(evidence)
@@ -337,7 +294,7 @@ pub(super) fn check_file_descriptor_headroom() -> Check {
             CheckGroup::Core,
             "File Descriptor Headroom",
             detail,
-            "If the file descriptor count is close to the soft limit, mkfifo/spawn may fail with EMFILE (os error 24). Increase SoftResourceLimits:NumberOfFiles in the launchd plist and restart dcserver/tmux.",
+            "If the file descriptor count is close to the soft limit, dcserver may fail to open files or spawn processes with EMFILE (os error 24). Increase SoftResourceLimits:NumberOfFiles in the launchd plist and restart dcserver.",
         )
         .with_expected_actual(
             format!(
@@ -355,13 +312,13 @@ pub(super) fn check_file_descriptor_headroom() -> Check {
                 "/usr/libexec/PlistBuddy -c 'Print :SoftResourceLimits:NumberOfFiles' ~/Library/LaunchAgents/{label}.plist"
             ),
             "launchctl limit maxfiles".to_string(),
-            "reload launchd service or restart the AgentDesk/tmux sessions after raising the limit".to_string(),
+            "reload the launchd service after raising the limit".to_string(),
         ]);
     }
 
     let detail = if samples.is_empty() {
         format!(
-            "launchctl maxfiles soft={}, no dcserver/tmux process samples",
+            "launchctl maxfiles soft={}, no dcserver process samples",
             fd_limit_display(launchd_soft_limit)
         )
     } else {

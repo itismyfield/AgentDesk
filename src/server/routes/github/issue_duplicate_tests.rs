@@ -151,7 +151,11 @@ impl FixtureServer {
     }
 
     fn gate(&self, config: DecisionGateConfig, key: bool) -> DecisionGate {
-        DecisionGate::for_test(config, key.then_some(SENTINEL), self.endpoint.clone())
+        DecisionGate::for_test(
+            config,
+            [key.then_some(SENTINEL), None],
+            self.endpoint.clone(),
+        )
     }
 }
 
@@ -394,7 +398,7 @@ async fn dry_run_override_off_and_failures_keep_creation_and_lookup_contracts() 
 async fn candidate_fetch_whole_budget_expires_at_two_seconds_without_decision() {
     let gate = DecisionGate::for_test(
         DecisionGateConfig::default(),
-        Some(SENTINEL),
+        [Some(SENTINEL), None],
         "http://127.0.0.1:1/v1beta/decisions".into(),
     );
     let start = tokio::time::Instant::now();
