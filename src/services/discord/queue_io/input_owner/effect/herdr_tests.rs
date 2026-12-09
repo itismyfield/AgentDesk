@@ -125,6 +125,8 @@ fn attempt_case(
         crate::services::claude::herdr_turn::gate(&bound(&rig, channel, &logical, &execution))
             .unwrap();
     rig.answer("pane.read", screen);
+    // A complete snapshot shows the bound pane, so a failed read is the screen's alone.
+    rig.show_panes(&[PANE]);
     let dir = tempfile::tempdir().unwrap();
     let transcript = dir.path().join("busy.jsonl");
     std::fs::write(&transcript, BUSY).unwrap();

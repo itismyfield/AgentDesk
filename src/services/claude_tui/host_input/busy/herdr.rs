@@ -54,8 +54,15 @@ impl Adapter {
         if let Err(reason) = owner_input::bind_writer(writer) {
             return Err(BusyReport::refused(reason));
         }
-        // A failed read is no veto: the transcript decides readiness and the receipt the result.
+        // A failed read is no veto on a pane a complete snapshot still shows: the transcript
+        // decides readiness and the receipt the result. A pane not shown is unavailable.
         let capture = self.target.capture_ansi(-80);
+        if capture.is_none() && !self.target.present() {
+            return Err(BusyReport::not_sent(
+                Veto::PaneUnavailable,
+                self.observation.as_ref().map(BusyObservation::probe),
+            ));
+        }
         if capture.as_deref().is_some_and(busy_inject::modal) {
             // The watch wakes only once the modal is gone, as the retry re-reads it.
             let mut ready = self.observation.as_ref().map(BusyObservation::probe);
