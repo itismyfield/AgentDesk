@@ -29,7 +29,8 @@ pub(super) async fn check_rowless_claude_idle_repair() {
         None,
         0,
     );
-    inflight::save_inflight_state(&thread_row).expect("save the thread execution's inflight row");
+    inflight::save_inflight_state_create_new(&thread_row)
+        .expect("save the thread execution's inflight row");
     let thread_row = inflight::load_inflight_state(&provider, thread.get()).unwrap();
     assert!(
         inflight::load_inflight_state_read_only_result(&provider, channel.get())
