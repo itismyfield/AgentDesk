@@ -632,7 +632,8 @@ pub(super) fn can_hold(provider: &str, channel: u64) -> bool {
         .execution(channel)
         .and_then(|view| view.permit.ok())
     else {
-        return false;
+        // Only an absent execution view, never a failed one, lets a prelaunch root take custody.
+        return snapshot.execution(channel).is_none() && intake_route::prelaunch_reserved(channel);
     };
     permit.identity.provider() == provider
         && permit.identity.raw_channel_id() == channel.to_string()
