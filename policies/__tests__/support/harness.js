@@ -173,7 +173,6 @@ function createAgentdeskMock(options) {
     httpPosts: [],
     idleCleanupChecks: [],
     httpGets: [],
-    deadlockAlerts: [],
     escalations: [],
     manualInterventions: [],
     stageMoves: [],
@@ -637,10 +636,6 @@ function loadPolicy(relativePath, options) {
         return new Date().toISOString();
       },
       LOOP_GUARD_TTL_SEC: 3600,
-      notifyDeadlockManager(message, sourceName) {
-        state.deadlockAlerts.push({ message, source: sourceName || null });
-        return true;
-      },
       notifyHumanAlert() {
         return true;
       },

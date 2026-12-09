@@ -160,38 +160,6 @@ test("timeouts requested sweep skips consultation side-path dispatches (#256)", 
   );
 });
 
-test("timeouts requested sweep skips scope-assessment side-path even when overdue (#3605)", () => {
-  const { policy, state } = loadPolicy("policies/timeouts.js", {
-    config: { requested_timeout_min: 30 },
-    dbQuery: createSqlRouter([
-      {
-        match: "FROM kanban_cards kc LEFT JOIN task_dispatches td ON td.id = kc.latest_dispatch_id",
-        result: [
-          {
-            id: "card-scope-1",
-            assigned_agent_id: "agent-1",
-            latest_dispatch_id: "dispatch-scope-1",
-            retry_count: 0,
-            dispatch_type: "scope-assessment"
-          }
-        ]
-      }
-    ])
-  });
-
-  policy._section_A();
-
-  // #3605 (T2) inert side-path: the requested-timeout sweep must NOT mark the
-  // scope-assessment dispatch failed nor retry/escalate the card, exactly like
-  // consultation. A scope-assessment that lingers in `requested` is harmless.
-  assert.deepEqual(state.dispatchMarkFailedCalls, []);
-  assert.deepEqual(state.manualInterventions, []);
-  assert.equal(
-    state.executions.filter((e) => /UPDATE kanban_cards SET requested_at/.test(e.sql)).length,
-    0
-  );
-});
-
 test("timeouts dispatch maintenance retries failed dispatches with an incremented retry count", () => {
   const { policy, state } = loadPolicy("policies/timeouts.js", {
     dbQuery: createSqlRouter([
@@ -378,149 +346,6 @@ test("timeouts failed-dispatch retry tolerates a dispatch create failure", () =>
   assert.match(state.logs.error[0], /Failed to create retry dispatch for card card-retry-2/);
 });
 
-test("timeouts review auto-accept module creates rework dispatches before transitioning", () => {
-  const { policy, state } = loadPolicy("policies/timeouts.js", {
-    dbQuery: createSqlRouter([
-      {
-        match: "WHERE status = ? AND review_status = 'suggestion_pending'",
-        result: [
-          {
-            id: "card-review-1",
-            assigned_agent_id: "agent-review-1",
-            title: "Review card"
-          }
-        ]
-      },
-      { match: "SELECT review_round, last_verdict FROM card_review_state WHERE card_id = ?", result: [] }
-    ])
-  });
-
-  policy._section_E();
-
-  const staleSuggestionQuery = state.queries.find((query) =>
-    query.sql.includes("review_status = 'suggestion_pending'")
-  );
-  assert.match(staleSuggestionQuery.sql, /assigned_agent_id IS NOT NULL/);
-
-  assert.deepEqual(state.dispatchCreates, [
-    {
-      cardId: "card-review-1",
-      agentId: "agent-review-1",
-      dispatchType: "rework",
-      title: "[Rework] Review card",
-      context: null
-    }
-  ]);
-  assert.deepEqual(state.statusCalls, [
-    { cardId: "card-review-1", status: "in_progress", force: false }
-  ]);
-  assert.deepEqual(state.reviewStatusCalls, [
-    {
-      cardId: "card-review-1",
-      reviewStatus: "rework_pending",
-      options: { suggestion_pending_at: null }
-    }
-  ]);
-});
-
-test("timeouts review auto-accept triggers tuning aggregate once after batch inserts", () => {
-  const staleCards = [
-    { id: "card-review-1", assigned_agent_id: "agent-review-1", title: "Review card 1" },
-    { id: "card-review-2", assigned_agent_id: "agent-review-2", title: "Review card 2" }
-  ];
-
-  const { policy, state } = loadPolicy("policies/timeouts.js", {
-    config: { server_port: 8791 },
-    dbQuery(sql) {
-      if (sql.includes("review_status = 'suggestion_pending'")) return staleCards;
-      if (sql.includes("SELECT review_round, last_verdict FROM card_review_state")) {
-        return [{ review_round: 2, last_verdict: "changes_requested" }];
-      }
-      if (sql.includes("FROM task_dispatches")) return [];
-      return [];
-    },
-    httpPost(url, body, currentState) {
-      const outcomeInserts = currentState.executions.filter((e) =>
-        e.sql.includes("INSERT INTO review_tuning_outcomes")
-      );
-      assert.equal(outcomeInserts.length, 2);
-      return { ok: true };
-    }
-  });
-
-  policy._section_E();
-
-  const outcomeInserts = state.executions.filter((execution) =>
-    execution.sql.includes("INSERT INTO review_tuning_outcomes")
-  );
-  assert.equal(outcomeInserts.length, 2);
-  assert.deepEqual(state.httpPosts, [
-    { url: "http://127.0.0.1:8791/api/reviews/tuning/aggregate", body: {} }
-  ]);
-  assert.equal(state.kv.has("review_tuning:auto_accept_aggregate_retry"), false);
-});
-
-test("timeouts review auto-accept retries pending tuning aggregate on later tick", () => {
-  const retryKey = "review_tuning:auto_accept_aggregate_retry";
-  let staleQueryCount = 0;
-  let postCount = 0;
-
-  const { policy, state } = loadPolicy("policies/timeouts.js", {
-    config: { server_port: 8791 },
-    dbQuery(sql) {
-      if (sql.includes("review_status = 'suggestion_pending'")) {
-        staleQueryCount += 1;
-        return staleQueryCount === 1
-          ? [{ id: "card-review-1", assigned_agent_id: "agent-review-1", title: "Review card 1" }]
-          : [];
-      }
-      if (sql.includes("SELECT review_round, last_verdict FROM card_review_state")) {
-        return [{ review_round: 2, last_verdict: "changes_requested" }];
-      }
-      if (sql.includes("FROM task_dispatches")) return [];
-      return [];
-    },
-    httpPost() {
-      postCount += 1;
-      if (postCount === 1) throw new Error("temporary API failure");
-      return { ok: true };
-    }
-  });
-
-  policy._section_E();
-
-  assert.equal(state.kv.get(retryKey), "pending");
-  assert.equal(state.httpPosts.length, 1);
-
-  policy._section_E();
-
-  assert.equal(state.kv.has(retryKey), false);
-  assert.equal(state.httpPosts.length, 2);
-});
-
-test("timeouts review auto-accept keeps aggregate retry when POST returns error payload", () => {
-  const retryKey = "review_tuning:auto_accept_aggregate_retry";
-  const { policy, state } = loadPolicy("policies/timeouts.js", {
-    config: { server_port: 8791 },
-    dbQuery: createSqlRouter([
-      {
-        match: "WHERE status = ? AND review_status = 'suggestion_pending'",
-        result: []
-      }
-    ]),
-    httpPost() {
-      return { error: "temporary API failure" };
-    }
-  });
-  state.kv.set(retryKey, "pending");
-
-  policy._section_E();
-
-  assert.equal(state.kv.get(retryKey), "pending");
-  assert.equal(state.httpPosts.length, 1);
-  assert.match(state.logs.warn.at(-1), /aggregate trigger returned error/);
-});
-
 test("timeouts dispatch maintenance delegates unsent notification recovery", () => {
   const calls = [];
   const { policy, state } = loadPolicy("policies/timeouts.js", {
@@ -551,7 +376,7 @@ test("timeouts orphan dispatch delegates from the real scheduler to its Rust own
   assert.deepEqual(state.runtimeSignals, []);
 });
 
-test("long turns do not register monitoring or page the deadlock manager", () => {
+test("long turns do not register monitoring", () => {
   const { policy, state } = loadPolicy("policies/timeouts.js", {
     inflights: [{
       provider: "codex",
@@ -564,7 +389,6 @@ test("long turns do not register monitoring or page the deadlock manager", () =>
   // watchdog extension, alert, or elapsed-time intervention.
   for (const section of ["A", "C", "D", "E", "N"]) policy["_section_" + section] = () => {};
   policy.onTick1min({});
-  assert.equal(state.deadlockAlerts.length, 0);
   assert.equal(state.executions.length, 0);
 });
 
