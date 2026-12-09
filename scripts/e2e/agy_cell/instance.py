@@ -215,7 +215,12 @@ def ensure(config, head, *, execute=_execute, pipe=_pipe):
     return instance_id
 
 
-def _started(run, previous):
+def _started(record, previous):
+    try:
+        run = read_json(record, {})
+    except json.JSONDecodeError:
+        # The instance updates the owned inode in place.
+        return False
     return (run.get("verified") is True and run.get("live_ready") is True and type(run.get("pid")) is int
             and isinstance(run.get("nonce"), str) and run["nonce"] != previous)
 
@@ -256,7 +261,7 @@ def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clo
             child.stdin.write(frame)
             child.stdin.flush()
             deadline = clock() + LIVE_WAIT_S
-            while not _started(read_json(record, {}), previous):
+            while not _started(record, previous):
                 if child.poll() is not None and up_status(output) == "DEFERRED_BUSY":
                     return {"status": "DEFERRED_BUSY", "transmissions": 0}
                 if child.poll() is not None or clock() >= deadline:

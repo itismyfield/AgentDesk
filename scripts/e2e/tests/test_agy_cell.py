@@ -696,10 +696,10 @@ class AgyRotation(CellFixture):
         record = self.root / ".adk/dev/instances/u1/runtime/instance-run.json"
         # What `up` leaves after a clean stop: verified, no longer live, the old nonce.
         write_json(record, {"verified": True, "live_ready": False, "nonce": "old", "pid": 4242})
-        child = ("import json, sys, time\nfrom scripts.e2e.continuous.store import write_json\n"
-                 "sys.stdin.readline(); mode, path = sys.argv[1], sys.argv[2]\n"
+        child = ("import json, sys, time; sys.stdin.readline(); mode, path = sys.argv[1], sys.argv[2]\n"
                  "if mode == 'busy':\n print(json.dumps({'status': 'DEFERRED_BUSY'})); sys.exit(5)\n"
-                 "write_json(path, {'verified': True, 'live_ready': True, 'nonce': 'new', 'pid': 7})\n"
+                 "with open(path, 'w') as out:\n"
+                 " json.dump({'verified': True, 'live_ready': True, 'nonce': 'new', 'pid': 7}, out)\n"
                  "time.sleep(30)")
         config = instance.load_config(self.config)
         for mode, expected in (("busy", {"status": "DEFERRED_BUSY", "transmissions": 0}), ("live", {"status": "PASS"})):
@@ -707,7 +707,7 @@ class AgyRotation(CellFixture):
             with self.subTest(mode=mode), mock.patch.object(Path, "home", return_value=self.root):
                 result = instance.live_run(config, "u1", HEAD, scenario_run, sleep=lambda _s: threading.Event().wait(0.05),
                                            popen=lambda _argv, **kw: subprocess.Popen(
-                                               [sys.executable, "-c", child, mode, str(record)], cwd=REPO, **kw))
+                                               [sys.executable, "-c", child, mode, str(record)], **kw))
                 self.assertEqual(result, expected)
                 self.assertEqual(scenario_run.call_count, mode == "live")
 
