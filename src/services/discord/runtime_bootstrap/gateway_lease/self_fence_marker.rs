@@ -1,4 +1,4 @@
-//! #8725: durable `restart_pending` marker published by a gateway self-fence,
+//! Durable `restart_pending` marker published by a gateway self-fence,
 //! plus the success log that proves which self-fence path published it.
 
 use super::super::gateway_lease_recovery::{restart_file_nonce, try_create_restart_marker};
@@ -7,7 +7,7 @@ use crate::services::provider::ProviderKind;
 /// Why the gateway is self-fencing; carried only into the publish log.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::services::discord::runtime_bootstrap) enum SelfFenceReason {
-    /// #4351: the preferred gateway node is waiting and we hand the lease back.
+    /// The preferred gateway node is waiting and we hand the lease back.
     PreferredYield,
     /// Re-acquire found the singleton lease held by another instance.
     LeaseHeld,

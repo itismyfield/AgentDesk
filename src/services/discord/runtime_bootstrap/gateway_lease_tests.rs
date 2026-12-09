@@ -199,7 +199,7 @@ async fn gateway_observability_snapshot_timeout_preserves_held_and_budget_pg() {
 
 #[test]
 fn gateway_self_fence_publishes_process_restart_marker() {
-    // #8725: a fresh marker logs exactly one success line; a second attempt does not.
+    // A fresh marker logs exactly one success line; a second attempt does not.
     let (_capture, reader) = observability_capture();
     let root = tempfile::tempdir().expect("restart marker root");
     let nonce = "gateway-self-fence-test";
