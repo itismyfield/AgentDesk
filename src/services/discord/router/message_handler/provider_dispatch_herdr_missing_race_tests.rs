@@ -130,9 +130,7 @@ fn capture_race(active: bool, unknown: bool, successor: bool) {
                 held_watch::Verdict::End
             } else {
                 held_watch::Verdict::Wake
-            },
-            "watch read: {:?}",
-            look.read
+            }
         );
         if active || unknown || successor {
             let state = intake
@@ -176,24 +174,8 @@ fn capture_race(active: bool, unknown: bool, successor: bool) {
                     tokio::task::yield_now().await;
                 }
             })
-            .await;
-            let state = match state {
-                Ok(state) => state,
-                Err(error) => {
-                    let snapshot = intake
-                        .mailbox
-                        .v2_request(|slot| slot.as_ref().unwrap().json())
-                        .await
-                        .unwrap();
-                    let requests = fx.rig.requests();
-                    let recent_methods: Vec<_> = requests.iter().rev().take(20)
-                        .filter_map(|request| request["method"].as_str()).collect();
-                    panic!("missing pane did not settle: {error}; snapshot={snapshot}; passes={:?}; results={:?}; writer={}; recent Herdr requests={recent_methods:?}",
-                        dispatch::OwnerTurn::probes(CHANNEL),
-                        dispatch::OwnerTurn::drive_results(CHANNEL),
-                        intake.writer_state());
-                }
-            };
+            .await
+            .unwrap();
             assert_eq!(state["retained_inputs"], json!([]));
             assert_eq!(
                 sqlx::query_scalar::<_, String>(

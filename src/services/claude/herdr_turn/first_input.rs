@@ -404,13 +404,12 @@ fn write(
                         proof.is_some()
                     };
                     let capture = ready.then(|| pane.capture_ansi(-80)).flatten();
-                    let restart = proof.is_some_and(|proof| proof.restart());
+                    let evidence = proof
+                        .as_ref()
+                        .map(|proof| (watched_session.as_str(), watched_path.as_path(), proof));
                     if ready
                         && capture.as_deref().and_then(composer::input_block).is_none()
-                        && (restart
-                            || capture
-                                .as_deref()
-                                .is_some_and(crate::services::claude_tui::readiness::empty_draft))
+                        && composer::capture_allows(capture.as_deref(), evidence)
                     {
                         Screen::Ready
                     } else {

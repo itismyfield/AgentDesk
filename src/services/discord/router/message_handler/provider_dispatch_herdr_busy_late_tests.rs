@@ -483,11 +483,22 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
                 {"type":"tool_result","tool_use_id":"task","content":"launched"}
             ]},"toolUseResult":{"status":"async_launched","isAsync":true,"agentId":"child"}}),
         ]);
-        http_start::finish_answer(&started.path, session, 1);
-        append(&started.path, &[json!({"type":"progress","sessionId":session,"isSidechain":true,
-            "agentId":"child","data":{"type":"agent_progress"}})]);
+        append(&started.path, &[
+            json!({"type":"assistant","uuid":uuid(),"sessionId":session,"apiBlockIndex":0,
+                "message":{"id":uuid(),"role":"assistant","stop_reason":"end_turn",
+                "content":[{"type":"text","text":"HTTP session answered 1"}]}}),
+            json!({"type":"system","subtype":"turn_duration","durationMs":17,"sessionId":session}),
+            json!({"type":"progress","sessionId":session,"isSidechain":true,
+                "agentId":"child","data":{"type":"agent_progress"}}),
+        ]);
         stop();
-
+        append(&started.path, &[
+            json!({"type":"api-request-route","sessionId":session}),
+            json!({"type":"permission-mode","sessionId":session}),
+        ]);
+        assert!(crate::services::claude_tui::readiness::observe_terminal_completion(
+            fx.logical(), &started.path,
+        ));
         // A completed parent transcript authorizes the queue even with no usable pane capture.
         fx.rig.answer("pane.read", json!({"type":"ok"}));
         let follower = "follow up after the held front";

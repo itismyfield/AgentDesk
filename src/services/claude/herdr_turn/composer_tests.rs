@@ -494,6 +494,39 @@ const BACKGROUND_SHELL: &str =
 // The daemon restarted under a pane launched before it; nothing after the last hard
 // terminal, no Start of this run. The pinned transcript admits one input after restart.
 #[test]
+fn a_current_terminal_authorizes_one_input_without_a_capture() {
+    use crate::services::claude_tui::readiness;
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let session = "herdr-current-terminal-no-capture";
+    let path = root.path().join("current-terminal.jsonl");
+    readiness::test_support::pre_source(session, &path);
+    std::fs::write(
+        &path,
+        concat!(
+            "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"stop_reason\":\"end_turn\",",
+            "\"content\":[{\"type\":\"text\",\"text\":\"done\"}]}}\n",
+            "{\"type\":\"system\",\"subtype\":\"turn_duration\",\"durationMs\":17}\n"
+        ),
+    )
+    .unwrap();
+    assert!(readiness::observe_terminal_completion(session, &path));
+    let mut submissions = 0;
+    READY_WAIT_FOR_TESTS.with(|wait| wait.set(Some(Duration::from_millis(300))));
+    let result = when_idle(
+        session,
+        &path,
+        || None,
+        None,
+        || {
+            submissions += 1;
+            InputRun::Applied
+        },
+    );
+    READY_WAIT_FOR_TESTS.with(|wait| wait.set(None));
+    assert_eq!((result, submissions), (InputRun::Applied, 1));
+}
+
+#[test]
 fn a_pane_that_outlived_the_restart_takes_one_input_only_on_an_idle_screen() {
     use crate::services::claude_tui::readiness;
     use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding, binding_context};

@@ -181,6 +181,24 @@ pub(super) fn input_block(pane: &str) -> Option<InputBlock> {
     .then_some(InputBlock::DraftOrModal)
 }
 
+/// A restored or completed transcript makes a missing capture safe for preparation.
+pub(super) fn capture_allows(
+    pane: Option<&str>,
+    proof: Option<(
+        &str,
+        &std::path::Path,
+        &crate::services::claude_tui::readiness::Proof,
+    )>,
+) -> bool {
+    pane.is_some_and(|pane| {
+        crate::services::claude_tui::readiness::empty_draft(pane)
+            || composer_owner(pane) == ComposerOwner::Empty
+    }) || proof.is_some_and(|(session, path, proof)| {
+        proof.restart()
+            || crate::services::claude_tui::readiness::observe_terminal_completion(session, path)
+    })
+}
+
 /// Readiness comes from the current source; the capture only protects a person's composer.
 pub(crate) fn when_idle(
     session: &str,
@@ -211,11 +229,7 @@ pub(crate) fn when_idle(
             let Some(proof) = proof else {
                 return ControlFlow::Continue(());
             };
-            if !proof.restart()
-                && !pane.as_deref().is_some_and(|pane| {
-                    readiness::empty_draft(pane) || composer_owner(pane) == ComposerOwner::Empty
-                })
-            {
+            if !capture_allows(pane.as_deref(), Some((session, path, &proof))) {
                 return ControlFlow::Continue(());
             }
             match readiness::reserve(proof) {
