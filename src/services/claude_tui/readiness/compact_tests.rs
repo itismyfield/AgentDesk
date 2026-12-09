@@ -50,8 +50,7 @@ fn compact_completion_reads_past_idle_metadata_after_its_output() {
     use crate::services::claude_tui::host_input::InputRun;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let r = Rig::new();
-    r.assistant("done");
-    r.terminal();
+    r.append(json!({"type":"system","subtype":"init"}));
     let _tmux = pane();
     let mut pending = Pending::capture(&r.session).unwrap();
     assert_eq!(poll(&mut pending, &r.session), Outcome::Submitted);
