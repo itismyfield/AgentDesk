@@ -676,7 +676,7 @@ fn committed_leaked_foreign_row_clears_then_pending_start_claims() {
         record_pinned_delivery_metadata(&source, "delivered", stale_msg);
         assert!(!demote_stale_foreign_inflight_if_current(&shared, &rec).await);
         source.turn_nonce = stale_token.turn_nonce().unwrap().to_owned();
-        record_current_pinned_delivery(&source, stale_state.current_msg_id).unwrap();
+        record_historical_pinned_delivery(&source, stale_state.current_msg_id).unwrap();
         record_pinned_delivery_metadata(&source, "delivered", stale_msg);
         persist(&rec).unwrap();
         assert!(pending_synthetic_start_present("claude", channel_id));
