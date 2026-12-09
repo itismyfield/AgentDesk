@@ -181,7 +181,7 @@ impl Snapshot {
         self.try_current_with(|_| true)
     }
 
-    pub(crate) fn foreground_matches(
+    pub fn foreground_matches(
         &self,
         path: &std::path::Path,
         nonce: Option<&str>,
@@ -202,7 +202,7 @@ impl Snapshot {
                 })
     }
 
-    pub(crate) fn same_turn(&self, other: &Self) -> bool {
+    pub fn same_turn(&self, other: &Self) -> bool {
         self.source == other.source && self.turn == other.turn
     }
 

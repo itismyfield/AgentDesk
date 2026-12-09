@@ -95,7 +95,7 @@ stateDiagram-v2
 | `LoseForeground` — 완료·배경 전환·미확인 | `src/services/claude_tui/activity/hooks.rs:95`, `src/services/claude_tui/activity/tools.rs:111`, `src/services/claude_tui/activity/mod.rs:105` |
 | `ShowProtectedInput` — 초안·모달 veto | `tmux_runtime/claude_stop_foreground.rs:47`, `tmux_runtime/claude_stop_pane.rs:54` |
 | `ReplaceExecution` — 소스·nonce·턴·generation 교체 veto | `src/services/claude_tui/activity/mod.rs:205`, `src/services/claude_tui/activity/mod.rs:219`, `tmux_runtime/claude_stop_delivery.rs:34`, `tmux_runtime/codex_stop_delivery.rs:829` |
-| `DecideEscape` — 증거 재검증과 키 전달 | `tmux_runtime/claude_stop_foreground.rs:108`, `tmux_runtime/codex_stop_delivery.rs:830`, `tmux_runtime/codex_stop_delivery.rs:848` |
+| `DecideEscape` — 증거 재검증과 키 전달 | `tmux_runtime/claude_stop_foreground.rs:112`, `tmux_runtime/codex_stop_delivery.rs:830`, `tmux_runtime/codex_stop_delivery.rs:848` |
 | `StopDecided` — 판정 종료 | `tmux_runtime/claude_stop_delivery.rs:542`, `tmux_runtime/codex_stop_delivery.rs:881` |
 
 ### 운영 진입점 전수표
@@ -103,7 +103,7 @@ stateDiagram-v2
 | 판정 위치 | 전경과 신원 확인 |
 |---|---|
 | tmux 초기 — `tmux_runtime/claude_stop_delivery.rs:379` | 현재 transcript와 전경 관측을 대조한다. 세션 stop은 요청의 채널과 파일 신원도 확인한다. Native turn identity가 있으면 다시 읽는다. `tmux_runtime/claude_stop_foreground.rs:28`, `tmux_runtime/claude_stop_delivery.rs:442` |
-| tmux 전송 직전 — `tmux_runtime/claude_stop_delivery.rs:490` | composer 잠금 아래 같은 소스·턴의 전경을 다시 읽는다. 초안·모달을 거절하고, 토큰 generation과 transcript identity 또는 세션의 open turn을 확인한 뒤 관측을 재검증한다. `tmux_runtime/claude_stop_foreground.rs:92`, `tmux_runtime/claude_stop_delivery.rs:97`, `tmux_runtime/claude_stop_delivery.rs:511`, `tmux_runtime/claude_stop_foreground.rs:108` |
+| tmux 전송 직전 — `tmux_runtime/claude_stop_delivery.rs:490` | composer 잠금 아래 같은 소스·턴의 전경을 다시 읽는다. 초안·모달을 거절하고, 토큰 generation과 transcript identity 또는 세션의 open turn을 확인한 뒤 관측을 재검증한다. `tmux_runtime/claude_stop_foreground.rs:94`, `tmux_runtime/claude_stop_delivery.rs:97`, `tmux_runtime/claude_stop_delivery.rs:511`, `tmux_runtime/claude_stop_foreground.rs:112` |
 | Herdr 운영 — `tmux_runtime/codex_stop_delivery.rs:715` | composer 잠금 아래 nonce와 transcript에 묶인 전경을 읽고 화면 veto를 적용한다. Cancel pin 뒤 transcript, 소스, 관측, holder, 취소 스위치를 확인한다. `tmux_runtime/codex_stop_delivery.rs:770`, `tmux_runtime/codex_stop_delivery.rs:787`, `tmux_runtime/codex_stop_delivery.rs:829`, `tmux_runtime/codex_stop_delivery.rs:870` |
 
 ### 호스트 키 계약

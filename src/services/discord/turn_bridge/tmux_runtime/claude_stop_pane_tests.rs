@@ -33,7 +33,7 @@ fn claude_tui_token_stop_spares_a_draft_and_a_modal_before_the_first_reply() {
 #[test]
 fn claude_tui_session_stop_refuses_a_replaced_source_under_a_live_pane() {
     use crate::services::agent_protocol::RuntimeHandoffKind;
-    use crate::services::tui_o::shadow::{SourceId, capture::file_identity};
+    use crate::services::tui_o::shadow::{ShadowProvider, SourceId, capture::file_identity};
     use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context, binding_events};
     use std::io::Write;
 

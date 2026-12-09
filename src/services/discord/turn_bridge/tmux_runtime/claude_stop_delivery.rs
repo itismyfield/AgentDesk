@@ -174,7 +174,7 @@ impl ClaudeStopDeliveryDecision {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn classify_tui_interrupt_phase(
     structured_state: Option<TuiTurnState>,
     pane_ready: bool,

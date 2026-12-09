@@ -79,7 +79,9 @@ pub(super) struct TmuxForegroundProbe {
 
 impl TmuxForegroundProbe {
     pub(super) fn observe(session: &str, path: String, owned: Option<&SourceBinding>) -> Self {
-        let screen = crate::services::platform::tmux::capture_pane(session, -160);
+        let screen = TmuxHost
+            .capture_screen(HostSessionRef::tmux(session), -160)
+            .ok();
         let initial = ForegroundEvidence::observe(session, &path, None, owned);
         Self {
             phase: initial.phase(screen.as_deref()),
@@ -94,7 +96,9 @@ impl TmuxForegroundProbe {
         session: &str,
         owned: Option<&SourceBinding>,
     ) -> Result<(), String> {
-        let screen = crate::services::platform::tmux::capture_pane(session, -160);
+        let screen = TmuxHost
+            .capture_screen(HostSessionRef::tmux(session), -160)
+            .ok();
         let now = ForegroundEvidence::observe(session, &self.path, None, owned);
         if !self.initial.snapshot.same_turn(&now.snapshot)
             || now.phase(screen.as_deref()) != ClaudeTuiInterruptPhase::ActiveGeneration
@@ -115,7 +119,7 @@ impl TmuxForegroundProbe {
         }
         match send_escape(&TmuxHost, HostSessionRef::tmux(session)) {
             Ok(HostMutation::Confirmed) => Ok(()),
-            result => Err(format!("tmux send-keys Escape failed: {result:?}")),
+            result => Err(format!("Claude Escape delivery failed: {result:?}")),
         }
     }
 }

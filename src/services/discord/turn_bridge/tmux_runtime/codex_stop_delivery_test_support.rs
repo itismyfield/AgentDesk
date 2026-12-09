@@ -266,10 +266,11 @@ impl Case {
         id: &str,
     ) {
         use crate::services::tui_prompt_dedupe::binding_context as context;
-        let path = context::context_path("claude", &self.record.execution_nonce).unwrap();
-        let envelope = context::HookBindingEnvelope::capture_from_env("claude", |key| {
-            (key == context::CONTEXT_ENV).then(|| path.clone().into_os_string())
-        })
+        let captured = context::execution_context("claude", &self.record.execution_nonce).unwrap();
+        let envelope = context::HookBindingEnvelope {
+            context: context::CapturedContext::Captured(Box::new(captured)),
+            observed: Default::default(),
+        }
         .encode()
         .unwrap();
         let mut headers = axum::http::HeaderMap::new();
