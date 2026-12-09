@@ -123,7 +123,8 @@ mod tests {
             state.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
             state.full_response = "saved older partial".to_string();
             inflight::save_inflight_state(&state).unwrap();
-            assert!(
+            let state = inflight::load_inflight_state(&ProviderKind::Codex, CHANNEL).unwrap();
+            let handled =
                 crate::services::discord::tmux_restart_handoff::start_restart_handoff_from_state(
                     ChannelId::new(CHANNEL),
                     &recorder.http,
@@ -132,8 +133,8 @@ mod tests {
                     state,
                     "saved older partial",
                 )
-                .await
-            );
+                .await;
+            assert!(handled, "{:?}", recorder.calls());
             let marker = crate::services::discord::turn_bridge::stale_inflight_message("");
             #[cfg(unix)]
             {
