@@ -10,6 +10,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::agent_protocol::{NativeTerminalKind, RuntimeHandoffKind};
 use crate::services::claude::herdr_turn::{closed_own_turn, not_held};
+use crate::services::codex_tui::rollout_tail::RolloutRecordDecoder;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::herdr_endpoints;
 use poise::serenity_prelude::ChannelId;
@@ -43,9 +44,14 @@ async fn release(
     let start = &saved.start;
     let generation = shared.restart.current_generation;
     let id = row.effective_finalizer_turn_id();
+    let runtime = row.runtime_kind?;
     if row.channel_id != channel.get()
         || row.provider_kind().as_ref() != Some(provider)
-        || row.runtime_kind != Some(RuntimeHandoffKind::ClaudeTui)
+        || !matches!(
+            (provider, runtime),
+            (ProviderKind::Claude, RuntimeHandoffKind::ClaudeTui)
+                | (ProviderKind::Codex, RuntimeHandoffKind::CodexTui)
+        )
         || row.runtime_kind_unknown_on_disk
         || row.turn_source != inflight::TurnSource::Managed
         || !inflight::row_is_current_generation(&row, generation)
@@ -126,23 +132,31 @@ async fn release(
         if (before.dev(), before.ino()) != source.file? || before.len() < source.offset {
             return None;
         }
-        let (terminal, end) =
-            closed_own_turn(&mut file, source.submitted_at?, source.offset, before.len())?;
-        if terminal.kind != NativeTerminalKind::Completed
-            || not_held(&source.execution_nonce).is_err()
-        {
-            return None;
-        }
-        Some((terminal, end, stamp(&before)))
+        let (end, has_output) = match runtime {
+            RuntimeHandoffKind::ClaudeTui => {
+                let (terminal, end) =
+                    closed_own_turn(&mut file, source.submitted_at?, source.offset, before.len())?;
+                if terminal.kind != NativeTerminalKind::Completed {
+                    return None;
+                }
+                (
+                    end,
+                    !terminal.result.trim().is_empty() || !terminal.output.is_empty(),
+                )
+            }
+            RuntimeHandoffKind::CodexTui => {
+                RolloutRecordDecoder::closed_own_herdr_turn(&mut file, source.offset, before.len())?
+            }
+            _ => return None,
+        };
+        not_held(&source.execution_nonce).ok()?;
+        Some((end, has_output, stamp(&before)))
     })
     .await
     .ok()
     .flatten()?;
-    let (terminal, end, before) = end;
-    let empty = terminal.result.trim().is_empty()
-        && terminal.output.is_empty()
-        && row.full_response.trim().is_empty()
-        && row.last_offset <= before.2;
+    let (end, has_output, before) = end;
+    let empty = !has_output && row.full_response.trim().is_empty() && row.last_offset <= before.2;
     if !row.terminal_delivery_committed && !row.silent_turn && !empty {
         if super::super::turn_bridge::before_start_stop::o_owns_body(&row) != Some(true)
             || super::o_delivery_progress::o_delivered_through(channel, &start.source, end)
