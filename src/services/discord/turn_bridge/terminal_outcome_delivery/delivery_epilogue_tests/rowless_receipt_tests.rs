@@ -523,15 +523,21 @@ async fn foreign_anchor_tui_prompt_too_long_guidance_is_posted() {
 
 #[tokio::test]
 async fn foreign_anchor_tui_guidance_does_not_repost_after_nonce_expiry() {
+    use std::future::{Future, poll_fn};
+    use std::task::Poll;
+
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let driver = park_tui_guidance(ReplaceBehaviour::LoseFirstNoticeAck).await;
     let mut attempt = Box::pin(drain_custody(&driver));
-    for _ in 0..64 {
-        assert!(futures::poll!(attempt.as_mut()).is_pending());
+    poll_fn(|cx| {
+        assert!(attempt.as_mut().poll(cx).is_pending());
         if driver.completed_publications() == 1 {
-            break;
+            Poll::Ready(())
+        } else {
+            Poll::Pending
         }
-    }
+    })
+    .await;
     drop(attempt);
     assert_eq!(driver.completed_publications(), 1);
     assert_eq!(
