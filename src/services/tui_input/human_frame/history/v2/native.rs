@@ -67,11 +67,10 @@ fn scoped_registrations(
 }
 
 #[cfg(unix)]
-pub fn registrations_fingerprint(registrations: &[EvidenceRegistration]) -> Result<String, String> {
-    serde_json::to_vec(registrations)
-        .map(|bytes| blake3::hash(&bytes).to_hex().to_string())
-        .map_err(|e| e.to_string())
-}
+#[path = "native_fingerprint.rs"]
+mod fingerprint;
+#[cfg(unix)]
+pub use fingerprint::*;
 
 #[cfg(unix)]
 pub fn frame_hashes(text: &str) -> Vec<String> {
