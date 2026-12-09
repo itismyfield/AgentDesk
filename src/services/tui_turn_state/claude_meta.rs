@@ -577,7 +577,7 @@ fn native_notification(record: &Value) -> bool {
 }
 
 /// A root notification prompt owns the current turn until a terminal or a new prompt.
-pub(crate) fn native_notification_turn_open(path: &Path) -> bool {
+pub fn native_notification_turn_open(path: &Path) -> bool {
     tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |window| {
         for record in window
             .lines
