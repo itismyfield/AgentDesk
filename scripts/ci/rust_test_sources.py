@@ -970,25 +970,23 @@ def _macro_end(tokens, opener):
 
 
 def wait_allowlist(repo_root):
-    """(entries, problems) of the unbounded-wait allowlist: one repo path per line, `#` comments without issue numbers."""
-    path = repo_root / WAIT_ALLOWLIST
-    return parse_wait_allowlist(path.read_text("utf-8") if path.is_file() else "")
+    """({path: file holding its row}, problems) of the unbounded-wait allowlist list and per-row files."""
+    return _wait_allow_entries().read_tree(repo_root)
 
 
 def parse_wait_allowlist(contents):
-    entries, problems = [], []
-    for number, line in enumerate(contents.splitlines(), 1):
-        text = line.strip()
-        if not text:
-            continue
-        if text.startswith("#"):
-            if re.search(r"#\d+", text):
-                problems.append(f"{WAIT_ALLOWLIST}:{number} comment names an issue number")
-            continue
-        if text in entries:
-            problems.append(f"{WAIT_ALLOWLIST}:{number} duplicate entry {text}")
-        entries.append(text)
-    return entries, problems
+    """(every row in order, duplicates kept, and problems) of the legacy list text; the list merge driver pairs
+    the rows with its data lines and reports the duplicate problem itself."""
+    return _wait_allow_entries().parse_list(contents)
+
+
+def _wait_allow_entries():
+    try:
+        import wait_allow_entries
+    except ModuleNotFoundError:
+        sys.path.append(str(Path(__file__).resolve().parent))
+        import wait_allow_entries
+    return wait_allow_entries
 
 
 def unbounded_wait_files(repo_root, inventory):
@@ -1018,7 +1016,7 @@ def test_wait_findings(repo_root, inventory, violations=None):
     if violations is None:
         violations = unbounded_wait_files(repo_root, inventory)
     allowed, found = wait_allowlist(repo_root)
-    found += [f"unbounded wait allowlist: {rel} has no unbounded wait left; remove from {WAIT_ALLOWLIST}"
+    found += [f"unbounded wait allowlist: {rel} has no unbounded wait left; remove from {allowed[rel]}"
               for rel in allowed if rel not in violations]
     for rel, hits in sorted(violations.items()):
         if rel in allowed:
@@ -1029,14 +1027,8 @@ def test_wait_findings(repo_root, inventory, violations=None):
 
 
 def base_allowlist(repo_root, rev):
-    """Allowlist paths at git `rev`; None when the file does not exist there (its first introduction)."""
-    result = subprocess.run(["git", "-C", str(repo_root), "show", f"{rev}:{WAIT_ALLOWLIST}"],
-                            capture_output=True, text=True, check=False)
-    if result.returncode:
-        if "does not exist in" in result.stderr or "exists on disk, but not in" in result.stderr:
-            return None
-        raise ValueError(result.stderr.strip() or f"git show {rev}:{WAIT_ALLOWLIST} failed")
-    return {line.strip() for line in result.stdout.splitlines() if line.strip() and not line.startswith("#")}
+    """Allowlist paths at git `rev`; None when it has neither the list nor its per-row files (first introduction)."""
+    return _wait_allow_entries().read_rev(repo_root, rev)
 
 
 def allowlist_digest(entries):

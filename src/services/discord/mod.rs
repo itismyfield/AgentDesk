@@ -95,9 +95,6 @@ pub(crate) use session_relay_sink::journal::exact_duplicate_pg_full_fields_and_l
 #[cfg(all(test, unix))]
 pub(crate) use session_relay_sink::journal::install_exact_append;
 mod sidecar_interaction;
-// #2011 Phase 5.3: standalone JSONL → Discord relay loop on cluster-standby nodes (leader uses tmux_watcher's relay path).
-#[cfg(all(test, unix))]
-use adk_discord::services::discord::standby_relay;
 // #1074: landing zone for the future recovery-engine module split (restart / runtime / manual_rebind; see `docs/recovery-paths.md`). Named `recovery_paths` to avoid shadowing the `recovery_engine as recovery` alias until the split lands.
 use adk_discord::services::discord::recovery_engine;
 #[cfg(test)]

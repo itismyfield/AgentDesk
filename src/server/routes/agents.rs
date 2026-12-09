@@ -20,10 +20,9 @@ use crate::services::agents::query::{
     mark_session_disconnected_pg,
 };
 use crate::services::agents::turn::{
-    AgentTurnLookupError, capture_recent_tmux_output, collect_turn_tool_events, extract_tmux_name,
-    find_agent_turn_session_pg, inflight_recent_output, list_agent_turn_history_pg_json,
-    load_agent_turn_status_pg, load_inflight_snapshot, loop_suspicion,
-    parse_local_timestamp_to_unix,
+    AgentTurnLookupError, collect_turn_tool_events, extract_tmux_name, find_agent_turn_session_pg,
+    inflight_recent_output, list_agent_turn_history_pg_json, load_agent_turn_status_pg,
+    load_inflight_snapshot, loop_suspicion, parse_local_timestamp_to_unix,
 };
 use crate::services::observability::session_inventory::{
     derive_visual_status, load_child_inventory_by_parent_key_pg,
@@ -188,18 +187,8 @@ pub async fn agent_diag(
     )
     .await;
     let probed_name = tmux_name.as_deref().filter(|_| unsupported.is_none());
-    let tui_prompt_readiness = unsupported.clone().or_else(|| {
-        tui_prompt_readiness_json(
-            session.provider.as_deref(),
-            probed_name,
-            session.cwd.as_deref(),
-            session.provider_session_id.as_deref(),
-        )
-    });
     let inflight = load_inflight_snapshot(session.provider.as_deref(), tmux_name.as_deref());
-    let recent_output = probed_name
-        .and_then(capture_recent_tmux_output)
-        .or_else(|| inflight.as_ref().and_then(inflight_recent_output));
+    let recent_output = inflight.as_ref().and_then(inflight_recent_output);
     let events = collect_turn_tool_events(recent_output.as_deref(), inflight.as_ref());
     let last_tool = events.iter().rev().find(|event| event.kind == "tool");
     let child_inventory = load_child_inventory_by_parent_key_pg(pool, &session.session_key)
@@ -299,7 +288,6 @@ pub async fn agent_diag(
             "recorded_active_children": session.active_children,
             "oldest_child_spawned_at": oldest_child_spawned_at,
             "children": child_inventory,
-            "tui_prompt_readiness": tui_prompt_readiness,
             "tmux_relay_adoption": tmux_relay_adoption,
             // #tui-hook-ttl-buffer (TSK-P1-003 surfaced early per the missing
             // output-schema contract): additive, process-global snapshot of the
@@ -335,68 +323,6 @@ pub async fn agent_diag(
             "task_notification_kind": task_notification_kind,
         })),
     ))
-}
-
-#[cfg(unix)]
-fn tui_prompt_readiness_json(
-    provider: Option<&str>,
-    tmux_name: Option<&str>,
-    cwd: Option<&str>,
-    provider_session_id: Option<&str>,
-) -> Option<Value> {
-    let tmux_name = tmux_name.map(str::trim).filter(|value| !value.is_empty())?;
-    match provider
-        .map(str::trim)
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "claude" => {
-            let snapshot = crate::services::claude_tui::input::prompt_readiness_snapshot(tmux_name);
-            let pane_ready = snapshot.tmux_pane_alive
-                && snapshot.prompt_marker_detected
-                && !snapshot.prompt_draft_detected;
-            let transcript_state = claude_transcript_turn_state_for_diag(cwd, provider_session_id);
-            let transcript_ready = snapshot.tmux_pane_alive
-                && !snapshot.prompt_draft_detected
-                && transcript_state == Some(crate::services::tui_turn_state::TuiTurnState::Idle);
-            Some(json!({
-                "kind": "claude-tui",
-                "ready_for_input": pane_ready || transcript_ready,
-                "prompt_marker_detected": snapshot.prompt_marker_detected,
-                "prompt_draft_detected": snapshot.prompt_draft_detected,
-                "tmux_pane_alive": snapshot.tmux_pane_alive,
-                "capture_available": snapshot.capture_available,
-                "transcript_turn_state": transcript_state.map(|state| state.as_str()),
-                "pane_tail": snapshot.pane_tail,
-            }))
-        }
-        "codex" => {
-            let snapshot = crate::services::codex_tui::input::prompt_readiness_snapshot(tmux_name);
-            Some(json!({
-                "kind": "codex-tui",
-                "ready_for_input": snapshot.tmux_pane_alive
-                    && snapshot.composer_marker_detected
-                    && !snapshot.prompt_draft_detected,
-                "prompt_marker_detected": snapshot.composer_marker_detected,
-                "prompt_draft_detected": snapshot.prompt_draft_detected,
-                "tmux_pane_alive": snapshot.tmux_pane_alive,
-                "capture_available": snapshot.capture_available,
-                "pane_tail": snapshot.pane_tail,
-            }))
-        }
-        _ => None,
-    }
-}
-
-#[cfg(not(unix))]
-fn tui_prompt_readiness_json(
-    _provider: Option<&str>,
-    _tmux_name: Option<&str>,
-    _cwd: Option<&str>,
-    _provider_session_id: Option<&str>,
-) -> Option<Value> {
-    None
 }
 
 #[cfg(unix)]
@@ -526,24 +452,6 @@ fn hook_unclaimed_stop_json(
         .filter_map(|candidate| hook_registry::RegistryKey::new(provider, Some(candidate), None))
         .find_map(|key| registry.unclaimed_stop_diagnostic(&key))
         .and_then(|diag| serde_json::to_value(diag).ok())
-}
-
-#[cfg(unix)]
-fn claude_transcript_turn_state_for_diag(
-    cwd: Option<&str>,
-    provider_session_id: Option<&str>,
-) -> Option<crate::services::tui_turn_state::TuiTurnState> {
-    let cwd = cwd.map(str::trim).filter(|value| !value.is_empty())?;
-    let provider_session_id = provider_session_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-    let path = crate::services::claude_tui::transcript_tail::claude_transcript_path(
-        FsPath::new(cwd),
-        provider_session_id,
-        None,
-    )
-    .ok()?;
-    Some(crate::services::claude_tui::transcript_tail::observe_transcript_turn_state(&path))
 }
 
 /// GET /api/agents/:id/skills

@@ -184,7 +184,8 @@ p.write_text(json.dumps(data)+'\\n')
         for name in (".gitattributes", "scripts/setup-merge-drivers.sh", "scripts/landing/merge_pr_base.sh"):
             self.write(name, (ROOT / name).read_text())
         for name in ("list_merge.py", "list_merge_guard.py", "merge_candidate.py", "nextest_removal.py",
-                     "rust_test_sources.py", "rust_test_relocations.py", "source_guard_rows.py", "statecharts_tlc.py"):
+                     "rust_test_sources.py", "rust_test_relocations.py", "source_guard_rows.py", "statecharts_tlc.py",
+                     "wait_allow_entries.py"):
             path = f"scripts/ci/{name}"
             self.write(path, (ROOT / path).read_text())
 
@@ -263,6 +264,63 @@ p.write_text(json.dumps(data)+'\\n')
                 self.assertIn(f"+++ b/{name}\n", diff.read_text())
                 self.assertIn("-" + rows["b"], diff.read_text())
         self.assertEqual(self.git("show", f":{name}").stdout, tampered)
+
+    def test_a_row_removed_before_its_move_to_an_entry_file_drops_the_file(self) -> None:
+        listed, entry = "scripts/ci/test_wait_allowlist.txt", "scripts/ci/test_wait_allowlist.d/src__a.rs.txt"
+        self.write(listed, "src/a.rs\nsrc/b.rs\n")
+        self.run_regen()
+        self.git("add", "--", *REGEN.OUTPUTS, listed)
+        self.git("commit", "-m", "canonical base")
+        self.git("branch", "theirs")
+        self.git("switch", "-c", "ours")
+        self.write(listed, "src/b.rs\n")
+        self.write(entry, "src/a.rs\n")
+        self.git("add", ".")
+        self.git("commit", "-m", "move a into its own file")
+        self.git("switch", "theirs")
+        self.write(listed, "src/b.rs\n")
+        self.git("commit", "-am", "a waits with a cap now")
+        self.git("switch", "ours")
+        self.git("merge", "--no-commit", "theirs")
+        self.run_regen()
+        self.assertFalse((self.root / entry).exists())
+        self.assertEqual(self.git("ls-files", "--", entry).stdout, "")
+        self.git("commit", "-m", "canonical merge")
+        self.assertEqual(self.run_regen(check=True)["status"], "REGEN_OK")
+        self.write(entry, "src/a.rs\n")
+        self.git("add", entry)
+        self.git("commit", "--amend", "-m", "merge that keeps the dropped row")
+        # Each check deletes the file from the worktree; HEAD still has it, so later checks must keep failing.
+        for pr_head in (False, False, True):
+            self.assertEqual(self.run_regen(expected=1, check=True, pr_head=pr_head)["status"], "DRIFT")
+        # An empty file kept in HEAD is drift too, not equal to the absent one.
+        self.write(entry, "")
+        self.git("add", entry)
+        self.git("commit", "--amend", "-m", "merge that keeps an empty dropped row file")
+        self.assertEqual(self.run_regen(expected=1, check=True)["status"], "DRIFT")
+
+    def test_a_pending_merge_that_already_removed_an_entry_file_regenerates_twice(self) -> None:
+        listed, entry = "scripts/ci/test_wait_allowlist.txt", "scripts/ci/test_wait_allowlist.d/src__a.rs.txt"
+        self.write(listed, "src/b.rs\n")
+        self.write(entry, "src/a.rs\n")
+        self.run_regen()
+        self.git("add", ".")
+        self.git("commit", "-m", "canonical base with a moved row")
+        self.git("branch", "theirs")
+        self.git("switch", "-c", "ours")
+        self.write("docs/architecture/layers.md", "ours layers\n")
+        self.git("commit", "-am", "unrelated")
+        self.git("switch", "theirs")
+        self.git("rm", "-q", entry)
+        self.git("commit", "-m", "a waits with a cap now")
+        self.git("switch", "ours")
+        self.git("merge", "--no-commit", "theirs")
+        for _ in range(2):
+            self.run_regen()
+            self.assertFalse((self.root / entry).exists())
+            self.assertEqual(self.git("ls-files", "--", entry).stdout, "")
+        self.git("commit", "-m", "canonical merge")
+        self.assertEqual(self.run_regen(check=True)["status"], "REGEN_OK")
 
     def test_landing_preserves_reviewed_pins_after_protected_body_changes(self) -> None:
         from scripts import check_legacy_supervision_census as census
@@ -437,6 +495,12 @@ p.write_text(json.dumps(data)+'\\n')
         self.assertEqual(report["status"], "CHECK_FAIL")
         self.assertIn("exit status 9", report["error"])
         self.assertFalse((self.root / "artifacts/1/head.diff").exists())
+
+    def test_a_failed_regeneration_does_not_restore_an_absent_output_as_empty(self) -> None:
+        self.write("scripts/generate_env_reference.py", "raise SystemExit(9)\n")
+        (self.root / "docs/generated/env-reference.md").unlink()
+        self.run_regen(expected=2)
+        self.assertFalse((self.root / "docs/generated/env-reference.md").exists())
 
     def test_check_rejects_drift_against_head_even_after_prior_refresh(self) -> None:
         self.run_regen()

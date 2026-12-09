@@ -8,7 +8,6 @@ use poise::serenity_prelude as serenity;
 use tokio::sync::OwnedMutexGuard;
 
 use super::super::super::SharedData;
-use super::super::super::turn_bridge::stop_active_turn_with_outcome;
 use super::{ClearReport, ManagedSessionClearBehavior, managed_session_clear_behavior};
 use crate::db::session_transcripts::{
     PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
@@ -289,17 +288,31 @@ pub(super) fn note_retired_selector(
     false
 }
 
-/// Uses the canonical stop ordering; a host refusal leaves the released turn unconfirmed.
+/// Stops a released turn. Herdr execution cleanup is reported by the clear's session teardown.
 pub(super) async fn stop_released_turn(
     provider: &ProviderKind,
     token: Option<Arc<CancelToken>>,
     clear_source: &str,
 ) -> bool {
+    use super::super::super::turn_bridge::tmux_runtime::{
+        stop_active_turn_on, stop_host::StopTarget,
+    };
     let Some(token) = token else {
         return true;
     };
+    let target = StopTarget::for_token(&token);
+    // Herdr markers exist only on unix hosts; elsewhere no Herdr turn can be refused.
+    #[cfg(unix)]
+    let herdr = {
+        use super::super::super::turn_bridge::tmux_runtime::{
+            herdr_marked, stop_host::StopRefusal,
+        };
+        matches!(&target, StopTarget::Refused { name, refusal: StopRefusal::Marker }
+            if herdr_marked(name))
+    };
+    #[cfg(not(unix))]
+    let herdr = false;
     let policy = crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession;
-    let stop = stop_active_turn_with_outcome(provider, &token, policy, clear_source).await;
-    // Only a legacy settlement says the stop reached the turn's host.
-    stop.may_clear_inflight()
+    let stop = stop_active_turn_on(&target, provider, &token, policy, clear_source).await;
+    herdr || stop.may_clear_inflight()
 }

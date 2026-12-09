@@ -582,7 +582,7 @@ test("workspace branch guard stays out of the 5min tick (startup guard owns it)"
 
 test("timeouts idle-kill module calls kill-tmux API for expired idle sessions", () => {
   const { policy, state } = loadPolicy("policies/timeouts.js", {
-    config: { server_port: 8791 },
+    config: { server_port: 8791, idle_workspace_minutes: "120" },
     dbQuery: createSqlRouter([
       {
         match: "SELECT id, name, name_ko, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx FROM agents",
@@ -606,7 +606,7 @@ test("timeouts idle-kill module calls kill-tmux API for expired idle sessions", 
         match(sql) {
           return sql.includes("WHERE status = 'idle'") &&
             sql.includes("active_dispatch_id IS NULL") &&
-            sql.includes("INTERVAL '6 hours'");
+            sql.includes("EXTRACT(EPOCH FROM latest.last_seen_at)");
         },
         result: [
           {
@@ -615,7 +615,7 @@ test("timeouts idle-kill module calls kill-tmux API for expired idle sessions", 
             provider: "codex",
             active_dispatch_id: null,
             thread_channel_id: null,
-            last_seen_at: timestampMinutesAgo(370)
+            last_seen_at: timestampMinutesAgo(130)
           }
         ]
       },
@@ -638,8 +638,12 @@ test("timeouts idle-kill module calls kill-tmux API for expired idle sessions", 
   assert.equal(state.httpPosts.length, 1);
   assert.match(state.httpPosts[0].url, /\/api\/sessions\/provider%3AAgentDesk-codex-project-agentdesk\/kill-tmux$/);
   assert.equal(state.httpPosts[0].body.retry, undefined);
-  assert.match(state.httpPosts[0].body.reason, /idle 6시간 초과/);
-  assert.equal(state.httpPosts[0].body.minimum_idle_minutes, 360);
+  assert.match(state.httpPosts[0].body.reason, /idle 2시간 초과/);
+  assert.equal(state.httpPosts[0].body.minimum_idle_minutes, 120);
+  const cutoffQueries = state.queries.filter((q) => q.sql.includes("EXTRACT(EPOCH FROM latest.last_seen_at)"));
+  assert.ok(cutoffQueries.some((q) => q.sql.startsWith("SELECT DISTINCT")));
+  assert.ok(cutoffQueries.some((q) => q.sql.startsWith("SELECT s.session_key")));
+  assert.ok(cutoffQueries.every((q) => q.params[0] === "120"));
   const idleSql = state.queries.map((q) => q.sql).join("\n");
   assert.match(idleSql, /COALESCE\(s\.last_heartbeat, s\.created_at\) AS last_seen_at/);
   assert.doesNotMatch(idleSql, /turn_lifecycle_events/);
@@ -657,7 +661,7 @@ test("timeouts idle-kill module leaves active-dispatch sessions to dispatch clea
         match(sql) {
           return sql.includes("WHERE status = 'idle'") &&
             sql.includes("active_dispatch_id IS NULL") &&
-            sql.includes("INTERVAL '6 hours'");
+            sql.includes("EXTRACT(EPOCH FROM latest.last_seen_at)");
         },
         result: []
       }
@@ -712,7 +716,7 @@ test("timeouts idle-kill module does not let zombie (already-gone tmux) rows sta
         match(sql) {
           return sql.includes("WHERE status = 'idle'") &&
             sql.includes("active_dispatch_id IS NULL") &&
-            sql.includes("INTERVAL '6 hours'");
+            sql.includes("EXTRACT(EPOCH FROM latest.last_seen_at)");
         },
         result: [...zombieKeys.map(row), row(liveKey)]
       },
@@ -767,7 +771,7 @@ test("timeouts idle-kill module does not count live-activity guard skips toward 
     dbQuery: createSqlRouter([
       { match: "SELECT id, name, name_ko, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx FROM agents", result: [] },
       { match: "FROM sessions WHERE provider IN ('claude', 'codex') AND (agent_id IS NULL OR TRIM(agent_id) = '')", result: [] },
-      { match: (sql) => sql.includes("WHERE status = 'idle'") && sql.includes("active_dispatch_id IS NULL") && sql.includes("INTERVAL '6 hours'"), result: [...guardKeys.map(row), row(liveKey)] },
+      { match: (sql) => sql.includes("WHERE status = 'idle'") && sql.includes("active_dispatch_id IS NULL") && sql.includes("EXTRACT(EPOCH FROM latest.last_seen_at)"), result: [...guardKeys.map(row), row(liveKey)] },
       { match: (sql) => sql.includes("WHERE status = 'idle'") && sql.includes("active_dispatch_id IS NOT NULL") && sql.includes("INTERVAL '24 hours'"), result: [] }
     ]),
     httpPost(url) {
@@ -808,7 +812,7 @@ test("timeouts idle-kill module does not count provider busy, unknown or host-re
     dbQuery: createSqlRouter([
       { match: "SELECT id, name, name_ko, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx FROM agents", result: [] },
       { match: "FROM sessions WHERE provider IN ('claude', 'codex') AND (agent_id IS NULL OR TRIM(agent_id) = '')", result: [] },
-      { match: (sql) => sql.includes("WHERE status = 'idle'") && sql.includes("active_dispatch_id IS NULL") && sql.includes("INTERVAL '6 hours'"), result: [...guardKeys.map(row), row(liveKey)] },
+      { match: (sql) => sql.includes("WHERE status = 'idle'") && sql.includes("active_dispatch_id IS NULL") && sql.includes("EXTRACT(EPOCH FROM latest.last_seen_at)"), result: [...guardKeys.map(row), row(liveKey)] },
       { match: (sql) => sql.includes("WHERE status = 'idle'") && sql.includes("active_dispatch_id IS NOT NULL") && sql.includes("INTERVAL '24 hours'"), result: [] }
     ]),
     httpPost(url) {
@@ -850,7 +854,7 @@ test("timeouts idle-kill module counts genuine kill failures (tmux alive but kil
     dbQuery: createSqlRouter([
       { match: "SELECT id, name, name_ko, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx FROM agents", result: [] },
       { match: "FROM sessions WHERE provider IN ('claude', 'codex') AND (agent_id IS NULL OR TRIM(agent_id) = '')", result: [] },
-      { match: (sql) => sql.includes("WHERE status = 'idle'") && sql.includes("active_dispatch_id IS NULL") && sql.includes("INTERVAL '6 hours'"), result: failKeys.map(row) },
+      { match: (sql) => sql.includes("WHERE status = 'idle'") && sql.includes("active_dispatch_id IS NULL") && sql.includes("EXTRACT(EPOCH FROM latest.last_seen_at)"), result: failKeys.map(row) },
       { match: (sql) => sql.includes("WHERE status = 'idle'") && sql.includes("active_dispatch_id IS NOT NULL") && sql.includes("INTERVAL '24 hours'"), result: [] }
     ]),
     httpPost() {
@@ -890,7 +894,7 @@ test("timeouts idle-kill module excludes thread idle rows from the main batch", 
       {
         // Main-channel 6h batch.
         match(sql) {
-          return sql.includes("INTERVAL '6 hours'") &&
+          return sql.includes("EXTRACT(EPOCH FROM latest.last_seen_at)") &&
             sql.includes("thread_channel_id IS NULL");
         },
         result: [
