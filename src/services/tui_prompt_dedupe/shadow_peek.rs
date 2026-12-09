@@ -5,6 +5,29 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BindingPeekBusy;
 
+/// Paths held by runtime readers. Pruning must defer if publication holds the state lock.
+pub(crate) fn try_peek_transcript_paths() -> Result<Vec<std::path::PathBuf>, BindingPeekBusy> {
+    let state = STATE.try_lock().map_err(|_| BindingPeekBusy)?;
+    Ok(state
+        .runtime_by_tmux
+        .values()
+        .filter(|entry| {
+            matches!(
+                entry.value.runtime_kind,
+                RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::CodexTui
+            )
+        })
+        .flat_map(|entry| {
+            [
+                entry.value.output_path.as_str(),
+                entry.value.relay_output_path(),
+            ]
+        })
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from)
+        .collect())
+}
+
 /// Copies a live binding without purging state; lock contention is distinct from absence.
 pub(crate) fn try_peek_tmux_runtime_binding(
     tmux_session_name: &str,

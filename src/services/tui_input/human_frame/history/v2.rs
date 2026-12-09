@@ -101,7 +101,7 @@ struct Passive {
     registration: Option<Registration>,
     entry: Option<Entry>,
     state: String,
-    /// When a path-less entry was first seen retired, in seconds since the epoch.
+    /// When a prune pass first saw the entry retired, in seconds since the epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retired_at: Option<u64>,
     /// The entry's JSON and its digest, dropped whenever the entry changes.

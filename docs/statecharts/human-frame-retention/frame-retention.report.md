@@ -17,9 +17,10 @@ every channel's derived evidence view and revision.
 | `NoForeignInvalidation` | invariant | A write to one channel's entries never invalidates another channel's view. |
 | `EventuallyPruned` | liveness | An entry that remains eligible for deletion is eventually removed. |
 
-A settled entry with a transcript is eligible for pruning when no live, planned, or still-owned
-entry needs the path and either the file is missing or the unreferenced interval reaches seven
-days. A retired path-less entry is eligible once its retention window expires.
+A settled entry with a transcript is eligible when the path has no ledger owner, live binding,
+or recorded resume target. A missing transcript is eligible immediately. An existing transcript
+must have an mtime at least seven days old, and the retired evidence must have had seven days
+to reach the transcript. A retired path-less entry is eligible once its retention window expires.
 
 ## Original results (TLC 1.7.4, `scripts/ci/statecharts_tlc.py`)
 
@@ -43,22 +44,15 @@ The revised model passed all three configurations in 14.8 s. The survival config
 rules. The age-only configuration broke `NoMisjudge`, and the original configuration broke
 `NoForeignInvalidation` and `EventuallyPruned`, matching the expected rules.
 
-## Inactivity-window results (TLC)
-
-The survival configuration breaks no rules. The transcript-age-only configuration breaks
-`NoMisjudge` and `EventuallyPruned`. Touching the transcript can keep its mtime fresh even
-when the evidence is retired and unreferenced. The original configuration breaks
-`NoForeignInvalidation` and `EventuallyPruned`.
-
 ## Code mapping
 
 | Model | Code |
 |---|---|
 | `Inject` | `Registry::prepare` / `bind` (`history/v2.rs`) |
 | `Settle` | `Registry::project` moving live/planned to passive (`history/v2.rs`) |
-| `Restart` | Replay in-flight turns and the passive rows on their protected transcripts with a fresh ledger reader. Two modeled frames share a transcript. |
-| `PruneEntry` (`survival`) | `Snapshot::prune_retired` in `history/v2/retention.rs`, run by `Registry::prune_due` inside a blocking transaction at most hourly |
-| `Protected` | A transcript named by live entries, planned sources, or passive entries with unresolved ownership. |
+| `Restart` | Replay in-flight turns and the passive rows on protected transcripts with a fresh ledger reader. A recorded reader's replay demand includes rows even if a policy deleted their evidence. |
+| `PruneEntry` (`survival`) | `Snapshot::prune_retired` in `history/v2/retention.rs`. Blocking writes and the worker-local `storage.frame_evidence_prune` job share the hourly prune gate. |
+| `Protected` | Live, planned, or still-owned ledger references plus runtime bindings, current and pending durable bindings, and Claude thread resume reservations. |
 | `Invalidate` (`channel`) | `channel_views::Views`: results keyed by item digest, revisions by channel digest (plus open stored barriers) |
 | `ReadView` | `Registry::native_classification_for_channel`, `native_classification_revision_for_channel` |
 
@@ -84,8 +78,13 @@ when the evidence is retired and unreferenced. The original configuration breaks
 ## Retention and validation
 
 - A transcript can remain on disk after its ledger evidence expires. The replay invariant covers
-  in-flight turns and passive rows on transcripts that still have active ledger references.
-- The first prune pass that sees an unreferenced retired entry stamps `retired_at`. A pass that
-  observes a live reference clears the stamp. Path-less entries are matched by text hash.
+  in-flight turns and transcripts that already have a reader or a recorded resume target.
+- The first pass that sees an entry with no ledger owner stamps `retired_at`. A pass that
+  observes a ledger owner clears the stamp. Both the timestamp and transcript mtime protect
+  new evidence while its frame is still reaching the transcript. Path-less entries are matched
+  by text hash.
+- Eventual pruning assumes the worker-local maintenance scheduler runs and the ledger, binding
+  records, and transcript metadata can be read. An unreadable binding snapshot or concurrent
+  binding publication defers transcript-backed deletions to a later pass.
 - A channel lookup rechecks open foreign barriers because their source files can change independently
   of the ledger. It reuses stored-data validation for other unchanged registrations.

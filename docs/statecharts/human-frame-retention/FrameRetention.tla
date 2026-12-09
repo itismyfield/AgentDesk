@@ -26,25 +26,29 @@ VARIABLES
     exists,     \* transcript file still on disk
     age,        \* days since the transcript last changed
     ledger,     \* "never" | "live" | "passive" | "pruned"
-    retired,    \* days a path-less entry has been passive
+    retired,    \* days an entry has been passive and free of ledger ownership
+    readers,    \* transcripts with a live binding or recorded resume target
     pending,    \* entries whose transcript row is not yet judged
     misjudged,  \* a reader judged an AgentDesk row as a person's input
     viewOk,     \* the channel's derived view is current
     view,       \* the entries the channel's derived view answered from
     foreign     \* a write invalidated a view of a channel it did not touch
 
-vars == <<exists, age, ledger, retired, pending, misjudged, viewOk, view, foreign>>
+vars == <<exists, age, ledger, retired, readers, pending, misjudged, viewOk, view, foreign>>
 
 Kept(e) == ledger[e] \in {"live", "passive"}
 KeptOf(c) == {e \in Entries : ChanOf(e) = c /\ Kept(e)}
 \* Live entries and readers currently judging a row protect the whole transcript.
-Protected(t) == \E e \in Entries : PathOf(e) = t /\ (ledger[e] = "live" \/ e \in pending)
+LedgerProtected(t) == \E e \in Entries : PathOf(e) = t /\ (ledger[e] = "live" \/ e \in pending)
+
+Protected(t) == t \in readers \/ LedgerProtected(t)
 
 Retirable(e) ==
     /\ ledger[e] = "passive"
     /\ IF PathOf(e) = NoPath
          THEN retired[e] >= Retention
-         ELSE ~Protected(PathOf(e)) /\ (~exists[PathOf(e)] \/ retired[e] >= Retention)
+         ELSE ~Protected(PathOf(e)) /\ (~exists[PathOf(e)] \/
+              (age[PathOf(e)] >= Retention /\ retired[e] >= Retention))
 
 Prunable(e) ==
     CASE Prune = "none" -> FALSE
@@ -65,6 +69,7 @@ Init ==
     /\ age = [t \in Transcripts |-> 0]
     /\ ledger = [e \in Entries |-> "never"]
     /\ retired = [e \in Entries |-> 0]
+    /\ readers \in SUBSET Transcripts
     /\ pending = {}
     /\ misjudged = FALSE
     /\ viewOk = [c \in Channels |-> FALSE]
@@ -79,13 +84,13 @@ Inject(e) ==
     /\ pending' = pending \cup {e}
     /\ age' = IF PathOf(e) = NoPath THEN age ELSE [age EXCEPT ![PathOf(e)] = 0]
     /\ Invalidate(e)
-    /\ UNCHANGED <<exists, retired, misjudged, view>>
+    /\ UNCHANGED <<exists, retired, readers, misjudged, view>>
 
 JudgeRow(e) ==
     /\ e \in pending
     /\ pending' = pending \ {e}
     /\ misjudged' = (misjudged \/ ~Kept(e))
-    /\ UNCHANGED <<exists, age, ledger, retired, viewOk, view, foreign>>
+    /\ UNCHANGED <<exists, age, ledger, retired, readers, viewOk, view, foreign>>
 
 Settle(e) ==
     /\ ledger[e] = "live"
@@ -93,60 +98,69 @@ Settle(e) ==
     /\ ledger' = [ledger EXCEPT ![e] = "passive"]
     /\ retired' = [retired EXCEPT ![e] = 0]
     /\ Invalidate(e)
-    /\ UNCHANGED <<exists, age, pending, misjudged, view>>
+    /\ UNCHANGED <<exists, age, readers, pending, misjudged, view>>
 
-\* Replay in-flight turns and passive rows of their protected transcripts.
+(* A recorded reader can resume settled rows even with no in-flight turns.
+   Its replay set is independent of whether pruning kept the rows. *)
 Restart ==
     /\ pending' = pending \cup {e \in Entries :
          IF PathOf(e) = NoPath THEN ledger[e] = "live"
-         ELSE exists[PathOf(e)] /\ Protected(PathOf(e)) /\ Kept(e)}
+         ELSE exists[PathOf(e)] /\
+              ((PathOf(e) \in readers /\ ledger[e] # "never")
+                \/ (LedgerProtected(PathOf(e)) /\ Kept(e)))}
     /\ viewOk' = [c \in Channels |-> FALSE]
-    /\ UNCHANGED <<exists, age, ledger, retired, misjudged, view, foreign>>
+    /\ UNCHANGED <<exists, age, ledger, retired, readers, misjudged, view, foreign>>
 
 \* A session writing or resuming the transcript.
 Touch(t) ==
     /\ exists[t]
     /\ age[t] > 0
     /\ age' = [age EXCEPT ![t] = 0]
-    /\ UNCHANGED <<exists, ledger, retired, pending, misjudged, viewOk, view, foreign>>
+    /\ UNCHANGED <<exists, ledger, retired, readers, pending, misjudged, viewOk, view, foreign>>
 
 Tick ==
     /\ \/ \E t \in Transcripts : age[t] < MaxAge
        \/ \E e \in Entries : ledger[e] = "passive" /\
-           IF Protected(PathOf(e)) THEN retired[e] # 0 ELSE retired[e] < MaxAge
+           IF LedgerProtected(PathOf(e)) THEN retired[e] # 0 ELSE retired[e] < MaxAge
     /\ age' = [t \in Transcripts |-> IF age[t] < MaxAge THEN age[t] + 1 ELSE age[t]]
     /\ retired' = [e \in Entries |->
-                     IF Protected(PathOf(e)) THEN 0
+                     IF LedgerProtected(PathOf(e)) THEN 0
                      ELSE IF ledger[e] = "passive" /\ retired[e] < MaxAge
                             THEN retired[e] + 1 ELSE retired[e]]
-    /\ UNCHANGED <<exists, ledger, pending, misjudged, viewOk, view, foreign>>
+    /\ UNCHANGED <<exists, ledger, readers, pending, misjudged, viewOk, view, foreign>>
 
-\* A deleted transcript has no reader left; its rows are never judged.
+\* A missing transcript cannot be replayed, even while a binding still names it.
 Delete(t) ==
     /\ exists[t]
     /\ exists' = [exists EXCEPT ![t] = FALSE]
     /\ pending' = {e \in pending : PathOf(e) # t}
-    /\ UNCHANGED <<age, ledger, retired, misjudged, viewOk, view, foreign>>
+    /\ UNCHANGED <<age, ledger, retired, readers, misjudged, viewOk, view, foreign>>
+
+Detach(t) ==
+    /\ t \in readers
+    /\ readers' = readers \ {t}
+    /\ UNCHANGED <<exists, age, ledger, retired, pending, misjudged, viewOk, view, foreign>>
 
 PruneEntry(e) ==
     /\ Prunable(e)
     /\ ledger' = [ledger EXCEPT ![e] = "pruned"]
     /\ Invalidate(e)
-    /\ UNCHANGED <<exists, age, retired, pending, misjudged, view>>
+    /\ UNCHANGED <<exists, age, retired, readers, pending, misjudged, view>>
 
 ReadView(c) ==
     /\ ~viewOk[c]
     /\ viewOk' = [viewOk EXCEPT ![c] = TRUE]
     /\ view' = [view EXCEPT ![c] = KeptOf(c)]
-    /\ UNCHANGED <<exists, age, ledger, retired, pending, misjudged, foreign>>
+    /\ UNCHANGED <<exists, age, ledger, retired, readers, pending, misjudged, foreign>>
 
 Next ==
     \/ \E e \in Entries : Inject(e) \/ JudgeRow(e) \/ Settle(e) \/ PruneEntry(e)
-    \/ \E t \in Transcripts : Touch(t) \/ Delete(t)
+    \/ \E t \in Transcripts : Touch(t) \/ Delete(t) \/ Detach(t)
     \/ \E c \in Channels : ReadView(c)
     \/ Restart
     \/ Tick
 
+\* The worker-local periodic sweep supplies an opportunity even without ledger writes.
 Spec == Init /\ [][Next]_vars /\ \A e \in Entries : WF_vars(PruneEntry(e))
 
 \* (a) No AgentDesk frame row of a transcript still being read is judged a person's input.

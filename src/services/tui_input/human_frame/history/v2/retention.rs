@@ -1,6 +1,6 @@
-//! Unreferenced retired evidence expires after the retention window, or immediately if its
-//! transcript is missing.
+//! Retired evidence expires when its unreferenced transcript goes missing or grows stale.
 use super::*;
+use crate::services::tui_prompt_dedupe::{binding_events, try_peek_transcript_paths};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -10,6 +10,15 @@ pub(super) const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const EVERY: Duration = Duration::from_secs(60 * 60);
 
 impl Registry {
+    /// Gives an idle V2 ledger a pruning opportunity without migrating V1 or creating a ledger.
+    pub fn prune_idle() -> Result<(), String> {
+        let path = path()?;
+        if !path.try_exists().map_err(|error| error.to_string())? {
+            return Ok(());
+        }
+        Self::shared(path).locked(true, |_| Ok(()), |_| Ok(()))
+    }
+
     /// Prunes retired evidence inside a blocking transaction once the last prune is old enough.
     pub(super) fn prune_due(&self, state: &mut Snapshot) {
         let mut pruned = self.pruned.lock().unwrap_or_else(|e| e.into_inner());
@@ -23,6 +32,12 @@ impl Registry {
             tracing::info!(removed, path = %self.path.display(), "retired frame evidence pruned");
         }
     }
+}
+
+fn reader_paths() -> Option<HashSet<PathBuf>> {
+    let resumes = binding_events::resume_transcript_paths().ok()?;
+    let readers = try_peek_transcript_paths().ok()?;
+    Some(resumes.into_iter().chain(readers).collect())
 }
 
 /// The transcript holding the entry's rows; `None` when it names none.
@@ -48,8 +63,8 @@ fn retired(passive: &Passive) -> bool {
 }
 
 impl Snapshot {
-    /// Removes retired passive entries once their unreferenced interval expires or their
-    /// unreferenced transcript is missing. Returns the number removed.
+    /// Removes retired passive entries with no reader after the transcript goes missing or
+    /// both the entry and the transcript have aged out. Returns the number removed.
     pub(super) fn prune_retired(&mut self, now: SystemTime) -> usize {
         let epoch = now
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -66,6 +81,7 @@ impl Snapshot {
             )
             .collect();
         let mut paths = HashMap::new();
+        let mut readers = None;
         let before = self.passive.len();
         self.passive.retain_mut(|passive| {
             let path = transcript(passive);
@@ -75,26 +91,33 @@ impl Snapshot {
                 }
                 return true;
             }
+            let expired = passive
+                .retired_at
+                .is_some_and(|at| epoch.saturating_sub(at) >= RETENTION.as_secs());
             if let Some(path) = path {
-                let status = paths.entry(path.to_path_buf()).or_insert_with(|| {
+                let stale = *paths.entry(path.to_path_buf()).or_insert_with(|| {
                     std::fs::metadata(path)
-                        .map(|_| ())
+                        .and_then(|meta| meta.modified())
+                        .map(|mtime| now.duration_since(mtime).is_ok_and(|age| age >= RETENTION))
                         .map_err(|error| error.kind())
                 });
-                match status {
-                    Ok(()) => {}
-                    Err(std::io::ErrorKind::NotFound) => return false,
+                let candidate = match stale {
+                    Ok(stale) => stale && expired,
+                    Err(std::io::ErrorKind::NotFound) => true,
                     Err(_) => return true,
+                };
+                if candidate {
+                    let owners = readers.get_or_insert_with(reader_paths);
+                    return owners.as_ref().is_none_or(|owners| owners.contains(path));
                 }
+            } else if expired {
+                return false;
             }
-            match passive.retired_at {
-                Some(at) => epoch.saturating_sub(at) < RETENTION.as_secs(),
-                None => {
-                    passive.retired_at = Some(epoch);
-                    passive.encoded = None;
-                    true
-                }
+            if passive.retired_at.is_none() {
+                passive.retired_at = Some(epoch);
+                passive.encoded = None;
             }
+            true
         });
         before - self.passive.len()
     }
