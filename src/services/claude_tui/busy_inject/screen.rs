@@ -117,10 +117,15 @@ pub(in crate::services::claude_tui) fn parkable(capture: &str) -> bool {
         return false;
     };
     let width = rows[prompt - 1].plain.trim_end().chars().count();
-    let stashed = prompt
-        .checked_sub(2)
-        .is_some_and(|status| stash(&rows[status].plain, width) == Stash::Present);
-    !stashed && matches!(composer(&rows[prompt..bottom]), Composer::Text(_))
+    let unavailable = prompt.checked_sub(2).is_some_and(|status| {
+        let row = &rows[status].plain;
+        match stash(row, width) {
+            Stash::Present => true,
+            Stash::Unknown => row.trim_end().ends_with(" · /effort"),
+            Stash::AbsentInRecognizedLayout => false,
+        }
+    });
+    !unavailable && matches!(composer(&rows[prompt..bottom]), Composer::Text(_))
 }
 
 /// Unknown never triggers C-s: a faint or incomplete field may hide an old stash toggle.
@@ -193,48 +198,52 @@ pub(super) fn read(capture: &str) -> Screen {
     }
 }
 
-/// How an input hold's resolver reads the composer: readability first, then the body.
-#[cfg(unix)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HeldRead {
-    /// A turn runs: the footer offers to interrupt it.
-    Busy,
-    /// No capture, an unknown layout, a stash, an unusual footer or a modal.
-    Unread,
-    Empty,
-    Text(Option<String>),
+/// A box with nothing typed and no stash shown above it; an unrecognized status line, footer or
+/// placeholder leaves it empty, and only a recognized stash row counts as a stash.
+pub(super) fn empty_without_stash(capture: &str) -> bool {
+    !shows_stash(capture) && typed(capture) == Some(false)
 }
 
-/// A held prompt's composer read whole. A row that may be one wrapped part of a longer line
-/// reads as `Text(None)`: only a lossless body can match a recorded frame.
-#[cfg(unix)]
-pub(super) fn held_read(capture: &str) -> HeldRead {
+/// Whether the stash marker shows beside the box, right above it or under it; scrollback above
+/// the box never counts.
+pub(super) fn shows_stash(capture: &str) -> bool {
     let rows: Vec<Row> = capture.lines().map(row).collect();
-    let running = |row: &Row| claude_footer::bypass_interrupt(row.plain.trim_end()) == Some(true);
-    if rows.iter().any(running) {
-        return HeldRead::Busy;
-    }
+    let Some((prompt, bottom)) = box_bounds(&rows) else {
+        return false;
+    };
+    let above = prompt.checked_sub(2).map(|status| &rows[status]);
+    (rows[bottom + 1..].iter().chain(above)).any(|row| row.plain.contains(STASHED))
+}
+
+/// The composer's text as the owner check reads it, only when no row can be part of a wrapped
+/// longer line: only a lossless body can match a recorded frame.
+pub(super) fn typed_body(capture: &str) -> Option<String> {
     let screen = read(capture);
-    if screen.footer != Footer::Normal
-        || screen.stash != Stash::AbsentInRecognizedLayout
-        || modal(capture)
-    {
-        return HeldRead::Unread;
+    let Composer::Text(lines) = screen.composer else {
+        return None;
+    };
+    if screen.footer != Footer::Normal || shows_stash(capture) {
+        return None;
     }
-    match screen.composer {
-        Composer::Unknown => HeldRead::Unread,
-        Composer::Empty => HeldRead::Empty,
-        Composer::Text(lines) => {
-            let width = box_bounds(&rows).map_or(0, |(prompt, _)| {
-                rows[prompt - 1].plain.trim_end().chars().count()
-            });
-            let short = |line: &String| {
-                line.as_str() == line.trim_end()
-                    && unicode_width::UnicodeWidthStr::width(line.as_str()) + 4 < width
-            };
-            HeldRead::Text(lines.iter().all(short).then(|| lines.join("\n")))
-        }
-    }
+    let rows: Vec<Row> = capture.lines().map(row).collect();
+    let (prompt, _) = box_bounds(&rows)?;
+    let width = rows[prompt - 1].plain.trim_end().chars().count();
+    // A row as wide as the box may wrap; trailing blanks never show, so the body drops them.
+    let short = |line: &String| unicode_width::UnicodeWidthStr::width(line.as_str()) + 4 < width;
+    let body = lines.iter().map(|line| line.trim_end()).collect::<Vec<_>>();
+    lines
+        .iter()
+        .all(short)
+        .then(|| body.join("\n").trim_end().to_owned())
+}
+
+pub(crate) fn interrupt_footer(capture: &str) -> bool {
+    let rows: Vec<Row> = capture.lines().map(row).collect();
+    box_bounds(&rows).is_some_and(|(_, bottom)| {
+        rows[bottom + 1..]
+            .iter()
+            .any(|row| claude_footer::bypass_interrupt(&row.plain) == Some(true))
+    })
 }
 
 pub(super) fn modal(capture: &str) -> bool {
