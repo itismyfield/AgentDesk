@@ -242,23 +242,6 @@ pub fn record_detached_reporting(
     }))
 }
 
-/// `redelivery_state` values (migrations 0120 and 0142). A row starts `'pending'`;
-/// [`claim_pending_redeliveries`] moves it to `'claimed'` and only a settle leaves
-/// that state. Settling back to `'pending'` makes the row claimable again, so a
-/// claim is once per attempt, not once per row. A claim lost to a crash stays
-/// `'claimed'`; abandoned claims have no automatic recovery.
-///
-/// The body was posted to the channel.
-pub(crate) const REDELIVERY_DELIVERED: &str = "delivered";
-/// Every byte of this row was already covered by a sibling row in the same plan.
-pub(crate) const REDELIVERY_SUPERSEDED: &str = "superseded";
-/// A witness answered that the body is already in the channel. Final.
-pub(crate) const REDELIVERY_DECLINED: &str = "declined";
-/// Back to the start: no witness could be READ, or the POST errored. Neither is
-/// a verdict about the body, so a later claim picks the row up again instead of
-/// retiring it unread.
-pub(crate) const REDELIVERY_PENDING: &str = "pending";
-
 /// Claimed for one attempt; settlement may return it to pending.
 #[cfg(test)]
 const REDELIVERY_CLAIMED: &str = "claimed";
@@ -328,26 +311,42 @@ pub async fn claim_pending_redeliveries(
         .collect())
 }
 
-/// Settle a claimed row into its next `redelivery_state`. Guarded on the claim,
-/// so a repeated settle writes nothing and returns 0. `redelivered_at` is stamped
-/// only when the row leaves the sweep; a row back in `pending` was not redelivered.
-pub(crate) async fn settle_redelivery(
-    pool: &PgPool,
-    id: i64,
-    state: &str,
-) -> Result<u64, sqlx::Error> {
-    let result = sqlx::query(
-        "UPDATE relay_dead_letter
-            SET redelivery_state = $2,
-                redelivered_at = CASE WHEN $2 = $3 THEN NULL ELSE NOW() END
-          WHERE id = $1 AND redelivery_state = 'claimed'",
-    )
-    .bind(id)
-    .bind(state)
-    .bind(REDELIVERY_PENDING)
-    .execute(pool)
-    .await?;
-    Ok(result.rows_affected())
+#[cfg(test)]
+mod redelivery_test_support {
+    use sqlx::PgPool;
+
+    /// The body was posted to the channel.
+    pub(super) const REDELIVERY_DELIVERED: &str = "delivered";
+    /// Every byte of this row was already covered by a sibling row in the same plan.
+    pub(super) const REDELIVERY_SUPERSEDED: &str = "superseded";
+    /// A witness answered that the body is already in the channel. Final.
+    pub(super) const REDELIVERY_DECLINED: &str = "declined";
+    /// Back to the start: no witness could be READ, or the POST errored. Neither is
+    /// a verdict about the body, so a later claim picks the row up again instead of
+    /// retiring it unread.
+    pub(super) const REDELIVERY_PENDING: &str = "pending";
+
+    /// Settle a claimed row into its next `redelivery_state`. Guarded on the claim,
+    /// so a repeated settle writes nothing and returns 0. `redelivered_at` is stamped
+    /// only when the row leaves the sweep; a row back in `pending` was not redelivered.
+    pub(super) async fn settle_redelivery(
+        pool: &PgPool,
+        id: i64,
+        state: &str,
+    ) -> Result<u64, sqlx::Error> {
+        let result = sqlx::query(
+            "UPDATE relay_dead_letter
+                SET redelivery_state = $2,
+                    redelivered_at = CASE WHEN $2 = $3 THEN NULL ELSE NOW() END
+              WHERE id = $1 AND redelivery_state = 'claimed'",
+        )
+        .bind(id)
+        .bind(state)
+        .bind(REDELIVERY_PENDING)
+        .execute(pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
 }
 
 #[cfg(test)]
@@ -355,6 +354,7 @@ mod migration_tests;
 
 #[cfg(test)]
 mod tests {
+    use super::redelivery_test_support::*;
     use super::*;
     use sqlx::Row;
 
