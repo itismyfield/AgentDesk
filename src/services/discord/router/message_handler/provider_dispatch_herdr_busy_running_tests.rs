@@ -328,11 +328,17 @@ pub(super) async fn ready_writer(
 
 #[test]
 fn stale_herdr_turn_releases_only_after_the_pinned_turn_closes_pg() {
+    for mode in ["ready", "unreadable", "unclassified"] {
+        check_stale_release(mode);
+    }
+}
+
+fn check_stale_release(mode: &str) {
     use crate::services::discord::router::thread_guard_test_api;
     use std::os::unix::fs::MetadataExt;
 
     let fx = Fixture::with_root(
-        "stale-turn-release",
+        &format!("stale-turn-release-{mode}"),
         None,
         crate::config::TestRuntimeRootGuard::new(),
     );
@@ -399,14 +405,17 @@ fn stale_herdr_turn_releases_only_after_the_pinned_turn_closes_pg() {
         let terminal = json!({"type":"result","timestamp":record_at,"sessionId":started.session,
             "result":""});
         append(&started.path, &[terminal]);
-        screen("✳ Architecting…");
+        match mode {
+            "ready" => screen(ready),
+            "unreadable" => fx.rig.answer("pane.read", Value::Null),
+            _ => screen("unrecognized screen"),
+        }
+        let before = fx.rig.requests().len();
         assert!(
-            thread_guard_test_api::queue_guard_active(&intake.shared, &provider, channel).await
+            !thread_guard_test_api::queue_guard_active(&intake.shared, &provider, channel).await,
+            "{mode}"
         );
-        screen(ready);
-        assert!(
-            !thread_guard_test_api::queue_guard_active(&intake.shared, &provider, channel).await
-        );
+        assert!(fx.rig.requests()[before..].iter().all(|request| request["method"] != "pane.read"));
         assert!(!intake.mailbox.has_active_turn().await.unwrap());
         assert!(inflight::load_inflight_state_read_only(&provider, CHANNEL).is_none());
     });

@@ -1331,7 +1331,3 @@ pub(crate) mod residue {
                 .any(|pane| pane.pane_id == pane_id && pane.workspace_id == workspace.workspace_id)
     }
 }
-
-#[cfg(unix)]
-#[path = "herdr_gate/stale_turn.rs"]
-mod stale_turn;

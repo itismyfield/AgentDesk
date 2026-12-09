@@ -111,8 +111,8 @@ impl InteractiveSessionHost for ReadOnlyHerdrHost {
     }
 
     #[cfg(unix)]
-    fn stale_turn_idle(&self, target: &HerdrTarget) -> bool {
-        target.idle_for_stale_turn()
+    fn verify_stale_turn_execution(&self, target: &HerdrTarget) -> bool {
+        target.execution_alive()
     }
 }
 
@@ -397,14 +397,14 @@ impl HerdrRegistry {
     }
 
     #[cfg(unix)]
-    pub fn stale_turn_idle(&self, stored: &HostedExecution) -> bool {
+    pub fn verify_stale_turn_execution(&self, stored: &HostedExecution) -> bool {
         if !self.stale_turn_target_matches(stored, None) {
             return false;
         }
         let host = self.host_for_execution(stored);
         let target = self.target_with_evidence(stored, ExistingMutationEvidence::default());
         host.zip(target)
-            .is_some_and(|(host, target)| host.stale_turn_idle(&target))
+            .is_some_and(|(host, target)| host.verify_stale_turn_execution(&target))
     }
 
     /// Read the stored pane through the registered endpoint that owns its location.

@@ -154,7 +154,7 @@ async fn release(
     }
 
     root_replaced::current(pool, &observed).await.ok()?;
-    if !tokio::task::spawn_blocking(move || registry.stale_turn_idle(&execution))
+    if !tokio::task::spawn_blocking(move || registry.verify_stale_turn_execution(&execution))
         .await
         .ok()?
         || stamp(&std::fs::metadata(&start.source).ok()?) != before

@@ -2286,6 +2286,8 @@ stale-turn-release/StaleTurnAfter.cfg	StaleTurnRelease	-	-
 stale-turn-release/StaleTurnBefore.cfg	StaleTurnRelease	-	VerifiedHoldReleases
 stale-turn-release/StaleTurnReceiptBefore.cfg	StaleTurnRelease	CustodyReceipt	-
 stale-turn-release/StaleTurnReplacement.cfg	StaleTurnRelease	-	-
+stale-turn-release/StaleTurnScreenGate.cfg	StaleTurnRelease	-	VerifiedHoldReleases
+stale-turn-release/StaleTurnUnlinkedCap.cfg	StaleTurnRelease	CustodyReceipt	-
 thread-host/ThreadHostS1aAfterAll.cfg	ThreadHostS1a	-	-
 thread-host/ThreadHostS1aAfterBoot.cfg	ThreadHostS1a	-	-
 thread-host/ThreadHostS1aAfterBusy.cfg	ThreadHostS1a	-	-

@@ -359,6 +359,46 @@ async fn receipt_cap_preserves_queued_and_unconfirmed_inputs_across_adoption() {
 }
 
 #[tokio::test]
+async fn receipt_cap_keeps_a_partitioned_ticket_from_an_older_snapshot() {
+    let _root = TestRuntimeRootGuard::new();
+    let channel = 727_384;
+    let namespace = "partitioned-receipts";
+    let path = fixture_path(channel);
+    let (registry, handle) = ticket_owner(channel, namespace).await;
+    let (a, b) = (7_968_100, 7_968_200);
+    let known = original(a, "known A");
+    assert_eq!(handle.v2_admit_ticket(known, "known-a".into()).await, Ok(Admitted::Queued));
+    let mut whole = original(a, "known A\nfresh B");
+    whole.source_message_ids = vec![a, b];
+    whole.source_text_segments = serde_json::from_value(json!([
+        {"message_id":a,"text":"known A"},{"message_id":b,"text":"fresh B"}
+    ])).unwrap();
+    let ticket = "partitioned-ab";
+    assert_eq!(handle.v2_admit_ticket(whole.clone(), ticket.into()).await, Ok(Admitted::Queued));
+    let withdraw = |n: u64| (format!("old-withdrawal-{n}"), original(7_980_000 + n, "withdrawal"));
+    for n in 0..254 {
+        let (ticket, item) = withdraw(n);
+        assert_eq!(handle.settle_routine_input((namespace.into(), ticket), item, json!({"origin":"routine"}), false).await.unwrap(), Disposition::Withdrawn);
+    }
+    drop(handle);
+    drop(registry);
+
+    // Serialize the already admitted inputs with the older snapshot's field set.
+    let mut old: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("unbound_admission_members").unwrap();
+    std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+    let (_registry, restored) = ticket_owner(channel, namespace).await;
+    assert_eq!(restored.v2_admission_status(ticket.into()).await, Ok(TicketStatus::Committed));
+    let (withdrawal, item) = withdraw(254);
+    assert_eq!(restored.settle_routine_input((namespace.into(), withdrawal), item, json!({"origin":"routine"}), false).await.unwrap(), Disposition::Withdrawn);
+    assert_eq!(restored.v2_admission_status(ticket.into()).await, Ok(TicketStatus::Committed));
+    assert_eq!(restored.v2_admit_ticket(whole, ticket.into()).await, Ok(Admitted::Duplicate));
+    let (texts, receipts) = held(&restored).await;
+    assert_eq!(texts, ["known A", "fresh B"]);
+    assert_eq!(receipts.len(), 256);
+}
+
+#[tokio::test]
 async fn receipt_cap_on_withdrawal_keeps_the_seal() {
     let _root = TestRuntimeRootGuard::new();
     let channel = 727_382;

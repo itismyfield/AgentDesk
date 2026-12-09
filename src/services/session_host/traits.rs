@@ -68,9 +68,9 @@ pub trait InteractiveSessionHost: Send + Sync {
     ) -> Result<Option<PathBuf>, HostError>;
     fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError>;
 
-    /// A complete idle composer reading bracketed by checks of the same hosted execution.
+    /// Checks that the pinned hosted execution still owns its provider process.
     #[cfg(unix)]
-    fn stale_turn_idle(&self, _target: &super::HerdrTarget) -> bool {
+    fn verify_stale_turn_execution(&self, _target: &super::HerdrTarget) -> bool {
         false
     }
 }
