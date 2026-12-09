@@ -593,5 +593,8 @@ fn a_frame_left_at_release_is_cleared_before_the_next_input_submits_once() {
     );
     assert_eq!(run, InputRun::Applied);
     assert_eq!(sends.get(), 1);
-    assert_eq!(*refused.notices.borrow(), [record.hold_id.clone()]);
+    assert_eq!(
+        *refused.notices.borrow(),
+        std::slice::from_ref(&record.hold_id)
+    );
 }
