@@ -1,6 +1,7 @@
 //! The registry's decoded history is reused without reading while the file keeps the stamp its
 //! bytes were read under. A mutable snapshot drops its derived views before publication.
 use super::*;
+use crate::services::process_boot::{Gauge, cache};
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use std::io::Read;
 use std::time::{Duration, SystemTime};
@@ -27,6 +28,8 @@ struct Kept {
 #[derive(Default)]
 pub(super) struct Cache {
     kept: Option<Kept>,
+    gauge: Gauge<{ cache::READ_STAMP }>,
+    snapshot: Gauge<{ cache::SNAPSHOT }>,
     /// History reads and registration results computed through this cache, for the cost tests.
     #[cfg(test)]
     pub(super) reads: usize,
@@ -67,10 +70,43 @@ impl Cache {
 
     pub(super) fn clear(&mut self) {
         self.kept = None;
+        self.measure();
     }
 
     pub(super) fn take_raw(&mut self) -> Option<String> {
-        self.kept.take().map(|kept| kept.raw)
+        let raw = self.kept.take().map(|kept| kept.raw);
+        self.measure();
+        raw
+    }
+
+    /// Reports the kept bytes, derived views and snapshot rows to the process memory samples.
+    fn measure(&self) {
+        let Some(kept) = &self.kept else {
+            self.gauge.set(0, 0);
+            self.snapshot.set(0, 0);
+            return;
+        };
+        #[cfg(unix)]
+        let (views, view_bytes) = kept.views.iter().fold((0, 0), |(n, bytes), view| {
+            (n + view.len(), bytes + size_of_val(view.as_slice()))
+        });
+        #[cfg(not(unix))]
+        let (views, view_bytes) = (0, 0);
+        self.gauge.set(1 + views, kept.raw.len() + view_bytes);
+        let state = &kept.state;
+        let encoded: usize = state
+            .passive
+            .iter()
+            .filter_map(|p| p.encoded.as_ref())
+            .map(String::len)
+            .sum();
+        self.snapshot.set(
+            state.live.len() + state.planned.len() + state.passive.len(),
+            size_of_val(state.live.as_slice())
+                + size_of_val(state.planned.as_slice())
+                + size_of_val(state.passive.as_slice())
+                + encoded,
+        );
     }
 
     pub(super) fn legacy(&self) -> bool {
@@ -87,6 +123,7 @@ impl Cache {
         {
             kept.revision = next_revision();
         }
+        self.measure();
         Ok(())
     }
 
@@ -113,6 +150,7 @@ impl Cache {
         missing_is_empty: bool,
         check_raw: impl FnOnce(&str) -> Result<(), String>,
     ) -> Result<bool, String> {
+        self.measure();
         let stamp = self.kept.as_ref().and_then(|kept| kept.stamp.as_ref());
         if let Some(stamp) = stamp
             && std::fs::metadata(path)
@@ -136,6 +174,7 @@ impl Cache {
         if self.raw() != Some(raw.as_str()) {
             let decoded = migration::decode(&raw)?;
             self.replace(raw, decoded);
+            self.measure();
         }
         if let Some(kept) = &mut self.kept {
             kept.stamp = stamp;
