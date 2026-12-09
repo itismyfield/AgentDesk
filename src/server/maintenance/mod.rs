@@ -904,6 +904,7 @@ mod registry_membership_tests {
                 "storage.tmp_pipeline_sweep",
                 "storage.hang_dump_cleanup",
                 "discord.audit_recovery",
+                "storage.frame_evidence_prune",
             ]
         );
     }
