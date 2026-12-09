@@ -47,8 +47,8 @@ Retirable(e) ==
     /\ ledger[e] = "passive"
     /\ IF PathOf(e) = NoPath
          THEN retired[e] >= Retention
-         ELSE ~Protected(PathOf(e)) /\ (~exists[PathOf(e)] \/
-              (age[PathOf(e)] >= Retention /\ retired[e] >= Retention))
+         ELSE ~LedgerProtected(PathOf(e)) /\ (~exists[PathOf(e)] \/
+              (~Protected(PathOf(e)) /\ age[PathOf(e)] >= Retention /\ retired[e] >= Retention))
 
 Prunable(e) ==
     CASE Prune = "none" -> FALSE
@@ -136,6 +136,8 @@ Delete(t) ==
     /\ pending' = {e \in pending : PathOf(e) # t}
     /\ UNCHANGED <<age, ledger, retired, readers, misjudged, viewOk, view, foreign>>
 
+\* Closing a runtime binding removes its reader. Pending or reserved resumes
+\* keep the transcript in readers until those independent references end.
 Detach(t) ==
     /\ t \in readers
     /\ readers' = readers \ {t}

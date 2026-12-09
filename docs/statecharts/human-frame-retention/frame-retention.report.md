@@ -1,5 +1,7 @@
 # Injected-frame retention and per-channel views
 
+Retention code SHA: `32b4097c05a8a2ecab6ea4fc1e9977bb5be05642`.
+
 Original model code SHA: `6dd98b294fa2a2a13b2adcb73fb8a5bbcf5f210d` (before: `c0cfd9fa12`).
 
 `runtime/injected_frames.json` records every frame AgentDesk pasted into a native session, so
@@ -17,9 +19,9 @@ every channel's derived evidence view and revision.
 | `NoForeignInvalidation` | invariant | A write to one channel's entries never invalidates another channel's view. |
 | `EventuallyPruned` | liveness | An entry that remains eligible for deletion is eventually removed. |
 
-A settled entry with a transcript is eligible when the path has no ledger owner, live binding,
-or recorded resume target. A missing transcript is eligible immediately. An existing transcript
-must have an mtime at least seven days old, and the retired evidence must have had seven days
+A missing transcript is eligible immediately once its evidence has no ledger owner. An existing
+transcript also needs to have no live binding or recorded resume target, its mtime must be at least
+seven days old, and the retired evidence must have had seven days
 to reach the transcript. A retired path-less entry is eligible once its retention window expires.
 
 ## Original results (TLC 1.7.4, `scripts/ci/statecharts_tlc.py`)
@@ -52,7 +54,8 @@ rules. The age-only configuration broke `NoMisjudge`, and the original configura
 | `Settle` | `Registry::project` moving live/planned to passive (`history/v2.rs`) |
 | `Restart` | Replay in-flight turns and the passive rows on protected transcripts with a fresh ledger reader. A recorded reader's replay demand includes rows even if a policy deleted their evidence. |
 | `PruneEntry` (`survival`) | `Snapshot::prune_retired` in `history/v2/retention.rs`. Blocking writes and the worker-local `storage.frame_evidence_prune` job share the hourly prune gate. |
-| `Protected` | Live, planned, or still-owned ledger references plus runtime bindings, current and pending durable bindings, and Claude thread resume reservations. |
+| `Protected` | Live, planned, or still-owned ledger references plus runtime bindings, pending durable bindings, and Claude thread resume reservations. |
+| `Detach` | `clear_tmux_runtime_binding` or dead-pane eviction removes the runtime reference. A transcript drops out of the model's reader set once its final binding or resume reference ends. A historical current source in the binding log carries no retention authority. |
 | `Invalidate` (`channel`) | `channel_views::Views`: results keyed by item digest, revisions by channel digest (plus open stored barriers) |
 | `ReadView` | `Registry::native_classification_for_channel`, `native_classification_revision_for_channel` |
 
