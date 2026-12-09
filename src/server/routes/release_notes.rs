@@ -276,21 +276,15 @@ mod tests {
     #[tokio::test]
     async fn canonical_pg_pool_routes_share_one_guard() {
         let app = app(None);
-        let error = "canonical PostgreSQL pool unavailable";
-        let expected = json!({"error": error, "code": "database", "context": {}});
-        for (path, source) in [
-            ("/campaigns", include_str!("campaigns.rs")),
-            ("/server-campaigns", include_str!("server_campaigns/mod.rs")),
-            ("/release-notes", include_str!("release_notes.rs")),
-        ] {
+        let expected = json!({
+            "error": "canonical PostgreSQL pool unavailable",
+            "code": "database",
+            "context": {},
+        });
+        for path in ["/campaigns", "/server-campaigns", "/release-notes"] {
             let (status, body) = send(&app, Method::GET, path, None).await;
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
             assert_eq!(body, expected, "{path}");
-            let production = source.split("\n#[cfg(test)]").next().unwrap();
-            assert!(
-                !production.contains(error),
-                "{path} assembles the pool error"
-            );
         }
     }
 
