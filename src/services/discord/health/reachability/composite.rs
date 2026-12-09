@@ -1,6 +1,4 @@
-//! Relay verdict authority (#5071 T4-B6): the Tier A obligation↔receipt
-//! verdict, its health-detail report, and the 4987 §5.1 switch under which
-//! only `Composite` lets the verdict change the reported health polarity.
+//! Tier A obligation↔receipt verdict, its health-detail report, and the 4987 §5.1 polarity switch.
 //! Destructive admission stays at `relay_recovery::destructive_warrant_bind`.
 
 use std::path::Path;
@@ -97,8 +95,7 @@ impl RelayVerdict {
         self.in_band.permits_health()
     }
 
-    /// Whether this verdict withdraws from the health polarity rather than
-    /// deciding it (#5942).
+    /// Whether this verdict withdraws from the health polarity rather than deciding it.
     pub(in crate::services::discord) fn abstains_from_health_polarity(&self) -> bool {
         self.in_band.abstains_from_health_polarity()
     }
@@ -134,9 +131,8 @@ pub(in crate::services::discord) struct RelayVerdictReport {
     pub oldest_unsatisfied_age_secs: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uncovered_ranges: Option<u32>,
-    /// Incarnation-scoped telemetry; see
-    /// [`ReachabilityUnknownReason::RowlessActiveTurn`] for why it cannot
-    /// speak for the current turn.
+    /// Incarnation-scoped telemetry; [`ReachabilityUnknownReason::RowlessActiveTurn`]
+    /// explains why it cannot speak for the current turn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub incarnation_live_obligations: Option<u32>,
     /// Covered under a generation key with no additional witness; a nonce-less
@@ -419,11 +415,8 @@ fn evaluate_reachability(inputs: ReachabilityInputs<'_>) -> (ReachabilityVerdict
     (verdict, coverage)
 }
 
-/// Produce the Tier A verdict — 4987 §4.1 / §-1.3b / §-1.4. Arms run in this
-/// order: coordinate divergence, store readability, never-observed, read
-/// truncation, ledger expiry, transcript resolution, then the obligation
-/// ladder. A rowless active turn is graded after the ladder and yields to a
-/// strictly stronger verdict.
+/// Tier A verdict: divergence, store readability, never-observed, truncation, expiry, transcript,
+/// then the obligation ladder; a rowless active turn is graded last and yields to a stronger one.
 fn classify_with_coverage(
     inputs: ReachabilityInputs<'_>,
     coverage: &mut CoverageReport,
@@ -725,9 +718,8 @@ fn transcript_liveness(
     }
 }
 
-/// The only place 4987 §5.1's switch changes a snapshot's polarity. Under
-/// `Structural` this touches neither output. One reason per non-green channel,
-/// and `Degraded`, never `Unhealthy`: the switch has no HTTP-readiness authority.
+/// The only place the §5.1 switch changes polarity (never under `Structural`): one reason per
+/// non-green channel, `Degraded` and never `Unhealthy`, since it has no HTTP-readiness authority.
 pub(in crate::services::discord) fn apply_relay_verdict_polarity(
     composite_governs_polarity: bool,
     relay_verdict: &RelayVerdict,

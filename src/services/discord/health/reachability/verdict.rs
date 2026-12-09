@@ -1,8 +1,5 @@
-//! The `ReachabilityVerdict` type set — 4987 §-1.3b and §4.1. Vocabulary and
-//! polarity only: no threshold, no clock read, no I/O. `!= Reachable` ⇒ not
-//! GREEN, but `Reachable` additionally needs positive incarnation-alive
-//! evidence (§-1.4). `TransportUnknown` grants neither health nor redelivery and
-//! alone carries the manual-redelivery ban; no variant grants destructive action.
+//! `ReachabilityVerdict` vocabulary and polarity (4987 §-1.3b, §4.1): no threshold, clock or I/O.
+//! Only `Reachable` permits health; only `TransportUnknown` carries the manual-redelivery ban.
 
 /// The reachability verdict, 4987 §-1.3b (which extends §4.1 with
 /// `TransportUnknown`). Payload fields are the ones 4987 names; they are
@@ -90,17 +87,8 @@ pub(in crate::services::discord) enum ReachabilityUnknownReason {
     /// Two independently resolved coordinates name different files, or the
     /// file under an established cursor changed identity.
     TranscriptCoordinateDivergence,
-    /// The mailbox reports an active turn with no inflight row, carrying what
-    /// the coverage sweep saw (#5946 O1).
-    ///
-    /// **The counts are INCARNATION-scoped and cannot isolate one turn.** Receipt
-    /// coverage never subtracts from
-    /// [`super::ledger::ReachabilityLedger::live_obligations`], and neither the
-    /// ledger nor the receipt index key carries a turn identifier. From the
-    /// second turn onward, a turn that framed nothing yet and a turn whose
-    /// obligations are all covered both publish `uncovered_ranges: 0`; reading
-    /// that as "this turn's answer landed" retires a turn that has not answered.
-    /// These are telemetry; `Unknown` grants nothing whatever the payload says.
+    /// An active mailbox turn with no inflight row. The counts are INCARNATION-scoped telemetry:
+    /// `uncovered_ranges: 0` does not mean this turn's answer landed.
     RowlessActiveTurn {
         /// Obligations the ledger holds for this INCARNATION. The ledger's own
         /// words are "observed and not yet subtracted", not "undelivered":

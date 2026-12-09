@@ -971,13 +971,10 @@ fn a_rowless_turn_inside_its_grace_takes_the_ladder_a_row_backed_turn_takes() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Goldens: the health-detail wire shape and the destructive-warrant operand
-// ---------------------------------------------------------------------------
+// Goldens: the health-detail wire shape and the destructive-warrant operand.
 
-/// `/api/health/detail` publishes this object per mailbox. The bytes are pinned
-/// per verdict shape: `decided_by` stays `"in_band"` and `external_lost_blocks`
-/// never appears.
+/// `/api/health/detail` wire bytes per verdict shape: `decided_by` stays `"in_band"` and
+/// `external_lost_blocks` never appears.
 #[test]
 fn the_reachability_report_wire_bytes_are_pinned_per_verdict_shape() {
     const COVERAGE: &str = concat!(
@@ -1041,10 +1038,8 @@ fn the_reachability_report_wire_bytes_are_pinned_per_verdict_shape() {
     }
 }
 
-/// `snapshot.rs` hands `observe_relay_verdict(..).in_band()` to
-/// `destructive_warrant_bind`, whose `rule` picks PassLedger / RequireEpisode /
-/// Deny from it. Pin that operand for each disk shape so the selection input
-/// cannot drift.
+/// `snapshot.rs` feeds `observe_relay_verdict(..).in_band()` to `destructive_warrant_bind`, whose
+/// PassLedger/RequireEpisode/Deny choice reads it; pin that operand per disk shape.
 #[test]
 fn the_destructive_warrant_operand_is_pinned_per_disk_shape() {
     let shapes: [(

@@ -1,11 +1,5 @@
-//! Row-independent transcript resolution — 4987 §-1.3 (#5071 T4-B1).
-//!
-//! The transcript is resolved from the watcher registry's `output_path`, never
-//! from the inflight row, and compared by file **identity** rather than path
-//! string, because #4986 형상1 had one live file and one ENOENT under names a
-//! string comparison cannot separate. A path that does not resolve is
-//! [`ReachabilityUnknownReason::TranscriptUnresolved`] — `Unknown`, never
-//! `Reachable`. Nothing here reads a clock or produces a verdict.
+//! Transcript resolution from the watcher registry's `output_path` (never the inflight row), by
+//! file identity; an unresolved path is `Unknown{TranscriptUnresolved}`, never `Reachable`.
 
 use std::path::{Path, PathBuf};
 

@@ -14,9 +14,8 @@ use super::obligation::scan_canonical;
 use super::tail::{TAIL_READ_CAP_BYTES, TailCursor, TailOutcome, read_incremental};
 use super::verdict::ReachabilityUnknownReason;
 
-/// How often the reachability observation task commits a ledger. `spawns.rs`
-/// sleeps this long between sweeps, and the ledger TTL is counted in multiples
-/// of it; it is deliberately independent of the stall watchdog's interval.
+/// Observation task cadence: `spawns.rs` sleeps this long between sweeps and the ledger TTL counts
+/// in it; deliberately independent of the stall watchdog's interval.
 pub(in crate::services::discord) const REACHABILITY_OBSERVATION_INTERVAL_SECS: u64 = 30;
 
 /// What one tick managed to persist. This is observation state, not a verdict.

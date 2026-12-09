@@ -10,10 +10,8 @@
 //! mechanism and no migration** (4987 §5.2). It is a host-local sidecar, NOT
 //! a cluster authority (4987 §-1.5).
 //!
-//! Obligations leave the live set only when the incarnation is retired or the
-//! [`LEDGER_OBLIGATION_CAP`] ring evicts them as a typed
-//! [`ObligationExtinction::ClassifiedDrop`]. Receipt coverage never subtracts
-//! one, so a live obligation means "not yet subtracted", never "undelivered".
+//! Obligations leave only by incarnation retirement or a typed `ClassifiedDrop` at the cap;
+//! receipts never subtract one, so a live obligation means "not yet subtracted", not "undelivered".
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -282,9 +280,8 @@ pub(in crate::services::discord) fn ledger_file_exists(path: &Path) -> bool {
     path.is_file()
 }
 
-/// Run one ledger transaction under the record flock, creating the parent
-/// directory first. A returned `Some(ledger)` is published by one atomic
-/// rename, so lock-free readers see the old or the new file, never a mix.
+/// Run one ledger transaction under the record flock; a returned `Some(ledger)` is published by
+/// one atomic rename, so lock-free readers see the old or the new file, never a mix.
 fn transact_ledger_at<T>(
     path: &Path,
     body: impl FnOnce() -> Result<(Option<ReachabilityLedger>, T), String>,

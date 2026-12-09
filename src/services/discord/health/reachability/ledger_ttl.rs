@@ -1,8 +1,5 @@
-//! The reachability ledger's time-to-live (#5942): the TTL, the last-commit
-//! clock, and the conditions that must ALL hold before a ledger that outlived
-//! its producer may be expired. Produces an age, never a verdict, and removes
-//! nothing; expiry is recomputed every tick, so a returning producer
-//! un-expires its channel with no state to undo.
+//! Ledger time-to-live: when a ledger that outlived its producer may expire. Produces an age,
+//! never a verdict, removes nothing, and is recomputed every tick.
 
 use super::super::session_enrichment::ExecutorWitness;
 use super::composite::{ReachabilityInputs, RowlessTurn, TranscriptLiveness, age_secs};
@@ -23,15 +20,8 @@ pub(in crate::services::discord) const LEDGER_OBSERVATION_TTL_SECS: u64 =
 /// expiry must not inherit `Unknown`'s polarity.
 pub(in crate::services::discord) const EXPIRED_REASON: &str = "ledger_unobserved_past_ttl";
 
-/// How long this ledger has been abandoned, or `None` if it has not been. The
-/// TTL is the detection; every other condition guards against over-expiry:
-///
-/// 1. execution owner positively witnessed ABSENT (`Unwitnessed` is not a finding);
-/// 2. the ledger owes nothing — outstanding bytes stay a delivery failure;
-/// 3. no placeholder outstanding for this channel;
-/// 4. no rowless active turn;
-/// 5. transcript not positively alive, so expiry never preempts the ladder;
-/// 6. commit time known AND older than [`LEDGER_OBSERVATION_TTL_SECS`].
+/// How long this ledger has been abandoned: owner witnessed absent, nothing owed, no placeholder,
+/// no rowless turn, transcript not alive, and a known commit older than the TTL.
 pub(in crate::services::discord) fn expired_without_a_producer(
     inputs: &ReachabilityInputs<'_>,
     ledger: &ReachabilityLedger,
