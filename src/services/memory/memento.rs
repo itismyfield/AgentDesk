@@ -30,7 +30,7 @@ pub(crate) use anchor::load_session_anchor_prompt;
 pub use anchor::load_session_anchor_prompt;
 pub use anchor::{SessionAnchorRequest, load_session_anchor_snapshot};
 #[path = "memento_endpoint.rs"]
-mod endpoint;
+pub(super) mod endpoint;
 #[cfg(all(test, unix))]
 #[path = "memento_instance_tests.rs"]
 pub(super) mod instance_tests;
