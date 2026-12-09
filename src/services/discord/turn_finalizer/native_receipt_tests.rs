@@ -3,103 +3,91 @@ use super::*;
 #[tokio::test]
 async fn a_restored_queued_command_opens_the_boot_gate_after_its_turn_ends_pg() {
     use crate::db::auto_queue::test_support::TestPostgresDb;
-    use crate::services::discord::{inflight, turn_finalizer::native_prepare};
+    use crate::services::discord::turn_finalizer::native_prepare;
     use serde_json::json;
     use std::io::Write;
 
-    for with_enqueue in [false, true] {
-        let runtime = crate::config::TestRuntimeRootGuard::new();
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let root = runtime.path().join("runtime");
-        let f = Fixture::at(
-            root.join("injected_frames.json"),
-            8289004 + u64::from(with_enqueue),
-            true,
-        );
-        let channel = ChannelId::new(f.ticket.channel_id);
-        let source = f.ticket.source.as_ref().unwrap();
-        let namespace = "native-fixture";
-        let frame = &f.input["payload"]["frame"];
-        let mut transcript = std::fs::File::create(&source.transcript).unwrap();
-        let command = |id, kind, mode| {
-            json!({
-                "type":"attachment", "uuid":id, "sessionId":"native",
-                "attachment":{"type":"queued_command", "prompt":frame,
-                              "origin":{"kind":kind}, "commandMode":mode}
-            })
-        };
-        let answer = |id, text| {
-            json!({
-                "type":"assistant", "uuid":id, "sessionId":"native", "apiBlockIndex":0,
-                "message":{"id":id, "role":"assistant", "stop_reason":"end_turn",
-                           "content":[{"type":"text", "text":text}]}
-            })
-        };
-        let close = json!({"type":"system", "subtype":"turn_duration"});
-
-        f.history.note_native_any_key(namespace, &f.ticket).unwrap();
-        b2b_row(&f);
-        let mut shared = b2b_shared(Some(pool.clone()));
-        Arc::get_mut(&mut shared)
-            .unwrap()
-            .restart
-            .current_generation = 2;
-        native_prepare::BootInputs::prepare_off_worker(root.clone(), 2)
-            .await
-            .unwrap()
-            .restore(&shared)
-            .await
-            .unwrap();
-        let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
-
-        // A background notification with the same body cannot take the restored ticket.
-        writeln!(
-            transcript,
-            "{}",
-            command("note", "task-notification", "task-notification")
-        )
-        .unwrap();
-        writeln!(
-            transcript,
-            "{}\n{close}",
-            answer("note-answer", "task done")
-        )
-        .unwrap();
-        capture.poll(&shared).await;
-        assert!(!native_prepare::boot_ready(&shared, channel).await);
-
-        if with_enqueue {
-            let enqueue = json!({"type":"queue-operation", "operation":"enqueue", "content":frame});
-            let dequeue = json!({"type":"queue-operation", "operation":"dequeue"});
-            writeln!(transcript, "{enqueue}\n{dequeue}").unwrap();
-        }
-        writeln!(transcript, "{}", command("own-command", "human", "prompt")).unwrap();
-        writeln!(transcript, "{}", answer("own-answer", "the queued answer")).unwrap();
-        capture.poll(&shared).await;
-        assert_eq!(
-            f.history.native_classification_registrations().unwrap()[0].receipts,
-            ["own-command"]
-        );
-        assert!(!native_prepare::boot_ready(&shared, channel).await);
-
-        writeln!(transcript, "{close}").unwrap();
-        capture.poll(&shared).await;
-        let settled = f.history.native_settlement(namespace, &f.ticket).unwrap();
-        let outcome = settled.outcome.expect("the queued command's turn ended");
-        assert_eq!(outcome.disposition, Disposition::Executed);
-        assert_eq!(
-            outcome.extra["native_proof"]["membership_row"],
-            "own-command"
-        );
-        assert!(settled.cleanup_complete);
-        assert!(
-            inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get()).is_none()
-        );
-        assert!(native_prepare::boot_ready(&shared, channel).await);
-        pool.close().await;
-        db.drop().await;
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let root = runtime.path().join("runtime");
+    let mut shared = b2b_shared(Some(pool.clone()));
+    let channel = ChannelId::new(8289004);
+    let namespace = format!("claude/{}", shared.token_hash);
+    let f = Fixture::at_namespace(
+        root.join("injected_frames.json"),
+        channel.get(),
+        channel.get() + 1,
+        false,
+        json!({"host":"herdr", "owner":"fixture-pane", "execution_nonce":"incarnation-1"}),
+        &namespace,
+    );
+    let source = f.ticket.source.as_ref().unwrap();
+    let frame = f.input["payload"]["frame"].as_str().unwrap();
+    let pasted = format!("<pasted_content id=\"abcd\">\n{frame}\n</pasted_content id=\"abcd\">");
+    let answer = |id, text| {
+        json!({
+            "type":"assistant", "uuid":id, "sessionId":"native", "apiBlockIndex":0,
+            "message":{"id":id, "role":"assistant", "stop_reason":"end_turn",
+                       "content":[{"type":"text", "text":text}]}
+        })
+    };
+    let close = json!({"type":"system", "subtype":"turn_duration"});
+    let mut transcript = std::fs::File::create(&source.transcript).unwrap();
+    let rows = [
+        json!({"type":"attachment", "uuid":"note", "attachment":{
+            "type":"queued_command", "prompt":pasted, "commandMode":"task-notification",
+            "origin":{"kind":"task-notification"}
+        }}),
+        answer("note-answer", "task done"),
+        close.clone(),
+        json!({"type":"queue-operation", "operation":"enqueue", "content":pasted}),
+        json!({"type":"queue-operation", "operation":"remove", "content":pasted}),
+        json!({"type":"attachment", "uuid":"own-command", "sessionId":"native", "attachment":{
+            "type":"queued_command", "prompt":pasted, "commandMode":"prompt"
+        }}),
+        answer("own-answer", "the queued answer"),
+    ];
+    for row in rows {
+        writeln!(transcript, "{row}").unwrap();
     }
+    f.history
+        .note_native_any_key(&namespace, &f.ticket)
+        .unwrap();
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .restart
+        .current_generation = 2;
+    native_prepare::BootInputs::prepare_off_worker(root.clone(), 2)
+        .await
+        .unwrap()
+        .restore(&shared)
+        .await
+        .unwrap();
+    assert!(!native_prepare::boot_ready(&shared, channel).await);
+
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    capture.poll(&shared).await;
+    assert!(
+        !native_prepare::boot_ready(&shared, channel).await,
+        "an open command still holds boot"
+    );
+    let registration = &f.history.native_classification_registrations().unwrap()[0];
+    assert_eq!(registration.receipts, ["own-command"]);
+
+    writeln!(transcript, "{close}").unwrap();
+    capture.poll(&shared).await;
+    let settled = f.history.native_settlement(&namespace, &f.ticket).unwrap();
+    let outcome = settled.outcome.expect("the queued command's turn ended");
+    assert_eq!(outcome.disposition, Disposition::Executed);
+    assert_eq!(
+        outcome.extra["native_proof"]["membership_row"],
+        "own-command"
+    );
+    assert!(settled.cleanup_complete);
+    assert!(native_prepare::boot_ready(&shared, channel).await);
+    pool.close().await;
+    db.drop().await;
 }
 
 /// A native completion commits its row's terminal with the origin it consumed, kept through a

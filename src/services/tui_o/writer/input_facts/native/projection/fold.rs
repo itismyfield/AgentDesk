@@ -110,7 +110,8 @@ pub(super) fn reduce(
     let mut ambiguous = vec![false; registered.len()];
     let mut barriers = vec![None; registered.len()];
     let mut unmatched_dequeue = false;
-    for record in records.iter().chain(closer) {
+    let mut consumed_command = None;
+    for (index, record) in records.iter().chain(closer).enumerate() {
         if let Some(Event::Prompt(hashes)) = &record.event
             && !record.meta
         {
@@ -310,6 +311,28 @@ pub(super) fn reduce(
                     })
                     .collect();
                 if let [at] = matches.as_slice() {
+                    // Claude can log consumption as a bare remove followed by its command.
+                    // Require both exact bodies and the unique enqueue's registered owner.
+                    if !delivered
+                        && let Some(owner) = inputs[*at].owner
+                        && let Some(remove) = &record.receipt
+                        && let Some(next) = records.get(index + 1)
+                        && let Some(command) = &next.receipt
+                        && command.is_command()
+                        && enqueues.candidates(body).into_iter().any(|enqueue_index| {
+                            let enqueue = &records[enqueue_index];
+                            enqueue.range.0 == inputs[*at].start
+                                && enqueue.receipt.as_ref().is_some_and(|fact| {
+                                    fact.hashes.contains(&registered[owner].exact_frame_hash)
+                                })
+                        })
+                        && remove.hashes.contains(&registered[owner].exact_frame_hash)
+                        && command.hashes.contains(&registered[owner].exact_frame_hash)
+                        && windows[owner].accepts_row(registered[owner], next)
+                    {
+                        consumed_command = Some(index + 1);
+                        continue;
+                    }
                     settle_removed(
                         &mut inputs[*at],
                         record.range.1,
@@ -333,7 +356,10 @@ pub(super) fn reduce(
                 let absorption = matches!(event, Event::Absorbed(_));
                 let command = matches!(event, Event::Human(_) | Event::Command(_));
                 let receipt = candidate(body, true);
-                if receipt.is_none() && (matches!(event, Event::Command(_)) || record.meta) {
+                if receipt.is_none()
+                    && (record.meta
+                        || (matches!(event, Event::Command(_)) && consumed_command != Some(index)))
+                {
                     continue;
                 }
                 let matches: Vec<_> = bodies
