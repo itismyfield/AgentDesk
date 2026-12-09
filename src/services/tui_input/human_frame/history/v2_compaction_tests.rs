@@ -468,3 +468,68 @@ fn retention_prunes_inactive_evidence_while_its_transcript_still_exists() {
         .unwrap();
     assert!(transcript.is_file());
 }
+
+#[test]
+fn retention_prunes_expired_and_missing_transcripts_after_clearing_a_logged_binding() {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::tui_prompt_dedupe::{
+        TuiRuntimeBinding, binding_events, clear_tmux_runtime_binding, register_tmux_channel,
+        register_tmux_runtime_binding,
+    };
+    use std::time::SystemTime;
+
+    let root = TestRuntimeRootGuard::new();
+    let previous_root = binding_events::test_root();
+    binding_events::set_test_root(Some(root.path()));
+    let history = Registry::runtime().unwrap();
+    let now = SystemTime::now();
+    for (channel, body, gone) in [(891, "expired", false), (892, "missing", true)] {
+        let transcript = root.path().join(format!("{body}.jsonl"));
+        std::fs::write(&transcript, body).unwrap();
+        let attempt = key(channel, &transcript, false);
+        history.prepare(NS, &input(&attempt, &frame(body))).unwrap();
+        history
+            .project(&projection(None, &[], &[&attempt]))
+            .unwrap();
+        let pane = format!(
+            "frame-retention-{}-{channel}",
+            root.path().file_name().unwrap().to_string_lossy()
+        );
+        register_tmux_channel(&pane, channel);
+        register_tmux_runtime_binding(
+            &pane,
+            TuiRuntimeBinding {
+                runtime_kind: RuntimeHandoffKind::ClaudeTui,
+                output_path: transcript.to_str().unwrap().into(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: Some(format!("session-{channel}")),
+                last_offset: 0,
+                relay_last_offset: None,
+            },
+        );
+        assert!(clear_tmux_runtime_binding(&pane));
+        let events = binding_events::records_strict(channel).unwrap().unwrap();
+        assert!(matches!(events.as_slice(), [event]
+            if matches!(&event.new, binding_events::BindingTarget::Source(source)
+                if source.path == transcript)));
+        assert!(super::super::known(&frame(body)));
+        if gone {
+            std::fs::remove_file(&transcript).unwrap();
+        }
+    }
+
+    let reopened = Registry::at(history.path.clone());
+    let removed = reopened.transaction(|state| {
+        let gone = state.prune_retired(now);
+        let expired =
+            state.prune_retired(now + retention::RETENTION + std::time::Duration::from_secs(1));
+        Ok((gone, expired))
+    });
+    binding_events::set_test_root(previous_root.as_deref());
+    assert_eq!(
+        removed.unwrap(),
+        (1, 1),
+        "cleared bindings cannot keep missing or expired evidence"
+    );
+}
