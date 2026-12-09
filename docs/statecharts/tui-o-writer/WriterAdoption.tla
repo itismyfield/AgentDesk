@@ -632,7 +632,8 @@ AgyUnknownResponse ==
     /\ agy' = [agy EXCEPT !.reconcile = TRUE]
 AgySearching == AgyPagedHistory /\ AgyPostedPiece /\ agy.reconcile
                 /\ agy.confirmation.verdict = "pending"
-\* Two batches stand for up to ten pages each, with the lower bound in the second batch.
+\* Two steps abstract the pages examined by a single confirmation call.
+\* The second step reaches the saved lower bound or observes a read failure.
 AgyHistoryPage ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ AgySearching /\ agy.confirmation.batch = 0

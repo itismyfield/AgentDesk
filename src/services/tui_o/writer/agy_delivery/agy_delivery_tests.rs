@@ -392,28 +392,10 @@ async fn exact_receipt_survives_more_than_1000_later_messages() {
 
     let posted = wire.messages.lock().unwrap().last().unwrap().id;
     wire.append_unrelated(fixture.key.destination.get(), 1001);
+    drop(store);
     let mut store = fixture.open_store();
-    let mut replay = Replay::open(
-        &mut store,
-        &fixture.gate,
-        fixture.epoch(),
-        fixture.lease,
-        &plan,
-    )
-    .unwrap();
-    assert!(matches!(
-        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
-        Progress::Held(_)
-    ));
-    assert_eq!(replay.confirmed_bytes(), 0);
-    assert_eq!(
-        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
-        Progress::More
-    );
-    drop(replay);
-
-    let mut store = fixture.open_store();
-    let replay = Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &plan).unwrap();
+    let mut replay = Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &plan).unwrap();
+    finish(&mut replay, &wire, &effects).await;
     assert_eq!(replay.journal.state().receipts[0].message, posted);
-    assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(wire.calls.load(Ordering::Relaxed), plan.body.len() + 1);
 }

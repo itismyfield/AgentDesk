@@ -88,17 +88,18 @@ HTTP iMessage 조각 당시 TLC 1.7.4에서 `WriterAdoption` 관련 cfg 44개가
 
 | 전이 | 구현 좌표 |
 |---|---|
-| `AgyPrepare` | `deliver`가 시도를 `Prepared`로 저장한다. [mod.rs:221](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L221) |
-| `AgyHandOff`, `AgyPost` | Discord 이력 하한을 읽고, `guarded`가 POST의 첫 poll 전에 하한과 봇 ID를 시도와 함께 저장한다. [mod.rs:223](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L223), [mod.rs:396](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L396), [agy_delivery.rs:79](../../../src/services/tui_o/store/agy_delivery.rs#L79) |
-| `AgyReceipt` | `confirm`은 저장된 봇과 하한을 읽고 대상·작성자·상관 키·본문 해시가 일치하는 영수증을 찾는다. `deliver`는 영수증 추가와 시도 해제를 함께 기록한다. [mod.rs:283](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L283), [mod.rs:325](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L325), [mod.rs:271](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L271) |
+| `AgyPrepare` | `deliver`가 시도를 `Prepared`로 저장한다. [mod.rs:211](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L211) |
+| `AgyHandOff`, `AgyPost` | Discord 이력 하한을 읽고, `guarded`가 POST의 첫 poll 전에 하한과 봇 ID를 시도와 함께 저장한다. [mod.rs:212](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L212), [mod.rs:395](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L395), [agy_delivery.rs:79](../../../src/services/tui_o/store/agy_delivery.rs#L79) |
+| `AgyReceipt` | `confirm`은 저장된 봇과 하한을 읽고 대상·작성자·상관 키·본문 해시가 일치하는 영수증을 찾는다. `deliver`는 영수증 추가와 시도 해제를 함께 기록한다. [mod.rs:273](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L273), [mod.rs:318](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L318), [mod.rs:261](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L261) |
 | `AgyRejectReceipt` | 저널 쓰기 실패 뒤 호출자가 재개한다. `receipt_write_rejection_recovers_the_exact_post`는 Discord 생성 직후 이 쓰기에 실패를 주입한다. [agy_delivery.rs:192](../../../src/services/tui_o/store/agy_delivery.rs#L192), [agy_delivery_tests.rs:238](../../../src/services/tui_o/writer/agy_delivery/agy_delivery_tests.rs#L238) |
-| `AgyLoseAuthority` | `advance`와 `guarded`가 현재 epoch를 검사한다. [mod.rs:151](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L151), [mod.rs:396](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L396) |
-| `AgyRestore` | `Replay::open`과 `Replay::recover`는 같은 저널에서 저장 형식과 턴의 소유권 키를 검증한 뒤 `HandedOff` 또는 `HandedOffWithHistory`를 확인한다. [mod.rs:101](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L101), [agy_delivery.rs:108](../../../src/services/tui_o/store/agy_delivery.rs#L108), [mod.rs:254](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L254) |
+| `AgyLoseAuthority` | `advance`와 `guarded`가 현재 epoch를 검사한다. [mod.rs:140](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L140), [mod.rs:395](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L395) |
+| `AgyRestore` | `Replay::open`과 `Replay::recover`는 같은 저널에서 저장 형식과 턴의 소유권 키를 검증한 뒤 `HandedOff` 또는 `HandedOffWithHistory`를 확인한다. [mod.rs:91](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L91), [agy_delivery.rs:108](../../../src/services/tui_o/store/agy_delivery.rs#L108), [mod.rs:243](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L243) |
 
 | 진입점 | Discord 이력 기준점까지의 경로 |
 |---|---|
-| Discord 원본 요청 | `src/services/discord/router/intake_dispatch.rs:172`에서 사용자 메시지 ID를 인수한다. writer의 `Replay::advance`는 본문과 footer에 같은 게시 경로를 사용하고 Discord 어댑터는 실제 destination에서 이력을 읽고 게시한다. [mod.rs:151](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L151), [agy.rs:38](../../../src/services/discord/outbound/o_writer_io/agy.rs#L38), [agy.rs:63](../../../src/services/discord/outbound/o_writer_io/agy.rs#L63) |
-| 합성 요청과 대기 복원 | `src/services/discord/queue_io/input_owner/origin.rs:68`과 `:100`에서 합성 ID를 만들고, `src/services/imsg_reply/agy_input.rs:169`에서 대기 원본을 복원한다. 게시 계획은 전체 턴 키를 사용하고 Discord 조회는 키의 destination을 사용한다. [plan.rs:54](../../../src/services/tui_o/writer/agy_delivery/plan.rs#L54), [mod.rs:217](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L217) |
+| Discord 원본 요청 | `src/services/discord/router/intake_dispatch.rs:172`에서 사용자 메시지 ID를 인수한다. writer의 `Replay::advance`는 본문과 footer에 같은 게시 경로를 사용하고 Discord 어댑터는 실제 destination에서 이력을 읽고 게시한다. [mod.rs:140](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L140), [agy.rs:38](../../../src/services/discord/outbound/o_writer_io/agy.rs#L38), [agy.rs:63](../../../src/services/discord/outbound/o_writer_io/agy.rs#L63) |
+| 합성 요청과 대기 복원 | `src/services/discord/queue_io/input_owner/origin.rs:68`과 `:100`에서 합성 ID를 만들고, `src/services/imsg_reply/agy_input.rs:169`에서 대기 원본을 복원한다. 게시 계획은 전체 턴 키를 사용하고 Discord 조회는 키의 destination을 사용한다. [plan.rs:54](../../../src/services/tui_o/writer/agy_delivery/plan.rs#L54), [mod.rs:206](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L206) |
+| 저널 재개 | 원래 lease가 있으면 `Replay::open`을 사용하고, 저널에서 lease를 복원할 때는 `Replay::recover`를 사용한다. 두 진입점은 저장된 시도와 이력 하한을 같은 저널에서 읽는다. [mod.rs:91](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L91), [mod.rs:102](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L102) |
 
 Discord 원본과 합성 요청에서 게시 API까지의 운영 연결 및 부팅 시 저널 열거는 후속 S4 작업이다. 모델의 이력 결과는 저장한 경계 뒤 정확한 일치, 한도 초과, 읽기 실패, 일치 없음, 상관 충돌, 식별 정보 불일치로 축약했다. 기준점 저장 뒤 HTTP 호출 전에 권한을 잃는 경우도 확인 결과가 없으므로 보류한다. 기존 cfg에는 이전 영수증 가드를 적용하고 v1 저널 해석은 구현에 남겨 둔다.
 
@@ -115,24 +116,25 @@ Discord 원본과 합성 요청에서 게시 API까지의 운영 연결 및 부�
 
 ## 게시 응답 유실 뒤 여러 묶음의 이력 확인
 
-`WriterAgyHistoryConfirm.cfg`는 첫 POST 전에 하한을 저장하고, 응답 유실 뒤 하한까지의 이력을 두 묶음으로 조회한다. 이른 고유 일치, 늦은 고유 일치, 일치 없음, 서로 다른 두 일치, 후보를 찾은 뒤 읽기 실패를 탐색한다. `AgyFirstPostHasHistory`, `AgyNoDuplicate`, `AgyHistoryReceiptIsUnique`가 하한 저장, 중복 방지, 영수증 확정 조건을 검사한다. `AgyHistoryAdvances`는 읽기 가능한 이력에서 고유 일치가 발견되면 오프셋이 전진하는지 검사한다. 모델은 영수증 확정에 사용한 조회 결과를 검증용으로 보존한다.
+`WriterAgyHistoryConfirm.cfg`는 첫 POST 전에 하한을 저장하고, 응답 유실 뒤 한 번의 확인 호출 안에서 하한까지 조회하는 과정을 두 모델 전이로 표현한다. 이른 고유 일치, 늦은 고유 일치, 일치 없음, 서로 다른 두 일치, 후보를 찾은 뒤 읽기 실패를 탐색한다. `AgyFirstPostHasHistory`, `AgyNoDuplicate`, `AgyHistoryReceiptIsUnique`가 하한 저장, 중복 방지, 영수증 확정 조건을 검사한다. `AgyHistoryAdvances`는 읽기 가능한 이력에서 고유 일치가 발견되면 오프셋이 전진하는지 검사한다. 모델은 영수증 확정에 사용한 조회 결과를 검증용으로 보존한다.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Prepared
     Prepared --> HandedOff: 이력 하한을 저장하고 POST를 인계한 뒤 응답 유실
-    HandedOff --> LaterBatch: 후보와 다음 조회 위치 보존
-    LaterBatch --> Settled: 하한까지 고유 ID 한 건 확인
-    LaterBatch --> Held: 읽기 실패 또는 일치가 0건이나 복수
-    LaterBatch --> HandedOff: 저널 재열기 뒤 저장된 하한으로 다시 조회
+    HandedOff --> Scanning: 한 번의 advance에서 이력 조회 시작
+    Scanning --> Scanning: 후보와 다음 조회 위치로 계속 조회
+    Scanning --> Settled: 하한까지 고유 ID 한 건 확인
+    Scanning --> Held: 읽기 실패 또는 일치가 0건이나 복수
+    Scanning --> HandedOff: 소유권 상실 뒤 저널 재열기
     Held --> HandedOff: 저널 재열기 뒤 다시 조회
 ```
 
 | 모델 전이 | 확인 경로 |
 |---|---|
-| `AgyUnknownResponse` | Discord `Uncertain` 또는 POST 제한 시간 초과가 `Unknown`으로 처리된다. 다음 `advance`가 저장된 시도의 확인을 시작한다. [agy.rs:56](../../../src/services/discord/outbound/o_writer_io/agy.rs#L56), [mod.rs:240](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L240), [mod.rs:254](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L254) |
-| `AgyHistoryPage` | `advance` 한 번에 최대 10쪽을 읽는다. 범위를 더 읽어야 하면 보류한 뒤 다음 `advance`에서 후보와 `before`를 이어 쓴다. [mod.rs:317](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L317), [mod.rs:350](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L350) |
-| `AgyHistoryBoundary` | 저장된 하한이나 마지막 쪽에 도달하면 고유 후보를 확정한다. 저장된 하한을 사용한 조회에서 마지막 쪽이 비어 있고 후보가 있으면 이력 접근 권한을 확인한다. [mod.rs:340](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L340) |
-| `AgyHistoryReadFailed`, `AgyRestore` | 읽기 실패나 잘못된 커서에서 보류하면 같은 `Replay`의 다음 호출은 마지막으로 성공한 위치를 사용한다. 저널을 다시 열면 저장된 하한을 유지하고 최신 이력부터 다시 조회한다. [mod.rs:318](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L318), [mod.rs:121](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L121) |
+| `AgyUnknownResponse` | Discord `Uncertain` 또는 POST 제한 시간 초과가 `Unknown`으로 처리된다. 다음 `advance`가 저장된 시도의 확인을 시작한다. [agy.rs:59](../../../src/services/discord/outbound/o_writer_io/agy.rs#L59), [mod.rs:229](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L229), [mod.rs:243](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L243) |
+| `AgyHistoryPage` | 한 번의 `advance`에서 각 페이지를 읽을 때 소유권을 검사하고, 하한에 닿을 때까지 후보와 `before`를 이어 쓴다. [mod.rs:305](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L305), [mod.rs:351](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L351) |
+| `AgyHistoryBoundary` | 저장된 하한이나 마지막 쪽에 도달하면 고유 후보를 확정한다. 저장된 하한을 사용한 조회에서 마지막 쪽이 비어 있고 후보가 있으면 이력 접근 권한을 확인한다. [mod.rs:334](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L334) |
+| `AgyHistoryReadFailed`, `AgyRestore` | 읽기 실패나 잘못된 커서는 보류하고 소유권 상실은 `Error::Authority`로 반환한다. 다시 시도하면 저장된 하한으로 최신 이력부터 조회한다. [mod.rs:305](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L305), [mod.rs:111](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L111) |
 
-병합 뒤 TLC 1.7.4에서 `WriterAgyHistoryConfirm.cfg`, `WriterAgyHistoryFloor.cfg`, `WriterAgyLong.cfg`가 기대와 일치했다. `exact_receipt_survives_more_than_1000_later_messages`는 합성 요청의 첫 POST 뒤 메시지 1,001건이 추가돼도, 저널을 재개한 writer가 여러 조회 묶음에 걸쳐 원래 메시지의 영수증을 저장하고 POST가 한 번에 머무는지 검사한다. [agy_delivery_tests.rs:365](../../../src/services/tui_o/writer/agy_delivery/agy_delivery_tests.rs#L365)
+병합 뒤 TLC 1.7.4에서 `WriterAgyHistoryConfirm.cfg`, `WriterAgyHistoryFloor.cfg`, `WriterAgyLong.cfg`가 기대와 일치했다. `exact_receipt_survives_more_than_1000_later_messages`는 합성 요청의 첫 POST 뒤 메시지 1,001건이 추가돼도, 저널을 재개한 writer가 표준 완료 루프에서 원래 메시지의 영수증을 저장하고 각 조각과 footer를 한 번씩만 게시하는지 검사한다. [agy_delivery_tests.rs:365](../../../src/services/tui_o/writer/agy_delivery/agy_delivery_tests.rs#L365)

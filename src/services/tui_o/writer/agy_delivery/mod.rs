@@ -15,8 +15,6 @@ use crate::services::tui_o::store::agy_delivery::{
 };
 use crate::services::tui_o::store::{ChannelStore, StoreError};
 
-const CONFIRM_PAGES_PER_ADVANCE: usize = 10;
-
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Progress {
     More,
@@ -28,6 +26,7 @@ pub(crate) enum Progress {
 pub(crate) enum Error {
     Authority,
     Store(StoreError),
+    Unconfirmed(String),
 }
 
 impl From<StoreError> for Error {
@@ -80,21 +79,12 @@ pub trait Projection {
     ) -> impl Future<Output = Result<(), String>> + Send;
 }
 
-/// Progress for the one handed-off piece in this replay. The journal owns the attempt.
-#[derive(Default)]
-struct Confirmation {
-    bot: Option<NonZeroU64>,
-    before: Option<NonZeroU64>,
-    candidate: Option<NonZeroU64>,
-}
-
 pub(crate) struct Replay<'a> {
     gate: &'a OwnershipGate,
     epoch: u64,
     lease: TurnLease,
     plan: &'a Plan,
     journal: Journal<'a>,
-    confirmation: Confirmation,
 }
 
 impl<'a> Replay<'a> {
@@ -136,7 +126,6 @@ impl<'a> Replay<'a> {
             lease: journal.lease(),
             plan,
             journal,
-            confirmation: Confirmation::default(),
         })
     }
 
@@ -254,7 +243,8 @@ impl<'a> Replay<'a> {
             Some(Attempt::HandedOff | Attempt::HandedOffWithHistory { .. }) => {
                 match self.confirm(port, piece, bot).await {
                     Ok(id) => id,
-                    Err(reason) => return Ok(Progress::Held(reason)),
+                    Err(Error::Unconfirmed(reason)) => return Ok(Progress::Held(reason)),
+                    Err(error) => return Err(error),
                 }
             }
         };
@@ -281,17 +271,19 @@ impl<'a> Replay<'a> {
     }
 
     async fn confirm(
-        &mut self,
+        &self,
         port: &impl Transport,
         piece: &Piece,
         bot: NonZeroU64,
-    ) -> Result<NonZeroU64, String> {
+    ) -> Result<NonZeroU64, Error> {
         let channel = self.plan.key.destination.get();
         let state = self.journal.state();
         let (after, anchored) = match state.attempt {
             Some(Attempt::HandedOffWithHistory { floor, bot: saved }) => {
                 if saved != bot {
-                    return Err("agy delivery bot differs from saved attempt".into());
+                    return Err(Error::Unconfirmed(
+                        "agy delivery bot differs from saved attempt".into(),
+                    ));
                 }
                 let after = match floor {
                     HistoryFloor::Empty => 0,
@@ -307,21 +299,22 @@ impl<'a> Replay<'a> {
                 false,
             ),
         };
-        let search = &mut self.confirmation;
-        if search.bot != Some(bot) {
-            *search = Confirmation {
-                bot: Some(bot),
-                ..Confirmation::default()
-            };
-        }
-        for _ in 0..CONFIRM_PAGES_PER_ADVANCE {
-            let page = super::confirm::bounded(port.history_before(channel, search.before)).await?;
-            if let Some(before) = search.before
+        let mut before = None;
+        let mut candidate = None;
+        loop {
+            let page = guarded(
+                self.gate,
+                self.epoch,
+                super::confirm::bounded(port.history_before(channel, before)),
+                || Ok(()),
+            )
+            .await?
+            .map_err(Error::Unconfirmed)?;
+            if let Some(before) = before
                 && page.iter().any(|evidence| evidence.id >= before)
             {
-                return Err("agy history did not advance".into());
+                return Err(Error::Unconfirmed("agy history did not advance".into()));
             }
-            let mut candidate = search.candidate;
             for evidence in page.iter().filter(|evidence| evidence.id.get() > after) {
                 if evidence.channel != channel
                     || evidence.bot != bot.get()
@@ -332,8 +325,9 @@ impl<'a> Replay<'a> {
                 if hash(&evidence.content) != piece.payload_hash
                     || candidate.is_some_and(|id| id != evidence.id)
                 {
-                    *search = Confirmation::default();
-                    return Err("agy receipt correlation conflict".into());
+                    return Err(Error::Unconfirmed(
+                        "agy receipt correlation conflict".into(),
+                    ));
                 }
                 candidate = Some(evidence.id);
             }
@@ -342,15 +336,20 @@ impl<'a> Replay<'a> {
                 || oldest.is_some_and(|id| id.get() <= after)
             {
                 if anchored && page.is_empty() && candidate.is_some() {
-                    super::confirm::bounded(port.check_history_access(channel)).await?;
+                    guarded(
+                        self.gate,
+                        self.epoch,
+                        super::confirm::bounded(port.check_history_access(channel)),
+                        || Ok(()),
+                    )
+                    .await?
+                    .map_err(Error::Unconfirmed)?;
                 }
-                *search = Confirmation::default();
-                return candidate.ok_or_else(|| "agy POST remains unconfirmed".into());
+                return candidate
+                    .ok_or_else(|| Error::Unconfirmed("agy POST remains unconfirmed".into()));
             }
-            search.before = oldest;
-            search.candidate = candidate;
+            before = oldest;
         }
-        Err("agy confirmation history has more pages".into())
     }
 
     async fn project(
