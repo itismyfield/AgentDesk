@@ -84,6 +84,8 @@ pub(super) async fn prepare_receipt_disposition(
                 local: &state.inflight_state,
                 admitted: ctx.codex_tui_terminal_range.as_ref(),
                 content: &state.full_response,
+                // Cancelled bodies may carry answer text; the other rendered bodies are guidance.
+                notice: !ctx.cancelled && delivery_body.is_some(),
                 delivery_body: delivery_body.as_deref(),
                 empty_recovery_notice: (!state.resume_failure_detected
                     && !ctx.recovery_retry
@@ -195,6 +197,11 @@ pub(super) struct RetrySnapshot {
     resume_failure: bool,
     recovery_retry: bool,
     delivery_receipts: Vec<u64>,
+    /// The stored body is a guidance notice, not the turn's answer.
+    #[serde(default)]
+    notice: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    archive_on_settle: bool,
 }
 
 pub(super) struct Handoff<'a> {
@@ -203,6 +210,7 @@ pub(super) struct Handoff<'a> {
     pub admitted: Option<&'a CodexRange>,
     pub content: &'a str,
     pub delivery_body: Option<&'a str>,
+    pub notice: bool,
     pub empty_recovery_notice: Option<&'a str>,
     pub response_sent_offset: usize,
     pub channel_id: ChannelId,
@@ -296,6 +304,8 @@ pub(super) async fn preserve_or_publish(ctx: Handoff<'_>) -> Outcome {
         resume_failure: ctx.resume_failure,
         recovery_retry: ctx.recovery_retry,
         delivery_receipts: Vec::new(),
+        notice: ctx.notice,
+        archive_on_settle: false,
     };
     // Full captured source/episode/body survive a process restart. Do not replace
     // A's identity with the current row or today's source generation.
@@ -342,6 +352,7 @@ pub mod custody_test_adapter {
             admitted: Some(admitted),
             content: &admitted.result,
             delivery_body: None,
+            notice: false,
             empty_recovery_notice: notice,
             response_sent_offset: 0,
             channel_id: ChannelId::new(local.channel_id),
@@ -453,19 +464,30 @@ pub(super) async fn resume_with_gateway(
     let provider = ProviderKind::from_str(&snapshot.provider).ok_or("unknown custody provider")?;
     let channel = ChannelId::new(snapshot.channel_id);
     let owner_channel = ChannelId::new(snapshot.watcher_owner_channel_id);
-    let retire_tui_body = matches!(
+    let tui = matches!(
         snapshot.local.body_runtime_kind(),
         Some(ClaudeTui | CodexTui)
     );
     let claim = snapshot.local.tui_body_claim(snapshot.channel_id);
     let mut o_owns_body = match claim.peek_o_owns_tui_output_for_channel() {
         Ok(owned) => owned,
-        Err(IdentityError::UnselectedTui) if retire_tui_body => false,
+        Err(IdentityError::UnselectedTui) if tui => false,
         _ => return Ok(false),
     };
-    // Older snapshots store rendered notices and answers in the same field.
-    let mut offer = if snapshot.full_response.trim().is_empty() && snapshot.delivery_body.is_some()
+    // A TUI answer is never recovered here, but its empty-response guidance still goes out.
+    if tui
+        && snapshot.delivery_body.is_none()
+        && snapshot.full_response.trim().is_empty()
+        && let Some(notice) = snapshot.empty_recovery_notice.clone()
     {
+        (snapshot.delivery_body, snapshot.notice) = (Some(notice), true);
+    }
+    let tui_notice = tui && snapshot.notice;
+    let retire_tui_body = tui && !tui_notice;
+    // Older snapshots store rendered notices and answers in the same field.
+    let mut offer = if tui_notice {
+        BodyOffer::NonBody
+    } else if snapshot.full_response.trim().is_empty() && snapshot.delivery_body.is_some() {
         BodyOffer::Unknown
     } else {
         BodyOffer::recovered(
@@ -583,7 +605,12 @@ pub(super) async fn resume_with_gateway(
             };
             let site = BodySite::BridgeForeignTerminal;
             match census
-                .observe(site, offer, claim_then_send_at(site, Some(claim), post))
+                // Guidance is chrome and sends without an answer claim.
+                .observe(
+                    site,
+                    offer,
+                    claim_then_send_at(site, (!tui_notice).then_some(claim), post),
+                )
                 .await
             {
                 Ok(BodySend::Sent(posted)) => posted?,
@@ -601,15 +628,15 @@ pub(super) async fn resume_with_gateway(
         )
         .await;
     }
-    // A retired TUI replay never finishes a partial POST; keep the ACKs it already got.
-    let pinned = match snapshot.delivery_receipts.as_slice() {
-        all if all.len() == chunks.len() => all.last().map_or(&[][..], std::slice::from_ref),
-        all if retire_tui_body => all,
-        _ => &[],
-    };
+    // A partial ACK is no proof for the whole source: archive the record instead of deleting it.
+    snapshot.archive_on_settle = retire_tui_body
+        && !snapshot.delivery_receipts.is_empty()
+        && snapshot.delivery_receipts.len() < chunks.len();
     if !o_owns_body
-        && !pinned.is_empty()
+        && !tui_notice
+        && snapshot.delivery_receipts.len() == chunks.len()
         && let Some(admitted) = snapshot.admitted.as_ref()
+        && let Some(message_id) = snapshot.delivery_receipts.last()
         && admitted.identity.matches_state(&snapshot.local)
         && admitted.result == snapshot.full_response
         && rowless_receipt::source_matches_episode(
@@ -624,9 +651,7 @@ pub(super) async fn resume_with_gateway(
             &admitted.source.tmux_session_name,
             |authority| {
                 if admitted.source_receipt_is_live(authority) {
-                    pinned.iter().try_for_each(|id| {
-                        dr::record_historical_pinned_delivery(&admitted.source, *id)
-                    })
+                    dr::record_historical_pinned_delivery(&admitted.source, *message_id)
                 } else {
                     Ok(())
                 }

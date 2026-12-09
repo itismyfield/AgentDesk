@@ -35,6 +35,7 @@ async fn i7441b_custody_o_capture_initial_and_late_takeover_uses_original_input(
             admitted: None,
             content: &f.body,
             delivery_body: None,
+            notice: false,
             empty_recovery_notice: None,
             response_sent_offset: 0,
             channel_id: ChannelId::new(f.row.channel_id),

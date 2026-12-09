@@ -362,14 +362,121 @@ async fn exact_receipt_rowless_terminal_custody_io_failure_never_completes_5521(
     );
 }
 
-/// A pre-deploy TUI custody with a partial ACK keeps that real receipt when replay retires it.
+/// A pre-deploy TUI custody with a partial ACK keeps it, archived, without proving the whole source.
 #[tokio::test]
-async fn retired_tui_custody_keeps_partial_ack_receipt() {
+async fn retired_tui_custody_archives_partial_ack_without_full_receipt() {
+    use super::super::rowless_receipt::{self, TerminalReceiptDisposition};
+    for keep_admitted in [true, false] {
+        let name = format!("admitted={keep_admitted}");
+        let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+        let driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 1)
+            .with_body("long answer ".repeat(700));
+        let (mut ctx, state, source) = receipt_parts(&driver, ProviderKind::Codex);
+        assert!(
+            crate::services::discord::formatting::split_message(&state.full_response).len() > 1
+        );
+        let held = bridge_delivery_lease_for_inflight(
+            &driver.shared,
+            ctx.watcher_owner_channel_id,
+            driver.shared.restart.current_generation,
+            &state.inflight_state,
+            ctx.tmux_last_offset,
+        );
+        assert!(matches!(held, BridgeLeaseAcquire::Held(_)), "{name}");
+        let mut successor = state.inflight_state.clone();
+        successor.turn_nonce = Some("successor".into());
+        inflight::save_inflight_state(&successor).unwrap();
+        ctx.bridge_output_owner = None;
+        let (range, local, response) = (
+            ctx.codex_tui_terminal_range.clone(),
+            state.inflight_state.clone(),
+            state.full_response.clone(),
+        );
+        let (anchor, owner, offset) = (
+            ctx.current_msg_id,
+            ctx.watcher_owner_channel_id,
+            ctx.tmux_last_offset,
+        );
+        let output = run(ctx, state).await;
+        run_postlude(&driver, output, false, false).await;
+        drop(held);
+        let first_ack = DRIVER_FALLBACK_ANCHOR_MSG_ID + 100;
+        let settled = crate::services::discord::terminal_delivery_custody::drain_for_test(
+            |mut payload, checkpoint| {
+                let (shared, gateway) = (driver.shared.clone(), driver.gateway.clone());
+                // The old binary checkpointed the first chunk's ACK before it stopped.
+                payload["delivery_receipts"] = serde_json::json!([first_ack]);
+                if !keep_admitted {
+                    payload["admitted"] = serde_json::Value::Null;
+                }
+                async move {
+                    let outcome =
+                        super::super::foreign_terminal_handoff::resume_payload_with_gateway(
+                            &shared,
+                            gateway.as_ref(),
+                            &mut payload,
+                            &checkpoint,
+                        )
+                        .await;
+                    (payload, outcome)
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(settled, 1, "{name}");
+        assert_eq!(
+            driver.completed_publications(),
+            0,
+            "{name}: no TUI body replay"
+        );
+        assert!(custody_records(&driver).is_empty(), "{name}");
+        let archive = driver
+            ._temp
+            .path()
+            .join("runtime/discord_terminal_delivery_custody/archived");
+        let archived: Vec<serde_json::Value> = std::fs::read_dir(archive)
+            .unwrap()
+            .map(|entry| {
+                serde_json::from_str(&std::fs::read_to_string(entry.unwrap().path()).unwrap())
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(archived.len(), 1, "{name}");
+        assert_eq!(
+            archived[0]["payload"]["delivery_receipts"],
+            serde_json::json!([first_ack]),
+            "{name}: the real partial ACK outlives the drained record"
+        );
+        assert!(
+            !dr::historical_pinned_delivery_exists(&source, first_ack),
+            "{name}: one chunk is not a receipt for the whole source"
+        );
+        let decision = rowless_receipt::decision(rowless_receipt::ReceiptDecisionInput {
+            provider: &ProviderKind::Codex,
+            channel_id: ChannelId::new(DRIVER_CHANNEL_ID),
+            current_msg_id: anchor,
+            watcher_owner_channel_id: owner,
+            entry_was_rowless: true,
+            codex_tui_terminal_range: range.as_ref(),
+            tmux_last_offset: offset,
+            inflight_state: &local,
+            full_response: &response,
+        });
+        assert_ne!(
+            decision,
+            TerminalReceiptDisposition::AlreadyDelivered,
+            "{name}"
+        );
+    }
+}
+
+/// Context-overflow guidance parked at a foreign anchor still reaches a TUI channel.
+#[tokio::test]
+async fn foreign_anchor_tui_prompt_too_long_guidance_is_posted() {
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 1)
-        .with_body("long answer ".repeat(700));
-    let (mut ctx, state, source) = receipt_parts(&driver, ProviderKind::Codex);
-    assert!(crate::services::discord::formatting::split_message(&state.full_response).len() > 1);
+    let driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 1);
+    let (mut ctx, state, _) = receipt_parts(&driver, ProviderKind::Codex);
     let held = bridge_delivery_lease_for_inflight(
         &driver.shared,
         ctx.watcher_owner_channel_id,
@@ -382,36 +489,30 @@ async fn retired_tui_custody_keeps_partial_ack_receipt() {
     successor.turn_nonce = Some("successor".into());
     inflight::save_inflight_state(&successor).unwrap();
     ctx.bridge_output_owner = None;
+    ctx.is_prompt_too_long = true;
     let output = run(ctx, state).await;
+    assert!(matches!(
+        output.outcome,
+        TerminalOutcomeDeliveryOutcome::DeferredToCustody { .. }
+    ));
     run_postlude(&driver, output, false, false).await;
     drop(held);
-    let first_ack = DRIVER_FALLBACK_ANCHOR_MSG_ID + 100;
-    let settled = crate::services::discord::terminal_delivery_custody::drain_for_test(
-        |mut payload, checkpoint| {
-            let (shared, gateway) = (driver.shared.clone(), driver.gateway.clone());
-            // The old binary checkpointed the first chunk's ACK before it stopped.
-            payload["delivery_receipts"] = serde_json::json!([first_ack]);
-            async move {
-                let outcome = super::super::foreign_terminal_handoff::resume_payload_with_gateway(
-                    &shared,
-                    gateway.as_ref(),
-                    &mut payload,
-                    &checkpoint,
-                )
-                .await;
-                (payload, outcome)
-            }
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(settled, 1);
-    assert_eq!(driver.completed_publications(), 0, "no TUI body replay");
-    assert!(custody_records(&driver).is_empty());
-    assert!(
-        dr::historical_pinned_delivery_exists(&source, first_ack),
-        "the real partial ACK must outlive the custody file"
+    assert_eq!(drain_custody(&driver).await.unwrap(), 1);
+    assert_eq!(
+        driver.completed_publications(),
+        1,
+        "guidance is not a TUI answer"
     );
+    #[cfg(unix)]
+    assert!(
+        driver
+            .observations()
+            .iter()
+            .any(|o| o.call == DriverCall::Send && o.content.contains("/compact")),
+        "{:?}",
+        driver.observations()
+    );
+    assert!(custody_records(&driver).is_empty());
 }
 
 fn assert_no_completed_signal(
