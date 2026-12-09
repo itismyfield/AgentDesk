@@ -10,6 +10,7 @@ pub mod action;
 /// SQLite users: this module is never instantiated when `pg_pool` is `None`,
 /// so there are zero side effects for non-PG deployments.
 pub mod agent_executor;
+mod check_window;
 pub mod discord_log;
 pub mod discord_port;
 pub mod execution_mode;
@@ -28,6 +29,8 @@ pub mod store;
 
 pub use action::{RoutineAction, validate_routine_action};
 pub use agent_executor::RoutineAgentExecutor;
+#[cfg(any(test, feature = "test-support"))]
+pub use check_window::CHECK_NOW;
 pub use discord_log::{RoutineDiscordLogger, RoutineLifecycleEvent};
 pub use loader::{
     RoutineScriptLoader, discover_routine_script_refs, unregistered_routine_script_refs,

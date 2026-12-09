@@ -511,7 +511,7 @@ TransientInit ==
             lease |-> origin # "lease", pg |-> origin # "executionRead", writer |-> FALSE,
             stored |-> FALSE, checkpoint |-> FALSE, wake |-> FALSE,
             expired |-> FALSE, repeated |-> FALSE, executions |-> 0, notices |-> 0,
-            failed |-> FALSE, blocked |-> 0]
+            visible |-> FALSE, failed |-> FALSE, blocked |-> 0]
 
 TransientReady == transient.lease /\ transient.pg /\ transient.writer /\ ~transient.failed
 
@@ -547,11 +547,14 @@ TransientDeadline ==
     /\ transient' = [transient EXCEPT !.expired = TRUE]
 TransientNotice ==
     /\ transient.stage = "held" /\ transient.stored /\ transient.expired
-    /\ ~TransientReady /\ ~transient.failed /\ transient.notices = 0
-    /\ transient' = [transient EXCEPT !.notices = @ + 1]
+    /\ ~transient.failed /\ transient.notices = 0
+    /\ transient' = [transient EXCEPT !.notices = @ + 1, !.visible = TRUE]
 TransientClaim ==
     /\ transient.stage = "held" /\ transient.stored /\ transient.wake /\ TransientReady
     /\ transient' = [transient EXCEPT !.executions = @ + 1, !.stage = "executed", !.wake = FALSE]
+TransientClearNotice ==
+    /\ transient.stage \in {"executed", "rejected"} /\ transient.visible
+    /\ transient' = [transient EXCEPT !.visible = FALSE]
 TransientStartupFailed ==
     /\ transient.stage = "held" /\ transient.stored /\ ~transient.writer /\ ~transient.failed
     /\ transient' = [transient EXCEPT !.failed = TRUE, !.wake = TRUE]
@@ -561,12 +564,12 @@ TransientRefuse ==
 TransientNext ==
     /\ TransientInput \/ TransientStored \/ TransientCheckpoint \/ TransientLease
          \/ TransientWriter \/ TransientExecutionRead \/ TransientLevel \/ TransientRedelivery \/ TransientDeadline
-         \/ TransientNotice \/ TransientClaim \/ TransientStartupFailed \/ TransientRefuse
+         \/ TransientNotice \/ TransientClaim \/ TransientStartupFailed \/ TransientRefuse \/ TransientClearNotice
     /\ UNCHANGED <<vars, bootVars, routeVars, restart>>
 TransientSpec ==
     /\ TransientInit /\ [][TransientNext]_bootAll
     /\ WF_transient(TransientStored) /\ WF_transient(TransientLevel) /\ WF_transient(TransientClaim)
-    /\ WF_transient(TransientNotice) /\ WF_transient(TransientRefuse)
+    /\ WF_transient(TransientNotice) /\ WF_transient(TransientRefuse) /\ WF_transient(TransientClearNotice)
 TransientAtMostOnce == transient.executions + transient.blocked <= 1 /\ transient.notices <= 1
 TransientSafeCheckpoint == transient.checkpoint => transient.stored
 TransientSafeNotice == transient.notices = 1 => transient.stored /\ transient.expired
@@ -575,5 +578,6 @@ TransientLongHoldNotified ==
     (transient.stored /\ transient.expired) ~> (TransientReady \/ transient.notices = 1 \/ transient.blocked = 1)
 
 TransientFailureSettled == transient.failed ~> (transient.stage = "rejected" /\ transient.blocked = 1)
+TransientNoStaleNotice == (transient.stage \in {"executed", "rejected"}) ~> ~transient.visible
 
 =============================================================================

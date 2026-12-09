@@ -213,45 +213,73 @@ fn is_actual_thread_kind(kind: poise::serenity_prelude::ChannelType) -> bool {
 
 pub async fn resolve_runtime_channel_binding_status(
     http: &Arc<serenity::Http>,
-    channel_id: serenity::model::id::ChannelId,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
 ) -> RuntimeChannelBindingStatus {
-    if settings::has_configured_channel_binding(channel_id, None) {
-        return RuntimeChannelBindingStatus::Owned;
-    }
+    resolve_channel_binding_status(http, provider, channel_id, true).await
+}
 
-    let Ok(channel) = channel_id.to_channel(http).await else {
-        return RuntimeChannelBindingStatus::Unknown;
+/// An explicit binding can restore queued work before Discord is reachable.
+pub async fn resolve_queued_channel_binding_status(
+    http: &Arc<serenity::Http>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+) -> RuntimeChannelBindingStatus {
+    resolve_channel_binding_status(http, provider, channel_id, false).await
+}
+
+async fn resolve_channel_binding_status(
+    http: &Arc<serenity::Http>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    check_registered_thread_parent: bool,
+) -> RuntimeChannelBindingStatus {
+    use RuntimeChannelBindingStatus::{Owned, Unknown, Unowned};
+
+    let bindings = settings::list_registered_channel_bindings();
+    let excluded = crate::services::channel_roles::channels_owned_by_other_providers(
+        &bindings,
+        provider.as_str(),
+    );
+    let policy_channel = crate::services::tui_o::cutover::writer_policy_channel(channel_id.get());
+    if excluded.contains(&channel_id.get()) || excluded.contains(&policy_channel) {
+        return Unowned;
+    }
+    let configured = |id: ChannelId| {
+        if excluded.contains(&id.get()) {
+            Unowned
+        } else if bindings
+            .iter()
+            .any(|binding| binding.channel_id == id.get())
+            || settings::has_configured_channel_binding(id, None)
+        {
+            Owned
+        } else {
+            Unowned
+        }
     };
 
-    match channel {
-        serenity::model::channel::Channel::Private(_) => RuntimeChannelBindingStatus::Owned,
-        serenity::model::channel::Channel::Guild(gc) => match gc.kind {
-            kind if is_actual_thread_kind(kind) => {
-                let Some(parent_id) = gc.parent_id else {
-                    return RuntimeChannelBindingStatus::Unowned;
-                };
-                let parent_name = match parent_id.to_channel(http).await {
-                    Ok(serenity::model::channel::Channel::Guild(parent)) => {
-                        Some(parent.name.clone())
-                    }
-                    Ok(_) => None,
-                    Err(_) => None,
-                };
-                if settings::has_configured_channel_binding(parent_id, parent_name.as_deref()) {
-                    RuntimeChannelBindingStatus::Owned
-                } else {
-                    RuntimeChannelBindingStatus::Unowned
-                }
-            }
-            _ => {
-                if settings::has_configured_channel_binding(channel_id, Some(&gc.name)) {
-                    RuntimeChannelBindingStatus::Owned
-                } else {
-                    RuntimeChannelBindingStatus::Unowned
-                }
-            }
-        },
-        _ => RuntimeChannelBindingStatus::Unowned,
+    if let Some(parent) = known_thread_parent(channel_id) {
+        return configured(ChannelId::new(parent));
+    }
+
+    let direct = configured(channel_id);
+    if direct == Owned && !check_registered_thread_parent {
+        return Owned;
+    }
+
+    match channel_id.to_channel(http).await {
+        Ok(serenity::Channel::Private(_)) => Owned,
+        Ok(serenity::Channel::Guild(channel)) if is_actual_thread_kind(channel.kind) => {
+            channel.parent_id.map_or(Unowned, |parent| {
+                remember_thread_parent(channel_id, parent);
+                configured(parent)
+            })
+        }
+        Ok(serenity::Channel::Guild(_)) => direct,
+        Ok(_) => Unowned,
+        Err(_) if direct == Owned => Owned,
+        Err(_) => Unknown,
     }
 }
 

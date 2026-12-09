@@ -696,6 +696,26 @@ async fn interrupt_herdr_on_row(
     })
 }
 
+/// A confirmed Claude Escape: the reader may end a turn it met unanswered, and the input Claude
+/// puts back in the composer is cleared when it is exactly that turn's.
+fn sent_to_claude(
+    state: &crate::services::provider::cancel_token_claude_interrupt::HerdrInterruptState,
+    target: &HerdrTarget,
+    logical: &str,
+    transcript: &str,
+) {
+    let _ = state.stop_sent.set(std::time::Instant::now());
+    if let Some(submitted_at) = state.turn_start.get().and_then(|start| start.submitted_at) {
+        let (logical, transcript) = (logical.to_owned(), transcript.to_owned());
+        crate::services::claude::herdr_stop_restored::spawn(
+            target.clone(),
+            logical,
+            transcript,
+            submitted_at,
+        );
+    }
+}
+
 /// A writer that unwinds once its Escape may have left keeps the claim spent, so its uncertain
 /// reply is never followed by a second Escape.
 struct SpentOnUnwind<'a> {
@@ -849,7 +869,12 @@ fn deliver(
                 &target.pinned_key_host(),
                 HostSessionRef::herdr_pane(target.pane_id()),
             ) {
-                Ok(HostMutation::Confirmed) => Ok(HerdrDelivery::Sent),
+                Ok(HostMutation::Confirmed) => {
+                    if matches!(provider, ProviderKind::Claude) {
+                        sent_to_claude(&state, target, logical, &binding.output_path);
+                    }
+                    Ok(HerdrDelivery::Sent)
+                }
                 Ok(HostMutation::Indeterminate(_)) => Ok(HerdrDelivery::Indeterminate),
                 _ => Err(Gate),
             };

@@ -8,29 +8,13 @@ config="${AGENTDESK_E2E_CONTINUOUS_CONFIG:-$HOME/.adk/e2e-continuous/config.json
 agy_config="${AGENTDESK_E2E_AGY_CONFIG:-$HOME/.adk/e2e-continuous-agy/config.json}"
 [ -f "$config" ] || [ -f "$agy_config" ] || exit 0
 
-# The agy cell has its own config and switch; it only queues a request for its own tick.
-agy_request() {
-    local result
-    result=$(cd "$repo" && python3 -E -s -m scripts.e2e.agy_cell enqueue --config "$agy_config" \
-        --request-id "deploy-$stamp" --head "$sha" 2>/dev/null) || result='{"status": "REJECTED"}'
-    echo "  agy E2E request: $result"
-}
-
-companion() {
-    local result label plist rendered
-    result=$(cd "$repo" && python3 -m scripts.e2e.continuous.release_host --config "$config" \
-        after-deploy --request-id "deploy-$stamp" --deploy-sha "$sha" 2>/dev/null) || result='{"status": "REJECTED"}'
-    echo "  continuous E2E companion: $result"
-    case "$result" in
-        *'"status": "SUBMITTED"'*) ;;
-        *) return 0 ;;
-    esac
-
-    # The tick job only wakes the runner; the runner itself decides what is due and within budget.
+# The tick job only wakes the runner; the runner itself decides what is due and within budget.
+# Usage: load_tick <label> <config the tick reads>
+load_tick() {
+    local label="$1" tick_config="$2" plist rendered
     command -v launchctl >/dev/null 2>&1 || return 0
-    label="com.agentdesk.e2e-continuous"
     plist="$HOME/Library/LaunchAgents/$label.plist"
-    rendered=$(sed -e "s|__REPO__|$repo|g" -e "s|__HOME__|$HOME|g" -e "s|__CONFIG__|$config|g" \
+    rendered=$(sed -e "s|__REPO__|$repo|g" -e "s|__HOME__|$HOME|g" -e "s|__CONFIG__|$tick_config|g" \
         "$repo/scripts/launchd/$label.plist") || return 0
     if [ "$rendered" != "$(cat "$plist" 2>/dev/null)" ]; then
         mkdir -p "$(dirname "$plist")" || return 0
@@ -40,6 +24,27 @@ companion() {
     launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 \
         || launchctl bootstrap "gui/$(id -u)" "$plist" >/dev/null 2>&1 \
         || echo "  continuous E2E tick job could not be loaded: $plist"
+}
+
+# The agy cell has its own config and switch; the same file feeds its request queue and its tick job.
+agy_request() {
+    local result
+    result=$(cd "$repo" && python3 -E -s -m scripts.e2e.agy_cell enqueue --config "$agy_config" \
+        --request-id "deploy-$stamp" --head "$sha" 2>/dev/null) || result='{"status": "REJECTED"}'
+    echo "  agy E2E request: $result"
+    case "$result" in
+        *'"status": "SUBMITTED"'*) load_tick com.agentdesk.e2e-continuous-agy "$agy_config" ;;
+    esac
+}
+
+companion() {
+    local result
+    result=$(cd "$repo" && python3 -m scripts.e2e.continuous.release_host --config "$config" \
+        after-deploy --request-id "deploy-$stamp" --deploy-sha "$sha" 2>/dev/null) || result='{"status": "REJECTED"}'
+    echo "  continuous E2E companion: $result"
+    case "$result" in
+        *'"status": "SUBMITTED"'*) load_tick com.agentdesk.e2e-continuous "$config" ;;
+    esac
 }
 
 # Each step runs in its own process group under the time limit, so a stalled step can neither hold

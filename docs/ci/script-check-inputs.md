@@ -87,7 +87,7 @@ main은 기존 세 shard에서 a+b 전체를 실행한다. nightly는 기존 정
 | contracts: Path integrity check | a | `Cargo.toml`; `policies/**` | 0.002 | `scripts/ci-script-checks.sh:640`; Cargo.toml 및 필수 policy 파일 |
 | contracts: Portable deployable path lint | a | 현재 tree (`src/**`, `scripts/**`, `tests/**`, `docs/**`, `.github/**`, registry/metadata) | 6.767 | `scripts/ci-script-checks.sh:658`; 현재 저장소 path lint·docs·dashboard manifest |
 | contracts: Legacy restart replay activation validator (#5925) | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 0.091 | `scripts/ci-script-checks.sh:670`; fixture 위주이나 전이 입력 확정 전 a 유지 |
-| contracts: PG tunnel supervisor and retired relay cleanup tests | b | `scripts/**`; `tests/**` | 9.179 | `scripts/ci-script-checks.sh:674`; shell 시험:52 |
+| contracts: PG tunnel supervisor tests | b | `scripts/**`; `tests/**` | 9.179 | `scripts/ci-script-checks.sh:674`; test_pg_tunnel.py |
 | contracts: Session anchor CLI tests | b | `scripts/**`; `tests/**` | 13.806 | `scripts/ci-script-checks.sh:679`; test_session_anchor.py:16,75,279,287 |
 | contracts: Build token serialization tests (#5663) | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 37.748 | `scripts/ci-script-checks.sh:683`; 현재 release wiring 및 모든 tracked .sh/Makefile census |
 | contracts: Build token fairness tests (#5968) | b | `scripts/**`; `tests/**` | 9.018 | `scripts/ci-script-checks.sh:691`; test_build_token_fairness_5968.py:34,270 |
