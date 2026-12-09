@@ -68,11 +68,16 @@ Main's violations are code paths on the baseline. Legacy posts the Deferred turn
 
 - Codex turn-mode confirmation (`cutover.rs:81-91`) waits for input after a commit; it does not change adoption.
 - Herdr row-end and restart notices are not bodies; a held row is kept as on the restart path.
-- Watcher streaming (W02) uses the same gate; only the terminal and dispatch are modelled.
 - The output lock and delivery lease (`terminal_outcome_delivery.rs:735-757`) prevent duplicates; a held body takes no lease.
 - Turn presence keeps a held turn Busy; that is `turn-presence`'s `EventuallyStableBusy`.
 - Census instrumentation (denominators, end evidence) is an observation contract checked by Rust tests.
 - tmux presence: with tmux alive the recovery budget never clears a row, so only the absent case is modelled.
+
+## Watcher streaming and terminal delivery
+
+`W02Spec` checks that the watcher records streaming progress and suppresses Legacy TUI body previews even when current source proof is lost. Restart keeps queued input until the interruption receipt or the owner's answer permits row clearance and dispatch.
+
+`D03Spec` checks terminal delivery independently. A pending TUI turn holds its body for adoption, and an O-owned turn delegates delivery and wakes the queue after the O receipt. Non-TUI turns retain the Legacy edit and fallback path. `WriterD03After.cfg` checks both paths, and `WriterD03Before.cfg` captures the forbidden TUI edit and fallback.
 
 ## Provider selection at boot (#8654)
 
