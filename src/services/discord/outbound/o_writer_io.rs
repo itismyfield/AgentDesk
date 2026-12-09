@@ -238,7 +238,7 @@ impl DiscordPort for GatewayPort {
             reply_to,
             ..self.clone()
         };
-        port.post_origin(channel, content, origin)
+        async move { port.post_origin(channel, content, origin).await }
     }
 
     fn mark_joined(&self, channel: u64, message: u64) -> impl Future<Output = ()> + Send + 'static {
