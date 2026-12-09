@@ -453,12 +453,13 @@ pub(super) async fn resume_with_gateway(
     let provider = ProviderKind::from_str(&snapshot.provider).ok_or("unknown custody provider")?;
     let channel = ChannelId::new(snapshot.channel_id);
     let owner_channel = ChannelId::new(snapshot.watcher_owner_channel_id);
-    let kind = snapshot.local.body_runtime_kind();
-    let retire_tui_body = matches!(kind, Some(ClaudeTui | CodexTui));
+    let retire_tui_body = matches!(
+        snapshot.local.body_runtime_kind(),
+        Some(ClaudeTui | CodexTui)
+    );
     let claim = snapshot.local.tui_body_claim(snapshot.channel_id);
     let mut o_owns_body = match claim.peek_o_owns_tui_output_for_channel() {
-        Ok(true) => true,
-        Ok(false) if kind.is_some() => false,
+        Ok(owned) => owned,
         Err(IdentityError::UnselectedTui) if retire_tui_body => false,
         _ => return Ok(false),
     };
@@ -600,10 +601,15 @@ pub(super) async fn resume_with_gateway(
         )
         .await;
     }
+    // A retired TUI replay never finishes a partial POST; keep the ACKs it already got.
+    let pinned = match snapshot.delivery_receipts.as_slice() {
+        all if all.len() == chunks.len() => all.last().map_or(&[][..], std::slice::from_ref),
+        all if retire_tui_body => all,
+        _ => &[],
+    };
     if !o_owns_body
-        && snapshot.delivery_receipts.len() == chunks.len()
+        && !pinned.is_empty()
         && let Some(admitted) = snapshot.admitted.as_ref()
-        && let Some(message_id) = snapshot.delivery_receipts.last()
         && admitted.identity.matches_state(&snapshot.local)
         && admitted.result == snapshot.full_response
         && rowless_receipt::source_matches_episode(
@@ -618,7 +624,9 @@ pub(super) async fn resume_with_gateway(
             &admitted.source.tmux_session_name,
             |authority| {
                 if admitted.source_receipt_is_live(authority) {
-                    dr::record_historical_pinned_delivery(&admitted.source, *message_id)
+                    pinned.iter().try_for_each(|id| {
+                        dr::record_historical_pinned_delivery(&admitted.source, *id)
+                    })
                 } else {
                     Ok(())
                 }

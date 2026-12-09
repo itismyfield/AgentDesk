@@ -362,6 +362,58 @@ async fn exact_receipt_rowless_terminal_custody_io_failure_never_completes_5521(
     );
 }
 
+/// A pre-deploy TUI custody with a partial ACK keeps that real receipt when replay retires it.
+#[tokio::test]
+async fn retired_tui_custody_keeps_partial_ack_receipt() {
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 1)
+        .with_body("long answer ".repeat(700));
+    let (mut ctx, state, source) = receipt_parts(&driver, ProviderKind::Codex);
+    assert!(crate::services::discord::formatting::split_message(&state.full_response).len() > 1);
+    let held = bridge_delivery_lease_for_inflight(
+        &driver.shared,
+        ctx.watcher_owner_channel_id,
+        driver.shared.restart.current_generation,
+        &state.inflight_state,
+        ctx.tmux_last_offset,
+    );
+    assert!(matches!(held, BridgeLeaseAcquire::Held(_)));
+    let mut successor = state.inflight_state.clone();
+    successor.turn_nonce = Some("successor".into());
+    inflight::save_inflight_state(&successor).unwrap();
+    ctx.bridge_output_owner = None;
+    let output = run(ctx, state).await;
+    run_postlude(&driver, output, false, false).await;
+    drop(held);
+    let first_ack = DRIVER_FALLBACK_ANCHOR_MSG_ID + 100;
+    let settled = crate::services::discord::terminal_delivery_custody::drain_for_test(
+        |mut payload, checkpoint| {
+            let (shared, gateway) = (driver.shared.clone(), driver.gateway.clone());
+            // The old binary checkpointed the first chunk's ACK before it stopped.
+            payload["delivery_receipts"] = serde_json::json!([first_ack]);
+            async move {
+                let outcome = super::super::foreign_terminal_handoff::resume_payload_with_gateway(
+                    &shared,
+                    gateway.as_ref(),
+                    &mut payload,
+                    &checkpoint,
+                )
+                .await;
+                (payload, outcome)
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(settled, 1);
+    assert_eq!(driver.completed_publications(), 0, "no TUI body replay");
+    assert!(custody_records(&driver).is_empty());
+    assert!(
+        dr::historical_pinned_delivery_exists(&source, first_ack),
+        "the real partial ACK must outlive the custody file"
+    );
+}
+
 fn assert_no_completed_signal(
     signals: &mut tokio::sync::broadcast::Receiver<inflight::InflightSignal>,
 ) {
@@ -388,13 +440,15 @@ async fn o_delegated_foreign_custody_follows_destination_membership() {
         (Some(CodexTui), b, Some(a), 0, false),
         (None, a, Some(a), 0, true),
         (Some(ProcessBackend), a, Some(b), 1, false),
+        // A plain agy CLI turn has no managed tmux runtime kind.
+        (None, a, None, 1, false),
     ];
     for (kind, owner, listed, posts, held_identity) in cases {
         let name = format!("{kind:?} owner={owner} listed={listed:?}");
-        let provider = if kind == Some(ClaudeTui) {
-            ProviderKind::Claude
-        } else {
-            ProviderKind::Codex
+        let provider = match (kind, listed) {
+            (Some(ClaudeTui), _) => ProviderKind::Claude,
+            (None, None) => ProviderKind::Antigravity,
+            _ => ProviderKind::Codex,
         };
         let driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 1);
         let (mut ctx, mut state, _) = receipt_parts(&driver, provider.clone());
