@@ -556,9 +556,14 @@ pub fn release_hold(nonce: &str) -> HoldRelease {
 /// Unlinks the same validated nonce path for ordinary and durable hold release.
 pub fn unlink_hold(nonce: &str) -> Result<(PathBuf, bool), String> {
     let path = hold_path(nonce)?;
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok((path, true)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((path, false)),
+    unlink_path(&path).map(|removed| (path, removed))
+}
+
+/// Removes one hold-owned file; an absent file is already removed.
+pub(crate) fn unlink_path(path: &Path) -> Result<bool, String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error.to_string()),
     }
 }

@@ -1,5 +1,5 @@
 //! The v2 input hold: what the write that made it knew, never the prompt text itself.
-use super::{InputRun, hold_path};
+use super::{InputRun, hold_path, unlink_path};
 use crate::services::claude_tui::host_input::StopCause;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -157,12 +157,9 @@ pub(crate) fn read_leftover(nonce: &str) -> Result<Option<HoldRecord>, String> {
 }
 
 pub(crate) fn remove_leftover(nonce: &str) -> Result<(), String> {
-    match std::fs::remove_file(leftover_path(nonce)?) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(format!("herdr turn: leftover frame not removed: {error}"))
-        }
-        _ => Ok(()),
-    }
+    unlink_path(&leftover_path(nonce)?)
+        .map(|_| ())
+        .map_err(|error| format!("herdr turn: leftover frame not removed: {error}"))
 }
 
 fn write_at(record: &HoldRecord, path: PathBuf) -> Result<PathBuf, String> {
