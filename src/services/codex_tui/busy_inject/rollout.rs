@@ -609,7 +609,8 @@ pub fn await_landing(
     await_landing_within(path, own, header, stop, (LANDING_GRACE, LANDING_LIMIT))
 }
 
-/// [`await_landing`] with its grace after the joined turn's end and its overall wait.
+/// [`await_landing`] with its grace after the joined turn's end and its overall wait; a grace
+/// already running outlasts the overall wait.
 pub fn await_landing_within(
     path: &Path,
     (own, offset): Landing,
@@ -629,7 +630,7 @@ pub fn await_landing_within(
                 }
             }
         }
-        if stop() || began.elapsed() >= limit {
+        if stop() || (ended_at.is_none() && began.elapsed() >= limit) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
