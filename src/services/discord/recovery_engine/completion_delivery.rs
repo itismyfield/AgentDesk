@@ -6,6 +6,7 @@
 //! call sites keep their `recovery_engine::...` paths. Moved verbatim except for
 //! module-local visibility required by the new child-module boundary.
 
+use super::unadopted_answer::UnadoptedAnswer;
 use super::*;
 use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::tui_o::cutover::{
@@ -140,11 +141,20 @@ pub(super) async fn relay_captured_recovery_terminal_notice(
     state: &super::inflight::InflightTurnState,
     text: &str,
 ) -> CapturedRecoveryDelivery {
+    let hold = UnadoptedAnswer::NeutralNotice;
+    relay_captured_recovery_text(http, shared, provider, state, text, hold).await
+}
+
+pub(super) async fn relay_captured_recovery_text(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    state: &super::inflight::InflightTurnState,
+    text: &str,
+    hold: UnadoptedAnswer,
+) -> CapturedRecoveryDelivery {
     let gateway = DiscordGateway::new(http.clone(), shared.clone(), provider.clone(), None);
-    relay_captured_recovery_terminal_notice_with_gateway(
-        http, shared, provider, state, text, &gateway,
-    )
-    .await
+    relay_captured(http, shared, provider, state, text, &gateway, hold).await
 }
 
 pub async fn relay_captured_recovery_terminal_notice_with_gateway(
@@ -154,6 +164,19 @@ pub async fn relay_captured_recovery_terminal_notice_with_gateway(
     state: &super::inflight::InflightTurnState,
     text: &str,
     gateway: &dyn super::super::gateway::TurnGateway,
+) -> CapturedRecoveryDelivery {
+    let hold = UnadoptedAnswer::NeutralNotice;
+    relay_captured(http, shared, provider, state, text, gateway, hold).await
+}
+
+async fn relay_captured(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    state: &super::inflight::InflightTurnState,
+    text: &str,
+    gateway: &dyn super::super::gateway::TurnGateway,
+    hold: UnadoptedAnswer,
 ) -> CapturedRecoveryDelivery {
     if let Some(outcome) = relay_process_thread_body(shared, state, state.channel_id, text).await {
         return outcome.into();
@@ -169,21 +192,10 @@ pub async fn relay_captured_recovery_terminal_notice_with_gateway(
         }
         Err(_) => return RecoveryRelayOutcome::TransientFailure.into(),
     }
-    let pinned = state.requires_pinned_terminal_recovery();
-    // Only O posts a confirmed TUI answer: an unpinned one ends with the bodyless neutral notice,
-    // never a body send or receipt, so the row settles and the next input proceeds.
-    if !pinned && confirmed_tui_answer(state, text) {
-        #[cfg(unix)]
-        let notice = super::herdr_row_end::relay_neutral_notice(
-            http,
-            shared,
-            state,
-            RECOVERY_NEUTRAL_NOTICE,
-        );
-        #[cfg(not(unix))]
-        let notice = std::future::ready(RecoveryRelayOutcome::TransientFailure);
-        return notice.await.into();
+    if let Some(delivery) = hold.hold(http, shared, state, text).await {
+        return delivery;
     }
+    let pinned = state.requires_pinned_terminal_recovery();
     #[cfg(all(any(test, feature = "test-support"), unix))]
     before_claim();
     let claim = carries_body(state, text).then(|| recovery_body_claim(state, state.channel_id));
@@ -309,16 +321,6 @@ fn recovery_body_claim(
     destination: u64,
 ) -> BodyClaim<'static> {
     state.tui_body_claim(destination)
-}
-
-/// A recovered answer on a confirmed Claude/Codex TUI row. Stop notices take the notice relay.
-fn confirmed_tui_answer(state: &super::inflight::InflightTurnState, text: &str) -> bool {
-    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
-    carries_body(state, text)
-        && matches!(
-            state.own_channel_kind(state.channel_id),
-            Some(ClaudeTui | CodexTui)
-        )
 }
 
 fn o_owns_recovery_body(

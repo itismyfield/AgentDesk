@@ -186,6 +186,43 @@ async fn an_unadopted_completed_settles_without_its_body_and_frees_the_queue() {
     assert_eq!(discord.contents(), vec![neutral]);
 }
 
+/// An Aborted whose card is gone: the stop notice's replacement post records its anchor inside
+/// the delivery commit, so the row still settles and frees the queue.
+#[tokio::test(flavor = "current_thread")]
+async fn an_aborted_whose_card_is_gone_settles_through_its_replacement_post() {
+    use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
+    use axum::http::Method;
+    let fixture = Fixture::new("gone-card");
+    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let row = fixture.persist(&fixture.row);
+    let discord = MockDiscord::start_with(Arc::new(|method: &Method, _: &str| match *method {
+        Method::PATCH => Some((
+            404,
+            serde_json::json!({"message": "Unknown Message", "code": 10008}),
+        )),
+        Method::POST => Some((
+            200,
+            message_json(900_001, CHANNEL, 1, "", "2026-10-02T00:00:00+00:00"),
+        )),
+        _ => None,
+    }))
+    .await;
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let outcome = fixture
+        .terminal(&row)
+        .settle(&discord.http, &shared, &row)
+        .await;
+    let posted = discord.successful_requests_for(CHANNEL);
+    assert!(
+        posted
+            .iter()
+            .any(|r| r.starts_with("POST") && r.contains(ADMITTED_ABORT_NOTICE)),
+        "{posted:?}"
+    );
+    assert_eq!(outcome, AdmittedRestart::Settled);
+    assert!(fixture.durable().is_none());
+}
+
 /// Cleanup re-reads the row under its lock: a changed nonce or a current-generation row is kept.
 #[tokio::test(flavor = "current_thread")]
 async fn cleanup_keeps_a_row_that_is_no_longer_the_delivered_episode() {

@@ -1,7 +1,8 @@
 //! Restart settles a prior process's admitted Herdr terminal by its persisted kind, acks it on
 //! the row its delivery changed (O keeps a body it owns), then clears only that episode.
 
-use super::completion_delivery::commit_captured_ready_delivery;
+use super::completion_delivery::{commit_captured_ready_delivery, relay_captured_recovery_text};
+use super::unadopted_answer::UnadoptedAnswer;
 use super::*;
 use crate::services::agent_protocol::NativeTerminalKind;
 
@@ -134,14 +135,13 @@ impl AdmittedRestartTerminal {
             let Some(text) = self.delivery(provider, &row) else {
                 return kept(state, "a completion with no stored body");
             };
-            // The stop notice is no answer: it takes the notice relay, outside the W31 answer hold.
-            let mut delivery = if self.kind() == NativeTerminalKind::Completed {
-                relay_captured_recovery_terminal_notice(http, shared, provider, &row, &text).await
-            } else {
-                relay_recovery_body_notice(http, shared, provider, &row, &text)
-                    .await
-                    .into()
+            // The stop notice is no answer: it keeps the captured relay outside the W31 hold.
+            let hold = match self.kind() {
+                NativeTerminalKind::Completed => UnadoptedAnswer::NeutralNotice,
+                NativeTerminalKind::Aborted => UnadoptedAnswer::NotAnswer,
             };
+            let mut delivery =
+                relay_captured_recovery_text(http, shared, provider, &row, &text, hold).await;
             // O's body marker is not this terminal's delivery.
             if o_owns(&row) != Some(false) {
                 delivery.outcome = RecoveryRelayOutcome::TransientFailure;
