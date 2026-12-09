@@ -13,6 +13,7 @@ use serde_json::json;
 use sqlx::Row;
 
 use super::AppState;
+use super::respond::{POOL_UNAVAILABLE, Reply, ok};
 use crate::error::{AppError, AppResult, ErrorCode};
 
 // ── GET /api/channels/:id/queue ─────────────────────────────────
@@ -27,7 +28,7 @@ pub async fn list_channel_queue(
     }
 
     let Some(pool) = state.pg_pool_ref() else {
-        return Json(json!({"error": "postgres pool unavailable", "queue": []}));
+        return Json(json!({"error": POOL_UNAVAILABLE, "queue": []}));
     };
     let dispatches = sqlx::query(
         "SELECT
@@ -66,7 +67,7 @@ pub async fn list_channel_queue(
 /// List all pending dispatches across all agents.
 pub async fn list_pending_dispatches(State(state): State<AppState>) -> Json<serde_json::Value> {
     let Some(pool) = state.pg_pool_ref() else {
-        return Json(json!({"error": "postgres pool unavailable", "dispatches": [], "count": 0}));
+        return Json(json!({"error": POOL_UNAVAILABLE, "dispatches": [], "count": 0}));
     };
     let dispatches = sqlx::query(
         "SELECT
@@ -105,12 +106,12 @@ pub async fn list_pending_dispatches(State(state): State<AppState>) -> Json<serd
 pub async fn cancel_dispatch(
     State(state): State<AppState>,
     Path(dispatch_id): Path<String>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<Reply> {
     let body = state
         .queue_service()
         .cancel_dispatch(state.health_registry.as_ref(), &dispatch_id)
         .await?;
-    Ok((StatusCode::OK, Json(body)))
+    Ok(ok(body))
 }
 
 // ── POST /api/dispatches/cancel-all ─────────────────────────────
@@ -125,12 +126,12 @@ pub struct CancelAllBody {
 pub async fn cancel_all_dispatches(
     State(state): State<AppState>,
     Json(body): Json<CancelAllBody>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<Reply> {
     let response = state
         .queue_service()
         .cancel_all_dispatches(body.kanban_card_id.as_deref(), body.agent_id.as_deref())
         .await?;
-    Ok((StatusCode::OK, Json(response)))
+    Ok(ok(response))
 }
 
 // ── POST /api/turns/:channel_id/cancel ──────────────────────────
@@ -212,7 +213,7 @@ pub async fn cancel_turn(
     Path(channel_id): Path<String>,
     Query(query): Query<CancelTurnQuery>,
     body: Bytes,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<Reply> {
     // A home-stop envelope is a holder's request, never a direct cancel: refused before any effect.
     let envelope = names_home_stop_envelope(&body);
     if envelope {
@@ -235,7 +236,7 @@ pub async fn cancel_turn(
             &forward_context,
         )
         .await?;
-    Ok((StatusCode::OK, Json(response)))
+    Ok(ok(response))
 }
 
 // ── GET /api/channels/:id/watcher-state ─────────────────────────
@@ -273,7 +274,7 @@ pub async fn cancel_turn(
 pub async fn get_watcher_state(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<Reply> {
     let channel_num: u64 = channel_id
         .parse()
         .map_err(|_| AppError::bad_request("channel_id must be a numeric Discord channel ID"))?;
@@ -286,20 +287,14 @@ pub async fn get_watcher_state(
         )
     })?;
 
-    match registry.snapshot_watcher_state(channel_num).await {
-        Some(snapshot) => {
-            let body = serde_json::to_value(&snapshot)
-                .unwrap_or_else(|_| json!({"error": "failed to serialize watcher snapshot"}));
-            Ok((StatusCode::OK, Json(body)))
-        }
-        None => Ok((
-            StatusCode::NOT_FOUND,
-            Json(json!({
-                "error": "no watcher, relay-coord, or inflight state for this channel",
-                "channel_id": channel_id,
-            })),
-        )),
-    }
+    let Some(snapshot) = registry.snapshot_watcher_state(channel_num).await else {
+        let error = "no watcher, relay-coord, or inflight state for this channel";
+        let body = json!({"error": error, "channel_id": channel_id});
+        return Ok((StatusCode::NOT_FOUND, Json(body)));
+    };
+    let body = serde_json::to_value(&snapshot)
+        .unwrap_or_else(|_| json!({"error": "failed to serialize watcher snapshot"}));
+    Ok(ok(body))
 }
 
 fn queue_channel_dispatch_row_to_json_pg(

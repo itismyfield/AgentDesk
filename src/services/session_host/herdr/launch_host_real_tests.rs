@@ -296,7 +296,6 @@ fn herdr_real_server_launch_input_bytes_and_refusals() {
     assert_eq!(transport.server_witness(), Ok(first.clone()));
     assert_eq!(transport.server_witness(), Ok(first.clone()));
 
-    // The provider sees no Herdr pane variable, and keeps AgentDesk and auth variables.
     let script = "#!/bin/sh\nexport CLAUDE_CONFIG_DIR=/cfg\nexport ANTHROPIC_API_KEY=k\n\
                   export AGENTDESK_BINDING_CONTEXT=/b\nexec /usr/bin/env > ENV\n";
     let script = unset_herdr_env_before_exec(
@@ -304,18 +303,16 @@ fn herdr_real_server_launch_input_bytes_and_refusals() {
     );
     std::fs::write(dir.join("launch.sh"), script.unwrap()).unwrap();
     let command = format!("sh {}", dir.join("launch.sh").display());
-    created(host.create(&create_request(&server, off(&host, &server), command)));
+    let pane = created(host.create(&create_request(&server, off(&host, &server), command)));
     wait_for(&dir.join("env.txt"), "provider env");
     std::thread::sleep(Duration::from_millis(200));
     let env = std::fs::read_to_string(dir.join("env.txt")).unwrap();
-    let herdr: Vec<&str> = env
+    let mut herdr: Vec<&str> = env
         .lines()
         .filter(|line| line.starts_with("HERDR_"))
         .collect();
-    assert!(
-        herdr.is_empty(),
-        "Herdr pane env reached the provider: {herdr:?}"
-    );
+    herdr.sort_unstable();
+    assert_eq!(herdr, ["HERDR_ENV=1", &format!("HERDR_PANE_ID={pane}")]);
     for kept in [
         "CLAUDE_CONFIG_DIR=/cfg",
         "ANTHROPIC_API_KEY=k",

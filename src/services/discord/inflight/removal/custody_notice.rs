@@ -132,7 +132,7 @@ async fn pause_before_boot_custody_retry() {
     }
 }
 
-/// Recovers undelivered notices and retires expired delivered custody when its lock is free.
+/// Recovers undelivered notices and archives expired custody when its lock is free.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn enqueue_custody_notices(
     custody: &Path,
@@ -179,15 +179,14 @@ async fn try_enqueue_custody_notices(
         }
     };
     let mut pass = Pass::default();
-    let mut retired = retention::Retired::default();
     let now = SystemTime::now();
     let mut waiting_for_pg = 0;
     let (root, mut delivered) = (custody.parent().and_then(Path::parent), None);
     for (dir, marker) in episode_markers(custody, provider) {
+        if retention::skip_expired(&dir, provider, &marker["episode"], now) {
+            continue;
+        }
         let Some(mut notice) = notice_or_warn(&dir, provider, &marker) else {
-            if marker["tui_direct"] != true {
-                retired.expire(&dir, provider, &marker["episode"], None, now);
-            }
             continue;
         };
         if let Some(root) = root {
@@ -199,19 +198,8 @@ async fn try_enqueue_custody_notices(
         };
         let (session, dir) = (notice.session.as_str(), notice.dir.display());
         match retention::terminal(pool, &notice).await {
-            Ok(Some(sent_at)) => {
-                if let Some(sent_at) = sent_at {
-                    retired.expire(
-                        &notice.dir,
-                        provider,
-                        &marker["episode"],
-                        Some(sent_at.into()),
-                        now,
-                    );
-                }
-                continue;
-            }
-            Ok(None) => {}
+            Ok(true) => continue,
+            Ok(false) => {}
             Err(error) => {
                 tracing::warn!(%session, %error, "custody delivery state unknown");
             }
@@ -242,7 +230,6 @@ async fn try_enqueue_custody_notices(
             "custody notices wait for PostgreSQL"
         );
     }
-    retired.log(provider);
     Some(pass)
 }
 

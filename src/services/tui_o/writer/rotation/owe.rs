@@ -323,6 +323,9 @@ pub(super) struct NativeSources {
     #[cfg(unix)]
     revision: u64,
     anchors: super::super::reply_anchor::Anchors,
+    gauge: crate::services::process_boot::Gauge<
+        { crate::services::process_boot::cache::NATIVE_SOURCES },
+    >,
 }
 
 pub(super) fn open_native(
@@ -347,6 +350,7 @@ pub(super) fn open_native(
         native
             .seeds
             .insert(cursor.source.clone(), observe_memo::Seed::new(seed));
+        native.measure();
         return Ok(capture);
     }
     let _ = (native, channel, provider);
@@ -376,6 +380,19 @@ impl NativeSources {
         self.seeds.remove(source);
         #[cfg(not(unix))]
         let _ = source;
+        self.measure();
+    }
+
+    /// Reports seeds, their projected facts and anchors to the process memory samples.
+    fn measure(&self) {
+        let (mut entries, mut bytes) = self.anchors.size();
+        #[cfg(unix)]
+        for seed in self.seeds.values() {
+            let (facts, fact_bytes) = seed.projection().map_or((0, 0), |p| p.size());
+            entries += 1 + facts;
+            bytes += size_of::<(SourceId, observe_memo::Seed)>() + fact_bytes;
+        }
+        self.gauge.set(entries, bytes);
     }
 }
 
@@ -388,6 +405,7 @@ impl NativeSources {
         source: &SourceId,
         (registrations, revisions): (Vec<super::super::input_facts::native::Registration>, &[u64]),
     ) -> bool {
+        self.measure();
         let Some(seed) = self.seeds.get(source) else {
             return false;
         };

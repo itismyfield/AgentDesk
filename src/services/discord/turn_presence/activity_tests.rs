@@ -55,6 +55,24 @@ fn compact_summary_idle_tail_preserves_closed_activity() {
     }
 }
 
+#[test]
+fn operator_release_retires_only_the_observed_open_transcript() {
+    use crate::services::discord::turn_presence::activity::operator_boundary;
+    let root = tempfile::tempdir().unwrap();
+    let (probe, path) = claude(root.path(), &[prompt("released")]);
+    assert_eq!(probe.settle(), (Activity::Busy, "open"));
+    let previous = lock(&WATCHES).insert(CHANNEL, probe.watch.clone());
+    let captured = operator_boundary::capture(ChannelId::new(CHANNEL), SESSION).unwrap();
+    captured.commit();
+    probe.fake.ready.store(true, Ordering::SeqCst);
+    assert_eq!(probe.ask(), (Activity::Idle, "operator_released"));
+    write(&path, &[end(), prompt("successor")]);
+    assert_eq!(probe.ask(), (Activity::Busy, "open"));
+    let mut watches = lock(&WATCHES);
+    watches.remove(&CHANNEL);
+    watches.extend(previous.map(|watch| (CHANNEL, watch)));
+}
+
 /// Each row of the judgment table, read the way an effect point asks once its worker finished.
 #[test]
 fn every_observation_maps_to_its_activity_and_reason() {

@@ -65,7 +65,9 @@ Answer ==
 \* O store owns the turn's range unposted: committed from the frontier, or a store O holds.
 Duty == store # "none" /\ lp = 0
         /\ (adopt = "Held" \/ (adopt = "Committed" /\ oStart = "F"))
-Evidence == op >= 1 \/ lp >= 1 \/ Duty
+Evidence == op >= 1 \/
+    (IF Fix \in {"w02Before", "w02ReviewBefore", "w02After"}
+     THEN agy.interruptionReceipt ELSE lp >= 1 \/ Duty)
 
 OwnCustody == turn \in {"running", "held"}
 Exempt == Mut = "exemptAllRows" \/ (Fix # "main" /\ waitMark /\ turn = "held")
@@ -334,12 +336,13 @@ WatcherLongSpec == Init /\ [][WatcherLongNext]_<<vars, lateVars, agy>>
 
 \* Cold-launch domain: codex-late-launch.report.md entry census. Native records and Discord
 \* sends are distinct. lateBuffered changes prefix acceptance, not the argv/input protocol.
-LegacyIdle ==
+LegacyIdleExceptRow ==
     /\ sel = 0 /\ site = 0 /\ root = 0 /\ exec = 0 /\ bound = 0
     /\ store = 0 /\ adopt = 0 /\ oStart = 0 /\ turn = 0 /\ waitMark = 0
-    /\ otherCustody = 0 /\ lp = 0 /\ op = 0 /\ rowCleared = 0
+    /\ otherCustody = 0 /\ lp = 0 /\ op = 0
     /\ dispatchSettled = 0 /\ attempts = 0 /\ restarts = 0 /\ recovered = 0
     /\ rejected = 0 /\ commitWithOther = 0 /\ hturn = 0 /\ hp = 0
+LegacyIdle == LegacyIdleExceptRow /\ rowCleared = 0
 ClaudeFirst == Fix \in {"claudeFirstBefore", "claudeFirstAfter"}
 ClaudeFirstInit ==
     \E entry \in {"boot", "ordinary", "child", "clear"},
@@ -1064,6 +1067,111 @@ FooterSpec == FooterInit /\ [][FooterNext]_agy /\ WF_agy(FooterEdit \/ FooterSki
 
 FooterOtherEditsKept == ~FooterTuiBody => agy.phase # "skipped"
 FooterRequestDisposition == (agy.phase = "requested") ~> (agy.phase \in {"edited", "skipped"})
+
+\* W02: one verified, current Claude or Codex TUI frame and one queued input.
+\* lp counts a Legacy preview as one publication even if it spans several messages.
+W02Init ==
+    /\ LegacyIdleExceptRow /\ QuietLate /\ rowCleared = FALSE
+    /\ \E kind \in {"ClaudeTui", "CodexTui"}, owner \in {"unselected", "pending", "O"},
+          anchored \in BOOLEAN :
+       agy = [kind |-> kind, owner |-> owner, anchored |-> anchored, source |-> "current",
+              tick |-> "observed", progress |-> FALSE, sent |-> 0,
+              restarted |-> FALSE, interruptionReceipt |-> FALSE,
+              queued |-> TRUE, dispatched |-> FALSE]
+
+W02Fixed ==
+    UNCHANGED <<sel, site, root, exec, bound, store, adopt, oStart, turn, waitMark,
+                otherCustody, dispatchSettled, attempts, restarts, recovered, rejected,
+                commitWithOther, hturn, hp, lateVars>>
+
+W02Record ==
+    /\ W02Fixed /\ agy.tick = "observed" /\ ~agy.restarted
+    /\ agy' = [agy EXCEPT !.tick = "recorded", !.progress = TRUE]
+    /\ UNCHANGED <<lp, op, rowCleared>>
+
+W02LoseSourceProof ==
+    /\ W02Fixed /\ ~agy.restarted /\ agy.source = "current"
+    /\ agy.tick \in {"observed", "recorded"}
+    /\ \E reason \in {"rotated", "mixed", "bindingMoved", "bindingMissing", "readDenied"} :
+        agy' = [agy EXCEPT !.source = reason]
+    /\ UNCHANGED <<lp, op, rowCleared>>
+
+W02SkipBody ==
+    /\ W02Fixed /\ agy.tick = "recorded" /\ ~agy.restarted
+    /\ (agy.owner = "O" \/ Fix = "w02After"
+        \/ (Fix = "w02ReviewBefore" /\ agy.source = "current"))
+    /\ agy' = [agy EXCEPT !.tick = "skipped"]
+    /\ UNCHANGED <<lp, op, rowCleared>>
+
+W02LegacyAllowed == agy.owner # "O" /\ ~agy.restarted
+    /\ (Fix = "w02Before" \/ (Fix = "w02ReviewBefore" /\ agy.source # "current"))
+W02LegacyOwner == IF agy.owner = "pending" THEN "released" ELSE agy.owner
+
+W02Rollover ==
+    /\ W02Fixed /\ W02LegacyAllowed /\ agy.tick = "recorded" /\ agy.anchored
+    /\ agy' = [agy EXCEPT !.tick = "frozen", !.owner = W02LegacyOwner]
+    /\ lp' = 1
+    /\ UNCHANGED <<op, rowCleared>>
+
+W02RolloverSeed ==
+    /\ W02Fixed /\ agy.tick = "frozen" /\ ~agy.restarted
+    /\ agy' = [agy EXCEPT !.tick = "newAnchor", !.sent = 1]
+    /\ UNCHANGED <<lp, op, rowCleared>>
+
+W02FallbackEdit ==
+    /\ W02Fixed /\ agy.tick = "frozen" /\ ~agy.restarted
+    /\ agy' = [agy EXCEPT !.tick = "reEdited"]
+    /\ UNCHANGED <<lp, op, rowCleared>>
+
+W02Frame ==
+    /\ W02Fixed /\ W02LegacyAllowed /\ agy.tick \in {"recorded", "newAnchor", "reEdited"}
+    /\ agy' = [agy EXCEPT !.tick = "previewed", !.anchored = TRUE, !.owner = W02LegacyOwner]
+    /\ lp' = 1
+    /\ UNCHANGED <<op, rowCleared>>
+
+\* Terminal custody and the restart interruption receipt are boundaries of this slice.
+W02Adopt ==
+    /\ W02Fixed /\ agy.owner = "pending" /\ ~agy.restarted
+    /\ agy' = [agy EXCEPT !.owner = "O"]
+    /\ UNCHANGED <<lp, op, rowCleared>>
+
+W02OwnerAnswer ==
+    /\ W02Fixed /\ agy.owner = "O" /\ ~agy.restarted /\ op = 0
+    /\ agy.progress /\ agy.tick = "skipped"
+    /\ op' = 1 /\ UNCHANGED <<agy, lp, rowCleared>>
+
+W02Restart ==
+    /\ W02Fixed /\ ~agy.restarted /\ ~rowCleared
+    /\ agy' = [agy EXCEPT !.restarted = TRUE]
+    /\ UNCHANGED <<lp, op, rowCleared>>
+
+W02InterruptionReceipt ==
+    /\ W02Fixed /\ agy.restarted /\ op = 0 /\ ~agy.interruptionReceipt
+    /\ agy' = [agy EXCEPT !.interruptionReceipt = TRUE]
+    /\ UNCHANGED <<lp, op, rowCleared>>
+
+W02Clear ==
+    /\ W02Fixed /\ ~rowCleared /\ (op = 1 \/ agy.interruptionReceipt)
+    /\ rowCleared' = TRUE /\ UNCHANGED <<agy, lp, op>>
+
+W02Dispatch ==
+    /\ W02Fixed /\ rowCleared /\ agy.queued
+    /\ agy' = [agy EXCEPT !.queued = FALSE, !.dispatched = TRUE]
+    /\ UNCHANGED <<lp, op, rowCleared>>
+
+W02Vars == <<agy, lp, op, rowCleared>>
+W02Next ==
+    \/ W02Record \/ W02LoseSourceProof \/ W02SkipBody
+    \/ W02Rollover \/ W02RolloverSeed \/ W02FallbackEdit
+    \/ W02Frame \/ W02Adopt \/ W02OwnerAnswer \/ W02Restart \/ W02InterruptionReceipt
+    \/ W02Clear \/ W02Dispatch \/ UNCHANGED <<vars, lateVars, agy>>
+
+W02Spec == W02Init /\ [][W02Next]_<<vars, lateVars, agy>>
+    /\ WF_W02Vars(W02InterruptionReceipt) /\ WF_W02Vars(W02Clear) /\ WF_W02Vars(W02Dispatch)
+
+W02SkippedKeepsProgress == agy.tick = "skipped" => agy.progress /\ agy.sent = 0
+W02QueuedInputKept == agy.queued \/ agy.dispatched
+W02RestartDispatches == agy.restarted ~> agy.dispatched
 
 \* D03: one watcher terminal body with a placeholder, in the W01b/c arm.
 \* Adoption is an external decision. After adoption the existing writer owns progress.

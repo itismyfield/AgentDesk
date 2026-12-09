@@ -1,5 +1,6 @@
 //! Queue-owned frame registrations; passive evidence never consumes a live slot.
 use super::*;
+use crate::services::process_boot::{Gauge, cache};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
@@ -231,11 +232,18 @@ impl Registry {
     fn shared(path: PathBuf) -> Self {
         static SHARED: std::sync::LazyLock<Mutex<std::collections::HashMap<PathBuf, Registry>>> =
             std::sync::LazyLock::new(Default::default);
+        static GAUGE: Gauge<{ cache::REGISTRY }> = Gauge::new();
         let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-        shared
+        let registry = shared
             .entry(path.clone())
             .or_insert_with(|| Self::at(path))
-            .clone()
+            .clone();
+        let paths: usize = shared.keys().map(|path| path.as_os_str().len()).sum();
+        GAUGE.set(
+            shared.len(),
+            shared.len() * size_of::<(PathBuf, Registry)>() + paths,
+        );
+        registry
     }
     fn transaction<T>(
         &self,

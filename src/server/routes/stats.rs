@@ -1,14 +1,11 @@
-use axum::{
-    Json,
-    extract::{Query, State},
-    http::StatusCode,
-};
+use axum::extract::{Query, State};
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 
 use super::AppState;
+use super::respond::{Reply, ok, pool_unavailable_error};
 use super::session_activity::SessionActivityResolver;
 use crate::db::session_status::is_active_status;
 use crate::error::{AppError, AppResult, ErrorCode};
@@ -270,31 +267,23 @@ async fn get_stats_pg(pool: &PgPool) -> Result<serde_json::Value, String> {
 }
 
 /// GET /api/stats
-pub async fn get_stats(
-    State(state): State<AppState>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = state.pg_pool_ref().ok_or_else(|| {
-        AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Config,
-            "postgres pool unavailable",
-        )
-    })?;
+pub async fn get_stats(State(state): State<AppState>) -> AppResult<Reply> {
+    let pool = state.pg_pool_ref().ok_or_else(pool_unavailable_error)?;
     let body = get_stats_pg(pool)
         .await
         .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?;
-    Ok((StatusCode::OK, Json(body)))
+    Ok(ok(body))
 }
 
 /// GET /api/stats/memento
 pub async fn get_memento_stats(
     State(state): State<AppState>,
     Query(params): Query<MementoStatsQuery>,
-) -> (StatusCode, Json<serde_json::Value>) {
+) -> Reply {
     let hours = params.hours.unwrap_or(24).clamp(1, 24 * 7);
     let mut snapshot = crate::services::memory::memento_call_metrics_snapshot(hours);
     append_memento_feedback_stats(&mut snapshot, &state).await;
-    (StatusCode::OK, Json(snapshot))
+    ok(snapshot)
 }
 
 async fn append_memento_feedback_stats(snapshot: &mut serde_json::Value, state: &AppState) {
@@ -317,27 +306,19 @@ async fn append_memento_feedback_stats(snapshot: &mut serde_json::Value, state: 
 }
 
 async fn load_memento_feedback_counts(state: &AppState) -> Option<(i64, i64)> {
-    if let Some(pool) = state.pg_pool_ref() {
-        let row = sqlx::query(
-            "SELECT
-                COALESCE(SUM(auto_tool_feedback_count), 0)::BIGINT AS automatic,
-                COALESCE(SUM(manual_tool_feedback_count), 0)::BIGINT AS voluntary
-             FROM memento_feedback_turn_stats",
-        )
-        .fetch_one(pool)
-        .await
-        .ok()?;
-        return Some((
-            row.try_get::<i64, _>("automatic").ok()?,
-            row.try_get::<i64, _>("voluntary").ok()?,
-        ));
-    }
-
-    load_memento_feedback_counts_legacy(state)
-}
-
-fn load_memento_feedback_counts_legacy(_state: &AppState) -> Option<(i64, i64)> {
-    None
+    let row = sqlx::query(
+        "SELECT
+            COALESCE(SUM(auto_tool_feedback_count), 0)::BIGINT AS automatic,
+            COALESCE(SUM(manual_tool_feedback_count), 0)::BIGINT AS voluntary
+         FROM memento_feedback_turn_stats",
+    )
+    .fetch_one(state.pg_pool_ref()?)
+    .await
+    .ok()?;
+    Some((
+        row.try_get("automatic").ok()?,
+        row.try_get("voluntary").ok()?,
+    ))
 }
 
 #[cfg(test)]

@@ -60,6 +60,7 @@ mod queue_api;
 mod queued_inputs_api;
 pub mod receipt;
 mod release_notes;
+mod respond;
 pub mod resume;
 pub mod review_verdict;
 pub mod reviews;

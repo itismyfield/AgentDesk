@@ -1,5 +1,4 @@
-//! What main does today, losses included, for streaming turns whose row is re-acquired
-//! mid-stream and the lifecycle paths a re-acquire binding would reach.
+//! Delivery after the watcher re-acquires a row mid-stream.
 
 use super::super::super::fixture_test_support::streaming_harness_tests::Observed;
 use super::*;
@@ -14,7 +13,6 @@ const TAIL: &str = "ADK6284 T1 tail closing the re-acquired turn";
 const NEXT: &str = "ADK6284 T2 follow-up turn body";
 const DIRECT: &str = "watcher_direct";
 const NONCE_MISMATCH: &str = "soft_terminal_no_authority:turn_nonce_mismatch";
-const OUTSIDE_FRAME: &str = "soft_terminal_no_authority:turn_start_outside_frame";
 
 fn frame(start: u64, end: u64, route: &str) -> (u64, u64, String) {
     (start, end, route.to_owned())
@@ -53,7 +51,7 @@ async fn next_turn(h: &Harness, body: &str) -> u64 {
     h.drained("next turn frame").await
 }
 
-/// A redrive replays the terminal range, which stays uncommitted before O owns the body.
+/// A redrive replays the terminal range and delivers the follow-up once.
 // The verified binding fixture is local to the runtime thread.
 #[tokio::test]
 async fn rowless_turn_with_a_mid_stream_resume_baseline() {
@@ -69,13 +67,13 @@ async fn rowless_turn_with_a_mid_stream_resume_baseline() {
         frames: vec![
             frame(f, t1, NONCE_MISMATCH),
             frame(f, t1, DIRECT),
-            frame(t1, t2, OUTSIDE_FRAME),
+            frame(t1, t2, DIRECT),
         ],
-        copies: vec![vec![1], vec![1], vec![]],
-        missing_bytes: NEXT.len(),
+        copies: vec![vec![1], vec![1], vec![3]],
+        missing_bytes: 0,
         overwritten: 0,
-        frontier: Some((0, f)),
-        row: Some((f, false)),
+        frontier: Some((t1, t2)),
+        row: None,
     };
     assert_eq!(h.observe(&[HEAD, TAIL, NEXT]), expected);
 }
