@@ -33,6 +33,7 @@ impl Fixture {
         let era = store
             .begin_fixture_era(&[7], now, |channel| {
                 Ok(Initialized {
+                    initial_binding_seq: None,
                     channel,
                     at: now,
                     sources: vec![],
