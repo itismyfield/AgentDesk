@@ -193,17 +193,15 @@ pub(super) fn read(capture: &str) -> Screen {
     }
 }
 
-/// An empty box with no stash row above it, whatever footer or status line is drawn below.
+/// A box with nothing typed and no stash shown above it; an unrecognized status line, footer or
+/// placeholder leaves it empty, and only a recognized stash row counts as a stash.
 pub(super) fn empty_without_stash(capture: &str) -> bool {
     let rows: Vec<Row> = capture.lines().map(row).collect();
-    let Some((prompt, bottom)) = box_bounds(&rows) else {
-        return false;
-    };
-    let width = rows[prompt - 1].plain.trim_end().chars().count();
-    let unstashed = prompt
-        .checked_sub(2)
-        .is_none_or(|status| stash(&rows[status].plain, width) == Stash::AbsentInRecognizedLayout);
-    unstashed && composer(&rows[prompt..bottom]) == Composer::Empty
+    let stashed = box_bounds(&rows).is_some_and(|(prompt, _)| {
+        let width = rows[prompt - 1].plain.trim_end().chars().count();
+        (prompt.checked_sub(2)).is_some_and(|row| stash(&rows[row].plain, width) == Stash::Present)
+    });
+    !stashed && typed(capture) == Some(false)
 }
 
 /// The composer's text as the owner check reads it, only when no row can be part of a wrapped

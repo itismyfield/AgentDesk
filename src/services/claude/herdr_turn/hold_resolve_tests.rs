@@ -69,7 +69,7 @@ fn hold(nonce: &str, outcome: SendOutcome, transcript: &std::path::Path) -> Hold
         unclear_passes: 0,
         notice_intent_at: None,
         notice_enqueued_at: None,
-        residue: None,
+        residue: Vec::new(),
     }
 }
 
@@ -330,6 +330,32 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
     (fake.screens.borrow_mut()).extend([screen(&left), screen(&left[..1]), screen("")]);
     assert_eq!(resolve("hold-session", "lost", &fake), undelivered);
     assert_eq!(*fake.cleared.borrow(), [32, 32, 1]);
+
+    // A later batch not applied, or applied but not yet drawn, leaves an earlier part shown.
+    let wide = format!("[User: a] {}", "w".repeat(80));
+    let part = |chars: usize| screen(&wide.chars().take(chars).collect::<String>());
+    let fake = start(
+        "unapplied",
+        &wide,
+        vec![screen(&wide), part(58)],
+        vec![applied, unknown],
+    );
+    assert_eq!(
+        resolve("hold-session", "unapplied", &fake),
+        Ok(Verdict::Kept)
+    );
+    (fake.screens.borrow_mut()).extend([part(58), part(26), screen("")]);
+    assert_eq!(resolve("hold-session", "unapplied", &fake), undelivered);
+    assert_eq!(*fake.cleared.borrow(), [32, 32, 32, 26]);
+    let late = vec![screen(&wide), part(58), part(58)];
+    let fake = start("drawn-late", &wide, late, vec![]);
+    assert_eq!(
+        resolve("hold-session", "drawn-late", &fake),
+        Ok(Verdict::Kept)
+    );
+    (fake.screens.borrow_mut()).extend([part(26), screen("")]);
+    assert_eq!(resolve("hold-session", "drawn-late", &fake), undelivered);
+    assert_eq!(*fake.cleared.borrow(), [32, 32, 26]);
 }
 
 /// A scan that read a long in-flight hold before a pass warned and released it logs nothing more.

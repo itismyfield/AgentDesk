@@ -38,7 +38,7 @@ impl Ports for LivePorts<'_> {
         let plan = [crate::services::claude_tui::input::TuiInputAction::Backspace(count)];
         match crate::services::claude_tui::host_input::run_herdr(self.target, &plan, None) {
             super::InputRun::Applied => Keys::Applied,
-            super::InputRun::Refused(_) => Keys::Refused,
+            run if run.unsent() => Keys::Refused,
             _ => Keys::Unknown,
         }
     }
@@ -213,7 +213,7 @@ fn warn_scanned(scanned: &HoldRecord) {
 const CLEAR_BATCH: usize = 32;
 
 /// Clears our expired frame by batches, each after a capture of exactly the text it shortens;
-/// only our own text still shown keeps the hold, and the part applied keys left is recorded.
+/// only our own text still shown keeps the hold, and every part sent keys may leave is recorded.
 fn own_frame_gone(record: &mut HoldRecord, ports: &dyn Ports) -> Result<bool, String> {
     use crate::services::claude_tui::busy_inject::typed_body;
     if !record.screen_exact {
@@ -224,8 +224,8 @@ fn own_frame_gone(record: &mut HoldRecord, ports: &dyn Ports) -> Result<bool, St
     let ours = |seen: &str, record: &HoldRecord| {
         let seen = digest(seen);
         (seen == record.frame_sha256).then(|| None).or_else(|| {
-            (record.residue.as_ref())
-                .filter(|(left, _)| *left == seen)
+            (record.residue.iter())
+                .find(|(left, _)| *left == seen)
                 .map(|(_, chars)| Some(*chars))
         })
     };
@@ -251,8 +251,12 @@ fn own_frame_gone(record: &mut HoldRecord, ports: &dyn Ports) -> Result<bool, St
         if keys == Keys::Unknown && count == batch {
             return Ok(false);
         }
-        record.residue = Some((digest(&text), count - batch));
-        hold_record::write(record)?;
+        // Earlier parts stay ours: a batch not applied or not yet drawn leaves one of them shown.
+        let part = (digest(&text), count - batch);
+        if !record.residue.contains(&part) {
+            record.residue.push(part);
+            hold_record::write(record)?;
+        }
         if keys == Keys::Unknown {
             return Ok(false);
         }

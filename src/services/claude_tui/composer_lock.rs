@@ -277,16 +277,44 @@ mod claude_tui_composer_lock_tests {
             ComposerAdmission::Any
         );
         assert!(!draft_guarded(&session));
-        // An effort row above the top border is no stash row.
-        let effort = format!(
+        // Rows the layout reader does not know above the box, or a placeholder it never measured,
+        // leave an empty box empty, also right after the shown text is deleted.
+        for above in [
+            format!("{:>50}", "● high · /effort"),
+            format!("{:>44}", "● high · /effort"),
+            format!("{:>50}", "✔ Update installed · Restart"),
+        ] {
+            let pane = |composer: &str| {
+                format!("{above}\n{border}\n{composer}\n{border}\n  🤖 Opus(H) │ 7%")
+            };
+            guard_draft(&session, DraftGuard::DraftRestored);
+            let typed = pane("❯ typed then deleted");
+            assert_ne!(
+                composer_admission(&session, || Some(typed)),
+                ComposerAdmission::Held
+            );
+            guard_draft(&session, DraftGuard::DraftRestored);
+            assert_eq!(
+                composer_admission(&session, || Some(pane("❯ "))),
+                ComposerAdmission::Any,
+                "{above}"
+            );
+            assert!(!draft_guarded(&session), "{above}");
+        }
+        let faint = format!("{border}\n❯ \x1b[2mTry \"fix\"\x1b[22m\n{border}\n  🤖 Opus(H) │ 7%");
+        guard_draft(&session, DraftGuard::DraftRestored);
+        assert_eq!(
+            composer_admission(&session, || Some(faint)),
+            ComposerAdmission::Any
+        );
+        let stashed = format!(
             "{:>50}\n{border}\n❯ \n{border}\n  🤖 Opus(H) │ 7%",
-            "● high · /effort"
+            "› stashed"
         );
         guard_draft(&session, DraftGuard::DraftRestored);
         assert_eq!(
-            composer_admission(&session, || Some(effort)),
-            ComposerAdmission::Any
+            composer_admission(&session, || Some(stashed)),
+            ComposerAdmission::Held
         );
-        assert!(!draft_guarded(&session));
     }
 }
