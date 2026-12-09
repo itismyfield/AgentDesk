@@ -27,7 +27,7 @@ TLC 1.7.4에서 `RoutineSettlement` cfg 12개가 `expected.tsv`와 일치했다.
 | 모델 전이 | 코드 경계 |
 |---|---|
 | `OwnerObservation` | 상한 보관 `src/services/turn_orchestrator/queued_head/v2/readiness_hold.rs:314`, 10초 front 거절 `src/services/turn_orchestrator/queued_head/v2/readiness_hold.rs:246`, leaf 거절 `src/services/turn_orchestrator/queued_head/v2/refused.rs:12`, 시도 있는 영구 보관 `src/services/turn_orchestrator/queued_head/v2/retained.rs:248`. 제출·미확인 판독은 `src/services/turn_orchestrator/queued_head/v2/source_admission.rs:372`. |
-| `PollScheduled` | poller가 delivery/turn과 시작 기록을 읽고 `src/services/turn_orchestrator/queued_head/v2/scheduled_settlement.rs:50`에서 owner를 대조한다. 보관은 원본과 현재 bind를 대조한다. 거절은 원본 지문, 거절된 시도와 보존한 ticket/context 지문을 대조한다. 옛 거절은 당시 영구 기록에 남은 원본 지문과 커밋된 ticket을 DB의 예약 turn이 가진 고유 원본과 대조한다. |
+| `PollScheduled` | poller가 delivery/turn과 시작 기록을 읽고 예약 거절 판독에서 owner를 대조한다. 보관은 원본과 현재 bind를 대조한다. 거절은 원본 지문, 거절된 시도와 보존한 ticket/context 지문을 대조한다. 옛 거절은 당시 영구 기록에 남은 원본 지문과 커밋된 ticket을 DB의 예약 turn이 가진 고유 원본과 대조한다. |
 | `ReplaceClaim` | `src/db/scheduled_messages/agent.rs:34`에서 lease 만료 뒤 새 poller에게 claim token을 발급한다. |
 | `RestartPoller` | 워커 재진입 및 새 claim owner 생성, owner 재채택 `src/services/discord/health/runtime_registry.rs:93` → `src/services/discord/queue_io/input_owner/ingress.rs:372` → `src/services/turn_orchestrator/queued_head/v2/actor.rs:28`. |
 | `CancelParent` | `src/db/scheduled_messages.rs:357`에서 취소하고 `src/db/scheduled_messages.rs:700`에서 현재 active parent를 검사한다. |
@@ -39,5 +39,5 @@ TLC 1.7.4에서 `RoutineSettlement` cfg 12개가 `expected.tsv`와 일치했다.
 |---|---|
 | 정규 poll | 워커 tick → 실행 중 delivery 조회 → agent delivery poll → owner 증거 확인. 미전송 증거가 있으면 시작 거절 종료 트랜잭션을 예약한다. |
 | 완료 증거 또는 timeout의 트랜잭션 | agent delivery 정산에서 active parent와 delivery를 잠근 뒤 owner 증거를 다시 조회한다. 미전송 증거가 보이면 잠금을 반환한 뒤 별도 트랜잭션에서 `close_start_rejected`가 같은 행을 재판정한다. |
-| 시작 거절 종료 트랜잭션 | 시작 거절 처리 → `src/db/scheduled_messages.rs:724` → turn intent 조회 → `src/services/turn_orchestrator/queued_head/v2/scheduled_settlement.rs:50` → `src/db/scheduled_messages.rs:749`. DB 쓰기는 실패 상태와 parent 처리에 국한된다. |
+| 시작 거절 종료 트랜잭션 | 시작 거절 처리 → `src/db/scheduled_messages.rs:724` → turn intent 조회 → 예약 거절 판독 → `src/db/scheduled_messages.rs:749`. DB 쓰기는 실패 상태와 parent 처리에 국한된다. |
 | 재시작 뒤 lease 복구와 새 poll | 워커 tick → `src/db/scheduled_messages/agent.rs:258`에서 launch commit 이전의 lease만 되돌린다. 이미 launch를 확정한 fire는 `src/db/scheduled_messages/agent.rs:34`의 새 claim과 owner 파일 재채택을 거쳐 정규 poll로 돌아간다. |

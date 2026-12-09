@@ -1845,6 +1845,7 @@ adk-engine services::campaign_execution::view::tests::successors_distinguish_edg
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_warning_contains_exact_snapshot_used_by_gate | removed | keep-essential-tests-1202: 6범주 밖
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_window_reports_skips_and_drain_attempts_between_warnings | removed | keep-essential-tests-1202: 6범주 밖
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_window_uses_null_until_first_completed_drain | removed | keep-essential-tests-1202: 6범주 밖
+adk-engine services::kakao::transport_tests::schedule_validation_requires_loaded_credentials_without_network | removed | #8710: Removed the Kakao scheduled messaging configuration check.
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recursion_tests::terminal_managed_worktree_is_swept_via_recursion | removed | [platform=windows] Windows lacks process cwd inventory. terminal_managed_worktree_is_preserved_without_cwd_inventory covers checkout retention there. Linux and macOS retain the removal test.
 adk-engine services::operator_connectors::tests::connector_lookup_matches_capability_alias | removed | #8710: Removed the Kakao scheduled connector alias and retained coverage of connector lookup.
 adk-engine services::operator_connectors::tests::kakao_connector_is_disabled_by_default_without_exposing_secrets | removed | #8710: Removed the Kakao scheduled messaging configuration check.
