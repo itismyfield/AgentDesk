@@ -321,8 +321,8 @@
 | `GET` | `/api/skills/catalog` | `skills_api::catalog` | `src/server/routes/skills_api.rs:306` | `src/server/routes/domains/ops.rs:154` |
 | `POST` | `/api/skills/prune` | `skills_api::prune` | `src/server/routes/skills_api.rs:558` | `src/server/routes/domains/ops.rs:156` |
 | `GET` | `/api/skills/ranking` | `skills_api::ranking` | `src/server/routes/skills_api.rs:408` | `src/server/routes/domains/ops.rs:155` |
-| `GET` | `/api/stats` | `stats::get_stats` | `src/server/routes/stats.rs:330` | `src/server/routes/domains/admin.rs:105` |
-| `GET` | `/api/stats/memento` | `stats::get_memento_stats` | `src/server/routes/stats.rs:347` | `src/server/routes/domains/admin.rs:106` |
+| `GET` | `/api/stats` | `stats::get_stats` | `src/server/routes/stats.rs:273` | `src/server/routes/domains/admin.rs:105` |
+| `GET` | `/api/stats/memento` | `stats::get_memento_stats` | `src/server/routes/stats.rs:290` | `src/server/routes/domains/admin.rs:106` |
 | `GET` | `/api/telemetry/latency-range` | `telemetry_latency::latency_range` | `src/server/routes/telemetry_latency.rs:357` | `src/server/routes/domains/analytics.rs:27` |
 | `GET` | `/api/token-analytics` | `receipt::get_token_analytics` | `src/server/routes/receipt.rs:566` | `src/server/routes/domains/analytics.rs:23` |
 | `POST` | `/api/turn-lease/release` | `turn_lease::release` | `src/server/routes/turn_lease.rs:32` | `src/server/routes/domains/runtime.rs:21` |
