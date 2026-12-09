@@ -333,7 +333,7 @@ where
         // Buffered projections stay in the deriver until a new record or restart witness arrives.
         quiescent = sources_resumed
             && restart_ready
-            && position.debt == 0
+            && actor.debt_waits()
             && !position.unsealed
             && !actor.replay_deferred
             && actor.scope_hold.is_none()
@@ -351,6 +351,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             unsettled.send_replace(self.unsettled());
         }
         herdr
+    }
+
+    /// Whether the poll's debt lets an unchanged stamp stand in for it.
+    pub(super) fn debt_waits(&mut self) -> bool {
+        self.progress().debt == 0
     }
 
     async fn repost_if_ready(&mut self) {
