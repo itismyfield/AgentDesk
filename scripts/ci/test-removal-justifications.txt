@@ -1690,6 +1690,10 @@ adk-discord services::discord::turn_presence::supervisor::tests::worker_tests::n
 adk-discord services::discord::turn_presence::supervisor::tests::worker_tests::removing_and_restoring_live_channel_keeps_its_existing_worker | removed | keep-turn_presence2 (landing train): test removed by the item, justification row restored at assembly
 adk-discord services::discord::turn_presence::supervisor::tests::worker_tests::repeated_worker_panics_restart_only_once_per_tick | removed | keep-turn_presence2 (landing train): test removed by the item, justification row restored at assembly
 adk-discord services::discord::turn_presence::typing_indicator::tests::broadcast_failure_stops_refresh_loop | removed | keep-turn_presence2 (landing train): test removed by the item, justification row restored at assembly
+adk-engine engine::ops::http_ops::tests::idle_kill_db_work_deadline_settles_and_resumes_pg | removed | #8466: idle cleanup scheduling now runs in the native five-minute tick.
+adk-engine engine::ops::http_ops::tests::quickjs_idle_kill_settles_deadline_and_resumes_after_the_slow_post | removed | #8466: idle cleanup scheduling now runs in the native five-minute tick.
+adk-engine engine::ops::http_ops::tests::tick5min_excludes_hosted_records_in_candidate_sql_pg | removed | #8466: idle cleanup scheduling now runs in the native five-minute tick.
+adk-engine engine::ops::http_ops::tests::tick5min_reserves_idle_settlement_during_slow_g_pg | removed | #8466: idle cleanup scheduling now runs in the native five-minute tick.
 adk-engine services::agents::delegation::tests::a_delegation_handoff_carries_a_server_minted_origin_pg | removed | i8289-caller-origin-mm-2 (landing train): test removed by the item, justification row restored at assembly
 adk-engine services::campaign_execution::adk_observe::ci::tests::ci_for_a_previous_head_is_not_yet | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-engine services::campaign_execution::adk_observe::ci::tests::failed_required_check_outranks_a_missing_or_running_one | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
