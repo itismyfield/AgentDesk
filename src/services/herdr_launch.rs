@@ -70,8 +70,7 @@ fn relay_plan(relay: &RecordedRelay) -> Option<&RecordedStdio> {
     relay.as_ref().map(|never| match *never {})
 }
 const HOST_KIND_TEMP_EXT: &str = "host_kind";
-/// What Herdr gives every pane process (same set through 0.9.5); a provider that sees them may
-/// report to Herdr.
+/// What Herdr gives every pane process, with identity keys first.
 pub const HERDR_PANE_ENV: [&str; 7] = [
     "HERDR_ENV",
     "HERDR_PANE_ID",
@@ -81,6 +80,8 @@ pub const HERDR_PANE_ENV: [&str; 7] = [
     "HERDR_WORKSPACE_ID",
     "HERDR_CONFIG_PATH",
 ];
+
+pub(crate) const HERDR_PROVIDER_ENV: (&[&str], &[&str]) = HERDR_PANE_ENV.split_at(2);
 
 /// Whether a TUI launch for the channel belongs to Herdr. A configured channel never gets a tmux
 /// session, whatever its admission or O readiness; the turn host reports why it is refused.
@@ -455,14 +456,16 @@ pub(crate) fn launch_command_eligible(cwd: &Path, command: &str) -> Result<(), S
     Ok(())
 }
 
-/// Removes the Herdr pane variables on the line before the script's provider `exec`, after
+/// Removes the listed Herdr variables on the line before the script's provider `exec`, after
 /// every export; the first `exec` line, since its arguments may hold any text.
 pub fn unset_herdr_env_before_exec(script: &str) -> Result<String, String> {
+    // Herdr reporting requires the socket path, and Moshi identifies panes using HERDR_ENV and HERDR_PANE_ID.
+    let (_, unset_env) = HERDR_PROVIDER_ENV;
     let exec = script
         .find("\nexec ")
         .ok_or("launch script has no provider exec")?
         + 1;
-    let unset = format!("unset {}\n", HERDR_PANE_ENV.join(" "));
+    let unset = format!("unset {}\n", unset_env.join(" "));
     Ok(format!("{}{unset}{}", &script[..exec], &script[exec..]))
 }
 
