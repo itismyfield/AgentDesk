@@ -657,7 +657,6 @@ fn settle_stalled(
         let mut backoff = std::time::Duration::from_secs(1);
         let settle = crate::services::discord::receipt_settle::settle_terminal;
         while settle(pool.as_ref(), &row, failed).await.is_none() {
-            super::native_resubmit::note_db_failure(row.channel_id);
             tokio::time::sleep(backoff).await;
             backoff = (backoff * 2).min(std::time::Duration::from_secs(8));
         }

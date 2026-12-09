@@ -96,7 +96,7 @@ suffix=After
 1. CAS 전에 strict 재확인을 한 번 한다.
 2. mailbox가 token을 지우는 바로 그 actor 단계에서, `ReleaseCommit`(`notice_id: None`)이 transcript를 다시 읽는다. 그 사이 같은 턴이 출력을 이어 썼으면 해제를 거절한다.
 3. history 잠금(`HISTORY_BUSY`) 같은 mailbox 거절은 영수증을 쓰지 않는다. 그래서 그 턴의 정상 완료가 `completed`를 첫 terminal로 남긴다.
-4. token이 실제로 지워진 뒤에만 `settle_stalled`(`operator_release.rs:646–672`)가 finalizer 루프 밖 task에서 `turns` 영수증(`OperatorReleased` → `failed`)을 기록한다. 기록이 끝난 뒤에 inflight 행을 지운다.
+4. token이 실제로 지워진 뒤에만 `settle_stalled`(`operator_release.rs:646–671`)가 finalizer 루프 밖 task에서 `turns` 영수증(`OperatorReleased` → `failed`)을 기록한다. 기록이 끝난 뒤에 inflight 행을 지운다.
 
 영수증 SQL이 행 잠금을 기다려도 다른 채널의 terminal 정산과 ACK는 막히지 않는다. 영수증 실패는 1·2·4·8초 백오프로 재시도한다. 거절된 해제도 deadline을 지우지 않고 1·2·4·8초 백오프로 재시도한다(`reconcile.rs:407–418`). 상한 8초는 strict probe 창(`GATE_BACKSTOP`)을 넘지 않는다.
 
@@ -106,7 +106,7 @@ suffix=After
 | `SoftStopHookSummary` 확정 | watcher terminal 제출 | `tmux_watcher/turn_stream_collector/stream_chunk.rs:206–214`, `idle_read.rs:141–148`(ready-for-input), `idle_read.rs:216–226`(debounce) |
 | watcher terminal의 native 유예 | `NativeDeferred`: `frame = Submitted`가 `TerminalAvailable`이 아님 | `terminal_handler.rs:73–83` |
 | strict probe와 재제안 소진 | `ProbeBackstop` → `KeepNativeCustody` (`deadline = NativeCustody`) | `reconcile.rs:330–418` |
-| 정체 lease 해제와 재시도 | `NativeStallRelease` (`deadline = NativeReleased`), actor 일치 조건 | `reconcile.rs:110–140,407–418`, `operator_release.rs:269–306,510–553,646–672` |
+| 정체 lease 해제와 재시도 | `NativeStallRelease` (`deadline = NativeReleased`), actor 일치 조건 | `reconcile.rs:110–140,407–418`, `operator_release.rs:269–306,510–553,646–671` |
 | 보류된 사람 입력(완료 대기) | `OwnerHoldsFront` → `OwnerDeliversFront` | `owned_busy.rs:48–56`, `owner_input.rs:313–330` |
 | busy 구간 owner 깨우기(이번 변경) | 이 모델 밖(`turn-presence/TurnPresenceOwnedBusy`). busy 구간마다 소유 front당 한 번 owner를 깨운다 | `turn_presence/supervisor.rs:690–700` |
 | 화면 판독 Held 보류(기존, 이번 범위 밖) | 이 모델 밖. `Held` 판독은 `hold`로 front를 잡고 watch가 다시 판독한다 | `claude_tui/host_input/busy/herdr/observation.rs:14–18`(`CaptureUnreadable`·`Modal`), `owned_busy.rs:73–99`(`source_hold` → `hold`), `owned_busy.rs:479–495`(`hold`의 `hold_start`·readiness). #8818·#8081로 인계한다 |
