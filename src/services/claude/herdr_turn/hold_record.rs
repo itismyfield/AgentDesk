@@ -26,8 +26,11 @@ pub enum UnsentProof {
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum CleanupPhase {
+pub enum CleanupPhase {
     None,
+    /// Written by an earlier resolve; this one writes `None` and reports what it reads.
+    Clearing,
+    Cleared,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

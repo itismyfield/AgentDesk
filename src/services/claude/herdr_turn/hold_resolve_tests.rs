@@ -568,3 +568,21 @@ fn hold_resolve_enter_refused_from_real_reserve_clears_paste_settles_reservation
     assert_eq!(sends.get(), 1);
     assert_eq!(*ports.cleared.borrow(), [FRAME.chars().count()]);
 }
+
+// `herdr status` keeps showing the phase an earlier resolve left in a hold.
+#[test]
+fn status_reports_the_cleanup_phase_an_earlier_resolve_recorded() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let path = root.path().join("phase.jsonl");
+    for (nonce, phase, shown) in [
+        ("phase-clearing", CleanupPhase::Clearing, "clearing"),
+        ("phase-cleared", CleanupPhase::Cleared, "cleared"),
+    ] {
+        let mut record = hold(nonce, SendOutcome::InFlight, &path);
+        record.cleanup_phase = phase;
+        write(&record).unwrap();
+        let summary = hold_record::summary(nonce).unwrap();
+        assert_eq!(summary["cleanup_phase"], shown, "{nonce}");
+    }
+}
