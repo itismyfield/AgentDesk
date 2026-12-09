@@ -283,20 +283,15 @@ impl Cache {
         classify: bool,
         channel: Option<u64>,
     ) -> Result<Vec<native::EvidenceRegistration>, String> {
-        #[cfg(test)]
-        let mut derived = 0;
-        let result = self.with_views(|views, state| {
-            views.evidence(state, classify, channel, || {
-                #[cfg(test)]
-                {
-                    derived += 1;
-                }
-            })
+        let kept = self.kept.as_mut().ok_or("history cache missing")?;
+        let rebuild = !self.views.is_indexed();
+        let result = self.views.evidence(&mut kept.state, classify, channel, || {
+            #[cfg(test)]
+            {
+                self.derived += 1;
+            }
         });
-        #[cfg(test)]
-        {
-            self.derived += derived;
-        }
+        self.measure_views(rebuild);
         result
     }
 
@@ -307,12 +302,16 @@ impl Cache {
         let kept = self.kept.as_mut().ok_or("history cache missing")?;
         let rebuild = !self.views.is_indexed();
         let result = apply(&mut self.views, &mut kept.state);
+        self.measure_views(rebuild);
+        result
+    }
+
+    fn measure_views(&self, rebuild: bool) {
         self.measure_read_stamp();
         if rebuild {
             // Indexing can cache passive encodings in the snapshot.
             self.measure_snapshot();
         }
-        result
     }
 }
 
