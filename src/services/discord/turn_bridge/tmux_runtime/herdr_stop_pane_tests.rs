@@ -123,6 +123,8 @@ enum Edit<'a> {
     Append(&'a [u8]),
     /// The same file, inode kept, holding only these bytes.
     Replace(&'a [u8]),
+    /// Rows appended once the case's source visit began, so their turn is the visit's own.
+    Fresh(fn() -> String),
 }
 
 fn stop_over(
@@ -135,9 +137,14 @@ fn stop_over(
     edit: Edit<'_>,
 ) -> (&'static str, usize, Vec<String>) {
     let case = runtime.block_on(Case::new(make, pool, root, provider, n));
+    let fresh;
     let (append, bytes) = match edit {
         Edit::Append(bytes) => (true, bytes),
         Edit::Replace(bytes) => (false, bytes),
+        Edit::Fresh(rows) => {
+            fresh = rows();
+            (true, fresh.as_bytes())
+        }
     };
     let mut transcript = std::fs::OpenOptions::new()
         .append(append)
@@ -368,6 +375,10 @@ fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
     });
 }
 
+fn sent() -> &'static str {
+    HerdrStop::Requested(HerdrDelivery::Sent).reply()
+}
+
 fn idle() -> &'static str {
     HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Idle)).reply()
 }
@@ -379,7 +390,7 @@ fn claude_stop_uses_current_foreground_evidence() {
 
     with_pool(|pool, root, runtime| {
         let mut writes = Vec::new();
-        for (n, background_only) in [(802, false), (803, true)] {
+        for (n, screen) in [(802, "wrapped"), (803, "background"), (804, "unread")] {
             let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n));
             case.append_claude_row(json!({
                 "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[
@@ -392,12 +403,15 @@ fn claude_stop_uses_current_foreground_evidence() {
             let snapshot = activity::observe(&case.owner.logical_key);
             assert_eq!(snapshot.foreground, Foreground::Tool);
             let _registry = case.rig.registry_on_this_thread();
-            if background_only {
+            if screen == "background" {
                 case.claude_tool_hook(PostToolUse, "fg");
                 let snapshot = activity::observe(&case.owner.logical_key);
                 assert_eq!(snapshot.foreground, Foreground::Unknown);
                 assert_eq!(snapshot.background, Background::ChildPending);
                 case.screen(true);
+            } else if screen == "unread" {
+                // The pane read fails, so no draft or modal veto can be cleared.
+                case.rig.answer("pane.read", json!({"type":"ok"}));
             } else {
                 let wrapped = "⏺ Bash(sleep 15)\n  ⎿  Running\n✽ Running a long foreground\n  command… (3s · esc to\n  interrupt)\n─\n❯\n─";
                 assert!(!claude_tui_stop_pane_evidence(wrapped).1);
@@ -408,7 +422,37 @@ fn claude_stop_uses_current_foreground_evidence() {
             runtime.block_on(reply.finish(&case.shared, &case.provider, case.channel));
             writes.push(case.escapes());
         }
-        assert_eq!(writes, [1, 0]);
+        assert_eq!(writes, [1, 0, 0]);
+    });
+}
+
+// #8081 review P1-1: a foreground Bash past its 30s hook lease, still reporting progress with no
+// result row, keeps its Escape.
+#[test]
+fn claude_stop_escapes_a_foreground_command_past_its_hook_lease() {
+    use crate::services::claude_tui::activity;
+    use crate::services::claude_tui::hook_server::HookEventKind::PreToolUse;
+
+    with_pool(|pool, root, runtime| {
+        let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, 805));
+        case.append_claude_row(json!({
+            "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[
+                {"type":"tool_use","id":"fg","name":"Bash","input":{"command":"sleep 90"}}
+            ]}
+        }));
+        case.claude_tool_hook(PreToolUse, "fg");
+        let later = chrono::Duration::seconds(31);
+        activity::advance_clock_for_tests(&case.owner.logical_key, later);
+        case.append_claude_row(json!({
+            "type":"progress","timestamp":chrono::Utc::now() + later,"sessionId":"parent",
+            "data":{"type":"bash_progress","elapsedTimeSeconds":31}
+        }));
+        let _registry = case.rig.registry_on_this_thread();
+        let wrapped = "⏺ Bash(sleep 90)\n  ⎿  Running\n✽ Running a long foreground\n  command… (31s · esc to\n  interrupt)\n─\n❯\n─";
+        case.rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":wrapped,"revision":3,"truncated":false}}));
+        let reply = runtime.block_on(run_slash_stop(&case.shared, &case.provider, case.channel));
+        runtime.block_on(reply.finish(&case.shared, &case.provider, case.channel));
+        assert_eq!(case.escapes(), 1);
     });
 }
 
@@ -500,12 +544,12 @@ fn code_mode_turn(context_bytes: usize) -> String {
         context_bytes.div_ceil(32 * 1024),
     ));
     rows.extend([call, returned]);
-    rows.extend((1..=5).map(|s| json!({"type":"progress","sessionId":"parent","data":{"type":"bash_progress","elapsedTimeSeconds":s}})));
+    rows.extend((1..=5).map(|s| json!({"type":"progress","timestamp":chrono::Utc::now(),"sessionId":"parent","data":{"type":"bash_progress","elapsedTimeSeconds":s}})));
     rows.iter().map(|row| format!("{row}\n")).collect()
 }
 
-// A returned REPL call, an incomplete row, and a transcript missing its prompt cannot establish
-// a Code Mode turn's foreground activity.
+// A Code Mode turn whose `REPL` call returned at once keeps its Escape while its Bash reports
+// progress; an incomplete row or a transcript missing its prompt cannot establish activity.
 #[test]
 fn herdr_claude_code_mode_stop_reads_a_running_or_generating_turn() {
     let live =
@@ -531,9 +575,9 @@ fn herdr_claude_code_mode_stop_reads_a_running_or_generating_turn() {
             (
                 "tool running",
                 live,
-                Edit::Append(running.as_bytes()),
-                idle(),
-                0,
+                Edit::Fresh(|| code_mode_turn(300 * 1024)),
+                sent(),
+                1,
             ),
             (
                 "partial row",

@@ -1,13 +1,12 @@
 //! Re-read known sources even when their mtime is unchanged; events shorten the wait.
 use super::{Source, ledger};
-use chrono::Utc;
 use std::sync::Condvar;
 #[cfg(not(any(test, feature = "test-support")))]
 use std::time::Duration;
 
 pub(super) fn tick() {
     visit_sources(|session| {
-        let _snapshot = super::observe_at(session, Utc::now());
+        let _snapshot = super::observe_at(session, super::clock(session));
     });
 }
 
