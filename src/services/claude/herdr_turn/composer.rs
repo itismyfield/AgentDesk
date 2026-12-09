@@ -168,14 +168,19 @@ pub(crate) fn when_idle(
     let mut watched = readiness::watched(session, Some(path)).settling_lost_source();
     let mut budget = composer_ready_wait();
     // A budget that ends on a transcript that only moved runs the same wait in short windows.
-    let reservation = loop {
+    // The one screen read follows a proof and precedes its reservation, rechecked before any key.
+    let (reservation, pane) = loop {
         match wait_for(cancel, budget, || {
-            match readiness::observe_restored(session, Some(path)).and_then(readiness::reserve) {
-                Some(reservation) => ControlFlow::Break(reservation),
+            let Some(proof) = readiness::observe_restored(session, Some(path)) else {
+                return ControlFlow::Continue(());
+            };
+            let pane = capture();
+            match readiness::reserve(proof) {
+                Some(reservation) => ControlFlow::Break((reservation, pane)),
                 None => ControlFlow::Continue(()),
             }
         }) {
-            Ok(reservation) => break reservation,
+            Ok(held) => break held,
             Err(WaitStop::Cancelled) => return InputRun::Cancelled { confirmed: 0 },
             Err(WaitStop::TimedOut) => (),
         }
@@ -197,7 +202,7 @@ pub(crate) fn when_idle(
         }
     };
     // A box-less or broken screen after a settled stop passes; a read draft still holds.
-    if let Some(pane) = capture().filter(|pane| !unread_after_settled_stop(path, Some(pane))) {
+    if let Some(pane) = pane.filter(|pane| !unread_after_settled_stop(path, Some(pane))) {
         if modal_open(&pane) {
             reservation.not_sent();
             let cause = readiness::WaitCause::Modal;
@@ -232,11 +237,13 @@ fn modal_open(pane: &str) -> bool {
         || crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(pane)
 }
 
-/// After a settled stop a screen with no composer box to read, absent or broken, is no reason to
-/// hold unless a dialog or modal covers it. A read draft stays held.
+/// After a settled stop an absent or broken composer box holds nothing unless a dialog or selector
+/// covers it; leftover confirm text does not. A read draft stays held.
 pub(crate) fn unread_after_settled_stop(path: &std::path::Path, pane: Option<&str>) -> bool {
     use crate::services::claude_tui::busy_inject::composer_unreadable;
-    let unread = pane.is_none_or(|pane| composer_unreadable(pane) && !modal_open(pane));
+    use crate::services::tmux_common::tmux_capture_indicates_claude_tui_selector_open as selector;
+    let unread =
+        pane.is_none_or(|pane| composer_unreadable(pane) && !dialog_open(pane) && !selector(pane));
     unread && crate::services::claude::herdr_unanswered_stop::settled_end(path).is_some()
 }
 
