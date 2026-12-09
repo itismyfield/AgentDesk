@@ -444,10 +444,12 @@ fn claude_stop_keeps_its_turn_across_records_appended_during_the_pane_read() {
     use crate::services::claude_tui::hook_server::HookEventKind::PreToolUse;
     use crate::services::session_host::herdr_socket_rig_tests::HerdrRequest;
 
+    type MakeTranscriptRow = fn() -> serde_json::Value;
+
     let progress = || json!({"type":"progress","timestamp":chrono::Utc::now(),"sessionId":"parent","data":{"type":"bash_progress","elapsedTimeSeconds":4}});
     let ended = || json!({"type":"system","subtype":"turn_duration","timestamp":chrono::Utc::now(),"sessionId":"parent"});
     let next = || json!({"type":"user","uuid":"turn-next","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"role":"user","content":"next"}});
-    let cases: [(&str, fn() -> serde_json::Value, usize); 3] = [
+    let cases: [(&str, MakeTranscriptRow, usize); 3] = [
         ("streaming", progress, 1),
         ("ended", ended, 0),
         ("next turn", next, 0),
