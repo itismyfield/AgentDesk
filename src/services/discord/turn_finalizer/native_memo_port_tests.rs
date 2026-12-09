@@ -632,13 +632,13 @@ async fn late_output_after_the_stall_proof_keeps_the_lease_pg() {
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(2)).await;
     tokio::task::yield_now().await;
+    tokio::time::resume();
     await_within(
         rig.shared.turn_finalizer.native_scope(key, &actor),
         WAIT_CAP,
     )
     .await
     .unwrap();
-    tokio::time::resume();
     let held = rig.shared.mailbox(channel).snapshot().await.cancel_token;
     assert!(held.is_some_and(|held| Arc::ptr_eq(&held, &actor)));
     let current =
