@@ -305,7 +305,7 @@ out=$(PATH="$TMP_FIXTURE_DIR/bin_full:$PATH" health_turn_snapshot 8791 2>/dev/nu
 rc=$?
 set -e
 assert_eq "snapshot returns 0 with counters present + Origin sent" "0" "$rc"
-assert_eq "snapshot prints 'active finalizing queue_depth runtime_active native_active'" "2 1 3 0 0" "$out"
+assert_eq "snapshot prints 'active finalizing queue_depth runtime_active'" "2 1 3 0" "$out"
 
 echo "== Test 5e: provider-active evidence blocks queued-only restart classification =="
 mkdir -p "$TMP_FIXTURE_DIR/bin_provider_active"
@@ -319,7 +319,7 @@ out=$(PATH="$TMP_FIXTURE_DIR/bin_provider_active:$PATH" health_turn_snapshot 0 2
 rc=$?
 set -e
 assert_eq "snapshot detects runtime active evidence even when global_active is zero" "0" "$rc"
-assert_eq "snapshot prints runtime_active=1 for provider/mailbox evidence" "0 0 1 1 0" "$out"
+assert_eq "snapshot prints runtime_active=1 for provider/mailbox evidence" "0 0 1 1" "$out"
 _launchd_job_state() { echo "running"; }
 set +e
 PATH="$TMP_FIXTURE_DIR/bin_provider_active:$PATH" \

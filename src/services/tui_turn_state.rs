@@ -9,7 +9,6 @@ const TURN_STATE_TAIL_BYTES: u64 = 64 * 1024;
 
 #[path = "tui_turn_state/claude_meta.rs"]
 mod claude_meta;
-pub use claude_meta::native_notification_turn_open;
 pub(crate) use claude_meta::{
     CompactionStep, IdleCompaction, closed_compactions as claude_closed_compactions,
     completed_reply as claude_completed_reply, idle_metadata as claude_idle_metadata,
