@@ -372,3 +372,38 @@ fn non_scoped_registration_survives_pruning_on_an_idle_transcript() {
     assert!(super::super::registered("keyless", &transcript, &fresh));
     assert!(super::super::known(&fresh));
 }
+
+#[test]
+fn retention_prunes_inactive_evidence_while_its_transcript_still_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("inactive.jsonl");
+    std::fs::write(&transcript, "historical input\n").unwrap();
+    let history = Registry::at(dir.path().join("history.json"));
+    let retired = key(890, &transcript, false);
+    history
+        .prepare(NS, &input(&retired, &frame("historical input")))
+        .unwrap();
+    history
+        .project(&projection(None, &[], &[&retired]))
+        .unwrap();
+
+    let now = std::time::SystemTime::now();
+    history
+        .transaction(|state| {
+            assert!(state.live.is_empty() && state.planned.is_empty());
+            assert_eq!(state.prune_retired(now), 0);
+            assert_eq!(
+                state.prune_retired(now + retention::RETENTION - std::time::Duration::from_secs(1)),
+                0,
+                "keep evidence throughout the retention window"
+            );
+            assert_eq!(
+                state.prune_retired(now + retention::RETENTION),
+                1,
+                "expired inactive evidence should be pruned even when its transcript still exists"
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert!(transcript.is_file());
+}
