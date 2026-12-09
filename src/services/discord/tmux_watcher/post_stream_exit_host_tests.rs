@@ -566,6 +566,7 @@ async fn claude_orphan_requires_same_turn_evidence() {
                     last_status_panel_text: &mut String::new(),
                 },
                 &mut StreamingSuppressState {
+                    suppress_tui_body: &mut false,
                     turn_is_external_input_for_session: &mut true,
                     turn_identity_for_panel: &mut None,
                     streaming_suppressed_by_recent_stop: &mut false,

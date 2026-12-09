@@ -116,6 +116,7 @@ pub struct RestoredResponseSeed {
 #[derive(Clone)]
 pub struct CollectedTurnStream {
     pub turn_data_start_offset: u64,
+    pub(in crate::services::discord::tmux::tmux_watcher) suppress_tui_body: bool,
     pub(in crate::services::discord::tmux::tmux_watcher) source_authority: WatcherSourceAuthority,
     pub(in crate::services::discord::tmux::tmux_watcher) mixed_read_provenance: bool,
     pub split_trailing_turn_follows: bool,
