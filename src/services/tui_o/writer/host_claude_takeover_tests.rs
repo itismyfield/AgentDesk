@@ -967,8 +967,13 @@ async fn restarted_after_a_legacy_clear(ch: u64, legacy: Vec<u8>, clear: bool, d
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_herdr_claude_root_restarted_after_a_legacy_clear_takes_its_first_input() {
-    restarted_after_a_legacy_clear(8_657_007, closed_reply(SESSION, "old", "old answer"), true)
-        .await;
+    restarted_after_a_legacy_clear(
+        8_657_007,
+        closed_reply(SESSION, "old", "old answer"),
+        true,
+        0,
+    )
+    .await;
 }
 
 /// A turn `!clear` cut off before its end record stays open in the transcript for good; the cleared
