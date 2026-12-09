@@ -658,6 +658,7 @@ fn trim_channel_suffix(input: &str) -> &str {
     input
         .strip_suffix("-cc")
         .or_else(|| input.strip_suffix("-cdx"))
+        .or_else(|| input.strip_suffix("-ag"))
         .unwrap_or(input)
 }
 
@@ -677,6 +678,17 @@ fn path_label(path: &str) -> Option<String> {
 fn clean_nonempty(value: &str) -> Option<&str> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then_some(trimmed)
+}
+
+#[cfg(test)]
+#[test]
+fn antigravity_channel_suffix_is_trimmed_from_the_task_label() {
+    assert_eq!(trim_channel_suffix("my-agent-ag"), "my-agent");
+    assert_eq!(trim_channel_suffix("my-ag-agent"), "my-ag-agent");
+    assert_eq!(
+        derive_adk_session_info(None, Some("my-agent-ag"), None),
+        "my-agent 작업 진행 중"
+    );
 }
 
 #[cfg(test)]
