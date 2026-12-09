@@ -734,10 +734,11 @@ IdleCleanupNext ==
 
 IdleCleanupSpec == IdleCleanupInit /\ [][IdleCleanupNext]_allVars
 IdleUnsupportedNeverClosed == effort.kills \subseteq {2, 3}
-IdleRefusalHasNoEffect == [][IdleReproofFailed => UNCHANGED effort.kills]_allVars
-IdleReadHasNoEffect == [][IdleHttpCandidates => UNCHANGED <<effort.after, effort.kills>>]_allVars
+IdleRefusalHasNoEffect == ~ENABLED (IdleReproofFailed /\ effort.kills' # effort.kills)
+IdleReadHasNoEffect ==
+    ~ENABLED (IdleHttpCandidates /\ ~(UNCHANGED <<effort.after, effort.kills>>))
 IdleCursorResumesAtNextRow == effort.after = effort.head
     /\ ((effort.phase = "classify" \/ effort.phase = "supported") => effort.row = effort.after + 1)
 IdleDeadlineKeepsCursor ==
-    [][(IdleDeadlineBeforeSubmit \/ IdleDeadlineAfterSubmit) => UNCHANGED effort.after]_allVars
+    ~ENABLED ((IdleDeadlineBeforeSubmit \/ IdleDeadlineAfterSubmit) /\ effort.after' # effort.after)
 ====
