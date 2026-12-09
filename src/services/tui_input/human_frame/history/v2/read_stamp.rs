@@ -245,15 +245,12 @@ impl Cache {
         channel: Option<u64>,
     ) -> Result<Vec<native::EvidenceRegistration>, String> {
         let kept = self.kept.as_mut().ok_or("history cache missing")?;
-        let mut derived = 0;
-        let result = self
-            .views
-            .evidence(&mut kept.state, classify, channel, &mut derived);
-        #[cfg(test)]
-        {
-            self.derived += derived;
-        }
-        result
+        self.views.evidence(&mut kept.state, classify, channel, || {
+            #[cfg(test)]
+            {
+                self.derived += 1;
+            }
+        })
     }
 }
 

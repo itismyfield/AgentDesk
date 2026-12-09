@@ -210,7 +210,7 @@ impl Views {
         state: &mut Snapshot,
         classify: bool,
         channel: Option<u64>,
-        derived: &mut usize,
+        mut on_derived: impl FnMut(),
     ) -> Result<Vec<native::EvidenceRegistration>, String> {
         self.ensure(state)?;
         let Self {
@@ -242,7 +242,7 @@ impl Views {
                 Some(known) if !at.stored => known.clone(),
                 Some(Ok(known)) => source_still_named(item.2).map(|()| known.clone()),
                 _ => {
-                    *derived += 1;
+                    on_derived();
                     let fresh = evidence_item(item);
                     if !at.stored || fresh.is_ok() {
                         *slot = Some(fresh.clone());
