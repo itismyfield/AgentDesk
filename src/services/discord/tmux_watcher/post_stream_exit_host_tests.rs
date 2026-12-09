@@ -399,24 +399,34 @@ async fn a_herdr_sessions_row_keeps_every_watcher_exit_off_tmux_pg() {
 async fn claude_orphan_requires_same_turn_evidence() {
     use crate::services::claude_tui::{activity, hook_server::HookEventKind};
     use crate::services::cluster::stream_relay::SourceFileIdentity;
+    use crate::services::discord::tui_direct_pending_start::turn_retirement::confirm_at_boot;
+    use crate::services::tui_o::{cutover::test_override, shadow::tap::TuiOConfig};
     use crate::services::tui_prompt_dedupe::binding_context as binding;
     use serde_json::json;
     use std::sync::atomic::AtomicBool;
 
-    // Use transcript-mode channels so the separate reacquire owner leaves the row absent.
+    // Confirm the writer channels at boot so legacy recovery leaves the row absent.
+    let module = "post_stream_exit_host_tests";
+    let test = "claude_orphan_requires_same_turn_evidence";
     let channels = r#"[[6284190,"claude_tui"],[6284191,"claude_tui"]]"#;
-    if !isolated_in(
-        "post_stream_exit_host_tests",
-        "claude_orphan_requires_same_turn_evidence",
-        &[(
-            crate::services::tui_o::cutover::test_override::CHANNELS_ENV,
-            channels,
-        )],
-    ) {
+    let writer_channels = (test_override::CHANNELS_ENV, channels);
+    if !isolated_in(module, test, &[writer_channels]) {
+        let marks = tempfile::NamedTempFile::new().unwrap();
+        isolated_in(
+            module,
+            test,
+            &[
+                writer_channels,
+                (test_override::AS_CHILD_ENV, marks.path().to_str().unwrap()),
+            ],
+        );
+        assert!(!std::fs::read_to_string(marks.path()).unwrap().is_empty());
         return;
     }
+    let confirmed = confirm_at_boot(&CLAUDE, Some(&TuiOConfig::default()));
     for (case, herdr) in [(90, false), (91, true)] {
         let mut h = Harness::new(case, "").await;
+        assert!(confirmed.contains(&h.channel.get()));
         if herdr {
             std::fs::write(session_temp_path(&h.tmux, "host_kind"), "herdr").unwrap();
         }
@@ -458,7 +468,15 @@ async fn claude_orphan_requires_same_turn_evidence() {
         h.take_tmux_calls();
         let panel = h.channel.say(&h.http, "Working").await.unwrap().id;
         let placeholder = h.channel.say(&h.http, "⠋ Processing...").await.unwrap().id;
-        let host = HostSnapshot::new(WatchHost::Legacy);
+        let host = HostSnapshot::read(&h.shared, &CLAUDE, h.channel, &h.tmux).await;
+        assert_eq!(
+            host.refresh_sync(&h.tmux),
+            if herdr {
+                WatchHost::Herdr
+            } else {
+                WatchHost::Legacy
+            }
+        );
         let authority = WatcherSourceAuthority {
             source_file: SourceFileIdentity::from_open_file(&std::fs::File::open(&h.path).unwrap()),
             generation_mtime_ns: read_generation_file_mtime_ns(&h.tmux),
@@ -599,6 +617,7 @@ async fn claude_orphan_requires_same_turn_evidence() {
         }
         assert_eq!(observe(h.transcript_len(), true).await, (None, None));
         assert!(h.discord.lock().unwrap().visible.is_empty());
+        assert!(h.row().is_none());
         assert!(
             !h.take_tmux_calls()
                 .iter()
