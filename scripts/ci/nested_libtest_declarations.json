@@ -173,6 +173,21 @@
           "ignored_args": 1
         }
       ]
+    },
+    {
+      "id": "services::tui_input::submission_tmux::guarded::transport_tests::cgb2_fixture_reaps_after_sigkill_within_600_seconds",
+      "source": "src/services/tui_input/submission_tmux/guarded/transport_tests.rs",
+      "platform": "linux",
+      "parents": [],
+      "calls": [
+        {
+          "source": "src/services/tui_input/submission_tmux/guarded/transport_tests.rs",
+          "function": "verify_cgb2_fixture_teardown",
+          "stdout": "piped",
+          "sha256": "96c32db8194e6b6e52443bbd59db3d06de4b49ad510bb01d3686726ae953aee7",
+          "ignored_args": 1
+        }
+      ]
     }
   ]
 }

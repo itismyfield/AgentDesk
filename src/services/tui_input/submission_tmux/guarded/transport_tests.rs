@@ -538,7 +538,7 @@ async fn verify_cgb2_fixture_teardown(full_lifetime: bool) {
         let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
         if full_lifetime {
             command.args([
-                "cgb2_fixture_reaps_after_sigkill_within_600_seconds",
+                "services::tui_input::submission_tmux::guarded::transport_tests::cgb2_fixture_reaps_after_sigkill_within_600_seconds",
                 "--ignored",
             ]);
         } else {
