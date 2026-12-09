@@ -67,4 +67,10 @@ pub trait InteractiveSessionHost: Send + Sync {
         session: HostSessionRef<'_>,
     ) -> Result<Option<PathBuf>, HostError>;
     fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError>;
+
+    /// Checks that the pinned hosted execution still owns its provider process.
+    #[cfg(unix)]
+    fn verify_stale_turn_execution(&self, _target: &super::HerdrTarget) -> bool {
+        false
+    }
 }

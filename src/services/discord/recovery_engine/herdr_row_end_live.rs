@@ -34,6 +34,22 @@ pub(super) async fn end_live(
     picked: InflightTurnState,
 ) -> Option<()> {
     let channel = ChannelId::new(picked.channel_id);
+    if picked.herdr_turn_start.is_some()
+        && let Some(mailbox) = shared.mailbox_peek(channel)
+        && mailbox
+            .try_snapshot()
+            .await
+            .is_ok_and(|state| state.queue_depth() > 0)
+        && super::super::herdr_stale_turn::release_if_idle(
+            shared,
+            provider,
+            channel,
+            chrono::Utc::now().timestamp(),
+        )
+        .await
+    {
+        return Some(());
+    }
     let _transition = shared
         .session_transition_locks
         .lock(channel)
