@@ -171,7 +171,7 @@ pub async fn relay_captured_recovery_terminal_notice_with_gateway(
     }
     let pinned = state.requires_pinned_terminal_recovery();
     // Only O posts a confirmed TUI answer: an unpinned one is kept without a send or receipt.
-    if !pinned && confirmed_tui(state) {
+    if !pinned && confirmed_tui_answer(state, text) {
         return RecoveryRelayOutcome::TransientFailure.into();
     }
     #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -301,12 +301,18 @@ fn recovery_body_claim(
     state.tui_body_claim(destination)
 }
 
-fn confirmed_tui(state: &super::inflight::InflightTurnState) -> bool {
+/// A recovered answer on a confirmed Claude/Codex TUI row; the admitted stop notice is no answer.
+fn confirmed_tui_answer(state: &super::inflight::InflightTurnState, text: &str) -> bool {
     use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
-    matches!(
-        state.own_channel_kind(state.channel_id),
-        Some(ClaudeTui | CodexTui)
-    )
+    #[cfg(unix)]
+    if text == super::herdr_admitted_restart::ADMITTED_ABORT_NOTICE {
+        return false;
+    }
+    carries_body(state, text)
+        && matches!(
+            state.own_channel_kind(state.channel_id),
+            Some(ClaudeTui | CodexTui)
+        )
 }
 
 fn o_owns_recovery_body(
