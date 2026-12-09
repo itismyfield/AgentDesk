@@ -301,7 +301,9 @@ async fn call(app: &Router, method: &str, path: &str, body: Value) -> (StatusCod
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap())
+    let body = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|error| panic!("HTTP {status}: invalid JSON response: {error}"));
+    (status, body)
 }
 
 fn choice(state: Value) -> Value {
@@ -412,6 +414,15 @@ async fn formats_fallback_and_usage(app: &Router) {
     );
     assert_eq!(
         call(app, "POST", "/api/decision", choice(json!(" "))).await,
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"error":"decision_no_answer", "reason":"invalid_request"})
+        )
+    );
+    let mut unknown_format = choice(json!("selected"));
+    unknown_format["format"] = json!("unsupported");
+    assert_eq!(
+        call(app, "POST", "/api/decision", unknown_format).await,
         (
             StatusCode::BAD_REQUEST,
             json!({"error":"decision_no_answer", "reason":"invalid_request"})
