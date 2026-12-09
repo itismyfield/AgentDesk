@@ -304,9 +304,10 @@ fn herdr_claude_composer_waits_from_busy_to_ready_before_exactly_one_submit() {
         .iter()
         .filter(|request| request["method"] == "pane.read")
         .count();
+    // The unproven first look reads once for an open dialog; admission reads once more.
     assert_eq!(
-        reads, 1,
-        "transcript completion leads to one pre-paste capture"
+        reads, 2,
+        "terminal_signal_admits_while_old_busy_chrome_is_visible"
     );
 }
 
@@ -651,6 +652,20 @@ fn a_held_first_input_names_its_wait_and_a_lost_older_source_settles() {
             pane("✻ Baked for 2s", ""),
             Some(Waits(WaitCause::NoSource)),
         ),
+        (
+            "dialog while the turn has no proof",
+            false,
+            false,
+            dialog.to_string(),
+            Some(Waits(WaitCause::Modal)),
+        ),
+        (
+            "selector while the turn has no proof",
+            false,
+            false,
+            EFFORT_SELECTOR.to_string(),
+            Some(Waits(WaitCause::Modal)),
+        ),
     ];
     for (name, older, bound, screen, refused) in cases {
         let root = tempfile::tempdir().unwrap();
@@ -749,4 +764,30 @@ fn a_held_first_input_names_its_wait_and_a_lost_older_source_settles() {
         }
         tui_prompt_dedupe::clear_tmux_runtime_binding(&logical);
     }
+}
+
+const EFFORT_SELECTOR: &str = "  Effort   low ─ medium ─ [high] ─ xhigh ─ max\n\n  ←/→ to adjust · Enter to confirm · Esc to cancel";
+
+// A modal that hides the box after a settled stop is no unread composer the input may pass.
+#[test]
+fn a_modal_over_a_settled_stop_keeps_the_composer_held() {
+    use crate::services::claude::herdr_unanswered_stop::record_settled;
+    use std::os::unix::fs::MetadataExt;
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let path = root.path().join("settled.jsonl");
+    std::fs::write(
+        &path,
+        "{\"type\":\"user\",\"message\":{\"content\":\"stop me\"}}\n",
+    )
+    .unwrap();
+    let meta = std::fs::metadata(&path).unwrap();
+    record_settled(&path, (meta.dev(), meta.ino()), meta.len(), None);
+    assert!(unread_after_settled_stop(&path, None), "no screen passes");
+    assert!(crate::services::claude_tui::busy_inject::composer_unreadable(EFFORT_SELECTOR));
+    assert!(!dialog_open(EFFORT_SELECTOR));
+    assert!(
+        !unread_after_settled_stop(&path, Some(EFFORT_SELECTOR)),
+        "the selector still holds"
+    );
 }
