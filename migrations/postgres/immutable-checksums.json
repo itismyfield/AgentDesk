@@ -1080,6 +1080,11 @@
       "path": "migrations/postgres/0224_sessions_legacy_identity_index.sql",
       "sha256": "5ab135f15de905a9061c4cabaf9ffce7ba8ce55334d2777672f6cf17d54ec661",
       "version": 224
+    },
+    {
+      "path": "migrations/postgres/0225_core_status_checks_validate.sql",
+      "sha256": "9077773f28c0972bd81bc9e8927c99b6b953ab3d33db1afb1cd28a3441c9e791",
+      "version": 225
     }
   ],
   "version": 1
