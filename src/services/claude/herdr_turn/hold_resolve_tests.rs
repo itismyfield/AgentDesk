@@ -290,8 +290,8 @@ fn hold_resolve_crash_before_clear_preserves_a_new_bracket_draft() {
     assert_eq!(read(nonce), Ok(None));
 }
 
-/// Expiry clears only our own frame by batches, resuming only from a part applied keys left;
-/// an unread or foreign read ends it without more keys, and a refused clear keeps the hold.
+/// Expiry clears only our own frame by batches; an unread or foreign read ends it without more
+/// keys. A refused, unanswered or late-drawn clear still releases the expired hold.
 #[test]
 fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
     let root = tempfile::tempdir().unwrap();
@@ -323,19 +323,19 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
     assert_eq!(resolve("hold-session", "whole", &fake), undelivered);
     assert_eq!(*fake.cleared.borrow(), [32, 12]);
 
+    // Each frame left on screen after its keys: the hold releases on the first expired pass.
+    let released = |nonce: &str, fake: &Fake, keys: &[usize]| {
+        assert_eq!(resolve("hold-session", nonce, fake), undelivered, "{nonce}");
+        assert_eq!(*fake.cleared.borrow(), keys, "{nonce}");
+        assert_eq!(read(nonce), Ok(None), "{nonce}");
+    };
     let fake = start(
         "partial",
         LONG,
         vec![screen(LONG), screen(prefix)],
         vec![applied, refused],
     );
-    assert_eq!(resolve("hold-session", "partial", &fake), Ok(Verdict::Kept));
-    assert!(matches!(read("partial"), Ok(Some(Held::V2(_)))));
-    fake.screens
-        .borrow_mut()
-        .extend([screen(prefix), screen("")]);
-    assert_eq!(resolve("hold-session", "partial", &fake), undelivered);
-    assert_eq!(*fake.cleared.borrow(), [32, 12, 12]);
+    released("partial", &fake, &[32, 12]);
 
     // The first batch leaves a prefix ending in a blank.
     let blank = format!("[User: a] keep {}", "x".repeat(32));
@@ -349,12 +349,8 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
     assert_eq!(resolve("hold-session", "blank", &fake), undelivered);
     assert_eq!(*fake.cleared.borrow(), [32, kept.chars().count()]);
 
-    // A refused first batch leaves no ownership evidence for its planned prefix.
     let fake = start("refused", LONG, vec![screen(LONG)], vec![refused]);
-    assert_eq!(resolve("hold-session", "refused", &fake), Ok(Verdict::Kept));
-    fake.screens.borrow_mut().push_back(screen(prefix));
-    assert_eq!(resolve("hold-session", "refused", &fake), undelivered);
-    assert_eq!(*fake.cleared.borrow(), [32]);
+    released("refused", &fake, &[32]);
 
     let fake = start("unread", FRAME, vec![screen(FRAME), unread], vec![]);
     assert_eq!(resolve("hold-session", "unread", &fake), undelivered);
@@ -370,28 +366,9 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
     assert_eq!(resolve("hold-session", "appended", &fake), undelivered);
     assert_eq!(*fake.cleared.borrow(), [32]);
 
-    // A refused clear keeps the hold over its frame however old, until keys land.
-    let fake = start("stuck", LONG, vec![screen(LONG)], vec![refused]);
-    let Ok(Some(Held::V2(mut stuck))) = read("stuck") else {
-        panic!("no stuck hold")
-    };
-    let ago = chrono::Utc::now() - chrono::Duration::hours(1);
-    stuck.notice_enqueued_at = Some(ago.to_rfc3339());
-    write(&stuck).unwrap();
-    assert_eq!(resolve("hold-session", "stuck", &fake), Ok(Verdict::Kept));
-    assert!(matches!(read("stuck"), Ok(Some(Held::V2(_)))));
-    (fake.screens.borrow_mut()).extend([screen(LONG), screen(prefix), screen("")]);
-    assert_eq!(resolve("hold-session", "stuck", &fake), undelivered);
-    assert_eq!(*fake.cleared.borrow(), [32, 32, 12]);
-
-    // Keys sent with no answer may have landed; the part they would leave is still ours.
     let long = format!("[User: a] {}", "z".repeat(55));
-    let left: String = long.chars().take(33).collect();
     let fake = start("lost", &long, vec![screen(&long)], vec![unknown]);
-    assert_eq!(resolve("hold-session", "lost", &fake), Ok(Verdict::Kept));
-    (fake.screens.borrow_mut()).extend([screen(&left), screen("[User: a]"), screen("")]);
-    assert_eq!(resolve("hold-session", "lost", &fake), undelivered);
-    assert_eq!(*fake.cleared.borrow(), [32, 24, 9]);
+    released("lost", &fake, &[32]);
 
     let frame =
         crate::services::tui_input::human_frame::idle("0hbujang", "900000000004865321", "확인해줘");
@@ -407,13 +384,7 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
         ("discord-unknown", unknown, vec![screen(&frame)]),
     ] {
         let fake = start(nonce, &frame, seen, vec![keys]);
-        assert_eq!(resolve("hold-session", nonce, &fake), Ok(Verdict::Kept));
-        assert_eq!(*fake.cleared.borrow(), [tail]);
-        fake.screens
-            .borrow_mut()
-            .extend([screen(&header), screen("")]);
-        assert_eq!(resolve("hold-session", nonce, &fake), undelivered);
-        assert_eq!(*fake.cleared.borrow(), [tail, header.chars().count()]);
+        released(nonce, &fake, &[tail]);
     }
 
     let folded = screen(FRAME).unwrap().replace(
@@ -433,22 +404,10 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
         vec![screen(&wide), part(58)],
         vec![applied, unknown],
     );
-    assert_eq!(
-        resolve("hold-session", "unapplied", &fake),
-        Ok(Verdict::Kept)
-    );
-    (fake.screens.borrow_mut()).extend([part(58), part(26), screen("")]);
-    assert_eq!(resolve("hold-session", "unapplied", &fake), undelivered);
-    assert_eq!(*fake.cleared.borrow(), [32, 32, 32, 26]);
+    released("unapplied", &fake, &[32, 32]);
     let late = vec![screen(&wide), part(58), part(58)];
     let fake = start("drawn-late", &wide, late, vec![]);
-    assert_eq!(
-        resolve("hold-session", "drawn-late", &fake),
-        Ok(Verdict::Kept)
-    );
-    (fake.screens.borrow_mut()).extend([part(26), screen("")]);
-    assert_eq!(resolve("hold-session", "drawn-late", &fake), undelivered);
-    assert_eq!(*fake.cleared.borrow(), [32, 32, 26]);
+    released("drawn-late", &fake, &[32, 32]);
 
     // A restart right after keys landed finds the part they leave already recorded.
     let mut interrupted = start("restarted", &wide, vec![screen(&wide)], vec![]);
