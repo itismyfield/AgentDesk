@@ -204,12 +204,15 @@ pub(super) fn empty_without_stash(capture: &str) -> bool {
     !stashed && typed(capture) == Some(false)
 }
 
-/// Whether any row shows the stash marker, wherever it is drawn.
+/// Whether the stash marker shows beside the box, right above it or under it; scrollback above
+/// the box never counts.
 pub(super) fn shows_stash(capture: &str) -> bool {
-    capture
-        .lines()
-        .map(row)
-        .any(|row| row.plain.contains(STASHED))
+    let rows: Vec<Row> = capture.lines().map(row).collect();
+    let Some((prompt, bottom)) = box_bounds(&rows) else {
+        return false;
+    };
+    let above = prompt.checked_sub(2).map(|status| &rows[status]);
+    (rows[bottom + 1..].iter().chain(above)).any(|row| row.plain.contains(STASHED))
 }
 
 /// The composer's text as the owner check reads it, only when no row can be part of a wrapped
@@ -350,13 +353,8 @@ fn stash(status: &str, width: usize) -> Stash {
     }
     // A right-aligned row drawn whole: padding on the left, its last cell two columns from the edge.
     let drawn = status.trim_end();
-    // The effort row leads with one single-cell shape such as `◉` or `●`, then its level.
-    let shape = |mark: &str| {
-        mark.chars().count() == 1 && mark.chars().all(|c| matches!(c, '\u{25a0}'..='\u{25ff}'))
-    };
-    let measured_effort = (drawn.trim().strip_suffix(" \u{b7} /effort"))
-        .and_then(|rest| rest.split_once(' '))
-        .is_some_and(|(mark, level)| shape(mark) && level.chars().all(|c| c.is_ascii_lowercase()));
+    // Measured on Claude Code 2.1.309: this effort row uses a one-cell `◉`.
+    let measured_effort = drawn.trim() == "◉ xhigh · /effort";
     let whole = drawn.starts_with(' ')
         && (measured_effort || drawn.chars().all(|c| c.is_ascii() || c == '\u{b7}'))
         && drawn.chars().count() + 2 == width;

@@ -15,6 +15,9 @@ struct Fake {
     cleared: RefCell<Vec<usize>>,
     /// Batch results in order; an exhausted script applies every batch.
     keys: RefCell<VecDeque<Keys>>,
+    /// The hold whose file each batch finds on disk as its keys go out.
+    watched: String,
+    at_keys: RefCell<Vec<HoldRecord>>,
 }
 
 impl Ports for Fake {
@@ -27,6 +30,9 @@ impl Ports for Fake {
     }
 
     fn clear(&self, count: usize) -> Keys {
+        if let Ok(Some(Held::V2(record))) = read(&self.watched) {
+            self.at_keys.borrow_mut().push(*record);
+        }
         self.cleared.borrow_mut().push(count);
         self.keys.borrow_mut().pop_front().unwrap_or(Keys::Applied)
     }
@@ -356,6 +362,36 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
     (fake.screens.borrow_mut()).extend([part(26), screen("")]);
     assert_eq!(resolve("hold-session", "drawn-late", &fake), undelivered);
     assert_eq!(*fake.cleared.borrow(), [32, 32, 26]);
+
+    // A restart right after keys landed finds the part they leave already recorded.
+    let mut fake = start("restarted", &wide, vec![screen(&wide)], vec![]);
+    fake.watched = "restarted".into();
+    assert_eq!(resolve("hold-session", "restarted", &fake), undelivered);
+    let at_keys = fake.at_keys.borrow_mut().remove(0);
+    write(&at_keys).unwrap();
+    (fake.screens.borrow_mut()).extend([part(58), part(26), screen("")]);
+    assert_eq!(resolve("hold-session", "restarted", &fake), undelivered);
+    assert_eq!(*fake.cleared.borrow(), [32, 32, 26]);
+
+    // A modal or a running turn over our frame takes no key, and the hold waits.
+    let shown = screen(FRAME).unwrap();
+    let blocked = [
+        format!("Do you want to proceed?\n  Enter to confirm · Esc to cancel\n{shown}"),
+        shown.replace(
+            "(shift+tab to cycle)",
+            "(shift+tab to cycle) · esc to interrupt",
+        ),
+    ];
+    for (nonce, capture) in ["modal", "running"].into_iter().zip(blocked) {
+        let fake = start(nonce, FRAME, vec![Some(capture)], vec![]);
+        assert_eq!(
+            resolve("hold-session", nonce, &fake),
+            Ok(Verdict::Kept),
+            "{nonce}"
+        );
+        assert!(fake.cleared.borrow().is_empty(), "{nonce}");
+        assert!(matches!(read(nonce), Ok(Some(Held::V2(_)))), "{nonce}");
+    }
 }
 
 /// A scan that read a long in-flight hold before a pass warned and released it logs nothing more.
