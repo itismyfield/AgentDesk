@@ -722,9 +722,9 @@ pub(crate) fn held_input_screen(
     let capture = pane.capture_ansi(-80);
     let capture = capture.as_deref();
     let evidence = proof.as_ref().map(|proof| (session, watched_path, proof));
-    if capture.and_then(composer::input_block).is_none()
-        && (composer::unread_after_settled_stop(clear_path, capture)
-            || composer::capture_allows(capture, evidence))
+    if composer::unread_after_settled_stop(clear_path, capture)
+        || (capture.and_then(composer::input_block).is_none()
+            && composer::capture_allows(capture, evidence))
     {
         Screen::Ready
     } else {

@@ -229,16 +229,15 @@ pub(crate) fn when_idle(
             }
             first = false;
             let pane = capture();
-            if let Some(block) = pane.as_deref().and_then(input_block) {
+            let settled_stop = proof.is_some() && unread_after_settled_stop(path, pane.as_deref());
+            if !settled_stop && let Some(block) = pane.as_deref().and_then(input_block) {
                 dialog.set(matches!(block, InputBlock::Dialog));
                 return ControlFlow::Break(None);
             }
             let Some(proof) = proof else {
                 return ControlFlow::Continue(());
             };
-            if !(capture_allows(pane.as_deref(), Some((session, path, &proof)))
-                || unread_after_settled_stop(path, pane.as_deref()))
-            {
+            if !settled_stop && !capture_allows(pane.as_deref(), Some((session, path, &proof))) {
                 return ControlFlow::Continue(());
             }
             match readiness::reserve(proof) {
