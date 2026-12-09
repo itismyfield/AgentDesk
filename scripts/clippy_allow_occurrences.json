@@ -433,11 +433,6 @@
       "count": 1
     },
     {
-      "path": "src/services/discord/standby_relay.rs",
-      "lint": "too_many_arguments",
-      "count": 2
-    },
-    {
       "path": "src/services/discord/task_notification_delivery/mod.rs",
       "lint": "large_enum_variant",
       "count": 1

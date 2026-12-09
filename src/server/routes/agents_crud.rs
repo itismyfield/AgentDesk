@@ -15,12 +15,12 @@ use sqlx::postgres::PgRow;
 use sqlx::{Postgres, QueryBuilder, Row};
 use std::path::{Path as FsPath, PathBuf};
 
-use super::{AppState, agents_setup};
+use super::{AppState, agents_setup, pipeline::pipeline_override_error};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::cluster::{node_registry, session_routing};
 use crate::services::git::{GitCommand, GitCommandError};
 use crate::services::observability::session_inventory::derive_visual_status;
-use crate::services::pipeline_override::{PipelineOverrideError, PipelineOverrideService};
+use crate::services::pipeline_override::PipelineOverrideService;
 use crate::utils::input_validation::validate_agent_id;
 
 // ── Query / Body structs ─────────────────────────────────────────
@@ -143,18 +143,6 @@ fn merged_channel_values(
 
 fn parse_pipeline_config_json(raw: Option<String>) -> Option<serde_json::Value> {
     raw.and_then(|value| serde_json::from_str::<serde_json::Value>(&value).ok())
-}
-
-fn pipeline_override_error(error: PipelineOverrideError) -> AppError {
-    match error {
-        PipelineOverrideError::BadRequest(error) => {
-            AppError::bad_request(format!("invalid pipeline_config: {error}"))
-        }
-        PipelineOverrideError::NotFound(error) => AppError::not_found(error),
-        PipelineOverrideError::Database(error) => {
-            AppError::internal(error).with_code(ErrorCode::Database)
-        }
-    }
 }
 
 fn visual_status_fields(row: &PgRow, agent_status: Option<&str>) -> (String, String, String) {
@@ -632,7 +620,7 @@ pub(super) async fn update_agent(
             if pipeline_config.is_null() {
                 let service = PipelineOverrideService::new(pool);
                 if let Err(error) = service.validate_agent_pipeline_config(&id, None).await {
-                    return Err(pipeline_override_error(error));
+                    return Err(pipeline_override_error(error, "invalid pipeline_config: "));
                 }
                 separated.push("pipeline_config = NULL");
             } else {
@@ -642,7 +630,7 @@ pub(super) async fn update_agent(
                     .validate_agent_pipeline_config(&id, Some(pipeline_config))
                     .await
                 {
-                    return Err(pipeline_override_error(error));
+                    return Err(pipeline_override_error(error, "invalid pipeline_config: "));
                 }
                 separated
                     .push("pipeline_config = ")

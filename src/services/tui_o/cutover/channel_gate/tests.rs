@@ -226,6 +226,7 @@ fn cleanup_reach_leaves_undecided_channels_unknown_and_released_ones_legacy() {
     test_override::with_channels(|boot| {
         boot.unwrap()
             .record_child_fixture(&crate::services::tui_o::store::Initialized {
+                initial_binding_seq: None,
                 channel: 8_480_024,
                 sources: Vec::new(),
                 initial_anchor: 0,

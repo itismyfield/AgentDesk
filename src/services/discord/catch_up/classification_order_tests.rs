@@ -441,6 +441,7 @@ impl CatchUpDiscordApi for TestCatchUpApi {
 
     async fn resolve_runtime_channel_binding_status(
         &self,
+        _provider: &ProviderKind,
         _channel_id: ChannelId,
     ) -> RuntimeChannelBindingStatus {
         RuntimeChannelBindingStatus::Owned

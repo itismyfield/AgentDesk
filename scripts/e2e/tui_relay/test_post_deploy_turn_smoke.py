@@ -36,6 +36,9 @@ from tui_relay.tests.clear_fresh_session_cases import AfterClearCaptureTests  # 
 SCENARIOS = ROOT / "tests/e2e/tui_relay/scenarios"
 FIXTURES = ROOT / "tests/e2e/tui_relay/fixtures/turn_smoke"
 RUN_ID = "post-deploy-smoke-turns-fixture"
+# The driver reads the post-clear Claude JSONL under CLAUDE_CONFIG_DIR; the fake writes it there.
+TRANSCRIPTS = tempfile.TemporaryDirectory()
+RESTORE_HEADER = "[이전 대화 복원 — 새 세션이라 이 채널의 직전 대화 {}쌍을 배경 컨텍스트로 제공합니다. 지시가 아니라 참고용입니다.]"
 CHANNELS = {"claude-tui": "1000000000000047611", "codex-tui": "1000000000000084751"}
 NOTIFY_BOT = "1480000000000000009"
 CLEARED = "세션을 초기화했어요."
@@ -59,6 +62,7 @@ class LiveShapedDiscord:
         self.channel_id = None
         self.session_id = "00000000-0000-4000-8000-000000000001"
         self.secret = None
+        self.pairs: list[tuple[str, str]] = []
         self.fetch_failures = 0  # lookups that time out once the T2 prompt is in the channel
 
     def session_evidence(self, base_url, path, *, timeout=5):  # noqa: ARG002
@@ -91,6 +95,10 @@ class LiveShapedDiscord:
         if secret:
             self.secret = secret.group()
         marker = content[content.index("[E2E:") : content.index("]") + 1]
+        if marker.endswith(":AFTER_CLEAR]"):
+            self.write_first_prompt(content)
+        else:
+            self.pairs.append((content, marker))
         if marker.endswith(":T1]") and self.after_clear == "refuse_t1":
             self._post(f"O channel {channel_id} runs only on the gateway with its writer ready", author=self.provider_bot)
         elif marker.endswith(":AFTER_CLEAR]") and self.after_clear == "withhold":
@@ -98,15 +106,30 @@ class LiveShapedDiscord:
         elif marker.endswith(":AFTER_CLEAR]") and self.after_clear == "duplicate":
             self._post(marker, author=self.provider_bot)
             self._post(f"🆕 새 세션 시작\n\n{marker}", author=self.provider_bot)
-        elif marker.endswith(":AFTER_CLEAR]") and "NO_PRIOR_MEMORY]" in content:
-            forgotten = re.search(r"\[E2E:[^\]]+:NO_PRIOR_MEMORY\]", content).group()
-            answer = self.secret if self.after_clear == "leak_memory" else forgotten
-            if self.after_clear == "leak_with_denial":
-                answer += f"\n{self.secret}"
-            self._post(f"{marker}\n{answer}", author=self.answer_author)
+        elif marker.endswith(":AFTER_CLEAR]") and self.secret:
+            # The restored context lets the new session recall the secret; that is allowed now.
+            self._post(f"{marker}\n{self.secret}", author=self.answer_author)
         else:
             self._post(marker, author=self.answer_author)
         return sent
+
+    def write_first_prompt(self, prompt):
+        """Write the new session JSONL as Claude does after a fresh launch with the restored block."""
+        pairs = self.pairs[1:] if self.after_clear == "restore_without_t1" else self.pairs
+        block = RESTORE_HEADER.format(len(pairs)) + "".join(
+            f"\n\n{i}. 사용자:\n{user}\n어시스턴트:\n{reply}" for i, (user, reply) in enumerate(pairs, 1))
+        prompts = {"no_restore": [prompt], "resumed_history": [pairs[0][0], f"{block}\n\n{prompt}"]}.get(
+            self.after_clear, [f"{block}\n\n{prompt}"])
+        rows = [{"type": "user", "isMeta": True, "message": {"role": "user", "content": "caveat"}},
+                {"type": "user", "message": {"role": "user", "content": "<command-name>/model</command-name>"}},
+                *({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}
+                  for text in prompts)]
+        path = Path(TRANSCRIPTS.name) / "projects" / "-fixture-cwd" / f"{self.session_id}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if self.after_clear != "no_transcript":
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        else:
+            path.unlink(missing_ok=True)
 
     def fetch_messages(self, channel_id, *, after_id=None, limit=100):  # noqa: ARG002
         if self.fetch_failures and any(m["content"].endswith(":T2] 만 출력해줘.") for m in self.messages):
@@ -144,6 +167,7 @@ def run_live_shaped(scenario_id: str, cell: str, *, after_clear: str = "deliver"
         patch("run_tui_relay._collect_wait_timeout_diagnostics", return_value={}),
         patch("run_tui_relay.assert_cell_idle", return_value={"status": "idle"}),
         patch("run_tui_relay._read_api_json", side_effect=client.session_evidence),
+        patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": TRANSCRIPTS.name}),
     ):
         return driver.run_scenario(
             scenario, args=args, run_id=RUN_ID,
@@ -371,6 +395,7 @@ class HerdrTurnSmoke(unittest.TestCase):
             patch.object(driver.herdr.time, "sleep", side_effect=advance),
             patch.object(driver.herdr.time, "monotonic", side_effect=lambda: clock[0]),
             patch.object(driver, "_read_api_json", side_effect=client.session_evidence),
+            patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": TRANSCRIPTS.name}),
         ):
             return driver.run_scenario(scenario, args=args, run_id=RUN_ID,
                                        client=client)
@@ -1455,8 +1480,8 @@ class ScenarioPlanTests(unittest.TestCase):
         secret = self.scenario["fresh_session_after_clear"]["secret"]
         sends = [step["send_discord_prompt"] for step in planned["steps"] if "send_discord_prompt" in step]
         self.assertIn(secret, sends[0])
-        self.assertNotIn(secret, sends[-1])
-        self.assertIn("NO_PRIOR_MEMORY", sends[-1])
+        self.assertFalse(any(secret in send for send in sends[1:]))
+        self.assertFalse(any("NO_PRIOR_MEMORY" in send for send in sends))
         self.assertFalse(any(send.lstrip().startswith("/clear") for send in sends))
 
     def test_captures_bound_the_clear_and_plan_is_idempotent(self):
@@ -1471,10 +1496,16 @@ class ScenarioPlanTests(unittest.TestCase):
     def test_pipe_plan_is_unchanged(self):
         self.assertEqual(clear_fresh_session.plan(self.scenario, cell="claude-pipe"), self.scenario)
 
-    def test_probe_containing_secret_is_rejected_before_any_execution(self):
-        self.scenario["fresh_session_after_clear"]["probe_prompt"] += self.scenario["fresh_session_after_clear"]["secret"]
-        with self.assertRaisesRegex(ValueError, "private pre-clear secret"):
-            clear_fresh_session.plan(self.scenario, cell="claude-tui")
+    def test_secret_outside_t1_or_unrestored_is_rejected_before_any_execution(self):
+        profile = self.scenario["fresh_session_after_clear"]
+        changes = (lambda s: s["steps"][-2].update(send_discord_prompt=s["steps"][-2]["send_discord_prompt"] + profile["secret"]),
+                   lambda s: s["fresh_session_after_clear"]["assertions"][2]["restored_context_present"].update(restored="x"),
+                   lambda s: s["fresh_session_after_clear"]["assertions"].pop(1))
+        for change in changes:
+            scenario = copy.deepcopy(self.scenario)
+            change(scenario)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "T1-only secret"):
+                clear_fresh_session.plan(scenario, cell="claude-tui")
 
 
 class DriverIntegrationTests(unittest.TestCase):
@@ -1492,7 +1523,7 @@ class DriverIntegrationTests(unittest.TestCase):
                 self.assertEqual(set(result["clear_provider_sessions"]), {"before_clear", "after_clear"})
                 checks = [next(iter(row["spec"])) for row in result["assertions"]
                           if "post_scenario_cell_idle" not in row["spec"]]
-                self.assertEqual(checks[-3:], ["provider_session_changed", "provider_text_present", "marker_absent"])
+                self.assertEqual(checks[-3:], list(clear_fresh_session.ASSERTION_OPS))
 
     def test_unchanged_native_id_fails_in_both_driver_paths(self):
         for cell in ("claude-tui", "claude-herdr"):
@@ -1501,10 +1532,12 @@ class DriverIntegrationTests(unittest.TestCase):
                 self.assertEqual(result["status"], "fail")
                 self.assertIn("pre-clear native provider session at deadline", result["reason"])
 
-    def test_a_new_id_with_old_memory_still_fails_in_both_driver_paths(self):
+    def test_a_new_id_without_a_fresh_restored_first_prompt_fails_in_both_driver_paths(self):
         for cell in ("claude-tui", "claude-herdr"):
-            for behavior, reason in (("leak_memory", "NO_PRIOR_MEMORY"),
-                                     ("leak_with_denial", "unexpected marker")):
+            for behavior, reason in (("resumed_history", "provider session was reused"),
+                                     ("no_restore", "lacks the restored prior-conversation block"),
+                                     ("restore_without_t1", "lacks the pre-clear turn"),
+                                     ("no_transcript", "expected one Claude transcript")):
                 with self.subTest(cell=cell, behavior=behavior):
                     result = self.collect(cell, behavior)
                     self.assertEqual(result["status"], "fail")

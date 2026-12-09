@@ -1,7 +1,7 @@
 """Channel lease for continuous E2E: one fixed-inode, close-only flock per test parent pair.
 
 The key is guild + sorted parent ids + bot set, so cells, profiles and child threads share one
-lock. The owner JSON written into the file is diagnostic; only the kernel lock decides ownership.
+lock. A single-parent cell (one test channel) names `scope: single-parent` and keys apart from pairs. The owner JSON written into the file is diagnostic; only the kernel lock decides ownership.
 """
 
 import fcntl
@@ -23,14 +23,21 @@ class LeaseBusy(LeaseError):
     pass
 
 
+SINGLE_PARENT = "single-parent"
+
+
 def resource_key(resource):
-    guild, parents, bots = (resource.get(key) if isinstance(resource, dict) else None
-                            for key in ("guild", "parents", "bot_set"))
+    guild, parents, bots, scope = (resource.get(key) if isinstance(resource, dict) else None
+                                   for key in ("guild", "parents", "bot_set", "scope"))
     ids = lambda values: isinstance(values, list) and values and all(  # noqa: E731
         isinstance(value, str) and value.isdigit() for value in values)
-    if not (ids([guild]) and ids(parents) and len(set(parents)) == 2 == len(parents) and ids(bots)):
-        raise LeaseError("resource needs a guild, two distinct parent ids and the bot set")
-    return hashlib.sha256(json.dumps([guild, sorted(parents), sorted(set(bots))]).encode()).hexdigest()[:32]
+    width = 1 if scope == SINGLE_PARENT else 2
+    if scope not in (None, SINGLE_PARENT) or not (ids([guild]) and ids(parents) and len(set(parents)) == width == len(parents)
+                                                and ids(bots)):
+        raise LeaseError("resource needs a guild, two distinct parent ids (or one with scope single-parent) and the bot set")
+    # The pair key keeps its original form so locks taken before scopes existed still match.
+    body = [guild, sorted(parents), sorted(set(bots))] + ([SINGLE_PARENT] if scope else [])
+    return hashlib.sha256(json.dumps(body).encode()).hexdigest()[:32]
 
 
 def private_dir(path):

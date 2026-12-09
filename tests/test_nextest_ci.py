@@ -1240,10 +1240,12 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
         import subprocess
         self.sp = subprocess
         self.repo = self.dir / "repo"
-        for rel in ("scripts/ci/nextest_ci.py", "scripts/ci/nextest_required.py", "scripts/ci/rust_test_sources.py",
+        for rel in ("scripts/ci/nextest_ci.py", "scripts/ci/nextest_required.py",
+                    "scripts/ci/rust_test_sources.py", "scripts/ci/rust_test_relocations.py",
                     "scripts/ci/nextest_removal.py", "scripts/ci/pr_nextest.py", "scripts/ci/nextest_archives.py",
                     "scripts/ci/nextest-base-diff.sh", ".config/nextest.toml",
-                    "scripts/ci/nextest-native.sh", "scripts/ci/pg_test_classifier.py", "scripts/ci/nextest-retry-policy.toml"):
+                    "scripts/ci/nextest-native.sh", "scripts/ci/pg_test_classifier.py", "scripts/ci/workspace_deps.py",
+                    "scripts/ci/nextest-retry-policy.toml"):
             (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / rel, self.repo / rel)
         # Only the header: the rows a real change carries match no loss in this fixture.
@@ -2199,7 +2201,7 @@ class RustSources(unittest.TestCase):
             (base / rel).parent.mkdir(parents=True, exist_ok=True)
             (base / rel).write_text(text)
         row = "x src/krx.rs krx::moved x src/host/t.rs host::t::moved\n"
-        rows = self.root / rts.RELOCATIONS
+        rows = self.root / "scripts/ci/rust_test_relocations.txt"
         rows.parent.mkdir(parents=True, exist_ok=True)
         cases = {"listed": (row, test), "unlisted": ("", test), "deleted": (row, ""),
                  "ignored": (row, "#[ignore]\n" + test), "wrong file": (row.replace("host/t.rs", "host/u.rs"), test)}
@@ -2932,8 +2934,16 @@ fn opaque() { run(&pick()); }
                                           "testcases": {"same": {"ignored": False}}}
                                   for binary in ("x", "adk-store")}}
         (self.root / "list.json").write_text(json.dumps(listed))
-        rc, err = self.cli("classify", "--json-out", self.root / "out.json", "--list", self.root / "list.json")
+        rts_live = pgc.rust_test_sources
+        with mock.patch.object(rts_live, "workspace_packages", wraps=rts_live.workspace_packages) as reads:
+            rts_live.lib_tests_by_binary(self.root)
+        discovery_reads = reads.call_count
+        with mock.patch.object(rts_live, "workspace_packages", wraps=rts_live.workspace_packages) as reads, \
+                mock.patch.object(rts_live, "lib_tests_by_binary", wraps=rts_live.lib_tests_by_binary) as discovery:
+            rc, err = self.cli("classify", "--json-out", self.root / "out.json", "--list", self.root / "list.json")
         self.assertEqual(rc, 0, err)
+        # Manifests are read by library discovery once and by the dependency table once, not per binary.
+        self.assertEqual((discovery.call_count, reads.call_count - discovery_reads), (1, 1))
         out = json.loads((self.root / "out.json").read_text())
         self.assertEqual(out["pg_by_binary"], {"x": {"same": "src/lib.rs"}, "adk-store": {}})
         self.assertEqual(out["non_pg_ids"], [["adk-store", "same"]])
