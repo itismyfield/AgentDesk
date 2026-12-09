@@ -10,16 +10,15 @@ use tokio::sync::mpsc;
 use tracing::Instrument as _;
 
 use super::events;
-use super::helpers::matches_filters;
 use super::pg_io::{
     insert_events_pg, insert_events_pg_row_isolated, insert_quality_events_pg,
     insert_quality_events_pg_row_isolated, insert_snapshots_pg,
 };
 use super::retention::spawn_retention_sweep;
 use super::{
-    AnalyticsFilters, EVENT_BATCH_SIZE, EVENT_FLUSH_INTERVAL, ObservabilityRuntime, QueuedEvent,
-    QueuedQualityEvent, RETENTION_SWEEP_INTERVAL, SNAPSHOT_FLUSH_INTERVAL, SnapshotRow,
-    StorageHandles, WorkerMessage, runtime,
+    EVENT_BATCH_SIZE, EVENT_FLUSH_INTERVAL, ObservabilityRuntime, QueuedEvent, QueuedQualityEvent,
+    RETENTION_SWEEP_INTERVAL, SNAPSHOT_FLUSH_INTERVAL, SnapshotRow, StorageHandles, WorkerMessage,
+    runtime,
 };
 
 pub(super) fn worker_sender() -> Option<mpsc::UnboundedSender<WorkerMessage>> {
@@ -262,7 +261,7 @@ fn handle_quality_event_flush_fallback(
 }
 
 async fn flush_counter_snapshots(runtime: &Arc<ObservabilityRuntime>) {
-    let snapshots = snapshot_rows(runtime, None);
+    let snapshots = snapshot_rows(runtime);
     if snapshots.is_empty() {
         return;
     }
@@ -289,27 +288,14 @@ pub(super) fn storage_handles(runtime: &Arc<ObservabilityRuntime>) -> StorageHan
         .unwrap_or_default()
 }
 
-pub(super) fn snapshot_rows(
-    runtime: &Arc<ObservabilityRuntime>,
-    filters: Option<&AnalyticsFilters>,
-) -> Vec<SnapshotRow> {
+pub(super) fn snapshot_rows(runtime: &Arc<ObservabilityRuntime>) -> Vec<SnapshotRow> {
     let mut rows = runtime
         .counters
         .iter()
-        .filter_map(|entry| {
-            if !matches_filters(
-                filters,
-                &entry.key().provider,
-                &entry.key().channel_id,
-                None,
-            ) {
-                return None;
-            }
-            Some(SnapshotRow {
-                provider: entry.key().provider.clone(),
-                channel_id: entry.key().channel_id.clone(),
-                values: entry.value().snapshot(),
-            })
+        .map(|entry| SnapshotRow {
+            provider: entry.key().provider.clone(),
+            channel_id: entry.key().channel_id.clone(),
+            values: entry.value().snapshot(),
         })
         .collect::<Vec<_>>();
 
