@@ -3,7 +3,10 @@ use std::num::NonZeroU64;
 use super::{DiscordPort, GatewayPort, PostOutcome, confirm, serenity};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::writer::agy_delivery::{Evidence, Piece, Post, Transport, hash};
-use serenity::{ChannelId, CreateEmbed, CreateEmbedFooter, CreateMessage, GetMessages, Nonce};
+use serenity::{
+    Channel, ChannelId, ChannelType, CreateEmbed, CreateEmbedFooter, CreateMessage, GetMessages,
+    Nonce, Permissions, UserId,
+};
 
 #[derive(Clone)]
 pub(super) struct Correlation {
@@ -94,6 +97,43 @@ impl Transport for GatewayPort {
                 }
             })
             .collect())
+    }
+
+    async fn check_history_access(&self, channel: u64) -> Result<(), String> {
+        let http = &*self.http;
+        let mut channel = match http
+            .get_channel(ChannelId::new(channel))
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            Channel::Private(_) => return Ok(()),
+            Channel::Guild(channel) => channel,
+            _ => return Err("agy history permission is unknown for this channel".into()),
+        };
+        if matches!(
+            channel.kind,
+            ChannelType::NewsThread | ChannelType::PublicThread | ChannelType::PrivateThread
+        ) {
+            let parent = channel.parent_id.ok_or("agy thread has no parent")?;
+            channel = http
+                .get_channel(parent)
+                .await
+                .map_err(|error| error.to_string())?
+                .guild()
+                .ok_or("agy thread parent is not a guild channel")?;
+        }
+        let (guild, member) = tokio::try_join!(
+            http.get_guild(channel.guild_id),
+            http.get_member(channel.guild_id, UserId::new(self.bot_id)),
+        )
+        .map_err(|error| error.to_string())?;
+        if !guild
+            .user_permissions_in(&channel, &member)
+            .contains(Permissions::VIEW_CHANNEL | Permissions::READ_MESSAGE_HISTORY)
+        {
+            return Err("agy empty history lacks read permission".into());
+        }
+        Ok(())
     }
 }
 

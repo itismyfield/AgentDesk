@@ -1969,8 +1969,8 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     (`repo_card`/`repo_dispatch`/`worktree_stale`/`adapters`/`pending`/
     `accept`/`dispute`/`dismiss_finalize` plus review-state/tuning helpers).
     Conservatively still bugfix-only until the PG-backed characterization
-    harness (slice 3) lands; re-inflation is ratcheted in
-    `scripts/audit_maintainability_giant_baseline.toml`.
+    harness (slice 3) lands; `giant_file_ratchet` warns when the route crosses
+    the giant threshold or grows as a giant against the Git comparison base.
   - `src/server/routes/{agents,agents_crud,agents_setup,v1,resume}.rs` (all
     1000+ production lines). (`dispatches/thread_reuse.rs` dropped below the
     giant threshold in #3037 after its Postgres/Discord-API thread-map helpers
@@ -2392,17 +2392,16 @@ longer registry-tracked (the giant_file_registry.toml entry was removed).
 500 production lines) after the worktree, restore-cwd, and channel-routing
 clusters moved into child modules. It is no longer registry-tracked.
 
-- `src/services/discord/standby_relay.rs` (giant review surface, giant-file;
-  1012 production LoC) — the gateway-less worker standby relay. #4765 crossed
+- `src/services/discord/standby_relay.rs` (removed) was the gateway-less worker
+  standby relay and reached 1012 production LoC. #4765 crossed
   the threshold while fixing the mac-mini dash channel relay miss: durable
   `turn_start_offset` baseline shared by both spawn paths (initial +
   RuntimeReady re-spawn), a TUI fallback that relays the terminal assistant
   event when the JSONL has no `result` line, drain-grace waiting with a
   result-first expiry rescan, and the `resolve_expiry_delivery` orchestration.
   Completion draining, terminal-response selection, and identity-guarded
-  delivery share one durable cursor contract; keep the cohesive verified relay
-  boundary (registry-tracked in `giant_file_registry.toml` with a `keep`
-  decision) until a scoped split is planned.
+  delivery shared one durable cursor contract. The giant file registry entry
+  was retired when the relay was removed.
 
 Same rule: `bugfix` only without a split issue.
 
@@ -2485,7 +2484,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/router/message_handler/headless_turn.rs`
 - `src/services/discord/router/message_handler/intake_turn.rs`
 - `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs`
-- `src/services/discord/standby_relay.rs`
+- `src/services/discord/runtime_bootstrap/gateway_lease.rs`
 - `src/services/discord/status_panel_orphan_store.rs`
 - `src/services/discord/tmux_watcher.rs`
 - `src/services/discord/tui_prompt_relay/rehydration.rs`

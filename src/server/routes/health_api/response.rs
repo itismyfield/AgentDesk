@@ -323,12 +323,7 @@ async fn assemble(
         } else {
             StatusCode::SERVICE_UNAVAILABLE
         };
-        let json = if detailed {
-            with_latest_startup_doctor(json, true)
-        } else {
-            with_latest_startup_doctor(public_health_json(json), false)
-        };
-        (http_status, Json(json)).into_response()
+        (http_status, Json(health_body(json, detailed))).into_response()
     } else {
         // Standalone mode — no Discord providers
         let mut health_state = if server_up {
@@ -421,13 +416,17 @@ async fn assemble(
         } else {
             StatusCode::SERVICE_UNAVAILABLE
         };
-        let json = if detailed {
-            with_latest_startup_doctor(json, true)
-        } else {
-            with_latest_startup_doctor(public_health_json(json), false)
-        };
-        (status, Json(json)).into_response()
+        (status, Json(health_body(json, detailed))).into_response()
     }
+}
+
+fn health_body(mut json: serde_json::Value, detailed: bool) -> serde_json::Value {
+    if detailed {
+        json["decision_gate"] = crate::services::decision_gate::usage();
+    } else {
+        json = public_health_json(json);
+    }
+    with_latest_startup_doctor(json, detailed)
 }
 
 fn attach_test_instance(

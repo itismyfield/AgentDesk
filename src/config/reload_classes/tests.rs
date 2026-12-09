@@ -73,6 +73,10 @@ fn struct_registry() -> Vec<(&'static str, Vec<&'static str>)> {
             fields_of::<decision_gate::Features>(),
         ),
         (
+            "decision_gate.features.api",
+            fields_of::<decision_gate::FeaturePolicy>(),
+        ),
+        (
             "decision_gate.features.issue_duplicate",
             fields_of::<decision_gate::FeaturePolicy>(),
         ),

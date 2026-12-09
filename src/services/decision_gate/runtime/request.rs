@@ -7,7 +7,6 @@ pub(super) fn body(request: &DecisionRequest) -> Result<Value, NoAnswerReason> {
         return Err(NoAnswerReason::InvalidRequest);
     }
     let question = match &request.question {
-        #[cfg(any(test, feature = "test-support"))]
         Question::Noul {
             instructions,
             true_description,
@@ -45,7 +44,6 @@ pub(super) fn body(request: &DecisionRequest) -> Result<Value, NoAnswerReason> {
                 .collect();
             json!({"type": "choice", "instructions": instructions, "criteria": criteria})
         }
-        #[cfg(any(test, feature = "test-support"))]
         Question::Score {
             instructions,
             levels,
