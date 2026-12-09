@@ -499,7 +499,7 @@ pub enum At {
     Cursor,
     /// At the source's end, with Legacy's cursor bound on it at or before that end.
     End,
-    /// As `End` for a session `!clear` ended and cleaned, whose last turn may never close.
+    /// As `End` for a session that ended with no inflight turn, whose last turn may never close.
     Cleared,
 }
 

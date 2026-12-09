@@ -23,7 +23,6 @@ use crate::services::tui_o::writer::binding::{
 use crate::services::tui_o::writer::codex_adoption::scan::{Scanned, scan};
 use crate::services::tui_o::writer::codex_adoption::{Parse, Suffix};
 use crate::services::tui_o::writer::{deferred, late_adopt, renumbered};
-use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
 
 use super::recover::{Recovered, recover_boot};
 
@@ -434,20 +433,12 @@ async fn pin_settled(
     pinned.map_err(|refused| format!("Legacy may still owe output: {refused}"))
 }
 
-/// Whether Legacy's session on `tmux` ended and was cleaned as `!clear` leaves it: pane gone, spawn
-/// markers removed and no inflight turn, so nothing it ran can still write or deliver.
+/// Whether Legacy's session on `tmux` ended with no inflight turn, by `!clear` or not: its pane is
+/// gone, so nothing it ran can still write or deliver, whatever spawn markers it left.
 fn cleared(legacy: &dyn LegacyView, tmux: &str, channel: u64) -> bool {
-    #[cfg(unix)]
-    let marked = {
-        use crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns as generation;
-        let nonce = binding_context::observe_spawn_nonce_marker(tmux);
-        generation(tmux) != 0 || nonce != SpawnNonceMarker::Absent
-    };
-    #[cfg(not(unix))]
-    let marked = true;
     let idle = legacy.late_epoch(channel);
     let idle = idle.is_ok_and(|epoch| epoch.delivery.is_none() && epoch.turn.is_none());
-    !marked && idle && legacy.session_ended(tmux) == Ok(true)
+    idle && legacy.session_ended(tmux) == Ok(true)
 }
 
 /// Whether `path` holds no byte, where a missing file counts as `absent`.
