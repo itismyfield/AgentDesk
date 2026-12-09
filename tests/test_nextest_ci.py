@@ -1,4 +1,5 @@
-"""Exercise the nextest CI helpers on fixture lists, JUnit reports and Rust trees, without nextest or cargo."""
+"""Exercise the nextest CI helpers on fixture lists, JUnit reports and Rust trees, without nextest; only
+UpperArchiveFeatureParity runs cargo."""
 
 import contextlib
 import importlib.util
@@ -1874,6 +1875,32 @@ if sys.argv[1:2] == ["archive"]:
     for _name in [n for n in vars(NativeScript) if n.startswith("test_")]:
         locals()[_name] = None
     del _name
+
+
+class UpperArchiveFeatureParity(unittest.TestCase):
+    """Each upper archive resolves every dependency with the root archive's features, so its Cargo
+    call reuses the root build instead of recompiling the shared crates (this test runs cargo)."""
+
+    def features(self, selection):
+        out = subprocess.run(["cargo", "tree", "--locked", *selection, "-e", "normal,build,dev",
+                              "-f", "{p}\t{f}", "--prefix", "none"],
+                             cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        # A package built for both host and target has one feature set per kind.
+        features = {}
+        for name, flags in (row.removesuffix(" (*)").split("\t") for row in out.splitlines() if "\t" in row):
+            features.setdefault(name.split(" (")[0], set()).add(flags)
+        return features
+
+    def test_upper_archives_share_the_root_feature_set(self):
+        (_, root_selection), *uppers = nci.nextest_archives.archive_groups(ROOT)
+        self.assertTrue(uppers)
+        root = self.features(root_selection)
+        for stem, selection in uppers:
+            upper = self.features(selection)
+            with self.subTest(archive=stem):
+                differing = {name: (root[name], upper[name]) for name in root.keys() & upper.keys()
+                             if root[name] != upper[name]}
+                self.assertEqual(differing, {})
 
 
 class RustSources(unittest.TestCase):
