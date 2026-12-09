@@ -97,8 +97,10 @@ fn process_boot_logs_one_memory_sample_at_ten_minutes() {
         .await
         .unwrap();
         schedule_memory_sample();
-        tokio::time::advance(Duration::from_secs(600)).await;
-        tokio::task::yield_now().await;
+        for _ in 0..2 {
+            tokio::time::advance(Duration::from_secs(300)).await;
+            tokio::task::yield_now().await;
+        }
         tokio::time::advance(Duration::from_secs(2400)).await;
         poll_within(
             async || {
