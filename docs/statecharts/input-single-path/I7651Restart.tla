@@ -4,8 +4,8 @@ EXTENDS InputOwnership, FiniteSets
 (* Retain the exact owner-drive and sweep transitions from the first design leg.
    Each bound interrupted episode has a durable notice identity. The queue's
    progress is independent of Discord recovering a notice receipt. *)
-VARIABLE restartNotices, boots, bodyProbe, committedAnchor
-restartState == <<boots, bodyProbe, committedAnchor>>
+VARIABLE restartNotices, boots, bodyProbe, committedAnchor, idlePartial
+restartState == <<boots, bodyProbe, committedAnchor, idlePartial>>
 restartVars == <<vars, restartNotices, restartState>>
 Episodes == 1..2
 W35 == Mut \in {"w35Before", "w35After"}
@@ -20,6 +20,7 @@ CBSweepNext == CBLook \/ CBNativeEnds \/ CBPaste \/ CBSettle \/ CBNothingLeft
 RestartInit == /\ CBSweepInit /\ boots = 0
         /\ bodyProbe = (IF W35 THEN "outside" ELSE "ready")
         /\ committedAnchor = (IF W35 THEN "committed" ELSE "outside")
+        /\ idlePartial = (IF W35 THEN "outside" ELSE "unseen")
         /\ \E interrupted \in SUBSET Episodes :
              restartNotices = [e \in Episodes |-> [interrupted |-> e \in interrupted,
                  phase |-> "unseen", copies |-> 0, mayMiss |-> TRUE]]
@@ -75,21 +76,28 @@ Reboot ==
         ELSE IF restartNotices[e].phase = "prepared"
              THEN [restartNotices[e] EXCEPT !.phase = "owed"]
              ELSE restartNotices[e]]
-    /\ UNCHANGED <<vars, bodyProbe, committedAnchor>>
+    /\ UNCHANGED <<vars, bodyProbe, committedAnchor, idlePartial>>
 
 (* W35 models an already committed TUI row with a matching Gone anchor after boot.
    In both versions mailbox completion precedes the guarded clear and queue wake. *)
 DecideCommittedAnchor ==
     /\ boots = 1 /\ committedAnchor = "committed"
     /\ committedAnchor' = (IF Mut = "w35Before" THEN "reposted" ELSE "skipped")
-    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe>>
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, idlePartial>>
 
 FinishCommittedMailbox ==
     /\ committedAnchor \in {"reposted", "skipped"}
     /\ committedAnchor' = "mailboxDone"
-    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe>>
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, idlePartial>>
 
-Queue == CBSweepNext /\ UNCHANGED <<restartNotices, restartState>>
+(* The idle tick encounters an unpinned Claude TUI partial without a receipt.
+   The lifecycle sweep and its wake still run under their own authority. *)
+IdlePartialTick ==
+    /\ idlePartial = "unseen" /\ CB.native = "idle" /\ CB.phase = "open" /\ CB.row
+    /\ idlePartial' = "kept"
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor>>
+
+Queue == IdlePartialTick \/ (CBSweepNext /\ UNCHANGED <<restartNotices, restartState>>)
 DropInput ==
     /\ Mut = "dropInput" /\ CB.pending /\ CB.pastes = 0
     /\ observer' = [CB EXCEPT !.pending = FALSE]
@@ -101,19 +109,19 @@ DropInput ==
 ProbeTick ==
     /\ bodyProbe = "ready" /\ CB.row
     /\ bodyProbe' = "stalled"
-    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor>>
+    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial>>
 NudgeExisting ==
     /\ bodyProbe = "stalled"
     /\ bodyProbe' = "nudged"
-    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor>>
+    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial>>
 NudgeUnavailable ==
     /\ bodyProbe = "stalled"
     /\ bodyProbe' = "declined"
-    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor>>
+    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial>>
 SettleProbe(allowReattach) ==
     /\ bodyProbe = "declined"
     /\ bodyProbe' = IF allowReattach THEN "reattachRequested" ELSE "kept"
-    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor>>
+    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial>>
 
 RestartNext(allowReattach) == Queue \/ Reboot \/ DropInput
         \/ DecideCommittedAnchor \/ FinishCommittedMailbox
@@ -146,6 +154,7 @@ ClosedNoticeWasDelivered == \A e \in Episodes :
 NoInputLoss == CB.pending \/ CB.pastes = 1
 NoCommittedAnchorRepost == committedAnchor # "reposted"
 NextInputEventuallyProcessed == <>(CB.pastes = 1 /\ ~CB.pending)
+IdleLegacyBodyNotPosted == idlePartial # "legacyRequest"
 NoticesEventuallyClosed == <>(\A e \in Episodes : restartNotices[e].phase = "closed")
 (* Every intent ends delivered or as a kept unknown; only a decisive port promises closed. *)
 NoticesEventuallySettled ==
