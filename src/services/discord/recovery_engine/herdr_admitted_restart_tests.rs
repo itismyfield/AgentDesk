@@ -157,9 +157,8 @@ async fn an_undelivered_terminal_stays_until_a_later_boot_delivers_it() {
     );
 }
 
-/// An un-adopted TUI Completed whose stored answer reads exactly like the stop notice
-/// shows only the bodyless neutral notice; the row it commits never claims that answer or moves
-/// its cursor, and still settles and frees the queue its row held.
+/// An un-adopted TUI Completed whose answer equals the stop notice shows only the neutral
+/// notice, never claims that answer or moves its cursor, and still settles and frees the queue.
 #[tokio::test(flavor = "current_thread")]
 async fn an_unadopted_completed_settles_without_its_body_and_frees_the_queue() {
     use super::herdr_row_end::owner::restarted_herdr_hold;
