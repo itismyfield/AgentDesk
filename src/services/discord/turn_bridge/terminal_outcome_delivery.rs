@@ -63,7 +63,7 @@ pub(super) mod rowless_receipt;
 pub mod rowless_receipt_test_support;
 
 use crate::services::discord::session_banner::DiscordTurnSessionBanner;
-use terminal_controller_cutover::{bridge_body_claim, bridge_o_body_peek_decision};
+use terminal_controller_cutover::{bridge_body_claim, bridge_o_body_peek_decision, o_body};
 
 const TERMINAL_DELIVERY_LOG_TARGET: &str = module_path!();
 
@@ -82,12 +82,6 @@ fn record_delivered_input(provider: &ProviderKind, channel: ChannelId, input: &I
             .as_deref()
             .filter(|nonce| !nonce.is_empty()),
     );
-}
-
-async fn delete_durable_placeholder(gw: &dyn TurnGateway, ch: ChannelId, msg: MessageId) {
-    if optional_durable_current_msg_id_from_detached(msg).is_some() {
-        let _ = gw.delete_message(ch, msg).await;
-    }
 }
 
 pub async fn run_terminal_outcome_delivery(
@@ -196,13 +190,11 @@ pub async fn run_terminal_outcome_delivery(
     // (file gone) or a newer turn (identity mismatch) no-ops instead of
     // resurrecting. When the holder FAILS (does not clear), the row is still
     // present + matching, so the bridge refreshes it and retry survives.
-    let mut bridge_skip_holder_owns_inflight = false;
     let (mut claude_tui_busy_requeue_pending, mut auto_retry) = (false, AutoRetry::default());
-    let mut busy_requeue_outcome = None;
+    let (mut busy_requeue_outcome, mut completion_footer_terminal_text) = (None, None);
     let (mut terminal_delivery_committed, mut terminal_body_visible) = (false, false);
-    let mut provider_failure = false;
-    let mut status_panel_terminal_committed = false;
-    let mut completion_footer_terminal_text: Option<String> = None;
+    let (mut bridge_skip_holder_owns_inflight, mut provider_failure) = (false, false);
+    let (mut status_panel_terminal_committed, mut legacy_body_retired) = (false, false);
     // #2161 (Codex round-2 H1): hoisted into the outer scope so the
     // bridge can run the TUI completion gate BEFORE dispatch completion
     // and reuse the same outcome for the visible status-panel emit
@@ -466,9 +458,8 @@ pub async fn run_terminal_outcome_delivery(
         );
         // O posts native answers; the bridge still shows its failure and empty-response notices.
         // These notices are chrome and send without an answer claim.
-        let o_notice = (provider_failure || terminal_empty_response_notice.is_some())
-            && direct
-            && o_body_cut == Ok(true);
+        let notice = provider_failure || terminal_empty_response_notice.is_some();
+        let o_notice = notice && direct && o_body_cut == Ok(true);
         if o_notice && provider_failure {
             delivery_response = full_response.clone();
         }
@@ -489,8 +480,10 @@ pub async fn run_terminal_outcome_delivery(
                 o_body_cut.is_err() && !body_held_for_child_writer;
         } else if delivery_response.trim().is_empty() {
             if empty_sink_commits_fully_consumed_response(&full_response, response_sent_offset) {
-                if o_body_cut == Ok(true) {
-                    delete_durable_placeholder(gateway.as_ref(), channel_id, current_msg_id).await;
+                if o_body_cut == Ok(true)
+                    && optional_durable_current_msg_id_from_detached(current_msg_id).is_some()
+                {
+                    let _ = gateway.delete_message(channel_id, current_msg_id).await;
                 }
                 (terminal_delivery_committed, terminal_body_visible) = (true, true);
             } else if empty_sink_preserves_retry(
@@ -544,7 +537,9 @@ pub async fn run_terminal_outcome_delivery(
                 banner.format_and_prefix(response_sent_offset == 0, &delivery_response)
             };
             if o_body_cut == Ok(true) && !o_notice {
-                delete_durable_placeholder(gateway.as_ref(), channel_id, current_msg_id).await;
+                if optional_durable_current_msg_id_from_detached(current_msg_id).is_some() {
+                    let _ = gateway.delete_message(channel_id, current_msg_id).await;
+                }
                 (terminal_delivery_committed, terminal_body_visible) = (true, true);
             } else if o_notice
                 && current_message_anchor::turn_mode_anchorless(channel_id, current_msg_id)
@@ -590,97 +585,89 @@ pub async fn run_terminal_outcome_delivery(
                 let mut pinned_handled = false;
                 #[cfg(unix)]
                 stream_loop::types::dispatch_pinned_terminal!(shared_owned gateway provider watcher_owner_channel_id inflight_state pinned_range_end admitted channel_id current_msg_id delivery_response bridge_start dispatch_id adk_session_key turn_id long full_response single_message_panel_footer_mode terminal_delivery_committed terminal_body_visible response_sent_offset completion_footer_terminal_text preserve_inflight_for_cleanup_retry bridge_skip_holder_owns_inflight pinned_handled terminal_outcome body_claim);
-                if !pinned_handled && long {
-                    use terminal_controller_cutover as tcc;
-                    let end = tmux_last_offset.unwrap_or(0);
-                    let generation = shared_owned.restart.current_generation;
-                    let notice =
-                        provider_failure || terminal_empty_response_notice.is_some() || answerless;
-                    if tcc::o_body::retire_confirmed_tui_long_body(
-                        channel_id,
-                        &inflight_state,
-                        notice,
+                legacy_body_retired = !pinned_handled
+                    && long
+                    && o_body::retire_long(channel_id, &inflight_state, notice || answerless);
+                if !pinned_handled && long && !legacy_body_retired {
+                    let bridge_end = tmux_last_offset.unwrap_or(0);
+                    if terminal_controller_cutover::bridge_long_chunks_cutover_decision(
+                        can_deliver_directly,
+                        &delivery_response,
+                        bridge_end > bridge_start,
+                        true,
                     ) {
-                        delete_durable_placeholder(gateway.as_ref(), channel_id, current_msg_id)
-                            .await;
-                    } else {
-                        let cutover = tcc::bridge_long_chunks_cutover_decision(
-                            can_deliver_directly,
-                            &delivery_response,
-                            end > bridge_start,
-                            true,
+                        let bridge_turn = super::super::turn_finalizer::TurnKey::new(
+                            watcher_owner_channel_id,
+                            inflight_state.user_msg_id,
+                            shared_owned.restart.current_generation,
                         );
-                        let lease_key = cutover.then(|| {
-                            bridge_delivery_lease_key_for_inflight(
-                                watcher_owner_channel_id,
-                                generation,
-                                &inflight_state,
-                            )
-                        });
-                        let lease_acquire = (!cutover).then(|| {
-                            bridge_delivery_lease_for_inflight(
-                                shared_owned.as_ref(),
-                                watcher_owner_channel_id,
-                                generation,
-                                &inflight_state,
-                                tmux_last_offset,
-                            )
-                        });
-                        let locals = tcc::BridgeLongChunksLocals {
-                            terminal_delivery_committed: &mut terminal_delivery_committed,
-                            terminal_body_visible: &mut terminal_body_visible,
-                            completion_footer_terminal_text: &mut completion_footer_terminal_text,
-                            preserve_inflight_for_cleanup_retry:
-                                &mut preserve_inflight_for_cleanup_retry,
-                            bridge_skip_holder_owns_inflight: &mut bridge_skip_holder_owns_inflight,
-                            response_sent_offset: &mut response_sent_offset,
-                            inflight_response_sent_offset: &mut inflight_state.response_sent_offset,
-                        };
-                        let scope = census_source.clone();
-                        let tmux = inflight_state.tmux_session_name.as_deref();
-                        if let Some(key) = lease_key {
-                            let turn = super::super::turn_finalizer::TurnKey::new(
-                                watcher_owner_channel_id,
-                                inflight_state.user_msg_id,
-                                generation,
-                            );
-                            let cell = shared_owned.delivery_lease(watcher_owner_channel_id);
-                            scope
-                                .scope(tcc::apply_bridge_long_chunks_controller(
+                        let bridge_lease_key = bridge_delivery_lease_key_for_inflight(
+                            watcher_owner_channel_id,
+                            shared_owned.restart.current_generation,
+                            &inflight_state,
+                        );
+                        let cell = shared_owned.delivery_lease(watcher_owner_channel_id);
+                        census_source
+                            .clone()
+                            .scope(
+                                terminal_controller_cutover::apply_bridge_long_chunks_controller(
                                     gateway.as_ref(),
                                     shared_owned.as_ref(),
                                     &provider,
                                     channel_id,
                                     watcher_owner_channel_id,
-                                    tmux,
+                                    inflight_state.tmux_session_name.as_deref(),
                                     &cell,
                                     &shared_owned.ui.placeholder_controller,
                                     current_msg_id,
                                     &delivery_response,
                                     &spoken_delivery_response,
                                     full_response.len(),
-                                    turn,
+                                    bridge_turn,
                                     bridge_start,
-                                    end,
+                                    bridge_end,
                                     single_message_panel_footer_mode,
                                     dispatch_id.as_deref(),
                                     adk_session_key.as_deref(),
                                     Some(turn_id.as_str()),
-                                    Some(key),
+                                    Some(bridge_lease_key.clone()),
                                     body_claim,
-                                    locals,
-                                ))
-                                .await;
-                        } else if let Some(lease) = lease_acquire {
-                            scope
-                                .scope(tcc::apply_bridge_long_chunks_legacy(
-                                    lease,
+                                    terminal_controller_cutover::BridgeLongChunksLocals {
+                                        terminal_delivery_committed:
+                                            &mut terminal_delivery_committed,
+                                        terminal_body_visible: &mut terminal_body_visible,
+                                        completion_footer_terminal_text:
+                                            &mut completion_footer_terminal_text,
+                                        preserve_inflight_for_cleanup_retry:
+                                            &mut preserve_inflight_for_cleanup_retry,
+                                        bridge_skip_holder_owns_inflight:
+                                            &mut bridge_skip_holder_owns_inflight,
+                                        response_sent_offset: &mut response_sent_offset,
+                                        inflight_response_sent_offset: &mut inflight_state
+                                            .response_sent_offset,
+                                    },
+                                ),
+                            )
+                            .await;
+                    } else {
+                        let lease_acquire = bridge_delivery_lease_for_inflight(
+                            shared_owned.as_ref(),
+                            watcher_owner_channel_id,
+                            shared_owned.restart.current_generation,
+                            &inflight_state,
+                            tmux_last_offset,
+                        );
+                        census_source
+                            .clone()
+                            .scope(
+                                terminal_controller_cutover::apply_bridge_long_chunks_legacy(
+                                    lease_acquire,
                                     gateway.as_ref(),
                                     shared_owned.as_ref(),
                                     &provider,
                                     channel_id,
                                     watcher_owner_channel_id,
-                                    tmux,
+                                    inflight_state.tmux_session_name.as_deref(),
                                     current_msg_id,
                                     &delivery_response,
                                     &spoken_delivery_response,
@@ -691,16 +678,28 @@ pub async fn run_terminal_outcome_delivery(
                                     Some(turn_id.as_str()),
                                     inflight_state.user_msg_id,
                                     body_claim,
-                                    locals,
-                                ))
-                                .await;
-                        }
+                                    terminal_controller_cutover::BridgeLongChunksLocals {
+                                        terminal_delivery_committed:
+                                            &mut terminal_delivery_committed,
+                                        terminal_body_visible: &mut terminal_body_visible,
+                                        completion_footer_terminal_text:
+                                            &mut completion_footer_terminal_text,
+                                        preserve_inflight_for_cleanup_retry:
+                                            &mut preserve_inflight_for_cleanup_retry,
+                                        bridge_skip_holder_owns_inflight:
+                                            &mut bridge_skip_holder_owns_inflight,
+                                        response_sent_offset: &mut response_sent_offset,
+                                        inflight_response_sent_offset: &mut inflight_state
+                                            .response_sent_offset,
+                                    },
+                                ),
+                            )
+                            .await;
                     }
                 } else if !pinned_handled {
                     // #3089 A5/#3998 S1-f2: route structurally eligible
                     // short-replace through the controller
                     // (`terminal_controller_cutover`).
-                    let bridge_start = inflight_state.turn_start_offset.unwrap_or(0);
                     let ordered_range = tmux_last_offset.is_some_and(|e| e > bridge_start);
                     let cutover_short_replace =
                         terminal_controller_cutover::bridge_short_replace_cutover_decision(
@@ -994,6 +993,7 @@ pub async fn run_terminal_outcome_delivery(
                 #[cfg(unix)]
                 bridge_tui_gate_outcome_early,
                 terminal_delivery_committed,
+                legacy_body_retired,
                 already_receipted,
                 terminal_body_visible,
                 preserve_inflight_for_cleanup_retry,
@@ -1066,6 +1066,7 @@ pub async fn run_terminal_outcome_delivery(
         body_held_for_child_writer,
         bridge_skip_holder_owns_inflight,
         terminal_delivery_committed,
+        legacy_body_retired,
         resume_failure_detected,
         auto_retry,
         terminal_empty_response_notice,

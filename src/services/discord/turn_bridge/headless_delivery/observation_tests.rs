@@ -829,19 +829,52 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
     use crate::services::tui_o::cutover::test_override::{force_boot, force_channels};
     let body = "x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 10);
     let cases = [
-        (Claude, Some(ClaudeTui), Some(128), None, true),
-        (Codex, Some(CodexTui), Some(128), None, true),
-        (Claude, Some(ClaudeTui), None, None, true),
-        (Codex, Some(CodexTui), None, None, true),
-        (Claude, Some(ClaudeTui), Some(128), Some(Deferred), true),
-        (Claude, Some(ClaudeTui), None, Some(Pending), true),
-        (Claude, Some(ClaudeTui), Some(128), Some(Released), true),
-        (Claude, Some(LegacyTmuxWrapper), Some(128), None, false),
-        (Antigravity, None, None, None, false),
+        (Claude, Some(ClaudeTui), Some(128), None, true, None),
+        (
+            Codex,
+            Some(CodexTui),
+            Some(128),
+            None,
+            true,
+            Some("disp-d08"),
+        ),
+        (Claude, Some(ClaudeTui), None, None, true, None),
+        (Codex, Some(CodexTui), None, None, true, None),
+        (
+            Claude,
+            Some(ClaudeTui),
+            Some(128),
+            Some(Deferred),
+            true,
+            None,
+        ),
+        (Claude, Some(ClaudeTui), None, Some(Pending), true, None),
+        (
+            Claude,
+            Some(ClaudeTui),
+            Some(128),
+            Some(Released),
+            true,
+            None,
+        ),
+        (
+            Claude,
+            Some(LegacyTmuxWrapper),
+            Some(128),
+            None,
+            false,
+            None,
+        ),
+        (Antigravity, None, None, None, false, None),
     ];
-    for (provider, kind, end, state_opt, blocked) in cases {
+    let snap =
+        r#"{"dispatch":{"id":"disp-d08","dispatch_type":"implementation","status":"dispatched"}}"#;
+    for (provider, kind, end, state_opt, blocked, disp) in cases {
         let replies = if blocked {
-            vec![obs::reply("204 No Content", &[], "")]
+            let n = 1 + usize::from(disp.is_some());
+            (0..n)
+                .map(|_| obs::reply("204 No Content", &[], ""))
+                .collect()
         } else {
             vec![
                 obs::message(9901),
@@ -850,8 +883,21 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
             ]
         };
         let mock = obs::Mock::start(replies).await;
+        let api_mock = if disp.is_some() {
+            let r = vec![
+                obs::reply("200 OK", &[], snap),
+                obs::reply("200 OK", &[], r#"{"ok":true}"#),
+            ];
+            Some(obs::Mock::start(r).await)
+        } else {
+            None
+        };
         let mut driver =
             TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0).with_body(body.clone());
+        if let Some(ref api) = api_mock {
+            let port: u16 = api.base.rsplit(':').next().unwrap().parse().unwrap();
+            crate::services::discord::internal_api::init(port, None);
+        }
         let ch = driver.inflight.channel_id;
         let (cand, _boot) = match state_opt {
             Some(st) => {
@@ -878,24 +924,46 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
         save_inflight_state(&driver.inflight).unwrap();
         driver.gateway =
             terminal_notice_test_gateway(Arc::new(obs::client(&mock)), Arc::clone(&driver.shared));
-        let (ctx, state) = driver.parts_for_long_delivery(provider.clone(), end);
+        let (ctx, state) = driver.parts_for_long_delivery(provider.clone(), end, disp);
         let out = run_terminal_outcome_delivery(ctx, state).await;
         let reqs = mock.requests();
         if blocked {
             let del = format!("/messages/{}", driver.inflight.current_msg_id);
+            let want = 1 + usize::from(disp.is_some());
             assert!(
-                reqs.len() == 1 && reqs[0].0.ends_with(&del) && reqs[0].1.is_empty(),
-                "{provider:?}/{kind:?}/{state_opt:?}: {reqs:?}"
+                reqs.len() == want
+                    && reqs.iter().all(|r| r.1.is_empty())
+                    && reqs.last().unwrap().0.ends_with(&del),
+                "{provider:?}: {reqs:?}"
             );
             assert_eq!(driver.shared.committed_relay_offset(ChannelId::new(ch)), 0);
-            assert!(!out.terminal_delivery_committed && !out.preserves_inflight());
+            assert!(
+                !out.terminal_delivery_committed
+                    && !out.preserves_inflight()
+                    && out.legacy_body_retired()
+            );
             assert_eq!(out.inflight_state.response_sent_offset, 0);
+            if let Some(api) = api_mock {
+                let ar = api.requests();
+                assert!(
+                    ar.len() == 2
+                        && ar[1].0.ends_with("/api/dispatches/disp-d08")
+                        && String::from_utf8_lossy(&ar[1].1).contains("\"completed\"")
+                );
+                assert!(
+                    out.status_panel_terminal_committed() && !out.bridge_should_emit_completion()
+                );
+            }
             if state_opt == Some(Pending) {
                 assert_eq!(cand.unwrap().peek(), Pending);
             }
         } else {
             assert_eq!(reqs.len(), 3, "{provider:?}/{kind:?}/{end:?}");
-            assert!(out.terminal_delivery_committed && !out.preserves_inflight());
+            assert!(
+                out.terminal_delivery_committed
+                    && !out.preserves_inflight()
+                    && !out.legacy_body_retired()
+            );
             if let Some(end) = end {
                 assert_eq!(
                     driver.shared.committed_relay_offset(ChannelId::new(ch)),

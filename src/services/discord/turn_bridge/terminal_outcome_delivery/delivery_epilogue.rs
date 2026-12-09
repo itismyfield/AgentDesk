@@ -114,6 +114,8 @@ pub(super) async fn handle_delivery_epilogue(
     #[cfg(unix)]
     let bridge_tui_gate_outcome_early = ctx.bridge_tui_gate_outcome_early;
     let terminal_delivery_committed = ctx.terminal_delivery_committed;
+    let legacy_body_retired = ctx.legacy_body_retired;
+    let delivery_settled = terminal_delivery_committed || legacy_body_retired;
     let terminal_body_visible = ctx.terminal_body_visible;
     let no_visible_result = ctx.terminal_delivery_committed && !terminal_body_visible
         && state.inflight_state.routine_presentation.quiet(&full_response);
@@ -134,7 +136,8 @@ pub(super) async fn handle_delivery_epilogue(
         || state.busy_requeue_outcome.is_some()
         || super::completion_proof::waiting(state.inflight_state).is_some();
     let input_confirmed = !waiting && super::completion_proof::input_confirmed(&provider, state.inflight_state, &full_response);
-    let projection_allowed = ctx.terminal_delivery_committed && (input_confirmed || (ctx.provider_failure && !waiting));
+    let projection_allowed =
+        delivery_settled && (input_confirmed || (ctx.provider_failure && !waiting));
 
     let mut response_sent_offset = *state.response_sent_offset;
     let inflight_state = &mut *state.inflight_state;
@@ -178,49 +181,45 @@ pub(super) async fn handle_delivery_epilogue(
                     response_sent_offset,
                 },
             );
-            for frozen_msg_id in terminal_full_replay_cleanup_msg_ids.drain(..).filter(|_| !ctx.already_receipted) {
-                // #5413/#3607: current_msg_id is the terminal answer and is
-                // already excluded here, so no terminal-anchor guard is
-                // needed — every drained id is a non-terminal streamed prefix.
-                if frozen_msg_id == current_msg_id {
-                    continue;
-                }
-                let (replay_outcome, replay_detail) = match gateway
-                    .delete_message(channel_id, frozen_msg_id)
-                    .await
-                {
+        }
+        if delivery_settled {
+            let placeholder = legacy_body_retired
+                .then(|| optional_durable_current_msg_id_from_detached(current_msg_id))
+                .flatten()
+                .map(MessageId::new);
+            let ids = terminal_full_replay_cleanup_msg_ids
+                .drain(..)
+                .filter(|&id| !ctx.already_receipted && id != current_msg_id)
+                .chain(placeholder);
+            for frozen_msg_id in ids {
+                let (replay_outcome, replay_detail) = match gateway.delete_message(channel_id, frozen_msg_id).await {
                     Ok(()) => {
                         tracing::info!(
                             target: "agentdesk::codex_rollout_handoff",
-                            provider = %provider.as_str(),
-                            channel_id = channel_id.get(),
-                            message_id = frozen_msg_id.get(),
-                            "turn_bridge removed streamed rollover prefix after full terminal replay"
+                            provider = %provider.as_str(), channel_id = channel_id.get(),
+                            message_id = frozen_msg_id.get(), legacy_body_retired,
+                            "turn_bridge removed non-terminal message after terminal settlement"
                         );
                         ("committed", None)
                     }
                     Err(error) => {
                         tracing::warn!(
                             target: "agentdesk::codex_rollout_handoff",
-                            provider = %provider.as_str(),
-                            channel_id = channel_id.get(),
-                            message_id = frozen_msg_id.get(),
-                            error = %error,
-                            "turn_bridge failed to remove streamed rollover prefix after full terminal replay"
+                            provider = %provider.as_str(), channel_id = channel_id.get(),
+                            message_id = frozen_msg_id.get(), legacy_body_retired, error = %error,
+                            "turn_bridge failed to remove non-terminal message after terminal settlement"
                         );
                         ("failed", Some(error))
                     }
                 };
+                let reason = match (legacy_body_retired, frozen_msg_id == current_msg_id) {
+                    (true, true) => "retired_tui_long_placeholder",
+                    (true, false) => "retired_tui_long_rollover_prefix",
+                    (false, _) => "full_terminal_replay_prefix",
+                };
                 crate::services::observability::emit_relay_delete(
-                    provider.as_str(),
-                    channel_id.get(),
-                    frozen_msg_id.get(),
-                    adk_session_key.as_deref(),
-                    Some(turn_id.as_str()),
-                    "full_terminal_replay_prefix",
-                    "delete_nonterminal",
-                    replay_outcome,
-                    replay_detail.as_deref(),
+                    provider.as_str(), channel_id.get(), frozen_msg_id.get(), adk_session_key.as_deref(),
+                    Some(turn_id.as_str()), reason, "delete_nonterminal", replay_outcome, replay_detail.as_deref(),
                 );
             }
         }
@@ -251,7 +250,7 @@ pub(super) async fn handle_delivery_epilogue(
                         &full_response,
                         tui_error_classification,
                     ));
-            let bridge_gate_outcome = if terminal_delivery_committed
+            let bridge_gate_outcome = if delivery_settled
                 && !preserve_inflight_for_cleanup_retry
                 && !skip_tui_quiescence
                 && projection_allowed
@@ -301,7 +300,7 @@ pub(super) async fn handle_delivery_epilogue(
         settle_terminal_dispatch(TerminalDispatchSettlement {
             shared: &shared_owned, dispatch_id: dispatch_id.as_deref(), adk_cwd: adk_cwd.as_deref(),
             full_response: &full_response, should_complete: should_complete_work_dispatch_after_delivery && !waiting,
-            should_fail: should_fail_dispatch_after_delivery && !waiting, committed: terminal_delivery_committed,
+            should_fail: should_fail_dispatch_after_delivery && !waiting, committed: delivery_settled,
             preserve: preserve_inflight_for_cleanup_retry, resume_failure: resume_failure_detected, recovery_retry,
         }).await;
 
@@ -322,7 +321,7 @@ pub(super) async fn handle_delivery_epilogue(
 
         if !ctx.already_receipted && can_deliver_directly
             && !waiting
-            && terminal_delivery_committed
+            && delivery_settled
             && !preserve_inflight_for_cleanup_retry
             && !delivery_response.trim().is_empty()
             && let Some(user_msg_id) = user_msg_id
@@ -331,18 +330,19 @@ pub(super) async fn handle_delivery_epilogue(
             if ctx.provider_failure {
                 *state.input_marked = tv_fail(&shared_owned, channel_id, user_msg_id, inflight_generation, "fail").await;
             } else if input_confirmed {
-                *state.input_marked = tv_done(&shared_owned, channel_id, user_msg_id, inflight_generation, "bridge_terminal_delivery").await;
+                let src = if legacy_body_retired { "bridge_tui_long_retired" } else { "bridge_terminal_delivery" };
+                *state.input_marked = tv_done(&shared_owned, channel_id, user_msg_id, inflight_generation, src).await;
             }
         }
 
         td_warn(
-            terminal_delivery_committed,
+            delivery_settled,
             preserve_inflight_for_cleanup_retry,
             channel_id,
         );
         status_panel_terminal_committed = status_panel_completion_ready_after_terminal_body(
-            terminal_delivery_committed,
-            terminal_body_visible || no_visible_result,
+            delivery_settled,
+            terminal_body_visible || no_visible_result || legacy_body_retired,
             preserve_inflight_for_cleanup_retry,
         ) && projection_allowed;
         if status_panel_terminal_committed {
@@ -356,7 +356,7 @@ pub(super) async fn handle_delivery_epilogue(
     }
 
     *state.response_sent_offset = response_sent_offset;
-    *state.bridge_should_emit_completion = bridge_should_emit_completion && projection_allowed && !ctx.already_receipted && !no_visible_result;
+    *state.bridge_should_emit_completion = bridge_should_emit_completion && projection_allowed && !ctx.already_receipted && !no_visible_result && !legacy_body_retired;
     *state.status_panel_terminal_committed = status_panel_terminal_committed;
 
     DeliveryEpilogueOutcome::Continue

@@ -30,7 +30,7 @@ pub(in crate::services::discord::turn_bridge) fn bridge_body_claim(
 }
 
 /// Retires confirmed Claude or Codex TUI long answers before W10c/W10d without stalling queue drain.
-pub(in crate::services::discord::turn_bridge) fn retire_confirmed_tui_long_body(
+pub(in crate::services::discord::turn_bridge) fn retire_long(
     channel_id: ChannelId,
     inflight: &InflightTurnState,
     notice_only: bool,

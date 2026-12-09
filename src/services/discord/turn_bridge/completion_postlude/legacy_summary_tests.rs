@@ -129,6 +129,7 @@ async fn bridge(
         tmux_handed_off: false,
         bridge_output_owner: None,
         terminal_delivery_committed: case.terminal,
+        legacy_body_retired: false,
         terminal_session_reset_required: false,
         transcript_events: Vec::new(),
         accumulated_input_tokens: 100,

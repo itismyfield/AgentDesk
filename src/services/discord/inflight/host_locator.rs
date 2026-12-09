@@ -145,37 +145,28 @@ impl InflightTurnState {
         &self,
         destination: u64,
     ) -> Option<RuntimeHandoffKind> {
-        if self.process_thread_scope(destination).is_some()
+        let excluded = self.process_thread_scope(destination).is_some()
             || self.channel_id != destination
-            || self.runtime_kind_unknown_on_disk
-        {
-            return None;
-        }
-        self.runtime_kind.or_else(|| {
-            claude_thread::restored_kind(
-                destination,
-                self.tmux_session_name.as_deref(),
-                self.session_id.as_deref(),
-            )
-        })
+            || self.runtime_kind_unknown_on_disk;
+        (!excluded).then(|| {
+            self.runtime_kind.or_else(|| {
+                let s = self.tmux_session_name.as_deref();
+                claude_thread::restored_kind(destination, s, self.session_id.as_deref())
+            })
+        })?
     }
 
     pub(in crate::services::discord) fn is_confirmed_claude_or_codex_tui(
         &self,
         destination: u64,
     ) -> bool {
+        use {ProviderKind as P, RuntimeHandoffKind as K};
         matches!(
             (
                 self.provider_kind(),
                 self.destination_runtime_kind(destination)
             ),
-            (
-                Some(ProviderKind::Claude),
-                Some(RuntimeHandoffKind::ClaudeTui)
-            ) | (
-                Some(ProviderKind::Codex),
-                Some(RuntimeHandoffKind::CodexTui)
-            )
+            (Some(P::Claude), Some(K::ClaudeTui)) | (Some(P::Codex), Some(K::CodexTui))
         )
     }
 

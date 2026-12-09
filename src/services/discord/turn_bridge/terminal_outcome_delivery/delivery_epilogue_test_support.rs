@@ -609,12 +609,17 @@ impl TerminalDeliveryDriver {
         &self,
         provider: ProviderKind,
         tmux_last_offset: Option<u64>,
+        dispatch_id: Option<&str>,
     ) -> (TerminalOutcomeDeliveryContext, TerminalOutcomeDeliveryState) {
         let (mut ctx, mut state) = self.parts();
         ctx.user_msg_id = None;
         ctx.tmux_last_offset = tmux_last_offset;
+        ctx.should_complete_work_dispatch_after_delivery = dispatch_id.is_some();
         state.provider = provider;
-        state.terminal_full_replay_cleanup_msg_ids.clear();
+        state.dispatch_id = dispatch_id.map(str::to_string);
+        if dispatch_id.is_none() {
+            state.terminal_full_replay_cleanup_msg_ids.clear();
+        }
         (ctx, state)
     }
 }
@@ -622,6 +627,15 @@ impl TerminalDeliveryDriver {
 impl TerminalOutcomeDeliveryOutput {
     pub fn preserves_inflight(&self) -> bool {
         self.preserve_inflight_for_cleanup_retry
+    }
+    pub fn legacy_body_retired(&self) -> bool {
+        self.legacy_body_retired
+    }
+    pub fn status_panel_terminal_committed(&self) -> bool {
+        self.status_panel_terminal_committed
+    }
+    pub fn bridge_should_emit_completion(&self) -> bool {
+        self.bridge_should_emit_completion
     }
 }
 

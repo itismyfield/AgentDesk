@@ -116,6 +116,7 @@ pub struct TerminalOutcomeDeliveryOutput {
     pub(in crate::services::discord::turn_bridge) body_held_for_child_writer: bool,
     pub(in crate::services::discord::turn_bridge) bridge_skip_holder_owns_inflight: bool,
     pub terminal_delivery_committed: bool,
+    pub(in crate::services::discord::turn_bridge) legacy_body_retired: bool,
     pub(in crate::services::discord::turn_bridge) resume_failure_detected: bool,
     pub(in crate::services::discord::turn_bridge) auto_retry: AutoRetry,
     pub(in crate::services::discord::turn_bridge) terminal_empty_response_notice: Option<String>,
@@ -295,6 +296,7 @@ pub(super) struct DeliveryEpilogueContext<'a> {
     pub(super) bridge_tui_gate_outcome_early:
         Option<super::super::super::tmux::TuiCompletionGateOutcome>,
     pub(super) terminal_delivery_committed: bool,
+    pub(super) legacy_body_retired: bool,
     pub(super) already_receipted: bool,
     pub(super) terminal_body_visible: bool,
     pub(super) preserve_inflight_for_cleanup_retry: bool,

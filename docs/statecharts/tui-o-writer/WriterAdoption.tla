@@ -847,11 +847,14 @@ SwitchStoresPreservedAndBootCompletes ==
     /\ (agy.boot = "starting") ~> (agy.boot = "running")
 
 \* D08 W10c/W10d under b-plan.md:9 cohort premise (existing O store or fresh activation) and
-\* Option 1-a (skip legacy W10c/W10d with preserve=false and no fake receipt; no WarmAdoptF).
+\* Option 1-a (retire legacy W10c/W10d with preserve=false, no fake receipt, and settled dispatch;
+\* no WarmAdoptF; FreshAdopt requires turn = "none" per activation.rs:351-380).
 D08CohortInit ==
     /\ Init /\ site = "home" /\ root /\ exec = "none"
     /\ sel \in {"default", "lateOff"}
     /\ (store = "init" \/ (store = "none" /\ bound = "fresh"))
+
+D08FreshAdopt == turn = "none" /\ FreshAdopt
 
 D08TerminalLong(retired) ==
     /\ Booted /\ turn = "running"
@@ -863,27 +866,28 @@ D08TerminalLong(retired) ==
             /\ waitMark' = FALSE /\ dispatchSettled' = TRUE
             /\ adopt' = IF adopt = "Pending" THEN "Released" ELSE adopt
        ELSE /\ rowCleared' = TRUE /\ turn' = "done" /\ waitMark' = FALSE
-            /\ UNCHANGED <<lp, adopt, dispatchSettled>>
+            /\ dispatchSettled' = TRUE /\ UNCHANGED <<lp, adopt>>
     /\ Fixed
     /\ UNCHANGED <<store, oStart, otherCustody, op, attempts, restarts, recovered,
                     rejected, commitWithOther, hturn, hp>>
 
 D08LongNext(retired) ==
-    /\ (Input \/ D08TerminalLong(retired) \/ FreshAdopt \/ EofHandoff \/ Reject
-        \/ OPost \/ OtherTurnEnds \/ HeadlessInput \/ HeadlessTerminal \/ Rest)
+    /\ (Input \/ D08TerminalLong(retired) \/ ReEval \/ RecoveryBody \/ WatcherDispatch
+        \/ D08FreshAdopt \/ EofHandoff \/ Reject \/ OPost \/ OtherTurnEnds \/ Restart
+        \/ HeadlessInput \/ HeadlessTerminal \/ Rest)
     /\ UNCHANGED <<lateVars, agy>>
 D08LongBeforeNext == D08LongNext(FALSE)
 D08LongAfterNext == D08LongNext(TRUE)
 D08LongFair(retired) ==
-    /\ WF_vars(D08TerminalLong(retired)) /\ WF_vars(FreshAdopt)
-    /\ WF_vars(OPost) /\ WF_vars(OtherTurnEnds) /\ WF_vars(HeadlessTerminal)
+    /\ WF_vars(D08TerminalLong(retired)) /\ WF_vars(ReEval) /\ WF_vars(RecoveryBody)
+    /\ WF_vars(D08FreshAdopt) /\ WF_vars(OPost) /\ WF_vars(OtherTurnEnds)
+    /\ WF_vars(HeadlessTerminal)
 D08LongBeforeSpec == D08CohortInit /\ [][D08LongBeforeNext]_<<vars, lateVars, agy>>
                      /\ D08LongFair(FALSE)
 D08LongAfterSpec == D08CohortInit /\ [][D08LongAfterNext]_<<vars, lateVars, agy>>
                     /\ D08LongFair(TRUE)
 
 D08NoQueueGuardStall == (turn = "done") => (rowCleared /\ ~waitMark)
-D08NoFakeReceipt == dispatchSettled => (lp >= 1 \/ adopt = "Committed")
 D08QueueUnblocked == [](turn = "running" => <>(turn = "done" /\ rowCleared /\ ~waitMark))
-D08CohortAnswered == [](turn = "running" => <>(op = 1 \/ rejected))
+D08DispatchSettled == [](turn = "running" => <>(dispatchSettled))
 ====
