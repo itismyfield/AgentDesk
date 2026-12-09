@@ -1,7 +1,4 @@
-use super::{
-    Command, LaunchEffort, append_claude_mcp_config_arg, apply_auto_compact_window_to_command,
-    configured_launch_auto_compact_window,
-};
+use super::{LaunchEffort, append_claude_mcp_config_arg};
 
 pub(super) fn args(
     dispatch_type: Option<&str>,
@@ -41,11 +38,6 @@ pub(super) fn args(
     }
     effort.append_args(&mut args);
     args
-}
-
-pub(super) fn apply_command_env(command: &mut Command, effort: LaunchEffort<'_>) {
-    effort.apply_command_env(command);
-    apply_auto_compact_window_to_command(command, configured_launch_auto_compact_window());
 }
 
 #[cfg(all(test, unix))]

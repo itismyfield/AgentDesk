@@ -13,7 +13,7 @@ fn script(path: &Path, body: &str) {
 #[test]
 fn claude_headless_launch_paths_apply_effort_precedence() {
     crate::config::snapshot_reader_support::isolated(|| {
-        let root = TestRuntimeRootGuard::with_isolated_config();
+        let root = TestRuntimeRootGuard::new();
         let path = root.path();
         let mut config = Config::default();
         config.providers.entry("claude".into()).or_default().runtime = Some("pipe".into());
@@ -58,6 +58,7 @@ esac
         );
         let set = |key, value| Guard::set_value_after_shared_test_env_lock(key, value);
         let _env = [
+            Guard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG"),
             Guard::prepend_path_after_shared_test_env_lock(path),
             set("AGENTDESK_CLAUDE_PATH", claude.as_os_str()),
             set("ADK_TEST_PROCESS_WRAPPER_EXE", wrapper.as_os_str()),

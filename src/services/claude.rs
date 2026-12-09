@@ -175,6 +175,11 @@ pub(crate) fn append_claude_mcp_config_arg(args: &mut Vec<String>, dispatch_type
     }
 }
 
+fn apply_headless_launch_env(command: &mut Command, effort: LaunchEffort<'_>) {
+    effort.apply_command_env(command);
+    apply_auto_compact_window_to_command(command, configured_launch_auto_compact_window());
+}
+
 fn build_tmux_launch_env_lines(
     exec_path: Option<&str>,
     report_channel_id: Option<u64>,
@@ -778,7 +783,7 @@ pub fn execute_command_streaming(
         report_channel_id,
     )?;
     crate::services::provider_auth_profile::apply_overlay_to_command(&mut command, &overlay)?;
-    headless_launch::apply_command_env(&mut command, launch_effort);
+    apply_headless_launch_env(&mut command, launch_effort);
 
     let mut child = command.spawn_reaping().map_err(|e| {
         debug_log(&format!(

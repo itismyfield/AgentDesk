@@ -124,7 +124,7 @@ pub(super) fn execute_streaming_local_process(
 
     let backend = ProcessBackend::new();
     let handle = backend.create_session_with_command_env(&config, |command| {
-        headless_launch::apply_command_env(command, launch_effort);
+        apply_headless_launch_env(command, launch_effort);
     })?;
 
     let handle = crate::services::session_backend::auth_profiles::record_launch(
