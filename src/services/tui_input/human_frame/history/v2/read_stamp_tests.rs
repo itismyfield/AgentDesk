@@ -193,7 +193,7 @@ fn a_stored_barrier_is_validated_on_every_call_beside_kept_registrations() {
     // neither registration is derived again for the same generation.
     assert_eq!(seen, [(Some(2), 2), (Some(2), 0), (None, 0), (Some(2), 0)]);
 
-    // A write to the barred settlement is a new generation, derived at once.
+    // A write to the barred settlement derives it at once; the other registration stays kept.
     let barrier = |view: &[native::EvidenceRegistration]| {
         let found = view.iter().find(|r| r.ticket == barred.ticket).unwrap();
         found.barrier.is_some()
@@ -216,7 +216,7 @@ fn a_stored_barrier_is_validated_on_every_call_beside_kept_registrations() {
         .history
         .native_classification_registrations()
         .unwrap();
-    assert_eq!(derived() - before, 2);
+    assert_eq!(derived() - before, 1);
     assert!(!barrier(&view), "a settled barrier is no longer offered");
 }
 
@@ -410,16 +410,19 @@ fn channel_views_derive_only_the_requested_channel_and_track_new_bytes() {
     assert_eq!(view.registrations.len(), 1);
     assert_eq!(view.registrations[0].ticket, second.ticket);
     assert_eq!(history.cached.lock().unwrap().derived, 1);
-    assert_eq!(
-        history.native_classification_revision().unwrap(),
-        view.revision
-    );
+    let channel_revision = |channel| {
+        history
+            .native_classification_revision_for_channel(channel)
+            .unwrap()
+    };
+    assert_eq!(channel_revision(second.ticket.channel_id), view.revision);
+    let first_before = channel_revision(first.ticket.channel_id);
     first
         .history
         .try_native_not_sent(NS, &first.ticket)
         .unwrap();
-    let changed = history.native_classification_revision().unwrap();
-    assert_ne!(changed, view.revision);
+    let changed = channel_revision(first.ticket.channel_id);
+    assert_ne!(changed, first_before);
     let first_channel = history
         .native_classification_for_channel(first.ticket.channel_id)
         .unwrap();

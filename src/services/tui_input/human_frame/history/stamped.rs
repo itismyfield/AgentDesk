@@ -1,11 +1,11 @@
 //! A history parse is reused without reading while the file keeps its identity, size and times,
-//! its last write is older than any clock tick, and no writer in this process has published since.
+//! its last write is older than any clock tick, and no writer in this process has published to it
+//! since.
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -13,7 +13,14 @@ use std::time::{Duration, SystemTime};
 /// clock cannot give a rewritten file the same times.
 const SETTLED: Duration = Duration::from_secs(2);
 const KEPT_LIMIT: usize = 32;
-static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// In-process publications per history path; a write to one path leaves the others' answers kept.
+static GENERATIONS: LazyLock<Mutex<HashMap<PathBuf, u64>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn generation(path: &Path) -> u64 {
+    let generations = GENERATIONS.lock().unwrap_or_else(PoisonError::into_inner);
+    generations.get(path).copied().unwrap_or(0)
+}
 
 struct Kept {
     stamp: Fingerprint,
@@ -41,7 +48,7 @@ pub(crate) struct Token {
 /// The file's current state, or `None` while it is missing, freshly written or carries no
 /// identity and change time to tell a same-length rewrite apart.
 pub(super) fn token(path: &Path) -> Option<Token> {
-    let generation = GENERATION.load(Ordering::SeqCst);
+    let generation = generation(path);
     let now = SystemTime::now();
     let stamp = Fingerprint::of(&std::fs::metadata(path).ok()?).ok()?;
     settled(&stamp, now).then(|| Token {
@@ -61,9 +68,10 @@ fn settled(stamp: &Fingerprint, now: SystemTime) -> bool {
             .is_some_and(|at| at <= now)
 }
 
-/// Called after every in-process history write, published or not.
-pub(super) fn published() {
-    GENERATION.fetch_add(1, Ordering::SeqCst);
+/// Called after every in-process write to `path`, published or not.
+pub(super) fn published(path: &Path) {
+    let mut generations = GENERATIONS.lock().unwrap_or_else(PoisonError::into_inner);
+    *generations.entry(path.to_path_buf()).or_default() += 1;
 }
 
 /// `build`'s value for the file's current bytes; open and read failures stay io errors.
@@ -71,7 +79,7 @@ pub(super) fn read<T: Any + Send + Sync>(
     path: &Path,
     build: impl FnOnce(&[u8]) -> Result<T, String>,
 ) -> std::io::Result<Result<Arc<T>, String>> {
-    let generation = GENERATION.load(Ordering::SeqCst);
+    let generation = generation(path);
     let now = SystemTime::now();
     let mut file = std::fs::File::open(path)?;
     let stamp = Fingerprint::of(&file.metadata()?)?;

@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(unix)]
 pub mod carried;
+#[cfg(unix)]
+mod channel_views;
 mod collision;
 pub(super) mod keyless;
 mod migration;
@@ -17,6 +19,15 @@ pub mod native_support;
 #[cfg(all(test, unix))]
 pub(crate) mod native_tests;
 mod read_stamp;
+mod retention;
+
+/// A 64-bit content digest; equal digests stand for equal bytes.
+fn digest(bytes: &[u8]) -> u64 {
+    let hash = blake3::hash(bytes);
+    let mut head = [0; 8];
+    head.copy_from_slice(&hash.as_bytes()[..8]);
+    u64::from_le_bytes(head)
+}
 
 pub use crate::domain::human_input::native_source::Source;
 
@@ -89,10 +100,25 @@ struct Passive {
     registration: Option<Registration>,
     entry: Option<Entry>,
     state: String,
+    /// When a path-less entry was first seen retired, in seconds since the epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retired_at: Option<u64>,
+    /// The entry's JSON and its digest, dropped whenever the entry changes.
     #[serde(skip)]
-    encoded: Option<String>,
+    encoded: Option<(String, u64)>,
 }
 impl Passive {
+    /// The entry's JSON and digest, encoding it only after a change.
+    fn encoding(&mut self) -> Result<&(String, u64), String> {
+        if self.encoded.is_none() {
+            let raw = serde_json::to_string(&*self).map_err(|e| e.to_string())?;
+            let digest = digest(raw.as_bytes());
+            self.encoded = Some((raw, digest));
+        }
+        self.encoded
+            .as_ref()
+            .ok_or_else(|| "missing passive encoding".into())
+    }
     /// Settled or abandoned queue evidence keeps every key and matched field; only display text no
     /// reader of it reads is emptied. Migrated V1 and retained entries keep everything.
     fn compact(&mut self) {
@@ -140,18 +166,11 @@ impl Snapshot {
             serde_json::to_string(&self.planned).map_err(|e| e.to_string())?
         );
         for (index, passive) in self.passive.iter_mut().enumerate() {
-            if passive.encoded.is_none() {
-                passive.encoded = Some(serde_json::to_string(&passive).map_err(|e| e.to_string())?);
-            }
+            let (encoded, _) = passive.encoding()?;
             if index > 0 {
                 raw.push(',');
             }
-            raw.push_str(
-                passive
-                    .encoded
-                    .as_deref()
-                    .ok_or("missing passive encoding")?,
-            );
+            raw.push_str(encoded);
         }
         raw.push_str("]}");
         Ok(raw)
@@ -207,6 +226,11 @@ pub struct Registry {
     /// (old, candidate) of a publication whose durability is unconfirmed.
     pending: Arc<Mutex<PendingPublication>>,
     encode_fault: Arc<std::sync::atomic::AtomicBool>,
+    /// The file stamp whose directory entry this process last confirmed durable.
+    #[cfg(unix)]
+    confirmed: Arc<Mutex<Option<crate::services::tui_o::shadow::capture::Fingerprint>>>,
+    /// When a blocking transaction last pruned retired evidence.
+    pruned: Arc<Mutex<Option<std::time::Instant>>>,
     /// Active slot limit for this handle; only tests lower it below `CAPACITY`.
     capacity: usize,
 }
@@ -217,6 +241,9 @@ impl Registry {
             cached: Arc::default(),
             pending: Arc::new(Mutex::new(None)),
             encode_fault: Arc::default(),
+            #[cfg(unix)]
+            confirmed: Arc::default(),
+            pruned: Arc::default(),
             capacity: CAPACITY,
         }
     }
@@ -286,6 +313,7 @@ impl Registry {
         check(cached.state().ok_or("history cache unavailable")?)?;
         let state = cached.state_mut().ok_or("history cache unavailable")?;
         let encoded = apply(Ledger::V2(state)).and_then(|result| {
+            self.prune_due(state);
             if self.encode_fault.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("history encoding failed".to_string());
             }
@@ -302,10 +330,12 @@ impl Registry {
             return Ok(result);
         }
         let published = critical_publish_status(&self.path, &candidate, context());
-        super::stamped::published();
+        super::stamped::published(&self.path);
         match published {
             Ok(FlushStatus::Flushed) => {
                 cached.published(candidate)?;
+                #[cfg(unix)]
+                self.note_confirmed();
                 Ok(result)
             }
             // The V1 writer it replaces confirms a rename alone on Windows (no directory fsync).
@@ -492,6 +522,7 @@ impl Registry {
                         entry: Some(bound.entry),
                         state: status.into(),
                         encoded: None,
+                        retired_at: None,
                     };
                     passive.compact();
                     state.passive.push(passive);
@@ -508,6 +539,7 @@ impl Registry {
                         entry: None,
                         state: status.into(),
                         encoded: None,
+                        retired_at: None,
                     };
                     passive.compact();
                     state.passive.push(passive);

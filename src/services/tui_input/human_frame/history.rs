@@ -178,7 +178,7 @@ fn update_v1<T>(
     let result = apply(&mut store)?;
     let raw = serde_json::to_string(&store).map_err(|error| error.to_string())?;
     let written = crate::services::discord::runtime_store::atomic_write(path, &raw);
-    stamped::published();
+    stamped::published(path);
     written?;
     crate::domain::file_sync::fsync_parent_dir(path).map_err(|error| error.to_string())?;
     Ok(result)

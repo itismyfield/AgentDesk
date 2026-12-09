@@ -269,7 +269,7 @@ pub(super) fn boot_records_in(raw: &str, provider: &str) -> Result<Vec<Value>, S
 }
 
 #[cfg(unix)]
-use super::read_stamp::evidence_registrations;
+use super::channel_views::evidence_registrations;
 
 #[cfg(unix)]
 pub struct ChannelClassification {
@@ -453,6 +453,7 @@ impl Registry {
                             entry: recovered_entry(),
                             state: "retained".into(),
                             encoded: None,
+                            retired_at: None,
                         });
                     }
                 } else if let Some(passive) = snapshot.passive.iter_mut().find(|p| {
@@ -478,6 +479,7 @@ impl Registry {
                         }
                         .into(),
                         encoded: None,
+                        retired_at: None,
                     });
                 }
                 adopted.push(RestoredRecord {
@@ -524,6 +526,12 @@ impl Registry {
         self.inspect_cache(|cache| cache.revision())
     }
 
+    /// The revision `native_classification_for_channel` reports for `channel`.
+    #[cfg(unix)]
+    pub fn native_classification_revision_for_channel(&self, channel: u64) -> Result<u64, String> {
+        self.inspect_cache(|cache| cache.channel_revision(channel))
+    }
+
     #[cfg(unix)]
     pub fn native_classification_for_channel(
         &self,
@@ -531,7 +539,7 @@ impl Registry {
     ) -> Result<ChannelClassification, String> {
         self.inspect_cache(|cache| {
             Ok(ChannelClassification {
-                revision: cache.revision()?,
+                revision: cache.channel_revision(channel)?,
                 has_open_barrier: cache.has_open_barrier(channel)?,
                 registrations: cache.evidence(true, Some(channel))?,
             })

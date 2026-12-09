@@ -398,6 +398,7 @@ impl Registry {
             match durable_publish::critical_publish_status(&self.path, &candidate, context) {
                 Ok(FlushStatus::Flushed) => {
                     cached.published(candidate)?;
+                    self.note_confirmed();
                     Ok(result)
                 }
                 status => {
@@ -431,12 +432,31 @@ impl Registry {
         apply(&mut cached, &mut pending)
     }
 
+    /// A file still carrying the stamp this process confirmed durable needs no directory flush:
+    /// another process's rename would have given it another inode or change time.
     fn confirm_native_durability(&self) -> Result<(), String> {
+        let stamp = self.stamp();
+        let confirmed = self.confirmed.lock().unwrap_or_else(|e| e.into_inner());
+        if stamp.is_some() && *confirmed == stamp {
+            return Ok(());
+        }
+        drop(confirmed);
         let context = AtomicWriteContext::new("injected_frames_v2");
         if durable_publish::retry_published_status(&self.path, context) != FlushStatus::Flushed {
             return Err(CONTROL_UNCONFIRMED.into());
         }
+        *self.confirmed.lock().unwrap_or_else(|e| e.into_inner()) = stamp;
         Ok(())
+    }
+
+    /// Records the stamp of a publication confirmed durable under the history lock.
+    pub(in crate::services::tui_input::human_frame::history::v2) fn note_confirmed(&self) {
+        *self.confirmed.lock().unwrap_or_else(|e| e.into_inner()) = self.stamp();
+    }
+
+    fn stamp(&self) -> Option<crate::services::tui_o::shadow::capture::Fingerprint> {
+        let meta = std::fs::metadata(&self.path).ok()?;
+        crate::services::tui_o::shadow::capture::Fingerprint::of(&meta).ok()
     }
 }
 
