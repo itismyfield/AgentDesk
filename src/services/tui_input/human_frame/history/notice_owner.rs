@@ -495,9 +495,11 @@ fn candidates(
     value["passive"]
         .as_array()
         .ok_or("history passive missing")?;
-    let mut decoded = parsed.bound_entries().iter();
-    for (raw, registration) in compat::bound_rows(value) {
-        if raw.is_null() {
+    if value.get("planned").is_some_and(|rows| !rows.is_array()) {
+        return Err("history planned invalid".into());
+    }
+    for (decoded, registration) in parsed.notice_rows(&origin.logical_session) {
+        let Some(decoded) = decoded else {
             match relevant(registration, origin, channel, executions, observations) {
                 Relevance::Related => {
                     blocked.push((frame_hash(registration)?, "unbound_pre_source"))
@@ -508,9 +510,9 @@ fn candidates(
                 Relevance::Unrelated => {}
             }
             continue;
-        }
-        let decoded = decoded.next().ok_or("history entries changed")?;
-        let entry = decoded.as_ref().map_err(Clone::clone)?;
+        };
+        let decoded = decoded?;
+        let entry = decoded.as_ref();
         if entry.provider != "claude" || entry.session != origin.logical_session {
             continue;
         }
@@ -543,20 +545,6 @@ fn candidates(
             entries.push(entry);
         } else {
             blocked.push((entry.class_hash.clone(), "registration_source_mismatch"));
-        }
-    }
-    let planned = match value.get("planned") {
-        None => &[][..],
-        Some(serde_json::Value::Array(values)) => values.as_slice(),
-        _ => return Err("history planned invalid".into()),
-    };
-    for registration in planned {
-        match relevant(registration, origin, channel, executions, observations) {
-            Relevance::Related => blocked.push((frame_hash(registration)?, "unbound_pre_source")),
-            Relevance::Uncertain => {
-                blocked.push((frame_hash(registration)?, "execution_context_unavailable"))
-            }
-            Relevance::Unrelated => {}
         }
     }
     Ok((entries, blocked))
