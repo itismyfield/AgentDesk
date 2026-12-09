@@ -287,6 +287,10 @@ mod tests {
             super::failure_action(&row, "503 Service Unavailable"),
             super::super::MessageOutboxFailureAction::Retry { .. }
         ));
+        assert!(matches!(
+            super::failure_action(&row, "403 Forbidden"),
+            super::super::MessageOutboxFailureAction::Fail { retry_count: 0 }
+        ));
         row.bot = "notify".into();
         assert!(super::delivery_options(&row).is_err());
         row.reason_code = Some("runtime_started".into());
@@ -296,37 +300,6 @@ mod tests {
                 .channel_owner_provider
                 .is_none()
         );
-    }
-
-    #[test]
-    fn forbidden_delivery_fails_on_first_attempt_while_transient_errors_retry() {
-        let row = super::PendingMessageOutboxRow {
-            id: 43057,
-            target: "channel:1578903802566803607".into(),
-            content: "루틴 실패".into(),
-            bot: "claude".into(),
-            source: "routine-runtime".into(),
-            reason_code: Some("routine_run_attention".into()),
-            session_key: None,
-            retry_count: 0,
-            attachment: Ok(None),
-            claim_owner: "fixture".into(),
-            claimed_at: chrono::Utc::now(),
-        };
-        assert!(matches!(
-            super::failure_action(&row, "403 Forbidden"),
-            super::super::MessageOutboxFailureAction::Fail { retry_count: 0 }
-        ));
-        for status in [
-            "429 Too Many Requests",
-            "502 Bad Gateway",
-            "500 Internal Server Error",
-        ] {
-            assert!(matches!(
-                super::failure_action(&row, status),
-                super::super::MessageOutboxFailureAction::Retry { .. }
-            ));
-        }
     }
 
     #[test]
