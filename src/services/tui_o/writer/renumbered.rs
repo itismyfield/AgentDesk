@@ -333,8 +333,9 @@ impl Names {
         (raw, named): &Logged,
         checkpoint: Option<u64>,
     ) -> Result<Option<u64>, WriterAlarm> {
-        if checkpoint.is_some() {
-            return Ok(checkpoint);
+        let floor = store.init().binding_floor(checkpoint);
+        if floor.is_some() {
+            return Ok(floor);
         }
         // An init with no source binds every source later, so the whole log is still ahead.
         if store.init().sources.is_empty() {

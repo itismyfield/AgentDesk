@@ -3,11 +3,18 @@
 
 mod actor;
 mod child;
+// Agy-specific ACP rules ported from T3 Code; the resident adapter consumes them.
+pub mod edit_location;
+mod model;
 pub mod plan;
+pub mod protocol;
 #[cfg(unix)]
 pub mod relay;
 mod rpc;
+pub mod session_files;
+pub mod support;
 mod turn;
+pub mod turn_outcome;
 mod wire;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -93,6 +100,7 @@ pub fn run_turn(turn: AcpTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), 
         turn: NEXT_TURN.fetch_add(1, Ordering::Relaxed),
         launch,
         text: request.prompt.clone(),
+        model: request.model,
         system: request
             .system_prompt
             .clone()
@@ -161,4 +169,179 @@ pub fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Laun
             &request.auth_overlay,
         ),
     })
+}
+
+#[cfg(all(any(test, feature = "test-support"), unix))]
+mod fake_agent {
+    use super::*;
+    use crate::services::provider::CancelToken;
+    use std::path::Path;
+    use std::sync::{Arc, mpsc::channel};
+    use std::time::Duration;
+
+    /// Scripted ACP agent: answers the handshake, then behaves per mode.
+    const AGENT: &str = r#"mode=$1; log=$2; echo $$ > "$log.pid"; held=; sid=sess-1
+[ "$mode" = uuid ] && sid=7c9e6679-7425-40de-944b-e07fc1f90ae7
+model_options() { printf '[{"id":"model","name":"Model","type":"select","currentValue":"%s","options":[{"group":"gemini","name":"Gemini","options":[{"value":"gemini-3.8-flash","name":"Flash"},{"value":"gemini-3.8-flash-lite","name":"Flash Lite"},{"value":"gemini-3.8-pro","name":"Pro"}]}]}]' "$1"; }
+send() { printf '%s\n' "$1"; }
+chunk() { send "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$sid\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}}}"; }
+stop() { send "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":{\"stopReason\":\"$2\"}}"; }
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$log"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+  *'"method":"initialize"'*) [ "$mode" = auth ] && { send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"see https://login\"}}"; continue; }
+    v=1; [ "$mode" = v2 ] && v=2; cap='{}'
+    [ "$mode" = append ] && cap='{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}'
+    send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":$v,\"agentCapabilities\":$cap}}" ;;
+  *'"method":"session/new"'*) options=
+    case "$mode" in
+    model_missing) options=",\"configOptions\":$(model_options gemini-3.8-flash)" ;;
+    model*) options=",\"configOptions\":$(model_options default)" ;;
+    esac
+    send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"$sid\"$options}}" ;;
+  *'"method":"session/set_config_option"'*) held=$id
+    case "$mode" in
+    model_keep) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"configOptions\":$(model_options default)}}"; continue ;;
+    model_lite) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"configOptions\":$(model_options gemini-3.8-flash)}}"; continue ;;
+    esac
+    # The first write of these modes gets a broken reply; later writes are answered normally.
+    if [ ! -f "$log.broken" ]; then case "$mode" in
+      model_empty) : > "$log.broken"; send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"configOptions\":[]}}"; continue ;;
+      model_missing) : > "$log.broken"; send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}"; continue ;;
+    esac; fi
+    send '{"jsonrpc":"2.0","id":"model-barrier","method":"session/request_permission","params":{"sessionId":"sess-1","options":[]}}' ;;
+  *'"id":"model-barrier"'*) : > "$log.ready"
+    (
+      while [ ! -f "$log.approve" ] && [ -f "$log.ready" ]; do sleep 0.02; done
+      [ -f "$log.approve" ] || exit
+      printf 'model-approved\n' >> "$log"
+      send "{\"jsonrpc\":\"2.0\",\"id\":$held,\"result\":{\"configOptions\":$(model_options gemini-3.8-flash)}}"
+    ) & ;;
+  *'"method":"session/prompt"'*) case "$mode" in
+    eof) exit 0 ;;
+    hang|cancel) held=$id ;;
+    deaf) exec sleep 1000 ;;
+    group|gcancel) sleep 1000 & echo $! > "$log.grandchild"; held=$id ;;
+    perm) held=$id; send '{"jsonrpc":"2.0","id":"p","method":"session/request_permission","params":{"options":[{"optionId":"always","kind":"allow_always"},{"optionId":"once","kind":"allow_once"}]}}' ;;
+    empty) stop $id end_turn ;;
+    refusal) chunk hello; stop $id refusal ;;
+    long) i=0; while [ $i -lt 30 ]; do chunk "line $i of a long answer\\n"; i=$((i+1)); done; stop $id end_turn ;;
+    *) chunk hello; stop $id end_turn ;;
+    esac ;;
+  *'"outcome"'*) chunk hello; stop $held end_turn ;;
+  *'"method":"session/cancel"'*) case "$mode" in cancel|gcancel) stop $held cancelled ;; esac ;;
+  esac
+done
+"#;
+
+    pub fn fake_launch(dir: &Path, mode: &str) -> Launch {
+        let script = dir.join("agent.sh");
+        std::fs::write(&script, AGENT).unwrap();
+        let log = dir.join(format!("{mode}.log"));
+        Launch {
+            program: "/bin/sh".into(),
+            resolution: None,
+            args: vec![
+                script.display().to_string(),
+                mode.into(),
+                log.display().to_string(),
+            ],
+            cwd: dir.into(),
+            env: Vec::new(),
+            unset_env: Vec::new(),
+        }
+    }
+
+    /// A turn on `destination`'s production actor, run as `run_turn` runs it, cancelled by `cancel`.
+    pub fn acp_turn(
+        destination: u64,
+        dir: &Path,
+        mode: &str,
+        cancel: Arc<CancelToken>,
+    ) -> std::thread::JoinHandle<(Result<(), String>, Vec<String>)> {
+        acp_turn_with_model(destination, dir, mode, Some(cancel), None)
+    }
+
+    pub(super) fn acp_turn_with_model(
+        destination: u64,
+        dir: &Path,
+        mode: &str,
+        cancel: Option<Arc<CancelToken>>,
+        model: Option<&str>,
+    ) -> std::thread::JoinHandle<(Result<(), String>, Vec<String>)> {
+        acp_turn_map(destination, dir, mode, cancel, model, |message| {
+            format!("{message:?}")
+        })
+    }
+
+    fn acp_turn_map<T: Send + 'static>(
+        destination: u64,
+        dir: &Path,
+        mode: &str,
+        cancel: Option<Arc<CancelToken>>,
+        model: Option<&str>,
+        map_message: fn(StreamMessage) -> T,
+    ) -> std::thread::JoinHandle<(Result<(), String>, Vec<T>)> {
+        use crate::services::provider_auth_profile::ProviderAuthOverlay;
+        let request = ProviderTurnRequest {
+            provider: crate::services::provider::ProviderKind::Antigravity,
+            prompt: "hi".into(),
+            system_prompt: None,
+            tool_policy: Default::default(),
+            model: model.map(str::to_owned),
+            working_directory: dir.into(),
+            session: None,
+            timeout: Duration::ZERO,
+            cancel,
+            auth_overlay: ProviderAuthOverlay::default_for(
+                crate::services::provider::ProviderKind::Antigravity,
+            ),
+        };
+        let launch = Some(fake_launch(dir, mode));
+        std::thread::spawn(move || {
+            let (sender, rx) = channel();
+            let turn = AcpTurn {
+                destination,
+                request,
+                shared_session: None,
+                launch,
+                spool: None,
+            };
+            let result = run_turn(turn, sender);
+            (result, rx.try_iter().map(map_message).collect())
+        })
+    }
+
+    pub fn assert_refusal_account_quota_outcome() {
+        use crate::services::agent_recovery::detector::has_account_quota_marker;
+        use crate::test_support::wait::{WAIT_CAP, join_within};
+
+        let dir = tempfile::tempdir().unwrap();
+        let destination = rand::random();
+        let turn = acp_turn_map(
+            destination,
+            dir.path(),
+            "refusal",
+            None,
+            None,
+            std::convert::identity,
+        );
+        let (result, messages) = join_within(turn, WAIT_CAP);
+        actor_for(destination).send(actor::Event::Shutdown);
+
+        assert_eq!(result, Ok(()));
+        let [
+            StreamMessage::Text { content },
+            StreamMessage::Error { message, .. },
+        ] = messages.as_slice()
+        else {
+            panic!("expected text and one error, got {messages:?}");
+        };
+        assert_eq!(content, "hello");
+        assert!(
+            has_account_quota_marker(&message.to_lowercase()),
+            "{message}"
+        );
+    }
 }

@@ -18,6 +18,7 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
     let current_bot_user_id = context.current_bot_user_id;
     let SweepState {
         consumed_retry_states_this_cycle,
+        unowned_channels,
         incomplete_recent_channels,
         ttl_retired_channels,
         open_barriers,
@@ -41,7 +42,8 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
     for candidate in candidates.values() {
         let channel_id = candidate.channel_id;
 
-        if incomplete_recent_channels.contains(&channel_id)
+        if unowned_channels.contains(&channel_id)
+            || incomplete_recent_channels.contains(&channel_id)
             || ttl_retired_channels.contains(&channel_id)
         {
             continue;
@@ -49,7 +51,12 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
 
         {
             let settings = shared.settings.read().await;
-            if !o_threads::candidate_allowed(&settings, provider, candidate) {
+            if !o_threads::candidate_allowed(
+                &settings,
+                provider,
+                candidate,
+                &context.foreign_channels,
+            ) {
                 continue;
             }
         }
@@ -59,14 +66,23 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
         }
         paced_scan_phase2 = true;
 
-        match api.resolve_runtime_channel_binding_status(channel_id).await {
-            RuntimeChannelBindingStatus::Owned => {}
-            RuntimeChannelBindingStatus::Unowned | RuntimeChannelBindingStatus::Unknown => continue,
-        }
-
         let Some(mut channel_scan) = try_channel_scan(shared, channel_id, None) else {
             continue;
         };
+        match api
+            .resolve_runtime_channel_binding_status(provider, channel_id)
+            .await
+        {
+            RuntimeChannelBindingStatus::Owned => {}
+            RuntimeChannelBindingStatus::Unowned => {
+                retire_unowned_candidate(shared, provider, candidate, channel_scan);
+                consumed_retry_states_this_cycle.remove(&channel_id);
+                open_barriers.remove(&channel_id);
+                continue;
+            }
+            RuntimeChannelBindingStatus::Unknown => continue,
+        }
+
         // Fetch last 20 messages (newest first — default Discord order)
         let recent = match api
             .fetch_messages(channel_id, CatchUpFetchRequest::new(20))

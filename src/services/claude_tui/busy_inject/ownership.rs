@@ -71,6 +71,11 @@ pub fn composer_owner_in_session(session: &str, capture: &str) -> ComposerOwner 
     composer_owner_for(capture, Some(session))
 }
 
+/// No composer box is on the screen at all; a box whose text reads ambiguous is not this.
+pub fn composer_unreadable(capture: &str) -> bool {
+    screen::typed(capture).is_none()
+}
+
 fn composer_owner_for(capture: &str, session: Option<&str>) -> ComposerOwner {
     let screen = screen::read(capture);
     // The transient hint only proves a live paste; keep the older empty-composer fallback.

@@ -310,6 +310,14 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertEqual(eval_expression(mode, {**context, "vars.ADK_CI_WORKER_MODE": "wsl"}), "hosted")
         self.assertEqual(eval_expression(mode, {**trusted, "vars.ADK_CI_WORKER_MODE": ""}), "mixed")
 
+    def test_pr_nextest_plan_upload_does_not_recompress_archive(self) -> None:
+        steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["rust_build"]["steps"]
+        upload = next(step for step in steps if step.get("name") == "Upload nextest plan")
+        self.assertEqual(upload["uses"], "actions/upload-artifact@v4")
+        self.assertEqual(upload["with"]["name"], "nextest-plan")
+        self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/nextest")
+        self.assertEqual(upload["with"].get("compression-level"), 0)
+
     def test_pr_nextest_connection_matches_the_runner_postgres_port(self) -> None:
         action = yaml.safe_load((REPO_ROOT / PR_NEXTEST_SETUP).read_text(encoding="utf-8"))
         setup = next(step["run"] for step in action["runs"]["steps"]
@@ -1638,10 +1646,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "step after protected pair": workflow.replace(
                 scripts,
                 scripts.replace(
-                    "      - name: Hotfile LOC ratchet (always, #3565)\n",
+                    "      - name: Contract symbol-ref sync gate (always, #4268)\n",
                     "      - name: Harmless post-protection setup\n"
                     "        run: true\n\n"
-                    "      - name: Hotfile LOC ratchet (always, #3565)\n",
+                    "      - name: Contract symbol-ref sync gate (always, #4268)\n",
                     1,
                 ),
                 1,
@@ -1762,7 +1770,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "        run: |\n"
             "          python3 scripts/check_writer_gate_ci_wiring.py\n"
             "          python3 -m unittest tests.test_writer_gate_ci_wiring\n"
-            "          scripts/check-ci-runner-hardening.sh\n"
         )
         self.assertEqual(workflow.count(step), 1)
 
@@ -2359,7 +2366,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (scripts, writer, None, "", "must retain exactly one writer gate aggregate wiring step"),
             (scripts, writer, "        shell: bash\n", "        shell: bash\n        if: false\n", "writer gate aggregate wiring step must not define if"),
             (scripts, writer, "        shell: bash\n", "        shell: bash\n        continue-on-error: true\n", "writer gate aggregate wiring step must not continue on error"),
-            (scripts, writer, "          scripts/check-ci-runner-hardening.sh\n", "", "writer gate aggregate wiring step must retain the exact external protection command list"),
+            (scripts, writer, "          python3 -m unittest tests.test_writer_gate_ci_wiring\n", "", "writer gate aggregate wiring step must retain the exact external protection command list"),
             (scripts, writer, "      - name: Protect", "      - run: true\n      - name: Protect", "Script checks protected step inventory changed"),
             (scripts, aggregate, "        shell: bash\n", "        shell: sh\n", "Script checks aggregate effective execution changed"),
             (scripts, cap, "        shell: bash\n", "        shell: bash\n        if: false\n", "production PR cap must retain its unconditional exact post-aggregate execution"),
@@ -2940,6 +2947,7 @@ class StatechartsMatrixWorkflowTests(unittest.TestCase):
         strategy = self.tlc["strategy"]
         self.assertEqual(strategy, {"fail-fast": False, "matrix": {"shard": [0, 1, 2, 3, 4, 5, 6, 7]}})
         self.assertEqual(self.tlc["timeout-minutes"], 45)
+        self.assertEqual(self.step(self.tlc, "Checker self-tests").get("if"), "${{ matrix.shard == 0 }}")
         check = self.step(self.tlc, "Check models against expected.tsv")
         self.assertEqual(check["env"]["SHARD_INDEX"], "${{ matrix.shard }}")
         self.assertIn('--shard-index "$SHARD_INDEX" --shard-count 8', check["run"])

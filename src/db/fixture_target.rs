@@ -1,6 +1,6 @@
 //! Pure PostgreSQL fixture-target parsing and comparison.
 //!
-//! SQLx 0.8.6 chooses a physical peer from `socket`, `host`, and `port`, then
+//! SQLx 0.9 chooses a physical peer from `socket`, `hostaddr`, `host`, and `port`, then
 //! uses `host` plus `ssl_mode` while negotiating TLS. Fixture authorization
 //! therefore compares both the physical peer and those TLS routing inputs.
 //! URL authority host and port must be explicit so `PGHOSTADDR`, `PGHOST`,
@@ -10,6 +10,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use sqlx::ConnectOptions;
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use url::Url;
 
@@ -151,10 +152,25 @@ pub(super) fn parse_fixture_url(
     })
 }
 
+/// `hostaddr` (URL or ambient `PGHOSTADDR`) is dialed instead of `host` and has no getter.
+/// Role and host are replaced: `to_url_lossy` writes them unescaped and panics on `:`, `/` or `@`.
+fn dials_hostaddr(options: &PgConnectOptions) -> bool {
+    options
+        .clone()
+        .username("role")
+        .host("host")
+        .to_url_lossy()
+        .query_pairs()
+        .any(|(key, _)| key == "hostaddr")
+}
+
 pub(super) fn options_match(
     base_options: &PgConnectOptions,
     candidate_options: &PgConnectOptions,
 ) -> Result<(), String> {
+    if dials_hostaddr(base_options) || dials_hostaddr(candidate_options) {
+        return Err("fixture connection target sets hostaddr, which bypasses its host".into());
+    }
     let base = fixture_identity(base_options);
     let candidate = fixture_identity(candidate_options);
     if candidate == base {
@@ -332,6 +348,13 @@ mod tests {
     fn config_representation_rejects_socket_transport() {
         let socket = parsed("postgresql://user@db.example:15432/root?host=%2Ftmp%2Fsafe");
         assert!(config_base_is_representable(&socket).is_err());
+    }
+
+    #[test]
+    fn reserved_characters_in_the_role_keep_the_target_accepted() {
+        let base = "postgresql://ci%3Aworker%2Ffixture@db.example:55432/root?sslmode=disable";
+        let candidate = parsed(&base.replace("/root?", "/db?")).options;
+        assert_eq!(enforce_configured_target(Some(base), &candidate), Ok(()));
     }
 
     #[test]

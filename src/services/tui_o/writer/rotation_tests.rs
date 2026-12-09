@@ -88,3 +88,55 @@ pub(crate) mod retire_tests;
 #[cfg(unix)]
 #[path = "source_identity_tests.rs"]
 mod source_identity_tests;
+
+/// A prelaunch init's settled floor never rises with later checkpoints: a source O never read
+/// that the log bound only past that floor is no settled predecessor, so naming it as old halts.
+#[tokio::test(start_paused = true)]
+async fn a_prelaunch_writer_halts_on_an_old_source_bound_only_past_its_init_floor() {
+    let harness = Harness::before_adoption(CHANNEL);
+    let init = |channel| {
+        Ok(crate::services::tui_o::store::Initialized {
+            initial_binding_seq: Some(0),
+            policy_parent: None,
+            channel,
+            sources: Vec::new(),
+            initial_anchor: 100,
+            build_digest: "b".into(),
+            at: Utc::now(),
+        })
+    };
+    harness
+        .store
+        .begin_fixture_era(&[CHANNEL], Utc::now(), init)
+        .unwrap();
+    harness.channel().set_binding_checkpoint(0).unwrap();
+    harness.gate.acquired();
+    let beside = harness._runtime.path().join("a.jsonl");
+    let (_, s1) = transcript(&beside, "s1.jsonl", "s1", b"");
+    let (_, x) = transcript(&beside, "x.jsonl", "sx", b"");
+    let (_, s2) = transcript(&beside, "s2.jsonl", "s2", b"");
+    let bindings = Arc::new(FakeBindings::new());
+    let pending = BindingTarget::Pending {
+        payload_session_id: "sx".into(),
+        payload_transcript_path: x.path.clone(),
+    };
+    bindings.commit(bound(1, None, pending, BindingCause::Startup, None));
+    let first = BindingTarget::Source(s1.clone());
+    bindings.commit(bound(2, None, first, BindingCause::Startup, None));
+    let (_stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    polls(3).await;
+    let resolved = BindingRecord::Resolved {
+        resolves_seq: 1,
+        source: x.clone(),
+    };
+    bindings.commit(event(3, resolved, Utc::now()));
+    polls(3).await;
+    assert_eq!(harness.channel().binding_checkpoint().unwrap(), Some(3));
+    assert!(harness.channel().cursor(&x).is_none());
+    bindings.commit(rotate(4, &x, &s2, BindingCause::Clear));
+    polls(3).await;
+    assert!(task.is_finished());
+    let alarms = harness.alarms.taken();
+    let never_read = |a: &WriterAlarm| matches!(a, WriterAlarm::Halted { detail } if detail.contains("never read"));
+    assert!(alarms.iter().any(never_read), "{alarms:?}");
+}

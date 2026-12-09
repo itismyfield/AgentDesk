@@ -481,3 +481,99 @@ async fn an_admitted_kind_survives_guarded_saves_and_never_reaches_a_successor()
     let json = serde_json::to_string(&successor).unwrap();
     assert!(!json.contains("tui_terminal_kind"), "{json}");
 }
+
+/// A Claude abort frame for `case`'s whole transcript, as the reader would claim it.
+fn unanswered_frame(case: &Case) -> StreamMessage {
+    let (dev, ino) = identity(&case.path);
+    StreamMessage::ClaudeTuiTerminalDone {
+        result: String::new(),
+        session_id: None,
+        transcript_path: case.path.display().to_string(),
+        tmux_session_name: case.logical.clone(),
+        turn_nonce: case.actor.turn_nonce().unwrap_or_default().to_owned(),
+        source_start: 0,
+        complete_record_end: std::fs::metadata(&case.path).unwrap().len(),
+        generation_mtime_ns: 0,
+        source_file_dev: dev,
+        source_file_ino: ino,
+        actor: Arc::downgrade(&case.actor),
+        kind: NativeTerminalKind::Aborted,
+    }
+}
+
+/// A stop delivered before any reply ends the quiet turn as an admitted abort, even when its
+/// settlement cannot reach disk; once the turn has a reply only its own terminal ends it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_delivered_before_any_reply_ends_the_turn_as_aborted() {
+    use crate::services::claude::herdr_unanswered_stop::QUIET;
+    let temp = tempfile::tempdir().unwrap();
+    let _env = env(temp.path());
+    let at = chrono::Utc::now() + chrono::Duration::seconds(1);
+    let input = Some(at - chrono::Duration::seconds(2));
+    let prompt = claude(
+        serde_json::json!({"type": "user", "message": {"role": "user", "content": "[User: a] 멈춰"}}),
+        at,
+    );
+    let request = claude(
+        serde_json::json!({"type": "system", "subtype": "api_request"}),
+        at,
+    );
+    let long_ago = std::time::Instant::now()
+        .checked_sub(QUIET + std::time::Duration::from_secs(1))
+        .unwrap();
+
+    let quiet = prompt.clone() + &request;
+    let mut case = Case::new(temp.path(), 31, ProviderKind::Claude, &quiet, 0, input).await;
+    let state = case.actor.herdr_interrupt_state().unwrap();
+    state
+        .user_stop
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert!(case.try_read(0).is_none(), "no delivered stop ends nothing");
+    state.stop_sent_for_test(long_ago);
+    let frame = case
+        .try_read(0)
+        .expect("the delivered stop ends the quiet turn");
+    let StreamMessage::ClaudeTuiTerminalDone {
+        kind,
+        source_start,
+        complete_record_end,
+        ..
+    } = &frame
+    else {
+        panic!("{frame:?}");
+    };
+    assert_eq!(
+        (*kind, *source_start, *complete_record_end),
+        (NativeTerminalKind::Aborted, 0, quiet.len() as u64)
+    );
+    // The settlement file cannot be written once: the abort it explains still lands.
+    use crate::services::claude::herdr_unanswered_stop::{record_file, settled_end as settled};
+    let blocked = record_file(&std::fs::canonicalize(&case.path).unwrap());
+    std::fs::create_dir_all(&blocked).unwrap();
+    assert_eq!(case.admit(frame).await, Some(NativeTerminalKind::Aborted));
+    assert_eq!(case.durable_kind(), Some(NativeTerminalKind::Aborted));
+    std::fs::remove_dir(&blocked).unwrap();
+    assert_eq!(settled(&case.path), Some(quiet.len() as u64));
+
+    let reply = claude(
+        serde_json::json!({"type": "assistant", "message": {"role": "assistant",
+            "content": [{"type": "text", "text": "partial"}]}}),
+        at,
+    );
+    let answered = prompt + &request + &reply;
+    let mut case = Case::new(temp.path(), 32, ProviderKind::Claude, &answered, 0, input).await;
+    let state = case.actor.herdr_interrupt_state().unwrap();
+    state
+        .user_stop
+        .store(true, std::sync::atomic::Ordering::Release);
+    state.stop_sent_for_test(long_ago);
+    assert!(
+        case.try_read(0).is_none(),
+        "a reply keeps the transcript terminal"
+    );
+    // A recorded range does not stand in for the transcript: admission re-reads it.
+    let _ = state.unanswered_stop.set((0, answered.len() as u64));
+    assert_eq!(case.admit(unanswered_frame(&case)).await, None);
+    assert_eq!(case.durable_kind(), None);
+    assert_eq!(settled(&case.path), None);
+}

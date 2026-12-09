@@ -76,13 +76,15 @@ pub async fn recover_idle_partial_response(
     {
         return false;
     }
+    let allow_legacy_body = !matches!(
+        (&provider, row.runtime_kind),
+        (ProviderKind::Claude, Some(RuntimeHandoffKind::ClaudeTui))
+    );
     let gateway = DiscordGateway::new(http.clone(), shared.clone(), provider, None);
-    recover_idle_partial_response_from_ready_source(http, shared, row, output, &gateway).await
+    recover_idle_response_at_source(http, shared, row, output, &gateway, allow_legacy_body).await
 }
 
-/// The caller has already observed a ready pane. Keep the source, dormant
-/// claim and delivery settlement identical for production and gateway fixtures.
-#[cfg(unix)]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 pub async fn recover_idle_partial_response_from_ready_source(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
@@ -90,11 +92,30 @@ pub async fn recover_idle_partial_response_from_ready_source(
     output: &Path,
     gateway: &dyn super::super::gateway::TurnGateway,
 ) -> bool {
+    recover_idle_response_at_source(http, shared, row, output, gateway, true).await
+}
+
+#[cfg(unix)]
+async fn recover_idle_response_at_source(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    row: &inflight::InflightTurnState,
+    output: &Path,
+    gateway: &dyn super::super::gateway::TurnGateway,
+    allow_legacy_body: bool,
+) -> bool {
     let Some(provider) = row.provider_kind() else {
         return false;
     };
     if super::restore_inflight::settle_routine_no_visible(shared, &provider, row).await {
         return true;
+    }
+    // An existing receipt can settle an unpinned row without granting publication.
+    if !allow_legacy_body
+        && !row.requires_pinned_terminal_recovery()
+        && !terminal_text_idempotency::captured_terminal_receipt_exists(&provider, row)
+    {
+        return false;
     }
     // Typed admission saves a canonical path, while the idle caller retains
     // the runtime binding's spelling. Resolve it before the exact row checks;
@@ -155,7 +176,8 @@ pub async fn recover_idle_partial_response_from_ready_source(
         };
         Some(lease)
     };
-    settle_ready_without_output_for_actor(shared, &provider, state, Some(&claim.actor), |text| {
+    let may_publish = allow_legacy_body || state.requires_pinned_terminal_recovery();
+    let relay = |text: String| {
         let provider = &provider;
         let source = &source;
         async move {
@@ -170,7 +192,14 @@ pub async fn recover_idle_partial_response_from_ready_source(
             }
             outcome
         }
-    })
+    };
+    settle_ready_for_actor(
+        shared,
+        &provider,
+        state,
+        Some(&claim.actor),
+        may_publish.then_some(relay),
+    )
     .await
 }
 
@@ -285,6 +314,21 @@ where
     Fut: std::future::Future,
     Fut::Output: Into<CapturedRecoveryDelivery>,
 {
+    settle_ready_for_actor(shared, provider, state, actor, Some(relay)).await
+}
+
+async fn settle_ready_for_actor<F, Fut>(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    state: &inflight::InflightTurnState,
+    actor: Option<&Arc<CancelToken>>,
+    relay: Option<F>,
+) -> bool
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future,
+    Fut::Output: Into<CapturedRecoveryDelivery>,
+{
     if state.restart_mode.is_some() || state.rebind_origin {
         return false;
     }
@@ -329,6 +373,9 @@ where
         .await;
         return true;
     }
+    let Some(relay) = relay else {
+        return false;
+    };
     if recovery_ready_without_output_has_captured_response(state) {
         // response_sent_offset covers frozen Discord prefixes, unlike last_offset
         // and last_watcher_relayed_offset, which use source JSONL coordinates.
