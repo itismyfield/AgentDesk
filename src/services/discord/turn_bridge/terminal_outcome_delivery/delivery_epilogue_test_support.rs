@@ -124,6 +124,7 @@ pub enum ReplaceBehaviour {
     Failed,
     FailedPost,
     FailSecondPostOnce,
+    LoseFirstNoticeAck,
     /// Discord permanently refuses every notice POST (e.g. missing permissions).
     ForbiddenNotice,
     /// Unwinds inside the production publish call to exercise rollback on drop.
@@ -237,7 +238,11 @@ impl TurnGateway for DriverGateway {
         content: &'a str,
         nonce: &'a str,
     ) -> GatewayFuture<'a, Result<MessageId, ClassifiedOutboundPostError>> {
-        self.notice_nonces.lock().unwrap().push(nonce.to_owned());
+        let first_post = {
+            let mut nonces = self.notice_nonces.lock().unwrap();
+            nonces.push(nonce.to_owned());
+            nonces.len() == 1
+        };
         if self.replace == ReplaceBehaviour::ForbiddenNotice {
             self.observe(DriverCall::Send, content);
             return Box::pin(async {
@@ -247,7 +252,15 @@ impl TurnGateway for DriverGateway {
             });
         }
         let sent = TurnGateway::send_message(self, channel_id, content);
-        Box::pin(async move { sent.await.map_err(ClassifiedOutboundPostError::Transient) })
+        let lose_ack = self.replace == ReplaceBehaviour::LoseFirstNoticeAck && first_post;
+        Box::pin(async move {
+            // Every POST creates a message, even when the nonce has already been seen.
+            let id = sent.await.map_err(ClassifiedOutboundPostError::Transient)?;
+            if lose_ack {
+                Yields(1).await;
+            }
+            Ok(id)
+        })
     }
 
     fn edit_message<'a>(
@@ -295,6 +308,7 @@ impl TurnGateway for DriverGateway {
             match behaviour {
                 ReplaceBehaviour::Edited
                 | ReplaceBehaviour::FailSecondPostOnce
+                | ReplaceBehaviour::LoseFirstNoticeAck
                 | ReplaceBehaviour::ForbiddenNotice => {
                     completed.fetch_add(1, Ordering::Release);
                     bodies.lock().unwrap().push(body);

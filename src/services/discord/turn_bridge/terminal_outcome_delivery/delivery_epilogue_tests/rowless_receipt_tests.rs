@@ -521,45 +521,56 @@ async fn foreign_anchor_tui_prompt_too_long_guidance_is_posted() {
     assert!(custody_records(&driver).is_empty());
 }
 
-/// A restart that lost the POST response replays the guidance under the same Discord nonce.
 #[tokio::test]
-async fn foreign_anchor_tui_guidance_replay_reuses_its_nonce() {
+async fn foreign_anchor_tui_guidance_does_not_repost_after_nonce_expiry() {
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let driver = park_tui_guidance(ReplaceBehaviour::LoseFirstNoticeAck).await;
+    let mut attempt = Box::pin(drain_custody(&driver));
+    for _ in 0..64 {
+        assert!(futures::poll!(attempt.as_mut()).is_pending());
+        if driver.completed_publications() == 1 {
+            break;
+        }
+    }
+    drop(attempt);
+    assert_eq!(driver.completed_publications(), 1);
+    assert_eq!(
+        custody_records(&driver)[0]["payload"]["delivery_receipts"],
+        serde_json::json!([])
+    );
+    assert_eq!(drain_custody(&driver).await.unwrap(), 1);
+    assert_eq!(
+        driver.completed_publications(),
+        1,
+        "the expired nonce does not deduplicate another POST"
+    );
+    assert!(custody_records(&driver).is_empty());
+}
+
+#[tokio::test]
+async fn foreign_anchor_tui_legacy_snapshot_posts_only_guidance() {
+    use crate::services::discord::terminal_delivery_custody;
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let driver = park_tui_guidance(ReplaceBehaviour::Edited).await;
-    let crashed = crate::services::discord::terminal_delivery_custody::drain_for_test(
-        |payload, checkpoint| {
-            let (shared, gateway) = (driver.shared.clone(), driver.gateway.clone());
-            async move {
-                let mut posted = payload.clone();
-                let _ = super::super::foreign_terminal_handoff::resume_payload_with_gateway(
-                    &shared,
-                    gateway.as_ref(),
-                    &mut posted,
-                    &checkpoint,
-                )
-                .await;
-                // The process died before the message id reached the record.
-                (
-                    payload,
-                    Err("crashed before the ACK was recorded".to_string()),
-                )
-            }
-        },
-    )
-    .await;
-    assert!(crashed.is_err());
-    assert_eq!(custody_records(&driver).len(), 1);
+    let mut guidance = custody_records(&driver)[0]["payload"].clone();
+    guidance.as_object_mut().unwrap().remove("notice");
+    let mut answer = guidance.clone();
+    answer["full_response"] = serde_json::json!("Here is a normal answer about `/compact`.");
+    answer["delivery_body"] = answer["full_response"].clone();
     assert_eq!(drain_custody(&driver).await.unwrap(), 1);
-    let nonces = driver.notice_nonces.lock().unwrap().clone();
-    assert_eq!(nonces.len(), 2, "{nonces:?}");
-    assert!(
-        nonces[0].starts_with("adkft") && nonces[0].len() <= 25,
-        "{nonces:?}"
-    );
-    assert_eq!(
-        nonces[0], nonces[1],
-        "Discord dedupes the replay only by its nonce"
-    );
+    let baseline = driver.completed_publications();
+    for (key, payload, expected_posts) in [("answer", answer, 0), ("guidance", guidance, 1)] {
+        terminal_delivery_custody::persist(key, &payload)
+            .await
+            .unwrap();
+        assert_eq!(drain_custody(&driver).await.unwrap(), 1, "{key}");
+        assert_eq!(
+            driver.completed_publications() - baseline,
+            expected_posts,
+            "{key}"
+        );
+        assert!(custody_records(&driver).is_empty(), "{key}");
+    }
 }
 
 /// A notice Discord permanently refuses settles; its record is archived and frees the channel.
@@ -567,7 +578,36 @@ async fn foreign_anchor_tui_guidance_replay_reuses_its_nonce() {
 async fn foreign_anchor_tui_guidance_refused_settles_without_holding_channel() {
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let driver = park_tui_guidance(ReplaceBehaviour::ForbiddenNotice).await;
+    let retained = crate::services::discord::terminal_delivery_custody::drain_for_test(
+        |mut payload, checkpoint| {
+            let (shared, gateway) = (driver.shared.clone(), driver.gateway.clone());
+            async move {
+                let _ = super::super::foreign_terminal_handoff::resume_payload_with_gateway(
+                    &shared,
+                    gateway.as_ref(),
+                    &mut payload,
+                    &checkpoint,
+                )
+                .await
+                .unwrap();
+                // Replay a refusal retained by the store before notice attempts were tracked.
+                payload
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("notice_post_attempted");
+                (payload, Ok(false))
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(retained, 0);
+    assert_eq!(
+        custody_records(&driver)[0]["payload"]["archive_on_settle"],
+        true
+    );
     assert_eq!(drain_custody(&driver).await.unwrap(), 1);
+    assert_eq!(driver.notice_nonces.lock().unwrap().len(), 1);
     assert_eq!(driver.completed_publications(), 0);
     assert!(custody_records(&driver).is_empty());
     assert_eq!(
