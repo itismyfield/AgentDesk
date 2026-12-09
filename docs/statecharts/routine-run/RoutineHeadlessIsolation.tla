@@ -10,8 +10,10 @@ PrimaryAt(cleared, present) ==
     [session |-> "primary", history |-> 1, uploads |-> 1, boundary |-> 0,
      binding |-> "primary", memory |-> 0, cleared |-> cleared, present |-> present]
 
-Init == \E cleared, present \in BOOLEAN, evidence \in {"ok", "missing", "unreadable"}:
+Init == \E cleared, present \in BOOLEAN, evidence \in {"ok", "missing", "unreadable"},
+          binding \in {"same", "inherited", "explicit_conflict", "unowned", "queued_conflict"}:
     s = [run |-> "claimed", evidence |-> evidence,
+         binding |-> binding, registrations |-> {}, archiveNotices |-> 0,
          primary |-> PrimaryAt(cleared, present), primary0 |-> PrimaryAt(cleared, present),
          pin |-> "none", key |-> "none", rows |-> {}, definition |-> "headless",
          turn |-> "none", transcript |-> FALSE, executions |-> 0,
@@ -25,12 +27,20 @@ Writeback(p) == [p EXCEPT !.session = "run", !.history = @ + 1]
 \* Completers and recovery read the pin stored on the turn row, not the current definition.
 Isolated == IF Policy = "repin" THEN s.definition = "headless" ELSE s.pin = "per_run"
 
+TargetProvider == CASE s.binding = "same" -> "claude"
+                    [] s.binding = "unowned" -> "unverified"
+                    [] OTHER -> "antigravity"
+SelectedProvider == IF s.binding = "inherited" THEN TargetProvider ELSE "claude"
+ProviderAgrees == TargetProvider = SelectedProvider
+EvidenceAllowsStart == s.evidence = "ok" \/ Policy \in {"shared_path", "primary_key_fallback"}
+
 Start ==
     /\ s.run = "claimed"
-    /\ s.evidence = "ok" \/ Policy \in {"shared_path", "primary_key_fallback"}
+    /\ ProviderAgrees /\ EvidenceAllowsStart
     /\ LET fallback == s.evidence # "ok"
            key == IF fallback THEN "primary" ELSE "per_run"
        IN s' = [s EXCEPT !.run = "started", !.turn = "running", !.executions = @ + 1,
+                         !.registrations = @ \cup {SelectedProvider},
                          !.pin = IF Policy = "shared_path" \/ fallback THEN "shared" ELSE "per_run",
                          !.key = key, !.rows = @ \cup {key},
                          !.primary = CASE Policy = "shared_path" \/ fallback -> SharedStart(@)
@@ -39,8 +49,8 @@ Start ==
                                        [] OTHER -> @]
 
 Refuse ==
-    /\ s.run = "claimed" /\ s.evidence # "ok"
-    /\ Policy \notin {"shared_path", "primary_key_fallback"}
+    /\ s.run = "claimed" /\ (~ProviderAgrees \/ ~EvidenceAllowsStart)
+    \* A queued mismatch's receipt settles its run without publishing an archive notice.
     /\ s' = [s EXCEPT !.run = "failed"]
 
 ProviderRetry ==
@@ -94,6 +104,9 @@ PerRunKeyOnly == s.rows \subseteq {"per_run"}
 NoPrimaryFallback == s.evidence # "ok" => s.executions = 0
 IsolationPinned == s.run = "started" => s.pin = "per_run"
 NoRerunAfterRestart == s.executions <= 1
+TargetMailboxOnly == s.registrations \subseteq {TargetProvider}
+ProviderRefusedBeforeKey == ~ProviderAgrees => s.executions = 0 /\ s.registrations = {}
+NoMismatchArchiveNotice == ~ProviderAgrees => s.archiveNotices = 0
 EveryRunTerminates == <>(s.run \in Terminal)
 FinalizedRunSucceeds == [](s.turn = "finalized" => <>(s.run = "succeeded"))
 =============================================================================
