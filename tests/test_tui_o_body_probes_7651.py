@@ -98,8 +98,8 @@ class BodyProbeManifestTests(unittest.TestCase):
         expected = int(re.search(r"EXPECTED_PROBE_ROWS: usize = ([0-9]+);", source)[1])
         snapshot = CENSUS.body_probe_snapshot(ROOT)
         self.assertIsNone(snapshot["error"])
-        census_total = len(json.loads((ROOT / "scripts/tui_o_body_probes.json").read_text())["probes"])
-        self.assertEqual(expected, census_total)
+        manifest = json.loads((ROOT / "scripts/tui_o_body_probes.json").read_text())
+        self.assertEqual(expected, len(manifest["probes"]))
 
     def test_w02_fallback_post_is_body_and_only_rollover_seed_is_nonbody(self):
         data = json.loads((ROOT / "scripts/tui_o_body_probes.json").read_text())
