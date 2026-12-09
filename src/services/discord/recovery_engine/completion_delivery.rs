@@ -170,9 +170,19 @@ pub async fn relay_captured_recovery_terminal_notice_with_gateway(
         Err(_) => return RecoveryRelayOutcome::TransientFailure.into(),
     }
     let pinned = state.requires_pinned_terminal_recovery();
-    // Only O posts a confirmed TUI answer: an unpinned one is kept without a send or receipt.
+    // Only O posts a confirmed TUI answer: an unpinned one ends with the bodyless neutral notice,
+    // never a body send or receipt, so the row settles and the next input proceeds.
     if !pinned && confirmed_tui_answer(state, text) {
-        return RecoveryRelayOutcome::TransientFailure.into();
+        #[cfg(unix)]
+        let notice = super::herdr_row_end::relay_neutral_notice(
+            http,
+            shared,
+            state,
+            RECOVERY_NEUTRAL_NOTICE,
+        );
+        #[cfg(not(unix))]
+        let notice = std::future::ready(RecoveryRelayOutcome::TransientFailure);
+        return notice.await.into();
     }
     #[cfg(all(any(test, feature = "test-support"), unix))]
     before_claim();
@@ -301,13 +311,9 @@ fn recovery_body_claim(
     state.tui_body_claim(destination)
 }
 
-/// A recovered answer on a confirmed Claude/Codex TUI row; the admitted stop notice is no answer.
+/// A recovered answer on a confirmed Claude/Codex TUI row. Stop notices take the notice relay.
 fn confirmed_tui_answer(state: &super::inflight::InflightTurnState, text: &str) -> bool {
     use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
-    #[cfg(unix)]
-    if text == super::herdr_admitted_restart::ADMITTED_ABORT_NOTICE {
-        return false;
-    }
     carries_body(state, text)
         && matches!(
             state.own_channel_kind(state.channel_id),

@@ -157,6 +157,35 @@ async fn an_undelivered_terminal_stays_until_a_later_boot_delivers_it() {
     );
 }
 
+/// #7651 W31: an un-adopted TUI Completed whose stored answer reads exactly like the stop notice
+/// shows only the bodyless neutral notice, settles, and frees the queue its row held.
+#[tokio::test(flavor = "current_thread")]
+async fn an_unadopted_completed_settles_without_its_body_and_frees_the_queue() {
+    use super::herdr_row_end::owner::restarted_herdr_hold;
+    let fixture = Fixture::new("w31-completed");
+    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let mut row = fixture.row.clone();
+    row.tui_terminal_kind = Some(NativeTerminalKind::Completed);
+    row.full_response = ADMITTED_ABORT_NOTICE.to_string();
+    let row = fixture.persist(&row);
+    let (provider, current) = (
+        &fixture.provider,
+        super::runtime_store::process_generation(),
+    );
+    assert!(restarted_herdr_hold(provider, CHANNEL, current).is_some());
+    let discord = super::o_cut_recorder::start(CHANNEL).await;
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let outcome = fixture
+        .terminal(&row)
+        .settle(&discord.http, &shared, &row)
+        .await;
+    assert_eq!(outcome, AdmittedRestart::Settled);
+    assert!(fixture.durable().is_none());
+    assert!(restarted_herdr_hold(provider, CHANNEL, current).is_none());
+    let neutral = super::completion_delivery::RECOVERY_NEUTRAL_NOTICE.to_string();
+    assert_eq!(discord.contents(), vec![neutral]);
+}
+
 /// Cleanup re-reads the row under its lock: a changed nonce or a current-generation row is kept.
 #[tokio::test(flavor = "current_thread")]
 async fn cleanup_keeps_a_row_that_is_no_longer_the_delivered_episode() {

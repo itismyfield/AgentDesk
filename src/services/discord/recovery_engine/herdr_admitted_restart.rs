@@ -134,8 +134,14 @@ impl AdmittedRestartTerminal {
             let Some(text) = self.delivery(provider, &row) else {
                 return kept(state, "a completion with no stored body");
             };
-            let mut delivery =
-                relay_captured_recovery_terminal_notice(http, shared, provider, &row, &text).await;
+            // The stop notice is no answer: it takes the notice relay, outside the W31 answer hold.
+            let mut delivery = if self.kind() == NativeTerminalKind::Completed {
+                relay_captured_recovery_terminal_notice(http, shared, provider, &row, &text).await
+            } else {
+                relay_recovery_body_notice(http, shared, provider, &row, &text)
+                    .await
+                    .into()
+            };
             // O's body marker is not this terminal's delivery.
             if o_owns(&row) != Some(false) {
                 delivery.outcome = RecoveryRelayOutcome::TransientFailure;

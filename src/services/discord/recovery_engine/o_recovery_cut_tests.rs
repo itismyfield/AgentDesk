@@ -2,8 +2,8 @@
 //! a captured range is consumed without a send, and no delivery evidence is written.
 
 use super::completion_delivery::{
-    RECOVERED_WITHOUT_TEXT, relay_captured_recovery_terminal_notice, relay_recovery_body_notice,
-    relay_recovery_body_to_placeholder,
+    RECOVERED_WITHOUT_TEXT, RECOVERY_NEUTRAL_NOTICE, relay_captured_recovery_terminal_notice,
+    relay_recovery_body_notice, relay_recovery_body_to_placeholder,
 };
 use super::o_cut_recorder::{start, start_watching};
 use super::*;
@@ -422,17 +422,17 @@ async fn o_delegated_captured_recovery_range_is_consumed_without_send() {
             "an unlisted channel keeps relaying the captured range"
         );
 
-        // A confirmed TUI row O has not taken keeps its answer unsent; once O owns the channel the
-        // same restart settlement consumes the range and removes the row that holds the next input.
+        // A confirmed TUI row O has not taken never sends its answer: the same restart settlement
+        // shows only the bodyless neutral notice and removes the row that holds the next input.
         let provider = ProviderKind::Claude;
         for (channel, kind) in [
             (9_425_013, RuntimeHandoffKind::ClaudeTui),
             (9_425_014, RuntimeHandoffKind::CodexTui),
         ] {
             let recorder = start(channel).await;
-            inflight::save_inflight_state(&recovery_state(channel, channel + 9, kind)).unwrap();
             for owned in [false, true] {
                 let _o = owned.then(|| force_channels(&[(channel, kind)]));
+                inflight::save_inflight_state(&recovery_state(channel, channel + 9, kind)).unwrap();
                 let state = inflight::load_inflight_state(&provider, channel).unwrap();
                 let (http, shared, row, claude) = (&recorder.http, &shared, &state, &provider);
                 let relay = |text: String| async move {
@@ -440,13 +440,14 @@ async fn o_delegated_captured_recovery_range_is_consumed_without_send() {
                 };
                 let settle = super::idle_captured_response::settle_ready_without_output;
                 assert!(settle(&shared, &provider, &state, relay).await);
-                // No body POST/PATCH or receipt; the row stays only until O owns the channel.
-                assert!(recorder.calls().is_empty() && no_delivery_record(channel));
-                let kept = inflight::load_inflight_state(&provider, channel);
-                assert_eq!(
-                    kept.map(|row| row.terminal_delivery_completed()),
-                    (!owned).then_some(false)
+                let shown = recorder.contents();
+                assert!(
+                    shown.iter().all(|content| !content.contains(BODY)),
+                    "{shown:?}"
                 );
+                assert_eq!(shown, vec![RECOVERY_NEUTRAL_NOTICE.to_string()]);
+                assert!(no_delivery_record(channel));
+                assert!(inflight::load_inflight_state(&provider, channel).is_none());
             }
         }
     })
