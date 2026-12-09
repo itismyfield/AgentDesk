@@ -912,24 +912,6 @@ fn print_fix_actions(actions: &[FixAction]) {
     println!();
 }
 
-fn check_tmux() -> Check {
-    match crate::services::platform::tmux::version() {
-        Ok(ver) => Check::ok("tmux", CheckGroup::Core, "tmux", ver)
-            .with_path("tmux")
-            .with_expected_actual("tmux available in PATH", "tmux available"),
-        Err(_) => Check::warn(
-            "tmux",
-            CheckGroup::Core,
-            "tmux",
-            "not found in PATH",
-            "Install tmux if you plan to use the Claude/Codex tmux backend.",
-        )
-        .with_path("tmux")
-        .with_expected_actual("tmux available in PATH", "tmux not found")
-        .with_next_steps(vec!["which tmux".to_string()]),
-    }
-}
-
 fn provider_capability_summary(provider: &ProviderKind) -> String {
     provider
         .capabilities()
@@ -1349,7 +1331,6 @@ mod profile_filter_tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn non_macos_fd_probes_are_empty() {
-        assert!(super::fd_headroom::tmux_server_pids().is_empty());
         assert!(super::fd_headroom::check_file_descriptor_headroom().is_none());
     }
 

@@ -132,7 +132,8 @@ pub fn dialog_open(pane: &str) -> bool {
         && !(lines[footer + 1..].iter()).any(|line| line.starts_with('\u{276f}'))
 }
 
-/// The capture precedes the gated paste; it never clears a draft or confirms a dialog.
+/// The capture precedes the gated paste; it never clears a draft or confirms a dialog. Only the
+/// input a settled stop's own turn left behind, which is no draft, is cleared first.
 pub fn run_ready(
     session: &str,
     path: &std::path::Path,
@@ -140,6 +141,11 @@ pub fn run_ready(
     plan: &[TuiInputAction],
     cancel: Option<&CancelToken>,
 ) -> InputRun {
+    use crate::services::claude::herdr_stop_restored;
+    // A cancelled input reads and sends nothing, this cleanup included.
+    if !cancel_requested(cancel) {
+        let _ = herdr_stop_restored::clear_settled(path, &herdr_stop_restored::pane(target));
+    }
     when_idle(
         session,
         path,
@@ -190,7 +196,8 @@ pub(crate) fn when_idle(
             }
         }
     };
-    if let Some(pane) = capture() {
+    // A box-less or broken screen after a settled stop passes; a read draft still holds.
+    if let Some(pane) = capture().filter(|pane| !unread_after_settled_stop(path, Some(pane))) {
         if dialog_open(&pane)
             || crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(
                 &pane,
@@ -219,6 +226,14 @@ pub(crate) fn when_idle(
         _ => TOUCHED.with(|slot| *slot.borrow_mut() = Some(reservation)),
     }
     result
+}
+
+/// After a settled stop a screen with no composer box to read, absent or broken, is no reason to
+/// hold unless a real dialog covers it; leftover confirm text is not one. A read draft stays held.
+pub(crate) fn unread_after_settled_stop(path: &std::path::Path, pane: Option<&str>) -> bool {
+    use crate::services::claude_tui::busy_inject::composer_unreadable;
+    let unread = pane.is_none_or(|pane| composer_unreadable(pane) && !dialog_open(pane));
+    unread && crate::services::claude::herdr_unanswered_stop::settled_end(path).is_some()
 }
 
 /// Whether an unproven wait saw the session's own turn: its transcript moved, or its screen shows a

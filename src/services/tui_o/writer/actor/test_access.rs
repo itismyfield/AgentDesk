@@ -40,6 +40,22 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         &mut self.writer
     }
 
+    /// Shares a native anchor view of `source` analysed through `through`; the returned call settles
+    /// it `by` bytes further, under the same key when `by` repeats as a stopped native reader does.
+    pub fn stalled_native_anchors_for_test(
+        &mut self,
+        source: &SourceId,
+        through: u64,
+    ) -> Box<dyn Fn(u64)> {
+        let anchors = super::super::reply_anchor::Anchors::default();
+        anchors.track(source);
+        let key = move |by: u64| (through + by, "stalled".to_owned());
+        assert!(anchors.settle(source, key(0), || Ok(Vec::new())));
+        self.writer.attach_reply_anchors(anchors.clone());
+        let source = source.clone();
+        Box::new(move |by| assert!(anchors.settle(&source, key(by), || Ok(Vec::new()))))
+    }
+
     pub fn deriver_mut_for_test(&mut self) -> &mut UnitDeriver {
         &mut self.deriver
     }
@@ -111,6 +127,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
 
     pub fn undelivered_for_test(&mut self, asked: u64) -> Option<Undelivered> {
         self.undelivered(asked)
+    }
+
+    pub fn transition_queue_debt_for_test(&mut self) -> usize {
+        self.obligations().unwrap().owed
     }
 
     pub fn read_sources_for_test(&mut self) -> Vec<UnitKey> {

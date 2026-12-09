@@ -759,6 +759,14 @@ impl Snapshot {
             live_snapshot_hook_test_support::after_files(self.channel.get()).await;
         }
         // Re-read files after the last DB/inventory await; final publication has no await.
+        let files = self.publication_files()?;
+        comparison.files(&self.files, &files, "publication_files")?;
+        comparison.memory(self)?;
+        Ok(files)
+    }
+
+    fn publication_files(&self) -> Result<Files, inflight_diagnostics::Rejection> {
+        use inflight_diagnostics::Rejection;
         let mut files = Files::collect(
             &self.provider,
             self.channel.get(),
@@ -783,9 +791,14 @@ impl Snapshot {
                     field: "legacy",
                 })?;
         }
-        comparison.files(&self.files, &files, "publication_files")?;
-        comparison.memory(self)?;
         Ok(files)
+    }
+
+    fn local_inputs_current(&self) -> bool {
+        self.inflight_memory_current().is_ok()
+            && self
+                .publication_files()
+                .is_ok_and(|files| self.files.same(&files))
     }
     fn notice(
         &self,

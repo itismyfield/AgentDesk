@@ -656,24 +656,7 @@ async fn gateway_self_fence_keeps_the_execution_owner_and_native_session_pg() {
     shared
         .bot_connected
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let http = Arc::new(serenity::Http::new("unused-token"));
-    let (shard_manager, _) =
-        serenity::gateway::ShardManager::new(serenity::gateway::ShardManagerOptions {
-            data: Arc::new(serenity::prelude::RwLock::new(
-                serenity::prelude::TypeMap::new(),
-            )),
-            event_handlers: vec![],
-            raw_event_handlers: vec![],
-            framework: Arc::new(std::sync::OnceLock::new()),
-            shard_index: 0,
-            shard_init: 0,
-            shard_total: 1,
-            ws_url: Arc::new(tokio::sync::Mutex::new("ws://127.0.0.1:1".into())),
-            cache: Arc::new(serenity::Cache::new()),
-            http,
-            intents: serenity::GatewayIntents::empty(),
-            presence: None,
-        });
+    let shard_manager = test_shard_manager();
 
     self_fence_gateway(&shared, &ProviderKind::Claude, &shard_manager).await;
 
@@ -706,6 +689,128 @@ async fn gateway_self_fence_keeps_the_execution_owner_and_native_session_pg() {
     );
     pool.close().await;
     fixture.drop().await;
+}
+
+/// A peer that takes the lease after our lease socket dropped must fence this node even
+/// while every local pool connection is busy.
+#[tokio::test(flavor = "current_thread")]
+async fn saturated_pool_still_self_fences_when_a_peer_takes_the_lease_pg() {
+    use crate::db::postgres::AdvisoryLockLease;
+    use crate::test_support::wait::poll_within;
+    use std::time::Duration;
+
+    const TOKEN: &str = "discord_7465737467617465";
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let direct = fixture.connect_and_migrate().await;
+    let options = direct.connect_options();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(60))
+        .connect_with((*options).clone())
+        .await
+        .unwrap();
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    shared
+        .bot_connected
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let upstream = (options.get_host().to_owned(), options.get_port());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_options = (*options)
+        .clone()
+        .host("127.0.0.1")
+        .port(listener.local_addr().unwrap().port())
+        .ssl_mode(sqlx::postgres::PgSslMode::Disable);
+    let (disconnect, cut) = tokio::sync::oneshot::channel::<()>();
+    let proxy = tokio::spawn(async move {
+        let (mut client, _) = listener.accept().await.unwrap();
+        let mut pg = tokio::net::TcpStream::connect((upstream.0.as_str(), upstream.1))
+            .await
+            .unwrap();
+        tokio::select! {
+            _ = cut => {},
+            _ = tokio::io::copy_bidirectional(&mut client, &mut pg) => {},
+        }
+    });
+    let proxy_pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(proxy_options);
+    let provider = ProviderKind::Claude;
+    let lease = try_acquire_discord_gateway_lease(&proxy_pool, TOKEN, &provider)
+        .await
+        .unwrap()
+        .expect("the local node starts as the holder");
+    let task = run_bot_spawn_gateway_lease_keepalive(
+        lease,
+        &shared,
+        &provider,
+        TOKEN.to_owned(),
+        test_shard_manager(),
+        observability_breaker(),
+    );
+    tokio::task::yield_now().await;
+
+    let _busy = pool.acquire().await.unwrap();
+    disconnect.send(()).unwrap();
+    proxy.await.unwrap();
+    let lock_id = discord_gateway_lock_id(TOKEN);
+    let peer = poll_within(
+        async || {
+            AdvisoryLockLease::try_acquire(&direct, lock_id, "peer gateway")
+                .await?
+                .ok_or_else(|| "old backend still holds the lease".to_string())
+        },
+        Duration::from_secs(10),
+        "peer acquires after the old backend ends",
+    )
+    .await
+    .unwrap();
+
+    tokio::time::pause();
+    tokio::time::advance(DISCORD_GATEWAY_LEASE_KEEPALIVE_INTERVAL).await;
+    tokio::time::resume();
+    poll_within(
+        async || {
+            task.is_finished()
+                .then_some(())
+                .ok_or_else(|| "keepalive still serving the gateway".to_string())
+        },
+        Duration::from_secs(10),
+        "the saturated node self-fences",
+    )
+    .await
+    .unwrap();
+    assert!(
+        !shared
+            .bot_connected
+            .load(std::sync::atomic::Ordering::SeqCst)
+    );
+    drop(peer);
+    drop(_busy);
+    pool.close().await;
+    direct.close().await;
+    fixture.drop().await;
+}
+
+fn test_shard_manager() -> Arc<serenity::gateway::ShardManager> {
+    let http = Arc::new(serenity::Http::new("unused-token"));
+    serenity::gateway::ShardManager::new(serenity::gateway::ShardManagerOptions {
+        data: Arc::new(serenity::prelude::RwLock::new(
+            serenity::prelude::TypeMap::new(),
+        )),
+        event_handlers: vec![],
+        raw_event_handlers: vec![],
+        framework: Arc::new(std::sync::OnceLock::new()),
+        shard_index: 0,
+        shard_init: 0,
+        shard_total: 1,
+        ws_url: Arc::new(tokio::sync::Mutex::new("ws://127.0.0.1:1".into())),
+        cache: Arc::new(serenity::Cache::new()),
+        http,
+        intents: serenity::GatewayIntents::empty(),
+        presence: None,
+    })
+    .0
 }
 
 mod preferred_holder {

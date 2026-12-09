@@ -6,7 +6,7 @@
 mod epoch;
 mod ownership;
 pub use ownership::{
-    ComposerOwner, composer_owner, composer_owner_in_session, draft_sighting,
+    ComposerOwner, composer_owner, composer_owner_in_session, composer_unreadable, draft_sighting,
     draft_sighting_in_session,
 };
 mod receipt;

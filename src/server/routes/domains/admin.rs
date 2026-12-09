@@ -6,8 +6,8 @@ use axum::{
 };
 
 use super::super::{
-    ApiRouter, AppState, campaigns, departments, escalation, home_metrics, protected_api_domain,
-    release_notes, search, server_campaigns, settings, stats,
+    ApiRouter, AppState, campaigns, escalation, home_metrics, protected_api_domain, release_notes,
+    search, server_campaigns, settings, stats,
 };
 
 pub(in crate::server::routes) mod human_waits;
@@ -102,18 +102,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .merge(campaign_router())
             .merge(server_campaign_router())
             .merge(release_notes_router())
-            .route(
-                "/departments",
-                get(departments::list_departments).post(departments::create_department),
-            )
-            .route(
-                "/departments/reorder",
-                patch(departments::reorder_departments),
-            )
-            .route(
-                "/departments/{id}",
-                patch(departments::update_department).delete(departments::delete_department),
-            )
             .route("/stats", get(stats::get_stats))
             .route("/stats/memento", get(stats::get_memento_stats))
             .route(
