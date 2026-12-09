@@ -4,7 +4,7 @@
 // reason: acquire/adopt and stamped admission await production activation; tests exercise them.
 #![allow(dead_code)]
 
-use crate::db::intake_outbox::{InsertPendingPayload, IntakeOutboxRow};
+use crate::db::intake_outbox::InsertPendingPayload;
 use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -664,160 +664,6 @@ fn unique_violation_constraint(error: &sqlx::Error) -> Option<String> {
     db_error.constraint().map(str::to_string)
 }
 
-// ---------------------------------------------------------------------------
-// Claim with double owner fence (§3.5.1, Fix2)
-// ---------------------------------------------------------------------------
-
-/// Candidate selection: an oldest `pending`, forwarded row targeted at + stamped
-/// for `claimer_instance_id`, whose stamped `(owner, generation)` still matches
-/// the channel's `active` owner. Returns the row id AND its channel_id (the
-/// claim needs the channel to take that channel's advisory lock before
-/// promoting — P1-B). `$1` = claimer instance, `$2` = provider.
-const CLAIM_CANDIDATE_SQL: &str = r#"
-SELECT io.id, io.channel_id FROM intake_outbox io
- WHERE io.target_instance_id = $1
-   AND io.status = 'pending'
-   AND io.provider = $2
-   AND io.admission_kind = 'forwarded'
-   AND io.owner_instance_id = $1
-   AND EXISTS (
-        SELECT 1 FROM intake_session_owners o
-         WHERE o.provider = io.provider
-           AND o.raw_channel_id = io.channel_id
-           AND o.status = 'active'
-           AND o.owner_instance_id = $1
-           AND o.generation = io.owner_generation)
- ORDER BY io.created_at ASC
- LIMIT 1
- FOR UPDATE OF io SKIP LOCKED
-"#;
-
-/// Row shape returned by `CLAIM_CANDIDATE_SQL`.
-#[derive(sqlx::FromRow)]
-struct ClaimCandidate {
-    id: i64,
-    channel_id: String,
-}
-
-/// Promotion: re-checks the SAME owner fence in the UPDATE WHERE. This is the
-/// second (defense-in-depth) fence; the primary linearization is the channel
-/// advisory lock the claim takes before this UPDATE (P1-B), which mutually
-/// excludes an in-flight `transfer`. `$1` = row id, `$2` = claimer instance,
-/// `$3` = claim token, `$4` = Claimed, `$5` = Pending; 0 rows means ownership moved.
-const CLAIM_PROMOTE_SQL: &str = r#"
-UPDATE intake_outbox AS io
-   SET status = $4, claim_owner = $3, claimed_at = NOW()
- WHERE io.id = $1
-   AND io.status = $5
-   AND io.target_instance_id = $2
-   AND io.owner_instance_id = $2
-   AND EXISTS (
-        SELECT 1 FROM intake_session_owners o
-         WHERE o.provider = io.provider
-           AND o.raw_channel_id = io.channel_id
-           AND o.status = 'active'
-           AND o.owner_instance_id = $2
-           AND o.generation = io.owner_generation)
- RETURNING *
-"#;
-
-/// Fenced worker-side claim (§3.5.1, P1-B linearization). Node identity (who) is
-/// `claimer_instance_id` (target + stamped owner + current active owner, triple
-/// checked plus the generation fence); the lease token (which restart) is
-/// `claim_token`, stored in `claim_owner`.
-///
-/// **Linearization with transfer (P1-B):** the owner-fence EXISTS alone is NOT
-/// sufficient. Under READ COMMITTED the promote UPDATE evaluates its owner
-/// EXISTS against the statement-start snapshot, so a `transfer` that commits
-/// while the UPDATE runs (the claim holds only the outbox row lock, not the
-/// owner row) would be invisible — the UPDATE could stamp a claim on a
-/// now-superseded owner and let a stale node double-execute. To prevent that,
-/// once a candidate is found the claim takes the SAME channel advisory lock
-/// (`OwnerIdentity::advisory_key`) that `transfer` holds for its whole tx, so
-/// claim and transfer for a channel are mutually exclusive. After acquiring the
-/// lock the owner state is re-read fresh (the promote fence), so
-/// "owner the claim saw == owner at commit" holds.
-///
-/// Returns `Ok(None)` when no eligible row exists, or when ownership moved
-/// before/while the lock was acquired (promote fence 0 rows) — the row stays
-/// `pending` for the stale-claim sweep / current-owner re-stamp to reconcile.
-pub(crate) async fn claim_pending_for_target_fenced(
-    pool: &PgPool,
-    claimer_instance_id: &str,
-    claim_token: &str,
-    provider: &str,
-) -> Result<Option<IntakeOutboxRow>, sqlx::Error> {
-    claim_pending_after_candidate_fenced(
-        pool,
-        claimer_instance_id,
-        claim_token,
-        provider,
-        |_| async {},
-    )
-    .await
-}
-
-async fn claim_pending_after_candidate_fenced<F, Fut>(
-    pool: &PgPool,
-    claimer_instance_id: &str,
-    claim_token: &str,
-    provider: &str,
-    after_candidate: F,
-) -> Result<Option<IntakeOutboxRow>, sqlx::Error>
-where
-    F: FnOnce(&ClaimCandidate) -> Fut,
-    Fut: Future<Output = ()>,
-{
-    let mut tx = pool.begin().await?;
-
-    let candidate: Option<ClaimCandidate> = sqlx::query_as(CLAIM_CANDIDATE_SQL)
-        .bind(claimer_instance_id)
-        .bind(provider)
-        .fetch_optional(&mut *tx)
-        .await?;
-
-    let Some(candidate) = candidate else {
-        tx.commit().await?;
-        return Ok(None);
-    };
-    after_candidate(&candidate).await;
-
-    // Serialize with transfer for this channel BEFORE the fenced promote. Blocks
-    // until any in-flight transfer commits and releases its advisory lock; held
-    // until this tx commits so no transfer can interleave the promote (P1-B).
-    let advisory_key = OwnerIdentity::new(provider, &candidate.channel_id).advisory_key();
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(advisory_key)
-        .execute(&mut *tx)
-        .await?;
-
-    // fetch_optional yields None when the fenced UPDATE affects 0 rows: the
-    // owner changed (a transfer we just waited on), so the claim is void.
-    let row: Option<IntakeOutboxRow> = sqlx::query_as(CLAIM_PROMOTE_SQL)
-        .bind(candidate.id)
-        .bind(claimer_instance_id)
-        .bind(claim_token)
-        .bind(IntakeOutboxStatus::Claimed)
-        .bind(IntakeOutboxStatus::Pending)
-        .fetch_optional(&mut *tx)
-        .await?;
-
-    tx.commit().await?;
-    Ok(row)
-}
-
-// ---------------------------------------------------------------------------
-// Stale-claim sweep with owner fence (§3.5.3, Fix3)
-// ---------------------------------------------------------------------------
-
-/// Rearm only current stamped claims. An error can follow independently committed earlier rows.
-pub(crate) async fn sweep_stale_pre_accept_claims_fenced(
-    pool: &PgPool,
-    stale_after_secs: i64,
-) -> Result<u64, sqlx::Error> {
-    crate::db::intake_outbox::sweep_stamped_claims(pool, stale_after_secs).await
-}
-
 /// Atomically retire a stale pending forwarded route before local recovery.
 /// The UPDATE's `status = 'pending'` predicate and PostgreSQL row lock
 /// serialize this transition with concurrent claims; the advisory lock is not
@@ -1447,22 +1293,11 @@ mod tests {
         pg.drop().await;
     }
 
-    // -- claim double fence (§3.5.1, Fix2) ----------------------------------
-
-    /// Fix2 — the promote UPDATE's owner fence (the SECOND, defense-in-depth
-    /// layer behind the P1-B advisory lock). Drives the two real claim SQL
-    /// constants (`CLAIM_CANDIDATE_SQL`, `CLAIM_PROMOTE_SQL`) across a transfer
-    /// FULLY COMMITTED between the candidate SELECT and the promote UPDATE: the
-    /// candidate SELECT passes (owner still `node-W@0`), ownership moves to
-    /// `node-V@1`, so the fenced UPDATE (fresh statement snapshot) sees the new
-    /// owner and affects 0 rows; the row stays `pending`. Reverting Fix2 (drop
-    /// the EXISTS fence from `CLAIM_PROMOTE_SQL`) makes the UPDATE match on
-    /// id + target + owner alone → 1 row → the 0-rows / still-pending asserts
-    /// fail. The OVERLAPPING (uncommitted-transfer) race that the plain fence
-    /// cannot catch is covered by
-    /// `claim_advisory_lock_serializes_with_inflight_transfer` (P1-B).
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "current_thread")]
     async fn claim_promote_fence_blocks_stale_claim_after_transfer() {
+        use crate::db::intake_outbox::claim_pending_for_target_except;
+        use crate::services::cluster::intake_worker::test_executor::{self, Checkpoint};
+
         let pg = TestPostgresDb::create().await;
         let pool = pg.connect_and_migrate().await;
         insert_owner(&pool, "claude", "chanRace", "node-W", 0, "active").await;
@@ -1480,48 +1315,46 @@ mod tests {
         )
         .await;
 
-        // Claim tx: run the real candidate SELECT (locks only the outbox row).
-        let mut claim_tx = pool.begin().await.unwrap();
-        let candidate: Option<ClaimCandidate> = sqlx::query_as(CLAIM_CANDIDATE_SQL)
-            .bind("node-W")
-            .bind("claude")
-            .fetch_optional(&mut *claim_tx)
-            .await
-            .unwrap();
-        let candidate_id = candidate.map(|c| c.id);
+        let transfer_pool = pool.clone();
+        let hook = test_executor::hook(Box::new(move |point| {
+            assert_eq!(point, Checkpoint::ClaimSelected);
+            let pool = transfer_pool.clone();
+            Box::pin(async move {
+                let mut transfer = pool.begin().await.unwrap();
+                let unlocked = sqlx::query_scalar::<_, i64>(
+                    "SELECT id FROM intake_outbox WHERE id = $1 FOR UPDATE SKIP LOCKED",
+                )
+                .bind(row_id)
+                .fetch_optional(&mut *transfer)
+                .await
+                .unwrap();
+                assert!(
+                    unlocked.is_none(),
+                    "candidate SELECT locked the expected row"
+                );
+
+                let id = identity("claude", "chanRace");
+                sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                    .bind(id.advisory_key())
+                    .execute(&mut *transfer)
+                    .await
+                    .unwrap();
+                let outcome = transfer_owner_in_tx(&mut transfer, &id, "node-W", 0, "node-V")
+                    .await
+                    .unwrap();
+                assert_eq!(outcome, TransferOutcome::Transferred { new_generation: 1 });
+                transfer.commit().await.unwrap();
+            })
+        }));
+        let promoted =
+            claim_pending_for_target_except(&pool, "node-W", "claude", "node-W#restart1", &[])
+                .await
+                .unwrap();
+        drop(hook);
         assert_eq!(
-            candidate_id,
-            Some(row_id),
-            "candidate SELECT passes the fence"
+            active_owner(&pool, "claude", "chanRace").await,
+            Some(("node-V".into(), 1))
         );
-
-        // Concurrently: transfer node-W@0 → node-V@1 (touches only the owner
-        // table, so it does not block on the outbox row lock).
-        {
-            let id = identity("claude", "chanRace");
-            let mut xf = pool.begin().await.unwrap();
-            sqlx::query("SELECT pg_advisory_xact_lock($1)")
-                .bind(id.advisory_key())
-                .execute(&mut *xf)
-                .await
-                .unwrap();
-            let out = transfer_owner_in_tx(&mut xf, &id, "node-W", 0, "node-V")
-                .await
-                .unwrap();
-            assert_eq!(out, TransferOutcome::Transferred { new_generation: 1 });
-            xf.commit().await.unwrap();
-        }
-
-        let promoted: Option<IntakeOutboxRow> = sqlx::query_as(CLAIM_PROMOTE_SQL)
-            .bind(row_id)
-            .bind("node-W")
-            .bind("node-W#restart1")
-            .bind(IntakeOutboxStatus::Claimed)
-            .bind(IntakeOutboxStatus::Pending)
-            .fetch_optional(&mut *claim_tx)
-            .await
-            .unwrap();
-        claim_tx.commit().await.unwrap();
 
         assert!(
             promoted.is_none(),
@@ -1536,8 +1369,4 @@ mod tests {
         pool.close().await;
         pg.drop().await;
     }
-
-    // -- stale sweep alias fence (§3.5.3, Fix3) -----------------------------
-
-    // -- adoption (§3.6) ----------------------------------------------------
 }
