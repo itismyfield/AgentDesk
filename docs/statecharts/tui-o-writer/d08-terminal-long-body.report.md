@@ -32,7 +32,7 @@
 | 정산·정리 (`delivery_epilogue`) | `delivery_epilogue.rs:116-379`, `completion_postlude.rs:930-954` | `legacy_body_retired` | 기존 동작 무변경 | durable placeholder + frozen rollover 프리픽스 삭제, 예약 턴 터미널 실패 정산(`EmptyResponse` 등), `retired_tui_long_body` 관측 기록, `settle_terminal_dispatch`, `tv_done`, 세션 `IDLE` 준비(`status_panel_terminal_committed = true`, `bridge_should_emit_completion = false`), `relay_uncommitted_inflight_cleared` 오발 방지 |
 | W10c controller | `terminal_outcome_delivery.rs:592-651`, `terminal_controller_cutover.rs:375,496` | 상위 진입 뒤 도달 | `apply_bridge_long_chunks_controller` 실행 | 미도달 |
 | W10d legacy | `terminal_outcome_delivery.rs:652-698`, `terminal_controller_cutover.rs:557`, `terminal_delivery.rs:102,168` | 상위 진입 뒤 도달 | `apply_bridge_long_chunks_legacy` → `send_ordered_long_terminal_response` 실행 | 미도달 |
-| W10e (범위 밖) | `stream_loop/types.rs:73` | 기존 pinned 경계 유지 | 유지 | 범위 밖(무변경) |
+| W10e (범위 밖) | `stream_loop/types.rs:311` | 기존 pinned 경계 유지 | 유지 | 범위 밖(무변경) |
 
 ## TLC 검증 결과 (`scripts/ci/statecharts_tlc.py`, 단일 턴 전수 대조)
 

@@ -76,6 +76,8 @@ pub(super) async fn run_completion_postlude(
     let tmux_handed_off = state.tmux_handed_off;
     let bridge_output_owner = state.bridge_output_owner;
     let terminal_delivery_committed = state.terminal_delivery_committed;
+    // Synthetic actor release and row cleanup accept a retired legacy body as settled.
+    let terminal_delivery_settled = terminal_delivery_committed || state.legacy_body_retired;
     let terminal_session_reset_required = state.terminal_session_reset_required;
     let mut transcript_events = state.transcript_events;
     let accumulated_input_tokens = state.accumulated_input_tokens;
@@ -198,7 +200,7 @@ pub(super) async fn run_completion_postlude(
             &shared_owned,
             &inflight_state,
             cancelled,
-            terminal_delivery_committed && status_panel_completion_committed,
+            terminal_delivery_settled && status_panel_completion_committed,
             has_queued_turns,
         )
         .await;
@@ -792,7 +794,7 @@ pub(super) async fn run_completion_postlude(
     }
 
     let synthetic_cleanup_owned = ownership
-        .owns_synthetic_cleanup(terminal_delivery_committed)
+        .owns_synthetic_cleanup(terminal_delivery_settled)
         .await;
     if !synthetic_cleanup_owned {
         // Durable identity may be unchanged by RecoveryKickoff. Never use the

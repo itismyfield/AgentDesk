@@ -105,7 +105,9 @@ impl ProcessMailbox {
         // CompletionGuard notifies after the bridge's last queue/recovery epilogue.
         // A final stream frame can arrive before the CLI exits, so join it too.
         let reason = match completion.await {
-            Ok(BridgeCompletionSignal::Finalized) => None,
+            Ok(BridgeCompletionSignal::Finalized | BridgeCompletionSignal::LegacyBodyRetired) => {
+                None
+            }
             Ok(BridgeCompletionSignal::Unresolved) => Some("completion_unresolved"),
             Ok(BridgeCompletionSignal::DeferredToCustody) => Some("completion_deferred_to_custody"),
             Ok(BridgeCompletionSignal::DeferredToOwner) => Some("completion_deferred_to_owner"),

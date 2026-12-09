@@ -116,6 +116,8 @@ pub struct TerminalOutcomeDeliveryOutput {
     pub(in crate::services::discord::turn_bridge) body_held_for_child_writer: bool,
     pub(in crate::services::discord::turn_bridge) bridge_skip_holder_owns_inflight: bool,
     pub terminal_delivery_committed: bool,
+    /// Settled without a receipt: a confirmed TUI long body retired before W10c/W10d.
+    pub(in crate::services::discord::turn_bridge) legacy_body_retired: bool,
     pub(in crate::services::discord::turn_bridge) resume_failure_detected: bool,
     pub(in crate::services::discord::turn_bridge) auto_retry: AutoRetry,
     pub(in crate::services::discord::turn_bridge) terminal_empty_response_notice: Option<String>,
@@ -249,6 +251,9 @@ impl TerminalOutcomeDeliveryOutput {
         guard.note_completion_signal(match &self.outcome {
             TerminalOutcomeDeliveryOutcome::Completed if self.terminal_delivery_committed => {
                 BridgeCompletionSignal::Finalized
+            }
+            TerminalOutcomeDeliveryOutcome::Completed if self.legacy_body_retired => {
+                BridgeCompletionSignal::LegacyBodyRetired
             }
             TerminalOutcomeDeliveryOutcome::Completed
             | TerminalOutcomeDeliveryOutcome::Unresolved { .. } => {
