@@ -4,7 +4,7 @@
 // reason: acquire/adopt and stamped admission await production activation; tests exercise them.
 #![allow(dead_code)]
 
-use crate::db::intake_outbox::InsertPendingPayload;
+use crate::db::intake_outbox::{InsertPendingPayload, IntakeOutboxRow};
 use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
 use sqlx::{PgPool, Postgres, Transaction};
