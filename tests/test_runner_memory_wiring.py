@@ -213,7 +213,9 @@ class RunnerMemoryWiring(unittest.TestCase):
             (root / "scripts").symlink_to(ROOT / "scripts", target_is_directory=True)
             # An open stdin keeps these named compiler stand-ins alive until the sample is written.
             for name in ("rustc", "rustc-main"):
-                (root / name).symlink_to("/bin/cat")
+                compiler = root / name
+                compiler.write_text(f"#!{sys.executable}\nimport sys\nsys.stdin.buffer.read(1)\n")
+                compiler.chmod(0o755)
             cargo = root / "cargo"
             cargo.write_text(f"#!{sys.executable}\n" + """\
 from contextlib import ExitStack
@@ -233,6 +235,9 @@ else:
 """)
             cargo.chmod(0o755)
             with subprocess.Popen([str(root / "rustc")], stdin=subprocess.PIPE, start_new_session=True) as foreign:
+                proc = Path("/proc") / str(foreign.pid)
+                self.assertEqual((proc / "comm").read_text().strip(), "rustc")
+                self.assertIn(os.fsencode(root / "rustc"), (proc / "cmdline").read_bytes().split(b"\0"))
                 for owned in ("0", "1"):
                     with self.subTest(archive_compiler=owned):
                         run = root / owned
