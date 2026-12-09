@@ -479,9 +479,8 @@ async fn a_pulled_native_turn_reoffers_then_warns_with_its_last_error_pg() {
     rig.close().await;
 }
 
-/// A soft-stopped turn (background work alive) whose native settlement never lands kept
-/// its lease after the re-offers, so the next person input waited on `turn_completion_pending`.
-/// A contended history lock only delays the release, and the turn's receipt lands first.
+/// A stalled native turn releases its own lease after the re-offers, so a held person input
+/// wakes; a contended history lock only delays it, and the turn's receipt lands first.
 #[tokio::test]
 async fn a_stalled_native_settlement_releases_its_own_actor_lease_pg() {
     use crate::services::discord::inflight;
