@@ -379,7 +379,7 @@ stateDiagram-v2
   - 보류 감시 `held_input_screen` [services/claude/herdr_turn/first_input.rs:731](../../../src/services/claude/herdr_turn/first_input.rs#L731): 위와 같은 판정으로 `Ready`/`Unknown`. 그 전에 앞 보류가 남긴 자기 프레임을 지운다([services/claude/herdr_turn/first_input.rs:710](../../../src/services/claude/herdr_turn/first_input.rs#L710)).
   - 자기 쓰기 승인 `composer_lock.rs` `composer_admission`, tmux 초안 보류 `draft_hold.rs`.
   - `Waits(Modal)`은 [services/claude/herdr_turn/first_input.rs:405](../../../src/services/claude/herdr_turn/first_input.rs#L405)에서 준비 보류가 되고, 감시가 모달이 사라진 캡처에서 깨운다.
-- **기존 코드(이 조각이 넓히지 않음, 후속 범위)**: 대기 창 끝 busy 화면 `Waits(Screen)`(origin/main `src/services/claude_tui/readiness/watched.rs:264`), `own_turn` busy 화면(origin/main `src/services/claude/herdr_turn/composer.rs:299`), legacy Herdr busy 주입 `judge`(origin/main `src/services/discord/health/turn_deliver/inject/herdr.rs:159`). 이 조각은 `watched.rs`의 캡처 실패를 진행으로 좁혔을 뿐 분기를 늘리지 않았다. 남은 정리는 후속 #8818·#8691-s2 범위다.
+- **기존 코드(이 조각이 넓히지 않음, 후속 범위)**: 대기 창 끝 busy 화면 `Waits(Screen)`(origin/main `src/services/claude_tui/readiness/watched.rs:264`), `own_turn` busy 화면(origin/main `src/services/claude/herdr_turn/composer.rs::own_turn`), legacy Herdr busy 주입 `judge`(origin/main `src/services/discord/health/turn_deliver/inject/herdr.rs:159`). 이 조각은 `watched.rs`의 캡처 실패를 진행으로 좁혔을 뿐 분기를 늘리지 않았다. 남은 정리는 후속 #8818·#8691-s2 범위다.
 
 | 영역 | 진입점 | 화면 판독 결과 | 처리 | 남긴/바꾼 이유와 탈출 조건 |
 |---|---|---|---|---|
