@@ -137,7 +137,8 @@ pub fn waiting_origin(
             let live = match b.at {
                 BindAt::Queued { index, .. } => index < len,
                 BindAt::Settled { .. } => false,
-                BindAt::Opaque | BindAt::Attempt { .. } => true,
+                BindAt::Opaque => !snapshot.closes_opaque_bind(&b.receipt),
+                BindAt::Attempt { .. } => true,
             };
             live && origins_of(b).any(|id| id == origin)
         });

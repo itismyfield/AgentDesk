@@ -27,6 +27,7 @@ use crate::services::session_host::HerdrTarget;
 use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
 use crate::services::turn_host::TurnHost;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
+use poise::serenity_prelude::MessageId;
 use serde_json::{Value, json};
 mod native_input;
 use native_input::submit;
@@ -246,6 +247,14 @@ pub(in crate::services::discord) fn owner_drive(
                 }
                 return Err(WRITER_HELD.into());
             }
+            let granted = original.clone();
+            let grant = mailbox
+                .v2_request(move |slot| {
+                    Ok(slot
+                        .as_ref()
+                        .and_then(|owner| owner.grant_number_of(&granted)))
+                })
+                .await?;
             let kept = front_context(&mailbox, &front).await?;
             let origin = InputOrigin::from_context(kept.as_ref());
             let synthetic = !origin.is_person();
@@ -326,20 +335,27 @@ pub(in crate::services::discord) fn owner_drive(
             };
             #[cfg(test)]
             owned_busy::note_drive_result(channel, &result);
-            if synthetic
+            let refusal = result.as_ref().err().map(String::as_str);
+            let held_grant = grant.filter(|_| {
+                refusal.is_some_and(|error| {
+                    error == START_WAITS || ingress::Hold::from_refusal(error).is_some()
+                })
+            });
+            let prefer_person = synthetic
                 && origin != InputOrigin::EffortContinue
-                && matches!(
-                    result.as_ref().err().map(String::as_str),
-                    Some(START_WAITS | BOOTSTRAP_WAITS)
-                )
-            {
+                && matches!(refusal, Some(START_WAITS | BOOTSTRAP_WAITS));
+            if held_grant.is_some() || prefer_person {
                 let held = original.clone();
                 mailbox
                     .v2_request(move |slot| {
-                        slot.as_mut()
-                            .ok_or("V2 not adopted")?
-                            .prefer_person(&held)
-                            .map(drop)
+                        let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                        if let Some(grant) = held_grant {
+                            owner.hold_unclaimed_front(&held, grant)?;
+                        }
+                        if prefer_person {
+                            owner.prefer_person(&held)?;
+                        }
+                        Ok(())
                     })
                     .await?;
             }
@@ -534,6 +550,19 @@ async fn paste_busy(
         }
     }
     let payload = bodies.join("\n\n");
+    if let Some(shared) = &runtime
+        && let Some(http) = shared.serenity_http_or_token_fallback()
+    {
+        for item in std::iter::once(&head).chain(claim.followers()) {
+            crate::services::discord::router::intake_dispatch::watch_notice_sources(
+                (shared, &http),
+                &provider,
+                ChannelId::new(channel),
+                MessageId::new(item.message_id),
+                item.source_message_ids.iter().copied().map(MessageId::new),
+            );
+        }
+    }
     let timing = crate::logging::intake_timing::carry();
     Some(tokio::task::spawn_blocking(move || {
         let _timing = timing.entered();

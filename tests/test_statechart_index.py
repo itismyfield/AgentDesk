@@ -345,6 +345,13 @@ class StatechartIndexCIContract(unittest.TestCase):
                               capture_output=True, text=True, timeout=30)
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_rendered_index_lists_session_activity_report_once(self) -> None:
+        done = subprocess.run([sys.executable, str(SCRIPT)], cwd=ROOT,
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        rows = [line for line in done.stdout.splitlines()[2:] if "session-activity/activity.report.md" in line]
+        self.assertEqual(len(rows), 1, rows)
+
     def test_required_shard_always_checks_sources_and_publishes_report(self) -> None:
         runner = (ROOT / "scripts/ci-script-checks.sh").read_text()
         self.assertIn('if run_check contracts "Statechart index source contract"; then\n'

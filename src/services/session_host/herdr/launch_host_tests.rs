@@ -39,16 +39,16 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
     let current_token = format!("{:032x}", 5);
     let current = [("current-pane".into(), format!("{KEY}#{current_token}"))];
     for (index, (id, input, output, status, foreground)) in [
-        ("expired", 61, 61, "idle", false),
-        ("expired-token", 61, 61, "idle", false),
-        ("recent-input", 59, 61, "idle", false),
-        ("recent-output", 61, 59, "idle", false),
-        ("current-pane", 61, 61, "idle", false),
-        ("current-marker", 61, 61, "idle", false),
-        ("current-token", 61, 61, "idle", false),
-        ("agent-status", 61, 61, "working", false),
-        ("agent-process", 61, 61, "idle", true),
-        ("foreign", 61, 61, "idle", false),
+        ("expired", 361, 361, "idle", false),
+        ("expired-token", 361, 361, "idle", false),
+        ("recent-input", 359, 361, "idle", false),
+        ("recent-output", 361, 359, "idle", false),
+        ("current-pane", 361, 361, "idle", false),
+        ("current-marker", 361, 361, "idle", false),
+        ("current-token", 361, 361, "idle", false),
+        ("agent-status", 361, 361, "working", false),
+        ("agent-process", 361, 361, "idle", true),
+        ("foreign", 361, 361, "idle", false),
     ]
     .into_iter()
     .enumerate()
@@ -151,7 +151,7 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
         logical_key: KEY,
         current: &current,
         dispatch_in_flight: true,
-        idle_for: Duration::from_secs(60 * 60),
+        idle_for: Duration::from_secs(360 * 60),
         witness: &witness,
     };
     host.sweep_idle_workspaces(&sweep);

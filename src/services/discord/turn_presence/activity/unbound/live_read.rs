@@ -83,7 +83,7 @@ async fn read_fresh(
         namespace,
         superseded,
     };
-    if stamp.publish(&watch, || ()).await.is_none() {
+    if stamp.validate_collected(&watch).await.is_none() {
         answer = observed(Activity::Unknown, "superseded");
     }
     hold_leaf::settle(channel.get(), answer.reason, hold.as_ref());

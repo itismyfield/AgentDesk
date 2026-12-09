@@ -237,7 +237,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E43 | 기존 src/services/discord/router/intake_dispatch/queued.rs:337, :46; src/services/discord/router/intake_dispatch/queued/race_loss.rs:17 | finish/restore/race loss 경로. 정상 busy만 원본 복귀, 확정 실패는 Finalize |
 | E44 | 기존 src/services/discord/queue_io/queued_head_inject.rs:122 | 현재 source=queued/metadata=None. decision origin 감지 후 검증 context 복원과 closed 검사 |
 | E45 | 기존 src/services/discord/queue_dispatch/kickoff.rs:380, src/services/discord/runtime_bootstrap/queued_recovery.rs:70 | 재시작 non-owner drain 진입. failed 원본 제외, 정상 wait는 같은 ticket으로 현재 세션 해석 |
-| E46 | 기존 src/server/routes/agents.rs:1078, :1120 | handoff HTTP source 전달. decision source 명시 거절 |
+| E46 | 기존 `agent_handoff` (`src/server/routes/agents.rs`) | handoff HTTP source 전달. decision source 명시 거절 |
 | E47 | 기존 src/services/discord/agent_handoff.rs:529, :564, src/services/discord/health/headless_turn.rs:100 | handoff 내부 source ingress→공통 headless. HTTP 우회 호출도 앞에서 decision 거절; HandoffDecision 대조 |
 | E48 | 기존 src/services/discord/router/thread_binding.rs:80, :89, :95; src/services/discord/http.rs:306 | 기존 helper는 locked 거부/unarchive만, edit helper는 message PATCH만. 새 transport가 Unlock→Unarchive→Render 수행 |
 | N01 | 신규 src/server/routes/decisions.rs:NEW ask/get | PostBegin/GET/입력별 상태. ask의 requester capability hash를 저장, GET에는 raw cap 없음 |

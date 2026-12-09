@@ -18,10 +18,6 @@ use super::idle_captured_response::{
 
 use super::{terminal_watcher::restart_report_watcher_start, *};
 
-use super::tmux_probe::{
-    RestoredRead, RestoredReader, read_restored_output, restart_pane, restart_session,
-};
-
 #[cfg(not(unix))]
 fn build_tmux_death_diagnostic(_name: &str, _output_path: Option<&str>) -> Option<String> {
     None
@@ -643,8 +639,9 @@ pub async fn restore_inflight_states(
             // re-attaches a watcher to pick up the remaining output).
             // If the session is dead, delegate to the flush loop for fallback.
             let tmux_name = restart_tmux_name;
-            let probe = restart_pane(shared, provider, &state, tmux_name.as_deref()).await;
-            let Some(session_alive) = probe.alive() else {
+            let Some(session_alive) =
+                restart_execution_alive(shared, provider, &state, tmux_name.as_deref(), true).await
+            else {
                 continue;
             };
             // Derive channel_name from tmux session name if not in inflight state.
@@ -1254,10 +1251,7 @@ pub async fn restore_inflight_states(
             }
             continue;
         }
-        if matches!(
-            recovery_phase_after_output_scan(terminal_success_drained, false),
-            RecoveryPhase::Done
-        ) {
+        if terminal_success_drained {
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::info!(
                 "  [{ts}] ✓ recovering completed turn for channel {}: output contains result after offset {}",
@@ -1532,16 +1526,12 @@ pub async fn restore_inflight_states(
             continue;
         }
 
-        let tmux_ready_without_new_output = tmux_session_name.as_deref().map_or(false, |name| {
-            !output_has_new_bytes
-                && recovery_has_post_work_ready_evidence(&state)
-                && inflight_or_legacy_tmux_ready_for_input(provider, &state, name, true)
-        });
-
-        if matches!(
-            recovery_phase_after_output_scan(false, tmux_ready_without_new_output),
-            RecoveryPhase::Done
-        ) {
+        if !output_has_new_bytes
+            && recovery_has_post_work_ready_evidence(&state)
+            && tmux_session_name.as_deref().is_some_and(|name| {
+                inflight_or_legacy_tmux_ready_for_input(provider, &state, name, true)
+            })
+        {
             if settle_ready_without_output(shared, provider, &state, |final_text| {
                 let state = &state;
                 async move {
@@ -1561,15 +1551,19 @@ pub async fn restore_inflight_states(
             }
         }
 
-        let probe = restart_session(shared, provider, &state, tmux_session_name.as_deref()).await;
-        let Some(can_recover) = probe.alive() else {
+        let Some(can_recover) = restart_execution_alive(
+            shared,
+            provider,
+            &state,
+            tmux_session_name.as_deref(),
+            false,
+        )
+        .await
+        else {
             continue;
         };
 
-        if matches!(
-            recovery_phase_after_tmux_probe(can_recover, None),
-            RecoveryPhase::Done
-        ) {
+        if !can_recover {
             let ts = chrono::Local::now().format("%H:%M:%S");
             // Even without a live tmux session, the output file may contain
             // response data. Try extracting from the full file first, then
@@ -1776,14 +1770,12 @@ pub async fn restore_inflight_states(
         // If the tmux pane is alive, skip the recovery reader entirely. The idle
         // session gets a watcher immediately rather than deferring to
         // restore_tmux_watchers() — that ~50s gap raced and lost the response.
-        let probe = restart_pane(shared, provider, &state, Some(&tmux_session_name)).await;
-        let Some(pane_alive) = probe.alive() else {
+        let Some(pane_alive) =
+            restart_execution_alive(shared, provider, &state, Some(&tmux_session_name), true).await
+        else {
             continue;
         };
-        if matches!(
-            recovery_phase_after_tmux_probe(true, Some(pane_alive)),
-            RecoveryPhase::WatcherReattach
-        ) {
+        if pane_alive {
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::info!(
                 "  [{ts}] ↻ inflight recovery: pane alive for channel {}, spawning watcher immediately",
@@ -2255,67 +2247,22 @@ pub async fn restore_inflight_states(
         .await;
 
         let (tx, rx) = mpsc::channel();
-        let cancel_for_reader = cancel_token.clone();
-        let input_for_reader = input_fifo_path.clone();
-        let start_offset = state.last_offset;
-        let recovery_session_id = state.session_id.clone();
-        let retry_channel_id = channel_id.get();
-        let reader = RestoredReader {
+        let reader = RestoredOutput {
             provider: provider.clone(),
-            row: state.clone(),
-            name: tmux_session_name.clone(),
             runtime_kind,
             output_path: output_path.clone(),
+            input_fifo_path: input_fifo_path.clone(),
+            session_name: tmux_session_name.clone(),
+            session_id: state.session_id.clone(),
         };
+        let cancel_for_reader = cancel_token.clone();
+        let start_offset = state.last_offset;
+        let reader_name = tmux_session_name.clone();
+        let reader_row = host_aware_restart(provider, &reader_name).then(|| state.clone());
         std::thread::spawn(move || {
-            let read = read_restored_output(&reader, start_offset, &tx, cancel_for_reader);
-            #[cfg(any(test, feature = "test-support"))]
-            let traced = (
-                reader.name.clone(),
-                super::tmux_probe::reader_trace::end_of(&read),
-            );
-            match read {
-                Ok(RestoredRead::HandOff(offset)) => {
-                    #[cfg(any(test, feature = "test-support"))]
-                    super::tmux_probe::reader_trace::runtime_ready(&reader.name);
-                    let _ = tx.send(StreamMessage::RuntimeReady {
-                        handoff: runtime_handoff_for_recovery(
-                            reader.runtime_kind,
-                            reader.output_path,
-                            input_for_reader,
-                            reader.name,
-                            recovery_session_id,
-                            offset,
-                        ),
-                    });
-                }
-                // A result read past a pane the host never confirmed live: no watcher handoff.
-                Ok(RestoredRead::Ended) => {}
-                Ok(RestoredRead::Died) => {
-                    // Session truly died during restart recovery. Fall back
-                    // to the generic auto-retry path so restart handling
-                    // does not get a special handoff-only branch.
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    tracing::warn!(
-                        "  [{ts}] ↻ Recovery: session died, signaling generic auto-retry (channel {})",
-                        retry_channel_id
-                    );
-                    let _ = tx.send(StreamMessage::Done {
-                        result: "__session_died_retry__".to_string(),
-                        session_id: recovery_session_id,
-                    });
-                }
-                Err(e) => {
-                    let _ = tx.send(StreamMessage::Error {
-                        message: e,
-                        stdout: String::new(),
-                        stderr: String::new(),
-                        exit_code: None,
-                    });
-                }
-            }
-            #[cfg(any(test, feature = "test-support"))]
-            super::tmux_probe::reader_trace::ended(&traced.0, traced.1);
+            reader.stream(tx, cancel_for_reader, start_offset, move || {
+                host_liveness::observe_liveness(&reader_name, reader_row.as_ref())
+            });
         });
         let recovery_dispatch_id = parse_dispatch_id(&state.user_text)
             .or(lookup_pending_dispatch_for_thread(shared.api_port, channel_id.get()).await);
@@ -2385,6 +2332,134 @@ pub async fn restore_inflight_states(
     super::herdr_before_start_restart::reconfirm_codex_turn_mode(provider, &channels);
 }
 
+struct RestoredOutput {
+    provider: ProviderKind,
+    runtime_kind: RuntimeHandoffKind,
+    output_path: String,
+    input_fifo_path: Option<String>,
+    session_name: String,
+    session_id: Option<String>,
+}
+
+impl RestoredOutput {
+    fn stream(
+        self,
+        tx: mpsc::Sender<StreamMessage>,
+        cancel: Arc<CancelToken>,
+        mut offset: u64,
+        observe: impl Fn() -> SessionLiveness + Clone + Send + 'static,
+    ) {
+        let mut deferred = false;
+        let handoff_offset = loop {
+            let mut probe = crate::services::claude::host_gate::host_poll_probe(
+                None,
+                self.provider.clone(),
+                Some(self.runtime_kind),
+                &self.output_path,
+            );
+            let poll = observe.clone();
+            probe.is_alive = Box::new(move || host_liveness::not_dead(poll()));
+            let read = |sender| {
+                crate::services::session_backend::read_output_file_until_result(
+                    &self.output_path,
+                    offset,
+                    sender,
+                    Some(cancel.clone()),
+                    probe,
+                )
+            };
+            let (result, held) = if deferred {
+                read_holding_terminal(&tx, read)
+            } else {
+                (read(tx.clone()), Vec::new())
+            };
+            let recheck = match &result {
+                Ok(ReadOutputResult::SessionDied { .. }) => true,
+                Ok(ReadOutputResult::Completed { .. }) => deferred,
+                _ => false,
+            };
+            let liveness = recheck.then(|| retry_liveness(&observe));
+            // The reader consumed these frames. Forward them before resuming at
+            // the committed offset or sending the confirmed-death retry marker.
+            for frame in held {
+                let _ = tx.send(frame);
+            }
+            let handoff = match result {
+                Ok(ReadOutputResult::SessionDied { offset: stopped }) => {
+                    offset = stopped;
+                    match liveness {
+                        Some(SessionLiveness::Alive) => Some(stopped),
+                        Some(SessionLiveness::Missing) => {
+                            let _ = tx.send(StreamMessage::Done {
+                                result: "__session_died_retry__".to_string(),
+                                session_id: self.session_id,
+                            });
+                            return;
+                        }
+                        _ => {
+                            deferred = true;
+                            std::thread::sleep(recovery_retry_backoff(3));
+                            continue;
+                        }
+                    }
+                }
+                Ok(ReadOutputResult::Completed { offset }) => {
+                    (!deferred || liveness == Some(SessionLiveness::Alive)).then_some(offset)
+                }
+                Ok(ReadOutputResult::Cancelled { offset }) => (!deferred).then_some(offset),
+                Err(message) => {
+                    let _ = tx.send(StreamMessage::Error {
+                        message,
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        exit_code: None,
+                    });
+                    return;
+                }
+            };
+            break handoff;
+        };
+        if let Some(offset) = handoff_offset {
+            let _ = tx.send(StreamMessage::RuntimeReady {
+                handoff: runtime_handoff_for_recovery(
+                    self.runtime_kind,
+                    self.output_path,
+                    self.input_fifo_path,
+                    self.session_name,
+                    self.session_id,
+                    offset,
+                ),
+            });
+        }
+    }
+}
+
+// After an unconfirmed death, keep terminal frames in order while the host is
+// rechecked for watcher handoff. Earlier output can still reach the bridge.
+fn read_holding_terminal<R>(
+    tx: &mpsc::Sender<StreamMessage>,
+    read: impl FnOnce(mpsc::Sender<StreamMessage>) -> R,
+) -> (R, Vec<StreamMessage>) {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let forward = scope.spawn(move || {
+            let mut held = Vec::new();
+            for frame in receiver {
+                if !held.is_empty()
+                    || super::super::turn_bridge::is_done_setting_terminal_frame(&frame)
+                {
+                    held.push(frame);
+                } else {
+                    let _ = tx.send(frame);
+                }
+            }
+            held
+        });
+        let result = read(sender);
+        (result, forward.join().unwrap_or_default())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use crate::domain::lifecycle::InflightRestartMode;
@@ -2393,6 +2468,163 @@ mod tests {
         self, GuardedSaveOutcome, InflightTurnIdentity, InflightTurnState, RelayOwnerKind,
     };
     use crate::services::provider::ProviderKind;
+
+    #[test]
+    fn restored_reader_rechecks_death_before_handoff_or_retry() {
+        use super::{RestoredOutput, SessionLiveness};
+        use crate::services::agent_protocol::RuntimeHandoff;
+        use crate::services::provider::CancelToken;
+        use crate::test_support::wait::{WAIT_CAP, join_within};
+        use std::io::Write;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, mpsc};
+
+        let prefix =
+            b"{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"already consumed\"}\n";
+        let terminal =
+            b"{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"recovered output\"}\n";
+        for recheck in [SessionLiveness::Alive, SessionLiveness::Unknown] {
+            let transcript = tempfile::NamedTempFile::new().unwrap();
+            let path = transcript.path().to_owned();
+            transcript.as_file().write_all(prefix).unwrap();
+            transcript.as_file().write_all(b"\n").unwrap();
+            let stopped = (prefix.len() + 1) as u64;
+            let (tx, rx) = mpsc::channel();
+            let observations = Arc::new(AtomicUsize::new(0));
+            let calls = observations.clone();
+            let reader = RestoredOutput {
+                provider: ProviderKind::Claude,
+                runtime_kind: RuntimeHandoffKind::ClaudeTui,
+                output_path: path.display().to_string(),
+                input_fifo_path: None,
+                session_name: "restored-reader".into(),
+                session_id: None,
+            };
+            let task = std::thread::spawn(move || {
+                reader.stream(
+                    tx,
+                    Arc::new(CancelToken::new()),
+                    prefix.len() as u64,
+                    move || match calls.fetch_add(1, Ordering::Relaxed) {
+                        0 => SessionLiveness::Missing,
+                        1 => {
+                            if recheck == SessionLiveness::Unknown {
+                                std::fs::OpenOptions::new()
+                                    .append(true)
+                                    .open(&path)
+                                    .unwrap()
+                                    .write_all(terminal)
+                                    .unwrap();
+                            }
+                            recheck
+                        }
+                        _ => SessionLiveness::Alive,
+                    },
+                );
+            });
+            join_within(task, WAIT_CAP);
+
+            let frames: Vec<_> = rx.try_iter().collect();
+            let expected = match recheck {
+                SessionLiveness::Unknown => stopped + terminal.len() as u64,
+                _ => stopped,
+            };
+            let offsets: Vec<_> = frames
+                .iter()
+                .filter_map(|frame| match frame {
+                    StreamMessage::RuntimeReady {
+                        handoff: RuntimeHandoff::ClaudeTui { last_offset, .. },
+                    } => Some(*last_offset),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                offsets,
+                [expected],
+                "{recheck:?}: watcher resumes at the committed offset"
+            );
+            let results: Vec<_> = frames
+                .iter()
+                .filter_map(|frame| match frame {
+                    StreamMessage::Done { result, .. } => Some(result.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if recheck == SessionLiveness::Unknown {
+                assert_eq!(
+                    results,
+                    ["recovered output"],
+                    "deferred read continues past the saved prefix"
+                );
+            } else {
+                assert!(results.is_empty(), "handoff sends no retry marker");
+            }
+        }
+    }
+
+    #[test]
+    fn restored_reader_emits_provider_error_once_after_repeated_defer() {
+        use super::{RestoredOutput, SessionLiveness};
+        use crate::services::provider::CancelToken;
+        use crate::test_support::wait::{WAIT_CAP, join_within};
+        use std::io::Write;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, mpsc};
+
+        const ERROR_RECORD: &str =
+            r#"{"type":"result","is_error":true,"result":"provider rejected the turn"}"#;
+        let transcript = tempfile::NamedTempFile::new().unwrap();
+        let path = transcript.path().to_owned();
+        let (tx, rx) = mpsc::channel();
+        let reader = RestoredOutput {
+            provider: ProviderKind::Claude,
+            runtime_kind: RuntimeHandoffKind::ClaudeTui,
+            output_path: path.display().to_string(),
+            input_fifo_path: None,
+            session_name: "restored-reader-error".into(),
+            session_id: None,
+        };
+        let task = std::thread::spawn(move || {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let token = Arc::new(CancelToken::new());
+            reader.stream(tx, token.clone(), 0, move || {
+                match calls.fetch_add(1, Ordering::Relaxed) {
+                    0 | 4 => SessionLiveness::Missing,
+                    3 => {
+                        let mut file = std::fs::OpenOptions::new()
+                            .append(true)
+                            .open(&path)
+                            .unwrap();
+                        writeln!(file, "{ERROR_RECORD}").unwrap();
+                        SessionLiveness::ProbeFailed
+                    }
+                    1 | 2 | 5..=7 => SessionLiveness::ProbeFailed,
+                    8 => {
+                        token.cancelled.store(true, Ordering::Release);
+                        SessionLiveness::Alive
+                    }
+                    _ => panic!("unexpected extra host observation"),
+                }
+            });
+        });
+        join_within(task, WAIT_CAP);
+
+        let frames: Vec<_> = rx.try_iter().collect();
+        let errors: Vec<_> = frames
+            .iter()
+            .filter_map(|frame| match frame {
+                StreamMessage::Error {
+                    message, stdout, ..
+                } => Some((message.as_str(), stdout.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors, [("provider rejected the turn", ERROR_RECORD)]);
+        assert!(!frames.iter().any(|frame| matches!(
+            frame,
+            StreamMessage::Done { result, .. } if result == "__session_died_retry__"
+        )));
+    }
 
     fn generic_recovery_runtime_ready(
         shared: &std::sync::Arc<super::SharedData>,

@@ -2,6 +2,35 @@
 use super::*;
 
 impl Stamp {
+    pub(super) async fn validate_collected(&self, watch: &Mutex<Watch>) -> Option<()> {
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| !snapshot.local_inputs_current())
+        {
+            return None;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        crate::services::discord::queue_dispatch::kickoff::owner_race_pause(
+            self.channel,
+            "activity_before_final_publication",
+        )
+        .await;
+        self.publish_checked(watch, || ())
+    }
+
+    pub(in crate::services::discord::turn_presence) fn local_poll_unchanged(&self) -> bool {
+        let Some((snapshot, namespace)) = self.snapshot.as_ref().zip(self.namespace.as_ref())
+        else {
+            return false;
+        };
+        let fresh = observe_inventory(self.channel.get());
+        namespace.same_namespace(&fresh)
+            && namespace.inventory == fresh.inventory
+            && fresh.current()
+            && snapshot.local_inputs_current()
+    }
+
     pub async fn publish<R>(&self, watch: &Mutex<Watch>, publish: impl FnOnce() -> R) -> Option<R> {
         self.publish_checked(watch, || ())?;
         if let Some(snapshot) = &self.snapshot {

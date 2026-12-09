@@ -57,14 +57,16 @@
 
 같은 원본의 기존 routing identity와 host/actor 세대에 최근 typed hold reason을 연결한다. 오류 문자열의 경로·nonce·시각·상세 문구 변화는 reason에 포함하지 않는다. A→B→A 또는 원본 세대 변경은 새 보류로 처리한다. 단순 재판정은 grant stage, 동일 로그·안내 후보, marker, watch arm, retry count, durable hold commit을 반복하지 않는다. 기존 ticket의 영속 notice claim과 outbox dedupe를 사용한다. 사용자 notice 실패의 정산은 기존 영속 의무 경계에 맡긴다. 로그용 메모리는 프로세스 재시작에서 새로 시작한다.
 
+안내와 marker 처리에서 사용한 보류 식별자를 같은 handoff의 결과 정산까지 전달한다. Discord 안내 응답을 기다리는 동안 writer가 바뀌어도 이전 처리 결과는 이전 writer 세대에 귀속된다. `hold_effects_run_once_per_writer_generation_even_when_the_writer_changes_mid_notice`는 첫 안내 응답 중 writer를 교체하고, 새 세대가 같은 보류의 안내 후보와 marker에 한 번 도달하며 영속 안내 claim이 추가 게시를 막는지 확인한다.
+
 ## 수용 시험과 위험
 
 | 이슈 DoD | 구현 레그 수용 시험 |
 | --- | --- |
-| Wake·arm 누락, 조건 해제 뒤 10초 안에 전달 | `a_held_front_is_delivered_without_a_wake_or_an_armed_probe`는 가짜 호스트로 첫 Held 뒤 상태만 바꾼다. 실제 전달 1회, 추가 wake/arm 0. 별도 가상 시간 시험에서 1/2/5/10/10초 및 capped interval 경계를 확인한다. |
+| Wake·arm 누락, 조건 해제 뒤 10초 안에 재판정 | `held_front_rechecks_without_wake_or_arm`은 가짜 writer의 준비 상태만 바꾼다. 가상 시간 10초 안에 첫 키 경로를 통해 원본을 한 번 제출하고 빈 큐에서 drive가 종료되는지 확인한다. |
 | 빈 큐에 timer/작업 없음 | 초기 empty, 성공, 외부 cancel/clear, exact head settlement와 actor 종료에서 timer/watch task 종료. 가상 시간 진행 후 관측·handoff 호출 수 고정. 마지막 empty와 새 수락의 경합에서 lost wake와 parallel grant 0. |
 | 동일 보류 로그·안내 반복 없음 | 같은 typed reason으로 다섯 번 timer/wake 뒤 로그 1, notice claim/게시 최대 1, marker·write·arm 횟수 고정. A→B→A, 원본 세대 교체, 실패한 outbox retry 및 stale watch도 검사한다. |
-| 상태 차트 RED/GREEN | 바뀐 cfg 8건에서 `QueueEventuallyDelivered` 확인. 구현의 timer→판정 전이만 끈 뮤턴트는 runtime RED를 내야 한다. 이후 원복 바이트 확인. |
+| 상태 차트 RED/GREEN | 재판정 모델의 `QueueEventuallyDelivered`와 생명주기 모델의 `ReadyEventuallyJudged`를 Before/After 설정으로 확인한다. |
 | #8422·#8323 회귀 | #8422 m2의 `owner_input_start_wait_tests.rs`, `provider_dispatch_herdr_dead_bound_tests.rs` (removed), `provider_dispatch_herdr_missing_input_tests.rs`, `provider_dispatch_herdr_missing_success_tests.rs`. #8323의 tmux busy 및 직접/백그라운드 turn 종료 fixture와 #8324 E-68을 실제 선택해 검증한다. |
 | 배포 관측 | 배포 후 첫 1시간에 Herdr·tmux 검증 채널에서 각각 원본을 하나만 보류한다. 같은 사유로 5회 이상 재판정된 구간의 `owner front not delivered` WARN을 채널·사유로 집계하고, 해당 원본을 참조한 Discord 보류 안내를 메시지 ID로 센다. 사유가 안내 대상이고 게시가 성공한 구간에서 합격선은 WARN 1건, 안내 1건이다. 조건 해제 뒤 tick 회복 여부와 보류 지속 시간, 재판정 수도 배포 기록에 남긴다. |
 | 호스트 중립 | 가짜 HC에서 idle·working·unknown, conditional mismatch, reconnect, 제출 불확실을 검사한다. 자동 판정 화면 probe 0, 불확실 뒤 resend 0, 기존 TUI watch fast path를 별도 검증한다. |
@@ -75,7 +77,7 @@ TLC의 초 단위는 스케줄링, mailbox와 실제 transport 지연을 추상�
 - 동시성. cancel/reopen/새 epoch와 timer/old watch를 경합시켜 exact owner·watch key와 한 lane을 검증한다.
 - 옛 형식. 영속 포맷을 그대로 사용한다. restored retry wait 및 active/uncertain head를 옛 snapshot에서 복원한다.
 - 실행 가능한 가드. spy로 반복 로그, notice, PG writer, writer safety guard, screen probe 호출을 관측한다.
-- 잘못된 0/PASS. 선택 수, RED 실패 이름과 exit, GREEN 및 mutation 결과를 기록한다. E-68 known-gap/skip은 미통과다.
+- 검증 기록에는 선택 수, RED 실패 이름과 종료 코드, GREEN 결과를 남긴다. E-68 known-gap/skip은 미통과다.
 - 같은 파일의 타 레그. #8422 파일은 이미 기준 HEAD에 있다. #8323 tmux idle evidence의 설계 접점은 `src/services/discord/queue_io/input_owner/effect.rs:253-264`, `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:772-809` 및 turn boundary·안내다. 로컬·원격 리뷰 ref에서 #8323 구현 diff가 조회되지 않아 실제 파일 중첩은 미확정이다. 연결된 E-68 재현은 `03bf6ec3ab`, `docs/e2e/multi-provider-e2e.md:143-149`에 있다.
 - main에 이미 있는 동작. `a0f46b03165bf3d37eccadbebc0d62eb47464b21`의 `src/services/discord/queue_io/input_owner/drive.rs:87-128,132-170`와 `src/services/discord/queue_io/input_owner/held_watch.rs:98-112`에 admission wake, single drive 및 deadline/probe가 있다. 기존 보류 뒤 wake 소실과 stale deadline sleep을 같은 범위에서 다룬다. 기존 종료 권한은 `src/services/turn_orchestrator/queued_head/v2/retry_wait.rs:126-147`의 due와 exact claim으로 한정된다.
 

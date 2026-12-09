@@ -29,6 +29,8 @@ pub struct LiveSupervisor {
 impl LiveSupervisor {
     pub const SUPERVISOR_TICK: Duration = super::TICK;
     pub const SUPERVISOR_WAKE_EVERY: Duration = super::WAKE_EVERY;
+    #[cfg(unix)]
+    pub const UNBOUND_REFRESH: Duration = super::UNBOUND_REFRESH;
 
     pub fn new(shared: Arc<SharedData>, provider: ProviderKind, channel: u64) -> Self {
         register(&provider, &[channel]);

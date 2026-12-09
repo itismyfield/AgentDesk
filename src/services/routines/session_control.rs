@@ -299,12 +299,11 @@ impl RoutineSessionController {
         )
         .await?;
         let (provider, primary_channel) = (route.provider, route.channel);
-        let primary_channel_id =
-            crate::services::dispatches::outbox_route::resolve_channel_alias_pub(&primary_channel)
-                .or_else(|| primary_channel.parse::<u64>().ok())
-                .ok_or_else(|| {
-                    anyhow!("agent {agent_id} primary channel is invalid: {primary_channel}")
-                })?;
+        let primary_channel_id = crate::config::resolve_channel_alias(&primary_channel)
+            .or_else(|| primary_channel.parse::<u64>().ok())
+            .ok_or_else(|| {
+                anyhow!("agent {agent_id} primary channel is invalid: {primary_channel}")
+            })?;
         let routine_thread_channel_id = routine
             .discord_thread_id
             .as_deref()
