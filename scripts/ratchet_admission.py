@@ -144,7 +144,11 @@ def _run_git(repo_root: Path, args: list[str]) -> subprocess.CompletedProcess[st
 
 
 def comparison_base(repo_root: Path, *, local_ref: str | None = None) -> tuple[str | None, str | None]:
-    """Resolve one immutable comparison SHA; explicit or CI inputs never fall back."""
+    """Resolve a comparison SHA from PR provenance or a local merge-base.
+
+    Outside PRs, a caller-supplied local_ref takes precedence over environment
+    inputs and requires that ref to resolve.
+    """
     if os.environ.get("GFP_EVENT_NAME") == "pull_request":
         try:
             def oid(ref):

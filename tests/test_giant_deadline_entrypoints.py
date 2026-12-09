@@ -160,13 +160,17 @@ class DeadlineEntrypointsTest(unittest.TestCase):
         self.git_at(self.repo, "add", "-A")
         self.git_at(self.repo, "commit", "-qm", "fixture candidate", "--allow-empty")
         head = self.git_at(self.repo, "rev-parse", "HEAD")
+        env = self.merge_candidate(head)
+        self.git_at(self.repo, "update-ref", "refs/remotes/origin/main", env["GFP_CANDIDATE_SHA"])
+        return {**env, "GFP_REFRESH_DOCS": "1"}
+
+    def merge_candidate(self, head):
         self.git_at(self.repo, "checkout", "-q", "--detach", self.base)
         self.git_at(self.repo, "merge", "--no-ff", "-qm", "PR candidate", head)
-        candidate = self.git_at(self.repo, "rev-parse", "HEAD")
-        self.git_at(self.repo, "update-ref", "refs/remotes/origin/main", candidate)
         return {"GFP_EVENT_NAME": "pull_request", "GFP_REPOSITORY": "itismyfield/AgentDesk",
                 "GFP_HEAD_REPOSITORY": "itismyfield/AgentDesk", "GFP_BASE_SHA": self.base,
-                "GFP_HEAD_SHA": head, "GFP_CANDIDATE_SHA": candidate, "GFP_REFRESH_DOCS": "1"}
+                "GFP_HEAD_SHA": self.git_at(self.repo, "rev-parse", head),
+                "GFP_CANDIDATE_SHA": self.git_at(self.repo, "rev-parse", "HEAD")}
 
     def assert_warning_pass(self, result, *, count=1, fixture=True):
         output = result.stdout + result.stderr
@@ -209,7 +213,8 @@ class DeadlineEntrypointsTest(unittest.TestCase):
         self.git_at(self.repo, "update-ref", "refs/remotes/origin/main", self.base)
         audit = [sys.executable, "scripts/audit_maintainability.py", "--check"]
         commands = (([sys.executable, "scripts/giant_file_progress.py"], env),
-                    (audit, env), (["sh", "-c", PREPUSH_SEQUENCE], env), (audit, {}))
+                    (audit, env), (["sh", "-c", PREPUSH_SEQUENCE], env),
+                    (audit, {"RATCHET_ADMISSION_BASE_REF": "HEAD", "GITHUB_BASE_REF": "missing"}))
         for command, context in commands:
             with self.subTest(command=command, pull_request=bool(context)):
                 result = self.command_at(self.repo, command, context)
@@ -226,17 +231,35 @@ class DeadlineEntrypointsTest(unittest.TestCase):
         self.put_at(self.repo, other, "pub fn other() {}\n" * 1200)
         self.git_at(self.repo, "add", other)
         self.git_at(self.repo, "commit", "-qm", "second giant source")
-        base = self.git_at(self.repo, "rev-parse", "HEAD")
-        for branch, path in (("grow-config", GIANT), ("grow-cli", other)):
-            self.git_at(self.repo, "checkout", "-qb", branch, base)
+        self.base = self.git_at(self.repo, "rev-parse", "HEAD")
+        slices = (("grow-config", GIANT), ("grow-cli", other))
+        for branch, path in slices:
+            self.git_at(self.repo, "checkout", "-qb", branch, self.base)
             self.put_at(self.repo, path, (self.repo / path).read_text() + "pub fn added() {}\n")
             self.git_at(self.repo, "add", path)
             self.git_at(self.repo, "commit", "-qm", f"grow {path}")
-            self.assertEqual(self.git_at(self.repo, "diff", "--name-only", base, branch), path)
+            self.assertEqual(self.git_at(self.repo, "diff", "--name-only", self.base, branch), path)
         tree = self.git_at(self.repo, "merge-tree", "--write-tree", "grow-config", "grow-cli")
         for path in (GIANT, other):
             merged = self.git_at(self.repo, "show", f"{tree}:{path}")
             self.assertEqual(len(merged.splitlines()), 1201)
+        combined = self.git_at(self.repo, "commit-tree", tree, "-p", self.base, "-m", "combined head")
+        self.git_at(self.repo, "update-ref", "refs/remotes/origin/main", self.base)
+        cases = [(branch, {path}) for branch, path in slices] + [(combined, {GIANT, other})]
+        for head, paths in cases:
+            with self.subTest(head=head):
+                env = self.merge_candidate(head)
+                self.assertEqual(self.git_at(self.repo, "ls-files", "--",
+                                             "scripts/audit_maintainability_giant_baseline.toml"), "")
+                for command in ([sys.executable, "scripts/giant_file_progress.py"],
+                                [sys.executable, "scripts/audit_maintainability.py", "--check"]):
+                    result = self.command_at(self.repo, command, env)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    growth = [line for line in result.stderr.splitlines() if "giant growth:" in line]
+                    self.assertEqual(len(growth), len(paths), result.stderr)
+                    for path in paths:
+                        self.assertTrue(any(path in line and "+1 raw lines" in line for line in growth),
+                                        result.stderr)
 
     def test_threshold_crossing_warns_in_ci_audit_and_prepush(self):
         path = "src/cli/near_giant.rs"

@@ -191,6 +191,13 @@ class GiantFilesCheck(unittest.TestCase):
 
 
 class GiantFileRatchetCheck(unittest.TestCase):
+    def test_postgres_and_health_api_stay_within_production_line_limit(self) -> None:
+        for path in ("src/db/postgres.rs", "src/server/routes/health_api.rs"):
+            with self.subTest(path=path):
+                source = (REPO_ROOT / path).read_text(encoding="utf-8")
+                production_lines, _ = giant_files._INVENTORY.split_prod_test_lines(source)
+                self.assertLessEqual(production_lines, 1500)
+
     PLANNING_INPUTS = {
         "scripts/giant_file_registry.toml": "grandfathered=[]\ngrandfathered_baseline_paths=[]\n",
         "scripts/giant_file_issue_metadata.json": json.dumps({
