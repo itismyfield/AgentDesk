@@ -1926,7 +1926,11 @@ adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_pres
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_removes_dangling_links_alone_or_with_skill_links | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_removes_deleted_directory_symlinks_windows | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
 adk-runtime services::agent_recovery::tests::opencode_restore_is_always_fresh_packet | removed | #8466 C: The retired OpenCode runtime no longer restores
+adk-runtime services::analytics::dto::tests::response_dtos_serialize_stable_fields | removed | #8711: The test serialized only the response DTOs retired with /api/analytics and /api/machine-status.
 adk-runtime services::analytics::queue_metrics::tests::skills_trend_from_days_counts_days_in_order | removed | #8711: Removed the daily skill usage aggregation.
+adk-runtime services::analytics::session_metrics::tests::parse_machine_config_ignores_entries_without_names | removed | #8711: Removing /api/machine-status retired the parser that filtered unnamed ping targets.
+adk-runtime services::analytics::session_metrics::tests::parse_machine_config_returns_none_for_empty_or_invalid_values | removed | #8711: Removing /api/machine-status retired the parser that triggered the local-host fallback for empty or malformed machine lists.
+adk-runtime services::analytics::session_metrics::tests::parse_machine_config_uses_host_and_falls_back_to_name | removed | #8711: Removing /api/machine-status retired the parser that derived .local ping targets from the configured host or machine name.
 adk-runtime services::claude::c1_teardown_tests::a_cleared_stale_session_is_relaunched_exactly_once | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::claude::c1_teardown_tests::a_failed_fresh_turn_tears_down_only_under_its_clearance | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::claude::capability_probe::tests::an_unknown_launch_folder_or_binary_is_never_guessed_available | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.

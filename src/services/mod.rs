@@ -63,10 +63,10 @@ pub mod observability {
     // Named instead of a glob so the layer audit can follow each path to its owner.
     #[allow(unused_imports)]
     pub use adk_runtime::services::observability::{
-        AgentQualityEvent, AnalyticsCounterSnapshot, AnalyticsFilters, InvariantAnalyticsFilters,
-        InvariantSeverity, InvariantViolation, LIVE_TURN_PROVEN_BY_PROGRESS_INVARIANT, emit,
-        emit_agent_quality_event, emit_bridge_latency_spans, emit_dispatch_result,
-        emit_guard_fired, emit_inflight_lifecycle_event, emit_intake_latency_spans,
+        AgentQualityEvent, InvariantSeverity, InvariantViolation,
+        LIVE_TURN_PROVEN_BY_PROGRESS_INVARIANT, emit, emit_agent_quality_event,
+        emit_bridge_latency_spans, emit_dispatch_result, emit_guard_fired,
+        emit_inflight_lifecycle_event, emit_intake_latency_spans,
         emit_intake_placeholder_post_failed, emit_recovery_fired, emit_relay_delete,
         emit_relay_delete_result, emit_relay_delivery, emit_turn_cancelled,
         emit_turn_finished_with_dispatch_kind, emit_turn_started, emit_watcher_replaced, events,
