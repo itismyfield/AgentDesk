@@ -1,7 +1,6 @@
 import type { Agent } from "../../types";
 import type { GitHubRepoOption, RuntimeConfigMap, RuntimeConfigValue } from "../../api";
 import {
-  HIDDEN_SETTING_KEYS,
   SETTINGS_CATEGORIES,
   settingKeyMeta,
   settingKeyOrder,
@@ -143,7 +142,7 @@ function describe(key: string, isKo: boolean): string {
 }
 
 export function configItems(entries: ConfigEntry[], edits: Record<string, ConfigEditValue>, isKo: boolean): CatalogItem[] {
-  return entries.filter((entry) => !HIDDEN_SETTING_KEYS.has(entry.key)).map((entry) => {
+  return entries.map((entry) => {
     const meta = settingKeyMeta(entry.key);
     const readOnly = entry.editable === false;
     const saved = entry.value ?? "";
@@ -186,7 +185,7 @@ export interface RuntimeSnapshot {
 /** Runtime keys carry no server label or restart note; a reset-on-restart server shows in its config entries. */
 export function runtimeItems(runtime: RuntimeSnapshot, resetOnRestart: boolean, isKo: boolean): CatalogItem[] {
   const keys = new Set([...Object.keys(runtime.defaults), ...Object.keys(runtime.saved)]);
-  return [...keys].filter((key) => !HIDDEN_SETTING_KEYS.has(key)).map((key) => {
+  return [...keys].map((key) => {
     const meta = settingKeyMeta(key);
     const sample = runtime.saved[key] ?? runtime.defaults[key];
     const saved = asText(sample);
