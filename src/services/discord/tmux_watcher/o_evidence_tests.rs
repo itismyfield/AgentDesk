@@ -672,6 +672,12 @@ async fn prepare_then_plan(
                 host: &host,
             },
             TerminalPreflightLocals {
+                source_authority: WatcherSourceAuthority::for_test(
+                    crate::services::cluster::stream_relay::SourceFileIdentity::Unavailable,
+                    0,
+                    0,
+                    None,
+                ),
                 current_offset: f.row.last_offset + frame.tail.len() as u64,
                 single_message_panel_footer_mode: false,
                 all_data: &frame.tail,

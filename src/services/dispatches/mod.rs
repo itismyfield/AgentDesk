@@ -34,6 +34,25 @@ pub mod wait_queue;
 pub mod dtos;
 pub use dtos::UpdateDispatchBody;
 
+/// Bumps the in-batch active count of the first worker node matching `instance_id`,
+/// so claim and wait-queue batches apply the same per-node capacity accounting.
+fn increment_active_dispatch_count(worker_nodes: &mut [Value], instance_id: &str) {
+    let Some(node) = worker_nodes
+        .iter_mut()
+        .find(|node| node.get("instance_id").and_then(Value::as_str) == Some(instance_id))
+    else {
+        return;
+    };
+    let active = node
+        .get("active_dispatch_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .saturating_add(1);
+    if let Some(object) = node.as_object_mut() {
+        object.insert("active_dispatch_count".to_string(), json!(active));
+    }
+}
+
 #[derive(Clone)]
 pub struct DispatchService {
     engine: PolicyEngine,

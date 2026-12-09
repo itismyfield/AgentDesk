@@ -1774,6 +1774,8 @@ session-activity/ActivityRowlessRepairBefore.cfg	SessionActivity	NoRowlessPaneAp
 session-activity/ActivityStopWitness.cfg	SessionActivity	NeverEscape	-
 session-activity/ActivitySubmitted.cfg	SessionActivity	-	-
 session-activity/ActivityToolPair.cfg	SessionActivity	-	-
+session-activity/ActivityWatcherOrphanAfter.cfg	SessionActivity	-	-
+session-activity/ActivityWatcherOrphanBefore.cfg	SessionActivity	NoReclaimWhileActive,NoReclaimWithoutTurnEvidence,SameTurnTerminalReclaims	-
 session-activity/WatcherReacquire.cfg	WatcherReacquire	-	-
 session-lifecycle/ClaudeColdLaunchBindingAfter.cfg	ClaudeColdLaunchBinding	-	-
 session-lifecycle/ClaudeColdLaunchBindingBefore.cfg	ClaudeColdLaunchBinding	FirstTurnQueueEligible	-
@@ -2243,6 +2245,7 @@ session-lifecycle/SessionTransitionLeaseIdentityRegistryShared.cfg	SessionTransi
 session-lifecycle/SessionTransitionLeaseIdentitySameToken.cfg	SessionTransitionLeaseIdentity	UnplacedCoversOnlyItsMaker,UnplacedHoldsCoveredHostsLock	-
 session-lifecycle/SessionTransitionLeaseIdentitySharedEngineHost.cfg	SessionTransitionLeaseIdentity	BorrowedFromOwnGuard,HostsHoldSeparateLocks	-
 session-lifecycle/TmuxSession.cfg	TmuxSession	NoDeadlock,RowNamesSession,RowOnlyWithTurn	-
+session-lifecycle/TmuxSessionIdleCleanup.cfg	TmuxSession	-	-
 session-lifecycle/TmuxSessionNamingDuplicateKill.cfg	TmuxSession	NoDuplicateKill	-
 session-lifecycle/TmuxSessionNamingFixed.cfg	TmuxSession	-	-
 session-lifecycle/TmuxSessionNamingWithoutAbsenceGuard.cfg	TmuxSession	LiveOldNotPromoted	-
@@ -2423,6 +2426,9 @@ tui-o-writer/WriterAbsorbedNoticeW4AliasInterleaves.cfg	WriterAbsorbedNotice	Ali
 tui-o-writer/WriterAbsorbedNoticeW4DropNativeEnd.cfg	WriterAbsorbedNotice	NoEarlyAbsorptionSettlement	-
 tui-o-writer/WriterAbsorbedNoticeW4OwnedRemove.cfg	WriterAbsorbedNotice	-	-
 tui-o-writer/WriterAdoptionBudgetMut.cfg	WriterAdoption	RowClearedHasEvidence	-
+tui-o-writer/WriterAdoptionD07.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAdoptionD07Before.cfg	WriterAdoption	D07NoTuiBridgeWrites	-
+tui-o-writer/WriterAdoptionD07Reviewed.cfg	WriterAdoption	D07StatusAtBoundAnchor	-
 tui-o-writer/WriterAdoptionExemptAll.cfg	WriterAdoption	OtherCustodyBlocks	-
 tui-o-writer/WriterAdoptionGateOnly.cfg	WriterAdoption	HeldBodyNotSkipped,RowClearedHasEvidence	HeldTurnAnswered,AdoptionSettles
 tui-o-writer/WriterAdoptionHeadlessMut.cfg	WriterAdoption	HeadlessKept	-
@@ -2441,6 +2447,7 @@ tui-o-writer/WriterAgyDualOwner.cfg	WriterAdoption	AgyNoDuplicate	-
 tui-o-writer/WriterAgyEarlyPurge.cfg	WriterAdoption	AgyNoSilentLoss	-
 tui-o-writer/WriterAgyFailed.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyHeadless.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAgyHistoryConfirm.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyHistoryFloor.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyHistoryFloorNoAnchor.cfg	WriterAdoption	AgyFirstPostHasHistory	-
 tui-o-writer/WriterAgyHistoryFloorRepost.cfg	WriterAdoption	AgyNoRepostWhenUnconfirmed	-
@@ -2457,6 +2464,7 @@ tui-o-writer/WriterAgyOwnerCutover.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyOwnerDual.cfg	WriterAdoption	AgyChildSingleOwner	-
 tui-o-writer/WriterAgyOwnerLate.cfg	WriterAdoption	AgyRetirementFenced	-
 tui-o-writer/WriterAgyOwnerLost.cfg	WriterAdoption	-	AgyRestartResolvesOwner
+tui-o-writer/WriterAgyOwnerPost.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyOwnerShadow.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyPreview.cfg	WriterAdoption	AgyNoPrematureBody	-
 tui-o-writer/WriterAgyRepost.cfg	WriterAdoption	AgyExactlyOneAnswer,AgyNoDuplicate	-
@@ -2495,6 +2503,8 @@ tui-o-writer/WriterCodexLateEarlyBinding.cfg	WriterAdoption	LateBoundBeforeNever
 tui-o-writer/WriterCodexLateFencedDesign.cfg	WriterAdoption	-	-
 tui-o-writer/WriterCodexLateTimeoutMut.cfg	WriterAdoption	-	LateModalExplained
 tui-o-writer/WriterCodexLateUnfencedMut.cfg	WriterAdoption	LateNoUnsafeCommit	-
+tui-o-writer/WriterD03After.cfg	WriterAdoption	-	-
+tui-o-writer/WriterD03Before.cfg	WriterAdoption	D03NoTuiEdit,D03NoTuiFallback	-
 tui-o-writer/WriterIdleBackoff.cfg	WriterIdle	IdleWithinOne	-
 tui-o-writer/WriterIdleBefore.cfg	WriterIdle	IdlePromptWake	-
 tui-o-writer/WriterIdleFixed.cfg	WriterIdle	-	-
@@ -2640,6 +2650,8 @@ turn-presence/TurnPresenceM1.cfg	TurnPresence	NoProgressIdentityUnknown,NoProgre
 turn-presence/TurnPresenceM2.cfg	TurnPresence	-	PublicationContinues
 turn-presence/TurnPresenceM3.cfg	TurnPresence	NoOldProofAfterObservedBoundary,NoWrongAdmission,NoWrongPublication	-
 turn-presence/TurnPresenceMain.cfg	TurnPresence	NoProgressIdentityUnknown,NoProgressIdentityNotice	EventuallyStableBusy,PublicationContinues
+turn-presence/TurnPresenceOwnedBusyBefore.cfg	TurnPresenceOwnedBusy	-	FrontJoins
+turn-presence/TurnPresenceOwnedBusyFixed.cfg	TurnPresenceOwnedBusy	-	-
 turn-presence/TurnPresenceRestart.cfg	TurnPresence	-	-
 turn-presence/TurnPresenceRetiredBefore.cfg	TurnPresence	RetiredOnlyQuietNotUnknown	NewInputEventuallyStarts
 turn-presence/TurnPresenceRetiredBeforeLiveness.cfg	TurnPresence	-	NewInputEventuallyStarts

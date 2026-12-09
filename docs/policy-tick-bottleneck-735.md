@@ -96,3 +96,5 @@ grep "policy-tick.*took\\|policy hook slow\\|policy db .* slow\\|idle-kill" ~/.a
 
 - If `policy hook slow` correlates with `policy db query slow` or `policy db execute slow`, optimize the specific SQL path or indexing first.
 - If `policy hook slow` correlates with repeated `[idle-kill]` lines, reduce or batch the `_section_O` HTTP fan-out path first.
+
+<!-- doc-path-refs: removed policies/timeouts/idle-kill.js -->

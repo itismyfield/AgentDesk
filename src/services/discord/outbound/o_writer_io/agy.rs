@@ -1,7 +1,7 @@
 use std::num::NonZeroU64;
-use std::sync::Arc;
 
 use super::{DiscordPort, GatewayPort, PostOutcome, confirm, serenity};
+use crate::services::provider::ProviderKind;
 use crate::services::tui_o::writer::agy_delivery::{Evidence, Piece, Post, Transport, hash};
 use serenity::{
     Channel, ChannelId, ChannelType, CreateEmbed, CreateEmbedFooter, CreateMessage, GetMessages,
@@ -36,18 +36,29 @@ impl Transport for GatewayPort {
     }
 
     async fn post(&self, channel: u64, piece: &Piece) -> Post {
-        let mut port = Self::new(Arc::clone(&self.http), self.bot_id);
-        port.agy_correlation = Some(Correlation {
-            token: piece.correlation.clone(),
-            payload_hash: piece.payload_hash,
-        });
+        if self
+            .owner
+            .as_ref()
+            .is_some_and(|scope| scope.provider != ProviderKind::Antigravity.as_str())
+            || piece.payload_hash != hash(&piece.payload)
+        {
+            return Post::NotSent("agy output scope or payload hash changed".into());
+        }
+        let port = Self {
+            agy_correlation: Some(Correlation {
+                token: piece.correlation.clone(),
+                payload_hash: piece.payload_hash,
+            }),
+            reply_to: None,
+            ..self.clone()
+        };
         use super::super::notification_policy::{NoticeClass, scoped};
         let class = match piece.payload == crate::services::tui_o::writer::agy_delivery::DONE_FOOTER
         {
             true => NoticeClass::Progress,
             false => NoticeClass::Answer,
         };
-        let post = DiscordPort::post(&port, channel, piece.payload.clone());
+        let post = port.post_origin(channel, piece.payload.clone(), piece.output_origin.clone());
         match scoped(class, post).await {
             PostOutcome::Created(message) => {
                 NonZeroU64::new(message.id).map_or(Post::Unknown, Post::Created)
@@ -233,6 +244,7 @@ mod tests {
     use crate::services::tui_o::store::agy_delivery::TurnKey;
     use crate::services::tui_o::writer::agy_delivery::{Effect, Projection, TurnLease};
     use poise::serenity_prelude::{MessageId, UserId};
+    use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
     #[tokio::test]

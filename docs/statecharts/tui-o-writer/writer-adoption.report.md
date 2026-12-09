@@ -18,7 +18,7 @@ One TUI-bound channel carries one turn; one non-TUI channel in the same config c
 | custody | another turn's row, pending start or open intake; the held turn's own row | `runtime_bootstrap/o_writer_host.rs:306-339`, `writer/deferred.rs:89-92`; the kinds block alike, so the model keeps whose custody it is |
 | `attempts` | 0..3, tmux absent | `discord/inflight.rs:349-352`, `recovery_paths/shared.rs:156-171` |
 
-Actions map to the bridge tick and terminal (`turn_bridge/stream_tick.rs:389-397`, `terminal_outcome_delivery.rs:440-453`), restart recovery (`recovery_engine/completion_delivery.rs:117-151`), the watcher dispatch finalizer (`tmux_watcher.rs:2351-2392`), the takeovers (`late_adopt.rs:182-186`, `late_adopt/codex.rs:203-310`), the stale end-of-file handoff (`writer/deferred.rs:26-29`), refusal (`writer/host.rs:659-678`, `host/first_init.rs:79-80`, `writer/activation.rs:223-225`) and headless delivery (`turn_bridge/headless_delivery.rs:588-608`).
+Terminal actions map to `terminal_outcome_delivery.rs:452-474`. The live bridge tick has its own D07 model below. Other actions map to restart recovery (`recovery_engine/completion_delivery.rs:117-151`), the watcher dispatch finalizer (`tmux_watcher.rs:2351-2392`), the takeovers (`late_adopt.rs:182-186`, `late_adopt/codex.rs:203-310`), the stale end-of-file handoff (`writer/deferred.rs:26-29`), refusal (`writer/host.rs:659-678`, `host/first_init.rs:79-80`, `writer/activation.rs:223-225`) and headless delivery (`turn_bridge/headless_delivery.rs:588-608`).
 
 A restart keeps the turn: a running turn's bridge is restored and judges again (`restore_inflight.rs:2378`); a held row waits for the once-per-boot recovery.
 
@@ -68,11 +68,16 @@ Main's violations are code paths on the baseline. Legacy posts the Deferred turn
 
 - Codex turn-mode confirmation (`cutover.rs:81-91`) waits for input after a commit; it does not change adoption.
 - Herdr row-end and restart notices are not bodies; a held row is kept as on the restart path.
-- Watcher streaming (W02) uses the same gate; only the terminal and dispatch are modelled.
 - The output lock and delivery lease (`terminal_outcome_delivery.rs:735-757`) prevent duplicates; a held body takes no lease.
 - Turn presence keeps a held turn Busy; that is `turn-presence`'s `EventuallyStableBusy`.
 - Census instrumentation (denominators, end evidence) is an observation contract checked by Rust tests.
 - tmux presence: with tmux alive the recovery budget never clears a row, so only the absent case is modelled.
+
+## Watcher streaming and terminal delivery
+
+`W02Spec` checks that the watcher records streaming progress and suppresses Legacy TUI body previews even when current source proof is lost. Restart keeps queued input until the interruption receipt or the owner's answer permits row clearance and dispatch.
+
+`D03Spec` checks terminal delivery independently. A pending TUI turn holds its body for adoption, and an O-owned turn delegates delivery and wakes the queue after the O receipt. Non-TUI turns retain the Legacy edit and fallback path. `WriterD03After.cfg` checks both paths, and `WriterD03Before.cfg` captures the forbidden TUI edit and fallback.
 
 ## Provider selection at boot (#8654)
 
@@ -89,3 +94,58 @@ Main's violations are code paths on the baseline. Legacy posts the Deferred turn
 Herdr readiness reads the shared output gate in `src/services/herdr_launch.rs`. tmux reads the gate through `peek_o_owns_tui_output_for_channel_tmux`. Writer recovery in `src/services/tui_o/writer/host/recover.rs` excludes isolated channels from interrupted era repair. A persisted pane thread inherits the kind of its verified parent and stays held when that parent is isolated. AGY recovery in `src/services/discord/runtime_bootstrap/queued_recovery/agy_shadow.rs` skips isolated destinations during discovery, and `BootChannels::agy_target` requires an eligible direct channel or verified parent before replay.
 
 `WriterAdoptionProviderSwitch.cfg` checks boot progress, peer independence, pane readoption and first activation, shadow isolation, and preservation of the two stores.
+
+## D07 라이브 브리지 본문
+
+`WriterAdoptionD07.cfg`는 실행 신원, 인수 상태, 응답 앵커 유무를 독립적으로 고른다. tick은 legacy 본문 송신과 기존 앵커의 상태 edit를 별도로 판정한다. 실행 중인 행이 인수 거절을 일으키면 Pending이 Released가 되고, 본문 게시 권한은 O로 넘어가지 않는다. O가 인수한 뒤 열린 턴은 O가 독립적으로 게시한다. 비TUI는 미리보기와 rollover 결과를 계속 탐색한다.
+
+| 전이 | 실행 조건과 코드 좌표 |
+|---|---|
+| `D07Start`, `D07Activation` | `src/services/discord/runtime_bootstrap/o_writer_host.rs:359`의 실행 중인 row custody를 `src/services/tui_o/writer/activation.rs:225`에서 판정한다. `:253`에서 거절된 Pending을 Released로 바꾼다. |
+| `D07Tick` · legacy TUI | `src/services/discord/inflight/host_locator.rs:143`에서 저장된 실행 신원 또는 검증된 복원 신원을 읽는다. `turn_bridge/stream_tick.rs:387`의 peek이 legacy를 반환해도 `:395`에서 본문 전송을 닫는다. 상태 edit는 `:400`의 별도 조건을 거친다. |
+| `D07Tick` · O 소유 TUI | `turn_bridge/stream_tick.rs:396`에서 기존 O 소유 분기가 브리지 버퍼를 소비한다. `:411`의 footer 모드는 기존 상태 edit를 허용한다. |
+| `D07OPost` | `src/services/tui_o/writer/deliver.rs:447`, `:585`에서 O가 본문을 게시한다. |
+| `D07Tick` · 비TUI | `turn_bridge/stream_tick.rs:393`의 legacy 판정과 `:482`의 릴레이 억제 조건을 거쳐 기존 미리보기와 rollover로 진입한다. |
+
+`src/services/discord/` 아래 D07 전송 진입점 전수표
+
+| 진입점 | 호출 → Discord 경계 | legacy TUI | O 소유 TUI | 비TUI |
+|---|---|---|---|---|
+| 첫 응답 앵커 POST | `turn_bridge/stream_tick.rs:451` → `turn_bridge/current_message_anchor.rs:128` | 0 | 0 | 앵커가 없고 본문이 있을 때 |
+| 미리보기 edit | `turn_bridge/stream_tick.rs:501` → `turn_bridge/stream_tick/output.rs:411` | 0 | 0 | 기존 권한·간격·claim |
+| rollover freeze edit | `turn_bridge/stream_tick.rs:491` → `turn_bridge/stream_tick/output.rs:159` → `turn_bridge/stream_tick/rollover_guard.rs:33` | 0 | 0 | 기존 분할·출력 가드·claim |
+| rollover 대체 edit | 같은 rollover 호출 → `turn_bridge/stream_tick/rollover_guard.rs:76` | 0 | 0 | 출력 가드가 원문을 차단했을 때 |
+| rollover 후속 앵커 POST | `turn_bridge/stream_tick/output.rs:191` | 0 | 0 | freeze 성공 및 권한 일치 |
+| rollover 실패 복원 edit | `turn_bridge/stream_tick/output.rs:302` | 0 | 0 | 후속 POST 실패 및 권한·메시지 세대 일치 |
+| 기존 앵커 상태 edit | `turn_bridge/stream_tick.rs:428` → `turn_bridge/stream_tick/o_panel.rs:64` | 앵커가 있고 기존 권한과 간격을 만족할 때 | 기존 footer 모드 | 해당 없음 |
+
+별도 패널과 footer의 첫 응답 유예는 `turn_bridge/stream_tick.rs:347`의 기존 조건을 따른다. 상태-only edit에 쓰는 텍스트는 현재 chrome 정책의 처리 중 앵커다.
+
+| TLC 설정 | 결과 |
+|---|---|
+| `WriterAdoptionD07.cfg` | 176개 상태에서 TUI 브리지 본문 0, 바인딩된 앵커의 상태 edit, 실행 중 인수 제약, O 게시 가능, 비TUI 미리보기 확인 |
+| `WriterAdoptionD07Before.cfg` | 삭제 전 `f6ed5c5ae4`의 반례. legacy TUI 턴 시작 → tick이 본문 경로에 들어가 `D07NoTuiBridgeWrites` 위반 |
+| `WriterAdoptionD07Reviewed.cfg` | 리뷰 대상 `1eba338262`의 반례. 바인딩된 legacy TUI 턴 시작 → 상태 edit 없이 tick을 끝내 `D07StatusAtBoundAnchor` 위반 |
+
+아래 그림은 회전 결과와 실행 신원의 세부 변형을 접고 Discord에서 관찰되는 전이를 표시한다.
+
+```mermaid
+stateDiagram-v2
+    state "TUI 인수 대기" as Pending
+    state "legacy TUI 실행 중" as Legacy
+    state "legacy TUI · 앵커 상태 갱신" as Chrome
+    state "O 인수 완료" as Owned
+    state "O 소유 턴 실행 중" as Running
+    state "O 본문 게시 완료" as Posted
+    state "비TUI 턴 실행 중" as Other
+    state "비TUI 미리보기 게시" as Preview
+    [*] --> Pending
+    Pending --> Owned: 턴 시작 전에 O 인수
+    Pending --> Legacy: legacy 턴 시작
+    Legacy --> Legacy: 실행 중 인수 거절
+    Legacy --> Chrome: tick이 기존 앵커 상태 갱신
+    Owned --> Running: 턴 시작
+    Running --> Posted: O 본문 게시
+    [*] --> Other
+    Other --> Preview: 브리지 미리보기
+```
