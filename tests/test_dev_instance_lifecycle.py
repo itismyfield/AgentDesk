@@ -646,7 +646,7 @@ class ResourceFixture(unittest.TestCase):
         fake.chmod(0o700)
         self.spec = dict(postgres_bin=str(fake), initdb_bin=str(fake), psql_bin=str(fake),
                          herdr_bin=str(fake), startup_timeout=20, stop_grace=5,
-                         max_aux=2, pg_pool=4, pg_reserve=1)
+                         max_aux=3, pg_pool=4, pg_reserve=1)
 
     def owner(self, **kwargs):
         return resources.ResourceOwner(self.manifest, self.spec, time.monotonic() + 40, **kwargs)
@@ -809,7 +809,7 @@ class ResourceAuthorityTests(ResourceFixture):
         digest = fixture.binary_fixture()
         fake = str(fixture.binary)
         spec = dict(postgres_bin=fake, initdb_bin=fake, psql_bin=fake, herdr_bin=fake,
-                    startup_timeout=.1, stop_grace=.1, max_aux=2, pg_pool=4, pg_reserve=1)
+                    startup_timeout=.1, stop_grace=.1, max_aux=3, pg_pool=4, pg_reserve=1)
         parent, peer = socket.socketpair()
         peer.close()
         process = mock.Mock()

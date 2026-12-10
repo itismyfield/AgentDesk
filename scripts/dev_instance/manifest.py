@@ -269,7 +269,7 @@ def resource_spec(value):
         item = value[key]
         if type(item) not in (int, float) or not 0 < item <= maximum or not math.isfinite(item):
             raise InstanceError("resource deadline is outside its bound")
-    for key, expected in (("max_aux", 2), ("pg_pool", 4), ("pg_reserve", 1)):
+    for key, expected in (("max_aux", 3), ("pg_pool", 4), ("pg_reserve", 1)):
         if type(value[key]) is not int or value[key] != expected:
             raise InstanceError("resource capacity differs from its declared bound")
     for key in ("postgres_bin", "initdb_bin", "psql_bin", "herdr_bin"):

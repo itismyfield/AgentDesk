@@ -3,6 +3,8 @@
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import signal
 import socket
 import stat
@@ -15,6 +17,37 @@ from .config import build_config, postgres_connections
 from . import host
 from .files import InstanceError, _open_parent
 from .manifest import child_environment, resource_spec, validate
+
+
+PANE_SOCKETS = "tmp/cc-socks"
+
+
+def _lstat(path, missing):
+    try:
+        return path.lstat().st_mode
+    except FileNotFoundError:
+        return missing
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def _descendants(pid):
+    found, pending = set(), [pid]
+    while pending:
+        result = subprocess.run(["/usr/bin/pgrep", "-P", str(pending.pop())], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=5)
+        if result.returncode not in (0, 1):
+            raise InstanceError("instance tmux pane processes cannot be listed")
+        children = {int(value) for value in result.stdout.split()} - found
+        found |= children
+        pending.extend(children)
+    return found
 
 
 class CleanupPending(InstanceError):
@@ -44,7 +77,7 @@ class ResourceOwner:
         self.deadline, self.items, self._kinds = deadline, [], []
         self._herdr, self._helper = None, None
         self._commands, self._close_order, self._blocked = [], [], False
-        self._closed, self._started, self.pg, self.herdr = False, False, {}, {}
+        self._closed, self._started, self.pg, self.herdr, self.tmux = False, False, {}, {}, {}
 
     def _remaining(self):
         remaining = self._startup - time.monotonic()
@@ -163,6 +196,7 @@ class ResourceOwner:
         pg = self.manifest["postgres"]
         alias = self.root / (".s.PGSQL." + str(pg["port"]))
         if (alias.exists() or alias.is_symlink() or any(Path(pg["data_dir"]).iterdir()) or Path(self.manifest["hosts"]["herdr"]["socket"]).exists()
+                or os.path.lexists(self.manifest["hosts"]["tmux"]["socket"])
                 or (self.root / host.OWNER_FILE).exists()):
             self._blocked = True
             raise InstanceError("existing resources cannot be adopted")
@@ -216,16 +250,27 @@ class ResourceOwner:
                 self.spec["herdr_bin"], {}, deadline=self._startup, live_sockets=self.sockets,
                 spawn=create_herdr, relative_socket=True)
             self.herdr["start_identity"] = self._herdr.record["daemon"]["start_identity"]
+            self._start_tmux()
             return self
         except BaseException:
             self.close(time.monotonic() + self.spec["stop_grace"])
             raise
 
+    def _start_tmux(self):
+        tmux = shutil.which("tmux", path=self.environment["PATH"])
+        if tmux is None:
+            raise InstanceError("instance tmux executable unavailable")
+        child = self._spawn("tmux", [tmux, "-D", "-f", "/dev/null", "-S", self.manifest["hosts"]["tmux"]["socket"]],
+                            env=self.environment, cwd=str(self.root), stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+                            start_new_session=True)
+        self.tmux["peer_pid"] = self._listener(Path(self.manifest["hosts"]["tmux"]["socket"]), child)
+
     def _check_sockets(self, remove=False):
         pg = self.manifest["postgres"]
         owned = {str(self.root / (".s.PGSQL." + str(pg["port"]))),
                  str(Path(pg["socket_dir"]) / (".s.PGSQL." + str(pg["port"]))), self.manifest["hosts"]["herdr"]["socket"],
-                 self.manifest["hosts"]["herdr"]["socket"] + "-client.sock"}
+                 self.manifest["hosts"]["herdr"]["socket"] + "-client.sock", self.manifest["hosts"]["tmux"]["socket"]}
         for path, identity in self.sockets.items():
             parent, leaf = _open_parent(self.root, Path(path).relative_to(self.root))
             try:
@@ -236,7 +281,7 @@ class ResourceOwner:
                 if (not stat.S_ISSOCK(metadata.st_mode) or metadata.st_uid != os.geteuid()
                         or (metadata.st_dev, metadata.st_ino) != identity):
                     raise CleanupPending(self)
-                if remove and path in owned:
+                if remove and (path in owned or Path(path).parent == self.root / PANE_SOCKETS):
                     os.unlink(leaf, dir_fd=parent)
             finally:
                 os.close(parent)
@@ -254,6 +299,14 @@ class ResourceOwner:
                     continue
                 if kind == "herdr" and self._herdr is not None:
                     self._herdr.close(deadline=deadline)
+                elif kind == "tmux":
+                    panes = _descendants(child.pid)
+                    self._stop(child, deadline)
+                    for pid in panes:
+                        while _alive(pid):
+                            if time.monotonic() >= deadline:
+                                raise CleanupPending(self)
+                            time.sleep(.02)
                 else:
                     self._stop(child, deadline, signal.SIGINT if kind == "postgres" else signal.SIGTERM)
                 if child.poll() is None:
@@ -267,7 +320,22 @@ class ResourceOwner:
         self._closed = True
         return True
 
+    def _adopt_pane_sockets(self):
+        server = next((child for kind, child in zip(self._kinds, self.items)
+                       if kind == "tmux" and child.poll() is None), None)
+        directory = self.root / PANE_SOCKETS
+        if server is None or not stat.S_ISDIR(_lstat(directory, stat.S_IFREG)):
+            return
+        panes = _descendants(server.pid)
+        for name in os.listdir(directory):
+            match = re.fullmatch(r"([1-9][0-9]*)\.sock", name)
+            metadata = (directory / name).lstat()
+            if (match and int(match[1]) in panes and stat.S_ISSOCK(metadata.st_mode)
+                    and metadata.st_uid == os.geteuid()):
+                self.sockets[str(directory / name)] = (metadata.st_dev, metadata.st_ino)
+
     def witness(self):
+        self._adopt_pane_sockets()
         sockets = {}
         for path, identity in self.sockets.items():
             try:
@@ -283,4 +351,4 @@ class ResourceOwner:
             entries.append({"kind": "helper", "pid": self._helper.pid, "exitcode": self._helper.poll()})
         return {"sockets": sockets, "resources": entries, "close_order": list(self._close_order),
                 "known_resources_closed": self._closed and not self._blocked,
-                "postgres": self.pg, "herdr": self.herdr, "commands": list(self._commands)}
+                "postgres": self.pg, "herdr": self.herdr, "tmux": self.tmux, "commands": list(self._commands)}
