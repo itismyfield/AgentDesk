@@ -1,4 +1,4 @@
-//! A channel's exact Bound session found before any watcher claims it (#7651 D11): Herdr's
+//! A channel's exact Bound session found before any watcher claims it: Herdr's
 //! admitted execution, else a Codex TUI whose verified ownership proof names its native source.
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::SharedData;

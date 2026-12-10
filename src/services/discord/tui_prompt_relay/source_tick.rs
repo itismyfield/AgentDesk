@@ -146,7 +146,7 @@ pub(super) fn rehydrate_codex_source_bindings(shared: &Arc<SharedData>) {
     });
 }
 
-/// #7651 D11: a source bound after the boot scan wakes its channel's existing input owner once
+/// A source bound after the boot scan wakes its channel's existing input owner once
 /// per exact source; it never re-attaches a legacy watcher.
 fn wake_exact_codex_owners(shared: &Arc<SharedData>) {
     static WOKEN: Mutex<std::collections::BTreeSet<(u64, String, String)>> =
