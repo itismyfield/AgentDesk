@@ -22,6 +22,7 @@ from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 SCRIPT = ROOT / "scripts/ci/nextest_ci.py"
 spec = importlib.util.spec_from_file_location("nextest_ci", SCRIPT)
 nci = importlib.util.module_from_spec(spec)
@@ -1319,6 +1320,7 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
 
 class BaseDiffScript(ScriptRepo):
     """scripts/ci/nextest-base-diff.sh: CI Main's baseline for the exact base SHA, or a rebuild."""
+    from tests.test_nextest_timings import test_older_compatible_baseline_keeps_removal_failure
 
     def test_main_baseline_is_used_when_it_matches(self):
         head = self.head_plan(["m::a", "m::b"])
