@@ -1,6 +1,6 @@
 //! Submit owns the physical mutation; Source binding and the reply belong to observation.
 use super::*;
-use crate::services::session_host;
+use crate::services::session_host::with_tmux_source_authority;
 
 // Defined in a private child so default builds name it only inside `herdr_turn`, as before.
 mod submitted {
@@ -101,7 +101,7 @@ fn restore_pending(
     }
     let order = dedupe::herdr_listing_order(&owner.logical_key);
     let order_guard = order.lock().unwrap_or_else(|p| p.into_inner());
-    let restored = session_host::with_tmux_source_authority(&owner.logical_key, |authority| {
+    let restored = with_tmux_source_authority(&owner.logical_key, |authority| {
         let HostedLookup::Found(found) = pending else {
             return Err("herdr turn: Pending row unreadable before input".into());
         };

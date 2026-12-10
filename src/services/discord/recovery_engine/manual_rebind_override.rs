@@ -1,4 +1,4 @@
-use crate::services::session_host;
+use crate::services::session_host::persistent_sessions_dir;
 use std::path::{Path, PathBuf};
 
 use super::rebind_runtime::RebindRuntimeState;
@@ -146,12 +146,10 @@ fn allowed_output_roots(provider: &ProviderKind) -> Vec<PathBuf> {
         ProviderKind::Codex => {
             crate::services::codex_tui::rollout_tail::default_codex_sessions_dir()
                 .into_iter()
-                .chain(session_host::persistent_sessions_dir())
+                .chain(persistent_sessions_dir())
                 .collect()
         }
-        ProviderKind::Antigravity => session_host::persistent_sessions_dir()
-            .into_iter()
-            .collect(),
+        ProviderKind::Antigravity => persistent_sessions_dir().into_iter().collect(),
         ProviderKind::Unsupported(_) => Vec::new(),
     }
 }
@@ -417,7 +415,7 @@ mod tests {
     fn health_rebind_override_other_providers_require_persistent_root() {
         let root = tempfile::tempdir().expect("AgentDesk root");
         let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-        let sessions = session_host::persistent_sessions_dir().expect("persistent sessions root");
+        let sessions = persistent_sessions_dir().expect("persistent sessions root");
         std::fs::create_dir_all(&sessions).expect("persistent sessions dir");
         let wrapper_output = sessions.join("wrapper.jsonl");
         let outside = root.path().join("outside.jsonl");

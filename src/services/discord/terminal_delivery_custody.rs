@@ -3,7 +3,9 @@
 //! Payload interpretation, receipt checks and publication remain in turn_bridge.
 
 use super::shared_state::health_ports::ChannelRuntimeLookup;
-use crate::services::session_host;
+use crate::services::session_host::{
+    current_tmux_owner_marker, legacy_tmp_session_path, persistent_sessions_dir,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -45,7 +47,7 @@ mod codex_absence {
     }
 
     pub(crate) fn codex_absent_launch_clear(captured: &Captured) -> bool {
-        if captured.context.owner_runtime_root != session_host::current_tmux_owner_marker() {
+        if captured.context.owner_runtime_root != current_tmux_owner_marker() {
             return false;
         }
         let Ok(root) = root() else { return false };
@@ -148,8 +150,8 @@ mod codex_absence {
     }
 
     fn generation(tmux: &str) -> Option<i64> {
-        let legacy = PathBuf::from(session_host::legacy_tmp_session_path(tmux, "generation"));
-        let canonical = session_host::persistent_sessions_dir()?.join(legacy.file_name()?);
+        let legacy = PathBuf::from(legacy_tmp_session_path(tmux, "generation"));
+        let canonical = persistent_sessions_dir()?.join(legacy.file_name()?);
         let mut seen = None;
         for path in [canonical, legacy] {
             let meta = match fs::symlink_metadata(path) {

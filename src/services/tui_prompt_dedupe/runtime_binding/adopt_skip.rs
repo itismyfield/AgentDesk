@@ -2,7 +2,7 @@
 //! not manage from one whose binding is not ready yet.
 
 use super::*;
-use crate::services::session_host;
+use crate::services::session_host::{TmuxSourceAuthority, with_tmux_source_authority};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdoptSkip {
@@ -151,7 +151,7 @@ fn change_hold(logical: &str, change: impl FnOnce(&mut HerdrExecutions)) {
         HOLD_CONTENDED.with_borrow(|sent| sent.as_ref().map(|tx| tx.send("listing contended")));
     }
     let _order = order.lock().unwrap_or_else(|p| p.into_inner());
-    session_host::with_tmux_source_authority(logical, |_| {
+    with_tmux_source_authority(logical, |_| {
         listed(|flag| flag.fetch_or(true, AcqRel));
         #[cfg(any(test, feature = "test-support"))]
         if let Err(std::sync::TryLockError::WouldBlock) = HERDR_EXECUTIONS.try_lock() {
@@ -215,7 +215,7 @@ pub fn install_herdr_execution(logical: &str, nonce: &str) {
 /// Restores a validated Pending execution without replacing a listed execution or its admission.
 /// The caller holds listing order and source authority, after checking the row and spawn marker.
 pub(crate) fn restore_herdr_execution_under_source_authority(
-    authority: &session_host::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     nonce: &str,
 ) -> bool {
     listed(|flag| flag.fetch_or(true, AcqRel));

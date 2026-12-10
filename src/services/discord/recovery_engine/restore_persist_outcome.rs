@@ -4,7 +4,7 @@
 //! rollout fallbacks and handle guarded persist outcomes before watcher spawn.
 
 use super::*;
-use crate::services::session_host;
+use crate::services::session_host::with_tmux_source_authority;
 
 pub(super) enum RestorePersistOutcome {
     UseOutputPath(String),
@@ -135,7 +135,7 @@ fn verified_restore_output_allowed(state: &inflight::InflightTurnState, path: &s
     let Some(tmux) = state.tmux_session_name.as_deref() else {
         return false;
     };
-    session_host::with_tmux_source_authority(tmux, |authority| {
+    with_tmux_source_authority(tmux, |authority| {
         use crate::services::tui_prompt_dedupe as dedupe;
         if !dedupe::codex_verified_channel_allowed_under_source_authority(
             authority,

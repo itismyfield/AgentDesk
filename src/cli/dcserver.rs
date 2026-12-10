@@ -1,4 +1,4 @@
-use crate::services::session_host;
+use crate::services::session_host::ensure_sessions_dir_on_startup;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -869,7 +869,7 @@ pub fn handle_dcserver(token: Option<String>) {
     // Ensure the persistent session temp-file directory exists so wrappers
     // spawned after this point write into the canonical location rather
     // than falling back into /tmp. See issue #892.
-    if let Err(e) = session_host::ensure_sessions_dir_on_startup() {
+    if let Err(e) = ensure_sessions_dir_on_startup() {
         eprintln!("  ⚠ Failed to prepare sessions dir: {e}");
     }
 

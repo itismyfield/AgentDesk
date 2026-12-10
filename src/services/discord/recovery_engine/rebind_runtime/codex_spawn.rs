@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::session_host;
+use crate::services::session_host::{session_temp_path, with_tmux_source_authority};
 
 pub(in crate::services::discord::recovery_engine) fn spawn_codex_tui_rebind_relay_output(
     tmux_session_name: &str,
@@ -16,8 +16,8 @@ pub(in crate::services::discord::recovery_engine) fn spawn_codex_tui_rebind_rela
         raw_start_offset,
     )
     .map_err(|error| RebindError::Internal(error.to_string()))?;
-    let relay_output_path = session_host::session_temp_path(tmux_session_name, "jsonl");
-    let (relay_generation_gate, relay_generation) = session_host::with_tmux_source_authority(
+    let relay_output_path = session_temp_path(tmux_session_name, "jsonl");
+    let (relay_generation_gate, relay_generation) = with_tmux_source_authority(
         tmux_session_name,
         |authority| {
             use crate::services::tui_prompt_dedupe as dedupe;

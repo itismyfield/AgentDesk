@@ -1,6 +1,6 @@
 //! A synthetic actor keeps the channel transition and its original hosted execution together.
 
-use crate::services::session_host;
+use crate::services::session_host::{self, with_tmux_source_authority};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -105,7 +105,7 @@ impl<'a> AdmissionFence<'a> {
             .hosted_source
             .as_ref()
             .ok_or("poll owner has no source pin")?;
-        session_host::with_tmux_source_authority(&self.logical, |authority| {
+        with_tmux_source_authority(&self.logical, |authority| {
             let binding =
                 tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(
                     authority,

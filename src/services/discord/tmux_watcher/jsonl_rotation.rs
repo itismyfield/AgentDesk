@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::session_host;
+use crate::services::session_host::{session_temp_path, with_tmux_source_authority};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
@@ -220,7 +220,7 @@ fn rotate_owned_jsonl(
         RotationIdleVerdict::Busy(term) => return Ok(RotationOutcome::Refused(term)),
     };
 
-    session_host::with_tmux_source_authority(tmux_session_name, |authority| {
+    with_tmux_source_authority(tmux_session_name, |authority| {
         crate::services::tmux_common::truncate_jsonl_head_safe_under_source_authority(
             authority,
             target,
@@ -320,7 +320,7 @@ mod foreign_rotation_ban_tests {
         let host = crate::config::pin_runtime_host_for_test();
 
         let session = "AgentDesk-claude-rot-5452-gate";
-        let relay = session_host::session_temp_path(session, "jsonl");
+        let relay = session_temp_path(session, "jsonl");
         let relay_before = oversized_jsonl(Path::new(&relay));
 
         let rotated =
@@ -380,7 +380,7 @@ mod foreign_rotation_ban_tests {
         let host = crate::config::pin_runtime_host_for_test();
 
         let session = "AgentDesk-claude-rot-5452-swap";
-        let relay = session_host::session_temp_path(session, "jsonl");
+        let relay = session_temp_path(session, "jsonl");
         let _ = std::fs::remove_file(&relay);
         oversized_jsonl(Path::new(&relay));
 
@@ -425,7 +425,7 @@ mod foreign_rotation_ban_tests {
         let _host = crate::config::pin_runtime_host_for_test();
 
         let session = "AgentDesk-claude-rot-5452-staging";
-        let relay = session_host::session_temp_path(session, "jsonl");
+        let relay = session_temp_path(session, "jsonl");
         let _ = std::fs::remove_file(&relay);
         let relay_before = oversized_jsonl(Path::new(&relay));
         let resolved = std::fs::canonicalize(&relay).expect("relay resolves");

@@ -4,7 +4,9 @@ use crate::services::discord::{
     SharedData,
     inflight::{self, InflightEpisodePin, InflightTurnState, RelayOwnerKind, TurnSource},
 };
-use crate::services::session_host;
+use crate::services::session_host::{
+    TmuxSourceAuthority, session_temp_path, try_with_tmux_source_authority,
+};
 use crate::services::{
     agent_protocol::RuntimeHandoffKind, provider::ProviderKind, tui_prompt_dedupe as dedupe,
 };
@@ -56,7 +58,7 @@ pub async fn ensure(
     if shared.provider != ProviderKind::Codex {
         return ResumeOutcome::NotApplicable;
     }
-    let path = session_host::session_temp_path(&tmux, "jsonl");
+    let path = session_temp_path(&tmux, "jsonl");
     if generations::present(&path) {
         return ResumeOutcome::AlreadyPresent;
     }
@@ -128,7 +130,7 @@ fn current(shared: &SharedData, channel: ChannelId, tmux: &str, cancel: &Arc<Ato
     !cancel.load(Ordering::Acquire)
         && shared.tmux_watchers.get(&channel).is_some_and(|w| {
             w.tmux_session_name == tmux
-                && w.output_path == session_host::session_temp_path(tmux, "jsonl")
+                && w.output_path == session_temp_path(tmux, "jsonl")
                 && Arc::ptr_eq(&w.cancel, cancel)
                 && !w.turn_delivered.load(Ordering::Acquire)
         })
@@ -151,8 +153,7 @@ pub fn applicable(state: &InflightTurnState, tmux: &str, len: u64) -> bool {
         && state.herdr_before_start_stop.is_none()
         && state.tui_terminal_kind.is_none()
         && state.tmux_session_name.as_deref() == Some(tmux)
-        && state.output_path.as_deref()
-            == Some(session_host::session_temp_path(tmux, "jsonl").as_str())
+        && state.output_path.as_deref() == Some(session_temp_path(tmux, "jsonl").as_str())
         && state.turn_start_offset.is_some_and(|offset| offset < len)
 }
 struct Context {
@@ -174,7 +175,7 @@ struct Context {
     epoch: u64,
 }
 impl Context {
-    fn authority(&self, authority: &session_host::TmuxSourceAuthority<'_>) -> bool {
+    fn authority(&self, authority: &TmuxSourceAuthority<'_>) -> bool {
         let binding = dedupe::runtime_binding_for_tmux_session_under_source_authority(authority);
         let marker = crate::services::codex_tui::session::read_codex_tui_rollout_marker(&self.tmux);
         !dedupe::codex_verified_requires_proof_under_source_authority(authority)
@@ -233,7 +234,7 @@ fn prepare(
             inflight::load_inflight_state_read_only_result(&ProviderKind::Codex, channel.get())
                 .map_err(|_| RetryLater)?
                 .ok_or(NotApplicable)?;
-        let binding = session_host::try_with_tmux_source_authority(&tmux, |authority| {
+        let binding = try_with_tmux_source_authority(&tmux, |authority| {
             if dedupe::codex_verified_requires_proof_under_source_authority(authority)
                 || crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel(
                     channel.get(),
@@ -248,7 +249,7 @@ fn prepare(
         .ok_or(RetryLater)??;
         (state, binding)
     };
-    let wrapper_path = session_host::session_temp_path(&tmux, "jsonl");
+    let wrapper_path = session_temp_path(&tmux, "jsonl");
     let wrapper = OpenOptions::new()
         .read(true)
         .append(true)
@@ -360,7 +361,7 @@ fn prepare(
 }
 
 fn retry(context: &Context) {
-    let path = session_host::session_temp_path(&context.tmux, "jsonl");
+    let path = session_temp_path(&context.tmux, "jsonl");
     let stamps = File::open(&context.raw_path)
         .and_then(|f| Stamp::read(&f))
         .and_then(|raw| {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::session_host;
+use crate::services::session_host::{self, session_temp_path};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -251,7 +251,7 @@ pub(super) async fn run_post_stream_exit(ctx: PostStreamExitContext) {
                             sess,
                             pane_content
                         );
-                        let path = session_host::session_temp_path(&sess, "death_pane_log");
+                        let path = session_temp_path(&sess, "death_pane_log");
                         if let Some(parent) = std::path::Path::new(&path).parent() {
                             let _ = std::fs::create_dir_all(parent);
                         }

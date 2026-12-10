@@ -1,4 +1,4 @@
-use crate::services::session_host;
+use crate::services::session_host::{resolve_session_temp_path, session_temp_path};
 use std::{
     collections::HashMap,
     fs,
@@ -101,12 +101,12 @@ pub fn persist_claude_continuation_session(
     if continuation_persistence_cached(tmux_session_name, new_session_id) {
         return Ok(false);
     }
-    let hook_settings_path = session_host::resolve_session_temp_path(
+    let hook_settings_path = resolve_session_temp_path(
         tmux_session_name,
         crate::services::tmux_common::CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT,
     )
     .ok_or_else(|| format!("missing Claude hook settings for {tmux_session_name}"))?;
-    let launch_script_path = session_host::resolve_session_temp_path(
+    let launch_script_path = resolve_session_temp_path(
         tmux_session_name,
         crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
     )
@@ -362,11 +362,11 @@ impl ClaudeTuiLaunchConfig {
 
     pub fn session_files(&self) -> ClaudeTuiSessionFiles {
         ClaudeTuiSessionFiles {
-            hook_settings_path: PathBuf::from(session_host::session_temp_path(
+            hook_settings_path: PathBuf::from(session_temp_path(
                 &self.tmux_session_name,
                 crate::services::tmux_common::CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT,
             )),
-            launch_script_path: PathBuf::from(session_host::session_temp_path(
+            launch_script_path: PathBuf::from(session_temp_path(
                 &self.tmux_session_name,
                 crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
             )),

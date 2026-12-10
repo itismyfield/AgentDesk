@@ -3,11 +3,11 @@ use crate::services::codex_tui::execution_end::identity::fresh_source_matches;
 use crate::services::codex_tui::session::source_observation::{
     CodexHookSourceClaim, CodexRolloutSource, verify_codex_hook_source,
 };
-use crate::services::session_host;
+use crate::services::session_host::{TmuxSourceAuthority, current_tmux_owner_marker};
 use std::path::Path;
 
 pub(super) fn cause(
-    authority: &session_host::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     channel: u64,
     binding: &TuiRuntimeBinding,
 ) -> Option<CauseSource> {
@@ -27,7 +27,7 @@ pub(super) fn cause(
         || context.expected_native_session_id.is_some()
         || context.source_policy.as_deref() != Some("shadow")
         || context.channel_id != Some(channel)
-        || context.owner_runtime_root != session_host::current_tmux_owner_marker()
+        || context.owner_runtime_root != current_tmux_owner_marker()
     {
         return observed;
     }

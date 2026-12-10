@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::session_host;
+use crate::services::session_host::session_temp_path;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 thread_local! {
@@ -322,7 +322,7 @@ pub fn prepare_codex_herdr_launch(
     validate_herdr_launch_args(prepared, launch_options, &args)?;
     let script = render_codex_tui_tmux_script(&env_lines, codex_bin, &args);
     let script = unset_herdr_env_before_exec(&script)?;
-    let path = session_host::session_temp_path(logical, "sh");
+    let path = session_temp_path(logical, "sh");
     std::fs::write(&path, script)
         .map_err(|error| format!("Failed to write Codex Herdr launch script: {error}"))?;
     let cwd = launch_options.cwd.as_deref().map(PathBuf::from);

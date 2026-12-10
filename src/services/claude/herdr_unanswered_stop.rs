@@ -1,7 +1,7 @@
 //! A Herdr Claude turn a delivered stop met before any reply: Claude Code puts the input back in
 //! the composer and records no interrupt marker, so the turn's own records never end it.
 
-use crate::services::session_host;
+use crate::services::session_host::{agentdesk_temp_dir, session_temp_path};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::time::Duration;
 
@@ -169,7 +169,7 @@ fn file_identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
 pub fn record_file(key: &std::path::Path) -> std::path::PathBuf {
     use sha2::{Digest, Sha256};
     let digest = format!("{:x}", Sha256::digest(key.as_os_str().as_encoded_bytes()));
-    let dir = session_host::agentdesk_temp_dir();
+    let dir = agentdesk_temp_dir();
     std::path::Path::new(&dir).join(format!("claude-unanswered-stop-{}.json", &digest[..32]))
 }
 
@@ -411,11 +411,7 @@ mod tests {
         let context = rig.context(NONCE);
         rig.run_provider(&context, false);
         let logical = "unanswered-stop-next-input";
-        std::fs::write(
-            session_host::session_temp_path(logical, "host_kind"),
-            "herdr",
-        )
-        .unwrap();
+        std::fs::write(session_temp_path(logical, "host_kind"), "herdr").unwrap();
         let target = bound_target(&rig, logical);
         let _admission = crate::services::herdr_admission::force_for_test(
             crate::services::herdr_admission::Admission::new(
@@ -621,11 +617,7 @@ mod tests {
         let context = rig.context(NONCE);
         rig.run_provider(&context, false);
         let logical = &format!("unanswered-stop-unread-{case}");
-        std::fs::write(
-            session_host::session_temp_path(logical, "host_kind"),
-            "herdr",
-        )
-        .unwrap();
+        std::fs::write(session_temp_path(logical, "host_kind"), "herdr").unwrap();
         let target = bound_target(&rig, logical);
         let _admission = crate::services::herdr_admission::force_for_test(
             crate::services::herdr_admission::Admission::new(
@@ -701,11 +693,7 @@ mod tests {
         let context = rig.context(NONCE);
         rig.run_provider(&context, false);
         let logical = "unanswered-stop-left-prompt";
-        std::fs::write(
-            session_host::session_temp_path(logical, "host_kind"),
-            "herdr",
-        )
-        .unwrap();
+        std::fs::write(session_temp_path(logical, "host_kind"), "herdr").unwrap();
         let target = bound_target(&rig, logical);
         let _admission = crate::services::herdr_admission::force_for_test(
             crate::services::herdr_admission::Admission::new(
@@ -842,7 +830,7 @@ mod tests {
         let launch = binding_context::PreparedIncarnation::create(context.clone()).unwrap();
         rig.run_provider(&launch.path, false);
         for (marker, value) in [("host_kind", "herdr"), ("spawn_nonce", NONCE)] {
-            let marker = session_host::session_temp_path(&logical, marker);
+            let marker = session_temp_path(&logical, marker);
             std::fs::write(marker, value).unwrap();
         }
         let target = bound_target(&rig, &logical);

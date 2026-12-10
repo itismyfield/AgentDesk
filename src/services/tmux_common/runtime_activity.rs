@@ -1,5 +1,5 @@
 //! Newest runtime-activity mtime of a tmux session's relay and provider files.
-use crate::services::session_host;
+use crate::services::session_host::{CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, resolve_session_temp_path};
 
 /// #3053: most-recent runtime activity instant for a tmux session, as a
 /// unix-epoch nanosecond count. Considers the relay output (`jsonl`) file mtime,
@@ -26,24 +26,21 @@ pub fn latest_runtime_activity_unix_nanos(tmux_session_name: &str) -> i64 {
     let mut latest = 0i64;
 
     // Relay output (jsonl) — written by the live wrapper on every provider event.
-    if let Some(output_path) = session_host::resolve_session_temp_path(tmux_session_name, "jsonl") {
+    if let Some(output_path) = resolve_session_temp_path(tmux_session_name, "jsonl") {
         latest = latest.max(mtime_nanos(&output_path));
     }
     // `.generation` marker — written once per spawn; covers fresh sessions whose
     // jsonl has not yet been created.
-    if let Some(generation_path) =
-        session_host::resolve_session_temp_path(tmux_session_name, "generation")
-    {
+    if let Some(generation_path) = resolve_session_temp_path(tmux_session_name, "generation") {
         latest = latest.max(mtime_nanos(&generation_path));
     }
     // Codex TUI direct mode writes provider-native rollout JSONL under
     // ~/.codex/sessions/... and only stores that path in a small AgentDesk
     // marker. Use the marker and the rollout file as liveness anchors; the
     // AgentDesk relay jsonl may remain quiet while Codex keeps appending output.
-    if let Some(marker_path) = session_host::resolve_session_temp_path(
-        tmux_session_name,
-        session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
-    ) {
+    if let Some(marker_path) =
+        resolve_session_temp_path(tmux_session_name, CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT)
+    {
         latest = latest.max(mtime_nanos(&marker_path));
     }
     if let Some(marker) =

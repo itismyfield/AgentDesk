@@ -8,7 +8,7 @@
 //! contracts, so they live in this leaf module. The async drain driver and the
 //! offset helper are re-imported by the root module so existing call sites stay
 //! byte-identical.
-use crate::services::session_host;
+use crate::services::session_host::{self, session_temp_path};
 
 pub(super) fn output_has_bytes_after_offset(output_path: &str, start_offset: u64) -> bool {
     std::fs::metadata(output_path)
@@ -157,7 +157,7 @@ pub(super) fn restart_report_watcher_start(
         .output_path
         .clone()
         .filter(|path| !path.is_empty())
-        .unwrap_or_else(|| session_host::session_temp_path(tmux_session_name, "jsonl"));
+        .unwrap_or_else(|| session_temp_path(tmux_session_name, "jsonl"));
     if std::fs::metadata(&output_path).is_err() {
         return None;
     }

@@ -1,6 +1,6 @@
 //! The argv-bearing create returns a ticket before rollout discovery and response tailing.
 use super::*;
-use crate::services::session_host;
+use crate::services::session_host::{self, session_temp_path};
 
 mod launch_inputs {
     use super::{CancelToken, CodexTuiLaunchScript, PreparedIncarnation, Sender, StreamMessage};
@@ -291,7 +291,7 @@ pub(in crate::services::codex) fn publish_codex_tui_launch_script(
     )?;
     let owner_path = tmux_owner_path(tmux_session_name);
 
-    let script_path = session_host::session_temp_path(tmux_session_name, "sh");
+    let script_path = session_temp_path(tmux_session_name, "sh");
     // The auth profile decides the child's home; an unpinned one is exported only with hooks.
     let resolution = resolve_codex_binary();
     let codex_bin = resolution

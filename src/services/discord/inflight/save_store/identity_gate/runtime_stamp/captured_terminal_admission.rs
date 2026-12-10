@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::session_host;
+use crate::services::session_host::with_tmux_source_authority;
 
 pub(super) async fn admit_uncaptured_terminal(
     local: &mut InflightTurnState,
@@ -146,7 +146,7 @@ impl CapturedTerminalAdmission {
             expected,
             "turn_bridge::captured_tui_terminal_range",
         )?;
-        session_host::with_tmux_source_authority(&tmux_session_name, |authority| {
+        with_tmux_source_authority(&tmux_session_name, |authority| {
             let (canonical, file_len) = canonical_regular_file(&transcript_path).ok_or(mismatch)?;
             let mut binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)
             .ok_or(mismatch)?;
@@ -426,7 +426,7 @@ impl TuiTerminalRange {
                 {
                     return false;
                 }
-                session_host::with_tmux_source_authority(&source.tmux_session_name, |authority| {
+                with_tmux_source_authority(&source.tmux_session_name, |authority| {
                     let Some(path) = self.receipt_source_path() else {
                         return false;
                     };

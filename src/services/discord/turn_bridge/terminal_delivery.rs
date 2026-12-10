@@ -6,7 +6,7 @@ use super::super::outbound::delivery_record as dr;
 #[cfg(unix)]
 use super::super::tmux::tmux_watcher::terminal_long_chunks as watcher_mutation;
 use super::*;
-use crate::services::session_host;
+use crate::services::session_host::with_tmux_source_authority;
 
 // #3089 A5: `pub(super)` so the `terminal_controller_cutover` sibling reproduces
 // the legacy per-arm cleanup record (the controller's `post_send_finalize` no-ops
@@ -801,7 +801,7 @@ impl PinnedBridgeDeliveryLease {
         let tmux = exact.tmux_session_name.clone();
         let generation_current = || dr::current_generation_mtime_ns(&tmux) == source_generation;
         let record = dr::record_historical_pinned_delivery;
-        let disposition = session_host::with_tmux_source_authority(&tmux, |authority| {
+        let disposition = with_tmux_source_authority(&tmux, |authority| {
             let identity = watcher_mutation::watcher_delivery_identity(
                 source_generation,
                 self.reset_incarnation,

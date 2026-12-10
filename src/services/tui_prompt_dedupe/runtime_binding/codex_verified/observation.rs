@@ -1,7 +1,7 @@
 //! The spawn marker and canonical context one source-policy judgement shares.
 
 use super::*;
-use crate::services::session_host;
+use crate::services::session_host::current_tmux_owner_marker;
 
 /// One read of the marker and of the canonical context it names; checks within one
 /// judgement consult this instead of reopening either file.
@@ -41,7 +41,7 @@ impl CanonicalObservation {
         if self.nonce() != Some(context.execution_nonce.as_str())
             || canonical != context
             || context.tmux_session != authority.session()
-            || context.owner_runtime_root != session_host::current_tmux_owner_marker()
+            || context.owner_runtime_root != current_tmux_owner_marker()
             || context.source_policy.as_deref() != Some("verified")
         {
             return Err(invalid("Codex execution changed"));

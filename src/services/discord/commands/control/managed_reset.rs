@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::session_host;
+use crate::services::session_host::{self, TmuxSourceAuthority};
 
 pub(super) const VERIFIED_CODEX_RESET_REFUSAL: &str =
     "검증된 Codex 실행은 출력 처리가 확정될 때까지 초기화할 수 없어요. 세션과 대기열을 유지했어요";
@@ -91,7 +91,7 @@ pub(super) fn end_managed_process_session(session_name: &str) -> ManagedEnd {
 }
 
 pub(super) fn end_under_source(
-    authority: &session_host::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     #[cfg(unix)] fence: &crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence,
 ) -> ManagedEnd {
     end_process(
@@ -104,7 +104,7 @@ pub(super) fn end_under_source(
 
 fn end_process(
     session_name: &str,
-    authority: Option<&session_host::TmuxSourceAuthority<'_>>,
+    authority: Option<&TmuxSourceAuthority<'_>>,
     #[cfg(unix)] fence: &crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence,
 ) -> ManagedEnd {
     #[cfg(unix)]

@@ -1,7 +1,7 @@
 //! Binding observation of a hook, judged before the hook has any other effect. A hook whose
 //! binding evidence is not durable is refused with 425 so its sender retries it.
 
-use crate::services::session_host;
+use crate::services::session_host::current_tmux_owner_marker;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -304,7 +304,7 @@ fn managed_here(
     matches!(envelope.map(|e| &e.context), Some(CapturedContext::Captured(ctx))
         if ctx.schema == 1
             && ctx.provider == "claude"
-            && ctx.owner_runtime_root == session_host::current_tmux_owner_marker())
+            && ctx.owner_runtime_root == current_tmux_owner_marker())
 }
 
 /// 425 for a refused outcome; the in-flight receipt is dropped so the same request id retries.

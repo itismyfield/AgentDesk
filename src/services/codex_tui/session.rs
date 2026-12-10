@@ -1,7 +1,11 @@
 pub mod checkpoint;
 pub mod source_observation;
 
-use crate::services::session_host;
+use crate::services::session_host::{
+    CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, TmuxSourceAuthority, current_tmux_owner_marker,
+    legacy_tmp_session_path, resolve_session_temp_path, session_temp_path,
+    with_tmux_source_authority,
+};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -25,34 +29,30 @@ pub struct CodexTuiSessionFiles {
 impl CodexTuiSessionFiles {
     pub fn for_tmux_session(tmux_session_name: &str) -> Self {
         Self {
-            codex_home_path: PathBuf::from(session_host::session_temp_path(
+            codex_home_path: PathBuf::from(session_temp_path(
                 tmux_session_name,
                 crate::services::tmux_common::CODEX_TUI_HOME_TEMP_EXT,
             )),
-            legacy_codex_home_path: PathBuf::from(session_host::legacy_tmp_session_path(
+            legacy_codex_home_path: PathBuf::from(legacy_tmp_session_path(
                 tmux_session_name,
                 crate::services::tmux_common::CODEX_TUI_HOME_TEMP_EXT,
             )),
-            launch_options_fingerprint_path: PathBuf::from(session_host::session_temp_path(
+            launch_options_fingerprint_path: PathBuf::from(session_temp_path(
                 tmux_session_name,
                 CODEX_TUI_LAUNCH_OPTIONS_FINGERPRINT_TEMP_EXT,
             )),
-            legacy_launch_options_fingerprint_path: PathBuf::from(
-                session_host::legacy_tmp_session_path(
-                    tmux_session_name,
-                    CODEX_TUI_LAUNCH_OPTIONS_FINGERPRINT_TEMP_EXT,
-                ),
-            ),
-            launch_options_snapshot_path: PathBuf::from(session_host::session_temp_path(
+            legacy_launch_options_fingerprint_path: PathBuf::from(legacy_tmp_session_path(
+                tmux_session_name,
+                CODEX_TUI_LAUNCH_OPTIONS_FINGERPRINT_TEMP_EXT,
+            )),
+            launch_options_snapshot_path: PathBuf::from(session_temp_path(
                 tmux_session_name,
                 CODEX_TUI_LAUNCH_OPTIONS_SNAPSHOT_TEMP_EXT,
             )),
-            legacy_launch_options_snapshot_path: PathBuf::from(
-                session_host::legacy_tmp_session_path(
-                    tmux_session_name,
-                    CODEX_TUI_LAUNCH_OPTIONS_SNAPSHOT_TEMP_EXT,
-                ),
-            ),
+            legacy_launch_options_snapshot_path: PathBuf::from(legacy_tmp_session_path(
+                tmux_session_name,
+                CODEX_TUI_LAUNCH_OPTIONS_SNAPSHOT_TEMP_EXT,
+            )),
         }
     }
 
@@ -76,7 +76,7 @@ pub fn write_codex_tui_launch_options_fingerprint(
 }
 
 pub fn read_codex_tui_launch_options_fingerprint(tmux_session_name: &str) -> Option<String> {
-    let path = session_host::resolve_session_temp_path(
+    let path = resolve_session_temp_path(
         tmux_session_name,
         CODEX_TUI_LAUNCH_OPTIONS_FINGERPRINT_TEMP_EXT,
     )?;
@@ -95,7 +95,7 @@ pub(crate) enum LaunchEvidenceFile {
 }
 
 fn read_launch_evidence_file(tmux_session_name: &str, ext: &str) -> LaunchEvidenceFile {
-    let Some(path) = session_host::resolve_session_temp_path(tmux_session_name, ext) else {
+    let Some(path) = resolve_session_temp_path(tmux_session_name, ext) else {
         return LaunchEvidenceFile::Missing;
     };
     match std::fs::read_to_string(path) {
@@ -160,7 +160,7 @@ pub fn write_codex_tui_rollout_marker_with_start_offset(
     session_id: Option<&str>,
     rollout_start_offset: Option<u64>,
 ) -> Result<(), String> {
-    session_host::with_tmux_source_authority(tmux_session_name, |authority| {
+    with_tmux_source_authority(tmux_session_name, |authority| {
         if crate::services::codex::codex_direct_tui_hook_overrides_enabled()
             && hook_retired(authority, rollout_path, session_id)
         {
@@ -181,7 +181,7 @@ pub fn write_codex_tui_rollout_marker_with_start_offset(
 }
 
 pub fn write_codex_tui_rollout_marker_under_source_authority(
-    authority: &session_host::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     rollout_path: &Path,
     session_id: Option<&str>,
     rollout_start_offset: Option<u64>,
@@ -200,10 +200,7 @@ pub fn write_codex_tui_rollout_marker_under_source_authority(
         rollout_path,
         session_id,
     )?;
-    let path = session_host::session_temp_path(
-        tmux_session_name,
-        session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
-    );
+    let path = session_temp_path(tmux_session_name, CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT);
     let owned_marker = if ownership.is_some() {
         crate::services::tui_prompt_dedupe::codex_verified_preservable_marker(
             authority,
@@ -267,7 +264,7 @@ pub fn write_codex_tui_rollout_marker_under_source_authority(
 
 /// Whether hook history shows `rollout_path` already replaced, or cannot be read with hooks on.
 fn hook_retired(
-    authority: &session_host::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     rollout_path: &Path,
     session_id: Option<&str>,
 ) -> bool {
@@ -300,14 +297,14 @@ pub fn publish_discovered_launch(
     path: &Path,
 ) -> Result<(), String> {
     use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context as bc};
-    session_host::with_tmux_source_authority(&context.tmux_session, |authority| {
+    with_tmux_source_authority(&context.tmux_session, |authority| {
         let current = bc::execution_context("codex", &context.execution_nonce)?;
         if &current != context
             || context.provider != "codex"
             || context.launch_mode != "fresh"
             || context.expected_native_session_id.is_some()
             || context.first_prompt_digest.is_none()
-            || context.owner_runtime_root != session_host::current_tmux_owner_marker()
+            || context.owner_runtime_root != current_tmux_owner_marker()
             || bc::observe_spawn_nonce_marker(authority.session())
                 != bc::SpawnNonceMarker::Known(context.execution_nonce.clone())
             || context.channel_id.is_none()
@@ -363,7 +360,7 @@ fn install_binding(
     binding: crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
     launched: bool,
 ) -> bool {
-    session_host::with_tmux_source_authority(tmux_session_name, |authority| {
+    with_tmux_source_authority(tmux_session_name, |authority| {
         install_binding_under_source_authority(
             authority,
             rollout_start_offset,
@@ -375,7 +372,7 @@ fn install_binding(
 }
 
 pub fn install_codex_tui_runtime_binding_under_source_authority(
-    authority: &session_host::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     rollout_start_offset: Option<u64>,
     binding: crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
 ) -> bool {
@@ -383,7 +380,7 @@ pub fn install_codex_tui_runtime_binding_under_source_authority(
 }
 
 fn install_binding_under_source_authority(
-    authority: &session_host::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     rollout_start_offset: Option<u64>,
     binding: crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
     launched: bool,
@@ -440,7 +437,7 @@ pub fn advance_codex_tui_rollout_marker_start_offset(
     rollout_path: &Path,
     rollout_start_offset: u64,
 ) -> Result<(), String> {
-    session_host::with_tmux_source_authority(tmux_session_name, |authority| {
+    with_tmux_source_authority(tmux_session_name, |authority| {
         advance_codex_tui_rollout_marker_start_offset_under_source_authority(
             authority,
             rollout_path,
@@ -450,7 +447,7 @@ pub fn advance_codex_tui_rollout_marker_start_offset(
 }
 
 pub(crate) fn advance_codex_tui_rollout_marker_start_offset_under_source_authority(
-    authority: &session_host::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     rollout_path: &Path,
     rollout_start_offset: u64,
 ) -> Result<(), String> {
@@ -472,7 +469,7 @@ pub fn advance_codex_tui_runtime_binding_and_marker_offset(
 ) {
     #[cfg(unix)]
     if crate::services::tui_prompt_dedupe::codex_restore_observed_end(tmux_session_name).is_none() {
-        let handled = session_host::with_tmux_source_authority(tmux_session_name, |authority| {
+        let handled = with_tmux_source_authority(tmux_session_name, |authority| {
             let path = rollout_path.to_str().unwrap_or_default();
             let legacy = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)
                 .is_some_and(|binding| binding.runtime_kind == crate::services::agent_protocol::RuntimeHandoffKind::CodexTui
@@ -505,7 +502,7 @@ pub fn advance_codex_tui_checkpoint(
     offset: u64,
 ) -> checkpoint::Advance {
     use checkpoint::Advance;
-    session_host::with_tmux_source_authority(tmux_session_name, |authority| {
+    with_tmux_source_authority(tmux_session_name, |authority| {
         let path = rollout_path.to_str().unwrap_or_default();
         let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(
             authority,
@@ -608,10 +605,7 @@ pub fn read_codex_tui_rollout_marker(tmux_session_name: &str) -> Option<CodexTui
     if tmux_session_name.is_empty() {
         return None;
     }
-    let path = session_host::resolve_session_temp_path(
-        tmux_session_name,
-        session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
-    )?;
+    let path = resolve_session_temp_path(tmux_session_name, CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT)?;
     let raw = std::fs::read_to_string(path).ok()?;
     let value: Value = serde_json::from_str(raw.trim()).ok()?;
     let rollout_path = value
@@ -1036,10 +1030,7 @@ mod tests {
                 last_offset: 64,
                 relay_last_offset: None,
             };
-            let marker_path = session_host::session_temp_path(
-                tmux,
-                session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
-            );
+            let marker_path = session_temp_path(tmux, CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT);
             let _ = std::fs::remove_file(marker_path);
             install_codex_tui_runtime_binding(tmux, Some(marker), binding);
             assert_eq!(

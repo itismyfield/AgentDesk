@@ -1,7 +1,9 @@
 //! End the stored incarnation under its local transition, without clear's queue mutations.
 use crate::services::cluster::intake_router_hook::owner_record::cleanup::{self, Record, Response};
 use crate::services::discord::{self as discord, SharedData};
-use crate::services::session_host;
+use crate::services::session_host::{
+    SessionPresence, current_tmux_owner_marker, try_with_tmux_source_authority,
+};
 use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
 use poise::serenity_prelude::ChannelId;
 use std::{future::Future, sync::Arc};
@@ -144,8 +146,7 @@ where
     if !matches!(native["host"].as_str(), Some("tmux" | "process")) {
         return Response::NeedsOperator;
     }
-    if native["root"] != session_host::current_tmux_owner_marker()
-        || native["endpoint"] != row.owner_instance_id
+    if native["root"] != current_tmux_owner_marker() || native["endpoint"] != row.owner_instance_id
     {
         return Response::IdentityChanged;
     }
@@ -222,7 +223,7 @@ async fn finish_herdr(
         || original.owner.discord_token_hash != shared.token_hash
         || original.execution_nonce != nonce
         || binding["endpoint"] != row.owner_instance_id
-        || binding["root"] != session_host::current_tmux_owner_marker()
+        || binding["root"] != current_tmux_owner_marker()
         || crate::config::runtime_root()
             .is_none_or(|root| root.to_string_lossy() != original.owner.runtime_root)
     {
@@ -298,7 +299,7 @@ async fn normal_end(
             Ok(Some(fence)) => fence,
             Ok(None) | Err(_) => return Response::Retry,
         };
-    let ended = session_host::try_with_tmux_source_authority(owner, |authority| {
+    let ended = try_with_tmux_source_authority(owner, |authority| {
         #[cfg(unix)]
         fence.validate(owner).map_err(|_| Response::Retry)?;
         let validation = validate_native(
@@ -389,7 +390,7 @@ async fn inflight_ready(
     }
     #[cfg(unix)]
     let gone = crate::services::platform::tmux::session_presence(native["owner"].as_str().unwrap())
-        == session_host::SessionPresence::Missing
+        == SessionPresence::Missing
         && crate::services::session_backend::process_session_pid(native["owner"].as_str().unwrap())
             .is_none();
     #[cfg(not(unix))]

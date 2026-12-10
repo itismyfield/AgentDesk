@@ -19,7 +19,7 @@ use super::launch_script::{
     claude_launch_observation, claude_launch_transcript, claude_tui_rehydrated_binding,
 };
 use super::*;
-use crate::services::session_host;
+use crate::services::session_host::{self, TmuxSourceAuthority, with_tmux_source_authority};
 use crate::services::tui_prompt_dedupe::pane_registration::{
     register_judged_claude_pane, register_unmoved_claude_pane,
 };
@@ -243,7 +243,7 @@ fn evict_herdr_mirror(
     binding: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
     herdr_nonce: Option<&str>,
 ) {
-    session_host::with_tmux_source_authority(tmux_session_name, |authority| {
+    with_tmux_source_authority(tmux_session_name, |authority| {
         if crate::services::tui_prompt_dedupe::evict_previous_tmux_mirror_under_source_authority(
             authority,
             binding,
@@ -385,7 +385,7 @@ pub(crate) fn observer_binding_published(
     runtime.spawn(async move {
         // Publication keeps source authority until its channel mapping is installed too.
         let attached = tokio::task::spawn_blocking(move || {
-            session_host::with_tmux_source_authority(&tmux, |authority| {
+            with_tmux_source_authority(&tmux, |authority| {
                 let current = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)?;
                 if (current.runtime_kind, &current.session_id, &current.output_path)
                     != (published.runtime_kind, &published.session_id, &published.output_path)
@@ -849,7 +849,7 @@ fn rehydrate_codex_tui_binding_transaction(
 ) -> Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding> {
     let (tmux_session_name, epoch) = pane;
     // Restore durable claims before discovery asks the generic publication gate.
-    let recovered = session_host::with_tmux_source_authority(tmux_session_name, |authority| {
+    let recovered = with_tmux_source_authority(tmux_session_name, |authority| {
         epoch.is_current(authority)
                 && crate::services::tui_prompt_dedupe::recover_discovered_codex_binding_under_source_authority(
                     authority, channel_id,
@@ -1220,7 +1220,7 @@ pub(in crate::services::discord) fn codex_tui_rehydrated_binding_from_rollout_pa
 
 #[cfg(unix)]
 fn rehydrated_codex_tui_binding_for_tmux_session(
-    pane: (&session_host::TmuxSourceAuthority<'_>, &TmuxMirrorEpoch),
+    pane: (&TmuxSourceAuthority<'_>, &TmuxMirrorEpoch),
     claimed_rollout_paths: &HashSet<PathBuf>,
     reserved_rollout_paths: &HashSet<PathBuf>,
     duplicate_marker_paths: &HashSet<PathBuf>,

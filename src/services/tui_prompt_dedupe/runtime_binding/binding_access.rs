@@ -1,7 +1,10 @@
 //! Runtime projections are checked after releasing the cache lock.
 
 use super::*;
-use crate::services::session_host;
+use crate::services::session_host::{
+    CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, TmuxSourceAuthority, current_tmux_owner_marker,
+    session_temp_path, with_tmux_source_authority,
+};
 
 pub(super) fn same_runtime_source(
     left: Option<&TuiRuntimeBinding>,
@@ -31,7 +34,7 @@ pub enum RuntimeObservation {
 
 /// Observes without TTL purge, refresh, publication or reacquiring the caller's source authority.
 pub fn runtime_observation_under_source_authority(
-    authority: &session_host::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
 ) -> RuntimeObservation {
     let raw = {
         let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
@@ -52,10 +55,7 @@ pub fn runtime_observation_under_source_authority(
     }
 }
 
-fn observation_allowed(
-    authority: &session_host::TmuxSourceAuthority<'_>,
-    binding: &TuiRuntimeBinding,
-) -> bool {
+fn observation_allowed(authority: &TmuxSourceAuthority<'_>, binding: &TuiRuntimeBinding) -> bool {
     use super::super::binding_context::{self, SpawnNonceMarker};
 
     if binding.runtime_kind != RuntimeHandoffKind::CodexTui {
@@ -70,7 +70,7 @@ fn observation_allowed(
         return false;
     };
     if context.tmux_session != authority.session()
-        || context.owner_runtime_root != session_host::current_tmux_owner_marker()
+        || context.owner_runtime_root != current_tmux_owner_marker()
     {
         return false;
     }
@@ -80,10 +80,7 @@ fn observation_allowed(
             let Ok(proof) = codex_verified::proof_for_binding(authority, &context, binding) else {
                 return false;
             };
-            let path = session_host::session_temp_path(
-                authority.session(),
-                session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
-            );
+            let path = session_temp_path(authority.session(), CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT);
             std::fs::read(path)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
@@ -119,7 +116,7 @@ pub fn register_provider_session(
         );
     };
     if normalize_provider(provider) == "codex" {
-        session_host::with_tmux_source_authority(tmux_session_name, |authority| {
+        with_tmux_source_authority(tmux_session_name, |authority| {
             let allowed = match codex_verified::current_context(authority) {
                 Ok(None) => true,
                 Ok(Some(context)) => {
@@ -155,13 +152,13 @@ pub fn runtime_binding_for_tmux_session(tmux_session_name: &str) -> Option<TuiRu
     if tmux_session_name.is_empty() {
         return None;
     }
-    session_host::with_tmux_source_authority(tmux_session_name, |authority| {
+    with_tmux_source_authority(tmux_session_name, |authority| {
         runtime_binding_for_tmux_session_under_source_authority(authority)
     })
 }
 
 pub fn runtime_binding_for_tmux_session_under_source_authority(
-    authority: &session_host::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
 ) -> Option<TuiRuntimeBinding> {
     let tmux_session_name = authority.session();
     let binding = with_runtime_binding_state_under_source_authority(authority, |state| {
@@ -191,7 +188,7 @@ pub fn runtime_bindings_for_kind(
     bindings
         .into_iter()
         .filter(|(tmux, binding)| {
-            session_host::with_tmux_source_authority(tmux, |authority| {
+            with_tmux_source_authority(tmux, |authority| {
                 codex_verified::consumer_allowed(authority, binding)
             })
         })
@@ -201,7 +198,7 @@ pub fn runtime_bindings_for_kind(
 #[cfg(unix)]
 /// Removes a matched legacy mirror after its caller has confirmed a Herdr host.
 pub fn evict_previous_tmux_mirror_under_source_authority(
-    authority: &session_host::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     expected: &TuiRuntimeBinding,
     herdr_nonce: Option<&str>,
 ) -> bool {
@@ -254,7 +251,7 @@ pub fn evict_previous_tmux_mirror_under_source_authority(
 /// Removes the mirror only if its binding and channel still match the caller's snapshot.
 #[cfg(unix)]
 pub fn evict_tmux_mirror_if_current_under_source_authority(
-    authority: &session_host::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     binding: Option<&TuiRuntimeBinding>,
     channel: Option<u64>,
 ) -> Option<bool> {
@@ -272,14 +269,14 @@ pub fn evict_tmux_mirror_if_current_under_source_authority(
 }
 
 pub fn codex_verified_publication_allowed(
-    authority: &session_host::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     binding: &TuiRuntimeBinding,
 ) -> bool {
     codex_verified::publication_allowed(authority, binding)
 }
 
 pub fn codex_verified_marker_metadata(
-    authority: &session_host::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     path: &std::path::Path,
     id: Option<&str>,
 ) -> Result<Option<serde_json::Value>, String> {

@@ -5,7 +5,7 @@ use crate::services::discord::{
     inflight::{InflightTurnIdentity, load_inflight_state_read_only},
     outbound::{delivery_frontier_probe, delivery_record as dr},
 };
-use crate::services::session_host;
+use crate::services::session_host::{TmuxSourceAuthority, with_tmux_source_authority};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::services::discord::turn_bridge) enum TerminalReceiptDisposition {
@@ -73,7 +73,7 @@ pub(in crate::services::discord::turn_bridge) fn decision(
     let Some(tmux) = local.tmux_session_name.as_deref().filter(|s| !s.is_empty()) else {
         return fallback;
     };
-    session_host::with_tmux_source_authority(tmux, |authority| {
+    with_tmux_source_authority(tmux, |authority| {
         let Some((source, _path, eof)) = verified_source_under_authority(&ctx, authority) else {
             return fallback;
         };
@@ -139,7 +139,7 @@ pub(in crate::services::discord::turn_bridge) fn source_matches_episode(
 
 pub(super) fn verified_source_under_authority(
     ctx: &ReceiptDecisionInput<'_>,
-    authority: &session_host::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
 ) -> Option<(dr::ExactJsonlSourceIdentity, std::path::PathBuf, u64)> {
     let local = ctx.inflight_state;
     let tmux = authority.session();
@@ -231,7 +231,7 @@ pub(super) fn recover_empty_body(ctx: ReceiptDecisionInput<'_>) -> Result<String
         .tmux_session_name
         .as_deref()
         .ok_or("empty terminal has no captured source session")?;
-    session_host::with_tmux_source_authority(tmux, |authority| {
+    with_tmux_source_authority(tmux, |authority| {
         let (source, path, _) = verified_source_under_authority(&ctx, authority)
             .ok_or("empty terminal recovery has no verified captured source range")?;
         crate::services::discord::recovery_engine::extract_response_from_output_range(
