@@ -346,31 +346,51 @@ async fn native_not_sent_with_executed_copy_enqueues_nothing_pg() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
-async fn boot_skips_input_notice_once_channel_completed_a_later_turn_pg() {
+async fn boot_input_notice_follows_the_channel_bound_session_pg() {
     use crate::db::turns::TerminalOutcome;
     use crate::services::discord::receipt_settle;
+    use crate::services::tui_prompt_dedupe::binding_events as p5;
 
-    let (env, db, pool) = harness("not-sent input before a later completed turn")
+    let (env, db, pool) = harness("not-sent input of an old or the bound session")
         .await
         .expect("mandatory PostgreSQL fixture");
-    let (runtime, channel) = (env.dir().with_file_name(""), 791);
-    native_attempt(&runtime, channel, "stale", NativeOutcome::NotSent);
-    let mut later = row(channel, None);
-    later.user_msg_id = channel + 2;
-    assert!(
-        receipt_settle::record(
-            Some(&pool),
-            &later,
-            TerminalOutcome::Completed,
-            chrono::Utc::now()
-        )
-        .await
-    );
+    let runtime = env.dir().with_file_name("");
+    p5::set_test_root(Some(&runtime));
+    let bind = |channel, session, path: &std::path::Path| {
+        let proposal = p5::Proposal {
+            channel_id: channel,
+            provider: "claude",
+            tmux_session: "bound",
+            session_id: Some(session),
+            path: path.to_str().unwrap(),
+            replaced: None,
+            cause: p5::CauseSource::Hook(p5::BindingCause::Startup),
+            hook: None,
+        };
+        assert_eq!(
+            p5::record_source(&proposal).unwrap(),
+            p5::Committed::Appended
+        );
+    };
+    // Old session: the channel was rebound to another transcript before the restart.
+    let (old, bound) = (791, 795);
+    native_attempt(&runtime, old, "stale", NativeOutcome::NotSent);
+    let fresh = runtime.join("fresh-session.jsonl");
+    fs::write(&fresh, "fresh\n").unwrap();
+    bind(old, "fresh", &fresh);
+    // Bound session: a real loss stays announced after an unrelated later turn completed.
+    native_attempt(&runtime, bound, "lost", NativeOutcome::NotSent);
+    bind(bound, "native", &runtime.join("history-lost.jsonl"));
+    let mut later = row(bound, None);
+    later.user_msg_id = bound + 2;
+    let completed = TerminalOutcome::Completed;
+    assert!(receipt_settle::record(Some(&pool), &later, completed, chrono::Utc::now()).await);
     let enqueued = enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
     let notices = rows(&pool).await;
+    p5::set_test_root(None);
     finish(db, pool).await;
-    assert_eq!(enqueued, 0, "{notices:?}");
-    assert!(notices.is_empty());
+    let targets: Vec<_> = notices.iter().map(|row| row.0.as_str()).collect();
+    assert_eq!((enqueued, targets), (1, vec!["channel:795"]));
 }
 
 #[tokio::test(flavor = "current_thread")]

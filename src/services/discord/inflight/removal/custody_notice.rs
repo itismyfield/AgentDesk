@@ -65,6 +65,7 @@ pub struct Notice {
     channel: u64,
     kind: Option<NoticeKind>,
     input_namespaces: Vec<String>,
+    input_session: Option<String>,
     input_executed: bool,
     output_identified: bool,
     delivery: Option<TurnDelivery>,
@@ -238,7 +239,9 @@ async fn needs_notice(pool: &PgPool, notice: &Notice) -> bool {
         return false;
     };
     if let NoticeKind::InputNotSent { channel, anchor } = kind {
-        if input_evidence::queue_owns_notice(notice, channel, anchor) {
+        if input_evidence::queue_owns_notice(notice, channel, anchor)
+            || input_evidence::rebound_elsewhere(channel, notice.input_session.as_deref())
+        {
             return false;
         }
         let turn_id = format!("discord:{channel}:{anchor}");
@@ -247,14 +250,6 @@ async fn needs_notice(pool: &PgPool, notice: &Notice) -> bool {
             Ok(false) => {}
             Err(error) => {
                 tracing::warn!(session = %notice.session, %error, "custody turn receipt unknown");
-            }
-        }
-        // A channel that completed a later turn before this boot already moved past the input.
-        match crate::db::turns::channel_completed_turn_after(pool, channel, anchor).await {
-            Ok(true) => return false,
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(session = %notice.session, %error, "custody later turn unknown");
             }
         }
     }
@@ -419,6 +414,7 @@ fn episode_notice(
         channel,
         kind,
         input_namespaces: evidence.input_namespaces,
+        input_session: evidence.input_session,
         input_executed: evidence.input_executed,
         output_identified: evidence.output_identified,
         replay: evidence.replay,
@@ -458,6 +454,7 @@ struct Evidence {
     restart_only: bool,
     input_not_sent: Option<TurnDelivery>,
     input_namespaces: Vec<String>,
+    input_session: Option<String>,
     input_executed: bool,
     delivery: Option<TurnDelivery>,
     replay: Option<output_replay::Slice>,
@@ -478,6 +475,7 @@ fn episode_evidence(dir: &Path, episode: &Value, provider: &ProviderKind) -> Evi
         restart_only: true,
         input_not_sent: None,
         input_namespaces: Vec::new(),
+        input_session: None,
         input_executed: false,
         delivery: None,
         replay: None,
@@ -530,6 +528,9 @@ fn episode_evidence(dir: &Path, episode: &Value, provider: &ProviderKind) -> Evi
                             {
                                 evidence.input_namespaces.push(namespace.to_owned());
                             }
+                            evidence.input_session = settlement["ticket"]["source"]["session_id"]
+                                .as_str()
+                                .map(str::to_owned);
                             evidence.input_not_sent = Some(TurnDelivery {
                                 committed: false,
                                 nonce: copied_nonce(&settlement["ticket"]["owning_episode"]),

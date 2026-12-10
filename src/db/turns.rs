@@ -415,26 +415,6 @@ pub async fn turn_completed(pool: &PgPool, turn_id: &str) -> Result<bool> {
         .is_empty())
 }
 
-/// Whether `channel_id` completed a turn that started after Discord message `message_id` was sent.
-pub async fn channel_completed_turn_after(
-    pool: &PgPool,
-    channel_id: u64,
-    message_id: u64,
-) -> Result<bool> {
-    let sent_ms = (message_id >> 22).saturating_add(1_420_070_400_000) as f64;
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM turns WHERE channel_id = $1
-                AND terminal_outcome = 'completed' AND started_at > to_timestamp($2 / 1000.0))
-             OR EXISTS(SELECT 1 FROM turns_archive WHERE channel_id = $1
-                AND terminal_outcome = 'completed' AND started_at > to_timestamp($2 / 1000.0))",
-    )
-    .bind(channel_id.to_string())
-    .bind(sent_ms)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| anyhow!("read later channel turn failed: {e}"))
-}
-
 /// For catch-up, only a receipt carrying proof of Discord delivery can settle an input.
 pub async fn delivered_discord_turn_ids(pool: &PgPool, turn_ids: &[&str]) -> Result<Vec<String>> {
     find_completed_turn_ids(pool, turn_ids, false).await
