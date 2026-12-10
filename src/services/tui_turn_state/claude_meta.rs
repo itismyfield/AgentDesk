@@ -570,6 +570,18 @@ fn walk(
     )
 }
 
+/// Recent detached work can outlive the foreground turn that started it.
+pub(crate) fn recent_background_activity(path: &Path) -> bool {
+    read_recent_jsonl_window(path, TURN_STATE_TAIL_BYTES).is_ok_and(|window| {
+        window.lines.iter().rev().any(|line| {
+            serde_json::from_str::<Value>(line).is_ok_and(|record| {
+                claude_sidechain_record(&record)
+                    || record["toolUseResult"]["status"] == "async_launched"
+            })
+        })
+    })
+}
+
 fn native_notification(record: &Value) -> bool {
     record["type"] == "user"
         && record["isMeta"] == true

@@ -340,17 +340,19 @@ pub fn observe(
         output_ready,
     ));
     let read = context.read();
-    let source = context
-        .accepts_output()
-        .then(|| {
-            read.source.or_else(|| {
-                (read.state == BusyState::Idle && !context.cleared())
+    let source = if !context.accepts_output() {
+        None
+    } else if read.state == BusyState::Idle {
+        read.source
+            .or_else(|| {
+                (!context.cleared())
                     .then(|| context.bound_source())
                     .flatten()
-                    .filter(|source| context.completed(&source.id.path))
             })
-        })
-        .flatten();
+            .filter(|source| context.background_parent_completed(&source.id.path))
+    } else {
+        read.source
+    };
     BusyObservation {
         context: Some(context),
         state: read.state,
@@ -364,8 +366,12 @@ impl Context {
         (self.output_ready)(self.channel)
     }
 
-    fn completed(&self, path: &std::path::Path) -> bool {
-        crate::services::claude_tui::readiness::observe_terminal_completion(&self.logical, path)
+    fn background_parent_completed(&self, path: &std::path::Path) -> bool {
+        crate::services::tui_turn_state::recent_background_activity(path)
+            && crate::services::claude_tui::readiness::observe_terminal_completion(
+                &self.logical,
+                path,
+            )
     }
 
     pub(super) fn bound_source(&self) -> Option<Source> {
