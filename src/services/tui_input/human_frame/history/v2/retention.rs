@@ -63,6 +63,14 @@ fn retired(passive: &Passive) -> bool {
         })
 }
 
+fn delivery_evidence(passive: &Passive) -> bool {
+    passive
+        .registration
+        .as_ref()
+        .and_then(|r| r.native_settlement.as_ref())
+        .is_some_and(|s| super::native_delivery::has_delivery_evidence(s, passive.entry.as_ref()))
+}
+
 impl Snapshot {
     pub(super) fn drop_lost(&mut self) {
         let mut seen = HashMap::new();
@@ -83,7 +91,9 @@ impl Snapshot {
             let owned = (passive.registration.as_ref())
                 .and_then(|r| r.native_settlement.as_ref())
                 .is_some_and(|s| s.outcome.is_none() || !s.cleanup_complete);
-            owned || transcript(passive).is_none_or(|path| !gone.contains(path))
+            owned
+                || delivery_evidence(passive)
+                || transcript(passive).is_none_or(|path| !gone.contains(path))
         });
     }
 
@@ -125,7 +135,7 @@ impl Snapshot {
                 });
                 let candidate = match stale {
                     Ok(stale) => stale && expired,
-                    Err(std::io::ErrorKind::NotFound) => return false,
+                    Err(std::io::ErrorKind::NotFound) => return delivery_evidence(passive),
                     Err(_) => return true,
                 };
                 if candidate {

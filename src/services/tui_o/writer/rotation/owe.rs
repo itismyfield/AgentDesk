@@ -414,16 +414,22 @@ impl NativeSources {
         let Ok(projection) = seed.projection() else {
             return false;
         };
-        let registrations: Vec<_> = registrations
-            .into_iter()
-            .filter(|r| r.ticket.channel_id == channel && !r.not_sent)
-            .map(|registration| {
-                super::super::input_facts::native::with_devices(registration, devices)
-            })
-            .collect();
+        let prepared = std::cell::OnceCell::new();
+        let registrations = || {
+            prepared
+                .get_or_init(|| {
+                    registrations
+                        .iter()
+                        .filter(|r| r.ticket.channel_id == channel && !r.not_sent)
+                        .cloned()
+                        .map(|r| super::super::input_facts::native::with_devices(r, devices))
+                        .collect::<Vec<_>>()
+                })
+                .as_slice()
+        };
         let generation = (revisions, channel, devices);
         let used = observe_memo::Use::Anchored;
-        let Ok(stamp) = seed.stamp(used, generation, &registrations) else {
+        let Ok(stamp) = seed.stamp(used, generation, registrations) else {
             return false;
         };
         let key = (
@@ -431,7 +437,7 @@ impl NativeSources {
             format!("{}:{devices:?}", stamp.fingerprint),
         );
         self.anchors
-            .settle(source, key, || projection.memberships(&registrations))
+            .settle(source, key, || projection.memberships(registrations()))
     }
 
     fn append(&mut self, source: &SourceId, record: &CapturedRecord) {
@@ -462,15 +468,25 @@ impl NativeSources {
             provider: crate::services::tui_o::shadow::ShadowProvider::Claude,
             source: source.clone(),
         };
-        let with = |r| super::super::input_facts::native::with_devices(r, devices);
-        let mut registrations: Vec<_> = snapshot.registrations.into_iter().map(with).collect();
-        unbound(&binding, &registrations);
-        registrations.retain(|r| {
-            r.ticket.channel_id == channel && (r.ticket.source.is_none() || r.matches(&binding))
-        });
+        unbound(&binding, &snapshot.registrations, devices);
+        let prepared = std::cell::OnceCell::new();
+        let registrations = || {
+            prepared
+                .get_or_init(|| {
+                    snapshot
+                        .registrations
+                        .iter()
+                        .filter(|r| r.ticket.channel_id == channel)
+                        .cloned()
+                        .map(|r| super::super::input_facts::native::with_devices(r, devices))
+                        .filter(|r| r.ticket.source.is_none() || r.matches(&binding))
+                        .collect::<Vec<_>>()
+                })
+                .as_slice()
+        };
         let generation = (snapshot.registry_revisions.as_slice(), channel, devices);
-        let stamp = seed.stamp(observe_memo::Use::Observed, generation, &registrations)?;
-        let (evidence, barriers, receipts) = seed.analyzed(&registrations, stamp.spelled, raw)?;
+        let stamp = seed.stamp(observe_memo::Use::Observed, generation, registrations)?;
+        let (evidence, barriers, receipts) = seed.analyzed(registrations, stamp.spelled, raw)?;
         Ok((
             Observation {
                 binding,

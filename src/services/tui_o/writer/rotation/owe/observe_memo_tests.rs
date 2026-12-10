@@ -173,8 +173,14 @@ fn an_unchanged_registry_generation_is_fingerprinted_once_and_a_new_one_at_once(
     );
     let seed = &native.seeds[&source];
     let anchored = (&[1][..], channel, &[][..]);
-    let stamp = seed.stamp(Use::Anchored, anchored, &[]).unwrap();
+    let stamp = seed.stamp(Use::Anchored, anchored, || &[]).unwrap();
     assert!(stamp.spelled.is_none(), "anchors keep no spelling");
+    let cached = seed
+        .stamp(Use::Anchored, anchored, || {
+            panic!("memo hit prepared registrations")
+        })
+        .unwrap();
+    assert_eq!(cached.fingerprint, stamp.fingerprint);
 
     f.register("theirs", "their input");
     let hashed = fingerprints_on_thread();

@@ -37,18 +37,7 @@ impl Delivered {
             let Some(settlement) = &registration.native_settlement else {
                 continue;
             };
-            let executed = settlement
-                .outcome
-                .as_ref()
-                .is_some_and(|o| o.disposition == native::Disposition::Executed);
-            // The native receipt CAS writes a user or command row only after key evidence.
-            let member = settlement.extra.get("any_key") == Some(&Value::Bool(true))
-                && entry.is_some_and(|entry| {
-                    entry.events.iter().any(|event| {
-                        matches!(event.kind.as_str(), "user" | "command") && event.row.is_some()
-                    })
-                });
-            if !executed && !member {
+            if !has_delivery_evidence(settlement, entry) {
                 continue;
             }
             let identity = &registration.key["identity"];
@@ -68,6 +57,22 @@ impl Delivered {
         }
         Self(delivered)
     }
+}
+
+pub(super) fn has_delivery_evidence(
+    settlement: &native::Settlement,
+    entry: Option<&Entry>,
+) -> bool {
+    settlement
+        .outcome
+        .as_ref()
+        .is_some_and(|o| o.disposition == native::Disposition::Executed)
+        || (settlement.extra.get("any_key") == Some(&Value::Bool(true))
+            && entry.is_some_and(|entry| {
+                entry.events.iter().any(|event| {
+                    matches!(event.kind.as_str(), "user" | "command") && event.row.is_some()
+                })
+            }))
 }
 
 /// First inputs with a cleaned-up native execution, keyed by channel, message and generation.
