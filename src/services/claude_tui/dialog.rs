@@ -1,4 +1,6 @@
 use crate::services::codex_tui::input::strip_ansi_escape_sequences;
+use std::collections::HashSet;
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DialogKind {
@@ -7,11 +9,46 @@ pub enum DialogKind {
 }
 
 pub fn dialog_kind(pane: &str) -> Option<DialogKind> {
+    plain_dialog_kind(&strip_ansi_escape_sequences(pane))
+}
+
+pub fn session_dialog_kind(session: &str, pane: &str) -> Option<DialogKind> {
     let plain = strip_ansi_escape_sequences(pane);
-    if session_paused(&plain) {
+    let kind = plain_dialog_kind(&plain);
+    keep_paused_screen(session, &plain, kind == Some(DialogKind::SessionPaused));
+    kind
+}
+
+fn plain_dialog_kind(plain: &str) -> Option<DialogKind> {
+    if session_paused(plain) {
         return Some(DialogKind::SessionPaused);
     }
-    numbered_dialog(&plain).then_some(DialogKind::Numbered)
+    numbered_dialog(plain).then_some(DialogKind::Numbered)
+}
+
+static PAUSED_SESSIONS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+fn keep_paused_screen(session: &str, plain: &str, paused: bool) {
+    let mut sessions = PAUSED_SESSIONS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if !paused {
+        sessions.remove(session);
+        return;
+    }
+    if !sessions.insert(session.to_owned()) {
+        return;
+    }
+    drop(sessions);
+    let Some(dir) = crate::config::runtime_root() else {
+        return;
+    };
+    let dir = dir.join("captures").join("session-paused");
+    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ");
+    let file = dir.join(format!("{stamp}-{}.txt", session.replace(['/', '\\'], "_")));
+    if let Err(error) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, plain)) {
+        tracing::warn!(session, %error, "session paused screen not kept");
+    }
 }
 
 fn session_paused(plain: &str) -> bool {
