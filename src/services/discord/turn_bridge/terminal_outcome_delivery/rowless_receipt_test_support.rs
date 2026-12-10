@@ -1,12 +1,17 @@
 use super::super::{capture_bridge_clear_fence, completion_postlude as postlude, guards};
 use super::delivery_epilogue_test_support::{
-    DRIVER_CHANNEL_ID, DRIVER_CURRENT_MSG_ID, DRIVER_TIMEOUT, TerminalDeliveryDriver,
+    DRIVER_CHANNEL_ID, DRIVER_CURRENT_MSG_ID, DRIVER_TIMEOUT, DRIVER_TMUX_SESSION,
+    TerminalDeliveryDriver, prove_claude_input,
 };
 use super::{
     BridgeOutputOwner, TerminalOutcomeDeliveryContext, TerminalOutcomeDeliveryOutput,
     TerminalOutcomeDeliveryState, run_terminal_outcome_delivery,
 };
-use crate::services::discord::inflight::TurnSource;
+use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::discord::inflight::{self, CodexRange, InflightTurnIdentity, TurnSource};
+use crate::services::discord::outbound::delivery_record as dr;
+use crate::services::provider::ProviderKind;
+use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding};
 use poise::serenity_prelude::{ChannelId, MessageId};
 
 pub async fn run(
@@ -135,4 +140,90 @@ pub async fn run_postlude_for_owner(
     )
     .await
     .unwrap();
+}
+
+pub fn receipt_parts(
+    driver: &TerminalDeliveryDriver,
+    provider: ProviderKind,
+) -> (
+    TerminalOutcomeDeliveryContext,
+    TerminalOutcomeDeliveryState,
+    dr::ExactJsonlSourceIdentity,
+) {
+    let (mut ctx, mut state) = driver.parts();
+    let rollout = driver._temp.path().join("receipt-rollout.jsonl");
+    std::fs::write(&rollout, [b'x'; 64]).unwrap();
+    let rollout = std::fs::canonicalize(rollout).unwrap();
+    let tmux = DRIVER_TMUX_SESSION;
+    let runtime_kind = if provider == ProviderKind::Codex {
+        RuntimeHandoffKind::CodexTui
+    } else {
+        RuntimeHandoffKind::ClaudeTui
+    };
+    crate::services::codex_tui::session::write_codex_tui_rollout_marker_with_start_offset(
+        tmux,
+        &rollout,
+        Some("receipt-session"),
+        Some(0),
+    )
+    .unwrap();
+    let binding = TuiRuntimeBinding {
+        runtime_kind,
+        output_path: rollout.display().to_string(),
+        relay_output_path: None,
+        input_fifo_path: None,
+        session_id: Some("receipt-session".into()),
+        last_offset: 64,
+        relay_last_offset: None,
+    };
+    tui_prompt_dedupe::register_tmux_runtime_binding(tmux, binding.clone());
+    let generation = crate::services::tmux_common::session_temp_path(tmux, "generation");
+    std::fs::write(&generation, "g").unwrap();
+    filetime::set_file_mtime(
+        &generation,
+        filetime::FileTime::from_unix_time(1_700_552_100, 1),
+    )
+    .unwrap();
+    let local = &mut state.inflight_state;
+    local.provider = provider.as_str().into();
+    local.runtime_kind = Some(runtime_kind);
+    local.turn_start_offset = Some(0);
+    local.last_offset = 64;
+    local.turn_nonce = Some("receipt-nonce".into());
+    local.session_id = Some("receipt-session".into());
+    local.output_path = Some(rollout.display().to_string());
+    if provider == ProviderKind::Claude {
+        prove_claude_input(driver._temp.path(), local);
+    }
+    let handoff_end = std::fs::metadata(&rollout).unwrap().len();
+    local.last_offset = handoff_end;
+    if provider == ProviderKind::Claude {
+        // The rowless source contract observes the later relay rehydration; input proof was sealed first.
+        let mut rehydrated = binding;
+        rehydrated.last_offset = handoff_end;
+        tui_prompt_dedupe::register_tmux_runtime_binding(tmux, rehydrated);
+    }
+    let source = dr::ExactJsonlSourceIdentity {
+        provider: provider.as_str().into(),
+        tmux_session_name: tmux.into(),
+        turn_nonce: local.turn_nonce.clone().unwrap(),
+        range: (0, handoff_end),
+        generation_mtime_ns: dr::current_generation_mtime_ns(tmux),
+        offset_authority_channel_id: DRIVER_CHANNEL_ID,
+        delivery_channel_id: DRIVER_CHANNEL_ID,
+    };
+    ctx.tmux_last_offset = Some(handoff_end);
+    if provider == ProviderKind::Codex {
+        ctx.codex_tui_terminal_range = Some(CodexRange::new(
+            InflightTurnIdentity::from_state(local),
+            state.full_response.clone(),
+            rollout.display().to_string(),
+            "receipt-session".into(),
+            source.clone(),
+            None,
+        ));
+    }
+    state.provider = provider;
+    inflight::clear_inflight_state(&ProviderKind::Claude, DRIVER_CHANNEL_ID);
+    (ctx, state, source)
 }

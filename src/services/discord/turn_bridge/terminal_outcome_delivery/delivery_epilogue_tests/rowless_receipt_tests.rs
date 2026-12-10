@@ -1,6 +1,6 @@
 //! Drive the production terminal boundary with a real source file and receipt.
 
-pub(crate) use super::super::rowless_receipt_test_support::{run, run_postlude};
+pub(crate) use super::super::rowless_receipt_test_support::{receipt_parts, run, run_postlude};
 use super::*;
 
 #[cfg(test)]
@@ -8,100 +8,8 @@ mod pg_tests;
 mod preloop_cleanup_tests;
 use crate::services::{
     agent_protocol::RuntimeHandoffKind,
-    discord::{
-        inflight::{self, CodexRange, InflightTurnIdentity},
-        outbound::delivery_record as dr,
-    },
-    tui_prompt_dedupe::{self, TuiRuntimeBinding},
+    discord::{inflight, outbound::delivery_record as dr},
 };
-
-fn receipt_parts(
-    driver: &TerminalDeliveryDriver,
-    provider: ProviderKind,
-) -> (
-    TerminalOutcomeDeliveryContext,
-    TerminalOutcomeDeliveryState,
-    dr::ExactJsonlSourceIdentity,
-) {
-    let (mut ctx, mut state) = driver.parts();
-    let rollout = driver._temp.path().join("receipt-rollout.jsonl");
-    std::fs::write(&rollout, [b'x'; 64]).unwrap();
-    let rollout = std::fs::canonicalize(rollout).unwrap();
-    let tmux = DRIVER_TMUX_SESSION;
-    let runtime_kind = if provider == ProviderKind::Codex {
-        RuntimeHandoffKind::CodexTui
-    } else {
-        RuntimeHandoffKind::ClaudeTui
-    };
-    crate::services::codex_tui::session::write_codex_tui_rollout_marker_with_start_offset(
-        tmux,
-        &rollout,
-        Some("receipt-session"),
-        Some(0),
-    )
-    .unwrap();
-    let binding = TuiRuntimeBinding {
-        runtime_kind,
-        output_path: rollout.display().to_string(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: Some("receipt-session".into()),
-        last_offset: 64,
-        relay_last_offset: None,
-    };
-    tui_prompt_dedupe::register_tmux_runtime_binding(tmux, binding.clone());
-    let generation = crate::services::tmux_common::session_temp_path(tmux, "generation");
-    std::fs::write(&generation, "g").unwrap();
-    filetime::set_file_mtime(
-        &generation,
-        filetime::FileTime::from_unix_time(1_700_552_100, 1),
-    )
-    .unwrap();
-    let local = &mut state.inflight_state;
-    local.provider = provider.as_str().into();
-    local.runtime_kind = Some(runtime_kind);
-    local.turn_start_offset = Some(0);
-    local.last_offset = 64;
-    local.turn_nonce = Some("receipt-nonce".into());
-    local.session_id = Some("receipt-session".into());
-    local.output_path = Some(rollout.display().to_string());
-    if provider == ProviderKind::Claude {
-        prove_claude_input(driver._temp.path(), local);
-    }
-    let handoff_end = std::fs::metadata(&rollout).unwrap().len();
-    local.last_offset = handoff_end;
-    if provider == ProviderKind::Claude {
-        // The rowless source contract observes the later relay rehydration; input proof was sealed first.
-        let mut rehydrated = binding;
-        rehydrated.last_offset = handoff_end;
-        tui_prompt_dedupe::register_tmux_runtime_binding(tmux, rehydrated);
-    }
-    let source = dr::ExactJsonlSourceIdentity {
-        provider: provider.as_str().into(),
-        tmux_session_name: tmux.into(),
-        turn_nonce: local.turn_nonce.clone().unwrap(),
-        range: (0, handoff_end),
-        generation_mtime_ns: dr::current_generation_mtime_ns(tmux),
-        offset_authority_channel_id: DRIVER_CHANNEL_ID,
-        delivery_channel_id: DRIVER_CHANNEL_ID,
-    };
-    ctx.tmux_last_offset = Some(handoff_end);
-    if provider == ProviderKind::Codex {
-        ctx.codex_tui_terminal_range = Some(CodexRange::new(
-            InflightTurnIdentity::from_state(local),
-            state.full_response.clone(),
-            rollout.display().to_string(),
-            "receipt-session".into(),
-            source.clone(),
-            None,
-        ));
-    }
-    state.provider = provider;
-    // Start with the terminal-owned row absent. The driver's original Claude
-    // row is removed as well, so the Claude half exercises the same boundary.
-    inflight::clear_inflight_state(&ProviderKind::Claude, DRIVER_CHANNEL_ID);
-    (ctx, state, source)
-}
 
 #[tokio::test]
 async fn exact_receipt_rowless_terminal_dominates_all_publication_branches_5521() {
@@ -271,13 +179,12 @@ async fn exact_receipt_rowless_terminal_uncovered_or_stale_still_publishes_5521(
             .unwrap();
         }
         let output = run(ctx, state).await;
-        assert!(
-            driver.completed_publications() > 0,
-            "{case}: unknown is not delivered proof"
-        );
-        assert!(
-            output.terminal_delivery_committed,
-            "{case}: legitimate legacy delivery remains available"
+        let legacy = case == "no_range";
+        assert_eq!(driver.completed_publications() > 0, legacy, "{case}");
+        assert_eq!(output.terminal_delivery_committed, legacy, "{case}");
+        assert_eq!(
+            output.preserve_inflight_for_cleanup_retry, !legacy,
+            "{case}"
         );
     }
 }
