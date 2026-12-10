@@ -786,6 +786,143 @@ fn a_held_first_input_names_its_wait_and_a_lost_older_source_settles() {
 
 const EFFORT_SELECTOR: &str = "  Effort   low ─ medium ─ [high] ─ xhigh ─ max\n\n  ←/→ to adjust · Enter to confirm · Esc to cancel";
 
+#[test]
+fn session_paused_screen_holds_the_first_key() {
+    use crate::services::claude_tui::busy_inject::Screen;
+    use crate::services::claude_tui::dialog::DialogKind;
+    use crate::services::claude_tui::readiness::{self, WaitCause};
+    use crate::services::session_host::HostSessionRef;
+    use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding, binding_context};
+    use serde_json::json;
+
+    let paused = "Session paused
+
+Sonnet 5.5's safeguards flagged this session.
+
+❯ 1. Switch to Sonnet 4.6
+  2. Edit prompt and retry with Sonnet 5.5";
+    let permission = "Bash command\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel";
+    let cases = [
+        ("paused", paused.to_owned(), Some(DialogKind::SessionPaused)),
+        (
+            "permission",
+            permission.to_owned(),
+            Some(DialogKind::Numbered),
+        ),
+        ("idle", pane("✻ Baked for 2s", ""), None),
+        ("dismissed in scrollback", pane(paused, ""), None),
+        (
+            "chat",
+            pane(
+                "Session paused\nThe model's safeguards flagged this session.",
+                "",
+            ),
+            None,
+        ),
+    ];
+
+    readiness::initialize();
+    let old = chrono::Utc::now() - chrono::Duration::hours(6);
+    for (name, screen, kind) in cases {
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let _admission = crate::services::herdr_admission::force_for_test(
+            crate::services::herdr_admission::Admission::new(
+                true,
+                Some(root.path().join("no-stop")),
+            ),
+        );
+        let rig = HerdrRig::start();
+        let _registry = rig.registry_on_this_thread();
+        let logical = format!("i8888-{}", uuid::Uuid::new_v4().simple());
+        let native = uuid::Uuid::new_v4().to_string();
+        let projects = root.path().join("projects");
+        let path = projects.join("workspace").join(format!("{native}.jsonl"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, format!("{}\n{}\n{}\n",
+            json!({"type":"user", "sessionId":native, "timestamp":old, "message":{"role":"user", "content":"Earlier input"}}),
+            json!({"type":"assistant", "sessionId":native, "timestamp":old, "message":{"role":"assistant", "content":[{"type":"text", "text":"Earlier answer"}]}}),
+            json!({"type":"system", "subtype":"turn_duration", "sessionId":native, "timestamp":old}),
+        )).unwrap();
+        let context: binding_context::BindingContext = serde_json::from_value(json!({
+            "schema":1,"provider":"claude","created_at":old,"execution_nonce":NONCE,
+            "tmux_session":logical,"channel_id":1,"owner_runtime_root":"test","host":null,
+            "expected_native_session_id":native,"launch_mode":"resume","provider_root":projects
+        }))
+        .unwrap();
+        let launch = binding_context::PreparedIncarnation::create(context).unwrap();
+        rig.run_provider(&launch.path, false);
+        for (marker, value) in [("host_kind", "herdr"), ("spawn_nonce", NONCE)] {
+            std::fs::write(
+                crate::services::tmux_common::session_temp_path(&logical, marker),
+                value,
+            )
+            .unwrap();
+        }
+        tui_prompt_dedupe::register_tmux_runtime_binding(
+            &logical,
+            TuiRuntimeBinding {
+                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+                output_path: path.display().to_string(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: Some(native),
+                last_offset: 0,
+                relay_last_offset: None,
+            },
+        );
+        let (_, target) = bound_target(&rig, &logical);
+        assert!(
+            readiness::observe_restored(&logical, Some(&path)).is_some(),
+            "{name}"
+        );
+        let reply = |source| {
+            json!({"type":"pane_read", "read":{
+                "pane_id":PANE, "source":source, "text":screen, "revision":1, "truncated":false
+            }})
+        };
+        rig.answer("pane.read", reply("recent_unwrapped"));
+        let recheck = super::super::first_input::held_input_screen(
+            &logical, &target, false, NONCE, &path, &path,
+        );
+        let result = run_ready(
+            &logical,
+            &path,
+            &target,
+            &[
+                TuiInputAction::PasteBuffer("queued input".into()),
+                TuiInputAction::Enter,
+            ],
+            None,
+        );
+        let (expected_keys, expected_result, expected_recheck) = if kind.is_some() {
+            (
+                0,
+                InputRun::Refused(InputRefusal::Waits(WaitCause::Modal)),
+                Screen::Unknown,
+            )
+        } else {
+            (2, InputRun::Applied, Screen::Ready)
+        };
+        assert_eq!(
+            rig.sends().len(),
+            expected_keys,
+            "{name}: first keys ({result:?})"
+        );
+        assert_eq!(result, expected_result, "{name}");
+        assert_eq!(recheck, expected_recheck, "{name}: held input recheck");
+        rig.answer("pane.read", reply("visible"));
+        let registry = herdr_endpoints();
+        let host = registry.sole_host_for_test().unwrap();
+        assert_eq!(
+            host.capture_claude_dialog(HostSessionRef::herdr_pane(PANE))
+                .unwrap(),
+            kind,
+            "{name}"
+        );
+        tui_prompt_dedupe::clear_tmux_runtime_binding(&logical);
+    }
+}
+
 // A modal that hides the box after a settled stop is no unread composer the input may pass.
 #[test]
 fn a_modal_over_a_settled_stop_keeps_the_composer_held() {
