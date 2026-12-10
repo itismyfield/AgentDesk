@@ -30,7 +30,7 @@ env:
 jobs:
   tlc:
     name: Statecharts TLC (${{ matrix.shard }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -114,7 +114,7 @@ jobs:
     name: Statecharts TLC coverage and timings
     needs: tlc
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -154,7 +154,7 @@ jobs:
     if: >-
       always() && github.event_name == 'schedule' &&
       (needs.tlc.result != 'success' || needs.summary.result != 'success')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       issues: write

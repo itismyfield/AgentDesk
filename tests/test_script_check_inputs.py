@@ -261,7 +261,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 if action == sccache_action:
                     action_config = yaml.safe_load((ROOT / sccache_action / "action.yml").read_text())
                     default = action_config["inputs"]["enabled"]["default"]
-                    self.assertEqual(job["runs-on"], "ubuntu-latest")
+                    self.assertEqual(job["runs-on"], "ubuntu-24.04")
                     self.assertEqual(setup[0].get("with", {}).get("enabled", default), "true")
                     self.assertEqual(reference["with"]["enabled"], "${{ runner.environment == 'github-hosted' }}")
                 else:
