@@ -198,6 +198,42 @@ fn settled_history_leaves_cleared_unconfirmed_recovery_idle_without_hiding_input
 }
 
 #[test]
+fn empty_v2_recovery_is_silent() {
+    use super::super::super::queued_head::v2::Owner;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let provider = ProviderKind::Claude;
+    let token = "empty-v2-recovery";
+    let path = super::super::pending_queue_file_path(&provider, token, ChannelId::new(1)).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    Owner::adopt(path.clone(), token.to_owned()).unwrap();
+    let bytes = fs::read(&path).unwrap();
+
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let writer = CapturedLogs(logs.clone());
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .without_time()
+        .with_writer(move || writer.clone())
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+    let loaded = tracing::subscriber::with_default(subscriber, || {
+        let loaded = load_pending_queues_checked(&provider, token);
+        report_recovery(&provider, token, &loaded);
+        loaded
+    });
+    let captured = String::from_utf8(std::mem::take(&mut *logs.lock().unwrap())).unwrap();
+    assert_eq!(
+        (loaded.quarantined.len(), captured.lines().count()),
+        (0, 0),
+        "{captured}"
+    );
+    assert!(loaded.v2_idle.is_empty());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
 fn readonly_v2_quarantine_logs_once_per_state() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let provider = ProviderKind::Claude;
