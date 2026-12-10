@@ -104,11 +104,13 @@ async fn intake_on_an_o_body_makes_no_legacy_watcher_and_keeps_the_input_pg() {
     let root = crate::services::discord::inflight::inflight_runtime_root().unwrap();
     let (c_live, c_cold, c_held, c_headless, parent) =
         (765_101, 765_102, 765_103, 765_104, 765_190);
+    let (c_other, restored) = (765_105, 765_191);
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[
         (c_live, ClaudeTui),
         (c_cold, CodexTui),
-        (c_held, ClaudeTui),
+        (c_held, CodexTui),
         (c_headless, ClaudeTui),
+        (c_other, CodexTui),
     ]);
     // (channel, provider, kind, pane live, live watcher owner, intake?, expected owner)
     let cases = [
@@ -132,8 +134,8 @@ async fn intake_on_an_o_body_makes_no_legacy_watcher_and_keeps_the_input_pg() {
         ),
         (
             c_held,
-            ProviderKind::Claude,
-            ClaudeTui,
+            ProviderKind::Codex,
+            CodexTui,
             true,
             Some(parent),
             true,
@@ -195,19 +197,7 @@ async fn intake_on_an_o_body_makes_no_legacy_watcher_and_keeps_the_input_pg() {
         let channel_id = serenity::ChannelId::new(channel);
         let args = (Some(name.clone()), Some(output.clone()));
         let owner = if intake {
-            attach_intake_turn_watcher(
-                &shared,
-                http(),
-                &provider,
-                channel_id,
-                args.0,
-                args.1,
-                0,
-                "turn_start_message",
-                None,
-                &mut row,
-            )
-            .await
+            attach_intake_turn_watcher(&shared, channel_id, Some(name.as_str()), true, &mut row)
         } else {
             attach_paused_turn_watcher_for_inflight(
                 &shared,
@@ -262,6 +252,59 @@ async fn intake_on_an_o_body_makes_no_legacy_watcher_and_keeps_the_input_pg() {
             "{channel}: input"
         );
     }
+    // A restored owner that now runs another session's live watcher is not paused for this run.
+    let (name, other) = ("AgentDesk-codex-d12-restored", "AgentDesk-codex-d12-other");
+    let output = format!("/tmp/{name}.jsonl");
+    seed(
+        &pool,
+        &channel_key(&shared, name),
+        name,
+        c_other,
+        Stored::Legacy,
+    )
+    .await;
+    set_test_paused_watcher_tmux_live_override(Some(&[name, other]));
+    shared
+        .tmux_watchers
+        .restore_owner_channel_for_tmux_session(name, serenity::ChannelId::new(restored));
+    let handle = super::cold_start_retry_tests::test_watcher_handle(other, "/tmp/o.jsonl", false);
+    let (paused, epoch) = (handle.paused.clone(), handle.pause_epoch.clone());
+    let claim = crate::services::discord::tmux::claim_or_reuse_watcher(
+        &shared.tmux_watchers,
+        serenity::ChannelId::new(restored),
+        handle,
+        &ProviderKind::Codex,
+        "d12_other_run",
+    );
+    assert!(claim.should_spawn(), "other-session watcher installed");
+    let mut row = InflightTurnState::new(
+        ProviderKind::Codex,
+        c_other,
+        None,
+        1,
+        2,
+        3,
+        "d12 input".to_string(),
+        None,
+        Some(name.to_string()),
+        Some(output.clone()),
+        None,
+        0,
+    );
+    row.runtime_kind = Some(CodexTui);
+    crate::services::discord::inflight::save_inflight_state_create_new(&row).unwrap();
+    let owner = attach_intake_turn_watcher(
+        &shared,
+        serenity::ChannelId::new(c_other),
+        Some(name),
+        true,
+        &mut row,
+    );
+    clear_pending_paused_watcher_attaches_for_tests();
+    assert_eq!(owner, Some(serenity::ChannelId::new(c_other)));
+    assert_eq!(row.watcher_owner_channel_id, Some(c_other));
+    assert!(!paused.load(Relaxed), "other session's watcher not paused");
+    assert_eq!(epoch.load(Relaxed), 0, "other session's epoch untouched");
     pool.close().await;
     db.drop().await;
 }

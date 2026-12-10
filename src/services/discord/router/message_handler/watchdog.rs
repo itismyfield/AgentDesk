@@ -97,7 +97,10 @@ fn active_watcher_owner_for_tmux(
         .tmux_watchers
         .owner_channel_for_tmux_session(tmux_session_name)?;
     let handle = shared.tmux_watchers.get(&owner_channel_id)?;
-    (!handle.cancel.load(std::sync::atomic::Ordering::Relaxed)).then_some(owner_channel_id)
+    // A restored owner may now run another session's watcher; that one is not this session's.
+    (handle.tmux_session_name == tmux_session_name
+        && !handle.cancel.load(std::sync::atomic::Ordering::Relaxed))
+    .then_some(owner_channel_id)
 }
 
 #[cfg(all(unix, test))]
@@ -278,23 +281,18 @@ pub(super) async fn attach_paused_turn_watcher_for_inflight(
     Some(owner_channel_id)
 }
 
-/// The Discord intake attach. When the existing tui_o decision gives the row's body to O, the
-/// turn only takes over and pauses the run's live watcher; no watcher or cold retry is made.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn attach_intake_turn_watcher(
+/// The Discord intake O-body takeover. When the existing tui_o decision gives the row's body to
+/// O, the turn only takes over and pauses the run's live watcher and returns its owner; `None`
+/// leaves the legacy paused attach to the caller.
+pub(super) fn attach_intake_turn_watcher(
     shared: &Arc<SharedData>,
-    http: Arc<serenity::Http>,
-    provider: &ProviderKind,
     channel_id: serenity::ChannelId,
-    tmux_session_name: Option<String>,
-    output_path: Option<String>,
-    initial_offset: u64,
-    source: &'static str,
-    thread_parent_channel_id: Option<serenity::ChannelId>,
+    tmux_session_name: Option<&str>,
+    has_output_path: bool,
     inflight_state: &mut InflightTurnState,
 ) -> Option<serenity::ChannelId> {
     #[cfg(unix)]
-    if let (Some(tmux_session_name), Some(_)) = (&tmux_session_name, &output_path)
+    if let (Some(tmux_session_name), true) = (tmux_session_name, has_output_path)
         && crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel(
             inflight_state.channel_id,
             inflight_state.runtime_kind,
@@ -306,19 +304,15 @@ pub(super) async fn attach_intake_turn_watcher(
         record_watcher_owner(inflight_state, owner);
         return Some(owner);
     }
-    attach_paused_turn_watcher_for_inflight(
+    #[cfg(not(unix))]
+    let _ = (
         shared,
-        http,
-        provider,
         channel_id,
         tmux_session_name,
-        output_path,
-        initial_offset,
-        source,
-        thread_parent_channel_id,
+        has_output_path,
         inflight_state,
-    )
-    .await
+    );
+    None
 }
 
 fn record_watcher_owner(inflight_state: &mut InflightTurnState, owner: serenity::ChannelId) {
@@ -491,12 +485,12 @@ fn open_turn_pause_window(shared: &SharedData, owner: serenity::ChannelId) {
 #[cfg(all(test, unix))]
 mod relay_state_contract_refs {
     //! #4268 — relay-state contract symbol anchor for the `pause_epoch` producer
-    //! (compiler-checked existence). `attach_paused_turn_watcher_inner` is the
-    //! sole production writer of `TmuxWatcherHandle::pause_epoch` (invariant I5),
+    //! (compiler-checked existence). `open_turn_pause_window` is the sole
+    //! production writer of `TmuxWatcherHandle::pause_epoch` (invariant I5),
     //! and it is a private fn nameable only from within `watchdog`, so its anchor
     //! lives here rather than in the central blocks.
     //!
-    //! Gated `all(test, unix)` (not plain `test`): `attach_paused_turn_watcher_inner`
+    //! Gated `all(test, unix)` (not plain `test`): `open_turn_pause_window`
     //! is itself `#[cfg(unix)]`, so on windows test builds it is compiled out and
     //! a plain `#[cfg(test)]` anchor referencing it fails to compile (E0432,
     //! #4268 r3 / #4394). Matching its platform gate makes the anchor and the
@@ -511,7 +505,7 @@ mod relay_state_contract_refs {
     //! contract, the CI wiring, and why there are no `// sym:` labels.
     #[test]
     fn contract_symbols_exist() {
-        let _ = super::attach_paused_turn_watcher_inner;
+        let _ = super::open_turn_pause_window;
     }
 }
 
