@@ -583,21 +583,26 @@ async fn a_stalled_native_settlement_releases_its_own_actor_lease_pg() {
 #[tokio::test]
 async fn a_stalled_native_release_completes_the_input_reaction_once_pg() {
     use crate::services::discord::turn_view_reconciler::{
-        TurnViewTarget, note_intake_turn_completed_via_shared,
+        TurnViewTarget, note_intake_turn_completed, note_intake_turn_started_current,
     };
     use crate::test_support::wait::{WAIT_CAP, await_within};
-    use poise::serenity_prelude::MessageId;
+    use poise::serenity_prelude::{Http, MessageId};
     use std::collections::BTreeSet;
 
     let rig = proven_terminal_watcher_turn(1_430_000_000_000_008_691).await;
     let (key, _) = rig.turn.clone();
     let message = MessageId::new(key.user_msg_id);
     let target = TurnViewTarget::intake_user_message(key.channel_id, message);
-    let reconciler = &rig.shared.turn_view_reconciler;
+    let http = Arc::new(Http::new("test-token"));
     assert!(
-        reconciler
-            .note_accept_pending(&rig.shared, target, "owner_accept_pending")
-            .await
+        note_intake_turn_started_current(
+            &rig.shared,
+            &http,
+            key.channel_id,
+            message,
+            "queued_replay_input_started",
+        )
+        .await
     );
     let (logs, _logs) = Captured::subscribe(tracing::Level::INFO);
     tokio::time::pause();
@@ -617,7 +622,9 @@ async fn a_stalled_native_release_completes_the_input_reaction_once_pg() {
     .await;
     let view = || {
         let (mut visible, mut checks) = (BTreeSet::new(), 0usize);
-        for op in reconciler
+        for op in rig
+            .shared
+            .turn_view_reconciler
             .ops()
             .into_iter()
             .filter(|op| op.target == target)
@@ -635,8 +642,9 @@ async fn a_stalled_native_release_completes_the_input_reaction_once_pg() {
     };
     assert_eq!(view(), (BTreeSet::from(['✅']), 1));
     assert!(
-        note_intake_turn_completed_via_shared(
+        note_intake_turn_completed(
             &rig.shared,
+            &http,
             key.channel_id,
             message,
             key.generation,
