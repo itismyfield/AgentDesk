@@ -1916,45 +1916,6 @@ async fn persist_onboarding_pg(
         .map_err(|error| format!("failed to upsert postgres agent {}: {error}", mapping.role_id))?;
     }
 
-    if !resolved_channels.is_empty() {
-        let (template_name, template_name_ko, template_icon, template_color) =
-            match body.template.as_deref() {
-                Some("delivery") => ("Delivery Squad", "전달 스쿼드", "🚀", "#8b5cf6"),
-                Some("operations") => ("Operations Cell", "운영 셀", "🛠️", "#10b981"),
-                Some("insight") => ("Insight Desk", "인사이트 데스크", "📚", "#3b82f6"),
-                _ => ("General", "일반", "📁", "#6b7280"),
-            };
-
-        let dept_id = body.template.as_deref().unwrap_or("general").to_string();
-        sqlx::query(
-            "INSERT INTO departments (id, name, name_ko, icon, color, sort_order)
-             VALUES ($1, $2, $3, $4, $5, 0)
-             ON CONFLICT (id) DO NOTHING",
-        )
-        .bind(&dept_id)
-        .bind(template_name)
-        .bind(template_name_ko)
-        .bind(template_icon)
-        .bind(template_color)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| format!("failed to upsert postgres onboarding department: {error}"))?;
-
-        for mapping in resolved_channels {
-            sqlx::query("UPDATE agents SET department = $1, updated_at = NOW() WHERE id = $2")
-                .bind(&dept_id)
-                .bind(&mapping.role_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(|error| {
-                    format!(
-                        "failed to set postgres agent department {}: {error}",
-                        mapping.role_id
-                    )
-                })?;
-        }
-    }
-
     tx.commit()
         .await
         .map_err(|error| format!("failed to commit postgres onboarding transaction: {error}"))
