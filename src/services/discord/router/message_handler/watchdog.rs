@@ -280,7 +280,42 @@ pub(super) async fn attach_paused_turn_watcher_for_inflight(
         let _ = (source, thread_parent_channel_id);
         channel_id
     };
-    if inflight_state.set_watcher_owner_channel_id(owner_channel_id.get()) {
+    record_watcher_owner(inflight_state, owner_channel_id);
+    Some(owner_channel_id)
+}
+
+/// The Discord intake attach. When the existing tui_o decision gives the row's body to O, the
+/// turn only takes over and pauses the run's live watcher; no watcher or cold retry is made.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn attach_intake_turn_watcher(
+    shared: &Arc<SharedData>,
+    http: Arc<serenity::Http>,
+    provider: &ProviderKind,
+    channel_id: serenity::ChannelId,
+    tmux_session_name: Option<String>,
+    output_path: Option<String>,
+    initial_offset: u64,
+    source: &'static str,
+    thread_parent_channel_id: Option<serenity::ChannelId>,
+    inflight_state: &mut InflightTurnState,
+) -> Option<serenity::ChannelId> {
+    attach_paused_turn_watcher_for_inflight(
+        shared,
+        http,
+        provider,
+        channel_id,
+        tmux_session_name,
+        output_path,
+        initial_offset,
+        source,
+        thread_parent_channel_id,
+        inflight_state,
+    )
+    .await
+}
+
+fn record_watcher_owner(inflight_state: &mut InflightTurnState, owner: serenity::ChannelId) {
+    if inflight_state.set_watcher_owner_channel_id(owner.get()) {
         let outcome = crate::services::discord::inflight::save_inflight_state_if_identity_unchanged(
             inflight_state,
             "attach_paused_turn_watcher_for_inflight",
@@ -293,7 +328,6 @@ pub(super) async fn attach_paused_turn_watcher_for_inflight(
             tracing::info!("  [{ts}]   ⚠ inflight owner-channel save skipped: {outcome:?}");
         }
     }
-    Some(owner_channel_id)
 }
 
 #[cfg(unix)]
@@ -430,7 +464,14 @@ fn attach_paused_turn_watcher_inner(
         return Ok(watcher_owner_channel_id);
     }
 
-    if let Some(watcher) = shared.tmux_watchers.get(&watcher_owner_channel_id) {
+    open_turn_pause_window(&shared, watcher_owner_channel_id);
+    Ok(watcher_owner_channel_id)
+}
+
+/// Pauses `owner`'s watcher under a new epoch before the turn's provider input.
+#[cfg(unix)]
+fn open_turn_pause_window(shared: &SharedData, owner: serenity::ChannelId) {
+    if let Some(watcher) = shared.tmux_watchers.get(&owner) {
         watcher
             .pause_epoch
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -438,8 +479,6 @@ fn attach_paused_turn_watcher_inner(
             .paused
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
-
-    Ok(watcher_owner_channel_id)
 }
 
 #[cfg(all(test, unix))]
@@ -554,7 +593,7 @@ mod cold_start_retry_tests {
         }
     }
 
-    fn test_watcher_handle(
+    pub(super) fn test_watcher_handle(
         tmux_session_name: &str,
         output_path: &str,
         paused: bool,
