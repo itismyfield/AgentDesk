@@ -2143,6 +2143,7 @@ adk-runtime services::cluster::node_registry::tests::capability_match_accepts_la
 adk-runtime services::cluster::node_registry::tests::capability_match_reports_exclusion_reasons | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::cluster::node_registry::tests::configured_instance_id_wins | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::cluster::node_registry::tests::equally_preferred_candidates_tie_break_by_latest_heartbeat | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+adk-runtime services::cluster::node_registry::tests::leader_lease_returns_to_preferred_after_failover_pg | removed | i8705-r4-na-remove-1210 (#8705): Removed automatic preferred-leader handback and retained standby takeover coverage.
 adk-runtime services::cluster::node_registry::tests::required_namespace_remains_hard_and_preferred_namespace_is_soft | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::cluster::pre_accept_sweep::tests::pre_accept_sweep_first_eligible_malformed_id_does_not_choose_later_node_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::cluster::pre_accept_sweep::tests::pre_accept_sweep_modern_unknown_and_offline_nodes_fail_closed_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.

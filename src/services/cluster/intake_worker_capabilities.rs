@@ -388,9 +388,7 @@ pub async fn refresh_worker_node_runtime_capabilities(
     // together until its replacement captures it in the registration upsert.
     sqlx::query(
         "UPDATE worker_nodes
-            SET capabilities = ($2::jsonb - 'heartbeat_streak_since')
-                || jsonb_strip_nulls(jsonb_build_object('heartbeat_streak_since',
-                    worker_nodes.capabilities->'heartbeat_streak_since'))
+            SET capabilities = $2::jsonb
                 || CASE WHEN worker_nodes.capabilities ? 'running_build'
                     THEN jsonb_build_object('running_build', worker_nodes.capabilities->'running_build')
                     ELSE '{}'::jsonb END

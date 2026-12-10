@@ -324,7 +324,6 @@ pub(crate) async fn run(
         &config,
         pg_pool.clone(),
         crate::services::dispatches::cluster_hooks::HOOKS,
-        worker_registry::wait_for_leader_workers,
     )
     .await;
     let cluster_instance_id = cluster_runtime.instance_id().to_string();

@@ -3,7 +3,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
-use serde_json::Value;
 use sqlx::{PgPool, Row};
 
 use crate::config::{ClusterConfig, ClusterRole, Config};
@@ -122,7 +121,6 @@ pub async fn bootstrap(
     config: &Config,
     pg_pool: Option<PgPool>,
     hooks: DispatchQueueHooks,
-    wait_for_leader_workers: fn() -> BoxFuture<'static, ()>,
 ) -> ClusterRuntime {
     if !config.cluster.enabled {
         tracing::info!("[cluster] disabled; running in standalone hub mode");
@@ -206,9 +204,6 @@ pub async fn bootstrap(
         tracing::warn!("[cluster] worker node registration failed: {error}");
     }
     super::readiness::spawn_probe(config.clone());
-    if let Err(error) = upsert_worker_mcp_endpoints(&pool, &instance_id, &capabilities).await {
-        tracing::warn!("[cluster] worker MCP endpoint registration failed: {error}");
-    }
     if should_wake_wait_queue_after_node_join(&leader_active) {
         (hooks.wake_wait_queue)(
             pool.clone(),
@@ -246,14 +241,7 @@ pub async fn bootstrap(
         base_capabilities,
         config.cluster.heartbeat_interval_secs,
         config.cluster.lease_ttl_secs,
-        LeaderLease::new(
-            leader_lease,
-            config.cluster.preferred_leader.as_deref(),
-            &instance_id,
-            leader_eligible,
-            leader_active.clone(),
-            wait_for_leader_workers,
-        ),
+        LeaderLease::new(leader_lease, leader_eligible, leader_active.clone()),
     );
 
     let runtime = ClusterRuntime {
@@ -335,12 +323,8 @@ fn spawn_heartbeat_loop(
         // #3651: throttle for the leader-only stale-GC backpressure yield log.
         let mut last_pressure_log = Instant::now() - crate::db::postgres::BACKPRESSURE_LOG_THROTTLE;
         loop {
-            leader_lease
-                .wait_until_heartbeat(&pool, &instance_id, &mut interval)
-                .await;
-            leader_lease
-                .on_heartbeat(&pool, &instance_id, interval_secs)
-                .await;
+            interval.tick().await;
+            leader_lease.on_heartbeat(&pool, &instance_id).await;
             let current_effective_role = if leader_active.load(Ordering::Acquire) {
                 ClusterRole::Hub
             } else {
@@ -367,11 +351,6 @@ fn spawn_heartbeat_loop(
                 && resource_recorder.try_send(sample.clone()).is_err()
             {
                 tracing::debug!("[cluster] machine sample dropped while recorder is busy");
-            }
-            if let Err(error) =
-                upsert_worker_mcp_endpoints(&pool, &instance_id, &capabilities).await
-            {
-                tracing::warn!("[cluster] heartbeat MCP endpoint sync failed: {error}");
             }
             // Defer stale-node cleanup under pool pressure while keeping the heartbeat live.
             if leader_active.load(Ordering::Acquire) {
@@ -543,96 +522,6 @@ async fn mark_stale_worker_nodes_offline(
     Ok(affected)
 }
 
-async fn upsert_worker_mcp_endpoints(
-    pool: &PgPool,
-    instance_id: &str,
-    capabilities: &Value,
-) -> Result<(), String> {
-    let mut endpoint_names = Vec::new();
-    let Some(mcp) = capabilities.get("mcp") else {
-        sqlx::query("DELETE FROM worker_mcp_endpoints WHERE instance_id = $1")
-            .bind(instance_id)
-            .execute(pool)
-            .await
-            .map_err(|error| format!("clear worker_mcp_endpoints: {error}"))?;
-        return Ok(());
-    };
-
-    match mcp {
-        Value::Object(map) => {
-            for (name, metadata) in map {
-                if name.trim().is_empty() {
-                    continue;
-                }
-                endpoint_names.push(name.clone());
-                let healthy = metadata
-                    .get("healthy")
-                    .and_then(|value| value.as_bool())
-                    .or_else(|| metadata.as_bool());
-                sqlx::query(
-                    r#"
-                    INSERT INTO worker_mcp_endpoints (
-                        instance_id, endpoint_name, healthy, metadata, last_checked_at, updated_at
-                    )
-                    VALUES ($1, $2, $3, $4, NOW(), NOW())
-                    ON CONFLICT (instance_id, endpoint_name) DO UPDATE SET
-                        healthy = EXCLUDED.healthy,
-                        metadata = EXCLUDED.metadata,
-                        last_checked_at = NOW(),
-                        updated_at = NOW()
-                    "#,
-                )
-                .bind(instance_id)
-                .bind(name)
-                .bind(healthy)
-                .bind(metadata)
-                .execute(pool)
-                .await
-                .map_err(|error| format!("upsert worker_mcp_endpoints: {error}"))?;
-            }
-        }
-        Value::Array(names) => {
-            for endpoint in names.iter().filter_map(|value| value.as_str()) {
-                if endpoint.trim().is_empty() {
-                    continue;
-                }
-                endpoint_names.push(endpoint.to_string());
-                sqlx::query(
-                    r#"
-                    INSERT INTO worker_mcp_endpoints (
-                        instance_id, endpoint_name, healthy, metadata, last_checked_at, updated_at
-                    )
-                    VALUES ($1, $2, NULL, '{}'::jsonb, NOW(), NOW())
-                    ON CONFLICT (instance_id, endpoint_name) DO UPDATE SET
-                        healthy = EXCLUDED.healthy,
-                        metadata = EXCLUDED.metadata,
-                        last_checked_at = NOW(),
-                        updated_at = NOW()
-                    "#,
-                )
-                .bind(instance_id)
-                .bind(endpoint)
-                .execute(pool)
-                .await
-                .map_err(|error| format!("upsert worker_mcp_endpoints: {error}"))?;
-            }
-        }
-        _ => {}
-    }
-
-    sqlx::query(
-        "DELETE FROM worker_mcp_endpoints
-          WHERE instance_id = $1
-            AND NOT (endpoint_name = ANY($2))",
-    )
-    .bind(instance_id)
-    .bind(endpoint_names)
-    .execute(pool)
-    .await
-    .map_err(|error| format!("prune worker_mcp_endpoints: {error}"))?;
-    Ok(())
-}
-
 pub use crate::services::platform::{SELF_INSTANCE_ID, resolve_self_instance_id_without_config};
 
 /// Waits up to `max_wait` for the registered instance ID before using the hostname/PID fallback.
@@ -757,7 +646,7 @@ pub async fn list_worker_nodes(
 #[cfg(test)]
 mod tests {
     use super::{
-        AdvisoryLockLease, BoxFuture, CLUSTER_LEADER_ADVISORY_LOCK_ID, ClusterRole, ClusterRuntime,
+        AdvisoryLockLease, CLUSTER_LEADER_ADVISORY_LOCK_ID, ClusterRole, ClusterRuntime,
         LeaderLease, PgPool, WorkerNodeRegistration, auto_node_can_attempt_leadership,
         current_intake_retry_config, select_capability_route,
         should_wake_wait_queue_after_node_join, upsert_worker_node,
@@ -974,132 +863,28 @@ mod tests {
         fixture.drop().await;
     }
 
-    fn no_leader_workers() -> BoxFuture<'static, ()> {
-        Box::pin(async {})
-    }
-
     async fn try_leader_lock(pool: &PgPool) -> Option<AdvisoryLockLease> {
         AdvisoryLockLease::try_acquire(pool, CLUSTER_LEADER_ADVISORY_LOCK_ID, "cluster-leader")
             .await
             .unwrap()
     }
 
-    async fn leader_lock_pid(pool: &PgPool, granted: bool) -> Option<i32> {
-        sqlx::query_scalar(
-            "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted = $2
-              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-              AND classid = 0 AND objid = $1::bigint::oid AND objsubid = 1",
-        )
-        .bind(CLUSTER_LEADER_ADVISORY_LOCK_ID)
-        .bind(granted)
-        .fetch_optional(pool)
-        .await
-        .unwrap()
-    }
-
     #[tokio::test]
-    async fn leader_lease_returns_to_preferred_after_failover_pg() {
-        for (backup_secs, preferred_secs) in [(1, 3), (3, 1)] {
-            verify_leader_handback(backup_secs, preferred_secs).await;
-        }
-    }
-
-    async fn verify_leader_handback(backup_secs: u64, preferred_secs: u64) {
+    async fn standby_acquires_leader_lease_after_holder_disconnects_pg() {
         let fixture = TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let original = try_leader_lock(&pool).await.unwrap();
-        let (preferred_id, backup_id) = ("preferred", "backup");
-        let preference = Some(preferred_id);
-        let backup_active = Arc::new(AtomicBool::new(false));
-        let preferred_active = Arc::new(AtomicBool::new(false));
-        let fence_observed = Arc::new(AtomicBool::new(false));
-        let wait_for_workers = || -> BoxFuture<'static, ()> {
-            let (pool, active, observed) =
-                (pool.clone(), backup_active.clone(), fence_observed.clone());
-            Box::pin(async move {
-                assert!(!active.load(Ordering::Acquire));
-                assert!(leader_lock_pid(&pool, true).await.is_some());
-                assert!(leader_lock_pid(&pool, false).await.is_some());
-                observed.store(true, Ordering::Release);
-            })
-        };
-        let mut backup = LeaderLease::new(
-            None,
-            preference,
-            backup_id,
-            true,
-            backup_active.clone(),
-            wait_for_workers,
-        );
-        backup.on_heartbeat(&pool, backup_id, backup_secs).await;
-        assert!(!backup_active.load(Ordering::Acquire));
-        terminate(&pool, original.session().pid).await;
-        backup.on_heartbeat(&pool, backup_id, backup_secs).await;
-        assert!(backup_active.load(Ordering::Acquire));
+        let standby_active = Arc::new(AtomicBool::new(false));
+        let mut standby = LeaderLease::new(None, true, standby_active.clone());
 
-        let mut preferred = LeaderLease::new(
-            None,
-            preference,
-            preferred_id,
-            true,
-            preferred_active.clone(),
-            no_leader_workers,
-        );
-        let acquire = async {
-            let mut tick = tokio::time::interval(Duration::from_secs(preferred_secs));
-            while !preferred_active.load(Ordering::Acquire) {
-                preferred
-                    .wait_until_heartbeat(&pool, preferred_id, &mut tick)
-                    .await;
-            }
-        };
-        let handback = async {
-            while leader_lock_pid(&pool, false).await.is_none() {
-                tokio::task::yield_now().await;
-            }
-            let mut config = Config::default();
-            config.cluster.heartbeat_interval_secs = preferred_secs;
-            let capabilities = super::super::session_routing::node_capabilities(&config);
-            let mut tick = tokio::time::interval(Duration::from_secs(1));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let continuous = preferred_secs < backup_secs;
-            let handback_at = if continuous { backup_secs } else { 20 };
-            // The slower publisher has an observed expiry at 8s and an unobserved expiry before 17s.
-            for elapsed in 0..=handback_at {
-                tick.tick().await;
-                if continuous || matches!(elapsed, 0 | 9 | 17 | 20) {
-                    upsert_worker_node(
-                        &pool,
-                        WorkerNodeRegistration {
-                            instance_id: preferred_id,
-                            hostname: "host",
-                            pid: std::process::id() as i32,
-                            configured_role: ClusterRole::Hub,
-                            effective_role: ClusterRole::Runner,
-                            labels: &json!([]),
-                            capabilities: &capabilities,
-                            registering: false,
-                        },
-                    )
-                    .await
-                    .unwrap();
-                }
-                if elapsed % backup_secs == 0 && (continuous || !matches!(elapsed, 5..=7 | 14..=16))
-                {
-                    backup.on_heartbeat(&pool, backup_id, backup_secs).await;
-                    let active = backup_active.load(Ordering::Acquire);
-                    assert_eq!(
-                        active,
-                        elapsed < handback_at,
-                        "backup leadership at tick {elapsed} with preferred={preferred_secs}s and backup={backup_secs}s"
-                    );
-                }
-            }
-        };
-        await_within(futures::future::join(acquire, handback), WAIT_CAP).await;
-        assert!(fence_observed.load(Ordering::Acquire));
+        standby.on_heartbeat(&pool, "standby").await;
+        assert!(!standby_active.load(Ordering::Acquire));
+        terminate(&pool, original.session().pid).await;
+        standby.on_heartbeat(&pool, "standby").await;
+        assert!(standby_active.load(Ordering::Acquire));
         assert!(try_leader_lock(&pool).await.is_none());
-        drop((preferred, backup, original));
+
+        drop((standby, original));
         pool.close().await;
         fixture.drop().await;
     }
@@ -1123,14 +908,7 @@ mod tests {
             json!({}),
             1,
             30,
-            LeaderLease::new(
-                Some(lease),
-                None,
-                &id,
-                true,
-                leader_active.clone(),
-                no_leader_workers,
-            ),
+            LeaderLease::new(Some(lease), true, leader_active.clone()),
         );
         terminate(&pool, pid).await;
         tokio::time::timeout(Duration::from_secs(10), async {

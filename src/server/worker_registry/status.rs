@@ -2,9 +2,6 @@
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
-
-use futures::future::BoxFuture;
 
 use super::{
     ClusterRuntime, ServerWorkerId, WorkerExecutionScope, WorkerLocalTerminalReason, WorkerSpec,
@@ -59,17 +56,6 @@ pub(crate) fn leader_only_worker_status_json() -> serde_json::Value {
 
 pub(crate) fn rate_limit_sync_active() -> bool {
     RATE_LIMIT_SYNC_ACTIVE.load(Ordering::Acquire)
-}
-
-pub(crate) fn wait_for_leader_workers() -> BoxFuture<'static, ()> {
-    Box::pin(async {
-        let _ = tokio::time::timeout(Duration::from_secs(1), async {
-            while LEADER_ONLY_WORKER_ACTIVE_COUNT.load(Ordering::Acquire) != 0 {
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-        })
-        .await;
-    })
 }
 
 pub(super) fn worker_local_terminal_signal_snapshot() -> Option<WorkerLocalTerminalSignal> {

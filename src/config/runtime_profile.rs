@@ -142,9 +142,6 @@ pub struct ClusterConfig {
     pub instance_id: Option<String>,
     #[serde(default)]
     pub role: ClusterRole,
-    /// Instance ID of the node that should regain the cluster leader lease after failover.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preferred_leader: Option<String>,
     #[serde(default, skip_serializing_if = "RuntimeProfile::is_full")]
     pub runtime_profile: RuntimeProfile,
     /// Maximum simultaneous provider turns on this node; restart to change.
@@ -204,7 +201,6 @@ impl Default for ClusterConfig {
             enabled: false,
             instance_id: None,
             role: ClusterRole::default(),
-            preferred_leader: None,
             runtime_profile: RuntimeProfile::default(),
             execution_slots: None,
             heartbeat_interval_secs: default_cluster_heartbeat_interval_secs(),
