@@ -155,3 +155,72 @@ async fn a_claude_terminal_preflight_preserves_the_panel_after_a_move_to_herdr()
         [("idle", true, true, none()), ("busy", true, true, none())]
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_herdr_claude_footer_waits_for_the_child_subagent_stop() {
+    use crate::services::claude_tui::{activity, hook_server::HookEventKind};
+    use crate::services::tui_prompt_dedupe::binding_context as binding;
+    use serde_json::json;
+    let test = "a_herdr_claude_footer_waits_for_the_child_subagent_stop";
+    if !isolated_in("herdr_entry_host_tests", test, &[]) {
+        return;
+    }
+    let mut h = Harness::new(BASE + 7, "").await;
+    std::fs::write(session_temp_path(&h.tmux, "host_kind"), "herdr").unwrap();
+    h.bind_claude_transcript();
+    let nonce = std::fs::read_to_string(session_temp_path(&h.tmux, "spawn_nonce")).unwrap();
+    let ctx = binding::execution_context("claude", &nonce).unwrap();
+    let now = chrono::Utc::now();
+    let child = std::path::Path::new(&h.path)
+        .with_extension("")
+        .join("subagents/agent-child-a.jsonl");
+    std::fs::create_dir_all(child.parent().unwrap()).unwrap();
+    let working = json!({"type":"assistant","timestamp":now,"sessionId":ctx.expected_native_session_id,
+        "agentId":"child-a","isSidechain":true,"message":{"content":[{"type":"text","text":"working"}]}});
+    std::fs::write(&child, format!("{working}\n")).unwrap();
+    let rows = [
+        json!({"type":"user","uuid":"parent-turn","timestamp":now,
+            "message":{"role":"user","content":"delegate"}}),
+        json!({"type":"assistant","timestamp":now,"message":{"role":"assistant","content":
+            [{"type":"tool_use","id":"task-a","name":"Agent","input":{"description":"a"}}]}}),
+        json!({"type":"user","timestamp":now,"message":{"content":[{"type":"tool_result",
+            "tool_use_id":"task-a","content":"launched"}]},
+            "toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"child-a"}}),
+        json!({"type":"system","subtype":"turn_duration","timestamp":now}),
+    ];
+    for row in rows {
+        h.append(format!("{row}\n").as_bytes());
+    }
+    let host = HostSnapshot::read(&h.shared, &CLAUDE, h.channel, &h.tmux).await;
+    assert_eq!(host.refresh_sync(&h.tmux), WatchHost::Herdr);
+    h.take_tmux_calls();
+    let pending = async || host_gate::background_agent_pending(&host, Some(h.tmux.clone())).await;
+    let parent_done = pending().await;
+    let mut headers = axum::http::HeaderMap::new();
+    let envelope = binding::HookBindingEnvelope {
+        context: binding::CapturedContext::Captured(ctx.clone().into()),
+        observed: binding::ObservedHookProcess::default(),
+    };
+    headers.insert(
+        binding::BINDING_HEADER,
+        envelope.encode().unwrap().parse().unwrap(),
+    );
+    headers.insert(
+        "x-agentdesk-relay-published-at",
+        chrono::Utc::now().to_rfc3339().parse().unwrap(),
+    );
+    activity::note_hook(
+        true,
+        &headers,
+        "claude",
+        &HookEventKind::SubagentStop,
+        &json!({"session_id":ctx.expected_native_session_id,"transcript_path":h.path,
+            "hook_event_name":"SubagentStop","agent_id":"child-a","agent_transcript_path":child}),
+        false,
+    );
+    let child_done = pending().await;
+    assert_eq!(
+        (parent_done, child_done, h.take_tmux_calls()),
+        (true, false, Vec::<String>::new())
+    );
+}
