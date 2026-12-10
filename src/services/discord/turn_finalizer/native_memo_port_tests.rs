@@ -579,6 +579,75 @@ async fn a_stalled_native_settlement_releases_its_own_actor_lease_pg() {
     rig.close().await;
 }
 
+/// A stalled native release clears the input's pending hourglass to a single checkmark.
+#[tokio::test]
+async fn a_stalled_native_release_completes_the_input_reaction_once_pg() {
+    use crate::services::discord::turn_view_reconciler::{
+        TurnViewTarget, note_intake_turn_completed_via_shared,
+    };
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use poise::serenity_prelude::MessageId;
+    use std::collections::BTreeSet;
+
+    let rig = proven_terminal_watcher_turn(1_430_000_000_000_008_691).await;
+    let (key, _) = rig.turn.clone();
+    let message = MessageId::new(key.user_msg_id);
+    let target = TurnViewTarget::intake_user_message(key.channel_id, message);
+    let reconciler = &rig.shared.turn_view_reconciler;
+    assert!(
+        reconciler
+            .note_accept_pending(&rig.shared, target, "owner_accept_pending")
+            .await
+    );
+    let (logs, _logs) = Captured::subscribe(tracing::Level::INFO);
+    tokio::time::pause();
+    for seconds in [2, 15, 1, 1, 1, 2] {
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        tokio::task::yield_now().await;
+    }
+    tokio::time::resume();
+    await_within(
+        async {
+            while !logs.text().contains("operator_released") {
+                tokio::task::yield_now().await;
+            }
+        },
+        WAIT_CAP,
+    )
+    .await;
+    let view = || {
+        let (mut visible, mut checks) = (BTreeSet::new(), 0usize);
+        for op in reconciler
+            .ops()
+            .into_iter()
+            .filter(|op| op.target == target)
+        {
+            if op.emoji == '✅' && op.add {
+                checks += 1;
+            }
+            if op.add {
+                visible.insert(op.emoji);
+            } else {
+                visible.remove(&op.emoji);
+            }
+        }
+        (visible, checks)
+    };
+    assert_eq!(view(), (BTreeSet::from(['✅']), 1));
+    assert!(
+        note_intake_turn_completed_via_shared(
+            &rig.shared,
+            key.channel_id,
+            message,
+            key.generation,
+            "late_completion",
+        )
+        .await
+    );
+    assert_eq!(view(), (BTreeSet::from(['✅']), 1));
+    rig.close().await;
+}
+
 /// The turn's `terminal_outcome`, read without waiting for a row.
 async fn receipt(
     rig: &Rig,
