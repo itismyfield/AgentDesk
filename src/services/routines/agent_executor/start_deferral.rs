@@ -40,12 +40,11 @@ impl std::fmt::Display for TransientStartError {
 
 impl std::error::Error for TransientStartError {}
 
-/// A routine thread this run may not try to prepare again: Discord refused the create, or the
-/// create went unanswered and may have made a thread nobody recorded.
+/// A terminal thread setup failure: a saved target was refused, or a create failed.
 #[derive(Debug)]
 pub(crate) struct ThreadSetupError {
     pub(crate) create_unconfirmed: bool,
-    message: String,
+    pub(super) message: String,
 }
 
 impl std::fmt::Display for ThreadSetupError {

@@ -14,9 +14,11 @@ STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)
 QUEUE_REASON = re.compile(r"provider:([a-z0-9_-]+):pending_queue_depth:([1-9][0-9]*)\Z")
 TARGET_QUEUE = re.compile(r"target_mailbox:([a-z0-9_-]+):pending_queue_depth<=([1-9][0-9]*)\Z")
 CHANNEL_NUMBER = r"[1-9][0-9]{0,19}"
-RETENTION_REASON = re.compile(rf"tui_o:reader_retention_stalled:({CHANNEL_NUMBER})")
-RELAY_UNKNOWN_REASON = re.compile(
-    rf"relay_verdict_unknown_(?:claude|codex|antigravity)_({CHANNEL_NUMBER})")
+WRITER_ALARM = re.compile(rf"tui_o:([a-z][a-z0-9_]*):({CHANNEL_NUMBER})")
+RELAY_VERDICT = re.compile(
+    rf"relay_verdict_(unknown|degraded|transport_unknown|unreachable)_(?:claude|codex|antigravity)_({CHANNEL_NUMBER})")
+OUTPUT_STALL = re.compile(
+    rf"o_stall:(?:o_delivery_stalled|o_drained_turn_open|o_unwitnessed):(?:claude|codex|antigravity):({CHANNEL_NUMBER})")
 
 
 def unknown_family(reason):
@@ -141,8 +143,34 @@ def unknown_error(body, target_channel):
     return None
 
 
+def _queue_owners(body, provider, count):
+    """Attribute the provider sum only when the detail mailboxes account for every queued input."""
+    boxes = body.get("mailboxes")
+    if not isinstance(boxes, list):
+        return set()
+    depths = {}
+    for box in boxes:
+        if not isinstance(box, dict) or not isinstance(box.get("provider"), str) or not box["provider"]:
+            return set()
+        if box["provider"] != provider:
+            continue
+        channel, depth = channel_id(box.get("channel_id")), box.get("queue_depth")
+        if channel is None or channel in depths or type(depth) is not int or depth < 0:
+            return set()
+        depths[channel] = depth
+    if str(sum(depths.values())) != count:
+        return set()
+    return {channel for channel, depth in depths.items() if depth}
+
+
+def _scope(target, channels):
+    if target is None or not channels or None in channels:
+        return "unknown"
+    return "target" if target in channels else "foreign"
+
+
 def classify_degraded_reasons(body, target_channel):
-    """Return internal reason matching text, a bounded code, and scope for each reason."""
+    """Return matching text, bounded code and scope for node reasons and cell alarms."""
     reasons = body.get("degraded_reasons")
     if not isinstance(reasons, list):
         return []
@@ -156,18 +184,29 @@ def classify_degraded_reasons(body, target_channel):
             reason = None
         elif unknown_family(reason):
             code, channels = PREFIX, presence.get(reason, set())
-        elif match := RETENTION_REASON.fullmatch(reason):
-            code, channels = "tui_o:reader_retention_stalled", {channel_id(match[1])}
-        elif match := RELAY_UNKNOWN_REASON.fullmatch(reason):
-            code, channels = "relay_verdict_unknown", {channel_id(match[1])}
+        elif match := WRITER_ALARM.fullmatch(reason):
+            code = "tui_o:reader_retention_stalled" if match[1] == "reader_retention_stalled" else "tui_o"
+            channels = {channel_id(match[2])}
+        elif match := RELAY_VERDICT.fullmatch(reason):
+            code = "relay_verdict_unknown" if match[1] == "unknown" else "relay_verdict"
+            channels = {channel_id(match[2])}
+        elif match := OUTPUT_STALL.fullmatch(reason):
+            code, channels = "o_stall", {channel_id(match[1])}
+        elif match := QUEUE_REASON.fullmatch(reason):
+            code, channels = "pending_queue_depth", _queue_owners(body, *match.groups())
         elif reason.startswith("herdr_") and ATOM.fullmatch(reason):
             code = "herdr"
-        scope = "unknown"
-        if target is not None and channels and None not in channels:
-            scope = "target" if target in channels else "foreign"
-        classifications.append((reason, code, scope))
+        classifications.append((reason, code, _scope(target, channels)))
     if presence_error and body.get(PREFIX) and not any(unknown_family(r) for r in reasons):
         classifications.append((None, PREFIX, "unknown"))
+    if "e2e_cells" in body:
+        cells = body["e2e_cells"]
+        alarms = cells.get("alarms") if isinstance(cells, dict) else None
+        for alarm in alarms if isinstance(alarms, list) else [None]:
+            channel = None
+            if isinstance(alarm, dict) and isinstance(alarm.get("kind"), str) and ATOM.fullmatch(alarm["kind"]):
+                channel = channel_id(alarm.get("channel_id"))
+            classifications.append((None, "e2e_cell_alarm", _scope(target, {channel})))
     return classifications
 
 

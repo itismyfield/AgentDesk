@@ -23,6 +23,57 @@ pub struct Holder {
     pub backend_start: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+/// Reads the live holder on its own connection, like the lease attempt itself, so a
+/// saturated pool cannot hide a peer that took the lease.
+pub async fn read_holder(pool: &sqlx::PgPool, key: i64) -> Result<Option<Holder>, sqlx::Error> {
+    use sqlx::Connection;
+    let options = (*pool.connect_options()).clone();
+    let query = async move {
+        let mut conn = sqlx::PgConnection::connect_with(&options).await?;
+        let holder = sqlx::query_as::<_, Holder>(EXCLUSIVE_LOCK_HOLDER)
+            .bind(key)
+            .fetch_optional(&mut conn)
+            .await;
+        let _ = conn.close().await;
+        holder
+    };
+    tokio::time::timeout(Duration::from_secs(5), query)
+        .await
+        .unwrap_or_else(|_| Err(sqlx::Error::Io(std::io::ErrorKind::TimedOut.into())))
+}
+
+const EXCLUSIVE_LOCK_HOLDER: &str =
+    "SELECT l.pid, a.client_addr::text AS client_addr, a.backend_start
+    FROM pg_locks l LEFT JOIN pg_stat_activity a ON a.pid = l.pid
+    WHERE l.locktype = 'advisory' AND l.granted AND l.mode = 'ExclusiveLock'
+      AND l.classid = (($1::BIGINT >> 32) & 4294967295)::OID
+      AND l.objid = ($1::BIGINT & 4294967295)::OID AND l.objsubid = 1
+      AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+    LIMIT 1";
+
+// Prepared transactions can retain a lock without an activity row.
+const DIAGNOSTIC_LOCK_HOLDER: &str =
+    "SELECT l.pid, a.client_addr::text AS client_addr, a.backend_start
+    FROM pg_locks l LEFT JOIN pg_stat_activity a ON a.pid = l.pid
+    WHERE l.locktype = 'advisory' AND l.granted
+      AND l.classid = (($1::BIGINT >> 32) & 4294967295)::OID
+      AND l.objid = ($1::BIGINT & 4294967295)::OID AND l.objsubid = 1
+      AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+    LIMIT 1";
+
+async fn read_lock_snapshot(
+    pool: &sqlx::PgPool,
+    key: i64,
+    sql: &'static str,
+) -> Result<Option<Holder>, sqlx::Error> {
+    let query = sqlx::query_as::<_, Holder>(sql)
+        .bind(key)
+        .fetch_optional(pool);
+    tokio::time::timeout(Duration::from_secs(2), query)
+        .await
+        .unwrap_or_else(|_| Err(sqlx::Error::Io(std::io::ErrorKind::TimedOut.into())))
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SnapshotStatus {
@@ -192,21 +243,7 @@ impl Diagnostics {
             diagnostics: self,
             completed: false,
         };
-        // Prepared transactions can retain a lock without an activity row.
-        let observed = sqlx::query_as::<_, Holder>(
-            "SELECT l.pid, a.client_addr::text AS client_addr, a.backend_start
-               FROM pg_locks l LEFT JOIN pg_stat_activity a ON a.pid = l.pid
-              WHERE l.locktype = 'advisory' AND l.granted
-                AND l.classid = (($1::BIGINT >> 32) & 4294967295)::OID
-                AND l.objid = ($1::BIGINT & 4294967295)::OID AND l.objsubid = 1
-                AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-              LIMIT 1",
-        )
-        .bind(key)
-        .fetch_optional(pool);
-        let observed = tokio::time::timeout(Duration::from_secs(2), observed)
-            .await
-            .unwrap_or_else(|_| Err(sqlx::Error::Io(std::io::ErrorKind::TimedOut.into())));
+        let observed = read_lock_snapshot(pool, key, DIAGNOSTIC_LOCK_HOLDER).await;
         {
             let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
             if state.view.pg_target != target || state.view.advisory_key != Some(key) {

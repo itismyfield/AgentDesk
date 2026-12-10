@@ -382,7 +382,7 @@ fn strip_leading_user_author_prefix(text: &str) -> Option<&str> {
     Some(rest[close + 1..].trim_start())
 }
 
-fn starts_with_xmlish_tag(text: &str, tag: &str) -> bool {
+pub(in crate::services) fn starts_with_xmlish_tag(text: &str, tag: &str) -> bool {
     let Some(rest) = text.strip_prefix('<') else {
         return false;
     };

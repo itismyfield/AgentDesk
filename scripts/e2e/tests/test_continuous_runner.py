@@ -197,7 +197,7 @@ class Runner(unittest.TestCase):
     def test_preflight_evidence_is_published_and_legacy_report_replays_unchanged(self):
         evidence = {
             "stage": "detail_readiness", "http_status": 200, "status": "degraded", "fully_recovered": True,
-            "reasons": [{"code": "tui_o:reader_retention_stalled", "scope": "target"}],
+            "reasons": [{"code": "pending_queue_depth", "scope": "foreign"}, {"code": "tui_o", "scope": "target"}],
         }
         legacy = {"schema_version": 2, "status": "UNEVALUABLE", "native_turns": 0, "tokens": 0, "budget_checked": 0,
                   "reason": "CELL_NOT_IDLE: legacy diagnostic"}

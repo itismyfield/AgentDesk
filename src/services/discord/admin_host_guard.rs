@@ -296,8 +296,7 @@ impl ManagedResetVerdict {
     }
 }
 
-/// Why a stale or orphan turn may not release its mailbox and counters: its session, named by
-/// the watcher, the inflight row or the channel in that order, is not a confirmed legacy one.
+/// Guard for the legacy stale/orphan cleanup branches. Hosted settlement requires its own proof.
 pub(super) async fn turn_release_refusal(
     shared: &SharedData,
     provider: &ProviderKind,

@@ -1,6 +1,7 @@
 use super::policy;
 use super::types::*;
 use crate::config::decision_gate::DecisionGateConfig;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -17,23 +18,25 @@ static INSTALLED: OnceLock<Arc<DecisionGate>> = OnceLock::new();
 
 pub struct DecisionGate {
     source: PolicySource,
-    key: Option<SecretString>,
+    keys: [Option<SecretString>; 2],
     client: Option<reqwest::Client>,
     endpoint: String,
+    calls: AtomicU64,
+    input_tokens: AtomicU64,
 }
 impl std::fmt::Debug for DecisionGate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DecisionGate")
-            .field("key", &self.key)
+            .field("keys", &self.keys)
             .finish_non_exhaustive()
     }
 }
 
 impl DecisionGate {
-    pub(super) fn new(source: PolicySource, key: Option<SecretString>) -> Self {
+    pub(super) fn new(source: PolicySource, keys: [Option<SecretString>; 2]) -> Self {
         Self {
             source,
-            key,
+            keys,
             client: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never())
@@ -41,6 +44,8 @@ impl DecisionGate {
                 .build()
                 .ok(),
             endpoint: gemini::ENDPOINT.into(),
+            calls: AtomicU64::new(0),
+            input_tokens: AtomicU64::new(0),
         }
     }
 
@@ -49,17 +54,22 @@ impl DecisionGate {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn for_test(config: DecisionGateConfig, key: Option<&str>, endpoint: String) -> Self {
+    pub fn for_test(config: DecisionGateConfig, keys: [Option<&str>; 2], endpoint: String) -> Self {
         let mut gate = Self::new(
             Arc::new(move || Some(config.clone())),
-            key.and_then(|value| SecretString::new(value.into())),
+            keys.map(|key| key.and_then(|value| SecretString::new(value.into()))),
         );
         gate.endpoint = endpoint;
         gate
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn install_for_test(self) -> bool {
+        install(Arc::new(self), KeyLookupOutcome::On)
+    }
+
     fn policy_for(&self, scope: &Scope) -> Result<Duration, OffReason> {
-        if self.key.is_none() {
+        if self.keys.iter().all(Option::is_none) {
             return Err(OffReason::MissingKey);
         }
         let config = (self.source)().ok_or(OffReason::PolicyUnavailable)?;
@@ -94,7 +104,7 @@ impl DecisionGate {
         };
         let body = request::body(request)?;
         let deadline = start + budget;
-        let result = tokio::time::timeout_at(deadline, self.send(request, body, budget))
+        let result = tokio::time::timeout_at(deadline, self.send(request, &body, budget))
             .await
             .map_err(|_| NoAnswerReason::Timeout)?;
         if Instant::now() >= deadline {
@@ -117,6 +127,16 @@ pub(super) fn install(gate: Arc<DecisionGate>, outcome: KeyLookupOutcome) -> boo
 
 pub fn installed() -> Option<&'static Arc<DecisionGate>> {
     INSTALLED.get()
+}
+
+pub fn usage() -> serde_json::Value {
+    let (calls, input_tokens) = installed().map_or((0, 0), |gate| {
+        (
+            gate.calls.load(Ordering::Relaxed),
+            gate.input_tokens.load(Ordering::Relaxed),
+        )
+    });
+    serde_json::json!({"calls": calls, "input_tokens": input_tokens})
 }
 
 #[cfg(test)]

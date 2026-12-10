@@ -3795,7 +3795,7 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
         self.assertNotIn("running E-NEXT", output)
         with patch.object(driver.lease, "acquire", side_effect=RuntimeError("inert lease setup failure")):
             rc, report, _ = self.main_result(self.scenario("E-SELECTED"))
-        self.assertEqual((rc, [row["id"] for row in report["scenarios"]]), (1, ["E-35"]))
+        self.assertEqual((rc, [row["id"] for row in report["scenarios"]]), (1, ["E-SELECTED"]))
         self.assertEqual(report["totals"]["unevaluable"], 1)
         self.assert_unevaluable(report["scenarios"][0])
         self.client.send_control.assert_not_called()

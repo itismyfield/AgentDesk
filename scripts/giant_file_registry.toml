@@ -72,7 +72,6 @@ grandfathered_baseline_paths = [
   "src/server/mod.rs",
   "src/server/routes/agents.rs",
   "src/server/routes/agents_crud.rs",
-  "src/server/routes/agents_setup.rs",
   "src/server/routes/dispatches/thread_reuse.rs",
   "src/server/routes/escalation.rs",
   "src/server/routes/health_api.rs",
@@ -357,13 +356,6 @@ deadline = "2027-01-31"
 decompose_issue = "#4710"
 
 [[entry]]
-file = "src/server/routes/agents_setup.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
-
-[[entry]]
 file = "src/server/routes/escalation.rs"
 decision = "shrink"
 owner = "server-runtime"
@@ -584,15 +576,6 @@ file = "src/services/auto_queue/cleanup_tasks.rs"
 owner = "automation-pipeline"
 decision = "keep"
 keep_reason = "Enqueue-on-transaction, claim/drain, replay, attempt-cap dead-lettering, and the backlog gauge are one durable row-lifecycle contract for auto_queue_run_cleanup_tasks; splitting them separates the at-most-once emit invariant from the code that enforces it. Measured 663 code lines against 427 comment lines, so the file exceeds the giant signal on documentation density rather than code volume, and a split would relocate prose while breaking a compiler-unenforceable invariant."
-
-[[entry]]
-# Standby JSONL relay has completion draining, terminal response selection, and
-# identity-guarded delivery in one module; split its polling and delivery paths
-# without changing durable cursor or result-first semantics.
-file = "src/services/discord/standby_relay.rs"
-owner = "discord-relay"
-decision = "keep"
-keep_reason = "Completion draining, terminal response selection, and identity-guarded delivery share one durable cursor contract; preserve the cohesive verified relay boundary until a scoped split is planned."
 
 [[entry]]
 # #3721 first-batch promotion: largest relay hotfile by prod LoC, raw ratchet

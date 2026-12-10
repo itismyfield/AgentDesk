@@ -118,12 +118,7 @@ pub struct SharedData {
     /// Used by the router to distinguish known slash commands from arbitrary
     /// `/`-prefixed user text that should fall through to the AI provider.
     pub known_slash_commands: tokio::sync::OnceCell<std::collections::HashSet<String>>,
-    /// #2448: process-wide broadcast of explicit inflight-lifecycle signals.
-    /// turn_bridge's `CompletionGuard` publishes `InflightSignal::Completed`
-    /// on terminal drop so subscribers (currently `run_standby_relay`) can
-    /// exit immediately instead of polling against a 15min wall-clock
-    /// timeout. Capacity is intentionally generous so a brief listener
-    /// hiccup yields `RecvError::Lagged` rather than dropped channels.
+    /// Broadcasts terminal inflight lifecycle signals to local observers.
     pub inflight_signals: tokio::sync::broadcast::Sender<inflight::InflightSignal>,
     /// #4048 S3: canonical finalize-completion edge bus for idle-queue drain.
     /// The TurnFinalizer publishes after the mailbox token release point, so this
