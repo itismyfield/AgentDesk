@@ -417,13 +417,8 @@ impl NativeSources {
         let registrations: Vec<_> = registrations
             .into_iter()
             .filter(|r| r.ticket.channel_id == channel && !r.not_sent)
-            .map(|mut registration| {
-                if !devices.is_empty() {
-                    std::sync::Arc::make_mut(&mut registration)
-                        .devices
-                        .extend_from_slice(devices);
-                }
-                registration
+            .map(|registration| {
+                super::super::input_facts::native::with_devices(registration, devices)
             })
             .collect();
         let generation = (revisions, channel, devices);
@@ -467,12 +462,8 @@ impl NativeSources {
             provider: crate::services::tui_o::shadow::ShadowProvider::Claude,
             source: source.clone(),
         };
-        let mut registrations = snapshot.registrations;
-        for registration in registrations.iter_mut().filter(|_| !devices.is_empty()) {
-            std::sync::Arc::make_mut(registration)
-                .devices
-                .extend_from_slice(devices);
-        }
+        let with = |r| super::super::input_facts::native::with_devices(r, devices);
+        let mut registrations: Vec<_> = snapshot.registrations.into_iter().map(with).collect();
         unbound(&binding, &registrations);
         registrations.retain(|r| {
             r.ticket.channel_id == channel && (r.ticket.source.is_none() || r.matches(&binding))
@@ -654,10 +645,8 @@ impl<B: BindingEvents> Sources<B> {
         let native = self.native.as_ref()?;
         let origin = self.native_origin(source, record, None).ok()?;
         let snapshot = port.inner.snapshot(origin).await.ok()?;
-        for mut ticket in snapshot.registrations {
-            std::sync::Arc::make_mut(&mut ticket)
-                .devices
-                .clone_from(&observed.devices);
+        for ticket in snapshot.registrations {
+            let ticket = super::super::input_facts::native::with_devices(ticket, &observed.devices);
             let receipted = ticket.candidate && !ticket.receipts.is_empty();
             let Some(held) = ticket.ticket.source.clone().filter(|_| receipted) else {
                 continue;

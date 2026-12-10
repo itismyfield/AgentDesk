@@ -95,6 +95,16 @@ pub use crate::services::tui_input::human_frame::history::v2::native::{
 use crate::services::tui_input::human_frame::history::v2::native::same_registered_file;
 
 #[cfg(unix)]
+pub fn with_devices(mut registration: Registration, devices: &[u64]) -> Registration {
+    if !devices.is_empty() {
+        std::sync::Arc::make_mut(&mut registration)
+            .devices
+            .extend_from_slice(devices);
+    }
+    registration
+}
+
+#[cfg(unix)]
 impl EvidenceRegistration {
     pub fn matches(&self, binding: &SourceBinding) -> bool {
         self.ticket.matches_binding(binding, &self.devices)
