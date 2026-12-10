@@ -1,6 +1,4 @@
 use super::*;
-#[cfg(test)]
-use crate::services::session_host::session_temp_path;
 use crate::services::session_host::with_tmux_source_authority;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -258,6 +256,7 @@ fn first_rotation_refusal(key: PathBuf) -> bool {
 #[cfg(test)]
 mod foreign_rotation_ban_tests {
     use super::*;
+    use crate::services::session_host::session_temp_path;
     use std::path::Path;
 
     // Small enough to keep the fixtures cheap; the production call site passes
