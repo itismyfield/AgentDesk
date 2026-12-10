@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs -->
 # Thread host decision consumers, S1b (#8118)
 
 Model `ThreadHostS1b.tla`, written against `2668bdeefd` (S1a head) plus the S1b change.
@@ -214,7 +215,7 @@ The new entries and rules live in new configs only, and every earlier config kee
 | P1 | Model | Code |
 |---|---|---|
 | 1 first key before Bind | `Reserve` then `SubmitHerdr` from `Placed`; `Bind` needs the key (`hkey`). `MutW1BindFirst` keys only a Bound pane | `claude/herdr_turn/first_input.rs:534-601` (bind after the transcript's first record), `claude/herdr_turn.rs:752-777`, `tui_prompt_relay/herdr_source.rs:177-190` |
-| 2 exact retry reservation | Entry `RetryNew`; the reservation is required in the common write. `MutW1RetrySkipsReserve` keys without it | `intake_turn/worker_entry.rs:182`, `queue_io/input_owner/ingress.rs:415-417`, `claude/herdr_turn.rs:770` |
+| 2 exact retry reservation | Entry `RetryNew`; the reservation is required in the common write. `MutW1RetrySkipsReserve` keys without it | `intake_turn/worker_entry.rs`, `queue_io/input_owner/ingress.rs:415-417`, `claude/herdr_turn.rs:770` |
 | 3 default dispatch reset | Entry `DispatchNew`; `DispatchReset` reads a confirmed vacant child's reset as fresh intent. `MutW1ResetRefuses` (and activation alone) refuse it and end the turn | `src/dispatch/dispatch_context.rs:205-212`, `intake_turn.rs:867-888`, `admin_host_guard.rs:96-142` |
 | 5 boot gate and stale Bound | Entry `StaleBound` (a Bound row whose pane is gone, right after a restart) and one other channel's work. `BootNoGate` (main), `BootRetireDead` (w2), `RelayRetire`, `OtherServe`. `MutW1BootGateBlocks` waits on the Bound forever | `discord/runtime_bootstrap.rs:298-340`, `tui_prompt_relay/rehydration.rs:270-274`, `recovery_engine/herdr_reader.rs:436-470` |
 | 7 restart seed | Entry `RestartVacant`; `CmdRestartVacant` adopts the V2 owner then seeds. `MutW1RestartNoSeed` has no owner, so `Seed::of` fails | `commands/restart/herdr.rs:279-310`, `queue_io/input_owner/restart_seed.rs:56-58` |

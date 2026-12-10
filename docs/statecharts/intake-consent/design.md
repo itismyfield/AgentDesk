@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/router/herdr_consent/worker_handoff.rs -->
 # #7353 S4-07 설계 r2 — scope 전용 발급 권한을 보존하는 consent 분리
 
 - 레그: 구현 전 PLAN, production 변경 0. 기준 production SHA `08e2336e47986d70d0cbe95e56215858377aed5c`; d1 문서 head `4bf484ed8363bdbdc7734e21013bd157ffc43bd6`.

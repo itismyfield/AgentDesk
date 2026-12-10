@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/commands/model_picker.rs src/services/discord/model_catalog.rs -->
 # #8339 antigravity 채널을 중계 + `agy acp`로 옮기는 설계
 
 <!-- doc-path-refs: proposed src/services/agy_acp/steer.rs src/services/discord/router/intake_gate/busy_inject/acp_steer.rs src/services/discord/turn_bridge/receipt_origins.rs -->

@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/commands/model_picker.rs src/services/discord/model_catalog.rs src/services/discord/model_catalog/effort.rs src/services/discord/model_picker_interaction.rs -->
 # #8109 /effort 즉시 재기동 설계
 
 기준 코드: 193a57168fcbcae4a9ca23b25bacc043dac2fd28. 조사일: 2026-11-12 KST. 설계만 수행하며 prod 변경·cargo·운영 설정/DB/store 접근·Discord 시험은 수행하지 않았다. 원 브리프의 A/B 재전송 비교는 10:0x 확정 결정으로 대체했다.

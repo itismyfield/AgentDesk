@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/model_catalog/claude.rs -->
 # Atomic write: prepare, observe, publish
 
 코드 기준 SHA: `762ee31d48d15cab091fa8fff5c7fa4e8c5c5409` (이동 전).

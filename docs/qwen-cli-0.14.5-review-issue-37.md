@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/model_picker_interaction.rs -->
 # Qwen CLI 0.14.4 -> 0.14.5 Review for AgentDesk
 
 Issue: `#37`  

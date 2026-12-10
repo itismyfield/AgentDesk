@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/commands/model_picker.rs -->
 # Discord Outbound Migration — Coverage Map (#1006 v3 / #1280 / #1436 / #1457)
 
 > Last refreshed: 2026-09-02 (manual: #5679 transport extraction and coverage-map refresh).
