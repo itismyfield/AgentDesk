@@ -130,6 +130,105 @@ async fn the_actor_posts_each_unit_after_the_switch_once_even_across_a_restart()
     halt(stop, task).await;
 }
 
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
+    use crate::services::agent_protocol::NativeTerminalKind;
+    use crate::services::claude::herdr_turn::HerdrTurnLines;
+    use crate::services::provider::ProviderKind;
+    use crate::services::tui_o::shadow::SourceBinding;
+    use crate::services::tui_o::writer::input_facts::{InputFacts, TurnState};
+    use crate::services::tui_turn_state::jsonl_completion_scan_idle;
+    use serde_json::json;
+
+    const QUOTE: &str = "Your response above was stopped by a safety classifier";
+    const NOTICE: &str = "Claude의 응답이 안전 분류기에 의해 중단되었습니다.";
+
+    let (harness, path, source) = switched_over(b"");
+    harness.gate.acquired();
+    let (stop, task) = spawn(harness.writer());
+    let mut facts = InputFacts::open(SourceBinding {
+        channel_id: harness.channel_id,
+        provider: ShadowProvider::Claude,
+        source,
+    })
+    .unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let mut reader = HerdrTurnLines::default();
+    let prompt = |id| {
+        json!({"type":"user", "uuid":id, "sessionId":"s1",
+        "message":{"role":"user", "content":QUOTE}})
+    };
+    let refusal = |id, target| {
+        json!({"type":"system", "subtype":"model_refusal_no_fallback",
+        "uuid":id, "isSidechain":false, "sessionId":"s1", "content":"",
+        "refusedUserMessageUuid":target})
+    };
+    let replay = |row: &serde_json::Value, reader: &mut HerdrTurnLines| {
+        let line = row.to_string();
+        append(&path, format!("{line}\n").as_bytes());
+        assert!(reader.process_for_test(&line, &tx));
+    };
+
+    append(
+        &path,
+        format!("{}\n{{\"type\":\"result\"}}\n", prompt("earlier")).as_bytes(),
+    );
+    replay(&prompt("current"), &mut reader);
+    replay(
+        &json!({"type":"user", "uuid":"tool-output", "message":{"role":"user",
+        "content":[{"type":"tool_result", "tool_use_id":"tool-1", "content":QUOTE}]}}),
+        &mut reader,
+    );
+    replay(&refusal("foreign-stop", "earlier"), &mut reader);
+    assert!(!jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
+    let line = refusal("own-stop", "current").to_string();
+    let (beginning, end) = line.split_at(line.len() - 1);
+    append(&path, beginning.as_bytes());
+    assert!(reader.process_for_test(beginning, &tx));
+    polls(3).await;
+    assert!(matches!(
+        facts.poll(MAX_READ_BYTES).unwrap().state,
+        TurnState::Open { .. }
+    ));
+    assert_eq!(reader.terminal(), None);
+    assert!(!jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
+    assert!(harness.port.posts().is_empty());
+
+    append(&path, format!("{end}\n").as_bytes());
+    assert!(reader.process_for_test(&line, &tx));
+    polls(3).await;
+    assert_eq!(
+        (
+            reader.terminal(),
+            facts.poll(MAX_READ_BYTES).unwrap().state,
+            facts.last_close_aborted(),
+            harness.port.posts()
+        ),
+        (
+            Some(NativeTerminalKind::Aborted),
+            TurnState::Idle,
+            Some(true),
+            vec![NOTICE.to_owned()]
+        ),
+    );
+    assert!(jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
+    halt(stop, task).await;
+
+    let (stop, task) = spawn(harness.writer());
+    let mut next = HerdrTurnLines::default();
+    replay(&prompt("next"), &mut next);
+    replay(&refusal("own-stop", "current"), &mut next);
+    polls(3).await;
+    assert_eq!(next.terminal(), None);
+    assert!(!jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
+    append(&path, &row("next-answer", "next answer"));
+    polls(3).await;
+    assert_eq!(harness.port.posts(), [NOTICE, "next answer"]);
+    assert!(harness.alarms.taken().is_empty());
+    halt(stop, task).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn local_retry_survives_actor_restart_and_keeps_following_work_behind_it() {
     let (harness, path, _) = switched_over(&row("m0", "before"));

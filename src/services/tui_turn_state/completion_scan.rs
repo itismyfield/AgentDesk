@@ -49,7 +49,7 @@ fn scan_strict_terminator_idle_with_strictness(
         return false;
     };
     match scan_strict_terminator(provider, &window.lines, strictness, herdr_abort) {
-        StrictTerminatorScan::Idle => return true,
+        StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => return true,
         StrictTerminatorScan::Busy => return false,
         // Inconclusive over the whole file stays Busy; otherwise widen once (#3030).
         StrictTerminatorScan::Inconclusive => {
@@ -63,7 +63,7 @@ fn scan_strict_terminator_idle_with_strictness(
         return false;
     };
     match scan_strict_terminator(provider, &wide.lines, strictness, herdr_abort) {
-        StrictTerminatorScan::Idle => true,
+        StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => true,
         // Still no terminator at the 1MB ceiling: stay Busy, not idle-by-default.
         StrictTerminatorScan::Busy | StrictTerminatorScan::Inconclusive => false,
     }
@@ -82,6 +82,7 @@ enum TerminatorStrictness {
 enum StrictTerminatorScan {
     /// A definitive terminator proves the turn is over → Ready.
     Idle,
+    ClassifierStopped,
     /// A definitive in-flight signal proves the turn is not over → Busy.
     Busy,
     /// Only housekeeping/unknown envelopes; caller decides whether to widen or stay Busy.
@@ -128,6 +129,11 @@ fn scan_strict_terminator(
         {
             return StrictTerminatorScan::Idle;
         }
+        if *provider == ProviderKind::Claude
+            && claude_classifier_ends_turn(&json, &lines[..lines.len() - rev_index - 1])
+        {
+            return StrictTerminatorScan::ClassifierStopped;
+        }
         let classified = provider_envelope_turn_state(provider, &json);
         match classified {
             Some(TuiTurnState::Idle) => match strictness {
@@ -149,6 +155,81 @@ fn scan_strict_terminator(
         }
     }
     StrictTerminatorScan::Inconclusive
+}
+
+pub(super) fn claude_classifier_stopped(window: &JsonlTailWindow) -> bool {
+    scan_strict_terminator(
+        &ProviderKind::Claude,
+        &window.lines,
+        TerminatorStrictness::DrainReadiness,
+        false,
+    ) == StrictTerminatorScan::ClassifierStopped
+}
+
+impl TuiTurnState {
+    pub(crate) fn claude_classifier_target<'a>(
+        row: &'a Value,
+        session: Option<&str>,
+    ) -> Option<&'a str> {
+        if row["type"] != "system"
+            || row["subtype"] != "model_refusal_no_fallback"
+            || claude_sidechain_record(row)
+            || session
+                .zip(row["sessionId"].as_str())
+                .is_some_and(|(a, b)| a != b)
+        {
+            return None;
+        }
+        row["refusedUserMessageUuid"]
+            .as_str()
+            .filter(|id| !id.trim().is_empty())
+    }
+
+    pub(crate) fn claude_prompt_id(row: &Value) -> Option<&str> {
+        if row["type"] != "user"
+            || claude_sidechain_record(row)
+            || row["isMeta"] == true
+            || crate::services::tui_prompt_dedupe::is_claude_compact_summary(row)
+            || claude_user_envelope_is_interrupt_marker(row)
+        {
+            return None;
+        }
+        let prompt = match &row["message"]["content"] {
+            Value::String(text) => !text.trim().is_empty(),
+            Value::Array(blocks) => {
+                blocks.iter().any(|block| block["type"] == "text")
+                    && !blocks.iter().any(|block| block["type"] == "tool_result")
+            }
+            _ => false,
+        };
+        prompt
+            .then(|| row["uuid"].as_str())
+            .flatten()
+            .filter(|id| !id.trim().is_empty())
+    }
+}
+
+fn claude_classifier_ends_turn(row: &Value, earlier: &[String]) -> bool {
+    let Some(target) = TuiTurnState::claude_classifier_target(row, None) else {
+        return false;
+    };
+    for line in earlier.iter().rev().filter(|line| !line.trim().is_empty()) {
+        let Ok(prior) = serde_json::from_str::<Value>(line) else {
+            return false;
+        };
+        if claude_sidechain_record(&prior) {
+            continue;
+        }
+        if envelope_is_turn_end_terminator(&ProviderKind::Claude, &prior) {
+            return false;
+        }
+        if let Some(prompt) = TuiTurnState::claude_prompt_id(&prior) {
+            return prompt == target
+                && TuiTurnState::claude_classifier_target(row, prior["sessionId"].as_str())
+                    .is_some();
+        }
+    }
+    false
 }
 
 /// Under settlement and a caller's Herdr policy, a Codex `turn_aborted` ends the latest

@@ -201,7 +201,7 @@ mod projection {
     use crate::services::tui_o::shadow::capture::{
         MAX_PARTIAL_BYTES, PrefixConsumer, SourceCapture,
     };
-    use crate::services::tui_o::shadow::identity::{RecordFact, classify, row_key};
+    use crate::services::tui_o::shadow::identity::{RecordFact, row_key};
     use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
     use std::io;
 
@@ -444,7 +444,7 @@ mod projection {
             }
             let row = row_key(&value);
             let mut boundaries = Vec::new();
-            let facts = classify(self.binding.provider, &value);
+            let facts = super::super::scoped_facts(&self.binding, &self.state, &value);
             let strict = terminal::strict(&facts);
             for fact in facts {
                 if let (
@@ -493,7 +493,7 @@ mod projection {
                         _ if self.state != super::super::TurnState::Idle => {
                             boundaries.push(Edge::Closed {
                                 range,
-                                aborted: value["type"] == "user",
+                                aborted: super::super::aborted(self.binding.provider, &value),
                             })
                         }
                         _ => {}

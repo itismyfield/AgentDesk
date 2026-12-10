@@ -561,6 +561,9 @@ fn walk(
     classify: fn(&Value) -> Option<TuiTurnState>,
     classify_partial: fn(&str) -> Option<TuiTurnState>,
 ) -> TuiTurnState {
+    if super::completion_scan::claude_classifier_stopped(window) {
+        return TuiTurnState::Idle;
+    }
     observe_jsonl_window_turn_state(
         window,
         classify,

@@ -14,8 +14,9 @@ use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify
 use crate::services::tui_o::shadow::seal::{SealOutcome, SealRegistry};
 use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan_with_version, split_payload};
 use crate::services::tui_o::shadow::{
-    CapturedRecord, ShadowProvider, THINKING_LABEL_VERSION, UnitKey, UnitKind,
+    CapturedRecord, ShadowProvider, SourceId, THINKING_LABEL_VERSION, UnitKey, UnitKind,
 };
+use crate::services::tui_turn_state::TuiTurnState;
 
 pub use crate::services::tui_o::store::ledger::exclusion_reason::{
     TOOL_CALL_CARD, TOOL_CALL_PANEL, TOOL_RESULT_INTERNAL,
@@ -74,6 +75,8 @@ pub struct UnitDeriver {
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Origin>,
     notices: super::input_notices::Projection,
     restart: super::restart_end::Projection,
+    classifier_source: Option<SourceId>,
+    classifier_prompts: HashMap<Option<SourceId>, String>,
 }
 
 impl UnitDeriver {
@@ -93,6 +96,8 @@ impl UnitDeriver {
             output_origin: None,
             notices: super::input_notices::Projection::default(),
             restart: super::restart_end::Projection::default(),
+            classifier_source: None,
+            classifier_prompts: HashMap::new(),
         }
     }
 
@@ -183,6 +188,11 @@ impl UnitDeriver {
 
     /// Names the transcript the next records come from; turn summaries stay per transcript.
     pub(crate) fn enter_source(&mut self, source: &crate::services::tui_o::shadow::SourceId) {
+        if self.provider == ShadowProvider::Claude
+            && self.classifier_source.as_ref() != Some(source)
+        {
+            self.classifier_source = Some(source.clone());
+        }
         if let Some(summary) = &mut self.summary {
             summary.enter(&source.path);
         }
@@ -208,6 +218,7 @@ impl UnitDeriver {
     }
 
     pub(super) fn end_projection(&mut self, ended: &super::restart_end::Ended) -> Vec<Derived> {
+        self.classifier_prompts.remove(&Some(ended.source.clone()));
         self.seals.end_announced(&ended.release);
         let mut out = self
             .cards
@@ -274,7 +285,7 @@ impl UnitDeriver {
                 }
             }
         }
-        let mut out = Vec::new();
+        let mut out = self.classifier_notice(&value, identity_version);
         for fact in classify_with_version(self.provider, &value, identity_version) {
             match fact {
                 RecordFact::Unit(native_key, kind, content) => {
@@ -353,6 +364,53 @@ impl UnitDeriver {
             }
         }
         out
+    }
+
+    fn classifier_notice(&mut self, row: &serde_json::Value, version: u32) -> Vec<Derived> {
+        use crate::services::provider::ProviderKind;
+        use crate::services::tui_turn_state::envelope_is_turn_end_terminator;
+
+        if self.provider != ShadowProvider::Claude {
+            return Vec::new();
+        }
+        let source = &self.classifier_source;
+        let session = source.as_ref().map(|source| source.session_id.as_str());
+        if crate::services::tui_turn_state::claude_sidechain_record(row)
+            || session
+                .zip(row["sessionId"].as_str())
+                .is_some_and(|(a, b)| a != b)
+        {
+            return Vec::new();
+        }
+        if envelope_is_turn_end_terminator(&ProviderKind::Claude, row) {
+            self.classifier_prompts.remove(source);
+        } else if let Some(prompt) = TuiTurnState::claude_prompt_id(row) {
+            self.classifier_prompts
+                .insert(source.clone(), prompt.into());
+        }
+        let Some(target) = TuiTurnState::claude_classifier_target(row, session) else {
+            return Vec::new();
+        };
+        if self.classifier_prompts.get(source).map(String::as_str) != Some(target) {
+            return Vec::new();
+        }
+        self.classifier_prompts.remove(source);
+        if let (Some(summary), Some(source)) = (&mut self.summary, source) {
+            summary.physical_end(&source.path);
+        }
+        self.unit(
+            UnitKey {
+                channel_id: self.channel,
+                provider: self.provider,
+                native_key: format!("{target}#safety_classifier"),
+                kind: UnitKind::Body,
+            },
+            UnitContent::Payload("Claude의 응답이 안전 분류기에 의해 중단되었습니다.".into()),
+            None,
+            None,
+            version,
+            None,
+        )
     }
 
     /// Whether a unit with this native key was already derived or announced here.
