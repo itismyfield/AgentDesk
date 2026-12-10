@@ -254,6 +254,29 @@ fn channel_read_uses_its_own_store_root_and_reopened_reads_keep_the_durable_boun
 }
 
 #[test]
+#[cfg(unix)]
+fn end_records_share_channel_store_root() {
+    use crate::services::tui_o::store::tests::{enabled, sealed};
+
+    let root = tempfile::tempdir().unwrap();
+    let store = enabled(root.path());
+    let era = sealed(&store, &[7]);
+    let mut channel = store.open_channel(&era, 7).unwrap().unwrap();
+    assert_eq!(channel.runtime_root(), Ok(root.path()));
+    assert_eq!(channel.codex_end_path(), Some(path(root.path(), 7)));
+    let missing = Some("the store has no runtime root");
+    for dir in [root.path().join("other").join("7"), "/".into()] {
+        channel.dir = dir;
+        assert_eq!(channel.runtime_root().err().as_deref(), missing);
+        assert_eq!(channel.codex_end_path(), None);
+        assert_eq!(channel.codex_ends().err().as_deref(), missing);
+        assert_eq!(channel.durable_codex_ends().err().as_deref(), missing);
+        assert_eq!(channel.durable_restart_ends().err().as_deref(), missing);
+        assert_eq!(channel.clear_ends().err().as_deref(), missing);
+    }
+}
+
+#[test]
 fn stale_seal_never_recreates_missing_or_evicted_end() {
     let root = tempfile::tempdir().unwrap();
     let end = record(7, 1);
