@@ -939,10 +939,7 @@ fn linux_claude_slot_admits_tui_transcript_and_declared_cli() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     const CHILD: &str = "ADK_LINUX_CLAUDE_SLOT_CHILD";
-    const SELECTOR: &str = concat!(
-        module_path!(),
-        "::linux_claude_slot_admits_tui_transcript_and_declared_cli"
-    );
+    const SELECTOR: &str = "krx_config_unix_tests::environment_tests::linux_claude_slot_admits_tui_transcript_and_declared_cli";
     const REJECTED: &str = "test instance host declaration rejected";
 
     if std::env::var_os(CHILD).is_some() {
