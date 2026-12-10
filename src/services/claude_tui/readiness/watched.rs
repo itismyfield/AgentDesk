@@ -240,6 +240,9 @@ impl Watched {
                     ))
                 })
         });
+        // Herdr reads a continuing Stop summary as the fence its lost hook latch was (#8081).
+        let fenced =
+            fenced || self.settle_lost && tail.as_ref().is_some_and(evidence::Tail::continuing);
         let open = open_cause(state.entries.get(source));
         drop(state);
         if let Some(cause) = fenced.then_some(WaitCause::Fenced).or(open) {

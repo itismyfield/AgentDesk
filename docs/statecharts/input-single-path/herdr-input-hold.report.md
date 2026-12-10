@@ -488,7 +488,7 @@ tla2tools 1.7.4에서 신규 2개 설정과 기존 6개 설정(`EnqueueFail`, `R
 
 ## #8081 Herdr 첫 키 전 구조 판정
 
-Herdr 첫 입력의 대기 창 끝은 화면의 busy 문구를 읽지 않는다. 현재 실행의 훅(SessionStart·Stop 원장), transcript 꼬리, 우리 예약(`pending`·compact)만 양성 증거다. 양성 증거가 없으면 기존 `Unproven` 미전송 정산으로 간다. 모달·실제 초안·실행 불일치·취소 보호는 그대로다. 비-Herdr tmux 준비(`readiness/wait.rs`)의 `Waits(Screen)`은 이 조각 범위 밖이라 그대로 둔다.
+Herdr 첫 입력의 대기 창 끝은 화면의 busy 문구를 읽지 않는다. 현재 실행의 훅(SessionStart·Stop 원장), transcript 꼬리, 우리 예약(`pending`·compact)만 양성 증거다. 재시작으로 Stop 훅의 continuation 래치를 잃은 턴은 transcript 꼬리의 `stop_hook_summary`(`hookAdditionalContext`가 있고 `preventedContinuation=false`)를 같은 fence로 읽어 `Waits(Fenced)`로 앞에 둔다(`evidence.rs` `Tail::continuing`, 시험 `a_restart_during_a_continuing_turn_holds_the_front_and_delivers_after_it`). 이전에는 이 경우를 화면의 `Working…`만 잡았다. 양성 증거가 없으면 기존 `Unproven` 미전송 정산으로 간다. 모달·실제 초안·실행 불일치·취소 보호는 그대로다. 비-Herdr tmux 준비(`readiness/wait.rs`)의 `Waits(Screen)`은 이 조각 범위 밖이라 그대로 둔다.
 
 ### 수정 전후 결과 (TLC, `InputPath` → `ClaudeReadiness`, N=1)
 

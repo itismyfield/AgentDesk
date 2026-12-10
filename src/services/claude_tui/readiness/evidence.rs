@@ -60,6 +60,8 @@ pub(super) struct Tail {
     pub barrier: u64,
     /// The newest record that cleared an end, logged when an unproven wait retains its input.
     pub cleared_by: Option<String>,
+    /// The newest Stop summary handed the turn more context: Claude continues it.
+    continues: bool,
 }
 impl Tail {
     fn unlisted(&mut self, record: &Value) {
@@ -76,6 +78,12 @@ impl Tail {
             && self.activity <= floor
             && self.barrier <= floor
             && self.activity_at.is_none_or(|seen| seen < launched)
+    }
+
+    /// The transcript ends on a Stop summary that continues its turn, even when no hook latch
+    /// survived to say so.
+    pub(super) fn continuing(&self) -> bool {
+        self.end == End::Summary && self.continues
     }
 }
 pub(super) fn read(path: &Path) -> Option<Tail> {
@@ -108,6 +116,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
         from: offset,
         barrier: 0,
         cleared_by: None,
+        continues: false,
     };
     let mut after_mode = false;
     let (mut compaction, mut before) = (IdleCompaction::default(), None);
@@ -175,6 +184,9 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                     tail.empty = false;
                 }
                 Some("stop_hook_summary") => {
+                    tail.continues = record["preventedContinuation"] == false
+                        && (record["hookAdditionalContext"].as_array())
+                            .is_some_and(|context| !context.is_empty());
                     tail.end = End::Summary;
                     tail.terminal = offset;
                     tail.empty = false;
