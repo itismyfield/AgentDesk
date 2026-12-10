@@ -1,5 +1,6 @@
 # Source-text guards kept on purpose: test-policy rule 2 exception. Rows only leave.
 # <crate> <module path>::<test> | <tool: lexer|direct|include_str|scanner> | <why no behavior test gives the same guarantee>
+adk-engine services::dispatches::outbox_queue::replay_hold_tests::dispatch_result_uses_one_character_limit | include_str | the dispatch output contract also requires a single truncation definition across the header and body modules, which identical output alone cannot prove
 adk-runtime credential::tests::configured_bot_token_takes_precedence_over_file | include_str | the three Discord configuration callers live in crates that depend on this crate and identical local copies produce the same runtime results
 adk-runtime db::discarded_tx_result_scan_tests::transaction_statements_never_discard_their_result | direct | a crate-wide code-shape rule over every transaction; behavior tests cover single call sites, and no type or visibility rule stops `let _ =` on a statement inside a transaction
 adk-runtime services::discord::session_notice::injected_prompt_policy::session_resetting_lifecycle_tests::slash_control_uses_one_prompt_normalizer | include_str | identical classification results cannot distinguish a shared implementation from duplicate normalizers
