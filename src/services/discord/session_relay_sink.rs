@@ -550,21 +550,15 @@ impl SessionBoundDiscordRelaySink {
                         })
                 }),
         );
-        if body_claim
-            .peek_o_owns_tui_output_for_channel()
-            .map_err(|error| {
-                RelaySinkError::Transient(format!("TUI output identity held: {error}"))
-            })?
-        {
-            self.advance_after_o_delegated_terminal(
-                &shared,
-                &provider,
-                channel_id,
-                &delivery.session_name,
-                &delivery,
-                sink_lease_guard.as_ref(),
-            );
-            return Ok(SessionRelayDeliveryOutcome::Delivered);
+        if let Some(outcome) = self.settle_o_answer(
+            &shared,
+            &provider,
+            &delivery,
+            body_claim,
+            task_card_message_id,
+            sink_lease_guard.as_ref(),
+        )? {
+            return Ok(outcome);
         }
 
         if let SessionBoundTerminalDeliveryRoute::PlaceholderEdit(msg_id) = route {

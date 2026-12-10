@@ -240,6 +240,14 @@ async fn run(turn: Turn) {
         std::fs::write(path, bytes).unwrap();
     }
     let before = paths.each_ref().map(|p| snapshot(p));
+    if matches!(turn, Turn::Task) {
+        let _pending = cutover::test_override::force_candidates(&[(channel_id, kind)]);
+        assert_eq!(
+            sink.deliver(&frame).await.unwrap(),
+            RelaySinkOutcome::TerminalNotDelivered
+        );
+        assert_eq!(shared.committed_relay_offset(ChannelId::new(channel_id)), 0);
+    }
     let _delegated = cutover::test_override::force_channels(&[(channel_id, kind)]);
     for _ in 0..2 {
         assert_eq!(
