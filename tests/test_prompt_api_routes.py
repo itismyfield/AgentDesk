@@ -204,7 +204,7 @@ class PromptRoutes(unittest.TestCase):
     def test_named_module_routes_are_recognized(self):
         for path in ('/api/agents/fixture/execution-node',
                      '/api/decisions/fixture',
-                     '/api/kakao/calendar/events/fixture'):
+                     '/api/github/repos/example/fixture/sync'):
             with self.subTest(path=path):
                 rc, output = self.run_check(f'curl http://localhost:1{path}', REPO)
                 self.assertEqual(rc, 0, output)

@@ -282,12 +282,6 @@ pub fn emit_status_events_from_stream_json(json: &Value, sender: &Sender<StreamM
     sender.send(StreamMessage::StatusEvents { events }).is_ok()
 }
 
-pub fn parse_stream_message(json: &Value) -> Option<StreamMessage> {
-    let mut state = StreamLineState::new();
-    observe_stream_context(json, &mut state);
-    parse_stream_message_with_state(json, &state)
-}
-
 fn json_str<'a>(json: &'a Value, key: &str) -> Option<&'a str> {
     json.get(key).and_then(Value::as_str)
 }

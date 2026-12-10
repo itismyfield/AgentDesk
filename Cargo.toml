@@ -101,7 +101,6 @@ sysinfo = { version = "0.37", default-features = false, features = ["system", "d
 
 # From RCC — text/formatting
 unicode-width = "0.2"
-textwrap = "0.16"
 regex = "1"
 pulldown-cmark = "0.9.6"
 unicode-normalization = "0.1"
