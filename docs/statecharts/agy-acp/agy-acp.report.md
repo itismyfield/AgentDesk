@@ -208,3 +208,30 @@ Rust tests in `src/services/agy_acp/lifecycle_tests.rs`: `acp_model_selection_pr
 - Whether agy reflects a steer in its answer cannot be observed at the protocol level.
 
 Raw TLC output is in the lane folder `hl-20260925/i8339/tlc1f/` and, for the forced-stop and record rules, `hl-20260925/i8339/s1-2/` and `s1-3/`; the path rule's in `s1-4-tlc/`. These are model results, not Rust test results.
+
+## HTTP cancel after session expiry
+
+`AgyAcpHttpCancel.cfg` checks the recorded relay path in `AgyAcpSession.tla`.
+The fixed-session GC can disconnect a row while the relay still owns an open prompt.
+The forwarding request carries the execution nonce and log ID. The owner reselects
+the row, and the relay admits one cancel while the channel, owner, nonce and log
+identity agree. The waiting input remains queued.
+
+| Transition | Code coordinates |
+|---|---|
+| `HttpExpire` | `src/db/dispatched_sessions.rs:1674` |
+| `HttpForward` | `src/services/session_forwarding/acp_cancel.rs:34` and `src/services/session_forwarding/acp_cancel.rs:77` |
+| `HttpOwnerMoves` | The receiver fence compares the advertised owner, current row owner and receiving node at `src/services/session_forwarding.rs:86`. |
+| `HttpSocketReused` | The relay compares the destination, nonce, log ID and owner at `src/services/agy_acp/relay/cancel.rs:44`. |
+| `HttpReceive` | `src/services/session_forwarding/acp_cancel.rs:70` checks the pinned execution. `src/services/agy_acp/relay/cancel.rs:51` checks the single cancel key, and the stdin pump writes the notification at `src/services/agy_acp/relay/mod.rs:319`. |
+
+| Entry point | Path |
+|---|---|
+| Direct HTTP Cancel | `src/server/routes/queue_api.rs:210` → `src/services/queue.rs:364` → `src/services/session_forwarding/acp_cancel.rs:17` |
+| HTTP forwarding | `src/services/session_forwarding/acp_cancel.rs:77` uses the trusted owner route and pins the nonce and log ID at `src/services/session_forwarding/acp_cancel.rs:88`. |
+| Owner revalidation | `src/services/session_forwarding/acp_cancel.rs:34` locks and selects the row. `src/services/session_forwarding/acp_cancel.rs:70` checks the forwarded identity, then `src/services/agy_acp/relay/transport.rs:76` admits the request against live relay state. |
+| Active HTTP Cancel and force | `src/services/queue.rs:375` enters the existing forwarder and `src/services/queue.rs:471` revalidates the selected owner. |
+| Discord `!stop` | `src/services/discord/commands/text_commands.rs:99` → `src/services/discord/commands/text_commands/native_stop.rs:11` → `src/services/discord/commands/text_commands.rs:20`. The direct ACP driver sends its turn-scoped event at `src/services/agy_acp/turn.rs:48`, and `src/services/agy_acp/actor.rs:505` uses the same notification builder as the relay. |
+
+The HTTP regression `http_cancel_reaches_disconnected_live_acp_pg` exercises the
+owner route with a surviving relay, an expired PG row, and a queued input.
