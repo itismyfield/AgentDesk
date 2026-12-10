@@ -285,6 +285,56 @@ fn a_renumbered_barrier_leaves_another_channels_classification_readable() {
 }
 
 #[test]
+fn deleted_settled_barrier_does_not_block_native_classification_after_restart() {
+    let (_runtime, dir) = scratch();
+    let path = dir.path().join("frames.json");
+    let channel = 84710001;
+    let old = Fixture::at(path.clone(), channel, true);
+    bar(&old);
+    let outcome = Fixture::outcome(Disposition::Cancelled);
+    assert!(
+        old.history
+            .record_native_outcome(NS, &old.ticket, &outcome)
+            .unwrap()
+    );
+    assert!(
+        old.history
+            .ack_native_cleanup(NS, &old.ticket, &outcome)
+            .unwrap()
+    );
+    old.history
+        .project(
+            &json!({"namespace":NS,"head_injection":null,"retained_inputs":[],
+            "terminal_identities":[{"identity":old.ticket.key["identity"]}]}),
+        )
+        .unwrap();
+    assert_eq!(
+        old.history.json().unwrap()["passive"][0]["state"],
+        "settled"
+    );
+    std::fs::remove_file(path.with_extension("jsonl")).unwrap();
+
+    let restarted = Registry::at(path);
+    let next = Fixture::at_message(
+        dir.path().join("next.json"),
+        channel,
+        channel + 2,
+        true,
+        json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-2"}),
+    );
+    restarted.prepare(NS, &next.input).unwrap();
+    restarted.prepare_native(NS, &next.ticket).unwrap();
+    let view = restarted
+        .native_classification_for_channel(channel)
+        .unwrap();
+    assert!(
+        view.registrations
+            .iter()
+            .any(|r| r.ticket == next.ticket && r.candidate)
+    );
+}
+
+#[test]
 fn not_sent_is_classified_without_opening_a_native_candidate() {
     let (_runtime, dir) = scratch();
     let path = dir.path().join("frames.json");
