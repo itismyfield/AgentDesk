@@ -163,7 +163,7 @@ async fn wake_exact_codex_owners(shared: &Arc<SharedData>) {
         };
         let channel_id = ChannelId::new(channel);
         if shared.tmux_watchers.channel_binding(&channel_id).is_some()
-            || exact(channel).await.as_deref() != Some(tmux.as_str())
+            || exact(shared, channel_id).await.as_deref() != Some(tmux.as_str())
             || !WOKEN.lock().unwrap_or_else(|e| e.into_inner()).insert((
                 channel,
                 tmux,

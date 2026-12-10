@@ -19,22 +19,27 @@ pub(in crate::services::discord::turn_presence::activity) async fn admitted(
         return Some(logical);
     }
     if *provider == ProviderKind::Codex {
-        return codex_owner(channel.get()).await;
+        return codex_owner(shared, channel).await;
     }
     None
 }
 
 /// Admits a live tmux pane whose current runtime binding matches the channel's verified source.
-pub async fn codex_owner(channel: u64) -> Option<String> {
+pub async fn codex_owner(shared: &SharedData, channel: ChannelId) -> Option<String> {
     for (tmux, _) in dedupe::runtime_bindings_for_kind(RuntimeHandoffKind::CodexTui) {
-        if dedupe::owner_channel_for_tmux_session(&tmux) != Some(channel)
+        if dedupe::owner_channel_for_tmux_session(&tmux) != Some(channel.get())
             || probe_tmux_session_pane_liveness(&tmux).await != PaneLiveness::Live
         {
             continue;
         }
         // Retained bindings can outlive their panes. Recheck ownership after the probe too.
         let exact = with_tmux_source_authority(&tmux, |authority| {
-            dedupe::owner_channel_for_tmux_session(&tmux) == Some(channel)
+            // A live or restored watcher owner takes precedence over the dedupe mirror.
+            shared
+                .tmux_watchers
+                .owner_channel_for_tmux_session(&tmux)
+                .is_none_or(|owner| owner == channel)
+                && dedupe::owner_channel_for_tmux_session(&tmux) == Some(channel.get())
                 && dedupe::codex_verified_requires_proof_under_source_authority(authority)
                 && dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)
                     .is_some()
