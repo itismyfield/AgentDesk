@@ -2,7 +2,6 @@
 //! reservation, and report every discarded inbound id.
 
 use std::path::Path;
-use std::sync::Arc;
 
 use poise::serenity_prelude::{ChannelId, MessageId};
 
@@ -16,7 +15,6 @@ use super::{
     QueuePersistenceContext, clear_pending_user_dispatch, queued_head, release_active_turn_anchor,
 };
 use crate::services::discord::runtime_store::{AtomicWriteContext, critical_publish};
-use crate::services::provider::CancelToken;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ActivePolicy {
@@ -562,6 +560,7 @@ mod merge_tests {
             native::Disposition, native_support::Fixture,
         };
         use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+        use adk_test_support::test_support::wait::{WAIT_CAP, join_within};
         use poise::serenity_prelude::UserId;
         use std::time::Duration;
 
@@ -602,7 +601,7 @@ mod merge_tests {
                 .hold_cache_for_test(Duration::from_millis(hold_ms));
             let result = mailbox.clear_or_refused(context()).await.unwrap();
             let still_held = !holder.is_finished();
-            crate::test_support::wait::join_within(holder, crate::test_support::wait::WAIT_CAP);
+            join_within(holder, WAIT_CAP);
             assert_eq!(custody.calls.load(Ordering::SeqCst), 1, "{hold_ms} ms hold");
             if hold_ms == 100 {
                 assert!(result.persistence.failed.is_empty());

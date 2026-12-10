@@ -33,7 +33,7 @@ enum Job {
     Boot(
         Box<super::super::native_prepare::RestoredInput>,
         Registry,
-        Option<BootProof>,
+        Option<Box<BootProof>>,
     ),
 }
 #[derive(Clone)]
@@ -677,7 +677,7 @@ impl Port {
             {
                 proof.refused = kept.refused.clone();
             }
-            Job::Boot(Box::new(input), history, Some(proof))
+            Job::Boot(Box::new(input), history, Some(Box::new(proof)))
         };
         self.pending
             .lock()
