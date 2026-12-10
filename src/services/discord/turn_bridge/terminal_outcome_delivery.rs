@@ -586,16 +586,18 @@ pub async fn run_terminal_outcome_delivery(
                     &delivery_response,
                 );
                 let bridge_start = inflight_state.turn_start_offset.unwrap_or(0);
-                let unowned_tui_answer =
-                    !(answerless || provider_failure || terminal_empty_response_notice.is_some())
-                        && inflight_state.is_confirmed_claude_or_codex_tui(channel_id.get());
-                let mut pinned_handled = unowned_tui_answer && (long || admitted.is_some());
-                preserve_inflight_for_cleanup_retry |= pinned_handled;
+                let mut pinned_handled = false;
                 #[cfg(unix)]
-                if !pinned_handled {
-                    stream_loop::types::dispatch_pinned_terminal!(shared_owned gateway provider watcher_owner_channel_id inflight_state pinned_range_end admitted channel_id current_msg_id delivery_response bridge_start dispatch_id adk_session_key turn_id long full_response single_message_panel_footer_mode terminal_delivery_committed terminal_body_visible response_sent_offset completion_footer_terminal_text preserve_inflight_for_cleanup_retry bridge_skip_holder_owns_inflight pinned_handled terminal_outcome body_claim);
-                }
-                if !pinned_handled && long {
+                stream_loop::types::dispatch_pinned_terminal!(shared_owned gateway provider watcher_owner_channel_id inflight_state pinned_range_end admitted channel_id current_msg_id delivery_response bridge_start dispatch_id adk_session_key turn_id long full_response single_message_panel_footer_mode terminal_delivery_committed terminal_body_visible response_sent_offset completion_footer_terminal_text preserve_inflight_for_cleanup_retry bridge_skip_holder_owns_inflight pinned_handled terminal_outcome body_claim);
+                if !pinned_handled
+                    && long
+                    && !(answerless || provider_failure || terminal_empty_response_notice.is_some())
+                    && inflight_state.is_confirmed_claude_or_codex_tui(channel_id.get())
+                {
+                    // The O-owned branch above handles writer custody. Keep this
+                    // answer for recovery while neither terminal path owns it.
+                    preserve_inflight_for_cleanup_retry = true;
+                } else if !pinned_handled && long {
                     let bridge_end = tmux_last_offset.unwrap_or(0);
                     if terminal_controller_cutover::bridge_long_chunks_cutover_decision(
                         can_deliver_directly,
