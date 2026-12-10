@@ -428,6 +428,32 @@ mod tests {
     }
 
     #[test]
+    fn preview_uses_shared_line_sanitizer() {
+        for (status, title) in [
+            ("completed", "✅ Subagent completed"),
+            ("failed", "❌ Subagent failed"),
+        ] {
+            let prompt = format!(
+                r#"<subagent_notification>{{"status":{{"{status}":" \u001b[32m build\r\n \t\r\n ```text\r\n phase\rone \r\n ```\u001b[0m "}}}}</subagent_notification>"#
+            );
+            assert_eq!(
+                format_subagent_notification_card(None, &prompt),
+                format!("{title}\n\nbuild\n` ` `text\nphase one\n` ` `")
+            );
+        }
+
+        let source = include_str!("subagent_notification_card.rs");
+        let (production, _) = source.split_once("\n#[cfg(test)]").unwrap();
+        assert!(
+            !production.contains("sanitize_report_line("),
+            "preview still has a private line sanitizer"
+        );
+        let (_, preview) = production.split_once("\nfn preview(").unwrap();
+        let (preview, _) = preview.split_once("\n}").unwrap();
+        assert!(preview.contains("tui_task_card::sanitize_oneline("));
+    }
+
+    #[test]
     fn card_hides_raw_envelope_and_agent_path() {
         let prompt = r#"<subagent_notification>
 {"agent_path":"/tmp/private-agent","status":{"completed":"Read-only review complete.\n\n1. Make /api/docs route-derived."}}
