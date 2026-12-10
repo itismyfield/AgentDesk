@@ -33,6 +33,35 @@ impl RecentPlaceholderEvent {
 }
 
 #[test]
+fn shared_char_truncation_preserves_console_and_panel_output() {
+    use super::super::formatting::truncate_chars;
+
+    let text = "한😀글나다라";
+    for (input, limit, expected) in [
+        (text, 7, text),
+        (text, 6, text),
+        (text, 5, "한😀..."),
+        (text, 2, "..."),
+        (text, 1, "..."),
+        (text, 0, "..."),
+        ("", 0, ""),
+    ] {
+        assert_eq!(truncate_chars(input, limit).as_bytes(), expected.as_bytes());
+    }
+
+    let events = PlaceholderLiveEvents::default();
+    let channel_id = ChannelId::new(4_892_402);
+    let input = json!({"todos": [{"content": format!("한😀{}끝", "가".repeat(98))}]});
+    events.push_status_events(
+        channel_id,
+        status_events_from_tool_use("TodoWrite", &input.to_string()),
+    );
+    let panel = events.render_status_panel(channel_id, &ProviderKind::Claude, 1_700_000_000);
+    let expected = format!("한😀{}...", "가".repeat(95));
+    assert!(panel.contains(&expected), "{panel}");
+}
+
+#[test]
 fn raw_codex_exec_command_reaches_single_message_footer_as_bash() {
     use crate::services::agent_protocol::StreamMessage;
     use crate::services::codex_tui::rollout_tail::replay_rollout_file;

@@ -349,7 +349,7 @@ pub fn observe(
                     .then(|| context.bound_source())
                     .flatten()
             })
-            .filter(|source| context.background_parent_completed(&source.id.path))
+            .filter(|source| context.background_parent_completed(&source.id))
     } else {
         read.source
     };
@@ -366,12 +366,14 @@ impl Context {
         (self.output_ready)(self.channel)
     }
 
-    fn background_parent_completed(&self, path: &std::path::Path) -> bool {
-        crate::services::tui_turn_state::recent_background_activity(path)
-            && crate::services::claude_tui::readiness::observe_terminal_completion(
-                &self.logical,
-                path,
-            )
+    fn background_parent_completed(&self, source: &SourceId) -> bool {
+        crate::services::tui_turn_state::recent_background_activity(
+            &source.path,
+            &source.session_id,
+        ) && crate::services::claude_tui::readiness::observe_terminal_completion(
+            &self.logical,
+            &source.path,
+        )
     }
 
     pub(super) fn bound_source(&self) -> Option<Source> {

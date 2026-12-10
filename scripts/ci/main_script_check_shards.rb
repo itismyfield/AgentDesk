@@ -37,7 +37,7 @@ expected_shards.each do |job_id, (shard, name)|
     next
   end
   errors << "#{label} must be named #{name.inspect}" unless job["name"] == name
-  errors << "#{label} must run on ubuntu-latest" unless job["runs-on"] == "ubuntu-latest"
+  errors << "#{label} must run on ubuntu-24.04" unless job["runs-on"] == "ubuntu-24.04"
   unless job["if"] == PrNextestWiring::MAIN_SWEEP_GATE && job["needs"] == "reuse_pr_sweep" && !job.key?("continue-on-error")
     errors << "#{label} must run when no PR sweep was reused"
   end

@@ -52,14 +52,10 @@ impl Transport for GatewayPort {
             reply_to: None,
             ..self.clone()
         };
-        use super::super::notification_policy::{NoticeClass, scoped};
-        let class = match piece.payload == crate::services::tui_o::writer::agy_delivery::DONE_FOOTER
+        match port
+            .post_origin(channel, piece.payload.clone(), piece.output_origin.clone())
+            .await
         {
-            true => NoticeClass::Progress,
-            false => NoticeClass::Answer,
-        };
-        let post = port.post_origin(channel, piece.payload.clone(), piece.output_origin.clone());
-        match scoped(class, post).await {
             PostOutcome::Created(message) => {
                 NonZeroU64::new(message.id).map_or(Post::Unknown, Post::Created)
             }

@@ -120,7 +120,7 @@ Boot + NonCompleteJournal → ReopenAtStage
 - INVARIANT: `RestoreBeforeRetirement`, `RestartPreservesLive`, `OnlyOTerminal`, `PostRequiresOwner`, `BadMemberRequiresNotice`, `NoMissingOrigin`, `ConflictWritesNothing`, `NoSuccessorMutation`, `CompleteNeedsQueueEvidence`.
 - PROPERTY: `RelayRediscovered`·`ContinuationProgress`, `HalfCustodyProgress`·`ForcedTerminationProgress`, `TerminalSettlementProgress`·`OrphanJournalProgress`, `QueueWakeProgress`. 복구 호출이나 Attached, wake/Complete 플래그를 전제에 넣지 않는다.
 - 안정된 서비스·권한·저장소에서 내부 발견·fold·drive에 fairness를 둔다. 공급자 종료나 외부 POST 성공은 강제하지 않는다.
-- S4d의 Queue 완료 전이는 [AgyAcpRelay.tla](../../statecharts/agy-acp/AgyAcpRelay.tla)와 [설정](../../statecharts/agy-acp/AgyAcpRelay.cfg)에 있다. 세션·steering 상태 차트는 [AgyAcpSession.tla](../../statecharts/agy-acp/AgyAcpSession.tla)와 [기존 보고서](../../statecharts/agy-acp/agy-acp.report.md)에 있다.
+- S4d의 Queue 완료 전이는 [AgyAcpQueueCompletion.tla](../../statecharts/agy-acp/AgyAcpQueueCompletion.tla)와 [설정](../../statecharts/agy-acp/AgyAcpQueueCompletion.cfg)에 있다. 릴레이 연결과 부팅 복구는 [AgyAcpRelay.tla](../../statecharts/agy-acp/AgyAcpRelay.tla), 세션·steering은 [AgyAcpSession.tla](../../statecharts/agy-acp/AgyAcpSession.tla)와 [보고서](../../statecharts/agy-acp/agy-acp.report.md)에 있다.
 
 ### S4d Queue 완료 판정
 
@@ -137,14 +137,14 @@ Boot + NonCompleteJournal → ReopenAtStage
 
 | 모델 전이 | 대응 코드 |
 |---|---|
-| `Discover`, `Attach` | 릴레이 실행 경계 확인 `src/services/agy_acp/relay/launch.rs:171`, `src/services/agy_acp/relay/transport.rs:116` |
+| `Discover`, `Attach` (릴레이 모델) | 릴레이 실행 경계 확인 `src/services/agy_acp/relay/launch.rs:171`, `src/services/agy_acp/relay/transport.rs:116` |
 | `Crash`, `Boot`, `Stabilize`, `ReopenAtStage` | 저장 쓰기 `src/services/tui_o/store/agy_delivery.rs:192`, 저장 단계로 열기 `src/services/tui_o/writer/agy_delivery/mod.rs:109,118`. 크래시는 저장 단계·marker를 보존하고 RAM 예약·wake를 잃는다. `Stabilize`는 재개 호출과 읽기가 가능한 환경을 나타낸다. |
 | `ScheduleWake` | `src/services/discord/outbound/o_writer_io/agy.rs:237`, `src/services/discord/queue_io/backstop.rs:771,807` |
 | `PersistHandoff`, `RestoreHandoff`, `AcceptHandoff` | `src/services/turn_orchestrator.rs:2158`의 marker 게시·dequeue 저장, `src/services/turn_orchestrator/dispatch_reservation.rs:573`의 기존 복구, `src/services/turn_orchestrator.rs:1942`의 기존 claim. 모델의 `accepted`는 인계 뒤 원본을 보유하는 상대를 추상화한다. |
 | `JudgeHead` → `CheckedEmpty` / `DurableHandoff` | `src/services/turn_orchestrator/queued_head/agy_queue.rs:56,63`, checked reader `src/services/turn_orchestrator/pending_queue_persistence.rs:749,845` |
 | `RetryWake`, `Complete` | `src/services/tui_o/writer/agy_delivery/mod.rs:203,376,388`. 실패로 `Held`이면 다음 `advance`가 같은 wake를 다시 요청한다. |
 
-TLC 2.19에서 수정 전의 예약 성공 전이와 수정 후의 증거 전이를 대조했다. 수정 전 liveness 반례는 예약 뒤 `Complete`를 저장하고 wake가 시작되기 전에 크래시해, 부팅 뒤 선두가 남은 상태로 멈춘다. 수정 후 모델은 예약 직후와 판정 직후의 크래시를 포함해 494개 도달 상태를 검사했다. 진척 규칙은 안정화 이후 재개·wake·저장에 대한 모델 fairness를 전제로 한다. 실제 저널 발견과 writer 기동은 S4c의 범위다.
+TLC 2.19에서 수정 전의 예약 성공 전이와 수정 후의 증거 전이를 대조했다. 수정 전 liveness 반례는 예약 뒤 `Complete`를 저장하고 wake가 시작되기 전에 크래시해, 부팅 뒤 선두가 남은 상태로 멈춘다. Queue 완료 모델은 예약 직후와 판정 직후의 크래시를 포함해 106개 도달 상태를 검사했다. 진척 규칙은 안정화 이후 재개·wake·저장에 대한 모델 fairness를 전제로 한다. 실제 저널 발견과 writer 기동은 S4c의 범위다.
 
 | 속성 | 수정 전 | 수정 후 |
 |---|---|---|

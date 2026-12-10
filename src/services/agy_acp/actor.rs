@@ -1,6 +1,3 @@
-//! Per-destination actor: owns one `agy acp` child and its session, fences replies by
-//! incarnation, and enforces the inactivity and cancel deadlines.
-
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
@@ -50,20 +47,10 @@ pub(super) enum Failure {
     Start(String),
     Rpc(RpcError),
     Exited,
-    Inactive,
     Cancelled,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Deadlines {
-    pub inactivity: Duration,
-    pub cancel: Duration,
-}
-
-pub(super) const DEADLINES: Deadlines = Deadlines {
-    inactivity: Duration::from_secs(15 * 60),
-    cancel: Duration::from_secs(15),
-};
+pub(super) const CANCEL_GRACE: Duration = Duration::from_secs(15);
 
 /// Dropping the last handle stops the actor and its child.
 #[derive(Clone)]
@@ -83,11 +70,11 @@ impl Drop for Handle {
     }
 }
 
-pub(super) fn spawn(record_dir: Option<PathBuf>, deadlines: Deadlines) -> Handle {
+pub(super) fn spawn(record_dir: Option<PathBuf>, cancel_grace: Duration) -> Handle {
     let (tx, rx) = channel();
     let mut actor = Actor {
         record: record_dir.map(|dir| dir.join(child::RECORD)),
-        deadlines,
+        cancel_grace,
         tx: tx.clone(),
         incarnation: 0,
         recorded: 0,
@@ -123,13 +110,12 @@ struct Resident {
 struct Open {
     request: TurnRequest,
     prompts: usize,
-    cancelling: Option<Instant>,
-    active_at: Instant,
+    cancel_deadline: Option<Instant>,
 }
 
 struct Actor {
     record: Option<PathBuf>,
-    deadlines: Deadlines,
+    cancel_grace: Duration,
     tx: Sender<Event>,
     incarnation: u64,
     /// The incarnation whose `child.json` this actor wrote; only its exit removes the file.
@@ -144,44 +130,33 @@ struct Actor {
 impl Actor {
     fn run(&mut self, rx: Receiver<Event>) {
         loop {
-            let wait = self.deadline().map_or(Duration::from_secs(3600), |at| {
-                at.saturating_duration_since(Instant::now())
-            });
-            match rx.recv_timeout(wait) {
+            let event = match self.turn.as_ref().and_then(|open| open.cancel_deadline) {
+                Some(deadline) => deadline
+                    .checked_duration_since(Instant::now())
+                    .filter(|remaining| !remaining.is_zero())
+                    .ok_or(RecvTimeoutError::Timeout)
+                    .and_then(|remaining| rx.recv_timeout(remaining)),
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match event {
                 Ok(Event::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(event) => self.handle(event),
-                Err(RecvTimeoutError::Timeout) => self.expire(),
+                Err(RecvTimeoutError::Timeout) => self.lost(),
             }
         }
         self.stop_child();
     }
 
-    fn deadline(&self) -> Option<Instant> {
-        let open = self.turn.as_ref()?;
-        let idle = open.active_at + self.deadlines.inactivity;
-        Some(
-            open.cancelling
-                .map_or(idle, |at| idle.min(at + self.deadlines.cancel)),
-        )
-    }
-
-    fn expire(&mut self) {
-        if self.deadline().is_some_and(|at| at <= Instant::now()) {
-            self.lost(Failure::Inactive);
-        }
-    }
-
-    /// The child is gone or stopped; a turn being cancelled ends as cancelled.
-    fn lost(&mut self, otherwise: Failure) {
+    fn lost(&mut self) {
         self.stop_child();
         let cancelling = self
             .turn
             .as_ref()
-            .is_some_and(|open| open.cancelling.is_some());
+            .is_some_and(|open| open.cancel_deadline.is_some());
         self.finish(Err(if cancelling {
             Failure::Cancelled
         } else {
-            otherwise
+            Failure::Exited
         }));
     }
 
@@ -207,16 +182,11 @@ impl Actor {
             Event::Line {
                 incarnation,
                 inbound,
-            } if incarnation == self.live() => {
-                if let Some(open) = &mut self.turn {
-                    open.active_at = Instant::now();
-                }
-                self.receive(inbound);
-            }
+            } if incarnation == self.live() => self.receive(inbound),
             Event::Eof { incarnation } | Event::Exited { incarnation }
                 if incarnation == self.live() =>
             {
-                self.lost(Failure::Exited);
+                self.lost();
             }
             // Another incarnation's line or exit, or a stale turn's control.
             _ => {}
@@ -243,8 +213,7 @@ impl Actor {
         self.turn = Some(Open {
             request,
             prompts: 0,
-            cancelling: None,
-            active_at: Instant::now(),
+            cancel_deadline: None,
         });
         if self
             .resident
@@ -338,7 +307,10 @@ impl Actor {
             Inbound::Notification { .. } => {}
             Inbound::Request { id, method, params } => {
                 let reply = if method == "session/request_permission" {
-                    let cancelling = self.turn.as_ref().is_none_or(|o| o.cancelling.is_some());
+                    let cancelling = self
+                        .turn
+                        .as_ref()
+                        .is_none_or(|open| open.cancel_deadline.is_some());
                     rpc::response(&id, wire::permission_outcome(&params, cancelling))
                 } else {
                     rpc::error_response(&id, rpc::METHOD_NOT_FOUND, "not supported by AgentDesk")
@@ -485,7 +457,6 @@ impl Actor {
             resident.system_hash = Some(hash(system));
         }
         open.prompts += 1;
-        open.active_at = Instant::now();
         self.request(
             Step::Prompt,
             "session/prompt",
@@ -495,17 +466,14 @@ impl Actor {
 
     fn cancel(&mut self) {
         let Some(open) = &mut self.turn else { return };
-        if open.cancelling.is_some() {
+        if open.cancel_deadline.is_some() {
             return;
         }
-        open.cancelling = Some(Instant::now());
+        open.cancel_deadline = Some(Instant::now() + self.cancel_grace);
         let session = self.resident.as_ref().and_then(|r| r.session.clone());
         match session.filter(|_| open.prompts > 0) {
             Some(session) => {
-                self.write(&rpc::notification(
-                    "session/cancel",
-                    wire::cancel_params(&session),
-                ));
+                self.write(&wire::cancel_notification(&session));
             }
             // Nothing was prompted yet: the input is not written at all.
             None => {

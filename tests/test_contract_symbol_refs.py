@@ -163,7 +163,7 @@ class CfgGateTest(unittest.TestCase):
 
     def test_accepted_block_cfgs(self) -> None:
         # The only two whitelisted gates. `unix` is allowed only because the
-        # required PR compile (the `lint` clippy) is ubuntu-latest.
+        # required PR compile (the `lint` clippy) is ubuntu-24.04.
         for cfg in ("#[cfg(test)]", "#[cfg(all(test, unix))]"):
             self.assertEqual(self._errors(cfg=cfg), [], cfg)
 

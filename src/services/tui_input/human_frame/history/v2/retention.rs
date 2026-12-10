@@ -1,4 +1,5 @@
-//! Retired evidence expires when its unreferenced transcript goes missing or grows stale.
+//! Retired evidence expires when its unreferenced transcript goes missing or grows stale; passive
+//! evidence whose transcript is gone is dropped unless a native settlement still owns it.
 use super::*;
 use crate::services::tui_prompt_dedupe::{binding_events, try_peek_transcript_paths};
 use std::collections::{HashMap, HashSet};
@@ -62,7 +63,41 @@ fn retired(passive: &Passive) -> bool {
         })
 }
 
+fn executed(passive: &Passive) -> bool {
+    passive
+        .registration
+        .as_ref()
+        .and_then(|r| r.native_settlement.as_ref())
+        .and_then(|s| s.outcome.as_ref())
+        .is_some_and(|o| o.disposition == native::Disposition::Executed)
+}
+
 impl Snapshot {
+    pub(super) fn drop_lost(&mut self) {
+        let mut seen = HashMap::new();
+        for path in self.passive.iter().filter_map(transcript) {
+            seen.entry(path).or_insert_with(|| {
+                std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            });
+        }
+        let gone: HashSet<PathBuf> = seen
+            .into_iter()
+            .filter(|(_, gone)| *gone)
+            .map(|(path, _)| path.to_path_buf())
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
+        self.passive.retain(|passive| {
+            let owned = (passive.registration.as_ref())
+                .and_then(|r| r.native_settlement.as_ref())
+                .is_some_and(|s| s.outcome.is_none() || !s.cleanup_complete);
+            owned
+                || executed(passive)
+                || transcript(passive).is_none_or(|path| !gone.contains(path))
+        });
+    }
+
     /// Removes retired passive entries with no reader after the transcript goes missing or
     /// both the entry and the transcript have aged out. Returns the number removed.
     pub(super) fn prune_retired(&mut self, now: SystemTime) -> usize {
@@ -86,9 +121,7 @@ impl Snapshot {
         self.passive.retain_mut(|passive| {
             let path = transcript(passive);
             if !retired(passive) || path.is_some_and(|path| read.contains(path)) {
-                if passive.retired_at.take().is_some() {
-                    passive.encoded = None;
-                }
+                passive.retired_at = None;
                 return true;
             }
             let expired = passive
@@ -103,7 +136,7 @@ impl Snapshot {
                 });
                 let candidate = match stale {
                     Ok(stale) => stale && expired,
-                    Err(std::io::ErrorKind::NotFound) => return false,
+                    Err(std::io::ErrorKind::NotFound) => return executed(passive),
                     Err(_) => return true,
                 };
                 if candidate {
@@ -115,7 +148,6 @@ impl Snapshot {
             }
             if passive.retired_at.is_none() {
                 passive.retired_at = Some(epoch);
-                passive.encoded = None;
             }
             true
         });

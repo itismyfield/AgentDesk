@@ -63,12 +63,18 @@ pub enum FileMatch {
     Other,
 }
 
-pub fn file_match(source: &SourceId, (dev, ino): (u64, u64)) -> FileMatch {
-    match (ino == source.ino, dev == source.dev) {
-        (true, true) => FileMatch::Exact,
-        (true, false) => FileMatch::Renumbered,
-        (false, _) => FileMatch::Other,
+impl FileMatch {
+    pub(crate) fn between(recorded: (u64, u64), live: (u64, u64)) -> Self {
+        match (recorded.1 == live.1, recorded.0 == live.0) {
+            (true, true) => Self::Exact,
+            (true, false) => Self::Renumbered,
+            (false, _) => Self::Other,
+        }
     }
+}
+
+pub fn file_match(source: &SourceId, (dev, ino): (u64, u64)) -> FileMatch {
+    FileMatch::between((source.dev, source.ino), (dev, ino))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
