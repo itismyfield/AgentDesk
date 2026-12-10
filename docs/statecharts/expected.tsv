@@ -1440,12 +1440,17 @@ input-single-path/NativeTerminalAdvanceCapture.cfg	NativeInputTerminal	NoCapture
 input-single-path/NativeTerminalAllowPartial.cfg	NativeInputTerminal	NoPartialTerminalRead,NoTerminalEvidenceFreeDelete	-
 input-single-path/NativeTerminalBareStoredOverride.cfg	NativeInputTerminal	NoForeignBarrierBypass,NoTerminalEvidenceFreeDelete	-
 input-single-path/NativeTerminalBeforeAtomicAnyKey.cfg	NativeInputTerminal	-	SentKeyEventuallyDurable
+input-single-path/NativeTerminalBeforeClassifier.cfg	NativeInputTerminal	-	ClassifierProgress
 input-single-path/NativeTerminalBeforeInterrupt.cfg	NativeInputTerminal	NoForeignTerminalBarrier	ClosedExecutionEventuallySettles
 input-single-path/NativeTerminalBeforeRaw.cfg	NativeInputTerminal	-	ClosedExecutionEventuallySettles
 input-single-path/NativeTerminalFixedAnyKeyBind.cfg	NativeInputTerminal	-	-
 input-single-path/NativeTerminalFixedBootAfter.cfg	NativeInputTerminal	-	-
 input-single-path/NativeTerminalFixedBootBefore.cfg	NativeInputTerminal	-	-
 input-single-path/NativeTerminalFixedCancel.cfg	NativeInputTerminal	-	-
+input-single-path/NativeTerminalFixedClassifier.cfg	NativeInputTerminal	-	-
+input-single-path/NativeTerminalFixedClassifierForeign.cfg	NativeInputTerminal	-	-
+input-single-path/NativeTerminalFixedClassifierMention.cfg	NativeInputTerminal	-	-
+input-single-path/NativeTerminalFixedClassifierPartial.cfg	NativeInputTerminal	-	-
 input-single-path/NativeTerminalFixedClear.cfg	NativeInputTerminal	-	-
 input-single-path/NativeTerminalFixedForeignKey.cfg	NativeInputTerminal	-	-
 input-single-path/NativeTerminalFixedForeignNonce.cfg	NativeInputTerminal	-	-
@@ -2702,6 +2707,8 @@ turn-mailbox/RecoveryKickoffIdentityAfterZero.cfg	RecoveryKickoffIdentity	-	-
 turn-mailbox/RecoveryKickoffIdentityBeforeReal.cfg	RecoveryKickoffIdentity	-	-
 turn-mailbox/RecoveryKickoffIdentityBeforeZero.cfg	RecoveryKickoffIdentity	-	MailboxEventuallyReleased
 turn-mailbox/RecoveryKickoffIdentityWeakZero.cfg	RecoveryKickoffIdentity	NoWrongRelease	-
+turn-mailbox/RegistryPurgeAtomic.cfg	RegistryPurge	-	-
+turn-mailbox/RegistryPurgeBefore.cfg	RegistryPurge	InputNeverRefused,RegistryExposesOnlyLiveActor	PendingEventuallyAccepted
 turn-presence/TurnPresence.cfg	TurnPresence	-	-
 turn-presence/TurnPresenceBindingScopeBefore.cfg	TurnPresenceBindingScope	ProviderDecidesRetirement,NoStoppedBindingInHealth,NoStoppedBindingHeartbeat	-
 turn-presence/TurnPresenceBindingScopeFixed.cfg	TurnPresenceBindingScope	-	-

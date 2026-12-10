@@ -436,8 +436,6 @@ enum_labels!(
         /// The `ChannelMailboxHandle` could not reach the mailbox actor (mpsc
         /// closed or oneshot dropped). Surfaced only at the handle layer.
         ActorUnreachable => "actor_unreachable",
-        /// #3297 r3 — the resolved actor is purge-tombstoned (`closed`). The
-        /// registry's `enqueue_with_closed_retry` re-resolves a fresh actor.
         MailboxClosed => "mailbox_closed",
     }
     pub fn as_str(self) -> &'static str
@@ -1428,11 +1426,9 @@ enum ChannelMailboxMsg {
         age: Duration,
         reply: oneshot::Sender<()>,
     },
-    /// Idle purge checks and tombstones in one actor step, closing the snapshot→unlink race.
-    /// See `registry_purge.rs` for the optional claim guard and unlink protocol.
     CloseIfIdle {
-        expected_claim: Option<ClaimObservation>,
-        reply: oneshot::Sender<Result<(), &'static str>>,
+        purge: Box<registry_purge::IdlePurge>,
+        reply: oneshot::Sender<registry_purge::MailboxPurgeOutcome>,
     },
     /// Busy-turn injection order; see `injected_inputs.rs`.
     Injection(injected_inputs::InjectionMsg),
@@ -2553,7 +2549,7 @@ fn input_mailbox_step(
             let _ = reply.send(());
         }
         msg @ ChannelMailboxMsg::CloseIfIdle { .. } => {
-            registry_purge::answer_close_if_idle(&mut state, msg, own_recovery_done)
+            registry_purge::answer_close_if_idle(&mut state, channel_id, msg)
         }
         ChannelMailboxMsg::Injection(msg) => injected_inputs::step(&mut state, channel_id, msg),
     }
