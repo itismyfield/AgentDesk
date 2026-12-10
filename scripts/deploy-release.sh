@@ -201,6 +201,7 @@ RESOLVED_RELEASE_SIGNING_MODE=""
 DASHBOARD_SOURCE=""
 STAGED_BINARY=""
 SOURCE_RECORD=""
+CENSUS_DOWNLOAD_DIR=""
 POLICIES_STAGED=""
 LAUNCHD_MIGRATED_STAGED=""
 RELEASE_ROOT_SCRIPTS_STAGED=""
@@ -623,7 +624,7 @@ _write_release_source_manifest() {
 
     local manifest_tmp="$ADK_REL/runtime/release-source.json.new"
     local manifest_path="$ADK_REL/runtime/release-source.json"
-    local generated_at repo_head repo_branch repo_upstream repo_upstream_sha repo_dirty latest_migration latest_migration_name latest_migration_sha
+    local generated_at repo_head repo_branch repo_upstream repo_upstream_sha repo_dirty repo_status latest_migration latest_migration_name latest_migration_sha
 
     generated_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
     repo_head="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || true)"
@@ -634,12 +635,9 @@ _write_release_source_manifest() {
         repo_upstream_sha="$(git -C "$REPO" rev-parse "$repo_upstream" 2>/dev/null || true)"
     fi
     repo_dirty="unknown"
-    if git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        if [ -n "$(git -C "$REPO" status --porcelain 2>/dev/null)" ]; then
-            repo_dirty="true"
-        else
-            repo_dirty="false"
-        fi
+    if repo_status="$(git -C "$REPO" status --porcelain --untracked-files=normal 2>/dev/null)"; then
+        repo_dirty="false"
+        [ -z "$repo_status" ] || repo_dirty="true"
     fi
 
     latest_migration="$(_latest_postgres_migration_path)"
@@ -671,9 +669,10 @@ _write_release_source_manifest() {
     AGENTDESK_MANIFEST_O_LEDGER_OPERATOR_RESUME="$(_binary_build_flag "${REL_BINARY:-}" o_ledger_operator_resume)" \
     AGENTDESK_MANIFEST_O_LEDGER_INPUT_NOTICE="$(_binary_build_flag "${REL_BINARY:-}" o_ledger_input_notice)" \
     AGENTDESK_MANIFEST_O_LEDGER_SCHEDULED_INPUT_NOTICE="$(_binary_build_flag "${REL_BINARY:-}" o_ledger_scheduled_input_notice)" \
-    python3 - "$manifest_tmp" <<PY
+    python3 -B - "$manifest_tmp" "$REL_BINARY" "$SCRIPT_DIR" <<'PY'
 import json
 import os
+from pathlib import Path
 import sys
 
 path = sys.argv[1]
@@ -700,6 +699,14 @@ payload = {
     "o_ledger_input_notice": os.environ.get("AGENTDESK_MANIFEST_O_LEDGER_INPUT_NOTICE") == "true",
     "o_ledger_scheduled_input_notice": os.environ.get("AGENTDESK_MANIFEST_O_LEDGER_SCHEDULED_INPUT_NOTICE") == "true",
 }
+if os.environ.get("AGENTDESK_CENSUS_EVIDENCE_DIR"):
+    sys.path.insert(0, sys.argv[3])
+    from package_release import census_bundle
+
+    bundle = census_bundle(Path(payload["repo_path"]), Path(path).parent.parent, payload["repo_head"],
+                           payload["repo_dirty"] != "false", Path(sys.argv[2]), log_unavailable=True)
+    if bundle["available"]:
+        payload["legacy_body_census"] = bundle
 with open(path, "w", encoding="utf-8") as handle:
     json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True)
     handle.write("\n")
@@ -1650,6 +1657,9 @@ _cleanup_on_exit() {
         rm -f "$STAGED_BINARY" "$STAGED_BINARY.source.json" 2>/dev/null || true
     fi
     [ -z "${SOURCE_RECORD:-}" ] || rm -f "$SOURCE_RECORD" 2>/dev/null || true
+    if [ -n "${CENSUS_DOWNLOAD_DIR:-}" ]; then
+        python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)' "$CENSUS_DOWNLOAD_DIR" || true
+    fi
     if [ -n "${POLICIES_STAGED:-}" ] && [ -d "$POLICIES_STAGED" ]; then
         rm -rf "$POLICIES_STAGED" 2>/dev/null || true
     fi
@@ -2859,6 +2869,17 @@ echo "▸ [timing] phase=release-staging seconds=$((SECONDS - STAGING_PHASE_STAR
 ACTIVATION_PHASE_STARTED="$SECONDS"
 _clean_release_build_cache_after_staging
 _prepare_release_runtime_guide || exit 1
+
+# Fetch optional evidence while the previous runtime is still serving.
+if [ -z "${AGENTDESK_CENSUS_EVIDENCE_DIR:-}" ]; then
+    if ! CENSUS_DOWNLOAD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-census.XXXXXX" 2>/dev/null)"; then
+        echo "▸ Census attestation skipped: could not create evidence download directory" >&2
+    elif census_run="$(python3 -B "$SCRIPT_DIR/package_release.py" download-census "$REPO" "$CENSUS_DOWNLOAD_DIR")"; then
+        export AGENTDESK_CENSUS_EVIDENCE_DIR="$CENSUS_DOWNLOAD_DIR"
+        export AGENTDESK_CENSUS_CI_RUN_ID="${census_run% *}"
+        export AGENTDESK_CENSUS_CI_RUN_ATTEMPT="${census_run#* }"
+    fi
+fi
 
 # ── Fail-closed PostgreSQL tunnel migration (#4378) ───────────────────────────
 # Prove the new remote Unix-socket route on an alternate local port, then replace

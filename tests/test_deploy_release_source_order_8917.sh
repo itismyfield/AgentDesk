@@ -25,7 +25,7 @@ extract_function() {
 }
 
 for fn in _rollback_release_binary _manifest_latest_migration_name _migration_floor_may_advance \
-    _rollback_would_brick_on_migration; do
+    _rollback_would_brick_on_migration _write_release_source_manifest; do
     body="$(extract_function "$fn")"
     if [ -z "$body" ]; then
         echo "  ✗ $fn is not defined in $DEPLOY_SH" >&2
@@ -61,6 +61,84 @@ setup_root() {
     printf 'new\n' >"$REL_BINARY"
     printf 'old\n' >"$REL_BINARY_BACKUP"
 }
+
+source_manifest_census() (
+    setup_root "census-$1"
+    REPO="$ADK_REL/repo"
+    SCRIPT_DIR="$REPO_ROOT/scripts"
+    export DEPLOY_BUILD_PROFILE=release CODESIGN_IDENTITY=fixture ALLOW_ADHOC_RELEASE_SIGN=1
+    _latest_postgres_migration_path() { :; }
+    _binary_build_flag() { echo false; }
+    mkdir -p "$REPO/scripts"
+    printf 'lock\n' >"$REPO/Cargo.lock"
+    printf '{}\n' >"$REPO/scripts/tui_o_body_probes.json"
+    git -C "$REPO" init -q
+    git -C "$REPO" add .
+    git -C "$REPO" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm fixture
+    export AGENTDESK_CENSUS_EVIDENCE_DIR="$ADK_REL/evidence"
+    export AGENTDESK_CENSUS_CI_RUN_ID=71 AGENTDESK_CENSUS_CI_RUN_ATTEMPT=1
+    SOURCE_BINARY="$ADK_REL/before-signing"
+    printf 'unsigned\n' >"$SOURCE_BINARY"
+    if [ "$1" = attempt-2 ]; then
+        AGENTDESK_CENSUS_CI_RUN_ATTEMPT=2
+    fi
+    if [ "$1" = dirty ]; then
+        touch "$REPO/untracked"
+    fi
+    python3 - "$REPO" "$(git -C "$REPO" rev-parse HEAD)" "$1" <<'PY' || return 1
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+
+repo, head, case = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+if case != "no-evidence":
+    directory = Path(os.environ["AGENTDESK_CENSUS_EVIDENCE_DIR"])
+    directory.mkdir()
+    build_sha = "0" * 40 if case == "sha-mismatch" else head
+    identity = dict(build_sha=build_sha, dependency_hash=hashlib.sha256((repo / "Cargo.lock").read_bytes()).hexdigest(),
+                    census_hash=hashlib.sha256((repo / "scripts/tui_o_body_probes.json").read_bytes()).hexdigest(),
+                    ci_run_id="71", ci_run_attempt=os.environ["AGENTDESK_CENSUS_CI_RUN_ATTEMPT"],
+                    binary_sha256="test-binary", archive_sha256="archive", plan_digest="plan", required_test_ids=["test"])
+    for kind in ("evidence", "identity"):
+        (directory / f"legacy_body_census-test-{kind}.json").write_text(json.dumps(identity))
+PY
+    _write_release_source_manifest >"$ADK_REL/deploy.log" 2>&1 || return 1
+    python3 - "$LIVE" "$REL_BINARY" "$1" <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+
+manifest, binary, case = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+payload = json.loads(manifest.read_text())
+if case == "matching-evidence":
+    attestation = payload["legacy_body_census"]
+    assert attestation["available"] is True
+    assert attestation["runtime_binary_sha256"] == hashlib.sha256(binary.read_bytes()).hexdigest()
+    assert (attestation["ci_run_id"], attestation["ci_run_attempt"]) == ("71", "1")
+    for kind in ("evidence", "identity"):
+        name = f"legacy_body_census-test-{kind}.json"
+        raw = manifest.with_name(name).read_bytes()
+        assert raw == (Path(os.environ["AGENTDESK_CENSUS_EVIDENCE_DIR"]) / name).read_bytes()
+        assert attestation[f"{kind}_sha256"] == hashlib.sha256(raw).hexdigest()
+else:
+    assert "legacy_body_census" not in payload
+    assert not list(manifest.parent.glob("legacy_body_census-test-*.json"))
+    assert (manifest.parent.parent / "deploy.log").read_text().count("Census attestation skipped") == 1
+PY
+)
+
+echo "== source releases attest matching CI evidence and deploy without unavailable evidence =="
+for census_case in matching-evidence no-evidence attempt-2 dirty sha-mismatch; do
+    if source_manifest_census "$census_case"; then
+        pass "source census: $census_case"
+    else
+        fail "source census: $census_case"
+    fi
+done
 
 echo "== the backup step pairs the live record with .prev =="
 region="$(awk '/^# >>> BEGIN release-source backup$/ {p=1} p {print} /^# <<< END release-source backup$/ {exit}' "$DEPLOY_SH")"

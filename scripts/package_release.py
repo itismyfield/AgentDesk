@@ -15,9 +15,9 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
-import tomllib
 import zipfile
 
 from install_runtime_assets import runtime_assets
@@ -79,9 +79,37 @@ def write_json(path: Path, data: object) -> None:
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
 
 
-def census_bundle(root: Path, staging: Path, head: str, dirty: bool, binary: Path) -> dict:
+def download_census_evidence(root: Path, directory: Path) -> tuple[str, str]:
+    reason = "could not query CI Main for the deploy SHA"
+    try:
+        head = git(root, "rev-parse", "HEAD").strip()
+        run = subprocess.check_output([
+            "gh", "api", "--method", "GET", "repos/{owner}/{repo}/actions/workflows/ci-main.yml/runs",
+            "-f", f"head_sha={head}", "-f", "branch=main", "-f", "status=success", "-f", "per_page=1",
+            "--jq", r'.workflow_runs[0] | select(. != null) | "\(.id) \(.run_attempt)"',
+        ], cwd=root, text=True, stderr=subprocess.DEVNULL, timeout=10).split()
+        if not run:
+            raise ValueError("no successful CI Main run for the deploy SHA")
+        run_id, attempt = run
+        if attempt != "1":
+            raise ValueError("CI Main run attempt is not 1")
+        reason = "could not download the CI Main evidence artifact"
+        subprocess.run(["gh", "run", "download", run_id, "--name", f"legacy-body-census-test-evidence-{attempt}",
+                        "--dir", str(directory)], cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=15, check=True)
+        return run_id, attempt
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError(reason) from None
+
+
+def census_bundle(root: Path, staging: Path, head: str, dirty: bool, binary: Path, *, log_unavailable: bool = False) -> dict:
     # Optional observation must never change whether the native release can be packaged.
     try:
+        if dirty:
+            raise ValueError("source checkout is dirty or its status is unknown")
+        attempt = os.environ["AGENTDESK_CENSUS_CI_RUN_ATTEMPT"]
+        if attempt != "1":
+            raise ValueError("CI Main run attempt is not 1")
         directory = Path(os.environ["AGENTDESK_CENSUS_EVIDENCE_DIR"])
         files = {kind:(directory / f"legacy_body_census-test-{kind}.json").read_bytes()
                  for kind in ("evidence", "identity")}
@@ -89,25 +117,30 @@ def census_bundle(root: Path, staging: Path, head: str, dirty: bool, binary: Pat
         expected = {"build_sha":head, "dependency_hash":sha256(root / "Cargo.lock"),
                     "census_hash":sha256(root / "scripts/tui_o_body_probes.json"),
                     "ci_run_id":os.environ["AGENTDESK_CENSUS_CI_RUN_ID"],
-                    "ci_run_attempt":os.environ["AGENTDESK_CENSUS_CI_RUN_ATTEMPT"]}
-        if (dirty or expected["ci_run_attempt"] != "1" or not expected["ci_run_id"]
+                    "ci_run_attempt":attempt}
+        if (not expected["ci_run_id"]
             or any(proof.get(k) != v or identity.get(k) != v for k, v in expected.items())
             or any(proof.get(k) != identity.get(k) or not identity.get(k)
                    for k in ("binary_sha256", "required_test_ids", "archive_sha256", "plan_digest"))):
-            raise ValueError("census identity mismatch")
+            raise ValueError("CI evidence does not match the deploy SHA or CI run identity")
+        runtime_hash = sha256(binary)
         for kind, raw in files.items():
             path = staging / f"runtime/legacy_body_census-test-{kind}.json"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(raw)
         return {"available":True, **{f"{k}_sha256":hashlib.sha256(v).hexdigest() for k, v in files.items()},
-                "runtime_binary_sha256":sha256(binary), "ci_run_id":expected["ci_run_id"],
+                "runtime_binary_sha256":runtime_hash, "ci_run_id":expected["ci_run_id"],
                 "ci_run_attempt":expected["ci_run_attempt"]}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        if log_unavailable:
+            print(f"▸ Census attestation skipped: {error}", file=sys.stderr)
         return {"available":False}
 
 
 def package(root: Path, binary: Path, target: str, output: Path, dashboard: bool = True,
             profile: str = "release", *, source_record: Path | None = None) -> Path:
+    import tomllib
+
     if profile not in {"release", "release-fast"}:
         raise ValueError("unsupported build profile")
     system, arch = TARGETS[target]
@@ -179,6 +212,13 @@ def package(root: Path, binary: Path, target: str, output: Path, dashboard: bool
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["download-census"]:
+        try:
+            root, directory = sys.argv[2:]
+            print(*download_census_evidence(Path(root), Path(directory)))
+        except ValueError as error:
+            sys.exit(f"▸ Census attestation skipped: {error}")
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--binary", required=True, type=Path)
