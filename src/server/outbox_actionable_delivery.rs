@@ -291,6 +291,10 @@ mod tests {
             super::failure_action(&row, "403 Forbidden"),
             super::super::MessageOutboxFailureAction::Fail { retry_count: 0 }
         ));
+        assert!(matches!(
+            super::failure_action(&row, "422 Unprocessable Entity"),
+            super::super::MessageOutboxFailureAction::Fail { retry_count: 0 }
+        ));
         row.bot = "notify".into();
         assert!(super::delivery_options(&row).is_err());
         row.reason_code = Some("runtime_started".into());

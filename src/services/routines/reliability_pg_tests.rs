@@ -280,6 +280,67 @@ async fn logged_unicode_object_completion_and_next_due_run_persist_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn thread_attention_goes_out_as_the_parent_channel_bot_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc)
+         VALUES ('agy-agent', 'agy agent', 'antigravity', '6552001', '6552002')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let store = store(&pool);
+    let routine = store
+        .attach_routine(new_routine(
+            "agy-cc-routine",
+            Some("agy-agent"),
+            Some("1578350217277870150"),
+        ))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE routines SET provider = 'claude' WHERE id = $1")
+        .bind(&routine.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let claimed = store
+        .claim_due_runs(1)
+        .await
+        .unwrap()
+        .pop()
+        .expect("due run");
+    store
+        .fail_run(&claimed.run_id, "provider down", None, None)
+        .await
+        .unwrap();
+    let outcome = RoutineRunOutcome {
+        run_id: claimed.run_id,
+        routine_id: claimed.routine_id,
+        script_ref: claimed.script_ref,
+        action: "agent".to_string(),
+        status: "failed".to_string(),
+        result_json: None,
+        error: Some("provider down".to_string()),
+        fresh_context_guaranteed: false,
+    };
+    let logger = build_routine_discord_logger(Arc::new(pool.clone()), None);
+    let status = logger.log_run_outcome(&store, &outcome).await;
+    assert_eq!(status.status, "ok", "{:?}", status.warning);
+    let (target, bot): (String, String) = sqlx::query_as(
+        "SELECT target, bot FROM message_outbox WHERE reason_code = 'routine_run_attention'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(target, "channel:1578350217277870150");
+    assert_eq!(bot, "claude");
+
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn consecutive_failure_alert_fires_once_per_streak_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
