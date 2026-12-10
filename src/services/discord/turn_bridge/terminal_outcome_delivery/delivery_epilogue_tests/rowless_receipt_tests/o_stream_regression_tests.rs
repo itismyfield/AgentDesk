@@ -852,19 +852,18 @@ async fn live_pinned_unowned_case() {
     use crate::services::discord::turn_bridge::terminal_outcome_delivery::rowless_receipt_test_support::{
         receipt_parts, run, run_postlude,
     };
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
-        "agentdesk_i7651_live_pinned",
-        "live pinned unowned answer",
-    )
-    .await
-    .expect("PG required, never skip");
-    let pool = db.connect_and_migrate().await;
     let channel = ChannelId::new(DRIVER_CHANNEL_ID);
     for body in [DRIVER_BODY.to_string(), "long answer ".repeat(700)] {
         let mut driver =
             TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 1)
                 .with_body(body.clone());
-        Arc::get_mut(&mut driver.shared).unwrap().pg_pool = Some(pool.clone());
+        let db = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+            "agentdesk_i7651_live_pinned",
+            "live pinned unowned answer",
+        )
+        .await
+        .expect("PG required, never skip");
+        Arc::get_mut(&mut driver.shared).unwrap().pg_pool = Some(db.connect_and_migrate().await);
         *driver.queued_dispatches.lock().unwrap() = Some(0);
         let (ctx, mut state, source) = receipt_parts(&driver, ProviderKind::Codex);
         state.inflight_state.full_response = body.clone();
