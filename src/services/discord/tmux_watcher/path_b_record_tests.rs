@@ -318,7 +318,7 @@ async fn path_b_checks_native_custody_on_the_pin_and_late_rows_separately_pg() {
     db.drop().await;
 }
 
-/// #8705: recovery and watcher share one elapsed-time parser; pin its contract.
+/// Recovery and watcher share one elapsed-time parser; pin its contract.
 #[test]
 fn inflight_duration_ms_contract_8705() {
     let past = (chrono::Local::now() - chrono::Duration::seconds(5))
