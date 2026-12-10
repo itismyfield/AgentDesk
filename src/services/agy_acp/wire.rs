@@ -151,9 +151,9 @@ pub(super) fn parse_update(
                 let settled = executing.remove(call.id);
                 let kind = call.kind.or(settled.then_some("execute"));
                 let native = native_command(&ToolCall { kind, ..call });
-                let output = native
-                    .output
-                    .filter(|output| kind == Some("execute") && !output.is_empty());
+                let output = native.output.filter(|output| {
+                    native.kind.as_deref() == Some("execute") && !output.is_empty()
+                });
                 Update::ToolResult {
                     id,
                     content: match output {
@@ -197,11 +197,12 @@ fn bounded_tail(text: &str) -> String {
     if text.len() <= TOOL_TEXT_BYTES {
         return text.to_owned();
     }
-    let mut start = text.len() - TOOL_TEXT_BYTES;
+    let marker = "…";
+    let mut start = text.len() - (TOOL_TEXT_BYTES - marker.len());
     while !text.is_char_boundary(start) {
         start += 1;
     }
-    format!("…{}", &text[start..])
+    format!("{marker}{}", &text[start..])
 }
 
 /// D1 = A: pick `allow_once`, else `allow_always`; with neither, or while cancelling, cancel.

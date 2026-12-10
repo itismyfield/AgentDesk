@@ -521,7 +521,7 @@ mod tests {
         type Case<'a> = (&'a str, bool, Value, Option<(&'a str, bool)>);
 
         let long = format!("{}END", "가".repeat(700));
-        let tail = format!("…{}END", "가".repeat(665));
+        let tail = format!("…{}END", "가".repeat(664));
         let announce = json!({"sessionUpdate": "tool_call", "toolCallId": "c",
             "kind": "execute", "title": "Run", "rawInput": {"CommandLine": "make"}});
         let settle = |extra: Value| {
@@ -533,7 +533,7 @@ mod tests {
                 .extend(extra.as_object().unwrap().clone());
             update
         };
-        let rows: [Case<'_>; 6] = [
+        let rows: [Case<'_>; 7] = [
             (
                 "camel tail, non-zero exit",
                 true,
@@ -554,6 +554,13 @@ mod tests {
                     json!({"kind": "execute", "rawOutput": {"combinedOutput": "x", "exitCode": 1}}),
                 ),
                 Some(("x", true)),
+            ),
+            (
+                "execute inferred from final command line",
+                false,
+                settle(json!({"rawOutput": {"commandLine": "make",
+                    "combinedOutput": "build failed", "exitCode": 2}})),
+                Some(("build failed", true)),
             ),
             (
                 "no native output falls back to content",
@@ -592,6 +599,9 @@ mod tests {
             let session = if expected.is_some() { "s" } else { "other" };
             let frame = json!({"sessionId": session, "update": update});
             let result = wire::parse_update(&frame, "s", &mut executing);
+            if let Some(wire::Update::ToolResult { content, .. }) = &result {
+                assert!(content.len() <= 2000, "{name}");
+            }
             let want = expected.map(|(content, is_error)| wire::Update::ToolResult {
                 id: Some("c".into()),
                 content: content.into(),
