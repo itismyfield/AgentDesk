@@ -340,9 +340,6 @@ async fn spooled_rows(
 }
 
 fn set_spool_version(fixture: &Fixture, offset: u64, version: u32) {
-    if version == 10 {
-        return;
-    }
     let key = source_key(&fixture.source);
     let spool = fixture
         .root

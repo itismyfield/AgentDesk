@@ -8,7 +8,6 @@ pub(super) fn resolve(config: &DecisionGateConfig, scope: &Scope) -> Result<Dura
     }
     let policy = match scope.feature {
         Feature::Api => &config.features.api,
-        Feature::IssueDuplicate => &config.features.issue_duplicate,
         #[cfg(any(test, feature = "test-support"))]
         Feature::HostAssignment => &config.features.host_assignment,
         #[cfg(any(test, feature = "test-support"))]

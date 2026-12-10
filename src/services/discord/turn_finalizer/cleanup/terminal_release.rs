@@ -170,7 +170,7 @@ mod tests {
             let shared = make_shared_data_for_tests();
             let provider = ProviderKind::Claude;
             let channel = ChannelId::new(987_4207);
-            let (turn_a, turn_b) = (4_207_001, 4_207_002);
+            let (turn_a, turn_b) = (940_000_004_207_001, 940_000_004_207_002);
             let (override_a, override_b) = (ChannelId::new(555_4207), ChannelId::new(556_4207));
             let active = || shared.restart.global_active.load(Ordering::Relaxed);
             // A live turn elsewhere keeps the count above zero, so a double decrement shows.
@@ -184,7 +184,26 @@ mod tests {
             );
             increment_global_active(&shared, "turn_a_start");
             shared.dispatch.role_overrides.insert(channel, override_a);
-            let key_a = TurnKey::new(channel, turn_a, shared.restart.current_generation);
+            let key_a = TurnKey::new(channel, turn_a, shared.restart.current_generation)
+                .with_episode_nonce(token_a.turn_nonce());
+            use crate::services::discord::inflight::InflightTurnState;
+            let mut row = InflightTurnState::new(
+                provider.clone(),
+                channel.get(),
+                None,
+                42,
+                turn_a,
+                0,
+                "first input".into(),
+                None,
+                None,
+                None,
+                None,
+                0,
+            );
+            row.turn_nonce = token_a.turn_nonce().map(str::to_owned);
+            crate::services::discord::inflight::save_inflight_state(&row).unwrap();
+            let snapshot = super::super::SyntheticClaimSnapshot::for_completed_input(&row);
 
             assert!(
                 super::release_restored_watcher_active_turn_before_panel_edit(
@@ -208,17 +227,21 @@ mod tests {
             increment_global_active(&shared, "turn_b_start");
             shared.dispatch.role_overrides.insert(channel, override_b);
 
+            super::super::begin_reaction_cleanup_recording();
             let late = FinalizeContext::watcher_after_pre_panel_release();
-            let _ = shared
-                .turn_finalizer
-                .submit_terminal(
-                    key_a,
-                    provider.clone(),
-                    TerminalEvent::Complete,
-                    late,
-                    shared.clone(),
-                )
-                .await;
+            for _ in 0..2 {
+                let _ = shared
+                    .turn_finalizer
+                    .submit_terminal_with_claim_snapshot(
+                        key_a,
+                        provider.clone(),
+                        TerminalEvent::Complete,
+                        late,
+                        Some(snapshot.clone()),
+                        shared.clone(),
+                    )
+                    .await;
+            }
             assert!(
                 !super::release_restored_watcher_active_turn_before_panel_edit(
                     &shared,
@@ -239,6 +262,14 @@ mod tests {
                 .get(&channel)
                 .map(|entry| *entry.value());
             assert_eq!(kept, Some(override_b));
+            let reactions = super::super::take_reaction_cleanup_records();
+            assert_eq!(
+                reactions
+                    .into_iter()
+                    .map(|record| (record.message_id, record.emoji, record.add))
+                    .collect::<Vec<_>>(),
+                [(turn_a, '⏳', false), (turn_a, '✅', true)],
+            );
         })
         .await;
     }

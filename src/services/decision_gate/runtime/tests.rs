@@ -226,7 +226,7 @@ async fn http_answers_and_failure_classes_are_sanitized_without_retries() {
 async fn feature_deadlines_include_late_body_and_exact_boundary() {
     for (feature, elapsed, timeout) in [
         (Feature::HostAssignment, 2500, true),
-        (Feature::IssueDuplicate, 2500, false),
+        (Feature::Api, 2500, false),
         (Feature::RoutinePrecheck, 2000, true),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -491,14 +491,14 @@ async fn disabled_scopes_and_invalid_requests_never_reach_http() {
         DecisionResult::Off(OffReason::FeatureDisabled)
     );
     let mut unknown = request();
-    unknown.scope.feature = Feature::IssueDuplicate;
+    unknown.scope.feature = Feature::Api;
     unknown.scope.repository = Some("unknown/repo".into());
     assert_eq!(
         gate.decide(&unknown).await.result,
         DecisionResult::Off(OffReason::RepositoryDisabled)
     );
     let mut invalid = request();
-    invalid.scope.feature = Feature::IssueDuplicate;
+    invalid.scope.feature = Feature::Api;
     invalid.input_text.clear();
     assert_eq!(
         gate.decide(&invalid).await.result,

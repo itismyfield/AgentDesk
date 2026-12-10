@@ -272,7 +272,6 @@ impl Fixture {
                         None,
                         0,
                         None,
-                        None,
                     )
                 })
             });
