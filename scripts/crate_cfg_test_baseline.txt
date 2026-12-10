@@ -100,7 +100,6 @@
 ["src/services/claude_tui/hook_relay/response_window.rs", "cfg-test-statement", "# [ cfg ( test ) ] observe ( | seen | seen . published = Some ( Instant : : now ( ) ) ) ;", "site", 1]
 ["src/services/claude_tui/hook_relay/response_window.rs", "cfg-test-statement", "# [ cfg ( test ) ] observe ( | seen | seen . waited = Some ( started + timeout ) ) ;", "site", 1]
 ["src/services/claude_tui/hook_relay/response_window.rs", "cfg-test-statement", "# [ cfg ( test ) ] thread_local ! { pub ( super ) static DEADLINES : std : : cell : : Cell < DeadlineObservation > = Default : : default ( ) ; }", "site", 1]
-["src/services/claude_tui/hook_server.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) fn memento_feedback_pending_for_tests ( & self , session_id : & str ) - > usize", "site", 1]
 ["src/services/claude_tui/hosting/mod.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) use followup_support : : { ClaudeTuiStrandedPromptDraftState , claude_tui_followup_busy_before_submit_from_snapshot , claude_tui_followup_stranded_prompt_draft_state , claude_tui_unknown_transcript_draft_recreate_allowed , claude_tui_warm_followup_submit_plan , }", "site", 1]
 ["src/services/claude_tui/hosting/mod.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) use warm_followup : : { ClaudeTuiDraftRecoveryOutcome , ClaudeTuiRecreateState }", "site", 1]
 ["src/services/claude_tui/source_verify.rs", "cfg-test-item", "# [ cfg ( all ( test , unix ) ) ] pub ( crate ) fn from_payload ( payload : & Value ) - > Option < Self >", "site", 1]

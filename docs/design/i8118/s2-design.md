@@ -30,7 +30,7 @@
 | alias 키로만 남은 행 | 미확인 | T-S2-3c: alias 행 + live tmux → Tmux. alias 행 + tmux 없음 + selector 없음 → Herdr fresh | S2a-2 |
 | probe 실패 | 확인(`host_decision.rs:288` → Unknown) | T-S2-3d: probe 실패 → Hold, 키·create 0 | S2a-2 |
 | 정상 fresh dispatch의 O 소유권·수락·checkpoint 실성립 | 미확인 | T-S2-5에 실제 fresh dispatch 스레드의 `o_writer_ready` 성립을 생산 경계로 확인 | S2c |
-| I11 legacy 이력 재큐의 generation·ticket | 미확인. I11은 원래 message ID로 별도 internal follow-up을 enqueue한다(`turn_bridge/recovery_text.rs:896-932`) | Q12의 owner attempt 증명을 I11에 그대로 쓰지 않는다. T-S2-13에 I11을 따로 넣어 원본 payload ≤ 1 | S2c |
+| I11 legacy 이력 재큐의 generation·ticket | 미확인. I11은 원래 message ID로 별도 internal follow-up을 enqueue한다(`turn_bridge/recovery_text.rs::auto_retry_with_history`) | Q12의 owner attempt 증명을 I11에 그대로 쓰지 않는다. T-S2-13에 I11을 따로 넣어 원본 payload ≤ 1 | S2c |
 | I20 외부 소비 | 이 SHA에서 dormant API(`src/lib.rs:339-348`) | 공통 headless 관계·판정 시험에 포함(w1 U4 유지) | S2c |
 
 ### 리뷰 P2(후속·보강, 계약 반영)
