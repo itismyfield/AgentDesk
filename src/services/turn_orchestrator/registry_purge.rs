@@ -1,60 +1,27 @@
-//! #3293 (c): channel-mailbox registry hygiene.
-//!
-//! Two additions, kept out of the (ratchet-frozen) `turn_orchestrator.rs`
-//! module root:
-//!
-//! * [`ChannelMailboxRegistry::peek`] — a NON-creating lookup. Health/repair
-//!   probes previously used `handle()`, which mints a permanent mailbox actor
-//!   + registry entry for every probed channel id, so a probe against a
-//!   non-existent (bogus) channel polluted the registry forever.
-//! * [`ChannelMailboxRegistry::remove_idle_entry`] — operator-gated in-memory
-//!   unlink of an idle entry across all six maps (instance `handles` /
-//!   `recovery_done` / `turn_finished` + the three process-global mirrors).
-//!   No disk or DB state is touched; the actor task ends naturally once the
-//!   last `ChannelMailboxHandle` sender is dropped.
-//!
-//! #3297 round 2 (codex): the idle check is actor-mediated. The original
-//! `snapshot().await`-then-unlink sequence left a TOCTOU window — a
-//! `TryStartTurn` processed by the SAME actor between the idle snapshot and
-//! the unlink activated a turn, and the unlink then severed that LIVE actor
-//! from the registry/global mirrors. `CloseIfIdle` verifies idleness and sets
-//! the `closed` tombstone in one serialized actor step; because the actor
-//! processes its mailbox FIFO, every racing `TryStartTurn` lands either
-//! BEFORE the verdict (live token ⇒ purge refused) or AFTER it (tombstone ⇒
-//! start refused; the caller re-resolves a fresh actor via the registry).
-//!
-//! #3297 round 3 (codex): the tombstone gate covers EVERY start-like arm, not
-//! just `TryStartTurn` — [`gate_closed_arm`] intercepts `RecoveryKickoff`,
-//! `Enqueue`, and `RestoreActiveTurn` too, so no arm in the verdict→unlink
-//! FIFO window can mint live work (or queue content) on an actor that is
-//! about to be severed from the registry. Refused callers recover through the
-//! `*_with_closed_retry` registry helpers below, which re-resolve a FRESH
-//! actor (the unlink runs right after the verdict) and replay the request.
-//! The gate is exhaustive: a closed actor's channel-keyed state is the successor's, so it refuses
-//! each non-read arm but a receipt-only policy reconcile; commands replay via [`retry_while_closed`].
-
 use std::future::Future;
 use std::sync::Arc;
 
-use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+use dashmap::mapref::entry::Entry;
+use poise::serenity_prelude::ChannelId;
+use tokio::sync::OwnedRwLockWriteGuard;
 
 pub use super::closed_verdict::MailboxRefusal;
 use super::{
     ChannelMailboxHandle, ChannelMailboxMsg, ChannelMailboxRegistry, ChannelMailboxState,
     ClaimObservation, EnqueueInterventionResult, EnqueueRefusalReason, GLOBAL_CHANNEL_MAILBOXES,
-    GLOBAL_RECOVERY_DONE_SIGNALS, GLOBAL_TURN_FINISHED_SIGNALS, Intervention,
-    QueuePersistenceContext, RecoveryKickoffResult, RequeueInterventionResult, TryStartTurnResult,
+    GLOBAL_RECOVERY_DONE_SIGNALS, GLOBAL_TURN_FINISHED_SIGNALS, RecoveryKickoffResult,
+    RequeueInterventionResult, TryStartTurnResult, TurnFinishedSignal,
 };
 #[cfg(any(test, feature = "test-support"))]
-use super::{HydratePendingQueueResult, MailboxUnreachable};
-use crate::services::provider::CancelToken;
+use super::{HydratePendingQueueResult, MailboxUnreachable, QueuePersistenceContext};
 
-/// Actor-side verdict for [`ChannelMailboxMsg::CloseIfIdle`], invoked from the
-/// mailbox actor loop while it exclusively owns `state` — the idle decision
-/// and the tombstone write are therefore one atomic (actor-serialized) step.
-/// Kept here, out of the ratchet-frozen module root, with the rest of the
-/// purge logic. Gate order mirrors the original snapshot recheck.
-pub(super) fn close_if_idle_verdict(state: &mut ChannelMailboxState) -> Result<(), &'static str> {
+fn close_if_idle_verdict(
+    state: &ChannelMailboxState,
+    expected_claim: Option<ClaimObservation>,
+) -> Result<(), &'static str> {
+    if expected_claim.is_some_and(|observed| state.claim_log.observation() != observed) {
+        return Err("claim_changed");
+    }
     if state.cancel_token.is_some() {
         return Err("live_cancel_token");
     }
@@ -74,7 +41,6 @@ pub(super) fn close_if_idle_verdict(state: &mut ChannelMailboxState) -> Result<(
     if super::injected_inputs::holds_order(state) {
         return Err("injection_reserved");
     }
-    state.closed = true;
     Ok(())
 }
 
@@ -106,8 +72,6 @@ pub(super) fn gate_closed_arm(
         M::AgeActiveTurnForTest { .. } | M::AgeInboundWaitsForTest { .. } => return Some(msg),
         #[cfg(any(test, feature = "test-support"))]
         M::AgeValveClearedDispatchForTest { .. } => return Some(msg),
-        // Start-like arms would bind work the unlink orphans; callers replay through
-        // the `*_with_closed_retry` helpers below.
         M::TryStartTurn { reply, .. } => {
             let _ = reply.send(TryStartTurnResult::default());
             "TryStartTurn"
@@ -126,7 +90,6 @@ pub(super) fn gate_closed_arm(
             "Enqueue"
         }
         M::Injection(injection) => injection.refuse("actor_closed".to_string()),
-        // Restitution callers read `MailboxClosed` and replay on the fresh actor.
         M::RequeueFront { reply, .. } => {
             let _ = reply.send(RequeueInterventionResult {
                 enqueued: false,
@@ -183,121 +146,6 @@ pub(super) fn gate_closed_arm(
     None
 }
 
-/// Bounded attempts for the `*_with_closed_retry` helpers. A `MailboxClosed`
-/// refusal means the registry resolved a tombstoned actor inside the tiny
-/// verdict→unlink window of [`ChannelMailboxRegistry::remove_idle_entry`];
-/// the unlink lands without further awaits, so one yield is normally enough
-/// for `handle()` to mint a fresh actor. The bound only matters if a purge
-/// future is dropped mid-removal (tombstoned entry never unlinked).
-const CLOSED_RETRY_ATTEMPTS: usize = 3;
-
-/// A reply that may be a purge-closed actor's refusal.
-pub trait RefusedClosed {
-    fn refused_closed(&self) -> bool;
-}
-
-impl<T> RefusedClosed for Result<T, MailboxRefusal> {
-    fn refused_closed(&self) -> bool {
-        matches!(self, Err(MailboxRefusal::Closed))
-    }
-}
-
-impl RefusedClosed for RequeueInterventionResult {
-    fn refused_closed(&self) -> bool {
-        self.refusal_reason == Some(EnqueueRefusalReason::MailboxClosed)
-    }
-}
-
-/// Replays `op` on a freshly resolved actor while a purge-closed one refuses it, like the
-/// `*_with_closed_retry` helpers. Returns the final reply's handle; `None` when no actor resolves.
-pub async fn retry_while_closed<R: RefusedClosed, Fut: Future<Output = R>>(
-    channel_id: ChannelId,
-    mut resolve: impl FnMut() -> Option<ChannelMailboxHandle>,
-    mut op: impl FnMut(ChannelMailboxHandle) -> Fut,
-) -> Option<(ChannelMailboxHandle, R)> {
-    for attempt in 1..=CLOSED_RETRY_ATTEMPTS {
-        let handle = resolve()?;
-        let reply = op(handle.clone()).await;
-        if !reply.refused_closed() {
-            return Some((handle, reply));
-        }
-        if attempt == CLOSED_RETRY_ATTEMPTS {
-            tracing::error!(
-                channel = channel_id.get(),
-                "request still refused by a purge-tombstoned mailbox after retries"
-            );
-            return Some((handle, reply));
-        }
-        tokio::task::yield_now().await;
-    }
-    unreachable!("loop always returns by the final attempt");
-}
-
-impl ChannelMailboxRegistry {
-    /// #3297 r3 — enqueue that survives a purge-tombstone race: on a
-    /// [`EnqueueRefusalReason::MailboxClosed`] refusal, re-resolve the channel
-    /// through the registry (minting a fresh actor once the purge unlink
-    /// lands) and replay. Any other outcome — success, dedup refusal,
-    /// persistence error, actor-unreachable — is returned unchanged, so
-    /// callers keep their existing semantics.
-    pub async fn enqueue_with_closed_retry(
-        &self,
-        channel_id: ChannelId,
-        intervention: Intervention,
-        persistence: QueuePersistenceContext,
-        observed: Option<ClaimObservation>,
-    ) -> EnqueueInterventionResult {
-        for attempt in 1..=CLOSED_RETRY_ATTEMPTS {
-            let result = self
-                .handle(channel_id)
-                .enqueue_observed(intervention.clone(), persistence.clone(), observed)
-                .await;
-            if result.refusal_reason != Some(EnqueueRefusalReason::MailboxClosed) {
-                return result;
-            }
-            if attempt == CLOSED_RETRY_ATTEMPTS {
-                tracing::error!(
-                    channel = channel_id.get(),
-                    "enqueue still refused by a purge-tombstoned mailbox after retries"
-                );
-                return result;
-            }
-            tokio::task::yield_now().await;
-        }
-        unreachable!("loop always returns by the final attempt");
-    }
-
-    /// #3297 r3 — recovery kickoff with the same tombstone-refusal retry as
-    /// [`Self::enqueue_with_closed_retry`], keyed on
-    /// `RecoveryKickoffResult::refused_closed`.
-    pub async fn recovery_kickoff_with_closed_retry(
-        &self,
-        channel_id: ChannelId,
-        cancel_token: Arc<CancelToken>,
-        request_owner: UserId,
-        user_message_id: Option<MessageId>,
-    ) -> RecoveryKickoffResult {
-        for attempt in 1..=CLOSED_RETRY_ATTEMPTS {
-            let result = self
-                .handle(channel_id)
-                .recovery_kickoff(cancel_token.clone(), request_owner, user_message_id)
-                .await;
-            if !result.refused_closed() {
-                return result;
-            }
-            if attempt == CLOSED_RETRY_ATTEMPTS {
-                tracing::error!(
-                    channel = channel_id.get(),
-                    "recovery kickoff still refused by a purge-tombstoned mailbox after retries"
-                );
-                return result;
-            }
-            tokio::task::yield_now().await;
-        }
-        unreachable!("loop always returns by the final attempt");
-    }
-}
-
 /// #3029(D): outcome of a `PurgeQueue` request.
 #[derive(Debug, Default, Clone, Eq, PartialEq)]
 pub struct PurgeQueueResult {
@@ -331,22 +179,6 @@ impl ChannelMailboxHandle {
             .await
             .map_err(|_| MailboxUnreachable)
     }
-
-    /// Ask the actor to verify it is idle and, if so, tombstone itself
-    /// (`Ok(())` ⇒ purgeable; `Err(reason)` ⇒ live work, purge refused).
-    /// The operator path may purge a dead actor; guarded retirement requires
-    /// an answer proving the expected claim history.
-    async fn close_if_idle(
-        &self,
-        expected_claim: Option<ClaimObservation>,
-    ) -> Result<(), &'static str> {
-        self.request(|reply| ChannelMailboxMsg::CloseIfIdle {
-            expected_claim,
-            reply,
-        })
-        .await
-        .unwrap_or_else(|_| expected_claim.map_or(Ok(()), |_| Err("actor_unreachable")))
-    }
 }
 
 /// Outcome of [`ChannelMailboxRegistry::remove_idle_entry`].
@@ -375,18 +207,6 @@ impl ChannelMailboxRegistry {
             .map(|entry| entry.value().clone())
     }
 
-    /// Remove the channel's registry entry IF (and only if) the mailbox actor
-    /// is verifiably idle at the moment of removal: no cancel token, empty
-    /// intervention queue, no recovery in progress. Callers (the repair API)
-    /// have already passed the CAS `expected_has_cancel_token` +
-    /// `no_live_work_evidence` gate chain.
-    ///
-    /// #3297 round 2 (codex): the final idle recheck is performed by the
-    /// actor itself (`CloseIfIdle`), which tombstones the actor in the same
-    /// serialized step — a `TryStartTurn` racing the unlink can therefore
-    /// never activate the to-be-unlinked actor (see the module docs). Removal
-    /// is an in-memory unlink only — the worst-case race outcome is a
-    /// short-lived second actor for a channel, never data loss.
     pub async fn remove_idle_entry(&self, channel_id: ChannelId) -> MailboxPurgeOutcome {
         let Some(handle) = self.peek(channel_id) else {
             return MailboxPurgeOutcome::NoEntry;
@@ -412,46 +232,75 @@ impl ChannelMailboxRegistry {
             .await
     }
 
+    pub async fn with_current_mailbox<Fut: Future>(
+        &self,
+        channel_id: ChannelId,
+        request: impl FnOnce(ChannelMailboxHandle) -> Fut,
+    ) -> Fut::Output {
+        let fence = self.fence_cell(channel_id);
+        let _admitted = fence.purge.read().await;
+        request(self.handle(channel_id)).await
+    }
+
     async fn remove_idle_handle(
         &self,
         channel_id: ChannelId,
         handle: &ChannelMailboxHandle,
         expected_claim: Option<ClaimObservation>,
     ) -> MailboxPurgeOutcome {
+        let exclusion = self.fence_cell(channel_id).purge.write_owned().await;
         let turn_finished = self
             .turn_finished
             .get(&channel_id)
             .map(|signal| signal.clone());
-        if let Err(refusal) = handle.close_if_idle(expected_claim).await {
-            return MailboxPurgeOutcome::RefusedLiveWork(refusal);
+        let result = handle
+            .request(|reply| ChannelMailboxMsg::CloseIfIdle {
+                purge: Box::new(IdlePurge {
+                    registry: self.clone(),
+                    handle: handle.clone(),
+                    turn_finished: turn_finished.clone(),
+                    expected_claim,
+                    _exclusion: exclusion,
+                }),
+                reply,
+            })
+            .await;
+        match result {
+            Ok(outcome) => outcome,
+            Err(_) if expected_claim.is_none() => {
+                self.unlink_idle_handle(channel_id, handle, turn_finished.as_ref(), None, None)
+            }
+            Err(_) => MailboxPurgeOutcome::RefusedLiveWork("actor_unreachable"),
         }
-        if self
-            .handles
-            .remove_if(&channel_id, |_, current| current.same_actor(handle))
-            .is_none()
-        {
+    }
+
+    fn unlink_idle_handle(
+        &self,
+        channel_id: ChannelId,
+        handle: &ChannelMailboxHandle,
+        turn_finished: Option<&Arc<TurnFinishedSignal>>,
+        state: Option<&mut ChannelMailboxState>,
+        expected_claim: Option<ClaimObservation>,
+    ) -> MailboxPurgeOutcome {
+        let Entry::Occupied(entry) = self.handles.entry(channel_id) else {
+            return MailboxPurgeOutcome::RefusedLiveWork("actor_changed");
+        };
+        if !entry.get().same_actor(handle) {
             return MailboxPurgeOutcome::RefusedLiveWork("actor_changed");
         }
+        if let Some(state) = state.as_deref()
+            && let Err(refusal) = close_if_idle_verdict(state, expected_claim)
+        {
+            return MailboxPurgeOutcome::RefusedLiveWork(refusal);
+        }
         super::claim_observation::note_purge(channel_id);
-        // Unlink the instance maps only when they still hold the exact
-        // entries this purge verified: the handle that was snapshotted and
-        // the signal Arcs the instance owns. The recovery signal belongs to
-        // the verified incarnation (#5951), so only that one is unlinked. The
-        // channel's re-mint fence cell (`remint_fences`) is kept: the next
-        // incarnation inherits it.
         self.recovery_done.remove_if(&channel_id, |_, signal| {
             Arc::ptr_eq(signal, handle.recovery_done())
         });
-        if let Some(signal) = &turn_finished {
+        if let Some(signal) = turn_finished {
             self.turn_finished
                 .remove_if(&channel_id, |_, current| Arc::ptr_eq(current, signal));
         }
-        // #3297 finding 5: the GLOBAL_* maps are process-wide single slots —
-        // another registry instance may have published a DIFFERENT (possibly
-        // busy) actor/signal for this channel after ours. The idle check above
-        // only proved OUR objects idle, so unlink a global mirror entry only
-        // when it still points at the exact object we verified; otherwise
-        // skip it and WARN.
         let global_handle_removed = GLOBAL_CHANNEL_MAILBOXES
             .remove_if(&channel_id, |_, mirrored| mirrored.same_actor(handle))
             .is_some();
@@ -466,8 +315,13 @@ impl ChannelMailboxRegistry {
         });
         if let Some(signal) = turn_finished {
             GLOBAL_TURN_FINISHED_SIGNALS
-                .remove_if(&channel_id, |_, mirrored| Arc::ptr_eq(mirrored, &signal));
+                .remove_if(&channel_id, |_, mirrored| Arc::ptr_eq(mirrored, signal));
         }
+        if let Some(state) = state {
+            state.closed = true;
+            handle.recovery_done().retirement.retire();
+        }
+        entry.remove();
         tracing::warn!(
             channel = channel_id.get(),
             global_handle_removed,
@@ -475,6 +329,14 @@ impl ChannelMailboxRegistry {
         );
         MailboxPurgeOutcome::Removed
     }
+}
+
+pub(super) struct IdlePurge {
+    registry: ChannelMailboxRegistry,
+    handle: ChannelMailboxHandle,
+    turn_finished: Option<Arc<TurnFinishedSignal>>,
+    expected_claim: Option<ClaimObservation>,
+    _exclusion: OwnedRwLockWriteGuard<()>,
 }
 
 #[cfg(test)]

@@ -2693,6 +2693,8 @@ turn-mailbox/RecoveryKickoffIdentityAfterZero.cfg	RecoveryKickoffIdentity	-	-
 turn-mailbox/RecoveryKickoffIdentityBeforeReal.cfg	RecoveryKickoffIdentity	-	-
 turn-mailbox/RecoveryKickoffIdentityBeforeZero.cfg	RecoveryKickoffIdentity	-	MailboxEventuallyReleased
 turn-mailbox/RecoveryKickoffIdentityWeakZero.cfg	RecoveryKickoffIdentity	NoWrongRelease	-
+turn-mailbox/RegistryPurgeAtomic.cfg	RegistryPurge	-	-
+turn-mailbox/RegistryPurgeBefore.cfg	RegistryPurge	InputNeverRefused,RegistryExposesOnlyLiveActor	PendingEventuallyAccepted
 turn-presence/TurnPresence.cfg	TurnPresence	-	-
 turn-presence/TurnPresenceM1.cfg	TurnPresence	NoProgressIdentityUnknown,NoProgressIdentityNotice	EventuallyStableBusy,PublicationContinues
 turn-presence/TurnPresenceM2.cfg	TurnPresence	-	PublicationContinues
