@@ -61,7 +61,7 @@
 
 | 검토 경로 | 판정 및 검사 | 최근 2주 증거 |
 |---|---|---|
-| `docs/statecharts/expected.tsv`, `docs/statecharts/outbox-transaction/expected.tsv` | **유지**. 모델 작성자가 승인한 기대 위반 목록이다. TLC 실행 결과를 다시 써서 맞추면 독립 검증을 잃는다. 루트는 `.gitattributes:12`의 union과 `scripts/ci/list_merge_guard.py:25`를 쓰며 K 및 M `:107–110`이 누락·중복·수기 삭제를 검사한다. outbox 파일은 별도 root의 scoped 기대값이다. | 루트 C=3(E5). D는 TLC 의미 실패와 구분해서 센다. |
+| `docs/statecharts/expected.tsv` (삭제됨), `docs/statecharts/outbox-transaction/expected/OutboxTransaction.tsv` | **유지**. 모델 작성자가 승인한 기대 위반 목록이다. TLC 실행 결과를 다시 써서 맞추면 독립 검증을 잃는다. 루트는 `.gitattributes:12`의 union과 `scripts/ci/list_merge_guard.py:25`를 쓰며 K 및 M `:107–110`이 누락·중복·수기 삭제를 검사한다. outbox 파일은 별도 root의 scoped 기대값이다. | 루트 C=3(E5). D는 TLC 의미 실패와 구분해서 센다. |
 | `docs/statecharts/index.d/` (112), `.tla` (100), `.cfg` (1,554), `.cfg.example` (68), `.view.mjs` (76) | **유지**. 디렉터리 정본 조각과 모델·설정·레이블은 해당 검사의 입력이다. 일부 cfg는 레인에서 materialize됐으나 전체를 재생성하는 정본·명령은 확인되지 않았다. 출력군과 동일한 확장자 규칙으로 제거하면 안 된다. `docs/statecharts/` 전체 2,583파일/23개 area 디렉터리. | 0* / 0*. 명세 위반·TLC 시간초과는 별도 부류다. |
 | `docs/generated/{README,db-file-duplication-audit,pg-audit-checklist,policy-db-inventory}.md` 및 `docs/architecture/layers.md` | **유지**. 수기 정책·감사 시점 스냅샷·승인 기록이다. 현재 `layers.md`에는 생성 마커가 없으며 #8131의 과거 설명을 현재 생성기로 해석하면 안 된다. | `layers.md` C=11(E5). 나머지 0* / 0*. |
 | `route_srp.json`, `service_server_backflow.json`, `clippy_warning_baseline.json`, const-bool/dead-code 승인 목록, PG15 required IDs | **유지**. 비교용 측정치를 참고해 사람이 정한 상한·승인이며 지속 재생성기가 없다. `scripts/audit_maintainability/baselines/README.md`, `docs/ci/rust-quality-gates.md` 및 관련 ratchet을 참조한다. | 0* / 0*. |
