@@ -746,7 +746,6 @@ mod tests {
             "codex-tmux-wrapper",
             "claude-hook-relay",
             "codex-hook-relay",
-            "reset-tmux",
             "ismcptool",
             "addmcptool",
             "status",
