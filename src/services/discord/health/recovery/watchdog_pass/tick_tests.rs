@@ -185,15 +185,15 @@ async fn a_due_retry_skips_a_channel_whose_actor_did_not_answer() {
     assert_eq!(unreachable_warns(&logs, channel), 1, "{logs}");
     assert_eq!(
         watcher_respawn::retry_trace_for_test(&provider, channel),
-        ([0, 0], Some((0, due))),
-        "no read or reclaim, and the entry stays due with its budget"
+        (0, Some((0, due))),
+        "no read, and the entry stays due with its budget"
     );
 
     shared.mailboxes.remove_fixture_for_test(channel);
     run_stall_watchdog_pass(&registry, &provider).await;
     let (counts, _) = watcher_respawn::retry_trace_for_test(&provider, channel);
     watcher_respawn::clear_watcher_absence(&provider, channel);
-    assert_eq!(counts[0], 1, "an answering tick retries the channel");
+    assert_eq!(counts, 1, "an answering tick retries the channel");
 }
 
 /// An actor that answers the enumeration and then blocks costs a due retry one deadline and
@@ -230,7 +230,7 @@ async fn a_due_retry_of_an_actor_blocked_after_the_enumeration_ends_at_its_deadl
     assert_eq!(unreachable_warns(&logs, channel), 1, "{logs}");
     assert_eq!(
         trace,
-        ([1, 0], Some((0, due))),
-        "the read is cut at the deadline before any reclaim or charge"
+        (1, Some((0, due))),
+        "the read is cut at the deadline before any charge"
     );
 }

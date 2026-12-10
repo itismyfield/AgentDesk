@@ -73,7 +73,7 @@ impl Fixture {
         );
         let channel = ChannelId::new(channel);
         clear_watcher_absence(&PROVIDER, channel);
-        RESPAWN_TEST_COUNTS.insert(channel.get(), [0, 0]);
+        RESPAWN_TEST_COUNTS.insert(channel.get(), 0);
         let shared = discord::make_shared_data_for_tests();
         let registry = HealthRegistry::new();
         registry
@@ -149,7 +149,7 @@ impl Fixture {
         );
     }
 
-    fn counts(&self) -> [usize; 2] {
+    fn counts(&self) -> usize {
         *RESPAWN_TEST_COUNTS.get(&self.channel.get()).unwrap()
     }
 
@@ -184,7 +184,7 @@ async fn a_registered_claude_original_keeps_the_watchdog_tick_from_respawning() 
     fx.sweep(t0).await;
     assert_eq!(
         fx.counts(),
-        [0, 0],
+        0,
         "no respawn may run while the original lives"
     );
     assert_eq!(
@@ -206,7 +206,7 @@ async fn a_registered_claude_original_keeps_the_watchdog_tick_from_respawning() 
         .await,
         0
     );
-    assert_eq!(fx.counts(), [0, 0]);
+    assert_eq!(fx.counts(), 0);
     assert_eq!(
         fx.failed_attempts(),
         None,
@@ -265,11 +265,7 @@ async fn a_bridge_panic_keeps_the_original_live_until_its_real_reader_ends() {
 
     assert!(discord::live_bridge::is_live(&PROVIDER, fx.channel.get()));
     fx.sweep(t0).await;
-    assert_eq!(
-        fx.counts(),
-        [0, 0],
-        "the producer still holds the registration"
-    );
+    assert_eq!(fx.counts(), 0, "the producer still holds the registration");
 
     let line = serde_json::json!({
         "type": "assistant",
@@ -288,7 +284,7 @@ async fn a_bridge_panic_keeps_the_original_live_until_its_real_reader_ends() {
     assert!(!discord::live_bridge::is_live(&PROVIDER, fx.channel.get()));
 
     fx.sweep(t0 + 30).await;
-    assert_eq!(fx.counts()[0], 1, "the next tick must drive one respawn");
+    assert_eq!(fx.counts(), 1, "the next tick must drive one respawn");
 }
 
 /// A respawn admitted first keeps a starting original off disk until the respawn ends.
@@ -338,14 +334,14 @@ async fn a_respawn_admitted_first_holds_the_original_start_until_it_ends() {
                 "a changed episode defers the start"
             );
             assert_eq!(durable.user_msg_id, 5_707_200);
-            assert_eq!(fx.counts(), [1, 1]);
+            assert_eq!(fx.counts(), 1);
         } else {
             let registration = registration.unwrap();
             assert!(
                 registration.is_some(),
                 "the start resumes once the respawn ends"
             );
-            assert_eq!(fx.counts(), [1, 0], "the respawn found no row to pin");
+            assert_eq!(fx.counts(), 1);
             assert_eq!(durable.user_msg_id, 5_707_103);
             assert_eq!(
                 durable.effective_relay_owner_kind(),

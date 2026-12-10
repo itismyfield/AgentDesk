@@ -98,7 +98,6 @@ pub(in crate::services::discord) use super::shared_state::health_ports::UnboundR
 pub(in crate::services::discord) mod watcher_respawn;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use watcher_respawn::lock_watcher_absence_for_test;
-pub(in crate::services::discord) use watcher_respawn::reclaim_watcherless_session_bound_relay;
 
 // Keep the reservation type re-exported for the reserve/start API surface.
 #[cfg(all(test, unix))]

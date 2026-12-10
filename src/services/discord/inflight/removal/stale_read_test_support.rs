@@ -144,21 +144,6 @@ pub(super) fn note_guard_read() {
     GUARD_READS.set(GUARD_READS.get() + 1);
 }
 
-/// Barrier between the pinned reclaim's unlocked watcher-absence check and its locked downgrade.
-pub(super) static AFTER_WATCHER_ABSENCE_CHECK: std::sync::Mutex<
-    Option<(u64, Box<dyn FnOnce() + Send>)>,
-> = std::sync::Mutex::new(None);
-
-pub(super) fn after_watcher_absence_check(channel_id: u64) {
-    let mut slot = AFTER_WATCHER_ABSENCE_CHECK.lock().unwrap();
-    if slot.as_ref().is_some_and(|(id, _)| *id == channel_id)
-        && let Some((_, hook)) = slot.take()
-    {
-        drop(slot);
-        hook();
-    }
-}
-
 /// Seeds the sessions row `claude/<token>/mac-mini:<name>` for `channel_id`;
 /// `raw` is its hosted record, `None` for SQL NULL. Returns the row's key.
 pub async fn seed_session_row(

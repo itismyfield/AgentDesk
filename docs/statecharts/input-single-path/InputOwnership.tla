@@ -1310,8 +1310,9 @@ PersonJoins == ~wake => pastes = 1 /\ sentInto = "busy"
    removes itself (cleanup/already_finalized.rs, episode.rs:129-143); deadlineReap and
    deadWatcherReap = the warm placeholder sweep's two rebind-origin reaps of a tokenless
    ExternalAdopted row (placeholder_sweeper.rs:347, :357 -> rebind_reap.rs), whose unlink under the
-   row lock is the closer's last step. An owner downgrade (supervision.rs:167-181,
-   watcher_respawn.rs:860 -> orphan_relay_reclaim.rs) only clears the relay owner and keeps the row.
+   row lock is the closer's last step. An owner downgrade (supervision.rs:180 ->
+   orphan_reclaim.rs:119, synthetic_orphan_reclaim.rs:85) only clears the relay owner and keeps the row;
+   no watcher reattach downgrades (#7651 D6).
    A refused archive keeps the row; a successor row runs its own finalizer.
    The owner refuses a start while a token, a row or a held barrier stands (owner_input.rs:196-197,
    :213-214, :677-681) with no watch; the supervisor wakes only on its idle transition with no token

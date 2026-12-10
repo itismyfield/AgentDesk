@@ -254,43 +254,29 @@ async fn an_owner_downgrade_keeps_its_row_and_gives_no_resume_notice() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
-    for (n, id) in [7_753_510u64, 7_753_520].into_iter().enumerate() {
-        let channel = ChannelId::new(id);
-        let tmux = format!("AgentDesk-claude-c3-downgrade-{id}");
-        let mut row = orphan_row(id, &tmux);
-        row.ensure_finalizer_turn_id();
-        // Written verbatim: a guarded save would refresh `updated_at` and end the orphan's age.
-        let root = crate::services::discord::runtime_store::discord_inflight_root().unwrap();
-        let path = inflight::inflight_state_path(&root, &provider, id);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, serde_json::to_vec_pretty(&row).unwrap()).unwrap();
-        let held = held_front(&shared, channel).await;
-        let completion = support::KickoffCompletion::install(channel);
+    let id = 7_753_520u64;
+    let channel = ChannelId::new(id);
+    let tmux = format!("AgentDesk-claude-c3-downgrade-{id}");
+    let mut row = orphan_row(id, &tmux);
+    row.ensure_finalizer_turn_id();
+    // Written verbatim: a guarded save would refresh `updated_at` and end the orphan's age.
+    let root = crate::services::discord::runtime_store::discord_inflight_root().unwrap();
+    let path = inflight::inflight_state_path(&root, &provider, id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_vec_pretty(&row).unwrap()).unwrap();
+    let held = held_front(&shared, channel).await;
+    let completion = support::KickoffCompletion::install(channel);
 
-        let outcome = if n == 0 {
-            let pin = inflight::InflightEpisodePin::from_state(&row);
-            let reclaim = inflight::reclaim_watcherless_session_bound_relay_owner;
-            reclaim(&shared, &provider, id, &pin)
-        } else {
-            let identity = inflight::InflightTurnIdentity::from_state(&row);
-            let downgrade = inflight::downgrade_orphaned_session_bound_relay_owner_locked;
-            downgrade(&provider, id, &identity, &tmux)
-        };
-        await_within(completion.processed(0, WAIT_CAP), WAIT_CAP).await;
-        assert_eq!(
-            outcome,
-            inflight::OrphanRelayReclaimOutcome::Downgraded,
-            "{id}"
-        );
-        let kept = inflight::load_inflight_state(&provider, id).expect("the row stays");
-        assert_eq!(
-            kept.effective_relay_owner_kind(),
-            RelayOwnerKind::None,
-            "{id}"
-        );
-        assert_eq!(*held.wakes.lock().unwrap(), 0, "{id}: no resume notice");
-        assert_eq!(held.delivered.load(Ordering::SeqCst), 0, "{id}");
-    }
+    let identity = inflight::InflightTurnIdentity::from_state(&row);
+    let outcome = inflight::downgrade_orphaned_session_bound_relay_owner_locked(
+        &provider, id, &identity, &tmux,
+    );
+    await_within(completion.processed(0, WAIT_CAP), WAIT_CAP).await;
+    assert_eq!(outcome, inflight::OrphanRelayReclaimOutcome::Downgraded);
+    let kept = inflight::load_inflight_state(&provider, id).expect("the row stays");
+    assert_eq!(kept.effective_relay_owner_kind(), RelayOwnerKind::None);
+    assert_eq!(*held.wakes.lock().unwrap(), 0, "no resume notice");
+    assert_eq!(held.delivered.load(Ordering::SeqCst), 0);
 }
 
 mod rebind_reap_boot_reconcile_tests {

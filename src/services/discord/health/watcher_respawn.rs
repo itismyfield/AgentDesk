@@ -586,8 +586,8 @@ async fn retry_pending_watcher_respawn_admitted(
     // inflight/tmux liveness. A `None` snapshot does NOT clear the absence — it
     // is "not yet resolvable", and the channel-aware respawn below still runs.
     #[cfg(test)]
-    if let Some(mut counts) = RESPAWN_TEST_COUNTS.get_mut(&channel_id.get()) {
-        counts[0] += 1;
+    if let Some(mut snapshots) = RESPAWN_TEST_COUNTS.get_mut(&channel_id.get()) {
+        *snapshots += 1;
     }
     let snapshot_runtime = runtimes.first().cloned();
     let snapshot = match snapshot_runtime.as_ref() {
@@ -649,9 +649,6 @@ async fn retry_pending_watcher_respawn_admitted(
     let expected_episode = discord::inflight::load_inflight_state(provider, channel_id.get())
         .as_ref()
         .map(discord::inflight::InflightEpisodePin::from_state);
-    if let Some(pin) = expected_episode.as_ref() {
-        reclaim_watcherless_session_bound_relay(registry, provider, channel_id, pin).await;
-    }
     let spawned = respawn_watcher_after_force_clean(
         registry,
         provider,
@@ -680,49 +677,6 @@ async fn retry_pending_watcher_respawn_admitted(
         );
     }
     true
-}
-
-/// No runtime owns a watcher for this pinned episode, so a `SessionBoundRelay` row it left behind
-/// can never be delivered by the sink; hand it back to ownerless recovery.
-pub(in crate::services::discord) async fn reclaim_watcherless_session_bound_relay(
-    registry: &HealthRegistry,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    pin: &discord::inflight::InflightEpisodePin,
-) {
-    #[cfg(test)]
-    discord::inflight::o_seed_observation::record_event(
-        provider,
-        channel_id.get(),
-        "legacy_reclaim_enter",
-    );
-    #[cfg(test)]
-    if let Some(mut counts) = RESPAWN_TEST_COUNTS.get_mut(&channel_id.get()) {
-        counts[1] += 1;
-    }
-    let shared = match registry
-        .shared_for_provider_on_channel(provider, channel_id)
-        .await
-    {
-        Some(shared) => shared,
-        None => match registry.shared_for_provider(provider).await {
-            Some(shared) => shared,
-            None => return,
-        },
-    };
-    let outcome = discord::inflight::reclaim_watcherless_session_bound_relay_owner(
-        &shared,
-        provider,
-        channel_id.get(),
-        pin,
-    );
-    if outcome == discord::inflight::OrphanRelayReclaimOutcome::Downgraded {
-        tracing::warn!(
-            channel_id = channel_id.get(),
-            provider = provider.as_str(),
-            "watcherless SessionBoundRelay row downgraded to ownerless recovery (#6210)"
-        );
-    }
 }
 
 /// Backoff and give-up gate for the retry queue. Due when the channel is still
@@ -1959,7 +1913,7 @@ mod tests {
 }
 
 #[cfg(test)]
-static RESPAWN_TEST_COUNTS: LazyLock<dashmap::DashMap<u64, [usize; 2]>> =
+static RESPAWN_TEST_COUNTS: LazyLock<dashmap::DashMap<u64, usize>> =
     LazyLock::new(dashmap::DashMap::new);
 
 /// Retries `channel` on a tick of its own, for tests outside the watchdog pass.
@@ -1986,15 +1940,15 @@ pub(in crate::services::discord::health) fn seed_due_absence_for_test(
         WatcherAbsenceKey::new(provider, channel),
         WatcherAbsenceState::newly_absent(now_unix_secs),
     );
-    RESPAWN_TEST_COUNTS.insert(channel.get(), [0, 0]);
+    RESPAWN_TEST_COUNTS.insert(channel.get(), 0);
 }
 
-/// The retry's snapshot reads and reclaims for `channel`, then its absence's attempts and due time.
+/// The retry's snapshot reads for `channel`, then its absence's attempts and due time.
 #[cfg(all(test, unix))]
 pub(in crate::services::discord::health) fn retry_trace_for_test(
     provider: &ProviderKind,
     channel: ChannelId,
-) -> ([usize; 2], Option<(u32, i64)>) {
+) -> (usize, Option<(u32, i64)>) {
     let counts = *RESPAWN_TEST_COUNTS.get(&channel.get()).unwrap();
     let absence = WATCHER_ABSENCE
         .get(&WatcherAbsenceKey::new(provider, channel))
@@ -2008,17 +1962,17 @@ pub(in crate::services::discord) fn seed_live_bridge_respawn_test(channel: Chann
         WatcherAbsenceKey::new(&ProviderKind::Codex, channel),
         WatcherAbsenceState::newly_absent(0),
     );
-    RESPAWN_TEST_COUNTS.insert(channel.get(), [0, 0]);
+    RESPAWN_TEST_COUNTS.insert(channel.get(), 0);
 }
 
 #[cfg(test)]
 pub(in crate::services::discord) fn live_bridge_respawn_test_counts(
     channel: ChannelId,
-) -> [usize; 3] {
-    let counts = *RESPAWN_TEST_COUNTS.get(&channel.get()).unwrap();
+) -> [usize; 2] {
+    let snapshots = *RESPAWN_TEST_COUNTS.get(&channel.get()).unwrap();
     let attempts = WATCHER_ABSENCE
         .get(&WatcherAbsenceKey::new(&ProviderKind::Codex, channel))
         .map(|state| state.failed_attempts as usize)
         .unwrap_or(0);
-    [counts[0], counts[1], attempts]
+    [snapshots, attempts]
 }
