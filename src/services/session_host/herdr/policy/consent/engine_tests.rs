@@ -358,11 +358,19 @@ async fn engine_full_checker_apply_receipt_then_release_and_recovery_are_idempot
             .unwrap()
             .contains("false")
     );
+    let edits = rig.cards.replacements.len();
     for _ in 0..2 {
         rig.handle(Event::Recover(bound.key.clone()), None)
             .await
             .unwrap();
     }
+    assert_eq!(
+        rig.cards.replacements.len(),
+        edits,
+        "engine_recovery_replay_card_edit_zero_contract"
+    );
+    assert_eq!(rig.custody.released.len(), 1);
+    assert_eq!(rig.custody.woken.len(), 1);
     rig.handle(Rig::decide(&applied.consent, true), None)
         .await
         .unwrap();
