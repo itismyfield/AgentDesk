@@ -145,4 +145,22 @@ mod tests {
         handle.await.unwrap();
         assert_eq!(state_of("resident-test-returns"), Some(LoopState::Returned));
     }
+
+    #[test]
+    fn panic_summaries_use_the_shared_observed_task_helper() {
+        use crate::utils::observed_task::panic_payload_summary;
+        let borrowed: Box<dyn std::any::Any + Send> = Box::new("borrowed");
+        let owned: Box<dyn std::any::Any + Send> = Box::new(String::from("owned"));
+        let other: Box<dyn std::any::Any + Send> = Box::new(7_u8);
+        assert_eq!(panic_payload_summary(borrowed.as_ref()), "borrowed");
+        assert_eq!(panic_payload_summary(owned.as_ref()), "owned");
+        assert_eq!(
+            panic_payload_summary(other.as_ref()),
+            "non-string panic payload"
+        );
+        let source = include_str!("resident_loops.rs");
+        assert!(!source.contains(concat!("fn panic", "_message(")));
+        assert!(!source.contains(concat!("panic", "_message(payload")));
+        assert!(!source.contains(concat!("panic", "_message(info")));
+    }
 }
