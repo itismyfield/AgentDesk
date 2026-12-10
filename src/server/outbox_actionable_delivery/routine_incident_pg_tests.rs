@@ -417,18 +417,27 @@ async fn a_redriven_incident_keeps_its_fence_and_its_key_reserves_the_same_row_p
         (state(&pool, row).await, retries),
         (("pending".into(), None, None), 1)
     );
-    sqlx::query(
-        "UPDATE message_outbox SET retry_count = 1000, next_attempt_at = NULL WHERE id = $1",
-    )
-    .bind(row)
-    .execute(&pool)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE message_outbox SET next_attempt_at = NULL WHERE id = $1")
+        .bind(row)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // A permission refusal fails on its first attempt and reaches the operator as a terminal failure.
+    let _events = crate::services::observability::async_test_runtime_lock();
     assert_eq!(
         drain(&pool, "403 Forbidden", "not in role map", false).await,
         posting()
     );
     assert_eq!(state(&pool, row).await, ("failed".into(), None, None));
+    assert!(
+        crate::services::observability::events::recent(usize::MAX)
+            .iter()
+            .any(
+                |event| event.payload["quality_event_type"] == "outbox_delivery_failed"
+                    && event.payload["payload"]["reason"] == "403 Forbidden: not in role map"
+                    && event.payload["payload"]["outbox_id"].as_i64() == Some(row)
+            )
+    );
     assert_eq!(
         projection(&store, &routine, &first).await.as_deref(),
         Some("delivery_failed")

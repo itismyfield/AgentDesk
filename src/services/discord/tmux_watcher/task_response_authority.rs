@@ -28,6 +28,7 @@ pub enum PrepareWatcherTaskResponseError {
 }
 
 pub(super) struct WatcherTaskResponseLocals<'a> {
+    pub(super) inflight: Option<&'a InflightTurnState>,
     pub(super) census_source: BodySource,
     pub(super) placeholder_msg_id: &'a mut Option<MessageId>,
     pub(super) placeholder_from_restored_inflight: &'a mut bool,
@@ -85,7 +86,8 @@ async fn prepare_watcher_task_response(
     turn_started_at: Option<&str>,
     turn_start_offset: Option<u64>,
     turn_end_offset: u64,
-) -> Result<PreparedWatcherTaskResponse, PrepareWatcherTaskResponseError> {
+    allow_legacy_body: bool,
+) -> Result<Option<PreparedWatcherTaskResponse>, PrepareWatcherTaskResponseError> {
     let mut event = context.map_or_else(
         || {
             task_delivery::TaskCardEvent::from_recovered_terminal(
@@ -98,16 +100,27 @@ async fn prepare_watcher_task_response(
         },
         |context| context.to_event(channel_id.get(), provider.as_str(), tmux_session_name),
     );
-    if let Some(existing) = task_delivery::claim_existing_task_response_delivery(
-        shared.pg_pool.as_ref(),
-        channel_id.get(),
-        provider.as_str(),
-        tmux_session_name,
-        response_turn_key,
-        task_delivery::ResponseDeliveryOwner::Watcher,
-    )
-    .await
-    .map_err(|error| {
+    let existing = if allow_legacy_body {
+        task_delivery::claim_existing_task_response_delivery(
+            shared.pg_pool.as_ref(),
+            channel_id.get(),
+            provider.as_str(),
+            tmux_session_name,
+            response_turn_key,
+            task_delivery::ResponseDeliveryOwner::Watcher,
+        )
+        .await
+    } else {
+        task_delivery::settle_existing_task_response_delivery(
+            shared.pg_pool.as_ref(),
+            channel_id.get(),
+            provider.as_str(),
+            tmux_session_name,
+            response_turn_key,
+        )
+        .await
+    };
+    if let Some(existing) = existing.map_err(|error| {
         PrepareWatcherTaskResponseError::Transient(format!("resume watcher task response: {error}"))
     })? {
         event = event.with_persisted_event_key(existing.event_key);
@@ -126,12 +139,18 @@ async fn prepare_watcher_task_response(
                 "persisted task response card message id is zero".to_string(),
             ));
         };
-        return Ok(PreparedWatcherTaskResponse {
+        return Ok(Some(PreparedWatcherTaskResponse {
             claim: existing.outcome,
             card_message_id,
             event,
             clients,
-        });
+        }));
+    }
+    if !allow_legacy_body {
+        if context.is_some() {
+            ensure_watcher_task_card(http, shared, provider, channel_id, &event).await?;
+        }
+        return Ok(None);
     }
     if context.is_none() {
         return Err(PrepareWatcherTaskResponseError::Transient(
@@ -159,12 +178,12 @@ async fn prepare_watcher_task_response(
     .map_err(|error| {
         PrepareWatcherTaskResponseError::Transient(format!("claim watcher task response: {error}"))
     })?;
-    Ok(PreparedWatcherTaskResponse {
+    Ok(Some(PreparedWatcherTaskResponse {
         claim,
         card_message_id: MessageId::new(card.message_id),
         event,
         clients,
-    })
+    }))
 }
 
 /// Promotes the turn's task card and claims its terminal slot; no response claim is made.
@@ -297,6 +316,7 @@ pub(super) async fn apply_watcher_task_response(
     locals: WatcherTaskResponseLocals<'_>,
 ) -> WatcherTaskResponseOutcome {
     let WatcherTaskResponseLocals {
+        inflight,
         census_source,
         placeholder_msg_id,
         placeholder_from_restored_inflight,
@@ -308,7 +328,8 @@ pub(super) async fn apply_watcher_task_response(
     } = locals;
     let mut relay_ok = true;
     let mut direct_send_delivered = false;
-    let mut external_input_lease_consumed_by_relay = false;
+    // Only the saved execution kind can retire the watcher POST. O delivers from its transcript.
+    let allow_legacy_body = !inflight.is_some_and(InflightTurnState::has_confirmed_tui_runtime);
     match BodySource::inherited()
         .observe(
             BodySite::WatcherTaskResponse,
@@ -325,6 +346,7 @@ pub(super) async fn apply_watcher_task_response(
                 turn_started_at,
                 turn_start_offset,
                 turn_end_offset,
+                allow_legacy_body,
             )),
         )
         .await
@@ -351,7 +373,8 @@ pub(super) async fn apply_watcher_task_response(
             relay_ok = false;
             *retry_terminal_delivery_from_offset = false;
         }
-        Ok(mut prepared) => {
+        Ok(None) => relay_ok = false,
+        Ok(Some(mut prepared)) => {
             use task_delivery::ResponseDeliveryClaimOutcome;
             match prepared.claim {
                 ResponseDeliveryClaimOutcome::Wait => {
@@ -362,28 +385,25 @@ pub(super) async fn apply_watcher_task_response(
                         "watcher task response waits for the live sink claim"
                     );
                     relay_ok = false;
-                    *retry_terminal_delivery_from_offset = true;
+                    *retry_terminal_delivery_from_offset = allow_legacy_body;
                 }
-                ResponseDeliveryClaimOutcome::Delivered { .. } => {
+                ResponseDeliveryClaimOutcome::Delivered { .. }
+                | ResponseDeliveryClaimOutcome::SentUncommitted { .. } => {
+                    if let ResponseDeliveryClaimOutcome::SentUncommitted { card_message_id } =
+                        prepared.claim
+                    {
+                        tracing::error!(
+                            provider = provider.as_str(),
+                            channel_id = channel_id.get(),
+                            tmux_session = tmux_session_name,
+                            task_card_message_id = card_message_id,
+                            "watcher found a sent-but-uncommitted response and refused a duplicate POST"
+                        );
+                    }
                     direct_send_delivered = true;
-                    *tui_direct_anchor_terminal_body_visible = true;
-                    *tui_direct_anchor_or_lease_present_for_lifecycle = true;
-                    external_input_lease_consumed_by_relay = external_input_lease_before_relay;
                 }
-                ResponseDeliveryClaimOutcome::SentUncommitted { card_message_id } => {
-                    tracing::error!(
-                        provider = provider.as_str(),
-                        channel_id = channel_id.get(),
-                        tmux_session = tmux_session_name,
-                        task_card_message_id = card_message_id,
-                        "watcher found a sent-but-uncommitted response and refused a duplicate POST"
-                    );
-                    direct_send_delivered = true;
-                    *tui_direct_anchor_terminal_body_visible = true;
-                    *tui_direct_anchor_or_lease_present_for_lifecycle = true;
-                    external_input_lease_consumed_by_relay = external_input_lease_before_relay;
-                }
-                ResponseDeliveryClaimOutcome::Owned(mut claim) => {
+                ResponseDeliveryClaimOutcome::Owned(_) if !allow_legacy_body => relay_ok = false,
+                ResponseDeliveryClaimOutcome::Owned(claim) => {
                     let renewed = task_delivery::renew_task_response_delivery(
                         shared.pg_pool.as_ref(),
                         &claim,
@@ -426,7 +446,7 @@ pub(super) async fn apply_watcher_task_response(
                                         &card_transport,
                                         &claimed,
                                         &prepared.event,
-                                        claim.clone(),
+                                        claim,
                                         relay_text,
                                     ),
                                 ),
@@ -440,16 +460,9 @@ pub(super) async fn apply_watcher_task_response(
                                 ))
                             }
                         };
-                        let send_result = match send_result {
-                            Ok((messages, rebound)) => {
-                                claim = rebound;
-                                prepared.card_message_id = MessageId::new(claim.card_message_id());
-                                Ok(messages)
-                            }
-                            Err(error) => Err(error),
-                        };
                         match send_result {
-                            Ok(_) => {
+                            Ok((_, claim)) => {
+                                prepared.card_message_id = MessageId::new(claim.card_message_id());
                                 let sent_state = claimed
                                     .settling(task_delivery::record_task_response_sent_bounded(
                                         shared.pg_pool.as_ref(),
@@ -461,10 +474,6 @@ pub(super) async fn apply_watcher_task_response(
                                     Ok(()) => {
                                         *task_response_claim = Some(claim);
                                         direct_send_delivered = true;
-                                        *tui_direct_anchor_terminal_body_visible = true;
-                                        *tui_direct_anchor_or_lease_present_for_lifecycle = true;
-                                        external_input_lease_consumed_by_relay =
-                                            external_input_lease_before_relay;
                                     }
                                     Err(error) => {
                                         tracing::error!(
@@ -507,6 +516,10 @@ pub(super) async fn apply_watcher_task_response(
                     }
                 }
             }
+            if direct_send_delivered {
+                *tui_direct_anchor_terminal_body_visible = true;
+                *tui_direct_anchor_or_lease_present_for_lifecycle = true;
+            }
             if direct_send_delivered && let Some(stale_placeholder) = *placeholder_msg_id {
                 if stale_placeholder == prepared.card_message_id {
                     *placeholder_msg_id = None;
@@ -548,7 +561,8 @@ pub(super) async fn apply_watcher_task_response(
     WatcherTaskResponseOutcome {
         relay_ok,
         direct_send_delivered,
-        external_input_lease_consumed_by_relay,
+        external_input_lease_consumed_by_relay: direct_send_delivered
+            && external_input_lease_before_relay,
     }
 }
 

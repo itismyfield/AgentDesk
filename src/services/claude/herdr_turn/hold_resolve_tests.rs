@@ -1,61 +1,48 @@
 use super::*;
-use crate::services::claude::herdr_turn::hold_record::{read, write};
-use crate::services::claude::herdr_turn::{InputRun, hold_path};
+use crate::services::claude::herdr_turn::hold_record::{CleanupPhase, UnsentProof, read, write};
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 
 const FRAME: &str = "[User: a] hold me";
-
-fn pane(status: &str, input: &str, footer: &str) -> String {
-    let border = "─".repeat(52);
-    format!(
-        "✻ Baked\n{status}\n{border}\n❯ {input}\n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle){footer}"
-    )
-}
-fn shown(input: &str) -> String {
-    pane("", input, "")
-}
 
 #[derive(Default)]
 struct Fake {
     unconfirmed: bool,
-    screen: RefCell<Option<String>>,
-    keys: Cell<usize>,
     notices: RefCell<Vec<String>>,
-    failing_notices: Cell<u32>,
-    /// The screen an enqueue that succeeds leaves behind, as if it recovered meanwhile.
-    after_notice: RefCell<Option<String>>,
+    fail: Cell<bool>,
+    /// Captures in order; an exhausted script reads nothing.
+    screens: RefCell<VecDeque<Option<String>>>,
+    cleared: RefCell<Vec<usize>>,
+    /// Batch results in order; an exhausted script applies every batch.
+    keys: RefCell<VecDeque<Keys>>,
+    crash_before_keys: bool,
+    crash_after_keys: bool,
 }
-impl Fake {
-    fn on(screen: &str) -> Self {
-        let fake = Fake::default();
-        fake.set(screen);
-        fake
-    }
-    fn set(&self, screen: &str) {
-        *self.screen.borrow_mut() = Some(screen.to_owned());
-    }
-}
+
 impl Ports for Fake {
     fn confirmed(&self) -> bool {
         !self.unconfirmed
     }
+
     fn capture(&self) -> Option<String> {
-        self.screen.borrow().clone()
+        assert!(
+            !self.crash_after_keys || self.cleared.borrow().is_empty(),
+            "interrupted after applying keys"
+        );
+        self.screens.borrow_mut().pop_front().flatten()
     }
-    fn clear(&self, count: usize) -> bool {
-        self.keys.set(self.keys.get() + count);
-        self.set(&shown(""));
-        true
+
+    fn clear(&self, count: usize) -> Keys {
+        assert!(!self.crash_before_keys, "interrupted before sending keys");
+        self.cleared.borrow_mut().push(count);
+        self.keys.borrow_mut().pop_front().unwrap_or(Keys::Applied)
     }
+
     fn notice(&self, hold: &str) -> Result<i64, String> {
-        if self.failing_notices.get() > 0 {
-            self.failing_notices.set(self.failing_notices.get() - 1);
+        if self.fail.get() {
             return Err("outbox down".into());
         }
-        self.notices.borrow_mut().push(hold.to_owned());
-        if let Some(screen) = self.after_notice.borrow_mut().take() {
-            self.set(&screen);
-        }
+        self.notices.borrow_mut().push(hold.into());
         Ok(1)
     }
 }
@@ -89,6 +76,7 @@ fn hold(nonce: &str, outcome: SendOutcome, transcript: &std::path::Path) -> Hold
         unclear_passes: 0,
         notice_intent_at: None,
         notice_enqueued_at: None,
+        residue: Vec::new(),
     }
 }
 
@@ -96,402 +84,127 @@ fn user_record(text: &str) -> String {
     serde_json::json!({"type":"user","message":{"role":"user","content":text}}).to_string() + "\n"
 }
 
-fn backdate_clear_receipt(record: &HoldRecord) {
-    let at = Instant::now() - RECEIPT - Duration::from_secs(1);
-    memory().clear_seen.insert(record.hold_id.clone(), at);
-}
-
-/// Each rule over one hold: what the pass decides, which keys and notice rows it makes.
 #[test]
-fn hold_resolve_rules_delete_only_the_exact_frame_and_deliver_only_on_its_digest() {
+fn claude_hold_settles_only_on_current_transcript_receipt() {
     use crate::services::claude_tui::source_verify::boot_time_for_tests;
-    use Disposition::*;
     use std::os::unix::fs::MetadataExt;
-
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let boot = chrono::Utc::now() - chrono::Duration::minutes(30);
     let _boot = boot_time_for_tests(Some(boot));
-    let fresh = |mut record: HoldRecord| {
-        record.recorded_at = chrono::Utc::now().to_rfc3339();
-        record.outcome_at = record.outcome_at.map(|_| record.recorded_at.clone());
-        record
-    };
-    let unseen = |mut record: HoldRecord| {
-        record.screen_exact = false;
-        record
-    };
-    let other = |mut record: HoldRecord| {
-        record.logical_key = "other-session".into();
-        record
-    };
-    let renumbered = |mut record: HoldRecord| {
-        let meta = std::fs::metadata(&record.transcript).unwrap();
-        record.file = Some((meta.dev() ^ 1, meta.ino()));
-        record
-    };
-    let same_boot = |record| HoldRecord {
-        recorded_at: (boot + chrono::Duration::seconds(1)).to_rfc3339(),
-        ..renumbered(record)
-    };
-    let other_inode = |record| {
-        let mut record = renumbered(record);
-        let (dev, ino) = record.file.unwrap();
-        record.file = Some((dev, ino ^ 1));
-        record
-    };
-    let same = |record: HoldRecord| record;
-    type Case<'a> = (
-        &'a str,
-        SendOutcome,
-        &'a dyn Fn(HoldRecord) -> HoldRecord,
-        String,
-        &'a str,
-    );
-    let cases: [(Case, Verdict, usize, usize); 17] = [
-        // A4: a person's suffix, a whitespace edit, or an unprovable frame is never cleared.
-        (
-            (
-                "suffix",
-                SendOutcome::EnterRefused,
-                &same,
-                shown(&format!("{FRAME} and more")),
-                "",
-            ),
-            Verdict::Kept,
-            0,
-            0,
-        ),
-        (
-            (
-                "spaces",
-                SendOutcome::EnterRefused,
-                &same,
-                shown("[User: a]  hold me"),
-                "",
-            ),
-            Verdict::Kept,
-            0,
-            0,
-        ),
-        (
-            (
-                "unexact",
-                SendOutcome::EnterRefused,
-                &unseen,
-                shown(FRAME),
-                "",
-            ),
-            Verdict::Kept,
-            0,
-            0,
-        ),
-        // A3: no empty read decides before the paste settles or, if Enter may have gone, the receipt.
-        (
-            ("settle", SendOutcome::EnterRefused, &fresh, shown(""), ""),
-            Verdict::Kept,
-            0,
-            0,
-        ),
-        (
-            (
-                "receipt",
-                SendOutcome::EnterSendFailed,
-                &fresh,
-                shown(""),
-                "",
-            ),
-            Verdict::Kept,
-            0,
-            0,
-        ),
-        // A9: in flight over an empty composer releases unconfirmed after its one notice row.
-        (
-            ("inflight", SendOutcome::InFlight, &same, shown(""), ""),
-            Verdict::Clear(Some(Unconfirmed)),
-            0,
-            1,
-        ),
-        (
-            ("refused", SendOutcome::EnterRefused, &same, shown(""), ""),
-            Verdict::Clear(Some(Undelivered)),
-            0,
-            0,
-        ),
-        // A5, A9: only the frame's digest after the hold's offset is delivery.
-        (
-            ("digest", SendOutcome::InFlight, &same, shown(""), FRAME),
-            Verdict::Clear(Some(Delivered)),
-            0,
-            0,
-        ),
-        (
-            // Enter reached the transcript before the sender could record its outcome.
-            (
-                "reboot",
-                SendOutcome::InFlight,
-                &renumbered,
-                shown(""),
-                FRAME,
-            ),
-            Verdict::Clear(Some(Delivered)),
-            0,
-            0,
-        ),
-        (
-            (
-                "same-boot",
-                SendOutcome::InFlight,
-                &same_boot,
-                shown(""),
-                FRAME,
-            ),
-            Verdict::Clear(Some(Unconfirmed)),
-            0,
-            1,
-        ),
-        (
-            (
-                "other-inode",
-                SendOutcome::InFlight,
-                &other_inode,
-                shown(""),
-                FRAME,
-            ),
-            Verdict::Clear(Some(Unconfirmed)),
-            0,
-            1,
-        ),
-        (
-            (
-                "other-frame",
-                SendOutcome::InFlight,
-                &renumbered,
-                shown(""),
-                "A different frame",
-            ),
-            Verdict::Clear(Some(Unconfirmed)),
-            0,
-            1,
-        ),
-        (
-            (
-                "other",
-                SendOutcome::InFlight,
-                &same,
-                shown(FRAME),
-                "[User: b] other",
-            ),
-            Verdict::Kept,
-            FRAME.chars().count(),
-            0,
-        ),
-        // A10 and rule 1: another session's hold, an unconfirmed execution or a running turn.
-        (
-            ("session", SendOutcome::EnterRefused, &other, shown(""), ""),
-            Verdict::Kept,
-            0,
-            0,
-        ),
-        (
-            (
-                "busy",
-                SendOutcome::EnterRefused,
-                &same,
-                pane("", "", " · esc to interrupt"),
-                "",
-            ),
-            Verdict::Kept,
-            0,
-            0,
-        ),
-        // A5: a stash is unreadable, never read as our text or an empty composer.
-        (
-            (
-                "stash",
-                SendOutcome::EnterRefused,
-                &same,
-                pane("› stashed", "", ""),
-                "",
-            ),
-            Verdict::Kept,
-            0,
-            0,
-        ),
-        (
-            ("clear", SendOutcome::EnterRefused, &same, shown(FRAME), ""),
-            Verdict::Kept,
-            FRAME.chars().count(),
-            0,
-        ),
-    ];
-    for ((nonce, outcome, shape, screen, transcript), verdict, keys, notices) in cases {
+    for (nonce, frame, delivery) in [
+        ("digest", FRAME, true),
+        ("previous-offset", "", false),
+        ("different-frame", "[User: b] another frame", false),
+        ("reboot", FRAME, true),
+        ("same-boot", FRAME, false),
+        ("other-inode", FRAME, false),
+    ] {
         let path = root.path().join(format!("{nonce}.jsonl"));
-        std::fs::write(
-            &path,
-            if transcript.is_empty() {
-                String::new()
-            } else {
-                user_record(transcript)
-            },
-        )
-        .unwrap();
-        write(&shape(hold(nonce, outcome, &path))).unwrap();
-        let fake = Fake::on(&screen);
+        let previous = user_record(FRAME);
+        let transcript = if frame.is_empty() {
+            previous.clone()
+        } else {
+            format!("{previous}{}", user_record(frame))
+        };
+        std::fs::write(&path, transcript).unwrap();
+        let mut record = hold(nonce, SendOutcome::InFlight, &path);
+        let meta = std::fs::metadata(&path).unwrap();
+        record.offset_before = previous.len() as u64;
+        record.file = Some(match nonce {
+            "reboot" | "same-boot" => (meta.dev() ^ 1, meta.ino()),
+            "other-inode" => (meta.dev() ^ 1, meta.ino() ^ 1),
+            _ => (meta.dev(), meta.ino()),
+        });
+        if nonce == "same-boot" {
+            record.recorded_at = (boot + chrono::Duration::seconds(1)).to_rfc3339();
+        }
+        write(&record).unwrap();
+        let fake = Fake::default();
+        let expected = if delivery {
+            Disposition::Delivered
+        } else {
+            Disposition::Undelivered
+        };
         assert_eq!(
             resolve("hold-session", nonce, &fake),
-            Ok(verdict),
+            Ok(Verdict::Clear(Some(expected))),
             "{nonce}"
         );
+        assert_eq!(read(nonce), Ok(None), "{nonce}");
         assert_eq!(
-            (fake.keys.get(), fake.notices.borrow().len()),
-            (keys, notices),
-            "{nonce}"
-        );
-        assert_eq!(
-            read(nonce).unwrap().is_none(),
-            verdict != Verdict::Kept,
+            fake.notices.borrow().len(),
+            usize::from(!delivery),
             "{nonce}"
         );
     }
-    let unconfirmed = Fake {
-        unconfirmed: true,
-        ..Fake::on(&shown(""))
-    };
-    write(&hold("gate", SendOutcome::EnterRefused, root.path())).unwrap();
-    assert_eq!(
-        resolve("hold-session", "gate", &unconfirmed),
-        Ok(Verdict::Kept)
-    );
-    // A4: a v1 hold over text is never cleared; over an empty composer it ends with no claim.
-    let v1 = hold_path("legacy").unwrap();
-    std::fs::write(&v1, "2026-11-16T09:00:00+00:00").unwrap();
-    let text = Fake::on(&shown(FRAME));
-    assert_eq!(resolve("hold-session", "legacy", &text), Ok(Verdict::Kept));
-    assert_eq!(text.keys.get(), 0);
-    let empty = Fake::on(&shown(""));
-    assert_eq!(
-        resolve("hold-session", "legacy", &empty),
-        Ok(Verdict::Clear(Some(Unknown)))
-    );
 }
 
-/// A1, A2: the reservation a refused Enter left blocks the next input until the hold's release
-/// settles exactly it; the next input then reserves and submits once.
 #[test]
-fn hold_resolve_enter_refused_from_real_reserve_clears_paste_settles_reservation_next_input_submits_once()
- {
-    use crate::services::claude::herdr_turn::composer::{
-        READY_WAIT_FOR_TESTS, take_touched, when_idle,
-    };
-    use crate::services::claude_tui::host_input::{InputRefusal, StopCause};
-    use crate::services::claude_tui::readiness;
+fn claude_hold_receipt_expiry_requires_one_retention_notice() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    READY_WAIT_FOR_TESTS.with(|wait| wait.set(Some(Duration::from_millis(300))));
-    let (path, other) = (
-        root.path().join("turn.jsonl"),
-        root.path().join("other.jsonl"),
-    );
-    readiness::test_support::pre_source("hold-session", &path);
-    readiness::test_support::pre_source("other-session", &other);
-    let others = readiness::reserve(readiness::observe("other-session", Some(&other)).unwrap());
-    let empty = || Some(shown(""));
-    let refused = InputRun::Indeterminate {
-        confirmed: 1,
-        cause: StopCause::Refused(InputRefusal::Unknown),
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .with_writer(Mutex::new(log.reopen().unwrap()))
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+    let _subscriber = tracing::subscriber::set_default(subscriber);
+    let path = root.path().join("transcript.jsonl");
+    std::fs::write(&path, "").unwrap();
+    let fresh = HoldRecord {
+        recorded_at: now(),
+        ..hold("fresh", SendOutcome::InFlight, &path)
     };
-    assert_eq!(
-        when_idle("hold-session", &path, empty, None, || refused.clone()),
-        refused
-    );
-    let record = hold("refused", SendOutcome::EnterRefused, &path);
-    write(&record).unwrap();
-    entrust(
-        &record.hold_id,
-        take_touched().expect("a touched run keeps its reservation"),
-    );
-    let sends = Cell::new(0);
-    let send = || {
-        sends.set(sends.get() + 1);
-        InputRun::Applied
-    };
-    assert_eq!(
-        when_idle("hold-session", &path, empty, None, send),
-        InputRun::Refused(InputRefusal::Waits(
-            crate::services::claude_tui::readiness::WaitCause::Pending
-        ))
-    );
-    let fake = Fake::on(&shown(FRAME));
-    assert_eq!(resolve("hold-session", "refused", &fake), Ok(Verdict::Kept));
-    assert_eq!(
-        read("refused")
-            .unwrap()
-            .map(|held| matches!(held, Held::V2(r) if r.cleanup_phase == CleanupPhase::Cleared)),
-        Some(true)
-    );
-    backdate_clear_receipt(&record);
-    let released = resolve("hold-session", "refused", &fake);
-    assert_eq!(released, Ok(Verdict::Clear(Some(Disposition::Undelivered))));
-    assert_eq!(
-        when_idle("hold-session", &path, empty, None, send),
-        InputRun::Applied
-    );
-    assert_eq!((sends.get(), fake.keys.get()), (1, FRAME.chars().count()));
-    assert!(
-        others.is_some_and(|other| other.current()),
-        "another source's reservation stays"
-    );
-    READY_WAIT_FOR_TESTS.with(|wait| wait.set(None));
-}
-
-/// A6, A7, A7a: an unreadable composer notices once per hold, retries a failed enqueue, and the
-/// later unconfirmed release reuses that row; the watch wakes when the read changes.
-#[test]
-fn hold_resolve_pre_noticed_inflight_then_empty_unconfirmed_once() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    write(&hold("noticed", SendOutcome::InFlight, root.path())).unwrap();
-    let fake = Fake::on("no composer");
-    fake.failing_notices.set(1);
-    for _ in 0..2 {
-        assert_eq!(resolve("hold-session", "noticed", &fake), Ok(Verdict::Kept));
-    }
+    write(&fresh).unwrap();
+    let fake = Fake::default();
     let mut seen = None;
     assert_eq!(
-        judge("hold-session", "noticed", &fake, &mut seen),
+        judge("hold-session", "fresh", &fake, &mut seen),
         Ok(Verdict::Kept)
     );
-    let screen = std::sync::Arc::new(std::sync::Mutex::new(Some("no composer".to_owned())));
-    let shared = screen.clone();
-    let mut probe = watch("noticed".into(), seen, move || {
-        shared.lock().unwrap().clone()
-    });
-    let Some(Held::V2(record)) = read("noticed").unwrap() else {
-        panic!("v2 hold")
+    assert!(fake.notices.borrow().is_empty());
+    let mut wake = watch("fresh".into(), seen);
+    assert_eq!(wake(), Screen::Unknown);
+    std::fs::write(&path, user_record(FRAME)).unwrap();
+    assert_eq!(wake(), Screen::Ready);
+    assert_eq!(
+        resolve("hold-session", "fresh", &fake),
+        Ok(Verdict::Clear(Some(Disposition::Delivered)))
+    );
+
+    let mut expired = hold("expired", SendOutcome::InFlight, &path);
+    expired.offset_before = std::fs::metadata(&path).unwrap().len();
+    write(&expired).unwrap();
+    fake.fail.set(true);
+    assert_eq!(resolve("hold-session", "expired", &fake), Ok(Verdict::Kept));
+    let Some(Held::V2(pending)) = read("expired").unwrap() else {
+        panic!("hold lost before notice")
     };
-    assert!(record.notice_intent_at.is_some() && record.notice_enqueued_at.is_some());
-    assert_eq!(*fake.notices.borrow(), ["noticed-hold"]);
-    assert_eq!(probe(), Screen::Unknown);
-    *screen.lock().unwrap() = Some(shown(""));
+    assert!(pending.notice_intent_at.is_some() && pending.notice_enqueued_at.is_none());
+    fake.fail.set(false);
     assert_eq!(
-        probe(),
-        Screen::Ready,
-        "a readable composer wakes the held front"
+        resolve("hold-session", "expired", &fake),
+        Ok(Verdict::Clear(Some(Disposition::Undelivered)))
     );
-    fake.set(&shown(""));
+    assert_eq!(read("expired"), Ok(None));
     assert_eq!(
-        resolve("hold-session", "noticed", &fake),
-        Ok(Verdict::Clear(Some(Disposition::Unconfirmed)))
+        resolve("hold-session", "expired", &fake),
+        Ok(Verdict::Clear(None))
     );
+    assert_eq!(*fake.notices.borrow(), [expired.hold_id]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), user_record(FRAME));
     assert_eq!(
-        fake.notices.borrow().len(),
-        1,
-        "the release posts no second row"
+        std::fs::read_to_string(log.path())
+            .unwrap()
+            .matches("input hold still in flight")
+            .count(),
+        1
     );
 }
 
-/// A11: after a busy input's receipt the session's hold is judged once and released on digest.
 #[test]
 fn busy_inject_applied_then_resolve_releases_on_digest_receipt() {
     let root = tempfile::tempdir().unwrap();
@@ -499,70 +212,389 @@ fn busy_inject_applied_then_resolve_releases_on_digest_receipt() {
     let path = root.path().join("busy.jsonl");
     std::fs::write(&path, user_record(FRAME)).unwrap();
     write(&hold("busy", SendOutcome::EnterSendFailed, &path)).unwrap();
-    after_busy("hold-session", "busy", &Fake::on(&shown("")));
+    after_busy("hold-session", "busy", &Fake::default());
     assert_eq!(read("busy"), Ok(None));
 }
 
-/// A busy input judges only the hold of the execution it wrote to, never another of its session.
 #[test]
 fn busy_inject_judges_only_its_own_execution_hold() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     write(&hold("orphan", SendOutcome::EnterRefused, root.path())).unwrap();
     let before = read("orphan").unwrap();
-    let fake = Fake::on(&shown(FRAME));
-    after_busy("hold-session", "successor", &fake);
-    assert_eq!((read("orphan").unwrap(), fake.keys.get()), (before, 0));
+    after_busy("hold-session", "successor", &Fake::default());
+    assert_eq!(read("orphan").unwrap(), before);
 }
 
-/// A composer that recovers while the pass secures its notice row still wakes the watch the
-/// pass leaves, and the wake survives until taken; the next pass releases and the input goes.
+/// The bottom of a Claude pane whose composer shows `composer` on one row, under a status line.
+fn screen(composer: &str) -> Option<String> {
+    let border = "─".repeat(52.max(unicode_width::UnicodeWidthStr::width(composer) + 8));
+    Some(format!(
+        "✻ Baked for 2s\n\n{border}\n❯ {composer}\n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+    ))
+}
+
 #[test]
-fn hold_resolve_recovery_during_notice_enqueue_wakes_after_registration() {
+fn hold_resolve_current_work_in_input_and_history_clears_at_expiry() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let frame = "[User: a] current work";
+    let nonce = "idle-current-work";
+    let mut record = hold(nonce, SendOutcome::EnterRefused, root.path());
+    record.frame_sha256 = hold_record::sha256_hex(frame.as_bytes());
+    write(&record).unwrap();
+    let shown = format!("A note about current work\n{}", screen(frame).unwrap());
+    let ports = Fake {
+        screens: RefCell::new([Some(shown), screen("")].into()),
+        ..Fake::default()
+    };
+
+    assert_eq!(
+        resolve("hold-session", nonce, &ports),
+        Ok(Verdict::Clear(Some(Disposition::Undelivered)))
+    );
+    assert_eq!(*ports.cleared.borrow(), [frame.chars().count()]);
+    assert_eq!(read(nonce), Ok(None));
+}
+
+#[test]
+fn hold_resolve_crash_before_clear_preserves_a_new_bracket_draft() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let frame = format!("[User: a] {}", "x".repeat(23));
+    assert_eq!(frame.chars().count(), 33);
+    let nonce = "interrupted-clear";
+    let mut record = hold(nonce, SendOutcome::EnterRefused, root.path());
+    record.frame_sha256 = hold_record::sha256_hex(frame.as_bytes());
+    write(&record).unwrap();
+    let interrupted = Fake {
+        screens: RefCell::new([screen(&frame)].into()),
+        crash_before_keys: true,
+        ..Fake::default()
+    };
+    let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        resolve("hold-session", nonce, &interrupted)
+    }));
+    assert!(crash.is_err());
+    assert!(interrupted.cleared.borrow().is_empty());
+
+    let restarted = Fake {
+        screens: RefCell::new([screen("[")].into()),
+        ..Fake::default()
+    };
+    assert_eq!(
+        resolve("hold-session", nonce, &restarted),
+        Ok(Verdict::Clear(Some(Disposition::Undelivered)))
+    );
+    assert!(restarted.cleared.borrow().is_empty());
+    assert_eq!(read(nonce), Ok(None));
+}
+
+/// Expiry clears only our own frame by batches; an unread or foreign read ends it without more
+/// keys. A refused, unanswered or late-drawn clear still releases the expired hold.
+#[test]
+fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let path = root.path().join("transcript.jsonl");
+    std::fs::write(&path, "").unwrap();
+    const LONG: &str = "[User: a] this frame is long enough to split";
+    let unread = Some("✻ Baked for 2s\n\nloading".to_owned());
+    let prefix = &LONG[..LONG.len() - CLEAR_BATCH];
+    let undelivered = Ok(Verdict::Clear(Some(Disposition::Undelivered)));
+    let (applied, refused, unknown) = (Keys::Applied, Keys::Refused, Keys::Unknown);
+    let start = |nonce: &str, frame: &str, screens: Vec<Option<String>>, keys: Vec<Keys>| {
+        let mut record = hold(nonce, SendOutcome::EnterRefused, &path);
+        record.frame_sha256 = hold_record::sha256_hex(frame.as_bytes());
+        write(&record).unwrap();
+        Fake {
+            screens: RefCell::new(screens.into()),
+            keys: RefCell::new(keys.into()),
+            ..Fake::default()
+        }
+    };
+
+    let fake = start(
+        "whole",
+        LONG,
+        vec![screen(LONG), screen(prefix), screen("")],
+        vec![],
+    );
+    assert_eq!(resolve("hold-session", "whole", &fake), undelivered);
+    assert_eq!(*fake.cleared.borrow(), [32, 12]);
+
+    // Each frame left on screen after its keys: the hold releases on the first expired pass.
+    let released = |nonce: &str, fake: &Fake, keys: &[usize]| {
+        assert_eq!(resolve("hold-session", nonce, fake), undelivered, "{nonce}");
+        assert_eq!(*fake.cleared.borrow(), keys, "{nonce}");
+        assert_eq!(read(nonce), Ok(None), "{nonce}");
+    };
+    let fake = start(
+        "partial",
+        LONG,
+        vec![screen(LONG), screen(prefix)],
+        vec![applied, refused],
+    );
+    released("partial", &fake, &[32, 12]);
+
+    // The first batch leaves a prefix ending in a blank.
+    let blank = format!("[User: a] keep {}", "x".repeat(32));
+    let kept = "[User: a] keep ";
+    let fake = start(
+        "blank",
+        &blank,
+        vec![screen(&blank), screen(kept), screen("")],
+        vec![],
+    );
+    assert_eq!(resolve("hold-session", "blank", &fake), undelivered);
+    assert_eq!(*fake.cleared.borrow(), [32, kept.chars().count()]);
+
+    let fake = start("refused", LONG, vec![screen(LONG)], vec![refused]);
+    released("refused", &fake, &[32]);
+
+    let fake = start("unread", FRAME, vec![screen(FRAME), unread], vec![]);
+    assert_eq!(resolve("hold-session", "unread", &fake), undelivered);
+    assert_eq!(*fake.cleared.borrow(), [FRAME.chars().count()]);
+
+    let appended = format!("{prefix}x");
+    let fake = start(
+        "appended",
+        LONG,
+        vec![screen(LONG), screen(&appended)],
+        vec![],
+    );
+    assert_eq!(resolve("hold-session", "appended", &fake), undelivered);
+    assert_eq!(*fake.cleared.borrow(), [32]);
+
+    let long = format!("[User: a] {}", "z".repeat(55));
+    let fake = start("lost", &long, vec![screen(&long)], vec![unknown]);
+    released("lost", &fake, &[32]);
+
+    let frame =
+        crate::services::tui_input::human_frame::idle("0hbujang", "900000000004865321", "확인해줘");
+    let header = frame.split_once(']').unwrap().0;
+    let header = format!("{header}]");
+    let tail = frame.chars().count() - header.chars().count();
+    for (nonce, keys, seen) in [
+        (
+            "discord-late",
+            applied,
+            vec![screen(&frame), screen(&frame)],
+        ),
+        ("discord-unknown", unknown, vec![screen(&frame)]),
+    ] {
+        let fake = start(nonce, &frame, seen, vec![keys]);
+        released(nonce, &fake, &[tail]);
+    }
+
+    let folded = screen(FRAME).unwrap().replace(
+        "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
+        "  paste again to expand",
+    );
+    let fake = start("folded", FRAME, vec![Some(folded)], vec![]);
+    assert_eq!(resolve("hold-session", "folded", &fake), undelivered);
+    assert!(fake.cleared.borrow().is_empty());
+
+    // A later batch not applied, or applied but not yet drawn, leaves an earlier part shown.
+    let wide = format!("[User: a] {}", "w".repeat(80));
+    let part = |chars: usize| screen(&wide.chars().take(chars).collect::<String>());
+    let fake = start(
+        "unapplied",
+        &wide,
+        vec![screen(&wide), part(58)],
+        vec![applied, unknown],
+    );
+    released("unapplied", &fake, &[32, 32]);
+    let late = vec![screen(&wide), part(58), part(58)];
+    let fake = start("drawn-late", &wide, late, vec![]);
+    released("drawn-late", &fake, &[32, 32]);
+
+    // A restart right after keys landed finds the part they leave already recorded.
+    let mut interrupted = start("restarted", &wide, vec![screen(&wide)], vec![]);
+    interrupted.crash_after_keys = true;
+    let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        resolve("hold-session", "restarted", &interrupted)
+    }));
+    assert!(crash.is_err());
+    assert_eq!(*interrupted.cleared.borrow(), [32]);
+    let restarted = Fake {
+        screens: RefCell::new([part(58), part(26), screen("")].into()),
+        ..Fake::default()
+    };
+    assert_eq!(
+        resolve("hold-session", "restarted", &restarted),
+        undelivered
+    );
+    assert_eq!(*restarted.cleared.borrow(), [32, 26]);
+    assert_eq!(read("restarted"), Ok(None));
+
+    // A modal or a running turn takes no cleanup keys; the expired hold releases.
+    let shown = screen(FRAME).unwrap();
+    let blocked = [
+        format!("Do you want to proceed?\n  Enter to confirm · Esc to cancel\n{shown}"),
+        shown.replace(
+            "(shift+tab to cycle)",
+            "(shift+tab to cycle) · esc to interrupt",
+        ),
+    ];
+    for (nonce, capture) in ["modal", "running"].into_iter().zip(blocked) {
+        let fake = start(nonce, FRAME, vec![Some(capture)], vec![]);
+        assert_eq!(
+            resolve("hold-session", nonce, &fake),
+            undelivered,
+            "{nonce}"
+        );
+        assert!(fake.cleared.borrow().is_empty(), "{nonce}");
+        assert_eq!(read(nonce), Ok(None), "{nonce}");
+    }
+}
+
+/// A scan that read a long in-flight hold before a pass warned and released it logs nothing more.
+#[test]
+fn claude_hold_scan_after_a_releasing_pass_warns_once() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .with_writer(Mutex::new(log.reopen().unwrap()))
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+    let _subscriber = tracing::subscriber::set_default(subscriber);
+    let path = root.path().join("transcript.jsonl");
+    std::fs::write(&path, "").unwrap();
+    write(&hold("raced", SendOutcome::InFlight, &path)).unwrap();
+    let Ok(Some(Held::V2(scanned))) = read("raced") else {
+        panic!("no hold to scan")
+    };
+    assert_eq!(
+        resolve("hold-session", "raced", &Fake::default()),
+        Ok(Verdict::Clear(Some(Disposition::Undelivered)))
+    );
+    warn_scanned(&scanned);
+    let warned = std::fs::read_to_string(log.path()).unwrap();
+    assert_eq!(
+        warned.matches("input hold still in flight").count(),
+        1,
+        "{warned}"
+    );
+}
+
+#[test]
+fn hold_resolve_enter_refused_from_real_reserve_clears_paste_settles_reservation_next_input_submits_once()
+ {
     use crate::services::claude::herdr_turn::composer::when_idle;
+    use crate::services::claude_tui::host_input::InputRun;
+    use crate::services::claude_tui::readiness;
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let path = root.path().join("turn.jsonl");
-    crate::services::claude_tui::readiness::test_support::pre_source("hold-session", &path);
-    write(&hold("recovered", SendOutcome::InFlight, &path)).unwrap();
-    let fake = Fake::on("no composer");
-    assert_eq!(
-        resolve("hold-session", "recovered", &fake),
-        Ok(Verdict::Kept)
-    );
-    *fake.after_notice.borrow_mut() = Some(shown(""));
-    let mut seen = None;
-    assert_eq!(
-        judge("hold-session", "recovered", &fake, &mut seen),
-        Ok(Verdict::Kept)
-    );
-    let Some(Held::V2(record)) = read("recovered").unwrap() else {
-        panic!("v2 hold")
+    let other_path = root.path().join("other.jsonl");
+    readiness::test_support::pre_source("hold-session", &path);
+    readiness::test_support::pre_source("other-session", &other_path);
+    let reserve = |session, path: &std::path::Path| {
+        readiness::observe(session, Some(path)).and_then(readiness::reserve)
     };
-    assert!(record.notice_enqueued_at.is_some());
-    let screen = std::sync::Arc::new(std::sync::Mutex::new(Some(shown(""))));
-    let shared = screen.clone();
-    let mut probe = watch("recovered".into(), seen, move || {
-        shared.lock().unwrap().clone()
-    });
+    let other = reserve("other-session", &other_path).unwrap();
+    let record = hold("reserved", SendOutcome::EnterRefused, &path);
+    write(&record).unwrap();
+    entrust(&record.hold_id, reserve("hold-session", &path).unwrap());
+    assert!(reserve("hold-session", &path).is_none());
+    let ports = Fake {
+        screens: RefCell::new([screen(FRAME), screen("")].into()),
+        ..Fake::default()
+    };
     assert_eq!(
-        probe(),
-        Screen::Ready,
-        "the recovery before registration wakes"
+        resolve("hold-session", "reserved", &ports),
+        Ok(Verdict::Clear(Some(Disposition::Undelivered)))
     );
-    *screen.lock().unwrap() = Some("no composer".into());
-    assert_eq!(probe(), Screen::Ready, "a wake not yet taken is kept");
-    let released = resolve("hold-session", "recovered", &fake);
-    assert_eq!(released, Ok(Verdict::Clear(Some(Disposition::Unconfirmed))));
+    assert!(other.current());
     let sends = Cell::new(0);
-    let send = || {
-        sends.set(sends.get() + 1);
-        InputRun::Applied
-    };
-    let next = when_idle("hold-session", &path, || Some(shown("")), None, send);
-    assert_eq!(next, InputRun::Applied);
     assert_eq!(
-        (fake.notices.borrow().len(), fake.keys.get(), sends.get()),
-        (1, 0, 1)
+        when_idle(
+            "hold-session",
+            &path,
+            || screen(""),
+            None,
+            || {
+                sends.set(sends.get() + 1);
+                InputRun::Applied
+            }
+        ),
+        InputRun::Applied
+    );
+    assert_eq!(sends.get(), 1);
+    assert_eq!(*ports.cleared.borrow(), [FRAME.chars().count()]);
+}
+
+// `herdr status` keeps showing the phase an earlier resolve left in a hold.
+#[test]
+fn status_reports_the_cleanup_phase_an_earlier_resolve_recorded() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let path = root.path().join("phase.jsonl");
+    for (nonce, phase, shown) in [
+        ("phase-clearing", CleanupPhase::Clearing, "clearing"),
+        ("phase-cleared", CleanupPhase::Cleared, "cleared"),
+    ] {
+        let mut record = hold(nonce, SendOutcome::InFlight, &path);
+        record.cleanup_phase = phase;
+        write(&record).unwrap();
+        let summary = hold_record::summary(nonce).unwrap();
+        assert_eq!(summary["cleanup_phase"], shown, "{nonce}");
+    }
+}
+
+// A frame its refused keys left at release is cleared before the next input, which submits once.
+#[test]
+fn a_frame_left_at_release_is_cleared_before_the_next_input_submits_once() {
+    use crate::services::claude::herdr_turn::composer::when_idle;
+    use crate::services::claude_tui::host_input::InputRun;
+    use crate::services::claude_tui::readiness;
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let path = root.path().join("turn.jsonl");
+    readiness::test_support::pre_source("hold-session", &path);
+    let record = hold("left", SendOutcome::EnterRefused, &path);
+    write(&record).unwrap();
+    let reserved = readiness::observe("hold-session", Some(&path)).and_then(readiness::reserve);
+    entrust(&record.hold_id, reserved.unwrap());
+    let refused = Fake {
+        screens: RefCell::new([screen(FRAME)].into()),
+        keys: RefCell::new([Keys::Refused].into()),
+        ..Fake::default()
+    };
+    assert_eq!(
+        resolve("hold-session", "left", &refused),
+        Ok(Verdict::Clear(Some(Disposition::Undelivered)))
+    );
+    assert_eq!(read("left"), Ok(None));
+    assert!(hold_record::read_leftover("left").unwrap().is_some());
+
+    // The keys work again; the next input clears the frame first.
+    let next = Fake {
+        screens: RefCell::new([screen(FRAME), screen("")].into()),
+        ..Fake::default()
+    };
+    clear_leftover("left", &next).unwrap();
+    assert_eq!(*next.cleared.borrow(), [FRAME.chars().count()]);
+    assert_eq!(hold_record::read_leftover("left"), Ok(None));
+    let sends = Cell::new(0);
+    let run = when_idle(
+        "hold-session",
+        &path,
+        || screen(""),
+        None,
+        || {
+            sends.set(sends.get() + 1);
+            InputRun::Applied
+        },
+    );
+    assert_eq!(run, InputRun::Applied);
+    assert_eq!(sends.get(), 1);
+    assert_eq!(
+        *refused.notices.borrow(),
+        std::slice::from_ref(&record.hold_id)
     );
 }

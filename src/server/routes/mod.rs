@@ -40,7 +40,6 @@ pub mod hooks;
 mod imessage_input_notice;
 #[cfg(all(test, unix))]
 mod imessage_input_notice_tests;
-pub(crate) mod kakao_calendar;
 pub mod kanban;
 pub mod kanban_repos;
 mod local_quotas;

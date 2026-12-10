@@ -117,7 +117,7 @@
 | `transcript`, `dev`/`ino`, `offset_before`, `started_at` | 전달 판정은 같은 파일 identity의 `offset_before` 뒤에서만 찾는다. user 기록 본문 바이트의 sha256이 `frame_sha256`과 같아야 한다 |
 | `send_outcome` | `in_flight`(표지를 만든 쓰기가 아직 결과를 기록하지 않음. 붙여넣기·Enter가 갔을 수 있음)에서 시작해 **최종 결과로 한 번만** 바뀌고, 그 뒤로는 바뀌지 않는다. 최종 결과: `enter_refused`(Enter admit 거절, 키 미송신), `cancelled_before_enter`(`Cancelled { confirmed: 1 }`: paste 뒤 Enter 전 취소), `paste_send_failed`(Enter 시도 없음), `enter_send_failed`(Enter가 나갔을 수 있음) |
 | `unsent_proof` | 한 번 생기면 지우지 않는다. `none` / `send_outcome`(앞의 세 최종 결과. 결과 기록과 같은 쓰기에서만 생김) / `exact_text_seen`(정착 창과, `enter_send_failed`·`in_flight`이면 receipt 창까지 지난 뒤 우리 본문이 정확히 보였음. Enter가 원문을 제출했다면 입력창에 남을 수 없다). `in_flight`는 언제나 `none`으로 시작한다 |
-| `cleanup_phase`, `cleanup_at` | `none` → `clearing`(지우기 직전) → `cleared`(지운 뒤 재판독 확인). 정리 단계는 증거 필드를 건드리지 않는다 |
+| `cleanup_phase`, `cleanup_at` | (이전 정책) `none` → `clearing`(지우기 직전) → `cleared`(지운 뒤 재판독 확인). 정리 단계는 증거 필드를 건드리지 않는다. **현행**: 만료 정리는 `none`만 쓰고 묶음별 잔류 프레임(`residue`)으로 진행을 기록한다. 이전 판이 남긴 `clearing`·`cleared`는 그대로 읽어 `status`에 보인다(`herdr-input-hold.report.md` 화면 판독 진입점 전수표) |
 | `reservation` | `{ boot_id, source(session·nonce·native·path), revision }`. 같은 프로세스에서만 정산 대상과 연결한다 |
 | `unclear_passes`, `notice_intent_at`, `notice_enqueued_at` | 판정 실패 횟수, 알림 의도, 그 보류 키의 outbox row 확보. 재시작 뒤에도 남는다 |
 

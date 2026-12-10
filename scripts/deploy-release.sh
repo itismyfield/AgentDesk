@@ -139,7 +139,7 @@ fi
 #                                          bounded wait for startup recovery to
 #                                          report fully_recovered before wedge
 #                                          evaluation and relay injection
-#                                          (default: 120 seconds; a
+#                                          (default: 600 seconds; a
 #                                          timeout records a not-evaluated
 #                                          coverage note, never a FAIL).
 #   AGENTDESK_POST_DEPLOY_SMOKE_LOG_LINES   recent dcserver log sample size
@@ -3860,7 +3860,7 @@ POST_DEPLOY_SMOKE_ADMIN_API_ENDPOINTS=(
 )
 POST_DEPLOY_SMOKE_LOG_LINES="${AGENTDESK_POST_DEPLOY_SMOKE_LOG_LINES:-500}"
 POST_DEPLOY_SMOKE_WARN_LIMIT="${AGENTDESK_POST_DEPLOY_SMOKE_WARN_LIMIT:-5}"
-POST_DEPLOY_SMOKE_RECOVERY_GATE_S="${AGENTDESK_POST_DEPLOY_SMOKE_RECOVERY_GATE_S:-120}"
+POST_DEPLOY_SMOKE_RECOVERY_GATE_S="${AGENTDESK_POST_DEPLOY_SMOKE_RECOVERY_GATE_S:-600}"
 # Upper bound on waiting for a connected gateway and a timely Discord read before the first
 # scenario message; the wait ends as soon as both hold.
 POST_DEPLOY_SMOKE_GATEWAY_READY_S="${AGENTDESK_POST_DEPLOY_SMOKE_GATEWAY_READY_S:-120}"
