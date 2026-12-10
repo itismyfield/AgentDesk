@@ -521,6 +521,12 @@ fn retention_prunes_expired_and_missing_transcripts_after_clearing_a_logged_bind
 
     let reopened = Registry::at(history.path.clone());
     let removed = reopened.transaction(|state| {
+        // The read already dropped the evidence whose transcript is gone.
+        assert_eq!(
+            state.passive.len(),
+            1,
+            "missing transcript evidence was read back"
+        );
         let gone = state.prune_retired(now);
         let expired =
             state.prune_retired(now + retention::RETENTION + std::time::Duration::from_secs(1));
@@ -529,7 +535,7 @@ fn retention_prunes_expired_and_missing_transcripts_after_clearing_a_logged_bind
     binding_events::set_test_root(previous_root.as_deref());
     assert_eq!(
         removed.unwrap(),
-        (1, 1),
+        (0, 1),
         "cleared bindings cannot keep missing or expired evidence"
     );
 }

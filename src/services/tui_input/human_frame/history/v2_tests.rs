@@ -660,10 +660,12 @@ fn history_v2_round_trip_holds_one_snapshot_and_keeps_the_file_format() {
         println!("ROUND_TRIP round={round} write={write} ");
         return;
     }
-    let _root = TestRuntimeRootGuard::new();
-    let (dir, path, _history) = setup();
+    // The child inherits this root, so its publication flushes up to a trusted directory.
+    let root = TestRuntimeRootGuard::new();
+    let (_dir, path, _history) = setup();
     let raw = v3_fixture(&path).encode().unwrap();
-    let fixture = dir.path().join("history-v3.json");
+    let fixture = root.path().join("runtime/history-v3.json");
+    std::fs::create_dir_all(fixture.parent().unwrap()).unwrap();
     std::fs::write(&fixture, &raw).unwrap();
     let report = child_report(
         "history_v2_round_trip_holds_one_snapshot_and_keeps_the_file_format",
