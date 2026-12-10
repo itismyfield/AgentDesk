@@ -1551,6 +1551,7 @@ input-single-path/RefusedDispositionBefore.cfg	RefusedDisposition	RefusedStaysOu
 input-single-path/RefusedDispositionDrainSkipsRefused.cfg	RefusedDisposition	-	NoticeExactlyOnce
 input-single-path/RefusedDispositionFixed.cfg	RefusedDisposition	-	-
 input-single-path/RefusedDispositionNoDedupe.cfg	RefusedDisposition	NoticeAtMostOnce	NoticeExactlyOnce
+input-single-path/RefusedDispositionReadiness.cfg	RefusedDisposition	-	-
 input-single-path/RefusedDispositionRetainContinuation.cfg	RefusedDisposition	NoBodyOnceSettled	-
 input-single-path/RefusedDispositionRetryAdmits.cfg	RefusedDisposition	RefusedStaysOut,NoKeyAfterEnd	NoticeExactlyOnce
 input-single-path/ReservedIdEnqueueBefore.cfg	ReservedIdEnqueue	NoReservationQueueOverlap	-
@@ -2443,6 +2444,8 @@ tui-o-writer/WriterAbsorbedNoticeW4AliasInterleaves.cfg	WriterAbsorbedNotice	Ali
 tui-o-writer/WriterAbsorbedNoticeW4DropNativeEnd.cfg	WriterAbsorbedNotice	NoEarlyAbsorptionSettlement	-
 tui-o-writer/WriterAbsorbedNoticeW4OwnedRemove.cfg	WriterAbsorbedNotice	-	-
 tui-o-writer/WriterAdoptionBudgetMut.cfg	WriterAdoption	RowClearedHasEvidence	-
+tui-o-writer/WriterAdoptionD02After.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAdoptionD02Before.cfg	WriterAdoption	NoLegacyBodyOnTui,AnswerAtMostOnce	-
 tui-o-writer/WriterAdoptionD07.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionD07Before.cfg	WriterAdoption	D07NoTuiBridgeWrites	-
 tui-o-writer/WriterAdoptionD07Reviewed.cfg	WriterAdoption	D07StatusAtBoundAnchor	-

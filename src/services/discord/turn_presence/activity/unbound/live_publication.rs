@@ -1,5 +1,60 @@
 //! Publication validates external observations before taking the owner and watch fences.
+use std::collections::HashMap;
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use tokio::time::Instant;
+use tracing::Instrument as _;
+
 use super::*;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct UnboundDbDigest(String, String, String);
+
+type DigestDbKey = (String, u16, String);
+type DigestSlot = Arc<tokio::sync::Mutex<Option<(Instant, UnboundDbDigest)>>>;
+
+static UNBOUND_DB_DIGESTS: LazyLock<Mutex<HashMap<DigestDbKey, DigestSlot>>> =
+    LazyLock::new(Default::default);
+
+fn digest_db_key(pool: &sqlx::PgPool) -> DigestDbKey {
+    let options = pool.connect_options();
+    let db = options
+        .get_database()
+        .unwrap_or_else(|| options.get_username());
+    (
+        options.get_host().to_owned(),
+        options.get_port(),
+        db.to_owned(),
+    )
+}
+
+pub(super) async fn query_unbound_db_digest(
+    pool: &sqlx::PgPool,
+) -> Result<UnboundDbDigest, sqlx::Error> {
+    let row: (String, String, String) = sqlx::query_as(
+        "SELECT \
+           (SELECT md5(COALESCE(string_agg( \
+               jsonb_build_array( \
+                   id, session_key, provider, identity_kind, discord_token_hash, \
+                   channel_id, thread_channel_id, status, claude_session_id, \
+                   active_turn_nonce, active_dispatch_id, hosted_execution \
+               )::text, E'\\n' ORDER BY id \
+           ), '')) FROM sessions), \
+           (SELECT md5(COALESCE(string_agg( \
+               jsonb_build_array(session_id, session_key)::text, \
+               E'\\n' ORDER BY session_id, session_key \
+           ), '')) FROM session_key_aliases), \
+           (SELECT md5(COALESCE(string_agg( \
+               jsonb_build_array( \
+                   id, owned_tmux_session, turn_id, result_json ->> 'channel_id' \
+               )::text, E'\\n' ORDER BY owned_tmux_session, id \
+           ), '')) FROM routine_runs WHERE owned_tmux_session IS NOT NULL)",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(UnboundDbDigest(row.0, row.1, row.2))
+}
 
 impl Stamp {
     pub(super) async fn validate_collected(&self, watch: &Mutex<Watch>) -> Option<()> {
@@ -29,6 +84,40 @@ impl Stamp {
             && namespace.inventory == fresh.inventory
             && fresh.current()
             && snapshot.local_inputs_current()
+    }
+
+    /// Confirms remote PG state read by unbound snapshots stayed identical via one shared digest
+    /// per `refresh` window across all idle channels on the same database.
+    pub(in crate::services::discord::turn_presence) async fn remote_db_unchanged(
+        &self,
+        now: Instant,
+        read_at: Instant,
+        refresh: Duration,
+    ) -> Option<Instant> {
+        let expected = self.snapshot.as_ref()?.db_digest.as_ref()?;
+        let shared = self.shared.upgrade()?;
+        let pool = shared.pg_pool.as_ref()?;
+        let slot = {
+            let mut cache = lock(&UNBOUND_DB_DIGESTS);
+            if cache.len() > 64 {
+                cache.clear();
+            }
+            Arc::clone(cache.entry(digest_db_key(pool)).or_default())
+        };
+        let mut guard = slot.lock().await;
+        if let Some((fetched_at, digest)) = guard.as_ref()
+            && *fetched_at > read_at
+            && now >= *fetched_at
+            && now.saturating_duration_since(*fetched_at) < refresh
+        {
+            return (*digest == *expected).then_some(*fetched_at);
+        }
+        let fresh = query_unbound_db_digest(pool)
+            .instrument(crate::logging::pg_census::path("turn_presence.unbound"))
+            .await
+            .ok()?;
+        *guard = Some((now, fresh.clone()));
+        (fresh == *expected).then_some(now)
     }
 
     pub async fn publish<R>(&self, watch: &Mutex<Watch>, publish: impl FnOnce() -> R) -> Option<R> {
