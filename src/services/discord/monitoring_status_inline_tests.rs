@@ -2,9 +2,74 @@ use super::*;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::IntoResponse;
+use serde_json::json;
 use std::sync::Mutex as CaptureMutex;
 
+use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+use crate::test_support::wait::{WAIT_CAP, await_within};
+
 type Calls = Arc<CaptureMutex<Vec<(Method, String, String, serde_json::Value)>>>;
+
+#[tokio::test]
+async fn monitoring_status_classifies_discord_rejections_and_preserves_detail() {
+    use DispatchMessagePostErrorKind::{MessageTooLong, Other};
+
+    let channel = ChannelId::new(72_281_742);
+    let target = channel.to_string();
+    let content = "monitoring status";
+    for (status, body, kind) in [
+        (
+            400,
+            json!({
+                "code": 50035,
+                "message": "Invalid Form Body",
+                "errors": {"content": {"_errors": [{
+                    "code": "BASE_TYPE_MAX_LENGTH",
+                    "message": "Must be 2000 or fewer in length."
+                }]}}
+            }),
+            MessageTooLong,
+        ),
+        (
+            403,
+            json!({"code": 50001, "message": "Missing Access"}),
+            Other,
+        ),
+    ] {
+        let api = await_within(
+            MockDiscord::start_with(Arc::new(move |_, _| Some((status, body.clone())))),
+            WAIT_CAP,
+        )
+        .await;
+        let raw_error = await_within(
+            channel.send_message(&api.http, serenity::CreateMessage::new().content(content)),
+            WAIT_CAP,
+        )
+        .await
+        .expect_err("Discord rejected the raw Serenity request");
+        assert!(matches!(
+            &raw_error,
+            serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
+                if response.status_code.as_u16() == status
+        ));
+        let detail = raw_error.to_string();
+        let error = classify_discord_post_error(raw_error);
+        assert_eq!(error.kind(), kind, "{detail}");
+        assert_eq!(error.to_string(), detail);
+
+        let client = MonitoringOutboundClient {
+            http: api.http.clone(),
+            shared: None,
+        };
+        let post = await_within(client.post_message(&target, content), WAIT_CAP).await;
+        let edit = await_within(client.edit_message(&target, "900001", content), WAIT_CAP).await;
+        for (method, result) in [("POST", post), ("PATCH", edit)] {
+            let error = result.expect_err("Discord rejected the monitoring request");
+            assert_eq!(error.kind(), kind, "{method}: {detail}");
+            assert_eq!(error.to_string(), detail, "{method}");
+        }
+    }
+}
 
 struct Recorder(tokio::task::AbortHandle);
 

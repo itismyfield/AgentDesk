@@ -182,6 +182,8 @@ fn reconnect_pass(
     // Counted here, off the async runtime, so a health request reads no hold files.
     let holds = crate::services::claude::herdr_turn::input_holds().map(|holds| holds.len());
     with_pass(|pass| pass.holds = Some(holds));
+    // A hold left by the previous process may wait with no input to run its pass.
+    crate::services::claude::herdr_turn::warn_long_in_flight_holds();
     let (Some(pool), Some(node), Ok(runtime)) = (
         shared.pg_pool.as_ref(),
         crate::config::session_hosts::local_node(),

@@ -591,7 +591,7 @@ pub mod test_override {
 
     /// Set to a file path, every forced channel is a recorded thread child of its own selected
     /// parent instead, and each forced child is appended to that file.
-    pub(crate) const AS_CHILD_ENV: &str = "ADK_TEST_O_TUI_AS_CHILD";
+    pub const AS_CHILD_ENV: &str = "ADK_TEST_O_TUI_AS_CHILD";
 
     /// Selected channels read as committed, as if each already had its store.
     fn snapshot(channels: &[(u64, RuntimeHandoffKind)]) -> BootChannels {
@@ -619,6 +619,7 @@ pub mod test_override {
             .unwrap();
         for &(channel, _) in channels {
             boot.record_child_fixture(&crate::services::tui_o::store::Initialized {
+                initial_binding_seq: None,
                 channel,
                 sources: Vec::new(),
                 initial_anchor: 0,

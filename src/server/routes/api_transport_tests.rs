@@ -1470,3 +1470,398 @@ mod telemetry_latency_range {
         db.drop().await;
     }
 }
+
+/// Route contract without Postgres: every case pins the status and the whole JSON body.
+mod pg_less_contracts {
+    use super::*;
+    use serde_json::Value;
+
+    struct PgLess {
+        _root: tempfile::TempDir,
+        router: Router,
+    }
+
+    fn pg_less() -> PgLess {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = crate::config::Config::default();
+        config.policies.hot_reload = false;
+        config.policies.dir = root.path().join("policies");
+        config.data.dir = root.path().join("data");
+        std::fs::create_dir_all(&config.policies.dir).unwrap();
+        let state = AppState {
+            engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
+            config: Arc::new(config),
+            pg_pool: None,
+            broadcast_tx: crate::eventbus::new_broadcast(),
+            batch_buffer: Default::default(),
+            health_registry: None,
+            cluster_instance_id: None,
+        };
+        let access = crate::server::dashboard_auth::DashboardAccess::new(&state.config);
+        let router = Router::new().nest("/api", api_router_with_dashboard_access(state, access));
+        PgLess {
+            _root: root,
+            router,
+        }
+    }
+
+    async fn call(router: &Router, method: &str, path: &str, body: &str) -> (StatusCode, Value) {
+        let response = router
+            .clone()
+            .oneshot(request(method, path, "127.0.0.1:12345", body))
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn assert_cases(cases: Vec<(&str, &str, &str, StatusCode, Value)>) {
+        let app = pg_less();
+        let mut mismatches = Vec::new();
+        for (method, path, body, status, expected) in cases {
+            let actual = call(&app.router, method, path, body).await;
+            if actual != (status, expected.clone()) {
+                mismatches.push(format!(
+                    "{method} {path}: expected {status} {expected}, got {} {}",
+                    actual.0, actual.1
+                ));
+            }
+        }
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    }
+
+    fn pool_503() -> Value {
+        json!({"error": "postgres pool unavailable"})
+    }
+
+    fn app_error(error: &str, code: &str) -> Value {
+        json!({"error": error, "code": code, "context": {}})
+    }
+
+    #[tokio::test]
+    async fn pg_less_simple_error_bodies() {
+        use StatusCode as S;
+        assert_cases(vec![
+            ("GET", "/api/maintenance/jobs", "", S::SERVICE_UNAVAILABLE, pool_503()),
+            ("GET", "/api/home/kpi-trends", "", S::SERVICE_UNAVAILABLE, pool_503()),
+            ("GET", "/api/prompt-manifest/retention", "", S::SERVICE_UNAVAILABLE, pool_503()),
+            (
+                "POST",
+                "/api/sessions/s-1/resume-previous",
+                "{}",
+                S::INTERNAL_SERVER_ERROR,
+                pool_503(),
+            ),
+            (
+                "GET",
+                "/api/session-termination-events",
+                "",
+                S::OK,
+                json!({"error": "PostgreSQL pool unavailable for termination events", "events": []}),
+            ),
+            (
+                "GET",
+                "/api/github-closed-today",
+                "",
+                S::OK,
+                json!({"count": 0, "issues": [], "error": "postgres pool unavailable"}),
+            ),
+            (
+                "GET",
+                "/api/github-issues",
+                "",
+                S::OK,
+                json!({"issues": [], "repo": "", "error": "query param 'repo' is required"}),
+            ),
+            (
+                "GET",
+                "/api/channels/not-a-channel/queue",
+                "",
+                S::OK,
+                json!({"error": "invalid channel_id", "queue": []}),
+            ),
+            (
+                "GET",
+                "/api/channels/1/queue",
+                "",
+                S::OK,
+                json!({"error": "postgres pool unavailable", "queue": []}),
+            ),
+            (
+                "GET",
+                "/api/dispatches/pending",
+                "",
+                S::OK,
+                json!({"error": "postgres pool unavailable", "dispatches": [], "count": 0}),
+            ),
+            (
+                "POST",
+                "/api/channels/870000000000000001/monitoring",
+                r#"{"key":" ","description":"d"}"#,
+                S::BAD_REQUEST,
+                json!({"status": "error", "error": "key is required"}),
+            ),
+            (
+                "POST",
+                "/api/channels/870000000000000001/monitoring",
+                r#"{"key":"k","description":" "}"#,
+                S::BAD_REQUEST,
+                json!({"status": "error", "error": "description is required"}),
+            ),
+            (
+                "GET",
+                "/api/channels/870000000000000001/monitoring",
+                "",
+                S::OK,
+                json!({"status": "ok", "active_count": 0, "entries": []}),
+            ),
+            (
+                "POST",
+                "/api/decision",
+                "{",
+                S::BAD_REQUEST,
+                json!({"error": "decision_no_answer", "reason": "invalid_request"}),
+            ),
+            ("GET", "/api/discord/bindings", "", S::OK, json!({"bindings": []})),
+        ])
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pg_less_app_error_bodies() {
+        use StatusCode as S;
+        let pool = || app_error("postgres pool unavailable", "config");
+        assert_cases(vec![
+            ("GET", "/api/stats", "", S::SERVICE_UNAVAILABLE, pool()),
+            ("GET", "/api/messages", "", S::SERVICE_UNAVAILABLE, pool()),
+            (
+                "POST",
+                "/api/messages",
+                r#"{"receiver_type":"agent","content":"c"}"#,
+                S::SERVICE_UNAVAILABLE,
+                pool(),
+            ),
+            (
+                "GET",
+                "/api/agents/a-1/prompt-audit",
+                "",
+                S::SERVICE_UNAVAILABLE,
+                pool(),
+            ),
+            (
+                "GET",
+                "/api/agents/a-1/anchors",
+                "",
+                S::SERVICE_UNAVAILABLE,
+                pool(),
+            ),
+            (
+                "GET",
+                "/api/search?q=x",
+                "",
+                S::INTERNAL_SERVER_ERROR,
+                app_error("search database unavailable", "database"),
+            ),
+            (
+                "GET",
+                "/api/agents/a-1/session-evidence",
+                "",
+                S::INTERNAL_SERVER_ERROR,
+                app_error("postgres required", "internal"),
+            ),
+            (
+                "POST",
+                "/api/sessions/s-1/reconcile-stale-turn",
+                "",
+                S::INTERNAL_SERVER_ERROR,
+                app_error("Postgres pool unavailable", "database"),
+            ),
+            (
+                "GET",
+                "/api/discord/channels/x/messages",
+                "",
+                S::BAD_REQUEST,
+                app_error("invalid channel id", "validation"),
+            ),
+            (
+                "GET",
+                "/api/channels/x/watcher-state",
+                "",
+                S::BAD_REQUEST,
+                app_error(
+                    "channel_id must be a numeric Discord channel ID",
+                    "validation",
+                ),
+            ),
+            (
+                "GET",
+                "/api/channels/1/watcher-state",
+                "",
+                S::SERVICE_UNAVAILABLE,
+                app_error("health registry unavailable in this runtime", "config"),
+            ),
+        ])
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pg_less_human_input_reads_keep_ok_false_shape() {
+        use StatusCode as S;
+        let fail = |error: &str| json!({"ok": false, "error": error});
+        assert_cases(vec![
+            (
+                "GET",
+                "/api/decisions/00000000-0000-0000-0000-000000000001",
+                "",
+                S::SERVICE_UNAVAILABLE,
+                fail("postgres pool unavailable"),
+            ),
+            (
+                "GET",
+                "/api/agents/a-1/input-result",
+                "",
+                S::BAD_REQUEST,
+                fail("origin_id_required"),
+            ),
+            (
+                "GET",
+                &format!(
+                    "/api/agents/a-1/input-result?origin_id={}",
+                    "o".repeat(1024)
+                ),
+                "",
+                S::BAD_REQUEST,
+                fail("origin_id_too_long"),
+            ),
+            (
+                "GET",
+                "/api/agents/a-1/input-result?origin_id=o-1",
+                "",
+                S::SERVICE_UNAVAILABLE,
+                fail("postgres pool unavailable"),
+            ),
+        ])
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pg_less_turn_entry_refusals_keep_ok_false_shape() {
+        use StatusCode as S;
+        let fail = |error: &str| json!({"ok": false, "error": error});
+        assert_cases(vec![
+            (
+                "POST",
+                "/api/agents/a-1/turn/start",
+                r#"{"prompt":" "}"#,
+                S::BAD_REQUEST,
+                fail("prompt is required"),
+            ),
+            (
+                "POST",
+                "/api/agents/a-1/turn/start",
+                r#"{"prompt":"p","origin_id":"dlg:x"}"#,
+                S::BAD_REQUEST,
+                fail("origin_id_reserved"),
+            ),
+            (
+                "POST",
+                "/api/agents/a-1/turn/start",
+                r#"{"prompt":"p","source":"decision"}"#,
+                S::BAD_REQUEST,
+                fail("decision_source_not_allowed"),
+            ),
+            (
+                "POST",
+                "/api/agents/a-1/signal",
+                r#"{"signal":"nope"}"#,
+                S::BAD_REQUEST,
+                json!({"error": "unknown signal: nope. supported: blocked"}),
+            ),
+            (
+                "POST",
+                "/api/agents/a-1/handoff",
+                r#"{"from_agent_id":"a-0","prompt":"p","source":"decision"}"#,
+                S::BAD_REQUEST,
+                fail("decision_source_not_allowed"),
+            ),
+            (
+                "POST",
+                "/api/agents/a-1/turn/deliver",
+                "{",
+                S::BAD_REQUEST,
+                fail("invalid_body"),
+            ),
+            (
+                "POST",
+                "/api/agents/a-1/turn/deliver",
+                r#"{"text":" ","author_discord_user_id":"1"}"#,
+                S::BAD_REQUEST,
+                fail("text_required"),
+            ),
+            (
+                "POST",
+                "/api/agents/a-1/turn/deliver",
+                r#"{"text":"t","author_discord_user_id":"1","origin_id":"dlg:x"}"#,
+                S::BAD_REQUEST,
+                fail("origin_id_reserved"),
+            ),
+        ])
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pg_less_docs_and_cron_bodies() {
+        use StatusCode as S;
+        let mut jobs: Vec<Value> = crate::server::cron_catalog::tier_descriptors()
+            .into_iter()
+            .map(|descriptor| {
+                json!({
+                    "id": descriptor.job_id,
+                    "name": descriptor.name,
+                    "source": "cron",
+                    "enabled": true,
+                    "schedule": {"kind": "every", "everyMs": descriptor.every_ms},
+                    "state": {
+                        "status": "active",
+                        "lastStatus": "unknown",
+                        "lastRunAtMs": null,
+                        "nextRunAtMs": null,
+                    },
+                })
+            })
+            .collect();
+        assert!(!jobs.is_empty());
+        let agent_jobs = json!({"jobs": jobs.clone()});
+        let all_jobs = json!({"jobs": std::mem::take(&mut jobs)});
+        assert_cases(vec![
+            ("GET", "/api/cron-jobs", "", S::OK, all_jobs),
+            ("GET", "/api/agents/a-1/cron", "", S::OK, agent_jobs),
+            (
+                "GET",
+                "/api/docs/no-such-segment",
+                "",
+                S::NOT_FOUND,
+                json!({"error": "unknown docs group or category: no-such-segment"}),
+            ),
+            (
+                "GET",
+                "/api/docs/no-such-group/kanban",
+                "",
+                S::NOT_FOUND,
+                json!({"error": "unknown docs group: no-such-group"}),
+            ),
+            (
+                "GET",
+                "/api/docs/runtime/no-such-category",
+                "",
+                S::NOT_FOUND,
+                json!({"error": "category no-such-category does not belong to group runtime"}),
+            ),
+        ])
+        .await;
+    }
+}

@@ -110,12 +110,12 @@ impl FakeTmux {
 
     /// New sessions run only their fixture command and expose a ready, empty composer.
     pub fn enable_fixture_launch(&self) {
+        self.set_fixture_screen("› \n\n  gpt-6.1-sol · Fast off · Context 100% left\n");
+    }
+
+    pub fn set_fixture_screen(&self, screen: &str) {
         std::fs::write(self.dir.path().join("launch_enabled"), "").unwrap();
-        std::fs::write(
-            self.dir.path().join("ready"),
-            "› \n\n  gpt-6.1-sol · Fast off · Context 100% left\n",
-        )
-        .unwrap();
+        std::fs::write(self.dir.path().join("ready"), screen).unwrap();
     }
 
     /// Every later presence probe fails with a socket error, neither present nor missing.

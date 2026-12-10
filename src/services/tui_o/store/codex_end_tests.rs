@@ -50,6 +50,19 @@ fn record(channel: u64, seq: u64) -> CodexEnd {
 }
 
 #[test]
+fn codex_record_readers_share_one_field_checker() {
+    fn definition_id<F: 'static>(_: F) -> std::any::TypeId {
+        std::any::TypeId::of::<F>()
+    }
+
+    let definitions = std::collections::HashSet::from([
+        definition_id(super::known_fields),
+        definition_id(super::super::codex_provenance::known_fields),
+    ]);
+    assert_eq!(definitions.len(), 1);
+}
+
+#[test]
 fn corrupt_foreign_and_unknown_records_are_preserved_on_append_failure() {
     let root = tempfile::tempdir().unwrap();
     append(root.path(), &record(7, 1)).unwrap();

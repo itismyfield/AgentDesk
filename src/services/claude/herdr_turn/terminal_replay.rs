@@ -63,8 +63,30 @@ pub fn closed_turn_read(
     submitted_at: Option<chrono::DateTime<chrono::Utc>>,
     len: u64,
 ) -> Option<Option<TurnRead>> {
+    closed_read(file, submitted_at, len).map(|(turn, _)| turn)
+}
+
+/// The terminal at the saved input belongs to the last turn in this complete read.
+pub fn closed_own_turn(
+    file: &mut std::fs::File,
+    submitted_at: chrono::DateTime<chrono::Utc>,
+    offset: u64,
+    len: u64,
+) -> Option<(Terminal, u64)> {
+    let (Some(TurnRead::Terminal(terminal)), closing) = closed_read(file, Some(submitted_at), len)?
+    else {
+        return None;
+    };
+    (terminal.start >= offset && terminal.end == closing).then_some((terminal, closing))
+}
+
+fn closed_read(
+    file: &mut std::fs::File,
+    submitted_at: Option<chrono::DateTime<chrono::Utc>>,
+    len: u64,
+) -> Option<(Option<TurnRead>, u64)> {
     let mut replay = submitted_at.map(Replay::new);
-    let (mut last, mut closed) = (None::<HerdrTurnLines>, false);
+    let (mut last, mut closed) = (None::<HerdrTurnLines>, None);
     let (tx, rx) = mpsc::channel();
     let clean_tail = read_records(file, len, false, |start, end, line| {
         if let Some(replay) = &mut replay {
@@ -72,21 +94,24 @@ pub fn closed_turn_read(
         }
         if is_turn_prompt(line) {
             last = Some(HerdrTurnLines::default());
-            closed = false;
+            closed = None;
         }
         if let Some(turn) = &mut last {
             turn.process(line, &tx);
             rx.try_iter().for_each(drop);
             if turn.terminal().is_some() {
-                closed = true;
+                closed = Some(end);
                 last = None;
             }
-        } else if closed && is_turn_output(line) {
-            closed = false;
+        } else if closed.is_some() && is_turn_output(line) {
+            closed = None;
         }
     })
     .ok()?;
-    (clean_tail && closed).then(|| replay.map(Replay::finish))
+    clean_tail
+        .then_some(closed)
+        .flatten()
+        .map(|end| (replay.map(Replay::finish), end))
 }
 
 /// The row end's E read once the writer is gone, as `ended_turn` reads the transcript.

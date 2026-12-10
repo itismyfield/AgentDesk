@@ -78,7 +78,7 @@ pub(super) fn append(
         return;
     };
 
-    let section = format!("[AgentDesk Runtime Guide]\n{body}");
+    let section = format!("[AgentDesk Runtime Guide]\n{}", body.text);
     system_prompt.push_str("\n\n");
     system_prompt.push_str(&section);
     let mut layer = prompt_manifest_layer(
@@ -88,6 +88,7 @@ pub(super) fn append(
         PromptContentVisibility::UserDerived,
         &section,
     );
+    layer.is_truncated = body.truncated;
     // Keep the hash for the exact rendered text and mask the key before clipping the preview.
     layer.redacted_preview = Some(redacted_prompt_manifest_preview(
         &section.replace(&sendfile_key, "[redacted]"),

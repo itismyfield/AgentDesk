@@ -1,6 +1,7 @@
 //! The rollback reader recognizes V2 without flattening it into a writable V1 store.
 use super::*;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
 pub(super) use crate::utils::parsed_bytes::reuse;
 
@@ -103,7 +104,7 @@ pub(super) struct Parsed {
     v2: bool,
     /// The class hashes a V2 history marks as injected; `None` when `live` is not a list.
     known: Option<std::collections::HashSet<String>>,
-    bound: std::sync::OnceLock<Vec<Result<Entry, String>>>,
+    notice: OnceLock<NoticeIndex>,
 }
 
 impl Parsed {
@@ -118,32 +119,140 @@ impl Parsed {
             value: Arc::new(value),
             v2,
             known,
-            bound: std::sync::OnceLock::new(),
+            notice: OnceLock::new(),
         })
     }
 
-    /// Each non-null bound entry of a V2 history, deserialized once, in `bound_rows` order.
-    pub(super) fn bound_entries(&self) -> &[Result<Entry, String>] {
-        self.bound.get_or_init(|| {
-            bound_rows(&self.value)
-                .filter(|(raw, _)| !raw.is_null())
-                .map(|(raw, _)| Entry::deserialize(raw).map_err(|e| e.to_string()))
-                .collect()
+    /// Rows that can affect this Claude session, in ledger order. Bound rows with missing
+    /// ownership fields still reach the decoder so malformed data fails closed.
+    pub(super) fn notice_rows<'a>(
+        &'a self,
+        session: &str,
+    ) -> impl Iterator<Item = (Option<Result<Arc<Entry>, String>>, &'a serde_json::Value)> {
+        let index = self.notice.get_or_init(|| NoticeIndex::build(&self.value));
+        let own = index.sessions.get(session).map_or(&[][..], Vec::as_slice);
+        let mut uncertain = index.uncertain.iter().peekable();
+        let mut own = own.iter().peekable();
+        std::iter::from_fn(move || {
+            let next = match (own.peek(), uncertain.peek()) {
+                (Some(a), Some(b)) if a.row > b.row => uncertain.next(),
+                (Some(_), _) => own.next(),
+                (None, _) => uncertain.next(),
+            };
+            next.map(|indexed| {
+                let (raw, registration) = indexed.row.values(&self.value);
+                let entry = (!raw.is_null())
+                    .then(|| indexed.decoded.get_or_init(|| decode_bound(raw)).clone());
+                (entry, registration)
+            })
         })
     }
 }
 
-/// Live rows and unabandoned passive rows, each as (entry, registration).
-pub(super) fn bound_rows(
-    value: &serde_json::Value,
-) -> impl Iterator<Item = (&serde_json::Value, &serde_json::Value)> {
-    let live = value["live"].as_array().into_iter().flatten();
-    let passive = value["passive"].as_array().into_iter().flatten();
-    live.map(|v| (v, &v["registration"])).chain(
-        passive
-            .filter(|v| v["state"] != "abandoned")
-            .map(|v| (&v["entry"], &v["registration"])),
-    )
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum NoticeRow {
+    Live(usize),
+    Passive(usize),
+    Planned(usize),
+}
+
+impl NoticeRow {
+    fn values(self, value: &serde_json::Value) -> (&serde_json::Value, &serde_json::Value) {
+        static NO_ENTRY: serde_json::Value = serde_json::Value::Null;
+        match self {
+            Self::Live(at) => {
+                let row = &value["live"][at];
+                (row, &row["registration"])
+            }
+            Self::Passive(at) => {
+                let row = &value["passive"][at];
+                (&row["entry"], &row["registration"])
+            }
+            Self::Planned(at) => (&NO_ENTRY, &value["planned"][at]),
+        }
+    }
+}
+
+struct IndexedNoticeRow {
+    row: NoticeRow,
+    decoded: OnceLock<Result<Arc<Entry>, String>>,
+}
+
+#[derive(Default)]
+struct NoticeIndex {
+    sessions: HashMap<String, Vec<IndexedNoticeRow>>,
+    uncertain: Vec<IndexedNoticeRow>,
+}
+
+impl NoticeIndex {
+    fn build(value: &serde_json::Value) -> Self {
+        let live = value["live"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(at, _)| NoticeRow::Live(at));
+        let passive = value["passive"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter(|(_, row)| row["state"] != "abandoned")
+            .map(|(at, _)| NoticeRow::Passive(at));
+        let planned = value["planned"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(at, _)| NoticeRow::Planned(at));
+        let mut index = Self::default();
+        for row in live.chain(passive).chain(planned) {
+            let (entry, registration) = row.values(value);
+            let attempt = &registration["key"]["attempt"];
+            let (provider, session) = if entry.is_null() {
+                (
+                    attempt["provider"].as_str(),
+                    attempt["target"]["owner"].as_str(),
+                )
+            } else {
+                (entry["provider"].as_str(), entry["session"].as_str())
+            };
+            let indexed = IndexedNoticeRow {
+                row,
+                decoded: OnceLock::new(),
+            };
+            match (provider, session) {
+                (Some("claude"), Some(session)) => {
+                    index
+                        .sessions
+                        .entry(session.to_owned())
+                        .or_default()
+                        .push(indexed);
+                }
+                (None, _) | (_, None) if !entry.is_null() => index.uncertain.push(indexed),
+                _ => {}
+            }
+        }
+        index
+    }
+}
+
+/// Decoded rows survive a ledger reload when the entry bytes are unchanged.
+fn decode_bound(raw: &serde_json::Value) -> Result<Arc<Entry>, String> {
+    static ENTRIES: LazyLock<Mutex<HashMap<blake3::Hash, Arc<Entry>>>> =
+        LazyLock::new(Mutex::default);
+    let bytes = serde_json::to_vec(raw).map_err(|error| error.to_string())?;
+    let digest = blake3::hash(&bytes);
+    let mut entries = ENTRIES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(entry) = entries.get(&digest) {
+        return Ok(Arc::clone(entry));
+    }
+    let entry = Arc::new(Entry::deserialize(raw).map_err(|error| error.to_string())?);
+    if entries.len() >= 2 * CAPACITY {
+        entries.clear();
+    }
+    entries.insert(digest, Arc::clone(&entry));
+    Ok(entry)
 }
 
 /// The file's parse, or `None` when it cannot be read or parsed.

@@ -188,7 +188,13 @@ pub fn restored_watcher_turn_from_inflight(
 pub(super) fn watcher_stream_seed(restored_turn: Option<RestoredWatcherTurn>) -> WatcherStreamSeed {
     match restored_turn {
         Some(restored) => WatcherStreamSeed {
-            placeholder_msg_id: Some(restored.current_msg_id),
+            // Placeholderless managed turns keep the prompt ID in current_msg_id.
+            placeholder_msg_id: Some(restored.current_msg_id).filter(|message_id| {
+                restored
+                    .turn_identity
+                    .as_ref()
+                    .is_none_or(|identity| identity.user_msg_id != message_id.get())
+            }),
             status_panel_msg_id: restored.status_message_id,
             response_sent_offset: restored.response_sent_offset,
             full_response: restored.full_response,

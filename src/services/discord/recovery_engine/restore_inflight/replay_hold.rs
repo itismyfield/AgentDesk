@@ -157,8 +157,12 @@ pub(super) async fn deliver_held_debt_checked(
         return ReplayDebtDelivery::Retained("no captured body");
     }
     let text = super::super::formatting::format_for_discord_with_provider(response, provider);
-    let delivery =
-        relay_captured_recovery_terminal_notice(http, shared, provider, state, &text).await;
+    // Replay debt is no restart settlement: an un-adopted TUI answer keeps the row and its cursor.
+    let hold = super::super::unadopted_answer::UnadoptedAnswer::Keep;
+    let delivery = super::super::completion_delivery::relay_captured_recovery_text(
+        http, shared, provider, state, &text, hold,
+    )
+    .await;
     let committed = commit_captured_ready_delivery(
         &shared.mailbox(channel_id),
         CapturedReadyDeliveryCommit {

@@ -15,12 +15,8 @@ pub struct DispatchedSessionSnapshot {
     pub cwd: Option<String>,
     pub last_heartbeat: Option<DateTime<Utc>>,
     pub session_info: Option<String>,
-    pub department_id: Option<String>,
     pub sprite_number: Option<i64>,
     pub avatar_emoji: Option<String>,
-    pub department_name: Option<String>,
-    pub department_name_ko: Option<String>,
-    pub department_color: Option<String>,
     pub thread_channel_id: Option<String>,
     pub dispatch_thread_id: Option<String>,
     pub dispatch_type: Option<String>,
@@ -65,12 +61,8 @@ pub async fn list_dispatched_session_snapshots_pg(
             s.cwd,
             s.last_heartbeat,
             s.session_info,
-            a.department,
             a.sprite_number,
             a.avatar_emoji,
-            d.name AS department_name,
-            d.name_ko AS department_name_ko,
-            d.color AS department_color,
             s.thread_channel_id,
             td.thread_id AS dispatch_thread_id,
             td.dispatch_type AS dispatch_type,
@@ -83,7 +75,6 @@ pub async fn list_dispatched_session_snapshots_pg(
             aqe.thread_group::BIGINT AS auto_queue_thread_group
          FROM sessions s
          LEFT JOIN agents a ON s.agent_id = a.id
-         LEFT JOIN departments d ON a.department = d.id
          LEFT JOIN task_dispatches td ON td.id = s.active_dispatch_id
          LEFT JOIN LATERAL (
             SELECT MIN(created_at) AS sent_at
@@ -148,26 +139,12 @@ pub async fn list_dispatched_session_snapshots_pg(
         let session_info: Option<String> = row
             .try_get("session_info")
             .map_err(|error| format!("decode postgres session_info for session {id}: {error}"))?;
-        let department_id: Option<String> = row
-            .try_get("department")
-            .map_err(|error| format!("decode postgres department for session {id}: {error}"))?;
         let sprite_number: Option<i64> = row
             .try_get("sprite_number")
             .map_err(|error| format!("decode postgres sprite_number for session {id}: {error}"))?;
         let avatar_emoji: Option<String> = row
             .try_get("avatar_emoji")
             .map_err(|error| format!("decode postgres avatar_emoji for session {id}: {error}"))?;
-        let department_name: Option<String> = row.try_get("department_name").map_err(|error| {
-            format!("decode postgres department_name for session {id}: {error}")
-        })?;
-        let department_name_ko: Option<String> =
-            row.try_get("department_name_ko").map_err(|error| {
-                format!("decode postgres department_name_ko for session {id}: {error}")
-            })?;
-        let department_color: Option<String> =
-            row.try_get("department_color").map_err(|error| {
-                format!("decode postgres department_color for session {id}: {error}")
-            })?;
         let thread_channel_id: Option<String> =
             row.try_get("thread_channel_id").map_err(|error| {
                 format!("decode postgres thread_channel_id for session {id}: {error}")
@@ -220,12 +197,8 @@ pub async fn list_dispatched_session_snapshots_pg(
             cwd,
             last_heartbeat,
             session_info,
-            department_id,
             sprite_number,
             avatar_emoji,
-            department_name,
-            department_name_ko,
-            department_color,
             thread_channel_id,
             dispatch_thread_id,
             dispatch_type,

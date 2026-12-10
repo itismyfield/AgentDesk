@@ -161,7 +161,13 @@ fn enter_readmit_transient_gap_up_to_three_times_then_keeps_indeterminate() {
 fn enter_readmit_forbidden_gap_witness_change_or_late_judgment_sends_no_enter() {
     use HerdrGateRefusal as Why;
     let foreign: Env = |_| env_naming(&context(&"f".repeat(32)));
-    let herdr_env: Env = |own| [env_naming(own), vec!["HERDR_PANE_ID=w1-1".into()]].concat();
+    let herdr_env: Env = |own| {
+        [
+            env_naming(own),
+            vec!["HERDR_SOCKET_PATH=/pane/herdr.sock".into()],
+        ]
+        .concat()
+    };
     let late = After {
         withhold: 1,
         ..after(1, None, SERVER)

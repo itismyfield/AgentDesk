@@ -49,7 +49,7 @@ fn bound_target(rig: &HerdrRig, logical: &str) -> (HostedOwner, HerdrTarget) {
 }
 
 #[test]
-fn herdr_claude_entry_holds_draft_modal_busy_and_failed_capture_without_paste_or_enter() {
+fn herdr_claude_entry_holds_draft_modal_and_busy_without_paste_or_enter() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let rig = HerdrRig::start();
@@ -100,7 +100,6 @@ fn herdr_claude_entry_holds_draft_modal_busy_and_failed_capture_without_paste_or
             "busy",
             Some(pane("✳ Architecting… (12s · esc to interrupt)", "")),
         ),
-        ("capture failure", None),
     ] {
         if let Some(capture) = screen.as_deref() {
             if name == "draft" {
@@ -206,22 +205,15 @@ fn herdr_claude_entry_holds_draft_modal_busy_and_failed_capture_without_paste_or
         TuiInputAction::PasteBuffer("after human draft".into()),
         TuiInputAction::Enter,
     ];
-    crate::services::claude_tui::readiness::test_support::pre_source(
-        logical,
-        &root.path().join("same-transcript.jsonl"),
-    );
-    assert!(
-        matches!(
-            run_ready(
-                logical,
-                &root.path().join("same-transcript.jsonl"),
-                &target,
-                &plan,
-                None
-            ),
-            InputRun::Applied
-        ),
-        "human_finished_actual_send_contract"
+    let path = root.path().join("same-transcript.jsonl");
+    std::fs::write(
+        &path,
+        "{\"type\":\"assistant\",\"message\":{\"content\":\"done\"}}\n{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
+    )
+    .unwrap();
+    assert_eq!(
+        run_ready(logical, &path, &target, &plan, None),
+        InputRun::Applied
     );
     assert_eq!(rig.sends().len(), 2);
 }
@@ -312,10 +304,9 @@ fn herdr_claude_composer_waits_from_busy_to_ready_before_exactly_one_submit() {
         .iter()
         .filter(|request| request["method"] == "pane.read")
         .count();
-    // The unproven first look reads once for an open dialog; admission reads once more.
     assert_eq!(
-        reads, 2,
-        "terminal_signal_admits_while_old_busy_chrome_is_visible"
+        reads, 1,
+        "transcript completion leads to one pre-paste capture"
     );
 }
 
@@ -492,9 +483,9 @@ const BACKGROUND_SHELL: &str =
     "  그때 따로 처리할게요.\n\n✻ Worked for 2m 10s · done 5:19 PM · 1 shell\n  still running";
 
 // The daemon restarted under a pane launched before it; nothing after the last hard
-// terminal, no Start of this run. S1 gives it exactly one input on an idle, empty screen only.
+// terminal and no Start of this run. The transcript supplies readiness.
 #[test]
-fn a_pane_that_outlived_the_restart_takes_one_input_only_on_an_idle_screen() {
+fn a_pane_that_outlived_the_restart_takes_one_input_with_readiness_evidence() {
     use crate::services::claude_tui::readiness;
     use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding, binding_context};
     use serde_json::json;
@@ -507,8 +498,7 @@ fn a_pane_that_outlived_the_restart_takes_one_input_only_on_an_idle_screen() {
     ];
     let mcp = "✻ Baked for 2s\n\n ⚠ 1 MCP server needs authentication · run /mcp";
     use crate::services::claude_tui::host_input::InputRefusal::{Unknown, Unproven, Waits};
-    // `None` is admitted; a refusal names what the budget's end saw; a running screen over
-    // unchanged idle bytes is the session's own turn and waits for its end.
+    // `None` is admitted. The capture can still protect a visible draft or modal.
     let cases = [
         ("idle", true, pane("✻ Baked for 2s", ""), None),
         ("stale MCP auth banner", true, pane(mcp, ""), None),
@@ -526,19 +516,19 @@ fn a_pane_that_outlived_the_restart_takes_one_input_only_on_an_idle_screen() {
                 &format!("{mcp}\nDo you want to proceed?\n❯ 1. Yes\nEnter to confirm"),
                 "",
             ),
-            Some(Unknown),
+            Some(Waits(readiness::WaitCause::Modal)),
         ),
         (
             "MCP banner + hook running",
             true,
             pane(&format!("{mcp}\n{HOOK_RUNNING}"), ""),
-            Some(Waits(readiness::WaitCause::OwnTurn)),
+            None,
         ),
         (
             "MCP banner + turn starting",
             true,
             pane(&format!("{mcp}\n{TURN_STARTING}"), ""),
-            Some(Waits(readiness::WaitCause::OwnTurn)),
+            None,
         ),
         (
             "new incarnation",
@@ -759,4 +749,30 @@ fn a_held_first_input_names_its_wait_and_a_lost_older_source_settles() {
         }
         tui_prompt_dedupe::clear_tmux_runtime_binding(&logical);
     }
+}
+
+const EFFORT_SELECTOR: &str = "  Effort   low ─ medium ─ [high] ─ xhigh ─ max\n\n  ←/→ to adjust · Enter to confirm · Esc to cancel";
+
+// A modal that hides the box after a settled stop is no unread composer the input may pass.
+#[test]
+fn a_modal_over_a_settled_stop_keeps_the_composer_held() {
+    use crate::services::claude::herdr_unanswered_stop::record_settled;
+    use std::os::unix::fs::MetadataExt;
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let path = root.path().join("settled.jsonl");
+    std::fs::write(
+        &path,
+        "{\"type\":\"user\",\"message\":{\"content\":\"stop me\"}}\n",
+    )
+    .unwrap();
+    let meta = std::fs::metadata(&path).unwrap();
+    record_settled(&path, (meta.dev(), meta.ino()), meta.len(), None);
+    assert!(unread_after_settled_stop(&path, None), "no screen passes");
+    assert!(crate::services::claude_tui::busy_inject::composer_unreadable(EFFORT_SELECTOR));
+    assert!(!dialog_open(EFFORT_SELECTOR));
+    assert!(
+        !unread_after_settled_stop(&path, Some(EFFORT_SELECTOR)),
+        "the selector still holds"
+    );
 }

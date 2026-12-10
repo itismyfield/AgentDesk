@@ -664,18 +664,18 @@ fn submissions(pane: &InjectPane) -> Vec<String> {
         .collect()
 }
 
-/// A TUI that ignores the first Enter of a folded paste takes it on one more Enter; one that
-/// ignores both leaves the Discord message Unconfirmed with an alert, never Observed or resent.
+/// A folded paste is confirmed by its transcript row. An ignored Enter leaves it unconfirmed
+/// with an alert and no second Enter.
 #[tokio::test(flavor = "current_thread")]
-async fn an_ignored_enter_is_finished_once_and_an_unreceived_paste_stays_unconfirmed_pg() {
+async fn an_ignored_enter_leaves_an_unreceived_paste_unconfirmed_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
-    let (once, always) = (7_510_001, 7_510_002);
+    let (received, ignored) = (7_510_001, 7_510_002);
     let registry = HealthRegistry::new();
-    let shared = register_inject_runtime(&registry, &[once, always], Some(pool)).await;
+    let shared = register_inject_runtime(&registry, &[received, ignored], Some(pool)).await;
     let mut observed = Vec::new();
-    for (ch, ignored) in [(once, "1"), (always, "2")] {
+    for (ch, ignored) in [(received, "0"), (ignored, "1")] {
         let mut pane = InjectPane::new(ch, "external");
         pane.stash("", false);
         pane.set("fold", "");
@@ -685,11 +685,11 @@ async fn an_ignored_enter_is_finished_once_and_an_unreceived_paste_stays_unconfi
             ignored_enter_case(&shared, &pane, message, text, ignored, &busy_inject::TIMING).await,
         );
     }
-    assert_eq!(observed, expected_ignored_enters("paste+Enter+Enter"));
+    assert_eq!(observed, expected_receipt_outcomes("paste+Enter"));
 }
 
-/// The two outcomes an ignored-Enter pair must end in, with `keys` applied for the second input.
-fn expected_ignored_enters(
+/// The outcomes for a matching receipt and for receipt expiry.
+fn expected_receipt_outcomes(
     keys: &str,
 ) -> [(
     inject::InjectAttempt,
@@ -725,7 +725,7 @@ fn expected_ignored_enters(
 }
 
 /// No earlier input's row (a frame extending B's, alone or behind a draft, or B's own body) is B's
-/// receipt: B takes its finishing Enter, or stays Unconfirmed without one.
+/// receipt: only B's own successful Enter produces a matching row.
 #[tokio::test(flavor = "current_thread")]
 async fn an_earlier_drain_containing_the_frame_is_not_its_receipt_pg() {
     const TIMING: busy_inject::Timing = busy_inject::Timing {
@@ -750,7 +750,7 @@ async fn an_earlier_drain_containing_the_frame_is_not_its_receipt_pg() {
     let mut expected = Vec::new();
     let mut channel = channels.iter();
     for (case, earlier, draft, drains) in cases {
-        for ignored in ["1", "2"] {
+        for ignored in ["0", "1"] {
             let ch = *channel.next().unwrap();
             let mut pane = InjectPane::new(ch, "external");
             pane.stash(draft, false);
@@ -784,8 +784,8 @@ async fn an_earlier_drain_containing_the_frame_is_not_its_receipt_pg() {
             let result = ignored_enter_case(&shared, &pane, message, body, ignored, &TIMING).await;
             observed.push((case, result));
         }
-        let keys = "paste+Enter+paste+Enter+Enter";
-        expected.extend(expected_ignored_enters(keys).map(|outcome| (case, outcome)));
+        let keys = "paste+Enter+paste+Enter";
+        expected.extend(expected_receipt_outcomes(keys).map(|outcome| (case, outcome)));
     }
     assert_eq!(observed, expected);
 }
