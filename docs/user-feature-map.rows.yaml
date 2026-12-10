@@ -1091,14 +1091,14 @@ host_parity:
     owner: '#8128 D와 외부 호출자 확인'
     evidence: '`src/services/dispatched_sessions/output.rs:90,179`, 저장소 밖 watch-agent-turn 스킬 문서 60·66·88·94행'
   - feature_id: null
-    scope: CLI `reset-tmux`·API `kill-tmux`
+    scope: API `kill-tmux`
     tmux: raw tmux 이름 기반 cleanup. 다른 host 소유 marker는 보존
     herdr: 이 raw host 계약의 대상에서 제외. 사용자 수준 종료는 Terminate/force-kill 행으로 제공
     verdict: 불가피
     reason: raw tmux 세션 이름과 정리 계약
     approval: unrecorded
-    owner: '#8275 퇴역 대상'
-    evidence: '`src/cli/utils.rs:150,168,175,186`, `src/server/routes/domains/runtime.rs:83`, `src/services/dispatched_sessions/tmux_cleanup.rs:20`.
+    owner: '#8275 퇴역 대상. CLI reset-tmux는 #8709에서 삭제'
+    evidence: '`src/server/routes/domains/runtime.rs:84`, `src/services/dispatched_sessions/tmux_cleanup.rs:26`.
       별도 idle 정책 호출과 selector 보존은 위 행에서 판정'
   - feature_id: null
     scope: provider auth login

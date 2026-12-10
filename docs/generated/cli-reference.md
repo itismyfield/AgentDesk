@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 56
-- Commands including nested subcommands: 106
+- Top-level commands: 55
+- Commands including nested subcommands: 105
 
 ## Global options
 
@@ -74,7 +74,6 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk codex-tmux-wrapper`](#agentdesk-codex-tmux-wrapper) | Codex session wrapper (tmux FIFO on Unix, process pipe on all platforms) |  |
 | [`agentdesk claude-hook-relay`](#agentdesk-claude-hook-relay) | Relay Claude Code hook stdin JSON to the AgentDesk TUI hook receiver |  |
 | [`agentdesk codex-hook-relay`](#agentdesk-codex-hook-relay) | Relay Codex hook stdin JSON to the AgentDesk TUI hook receiver |  |
-| [`agentdesk reset-tmux`](#agentdesk-reset-tmux) | Kill all AgentDesk-* tmux sessions and clean temp files |  |
 | [`agentdesk ismcptool`](#agentdesk-ismcptool) | Check if MCP tool(s) are registered in .claude/settings.json |  |
 | [`agentdesk addmcptool`](#agentdesk-addmcptool) | Add MCP tool permission(s) to .claude/settings.json |  |
 | [`agentdesk status`](#agentdesk-status) | Show server health, active sessions, and auto-queue status |  |
@@ -725,12 +724,6 @@ Usage: `agentdesk codex-hook-relay [OPTIONS]`
 | `--provider <PROVIDER>` (required) | `String` |  | Provider id, e.g. codex |
 | `--event <EVENT>` (required) | `String` |  | Codex hook event name, e.g. Stop or PreToolUse |
 | `--session-id <SESSION_ID>` (required) | `String` |  | TUI session id assigned by AgentDesk |
-
-## `agentdesk reset-tmux`
-
-Kill all AgentDesk-* tmux sessions and clean temp files
-
-Usage: `agentdesk reset-tmux`
 
 ## `agentdesk ismcptool`
 

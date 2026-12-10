@@ -112,7 +112,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::IntakeOutbox { .. }
         | Commands::ClaudeHookRelay(_)
         | Commands::CodexHookRelay(_)
-        | Commands::ResetTmux
         | Commands::Ismcptool(_)
         | Commands::Addmcptool(_)
         | Commands::Deploy
@@ -507,10 +506,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             &event,
             &session_id,
         )),
-        Commands::ResetTmux => {
-            super::utils::handle_reset_tmux();
-            Ok(())
-        }
         Commands::Ismcptool(IsmcptoolArgs { tools }) => {
             super::utils::handle_ismcptool(&tools);
             Ok(())
@@ -834,6 +829,6 @@ mod exit_json_tests {
             },
         }));
         assert!(!command_supports_json(&Commands::Deploy));
-        assert!(!command_supports_json(&Commands::ResetTmux));
+        assert!(!command_supports_json(&Commands::Init));
     }
 }

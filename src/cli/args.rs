@@ -99,8 +99,6 @@ pub(crate) enum Commands {
     ClaudeHookRelay(ClaudeHookRelayArgs),
     /// Relay Codex hook stdin JSON to the AgentDesk TUI hook receiver
     CodexHookRelay(CodexHookRelayArgs),
-    /// Kill all AgentDesk-* tmux sessions and clean temp files
-    ResetTmux,
     /// Check if MCP tool(s) are registered in .claude/settings.json
     Ismcptool(IsmcptoolArgs),
     /// Add MCP tool permission(s) to .claude/settings.json

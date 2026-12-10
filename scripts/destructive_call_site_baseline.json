@@ -214,7 +214,6 @@
         "src/cli/dcserver_restart_marker.rs": 4,
         "src/cli/doctor/orchestrator/fix_apply.rs": 1,
         "src/cli/doctor/startup.rs": 2,
-        "src/cli/utils.rs": 1,
         "src/db/discord_audit.rs": 1,
         "src/domain/atomic_write.rs": 1,
         "src/github/mod.rs": 1,
