@@ -329,10 +329,12 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "session_relay_sink.rs": ("W20", "CUT_D"),
     "session_relay_sink/journal.rs": ("W20b", "COV:W20"),
     "session_relay_sink/short_controller.rs": ("W20a", "COV:W20"),
-    "session_relay_sink/task_notification_context.rs": ("W20d,W21", "COV:W20"),
+    # W21 confirmed TUI responses bypass this sink's claim and POST; W20d and non-TUI sends remain gated.
+    "session_relay_sink/task_notification_context.rs": ("W20d,W21", "CUT_D"),
     "startup_reclaim.rs": ("1-D-notice", "KEEP_NONBODY"),
     "subagent_card.rs": ("SUBAGENT-CARD", "KEEP_NONBODY"),
-    "task_notification_delivery/response_chunks.rs": ("W21", "COV:W20"),
+    # Shared transport still called by the watcher and non-TUI delivery routes.
+    "task_notification_delivery/response_chunks.rs": ("W21", "CUT_D"),
     "tmux_placeholder_suppression/ops.rs": ("W05", "KEEP_NONBODY"),
     "tmux_restart_handoff.rs": ("W34", "CUT_D"),
     "tmux_watcher.rs": ("W01,W03", "CUT_D", "tmux_watcher/terminal_direct_fallback.rs"),
