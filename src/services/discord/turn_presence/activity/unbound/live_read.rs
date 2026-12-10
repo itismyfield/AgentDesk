@@ -70,7 +70,7 @@ async fn read_fresh(
         },
         |snapshot| snapshot.notice(shared, answer, hold.as_ref()),
     );
-    let stamp = Stamp {
+    let mut stamp = Stamp {
         notice,
         shared: Arc::downgrade(shared),
         channel,
@@ -83,8 +83,9 @@ async fn read_fresh(
         namespace,
         superseded,
     };
-    if stamp.validate_collected(&watch).await.is_none() {
+    if answer.reason == "superseded" || stamp.validate_collected(&watch).await.is_none() {
         answer = observed(Activity::Unknown, "superseded");
+        stamp.superseded = true;
     }
     hold_leaf::settle(channel.get(), answer.reason, hold.as_ref());
     let inputs = stamp
