@@ -26,14 +26,28 @@
 
 ## TLC
 
-| cfg | 결과 | 해석 |
+| cfg | 규칙 | 결과 |
 |---|---|---|
-| `WriterAdoptionD08LongBefore.cfg` | `NoLegacyBodyOnTui` 위반 | W10e 라이브 게시가 있는 제거 전 상태 |
-| `WriterAdoptionD08LongAfter.cfg` | 불변식 전부 통과, `AdoptionSettles` 기존 반례 | `NoLegacyBodyOnTui`, `RowClearedHasEvidence`, `NoEarlyDispatch`, `D08OwnedTurnSettles`, `RowEventuallySettled` 통과 |
+| `WriterAdoptionD08LongBefore.cfg` | `NoLegacyBodyOnTui` | 위반: W10e 라이브 게시가 있는 제거 전 상태 |
+| `WriterAdoptionD08LongAfter.cfg` | `NoLegacyBodyOnTui`, `RowClearedHasEvidence`, `NoEarlyDispatch`, `D08NoQueueGuardStall` | 통과 |
+| `WriterAdoptionD08LongAfter.cfg` | `D08OwnedTurnSettles`, `RowEventuallySettled`, `HeldTurnAnswered` | 통과 |
+| `WriterAdoptionD08LongAfter.cfg` | `AdoptionSettles` | 위반: 기존 반례 |
+| `WriterAdoptionD08LongAfter.cfg` | `D08QueueUnblocked`, `D08DispatchSettled` | 위반: `store = "none"`, `bound = "fresh"`, `adopt = "Deferred"`에서 activation 전에 `Input`이 들어와 `Answer = "legacy"` 턴이 남는다. `D08FreshAdopt`는 `turn = "none"`에서만 열리므로 이 턴을 정산하는 전이가 없다. |
 
 ## 증명 범위
 
-이 대조가 증명하는 것은 두 가지다. 미채택 TUI 답에 legacy 본문이 0건이다(`NoLegacyBodyOnTui`). 이미 O가 소유한 턴은 정산된다(`D08OwnedTurnSettles`). `D08FreshAdopt`는 `turn = "none"`에서만 열리고, After cfg에는 `D08QueueUnblocked`와 `D08DispatchSettled`가 없다. 따라서 미채택 상태로 끝난 턴이 뒤에 O 정산이나 retained recovery를 거쳐 완료되고 대기 입력이 진행된다는 전체 진행성은 이 모델이 증명하지 않는다. 그 진행성과 재시작 안내는 후속 조각의 범위다. 이 조각에서는 보존된 행이 기존 retained recovery(`recover_idle_partial_response_from_ready_source`)로 정산되는 경로를 시험 `synthetic_terminal_duplicate_finalizer_preserves_same_nonce_recovery_actor`가 한 번 확인한다.
+미채택 TUI 답에 legacy 본문이 0건이고(`NoLegacyBodyOnTui`), O가 소유한 턴은 정산된다(`D08OwnedTurnSettles`). O 미채택 턴이 정산되고 다음 입력이 진행된다는 성질(`D08QueueUnblocked`, `D08DispatchSettled`)은 After에서 위반으로 기록한다. 코드에서 같은 상태는 다음과 같다.
+
+| 단계 | 코드 좌표 | 결과 |
+|---|---|---|
+| activation 전 입력 | `src/services/tui_o/writer/activation.rs:54,67,90` | 출력이 생긴 채널은 fresh 채택을 거부 |
+| 라이브 완료 | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:589-598` | 본문 게시 없이 행 보존 |
+| 대기 입력 | `src/services/discord/turn_bridge/finalize_epilogue.rs:69-77` | QUEUE-GUARD가 보존 행 뒤에 대기 |
+| Claude 실행 중 복구 | `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:94-111` | dormant recovery 호출 |
+| Codex 실행 중 복구 | `src/services/discord/tui_prompt_relay/codex_idle_rollout.rs` | 보존 행 복구 호출 없음 |
+| dormant capture | `src/services/discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs:683-745` | 살아 있는 relay producer나 다른 turn의 external-input lease가 있으면 거부 |
+
+시험 `codex_model_turn_queued_eight_ms_after_completion_delivers_both_answers`는 같은 상태(A 보존, B 대기)를 고정한다. 이 성질은 i7651-late-adopt-frontier-zero의 채택 수리 또는 retained recovery 정산 전이에 달려 있다.
 
 ## 시험
 
