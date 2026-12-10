@@ -12,6 +12,7 @@ impl Registry {
         self.try_scoped_native_receipt(namespace, ticket, receipt, (expected, &[]))
     }
 
+    #[track_caller]
     pub fn try_scoped_native_receipt(
         &self,
         namespace: &str,
@@ -33,6 +34,7 @@ impl Registry {
             return Err("native receipt range/kind mismatch".into());
         }
         self.try_control_transaction_checked(
+            ticket,
             |state| {
                 let (registration, entry) = state
                     .locate(namespace, &ticket.key)

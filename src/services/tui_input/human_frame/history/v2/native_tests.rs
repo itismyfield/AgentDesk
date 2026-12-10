@@ -512,6 +512,76 @@ fn native_8148_p2_receipt_adoption_keeps_facts_and_rejects_foreign_owners() {
 }
 
 #[test]
+fn native_control_cache_busy_reports_holder() {
+    use crate::test_support::wait::{WAIT_CAP, join_within};
+    use std::io::{Read, Seek};
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let dir = test_dir(&runtime);
+    let f = Fixture::at(dir.path().join("frames.json"), 81489741, true);
+    let mut log_file = tempfile::tempfile().unwrap();
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(log_file.try_clone().unwrap())
+        .finish();
+    let history = f.history.clone();
+    let contend = |_: &mut read_stamp::Cache| {
+        join_within(
+            std::thread::spawn(move || {
+                tracing::subscriber::with_default(subscriber, || {
+                    let settlement = history.try_native_settlement("native-fixture", &f.ticket);
+                    assert_eq!(settlement.unwrap_err(), "native control cache busy");
+                    let control =
+                        history.try_native_control_settlement("native-fixture", &f.ticket, |_| {
+                            panic!("busy lookup must skip the settlement check")
+                        });
+                    assert_eq!(control.unwrap_err(), "native control cache busy");
+                })
+            }),
+            WAIT_CAP,
+        );
+        Ok(())
+    };
+    let holder_line = line!() + 1;
+    f.history.inspect_cache(contend).unwrap();
+
+    log_file.rewind().unwrap();
+    let mut logs = String::new();
+    log_file.read_to_string(&mut logs).unwrap();
+    let events: Vec<_> = logs
+        .lines()
+        .filter(|line| line.contains("native control lock busy"))
+        .collect();
+    assert_eq!(
+        events.len(),
+        2,
+        "missing cache contention event in {logs:?}"
+    );
+    for line in events {
+        assert!(
+            line.contains(&format!("holder={}:{holder_line}:", file!())),
+            "{line}"
+        );
+        assert!(line.contains(&format!("caller={}:", file!())), "{line}");
+        assert!(line.contains("channel_id=81489741"), "{line}");
+        assert!(line.contains("turn_nonce=\"episode-81489741\""), "{line}");
+        assert!(line.contains("count=1"), "{line}");
+        let held_ms = line.split_once("held_ms=").unwrap().1;
+        assert!(
+            held_ms
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse::<u64>()
+                .is_ok(),
+            "{line}"
+        );
+    }
+}
+
+#[test]
 fn native_8148_control_store_trylocks_cas_and_encoding_are_fail_closed() {
     use crate::test_support::wait::{WAIT_CAP, join_within};
     let runtime = crate::config::TestRuntimeRootGuard::new();
