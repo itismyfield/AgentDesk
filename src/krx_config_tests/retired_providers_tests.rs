@@ -93,6 +93,7 @@ async fn retired_provider_config_boots_with_one_warning_and_no_retired_bot() {
 #[test]
 fn retirement_follows_the_binding_provider_not_its_slot_key() {
     let config: crate::config::Config = serde_json::from_value(serde_json::json!({
+        "server": {},
         "agents": [{
             "id": "slot-agent",
             "name": "slot",

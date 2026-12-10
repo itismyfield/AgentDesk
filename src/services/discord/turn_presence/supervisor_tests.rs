@@ -600,6 +600,7 @@ async fn a_channel_whose_binding_does_not_run_is_neither_supervised_nor_reported
     );
     crate::config_live_reload::install(
         serde_json::from_value(serde_json::json!({
+            "server": {},
             "agents": [{
                 "id": "stopped-agent",
                 "name": "stopped",
