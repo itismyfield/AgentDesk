@@ -55,3 +55,58 @@ fn native_records(provider: ShadowProvider) -> (Vec<Vec<u8>>, &'static str) {
         ShadowProvider::Antigravity => unreachable!("pane fixture"),
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn replayed_three_minute_tool_posts_by_three_seconds_without_another_record() {
+    use std::time::Duration;
+    use tokio::time::{Instant, advance};
+
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let (harness, path, source) = switched_over_on(8_800_001, &[]);
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        harness._runtime.path(),
+    );
+    crate::config_live_reload::install(crate::config::Config {
+        tui_o: Some(TuiOConfig::default()),
+        ..crate::config::Config::default()
+    });
+    let bindings = Arc::new(FakeBindings::new());
+    let mut binding = bound(
+        1,
+        None,
+        BindingTarget::Source(source),
+        BindingCause::Startup,
+        None,
+    );
+    binding.channel_id = harness.channel_id;
+    bindings.commit(binding);
+    let (records, _) = native_records(ShadowProvider::Claude);
+    append(&path, &records[0]);
+
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    tokio::task::yield_now().await;
+    halt(stop, task).await;
+    assert_eq!(
+        harness.channel().cursors().next().unwrap().captured_through,
+        records[0].len() as u64
+    );
+    assert!(harness.port.posts().is_empty());
+
+    harness.gate.acquired();
+    let first = Instant::now();
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+    tokio::task::yield_now().await;
+    for _ in 0..3 {
+        advance(Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(Instant::now() - first, Duration::from_secs(3));
+    assert_eq!(harness.port.posts(), ["-# ▸ Bash  cargo check  ?"]);
+
+    advance(Duration::from_secs(177)).await;
+    append(&path, &records[1]);
+    halt(stop, task).await;
+}
