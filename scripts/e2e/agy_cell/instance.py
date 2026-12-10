@@ -24,6 +24,8 @@ from scripts.e2e.continuous import companion, inbox
 from scripts.e2e.continuous.release_host import deploying
 from scripts.e2e.continuous.store import read_json, write_json
 
+from . import NOT_LIVE_BEFORE_DEADLINE
+
 KEYS = {"schema_version", "enabled", "state_dir", "worktree", "profile", "admission", "resources",
         "deploy_lock", "credentials"}
 # One file serves the deploy hook and the launchd tick: `runner` holds the E-66 rotation settings.
@@ -271,7 +273,7 @@ def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clo
                 if child.poll() is not None and up_status(output) == "DEFERRED_BUSY":
                     return {"status": "DEFERRED_BUSY", "transmissions": 0}
                 if child.poll() is not None or clock() >= deadline:
-                    return {"status": "FAIL", "reasons": {"instance": ["not_live_before_deadline"]}, "transmissions": 0}
+                    return {"status": "FAIL", "reasons": {"instance": [NOT_LIVE_BEFORE_DEADLINE]}, "transmissions": 0}
                 sleep(1)
             return scenario(instance_id)
         finally:

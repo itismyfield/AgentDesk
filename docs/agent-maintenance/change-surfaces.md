@@ -2504,6 +2504,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tmux_common.rs`
 - `src/services/tui_input/human_frame/history/v2/native.rs`
+- `src/services/tui_o/writer/rotation/owe.rs`
 - `src/services/tui_prompt_dedupe/binding_events.rs`
 - `src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs`
 - `src/services/turn_orchestrator.rs`

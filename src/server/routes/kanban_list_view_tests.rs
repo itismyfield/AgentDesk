@@ -3,7 +3,8 @@ use crate::db::auto_queue::test_support::TestPostgresDb;
 use axum::{
     body::{Body, to_bytes},
     extract::ConnectInfo,
-    http::Request,
+    http::{Method, Request},
+    response::Response,
 };
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -33,8 +34,9 @@ fn app(pool: sqlx::PgPool) -> (axum::Router, tempfile::TempDir) {
     )
 }
 
-async fn get(app: &axum::Router, path: &str) -> (StatusCode, serde_json::Value) {
+async fn request(app: &axum::Router, method: Method, path: &str) -> Response {
     let mut request = Request::builder()
+        .method(method)
         .uri(path)
         .header("authorization", format!("Bearer {TOKEN}"))
         .body(Body::empty())
@@ -42,13 +44,49 @@ async fn get(app: &axum::Router, path: &str) -> (StatusCode, serde_json::Value) 
     request.extensions_mut().insert(ConnectInfo(
         "192.0.2.2:1234".parse::<std::net::SocketAddr>().unwrap(),
     ));
-    let response = app.clone().oneshot(request).await.unwrap();
+    app.clone().oneshot(request).await.unwrap()
+}
+
+async fn get(app: &axum::Router, path: &str) -> (StatusCode, serde_json::Value) {
+    let response = request(app, Method::GET, path).await;
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
     (
         status,
         serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
     )
+}
+
+#[tokio::test]
+async fn retired_automation_candidate_routes_return_not_found_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (app, _dir) = app(pool.clone());
+
+    assert_eq!(get(&app, "/kanban-cards").await.0, StatusCode::OK);
+    for (method, path) in [
+        (Method::GET, "/automation-candidates/card-1/iterations"),
+        (
+            Method::GET,
+            "/automation-candidates/card-1/automation-inventory",
+        ),
+        (Method::POST, "/automation-candidates"),
+        (
+            Method::POST,
+            "/automation-candidates/card-1/iteration-result",
+        ),
+        (Method::POST, "/automation-candidates/card-1/approve"),
+        (
+            Method::POST,
+            "/automation-candidates/card-1/prepare-worktree",
+        ),
+    ] {
+        let response = request(&app, method.clone(), path).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
+    }
+
+    pool.close().await;
+    db.drop().await;
 }
 
 #[tokio::test]

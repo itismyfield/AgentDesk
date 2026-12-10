@@ -58,7 +58,13 @@ impl SnapshotV2 {
         self.owe(input.original.message_id, origins, outcome, at_ms);
     }
 
-    fn owe(&mut self, message_id: u64, origins: Vec<String>, outcome: TerminalOutcome, at: u64) {
+    pub(super) fn owe(
+        &mut self,
+        message_id: u64,
+        origins: Vec<String>,
+        outcome: TerminalOutcome,
+        at: u64,
+    ) {
         let owed = (self.owed_drop_receipts.iter()).any(|o| o.message_id == message_id);
         if origins.is_empty() || owed {
             return;

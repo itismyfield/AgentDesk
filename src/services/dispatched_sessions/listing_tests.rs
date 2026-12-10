@@ -609,6 +609,30 @@ async fn listing_json_matches_frozen_oracle_and_leaves_rows_unchanged_pg() {
     drop(runtime_root);
 }
 
+/// `dispatched_session_new`/`dispatched_session_update` WebSocket payloads
+/// no longer project the agent's department, but keep session and avatar fields.
+#[tokio::test]
+async fn session_event_payload_omits_departments_pg() {
+    let database = TestPostgresDb::create().await;
+    let pool = database.connect_and_migrate().await;
+    seed_joined_rows(&pool).await;
+    let key = "s410-remote:AgentDesk-claude-event";
+    seed_session(&pool, key, "turn_active", Some(RECENT), true).await;
+    let payload = crate::db::dispatched_sessions::load_session_event_payload_pg(&pool, key)
+        .await
+        .unwrap()
+        .expect("payload for seeded session");
+    assert_no_department_fields(std::slice::from_ref(&payload));
+    assert_eq!(payload["session_key"], key);
+    assert_eq!(payload["linked_agent_id"], "listing-agent");
+    assert_eq!(payload["status"], "turn_active");
+    assert_eq!(payload["active_dispatch_id"], "listing-dispatch");
+    assert_eq!(payload["sprite_number"], 17);
+    assert_eq!(payload["avatar_emoji"], "🦊");
+    pool.close().await;
+    database.drop().await;
+}
+
 #[tokio::test]
 async fn listing_marker_refusal_preserves_heartbeat_projection_and_avoids_tmux_pg() {
     let runtime_root = crate::config::TestRuntimeRootGuard::new();

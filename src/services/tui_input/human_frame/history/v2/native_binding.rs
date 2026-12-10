@@ -3,6 +3,7 @@ use super::native::Ticket;
 use super::*;
 
 impl Registry {
+    #[track_caller]
     pub fn bind_native_source(
         &self,
         namespace: &str,
@@ -10,6 +11,7 @@ impl Registry {
         source: &Source,
     ) -> Result<(), String> {
         self.try_control_transaction_checked(
+            ticket,
             |state| {
                 let (registered, _) = state
                     .locate(namespace, &ticket.key)
