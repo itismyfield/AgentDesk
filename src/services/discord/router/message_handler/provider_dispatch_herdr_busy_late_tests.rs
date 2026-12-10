@@ -224,8 +224,6 @@ pub(super) fn write_on_enter(
     heads
 }
 
-/// The clear's Pending for `session` was resolved to `path` and the execution still binds that file;
-/// the later verified re-pin of the same file (`Source`) keeps it resolved.
 fn resolved(session: &str, path: &Path, logical: &str, nonce: &str) -> bool {
     let events = binding_events_since(CHANNEL, 0).unwrap();
     let own = |event: &&BindingEvent| {
@@ -250,7 +248,6 @@ fn resolved(session: &str, path: &Path, logical: &str, nonce: &str) -> bool {
     })
 }
 
-/// Re-reads the binding log only when an append commits, until `resolved` holds.
 async fn binding_resolved(session: &str, path: &Path, logical: &str, nonce: &str) {
     let mut commits = subscribe_binding_events(CHANNEL).unwrap();
     while !resolved(session, path, logical, nonce) {
