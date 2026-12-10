@@ -2,9 +2,12 @@ use super::*;
 
 impl Context {
     pub(in crate::services::claude_tui::host_input::busy) fn read(&self) -> Reading {
-        // The recorded process can still be alive after Herdr drops its pane.
-        if !self.target.present() || !self.target.execution_alive() {
+        if !self.target.execution_alive() {
             return Reading::held(HeldReason::ExecutionDead);
+        }
+        // The recorded process can still be alive after Herdr drops its pane.
+        if !self.target.present() {
+            return Reading::held(HeldReason::PaneUnproven);
         }
         if self.cleared() || self.idle_ready() {
             return Reading::idle();

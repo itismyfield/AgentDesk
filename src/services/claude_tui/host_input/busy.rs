@@ -173,6 +173,7 @@ enum_labels!(
         HostUnavailable => "host_unavailable",
         ExecutionDead => "execution_dead",
         OutputNotReady => "output_not_ready",
+        PaneUnproven => "pane_unproven",
         SourceAuthorityBusy => "source_authority_busy",
         SourceMissing => "source_missing",
         SourceChanged => "source_changed",
