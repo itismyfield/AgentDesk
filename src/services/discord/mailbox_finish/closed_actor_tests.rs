@@ -16,7 +16,7 @@ use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::registry_purge::MailboxPurgeOutcome;
 use crate::services::turn_orchestrator::{
     RecoveryDoneSignal, load_channel_pending_dispatch_marker, load_channel_pending_queue_for_tests,
-    save_channel_queue,
+    save_channel_pending_dispatch_marker, save_channel_queue,
 };
 
 const QUEUED: u64 = 21;
