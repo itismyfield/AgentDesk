@@ -1039,7 +1039,7 @@ fn status_panel_clears_stale_session_line_for_watcher_turn_without_lifecycle() {
     assert!(!events.clear_session_panel(channel_id));
 }
 
-/// #3983 item4, #8709 — the sink claims the banner without a session ID before
+/// The sink claims the banner without a session ID before
 /// the watcher refreshes the same session with a different legacy tmux value.
 #[test]
 fn session_banner_claimed_exactly_once_sink_first() {
