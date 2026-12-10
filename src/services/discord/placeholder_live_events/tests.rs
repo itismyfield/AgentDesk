@@ -481,9 +481,8 @@ fn status_panel_resets_subagents_and_tasks_on_new_provider_session() {
         );
     }
 
-    // Re-accumulate within session B, then re-fire the SAME instance key + id
-    // (only unrelated field churn: tmux/recovery). The same-session slots must
-    // be retained.
+    // Re-accumulate within session B, then refresh the same instance key and
+    // provider ID with a changed legacy tmux value. The slots must be retained.
     events.push_status_events(
         channel_id,
         status_events_from_tool_use(
@@ -491,7 +490,7 @@ fn status_panel_resets_subagents_and_tasks_on_new_provider_session() {
             &json!({"subagent_type": "explorer", "description": "Session B work"}).to_string(),
         ),
     );
-    assert!(events.set_session_panel_lifecycle_event(
+    assert!(!events.set_session_panel_lifecycle_event(
         channel_id,
         Some("AgentDesk-claude-ch3087#200"),
         "session_fresh",
@@ -1110,7 +1109,7 @@ fn session_banner_reemits_once_on_new_session_boundary() {
         "a new session INSTANCE re-arms the one-shot banner"
     );
     // Field churn within session B (same instance key + provider id) → no re-post.
-    assert!(events.set_session_panel_lifecycle_event(
+    assert!(!events.set_session_panel_lifecycle_event(
         channel_id,
         Some("AgentDesk-claude-ch39833#200"),
         "session_fresh",
