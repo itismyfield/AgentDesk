@@ -14,6 +14,14 @@ use super::{SourceAnomalyKind as Kind, SourceId};
 const TAIL_GUARD_BYTES: u64 = 4096;
 /// A record still missing its newline past this size halts the source instead of growing memory.
 pub const MAX_PARTIAL_BYTES: usize = 16 * 1024 * 1024;
+/// Capacity a capture may keep after consuming a completed row.
+const RETAINED_PARTIAL_BYTES: usize = 64 * 1024;
+
+fn release_consumed_partial_capacity(partial: &mut Vec<u8>, consumed: usize) {
+    if consumed > 0 && partial.capacity() > RETAINED_PARTIAL_BYTES {
+        partial.shrink_to(RETAINED_PARTIAL_BYTES.max(partial.len()));
+    }
+}
 
 fn report_oversized_record(
     start_offset: u64,
@@ -449,6 +457,7 @@ impl SourceCapture {
             }
         }
         self.partial.drain(..consumed);
+        release_consumed_partial_capacity(&mut self.partial, consumed);
         self.captured_through += consumed as u64;
         let (source, captured_through) = (self.source.clone(), self.captured_through);
         Ok(CaptureBatch {
