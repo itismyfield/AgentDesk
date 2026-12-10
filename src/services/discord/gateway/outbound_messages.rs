@@ -257,6 +257,28 @@ mod classified_post_tests {
     use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
     use crate::services::discord::outbound::OutboundDeduper;
 
+    #[tokio::test]
+    async fn zero_channel_nonce_post_returns_error_before_http() {
+        use crate::services::discord::outbound::raw_output::tests as fixture;
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+
+        let mock = fixture::Mock::start(vec![fixture::message(9001)]).await;
+        let client = SerenityTurnOutboundClient {
+            http: Arc::new(fixture::client(&mock)),
+            shared: crate::services::discord::make_shared_data_for_tests_with_storage(None),
+        };
+        let error = await_within(
+            client.post_message_with_nonce("0", "body", "nonce", true),
+            WAIT_CAP,
+        )
+        .await
+        .expect_err("zero channel IDs must be rejected");
+
+        assert_eq!(error.kind(), DispatchMessagePostErrorKind::Other);
+        assert_eq!(error.http_status(), None);
+        assert!(mock.requests().is_empty());
+    }
+
     struct FailingPostClient {
         status: Option<reqwest::StatusCode>,
     }

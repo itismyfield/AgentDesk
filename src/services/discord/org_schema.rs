@@ -478,6 +478,27 @@ pub fn load_shared_prompt_path() -> Option<String> {
         })
 }
 
+/// Whether org.yaml puts any agent default or channel binding on `provider`.
+pub fn org_binds_provider(provider: &ProviderKind) -> bool {
+    let Some(schema) = load_org_schema() else {
+        return false;
+    };
+    let matches =
+        |raw: Option<&str>| raw.and_then(ProviderKind::from_str).as_ref() == Some(provider);
+    let channels = schema.channels.as_ref();
+    let by_id = channels.and_then(|c| c.by_id.as_ref());
+    let by_name = channels.and_then(|c| c.by_name.as_ref()?.mappings.as_ref());
+    schema
+        .agents
+        .values()
+        .any(|agent| matches(agent.provider.as_deref()))
+        || by_id
+            .into_iter()
+            .chain(by_name)
+            .flat_map(|bindings| bindings.values())
+            .any(|binding| matches(binding.provider.as_deref()))
+}
+
 pub fn list_registered_channel_bindings() -> Vec<RegisteredChannelBinding> {
     let Some(schema) = load_org_schema() else {
         return Vec::new();

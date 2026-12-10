@@ -6,7 +6,8 @@ from pathlib import Path
 import sys
 
 from nextest_removal import parse_justifications
-from rust_test_sources import RELOCATIONS, WAIT_ALLOWLIST, parse_relocations, parse_wait_allowlist
+from rust_test_relocations import RELOCATIONS, parse_relocations
+from rust_test_sources import WAIT_ALLOWLIST, parse_wait_allowlist
 from source_guard_rows import parse_source_guard_rows
 from statecharts_tlc import CheckError, EXPECTED_REPO_PATH, expected_rows, parse_expected
 

@@ -81,6 +81,7 @@ impl Fixture {
         let era = o
             .begin_fixture_era(&[7], chrono::Utc::now(), |channel| {
                 Ok(Initialized {
+                    initial_binding_seq: None,
                     policy_parent: None,
                     channel,
                     sources: vec![],

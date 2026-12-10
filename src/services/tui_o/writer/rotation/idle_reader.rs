@@ -127,14 +127,19 @@ impl<B: BindingEvents> Sources<B> {
         now: Instant,
         wall: SystemTime,
     ) -> bool {
-        self.provider == ShadowProvider::Codex
-            && self.replaced_source(reader)
+        self.replaced_source(reader)
             && reader.idle.as_ref().is_some_and(|(fp, at)| {
                 // Herdr has no Codex end evidence. Its earlier silence threshold is authoritative.
-                let silence = if crate::config::session_hosts::has_herdr_endpoint(self.channel) {
-                    HERDR_UNPROVEN_SILENCE
-                } else {
-                    RETIRED_WATCH
+                let silence = match self.provider {
+                    ShadowProvider::Codex
+                        if crate::config::session_hosts::has_herdr_endpoint(self.channel) =>
+                    {
+                        HERDR_UNPROVEN_SILENCE
+                    }
+                    ShadowProvider::Codex => RETIRED_WATCH,
+                    // A replaced Claude writer cannot return, so a week without dialogue suffices.
+                    ShadowProvider::Claude if reader.dialogue_aged(fp, wall) => RETIRED_WATCH,
+                    _ => return false,
                 };
                 now - *at >= RETIRE_QUIET
                     && wall

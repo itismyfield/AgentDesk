@@ -530,20 +530,6 @@ fn map_send_failure(status: StatusCode, body: Value) -> AgentHandoffError {
     AgentHandoffError::upstream(status, body)
 }
 
-fn parse_health_status_code(status: &str) -> StatusCode {
-    match status {
-        "200 OK" => StatusCode::OK,
-        "400 Bad Request" => StatusCode::BAD_REQUEST,
-        "403 Forbidden" => StatusCode::FORBIDDEN,
-        "404 Not Found" => StatusCode::NOT_FOUND,
-        "422 Unprocessable Entity" => StatusCode::UNPROCESSABLE_ENTITY,
-        "500 Internal Server Error" => StatusCode::INTERNAL_SERVER_ERROR,
-        "502 Bad Gateway" => StatusCode::BAD_GATEWAY,
-        "503 Service Unavailable" => StatusCode::SERVICE_UNAVAILABLE,
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
-    }
-}
-
 fn extract_discord_status(detail: &str) -> Option<u16> {
     for marker in ["HTTP ", "status "] {
         if let Some((_, rest)) = detail.split_once(marker) {

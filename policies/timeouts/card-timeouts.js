@@ -1,30 +1,9 @@
 var isSidePathDispatch = require("../lib/dispatch-side-path").isSidePathDispatch;
 
 module.exports = function attachCardTimeouts(timeouts, helpers) {
-  var sendDeadlockAlert = helpers.sendDeadlockAlert;
   var MAX_DISPATCH_RETRIES = helpers.MAX_DISPATCH_RETRIES;
   var getTimeoutInterval = helpers.getTimeoutInterval;
   var latestCardActivityExpr = helpers.latestCardActivityExpr;
-  var parseLocalTimestampMs = helpers.parseLocalTimestampMs;
-  var normalizedText = helpers.normalizedText;
-  var parseSessionTmuxName = helpers.parseSessionTmuxName;
-  var parseSessionChannelName = helpers.parseSessionChannelName;
-  var parseParentChannelName = helpers.parseParentChannelName;
-  var parseSessionThreadId = helpers.parseSessionThreadId;
-  var loadAgentDirectory = helpers.loadAgentDirectory;
-  var agentDisplayName = helpers.agentDisplayName;
-  var findAgentById = helpers.findAgentById;
-  var channelMatchesCandidate = helpers.channelMatchesCandidate;
-  var findAgentByChannelValue = helpers.findAgentByChannelValue;
-  var buildChannelTarget = helpers.buildChannelTarget;
-  var resolveAgentNotifyTarget = helpers.resolveAgentNotifyTarget;
-  var lookupDispatchTargetAgentId = helpers.lookupDispatchTargetAgentId;
-  var lookupThreadTargetAgentId = helpers.lookupThreadTargetAgentId;
-  var resolveSessionAgentContext = helpers.resolveSessionAgentContext;
-  var backfillMissingSessionAgentIds = helpers.backfillMissingSessionAgentIds;
-  var findRecentInflightForSession = helpers.findRecentInflightForSession;
-  var _queuePMDecision = helpers._queuePMDecision;
-  var _flushPMDecisions = helpers._flushPMDecisions;
 
   timeouts._section_A = function() {
       // ─── [A] Requested 타임아웃 ─────────────────────
@@ -48,12 +27,7 @@ module.exports = function attachCardTimeouts(timeouts, helpers) {
           agentdesk.log.info("[timeout] Card " + rc.id + " in " + aInitial + " without dispatch — preflight, skipping timeout");
           continue;
         }
-        // #256/#3605 (T2): skip cards whose latest dispatch is an inert
-        // side-path (consultation, scope-assessment). They are requested-pinned
-        // (skip_kickoff keeps the card in `requested` while the side-path is the
-        // latest_dispatch_id) and resolve via onDispatchCompleted. The
-        // requested-timeout sweep must never mark a side-path failed nor
-        // retry/escalate the card. Shared predicate covers both types.
+        // Consultation stays in requested until its result is processed.
         if (isSidePathDispatch(rc.dispatch_type)) {
           agentdesk.log.info("[timeout] Card " + rc.id + " in " + aInitial + " with " + rc.dispatch_type + " dispatch — skipping timeout");
           continue;
@@ -67,7 +41,8 @@ module.exports = function attachCardTimeouts(timeouts, helpers) {
           }
         }
 
-        if (rc.retry_count < MAX_DISPATCH_RETRIES) {
+        var retryable = !rc.dispatch_type || rc.dispatch_type === "implementation" || rc.dispatch_type === "rework";
+        if (retryable && rc.retry_count < MAX_DISPATCH_RETRIES) {
           // 재시도 여유 있음 → card 상태 유지 (requested_at 갱신하여 [A] 재트리거 방지)
           // [J] 섹션에서 30초 후 자동 재시도
           agentdesk.db.execute(
@@ -77,9 +52,10 @@ module.exports = function attachCardTimeouts(timeouts, helpers) {
           agentdesk.log.warn("[timeout] Card " + rc.id + " requested timeout — retry " +
             rc.retry_count + "/" + MAX_DISPATCH_RETRIES + ", will auto-retry in 30s");
         } else {
-          var requestedReason = "Timed out waiting for agent (" + MAX_DISPATCH_RETRIES + " retries exhausted)";
+          var requestedReason = "Timed out waiting for agent";
+          if (retryable) requestedReason += " (" + MAX_DISPATCH_RETRIES + " retries exhausted)";
           escalateToManualIntervention(rc.id, requestedReason);
-          agentdesk.log.warn("[timeout] Card " + rc.id + " " + aInitial + " timeout → manual intervention (" + MAX_DISPATCH_RETRIES + " retries exhausted)");
+          agentdesk.log.warn("[timeout] Card " + rc.id + " " + aInitial + " timeout → manual intervention: " + requestedReason);
         }
       }
     };

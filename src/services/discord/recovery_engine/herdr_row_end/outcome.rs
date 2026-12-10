@@ -77,7 +77,9 @@ pub(super) fn settle(
         (false, Outcome::Terminal(_)) => {
             Settle::Notice(interrupted_recovery_message(row, &row.full_response))
         }
-        (false, _) => Settle::Notice(neutral_with_partial(&row.full_response)),
+        (false, Outcome::Mixed { .. } | Outcome::Unknown) => {
+            Settle::Neutral(NEUTRAL_NOTICE.to_string())
+        }
     }
 }
 
@@ -90,15 +92,4 @@ fn restart_intent(provider: &ProviderKind, row: &inflight::InflightTurnState) ->
     };
     let nonce = row.turn_nonce.as_deref();
     Intent::exact(row.channel_id, shadow, nonce, row.born_generation)
-}
-
-/// The neutral notice after the row's saved partial, which it never calls complete.
-fn neutral_with_partial(partial: &str) -> String {
-    match partial.trim() {
-        "" => NEUTRAL_NOTICE.to_string(),
-        partial => format!(
-            "{}\n\n{NEUTRAL_NOTICE}",
-            super::super::formatting::format_for_discord(partial)
-        ),
-    }
 }

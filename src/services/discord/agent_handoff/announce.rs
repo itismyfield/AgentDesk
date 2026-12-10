@@ -1,7 +1,6 @@
 use super::{
     AgentHandoffError, AgentHandoffResponse, HealthRegistry, ReplyRoute, available_channel_kinds,
-    build_agent_handoff_content, channel_for_kind, map_send_failure, parse_health_status_code,
-    resolve_reply_route,
+    build_agent_handoff_content, channel_for_kind, map_send_failure, resolve_reply_route,
 };
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
 use crate::domain::bot_role::UtilityBotRole;
@@ -92,7 +91,7 @@ pub(crate) async fn send_agent_handoff(
         },
     )
     .await;
-    let status = parse_health_status_code(status);
+    let status = crate::utils::http_status::parse_health_status_code(status);
     let response_json: Value = serde_json::from_str(&response_body)
         .unwrap_or_else(|_| json!({"error": response_body.clone()}));
 

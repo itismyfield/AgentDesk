@@ -228,7 +228,7 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
             };
 
         pending.push(candidate.into_outbox_row(claim_owner.to_string(), claimed_at));
-        increment_active_dispatch_count(&mut worker_nodes, claim_owner);
+        super::increment_active_dispatch_count(&mut worker_nodes, claim_owner);
         if pending.len() >= 5 {
             break;
         }
@@ -433,23 +433,6 @@ fn routing_constraints_configured_for_unqualified_dispatch(
             .constraints
             .iter()
             .any(|name| name != crate::config::NOOP_CONSTRAINT_NAME)
-}
-
-fn increment_active_dispatch_count(worker_nodes: &mut [Value], instance_id: &str) {
-    let Some(node) = worker_nodes
-        .iter_mut()
-        .find(|node| node.get("instance_id").and_then(Value::as_str) == Some(instance_id))
-    else {
-        return;
-    };
-    let active = node
-        .get("active_dispatch_count")
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        .saturating_add(1);
-    if let Some(object) = node.as_object_mut() {
-        object.insert("active_dispatch_count".to_string(), json!(active));
-    }
 }
 
 pub(crate) fn capability_decision_for_claim_owner(

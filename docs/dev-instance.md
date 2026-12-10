@@ -90,6 +90,30 @@ Discord token·agent-op 자격·Memento key 및 임의 ADK env를 상속하지 �
 HOME/provider 인증, tmux/Herdr socket, launchd label, 공유 Memento 접근 차단의
 실행 증거는 I2 범위다. 같은 UID의 임의 파일읽기를 막는 OS sandbox가 아니다.
 
+## Linux 시험 Claude 로그인 슬롯
+
+macOS의 `prepare --claude-login`은 지금 활성 개인 로그인(슬롯 2·3)을 그대로 쓴다.
+Linux에는 Keychain이 없으므로 `--claude-login`이 인스턴스 밖 시험 전용 디렉터리
+`$HOME/.adk/dev/claude-login/slot-<N>`(`--claude-slot 2|3`, 기본 2)을 `CLAUDE_CONFIG_DIR`과
+`test-claude` 인증 프로필 home으로 연결한다. 운영 `~/.claude`·`~/.claude-swap-backup`은
+읽거나 복사하지 않는다. prepare·up·Gateway admission은 슬롯 디렉터리(0700, 소유)와
+`.credentials.json`(0600 이하, 소유, 단일 링크, 비어 있지 않음)의 메타데이터만 확인하며
+파일 내용은 열지 않는다.
+
+로그인이 없으면 prepare가 exit 4로 `{"status":"BLOCKED","login":[...]}`를 출력한다.
+아래처럼 슬롯마다 한 번 시험 계정으로 로그인한다. 권한 생략 확인을 이 실행에서 수락하면
+슬롯 `settings.json`에 남아 시험 세션의 시작 확인이 자동 처리된다.
+
+```sh
+install -d -m 700 "$HOME/.adk/dev/claude-login/slot-2"
+CLAUDE_CONFIG_DIR="$HOME/.adk/dev/claude-login/slot-2" "$HOME/.local/bin/claude" --dangerously-skip-permissions
+# Claude 프롬프트에서 확인 창을 수락하고 시험 계정으로 /login 한 뒤 /exit
+scripts/dev-instance.sh prepare /absolute/clean/worktree --profile /absolute/profile.json \
+  --claude-login --claude-slot 2
+```
+
+같은 슬롯을 쓰는 인스턴스는 OAuth 갱신을 공유하므로 한 번에 하나만 띄운다.
+
 ## Antigravity ACP 시험 인스턴스
 
 `agy-acp` 프로필은 `agy-headless`와 같은 Test-Antigravity 앱과 `driver` 역할,
@@ -164,6 +188,10 @@ scripts/dev-instance.sh up --instance <uuid> --head <sha40> \
 python3 -E -s -m scripts.dev_instance.driver --instance <uuid> --provider codex --timeout 180
 scripts/dev-instance.sh down --instance <uuid>
 ```
+
+빌드 산출물에 그룹·기타 쓰기 비트가 있으면(Ubuntu 기본 `umask 0002`의 `0775`) `up`은
+lease를 잡은 뒤 `runtime/agentdesk`에 소유 `0755` 사본을 만들고 SHA256을 다시 대조해
+그 사본으로 검증·실행한다. 원본 권한은 바꾸지 않으며 `0755` 산출물은 그대로 실행한다.
 
 `up`은 foreground에서 Gateway 하나와 keeper가 소유한 PG·Herdr만 실행한다.
 완료 시 `STOPPED`, 기한 초과 시 `TIMEOUT`, 회수 불확실 시 `HOLD`를 반환한다.

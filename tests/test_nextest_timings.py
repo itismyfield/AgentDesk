@@ -86,6 +86,25 @@ def main_run(run_id, days_ago=0.1, event="push", branch="main", workflow="ci-mai
             "workflow": workflow, "status": "completed", "conclusion": "success"}
 
 
+def test_older_compatible_baseline_keeps_removal_failure(self):
+    """Run by BaseDiffScript with the shared CI Main artifact fixtures."""
+    head = self.head_plan(["m::b"])
+    incompatible = self.baseline(["m::a"], out="incompatible", build={
+        "--rust-version": "1.94.1", "--nextest-version": "0.9.149", "--target": "x86_64-unknown-linux-gnu",
+        "--features": "extra",
+    })
+    compatible = self.baseline(["m::a"])
+    rc, out, summary, cargo = self.run_script(head, **self.main_runs(
+        ("9", "workflow_dispatch", "completed", "success", incompatible, False),
+        ("8", "push", "in_progress", "", compatible, False),
+    ))
+    self.assertEqual(cargo.count("nextest archive"), 0, out)
+    self.assertEqual(rc, 1, out)
+    self.assertIn(f"lost without a justification row: {BIN} m::a | removed", out)
+    self.assertIn(f"nextest-baseline for {self.base_sha} from run 8 (in_progress/)", summary)
+    self.assertRegex(summary, rf"base_sha={self.base_sha} run_id=8 recompiled=no elapsed=\d+s")
+
+
 class TimingsScript(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="nextest-timings-")

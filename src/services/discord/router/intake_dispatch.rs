@@ -51,7 +51,9 @@ pub(in crate::services::discord) use crate::services::discord::queue_io::input_o
 pub(in crate::services::discord::router) use attachment::prepare_admitted_live_attachments;
 pub(in crate::services::discord) use attachment::prepare_catch_up_uploads;
 pub(crate) use attachment::resolve_attachment_admission;
-pub(in crate::services::discord) use boot_custody::{WRITER_HELD, writer_boot_held};
+pub(in crate::services::discord) use boot_custody::{
+    WRITER_HELD, watch_notice_sources, writer_boot_held,
+};
 use notice::notify_blocked_intake;
 #[cfg(unix)]
 pub(in crate::services::discord) use queued::fail_writer_front;

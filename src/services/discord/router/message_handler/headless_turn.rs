@@ -76,7 +76,6 @@ async fn start_reserved_headless_turn_admitted(
         let settings = shared.settings.read().await;
         (settings.provider.clone(), settings.allowed_tools.clone())
     };
-    let routine_role_binding = routine_metadata_role_binding(metadata.as_ref(), &settings_provider);
     let (early_stale_session_id, early_channel_name) = {
         let data = shared.core.lock().await;
         data.sessions
@@ -93,28 +92,31 @@ async fn start_reserved_headless_turn_admitted(
     } else {
         None
     };
-    let mut resolved_role_binding = if let Some(binding) = routine_role_binding {
-        ResolvedThreadRoleBinding::direct(Some(binding))
-    } else {
-        resolve_thread_role_binding(
-            channel_id,
-            early_channel_name
-                .as_deref()
-                .or(channel_name_hint.as_deref())
-                .or(early_resolved_channel_name.as_deref())
-                .or(
-                    super::super::super::adk_session::registered_channel_fallback_name(
-                        channel_id,
-                        &settings_provider,
-                    )
-                    .as_deref(),
-                ),
-            early_thread_parent.as_ref(),
-        )
-    };
+    let mut resolved_role_binding = resolve_thread_role_binding(
+        channel_id,
+        early_channel_name
+            .as_deref()
+            .or(channel_name_hint.as_deref())
+            .or(early_resolved_channel_name.as_deref())
+            .or(
+                super::super::super::adk_session::registered_channel_fallback_name(
+                    channel_id,
+                    &settings_provider,
+                )
+                .as_deref(),
+            ),
+        early_thread_parent.as_ref(),
+    );
     if resolved_role_binding.role_binding.is_none() && early_thread_parent.is_none() {
         resolved_role_binding.role_binding = metadata_parent_channel_id(metadata.as_ref())
             .and_then(|parent_id| resolve_role_binding(parent_id, None));
+    }
+    if let Some(binding) = routine_metadata_role_binding(
+        metadata.as_ref(),
+        &settings_provider,
+        resolved_role_binding.role_binding.as_ref(),
+    ) {
+        resolved_role_binding = ResolvedThreadRoleBinding::direct(Some(binding));
     }
     let memory_scope_channel_id = resolved_role_binding.memory_channel_id(channel_id);
     let role_binding = resolved_role_binding.role_binding.take();

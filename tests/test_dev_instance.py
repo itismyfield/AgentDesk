@@ -15,7 +15,7 @@ from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance.manifest import (
     API_PORTS, PG_PORTS, allocate_port, child_environment, prepare, read_json, validate,
 )
-from scripts.dev_instance.profile import Unevaluable, require_preconditions
+from scripts.dev_instance.profile import Unevaluable, require_preconditions, validate_profile
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -129,7 +129,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         legacy = self.prepare(headless, agy_login=login)
         selected = copy.deepcopy(headless)
         channel = "900006"
-        selected.update(name="agy-acp", channels=[channel])
+        selected.update(name="agy-acp", channels=[channel], human_user="900042")
         selected["features"]["tui_writer"] = True
         selected["features"]["env"]["ADK_BUSY_INJECT_DISCORD_CHANNELS"] = [channel]
         api_port = allocate_port(None, [port for port in API_PORTS if port != legacy["api"]["port"]])
@@ -159,6 +159,9 @@ class InstanceDeclarationTests(unittest.TestCase):
             self.assertEqual(agent["channels"]["antigravity"]["id"], declared)
             self.assertEqual(list(org["channels"]["by_id"]), [declared])
             self.assertEqual(config["discord"]["bots"]["antigravity"]["auth"]["allowed_channel_ids"], [int(declared)])
+            # Only the ACP cell's declared human may deliver HTTP inputs (otherwise 403 author_not_allowed).
+            self.assertEqual(config["discord"]["bots"]["antigravity"]["auth"]["allowed_user_ids"], [900042] if enabled else [])
+            self.assertEqual(config["discord"].get("owner_id"), 900042 if enabled else None)
             self.assertEqual(config.get("agy_acp", {}).get("enabled", False), enabled)
             self.assertEqual(config["tui_o"]["writer"]["channels"], [int(declared)] if enabled else [])
             self.assertFalse(config["tui_o"]["writer"]["all_tui"])
@@ -168,6 +171,35 @@ class InstanceDeclarationTests(unittest.TestCase):
                              ("127.0.0.1", manifest["postgres"]["port"]))
             self.assertFalse(manifest["postgres"]["cluster_started"])
         self.assertNotEqual(*spool_paths)
+        for refused in ({**headless, "human_user": "900042"}, {**selected, "human_user": channel}):
+            with self.assertRaises(InstanceError):
+                validate_profile(refused)
+
+    def test_down_removes_an_agy_acp_root_written_before_its_owner_declaration(self):
+        # Category 1+4: an older head's agy-acp config lacks discord.owner_id; teardown accepts only that difference.
+        selected = agy_profile()
+        selected.update(name="agy-acp", human_user="900042")
+        selected["features"].update(tui_writer=True, tui_turn=False)
+        self.prepare(selected, agy_login=agy_login(self.home))
+        root = self.base / self.instance_id
+        path = root / "config/agentdesk.yaml"
+        declared = read_json(path)
+        legacy = copy.deepcopy(declared)
+        del legacy["discord"]["owner_id"]
+        tampered = copy.deepcopy(legacy)
+        tampered["discord"]["bots"]["antigravity"]["auth"]["allowed_user_ids"] = [900042, 900099]
+        path.write_text(json.dumps(tampered))
+        with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+            validate(self.base, self.instance_id, {}, check_ports=False, check_head=False, teardown=True)
+        result = self.cli("down", "--instance", self.instance_id)
+        self.assertEqual((result.returncode, json.loads(result.stdout)["status"]), (2, "REJECTED"))
+        self.assertTrue(root.exists())
+        path.write_text(json.dumps(legacy))
+        with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+            validate(self.base, self.instance_id, {})  # startup stays strict
+        result = self.cli("down", "--instance", self.instance_id)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(root.exists())
 
     def test_agy_declaration_refuses_foreign_app_or_login_and_an_mcp_login_home(self):
         from scripts.dev_instance.config import BlockedAgyLogin

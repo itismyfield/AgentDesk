@@ -172,3 +172,44 @@ as controls, then cancels a recorded turn and checks its terminal spool entry.
 Boot logs include PPID-1 agy print counts before and after recovery and counts
 for unmarked, retired and held cases. The PPID-1 count on deployed nodes remains
 an operational check.
+
+## Keepalive transport loss during an active gateway
+
+```mermaid
+stateDiagram-v2
+    [*] --> Owned
+    Owned --> Unknown: Keepalive socket fails and admission closes
+    Unknown --> Unknown: DB unavailable or holder unverified
+    Unknown --> Unknown: Previous backend PID and start time still hold the lock
+    Unknown --> Unknown: Conflicting holder released before inspection
+    Unknown --> Owned: PostgreSQL grants a fresh session to this gateway runtime
+    Unknown --> Lost: PostgreSQL shows a different holder
+    Lost --> RestartRequested: Self-fence requests a process restart
+```
+
+`run_bot_spawn_gateway_lease_keepalive` in `src/services/discord/runtime_bootstrap/gateway_lease.rs` owns these transitions. In `Unknown`, the writer admission gate is closed and the hosted writer remains in process. A fresh grant reopens the gate and restarts the provisional history tenure for a non-preferred gateway. Only an observed different holder in this recovery path calls `self_fence_gateway`. The voluntary handback also self-fences after releasing the lease. A same-process socket can see EOF before PostgreSQL observes the upstream close, so one failed `pg_try_advisory_lock` cannot identify the holder as a peer.
+
+The December 8 incidents at 16:39 and 19:50 KST coincided with `deploy-release.sh` restarting the loopback PostgreSQL SSH tunnel at `127.0.0.1:15432`, about two minutes before stopping the old `dcserver`. The LaunchAgent restart closed all four provider sockets. The release build preceded this step. `AdvisoryLockLease` opens a dedicated `PgConnection` from the pool's connection options, so pooled idle eviction, maximum lifetime, and checkout probes do not apply to those sessions. The tunnel phase now keeps a loaded LaunchAgent when the installed executable wrapper and plist match and the canonical SQL probe succeeds. [Incident timeline](https://github.com/itismyfield/AgentDesk/issues/8829#issuecomment-7517014285)
+
+### Lease state after a client-side socket EOF
+
+`GatewayTenureQueue.tla` models a keepalive failure as a client-side EOF. `NLose` moves the gateway to `Unknown` (`nLost`, which closes `NActive`) while `lease` stays `"N"`: the previous backend still holds the lock. `NBackendEnd` frees the lock once PostgreSQL ends that backend, and only then can `NReacquire` or `PAcquire` take it. Earlier, `NLose` set `lease = "free"` at once, so the preferred node could acquire before PostgreSQL saw the close.
+
+TLC 1.7.4 checked the 18 `GatewayTenureQueue` configurations on WSL (`java -workers 2`) before and after this change. Every configuration has the same verdict and the same first violated rule:
+
+| Result | Configurations (distinct states after the change) |
+| --- | --- |
+| No error | `Design` 4,416; `DesignNoExec` 2,540; `DesignRefused` 6,088; `RepairFailover` 5,876; `Slice1Handback` 1,676 |
+| `NoHandledRequeue` (expected) | `Main`, `MainHandback`, `MainNoExec`, `NoGate`, `DesignSlowBoot`, `DesignPReturns`, `Slice1Failover`, `Slice1FailoverFrontGuard` |
+| Other expected violations | `DesignKnownGaps` `NoReverseDuplicate`; `DesignKnownGapsFrontGuard` `NoLiveLeftDuplicate`; `R1Refused` `NewInputServed`; `R3Handback`, `R3HandbackNoExec` `NoLeaselessRetryBlock` |
+
+After the reacquire attempt is refused, the holder lookup opens its own connection from the pool's options (`gateway_lease_diagnostics::read_holder`). Because of that, a saturated `PgPool` cannot hide a peer holder, and the keepalive still self-fences.
+
+### Post-deploy observation
+
+Watch the next three deploys that ship a release build together with the PostgreSQL tunnel phase. For each deploy, list every custody notice the watch posted (`intake_notice_posted`, or a `Posted` journal entry). Each notice must meet one of these conditions:
+
+- If its input was delivered or cancelled, the notice is gone from Discord. Proof is a successful deletion (`intake_notice_cleared`, or a `Cleared` journal entry) plus a Discord history read showing the message is absent.
+- If its input is still held, the notice is still visible.
+
+`DeleteUnavailable` (for example, a 403) does not count as a pass. It means the notice may still be visible, so the Discord history read decides that case. Any delivered or cancelled input whose notice is still visible fails the deploy. So does any `intake_notice_cleared` logged before the owner settled or cleared that input. One failure means the boot-custody change is not done.

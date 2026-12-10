@@ -12,8 +12,9 @@ mod storage_jobs;
 use super::worker_registry::WorkerExecutionScope;
 
 use self::storage_jobs::{
-    MemoryMementoConsolidationJob, StorageDbRetentionJob, StorageHangDumpCleanupJob,
-    StorageTargetSweepJob, StorageTmpPipelineSweepJob, StorageWorktreeOrphanSweepJob,
+    FrameEvidencePruneJob, MemoryMementoConsolidationJob, StorageDbRetentionJob,
+    StorageHangDumpCleanupJob, StorageTargetSweepJob, StorageTmpPipelineSweepJob,
+    StorageWorktreeOrphanSweepJob,
 };
 
 type MaintenanceFuture<'a> = Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>>;
@@ -118,6 +119,7 @@ impl MaintenanceJobRegistry {
             Arc::new(StorageDbRetentionJob),
             Arc::new(MemoryMementoConsolidationJob),
             Arc::new(DiscordAuditRecoveryJob),
+            Arc::new(FrameEvidencePruneJob),
         ])
     }
 
@@ -758,6 +760,7 @@ mod registry_membership_tests {
             "storage.target_sweep",
             "storage.hang_dump_cleanup",
             "storage.db_retention",
+            "storage.frame_evidence_prune",
             "memory.memento_consolidation",
         ] {
             assert!(
@@ -901,6 +904,7 @@ mod registry_membership_tests {
                 "storage.tmp_pipeline_sweep",
                 "storage.hang_dump_cleanup",
                 "discord.audit_recovery",
+                "storage.frame_evidence_prune",
             ]
         );
     }

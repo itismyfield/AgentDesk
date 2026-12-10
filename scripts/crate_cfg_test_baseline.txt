@@ -238,7 +238,6 @@
 ["src/services/tmux_common.rs", "cfg-test-item", "# [ cfg ( test ) ] type RotationBeforeRenameHook = std : : sync : : Arc < dyn Fn ( ) + Send + Sync + ' static > ;", "site", 1]
 ["src/services/tmux_common.rs", "cfg-test-statement", "# [ cfg ( test ) ] run_rotation_before_rename_hook_for_tests ( ) ;", "site", 1]
 ["src/services/tmux_common/runtime_hint_fence.rs", "cfg-test-statement", "# [ cfg ( all ( test , unix ) ) ] if let Some ( hook ) = tests : : BEFORE_LOCK . with_borrow_mut ( Option : : take ) { hook ( ) ; }", "site", 1]
-["src/services/tmux_diagnostics.rs", "cfg-test-item", "# [ cfg ( test ) ] pub async fn probe_tmux_session_exists ( tmux_session_name : & str ) - > bool", "site", 1]
 ["src/services/tui_input/human_frame/history/notice_owner/census.rs", "cfg-test-statement", "# [ cfg ( test ) ] SCANNED_BYTES . with ( | count | count . set ( count . get ( ) + line . len ( ) as u64 ) ) ;", "site", 1]
 ["src/services/tui_input/human_frame/history/notice_owner/census.rs", "cfg-test-statement", "# [ cfg ( test ) ] thread_local ! { pub ( super ) static SCANNED_BYTES : std : : cell : : Cell < u64 > = const { std : : cell : : Cell : : new ( 0 ) } ; }", "site", 1]
 ["src/services/tui_input/human_frame/history/v2/read_stamp.rs", "cfg-test-statement", "# [ cfg ( test ) ] pub ( super ) derived : usize ,", "site", 1]

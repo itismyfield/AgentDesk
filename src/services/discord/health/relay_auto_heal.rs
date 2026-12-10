@@ -52,6 +52,8 @@ pub(super) async fn apply_watchdog_orphan_token_cleanup(
 
 #[path = "relay_auto_heal/producer_resume_pass.rs"]
 mod producer_resume_pass;
+#[path = "relay_auto_heal/retired_body_reattach.rs"]
+mod retired_body_reattach;
 pub(super) use producer_resume_pass::run_orphan_token_auto_heal_pass;
 
 async fn redrive_undelivered_backlog(
@@ -134,16 +136,19 @@ impl HealthRegistry {
             RedriveNudge::NotEnqueued => {
                 if redrive_should_yield_to_live_relay(&shared, channel_id, &snapshot)
                     || !shared.relay_frontier_token_is_current(channel_id, token)
+                    || !retired_body_reattach::probe_may_reattach(
+                        provider,
+                        channel_id,
+                        snapshot.tmux_session.as_deref(),
+                    )
                 {
                     return Ok(false);
                 }
-                let response = relay_recovery::auto_apply_relay_recovery_for_shared(
+                let response = retired_body_reattach::request_probe_reattach(
                     self,
                     shared.clone(),
                     provider,
-                    channel_id.get(),
-                    RelayRecoveryActionKind::ReattachWatcher,
-                    RelayRecoveryApplySource::ProbeAutoHeal,
+                    channel_id,
                 )
                 .await?;
                 (
@@ -1265,7 +1270,7 @@ mod tests {
         );
         crate::services::tmux_common::write_tmux_runtime_kind_marker(
             &tmux_session,
-            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+            crate::services::agent_protocol::RuntimeHandoffKind::LegacyTmuxWrapper,
         )
         .expect("runtime kind marker");
         let output_path = tmp.path().join("agentdesk-5396-redrive-reuse.jsonl");
@@ -1334,7 +1339,7 @@ mod tests {
         inflight.updated_at = started_at;
         inflight.turn_nonce = cancel_token.turn_nonce().map(str::to_string);
         inflight.runtime_kind =
-            Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
+            Some(crate::services::agent_protocol::RuntimeHandoffKind::LegacyTmuxWrapper);
         inflight.set_relay_owner_kind(crate::services::discord::inflight::RelayOwnerKind::Watcher);
         crate::services::discord::inflight::save_inflight_state(&inflight)
             .expect("seed authoritative inflight");
@@ -1359,6 +1364,11 @@ mod tests {
                 .await
                 .expect("production redrive entrypoint"),
             "a reattach that only reused a live incumbent must not report a redrive action"
+        );
+        assert_eq!(
+            retired_body_reattach::test_support::take(channel_id),
+            1,
+            "a legacy wrapper turn keeps the probe reattach"
         );
 
         // The apply really ran and really reused: the incumbent handle is still

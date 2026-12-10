@@ -251,11 +251,23 @@ fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
     let mut seen = watched(&r.session, None);
     r.append(json!({"type":"ai-title"}));
     assert_eq!(seen.expired(idle), Expiry::Requiet);
+    // A blank screen shows no turn, so an unread screen no longer holds; a running footer does.
     let blank = || Some(" \n".to_owned());
     assert_eq!(
         seen.expired(blank),
+        Expiry::Unproven(Unproven::Refused),
+        "a blank screen shows no turn"
+    );
+    let running = || {
+        Some(format!(
+            "✻ Thinking… (3s · esc to interrupt)\n{}",
+            view("", false)
+        ))
+    };
+    assert_eq!(
+        seen.expired(running),
         Expiry::Waits(WaitCause::Screen),
-        "a blank screen is not read"
+        "a running turn on screen waits"
     );
     let mut relaunch = r.ctx.clone();
     relaunch.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
@@ -473,7 +485,7 @@ fn a_resumed_session_takes_its_first_input_once_after_a_restart() {
         ),
     ];
     for (why, history, after) in cases {
-        for herdr in [false, true] {
+        for (herdr, capture) in [(false, None), (true, Some(pane)), (true, None)] {
             let r = resumed_over(history);
             after(&r);
             daemon_restart(&r.session);
@@ -483,7 +495,7 @@ fn a_resumed_session_takes_its_first_input_once_after_a_restart() {
                 let run = composer::when_idle(
                     &r.session,
                     &r.path,
-                    || Some(pane.into()),
+                    || capture.map(str::to_owned),
                     None,
                     || {
                         sent.set(sent.get() + 1);

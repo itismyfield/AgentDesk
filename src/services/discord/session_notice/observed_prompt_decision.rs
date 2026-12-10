@@ -32,7 +32,13 @@ pub fn observed_prompt_starts_external_turn_lifecycle(prompt: &str) -> bool {
 pub fn relay_observed_prompt_injected_prompt_decision(
     prompt: &str,
 ) -> RelayObservedPromptInjectionDecision {
-    let injected_class = classify_injected_prompt(prompt);
+    observed_prompt_decision_with(prompt, classify_injected_prompt(prompt))
+}
+
+pub(super) fn observed_prompt_decision_with(
+    prompt: &str,
+    injected_class: InjectedPromptClass,
+) -> RelayObservedPromptInjectionDecision {
     let local_only_control = classify_local_only_slash_control(prompt);
     let slash_command_kind = matches!(injected_class, InjectedPromptClass::SlashCommandControl)
         .then(|| {

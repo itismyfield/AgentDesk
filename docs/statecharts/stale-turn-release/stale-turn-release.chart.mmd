@@ -1,0 +1,22 @@
+stateDiagram-v2
+  state "Hosted turn" as HostedTurn {
+    [*] --> Busy
+    Busy --> Closed: current execution finishes its saved turn
+    Closed --> Observed: pinned transcript closes and provider process matches
+    Observed --> Refused: legacy-only gate or uncertain evidence
+    Observed --> Released: same owner, source and execution are confirmed
+    Observed --> Replaced: execution identity changes
+    Replaced --> Refused: old proof cannot authorize release
+    Busy --> Boot: daemon restarts
+    Observed --> Boot: discard current-runtime proof
+    Boot --> Busy: reload durable custody under boot recovery
+  }
+  state "Queued input custody" as InputCustody {
+    [*] --> Queued
+    Queued --> Retained: attempt unconfirmed, original and receipt retained
+    Queued --> Queued: cap evicts an older unprotected receipt, ambiguous ticket stays
+    Retained --> Retained: cap evicts an older unprotected receipt, ambiguous ticket stays
+    Queued --> Delivered: exact turn releases, owner delivers
+    Retained --> Delivered: retained attempt is confirmed
+    Delivered --> Evictable: receipt no longer protects pending custody
+  }

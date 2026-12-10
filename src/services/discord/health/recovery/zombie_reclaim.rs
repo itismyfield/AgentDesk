@@ -24,6 +24,8 @@ pub(crate) async fn release_zombie_foreground_turn_by_tmux_name(
     else {
         return discord::zombie_foreground_release::ZombieForegroundReleaseOutcome::default();
     };
+    let presence =
+        discord::turn_presence::activity::operator_boundary::capture(runtime.channel_id, tmux_name);
     let release = discord::zombie_foreground_release::release_zombie_foreground_turn(
         &runtime.shared,
         &runtime.provider,
@@ -31,6 +33,19 @@ pub(crate) async fn release_zombie_foreground_turn_by_tmux_name(
         stop_source,
     )
     .await;
+    if let Some(presence) = presence
+        && (release.released
+            || matches!(
+                runtime
+                    .shared
+                    .mailbox(runtime.channel_id)
+                    .has_active_turn()
+                    .await,
+                Ok(false)
+            ))
+    {
+        presence.commit();
+    }
     if matches!(
         release.verdict,
         Some(

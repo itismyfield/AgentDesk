@@ -189,8 +189,35 @@ fn a_stored_barrier_is_validated_on_every_call_beside_kept_registrations() {
             std::fs::rename(&aside, &transcript).unwrap();
         }
     }
-    // The barred registration is derived on every call; the other one only on the first.
-    assert_eq!(seen, [(Some(2), 2), (Some(2), 1), (None, 1), (Some(2), 1)]);
+    // The barred source is checked on every call, so a missing transcript still fails it, but
+    // neither registration is derived again for the same generation.
+    assert_eq!(seen, [(Some(2), 2), (Some(2), 0), (None, 0), (Some(2), 0)]);
+
+    // A write to the barred settlement derives it at once; the other registration stays kept.
+    let barrier = |view: &[native::EvidenceRegistration]| {
+        let found = view.iter().find(|r| r.ticket == barred.ticket).unwrap();
+        found.barrier.is_some()
+    };
+    assert!(barrier(
+        &barred
+            .history
+            .native_classification_registrations()
+            .unwrap()
+    ));
+    let outcome = Fixture::outcome(Disposition::Cancelled);
+    assert_eq!(
+        barred
+            .history
+            .record_native_outcome(NS, &barred.ticket, &outcome),
+        Ok(true)
+    );
+    let before = derived();
+    let view = barred
+        .history
+        .native_classification_registrations()
+        .unwrap();
+    assert_eq!(derived() - before, 1);
+    assert!(!barrier(&view), "a settled barrier is no longer offered");
 }
 
 #[test]
@@ -346,18 +373,37 @@ fn native_durability_read_refreshes_the_cache_after_external_replacement() {
     let f = Fixture::at(path.clone(), 83850052, true);
     let mut cache = f.history.cached.lock().unwrap();
     cache.refresh(&path, later(), fstat).unwrap();
-    let raw = cache.raw().unwrap().replace(NS, "native-fixturX");
+    let raw = cache.raw().unwrap().to_owned();
     let before = cache.reads;
     drop(cache);
-    let saved = f.history.try_native_settlement(NS, &f.ticket).unwrap();
-    assert!(saved.outcome.is_none());
+    use crate::services::discord::runtime_store::durable_publish::flush_probe::{
+        Plan, Step, Watch,
+    };
+    let watch = Watch::new(&path, Plan::default());
+    for _ in 0..2 {
+        assert!(
+            f.history
+                .try_native_settlement(NS, &f.ticket)
+                .unwrap()
+                .outcome
+                .is_none()
+        );
+    }
     assert_eq!(f.history.cached.lock().unwrap().reads, before);
+    assert!(watch.flushed(Step::ParentSync).is_empty());
+
     swapped(&path, &raw);
-    assert_eq!(
-        f.history.try_native_settlement(NS, &f.ticket).unwrap_err(),
-        "native registration missing"
+    assert!(
+        f.history
+            .try_native_settlement(NS, &f.ticket)
+            .unwrap()
+            .outcome
+            .is_none()
     );
     assert_eq!(f.history.cached.lock().unwrap().reads, before + 1);
+    assert_eq!(watch.flushed(Step::ParentSync).len(), 1);
+    assert!(f.history.try_native_settlement(NS, &f.ticket).is_ok());
+    assert_eq!(watch.flushed(Step::ParentSync).len(), 1);
 }
 
 #[test]
@@ -383,20 +429,55 @@ fn channel_views_derive_only_the_requested_channel_and_track_new_bytes() {
     assert_eq!(view.registrations.len(), 1);
     assert_eq!(view.registrations[0].ticket, second.ticket);
     assert_eq!(history.cached.lock().unwrap().derived, 1);
-    assert_eq!(
-        history.native_classification_revision().unwrap(),
-        view.revision
-    );
+    let channel_revision = |channel| {
+        history
+            .native_classification_revision_for_channel(channel)
+            .unwrap()
+    };
+    assert_eq!(channel_revision(second.ticket.channel_id), view.revision);
+    let first_before = channel_revision(first.ticket.channel_id);
     first
         .history
         .try_native_not_sent(NS, &first.ticket)
         .unwrap();
-    let changed = history.native_classification_revision().unwrap();
-    assert_ne!(changed, view.revision);
+    let changed = channel_revision(first.ticket.channel_id);
+    assert_ne!(changed, first_before);
     let first_channel = history
         .native_classification_for_channel(first.ticket.channel_id)
         .unwrap();
     assert_eq!(first_channel.revision, changed);
     assert!(!first_channel.registrations[0].candidate);
+    let unchanged = history
+        .native_classification_for_channel(second.ticket.channel_id)
+        .unwrap();
+    assert_eq!(unchanged.revision, view.revision);
+    assert_eq!(unchanged.registrations[0].ticket, second.ticket);
     assert_eq!(history.cached.lock().unwrap().derived, 2);
+}
+
+/// A write to one channel's registration leaves another channel's revision and derived results.
+#[test]
+fn another_channels_write_keeps_this_channels_view_and_revision() {
+    let (_runtime, dir) = scratch();
+    let path = dir.path().join("frames.json");
+    let first = Fixture::at(path.clone(), 84710001, true);
+    let second = Fixture::at(path, 84710002, true);
+    let history = &first.history;
+    let derived = || history.cached.lock().unwrap().derived;
+    let view = |channel| history.native_classification_for_channel(channel).unwrap();
+    let before = view(second.ticket.channel_id);
+    assert_eq!(view(first.ticket.channel_id).registrations.len(), 1);
+    let derived_before = derived();
+
+    history.try_native_not_sent(NS, &first.ticket).unwrap();
+    let after = view(second.ticket.channel_id);
+    assert_eq!(after.revision, before.revision, "another channel's write");
+    assert_eq!(
+        serde_json::to_value(&after.registrations).unwrap(),
+        serde_json::to_value(&before.registrations).unwrap()
+    );
+    assert_eq!(derived(), derived_before, "nothing derived again");
+    let changed = view(first.ticket.channel_id);
+    assert!(!changed.registrations[0].candidate);
+    assert_eq!(derived(), derived_before + 1, "only the written item");
 }

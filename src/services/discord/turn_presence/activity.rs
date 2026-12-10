@@ -21,6 +21,7 @@ pub mod notice_identity;
 use notice_identity::{NoticeObservation, progress};
 mod effort_restart;
 pub mod native_input;
+pub mod operator_boundary;
 
 /// New bytes one effect-point poll may read before it answers `catching_up`.
 pub const CHUNK_BUDGET: u64 = 4 * 1024 * 1024;
@@ -92,6 +93,7 @@ pub struct Watch {
     through: u64,
     grew_at: Instant,
     restart_version: u64,
+    released: Option<operator_boundary::Boundary>,
 }
 
 impl Default for Watch {
@@ -105,6 +107,7 @@ impl Default for Watch {
             through: 0,
             grew_at: Instant::now(),
             restart_version: 0,
+            released: None,
         }
     }
 }
@@ -167,6 +170,7 @@ pub struct Stamp {
     pub generation: u64,
     pub revision: u64,
     activity: Option<crate::services::claude_tui::activity::Snapshot>,
+    released: Option<operator_boundary::Boundary>,
     pub source: Option<String>,
     notice: NoticeObservation,
     closed: Result<ClosedBoundary, NoBoundary>,
@@ -266,7 +270,11 @@ impl Reading {
         let guard = lock(watch);
         let current = guard.key.as_ref() == Some(&stamp.key)
             && (guard.generation, guard.revision) == (stamp.generation, stamp.revision)
-            && claude_activity::publication_current(&stamp.activity);
+            && claude_activity::publication_current(&stamp.activity)
+            && stamp
+                .released
+                .as_ref()
+                .is_none_or(operator_boundary::Boundary::current);
         if !current {
             #[cfg(unix)]
             if let Some(admission) = &self.admission {
@@ -307,6 +315,7 @@ impl Reading {
             generation: 0,
             revision: 0,
             activity: None,
+            released: None,
             source: source.map(str::to_string),
             notice: NoticeObservation::legacy(observed.reason, session),
             closed: Err(NoBoundary::because("unread")),
@@ -335,6 +344,7 @@ impl Reading {
             generation: 1,
             revision: 0,
             activity: None,
+            released: None,
             source: None,
             notice: NoticeObservation::legacy(observed.reason, "overtaken"),
             closed: Err(NoBoundary::because("unread")),
@@ -362,6 +372,7 @@ fn at(guard: &Watch, answer: Observed) -> Answer {
         generation: guard.generation,
         revision: guard.revision,
         activity: None,
+        released: None,
         source,
         notice: guard.notice.clone().observed(answer),
         closed: closed_boundary::closed_boundary(guard, answer),
@@ -714,6 +725,9 @@ fn judge_with_policy(
             Some(Reload::Proof(outcome)),
         );
     }
+    if let Some(boundary) = operator_boundary::released(&guard, &fact) {
+        return operator_boundary::observe(watch, guard, &key, strict, ports.as_ref(), boundary);
+    }
     match fact.state {
         TurnState::Idle if effort_restart::closed(&guard) => {
             at(&guard, observed(Activity::Idle, "effort_restart_ended"))
@@ -725,7 +739,7 @@ fn judge_with_policy(
             at(&guard, observed(Activity::Busy, "open"))
         }
         TurnState::Open { .. } if provider == ShadowProvider::Claude => {
-            claude_activity::supplement(watch, guard, &key, strict, || {
+            claude_activity::supplement(watch, guard, &key, strict, &fact, || {
                 ports.claude_busy(&key.session)
             })
         }

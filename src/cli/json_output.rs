@@ -143,7 +143,7 @@ fn discord_summary(health: &Value) -> Value {
     })
 }
 
-fn count_status(entries: &[Value], status: &str) -> usize {
+pub(super) fn count_status(entries: &[Value], status: &str) -> usize {
     entries
         .iter()
         .filter(|entry| entry.get("status").and_then(Value::as_str) == Some(status))
@@ -295,8 +295,14 @@ mod tests {
             "run": {"status": "running", "agent_id": "agent-x"},
             "entries": [
                 {"status": "pending"},
+                {"status": "pending"},
                 {"status": "dispatched"},
                 {"status": "done"},
+                {"status": "failed"},
+                {"status": "skipped"},
+                {"status": "Pending"},
+                {},
+                {"status": 7},
             ],
         });
 
@@ -311,12 +317,19 @@ mod tests {
         assert_eq!(out["sessions"]["total"], 2);
         assert_eq!(out["sessions"]["working"], 1);
         assert_eq!(out["sessions"]["with_active_dispatch"], 1);
-        assert_eq!(out["queue"]["status"], "running");
-        assert_eq!(out["queue"]["agent_id"], "agent-x");
-        assert_eq!(out["queue"]["total"], 3);
-        assert_eq!(out["queue"]["pending"], 1);
-        assert_eq!(out["queue"]["dispatched"], 1);
-        assert_eq!(out["queue"]["done"], 1);
+        assert_eq!(
+            out["queue"],
+            json!({
+                "status": "running",
+                "agent_id": "agent-x",
+                "total": 9,
+                "pending": 2,
+                "dispatched": 1,
+                "done": 1,
+                "failed": 1,
+                "skipped": 1,
+            })
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! The reader count health alarms on: readers that may still be written. An old source whose
 //! execution a later one replaced in its pane is left out while fully read.
-//! The retention alarm also leaves out such Claude sources whose known dialogue age is still Young.
+//! The retention alarm also leaves out such Claude sources whose known dialogue age is still Young;
+//! an AgeEligible one retires once its file is quiet, as a replaced Codex source does.
 
 use std::sync::mpsc;
 
@@ -121,6 +122,17 @@ impl<B: BindingEvents> Sources<B> {
             && reader.drain_to.is_none()
             && (reader.capture.as_ref())
                 .is_some_and(|c| c.file_len().ok() == Some(c.captured_through()))
+    }
+}
+
+impl Reader {
+    /// Its last dialogue, observed on the file as `fp` describes it, is at least seven days old.
+    pub(super) fn dialogue_aged(&self, fp: &Fingerprint, now: SystemTime) -> bool {
+        self.age.as_ref().is_some_and(|seen| {
+            seen.fingerprint == *fp
+                && matches!(&seen.age, AgeResult::Complete(ClaudeAge::Dialogue(last))
+                    if automatic_age::old_enough(Some(*last), now))
+        })
     }
 }
 

@@ -91,6 +91,7 @@ pub(crate) fn analyze_batch(
         .collect();
     let mut inputs: Vec<Input> = vec![];
     let mut run: Option<Run> = None;
+    let mut last_boundary = 0;
     let mut member: Vec<Option<Member>> = vec![None; registered.len()];
     let mut results: Vec<Option<Evidence>> = vec![None; registered.len()];
     let mut ambiguous = vec![false; registered.len()];
@@ -139,6 +140,7 @@ pub(crate) fn analyze_batch(
                     range,
                     native_turn_id,
                 } => {
+                    let previous_boundary = std::mem::replace(&mut last_boundary, range.1);
                     let opened = Run {
                         start: range.0,
                         native_id: native_turn_id.clone(),
@@ -150,12 +152,21 @@ pub(crate) fn analyze_batch(
                         }
                         let Some(owner) = input.owner else { continue };
                         let registration = registered[owner];
-                        if !accepts_row(registration, &record.value) || member[owner].is_some() {
-                            continue;
-                        }
                         let Some(pending) = &input.pending else {
                             continue;
                         };
+                        let opens_command = input.command
+                            && record.value["type"] == "assistant"
+                            && pending.range.0 >= previous_boundary
+                            && pending
+                                .row
+                                .as_ref()
+                                .is_some_and(|row| registration.receipts.contains(row));
+                        if member[owner].is_some()
+                            || !(opens_command || accepts_row(registration, &record.value))
+                        {
+                            continue;
+                        }
                         let prompt_matches = classify_queued_record(&record.value)
                             .is_some_and(|event| matches!(event, QueueRecord::Prompt(body) if same_body(&body, &input.body)));
                         member[owner] = Some(Member {
@@ -176,6 +187,7 @@ pub(crate) fn analyze_batch(
                     }
                 }
                 Ordered::Closed { range, aborted, .. } => {
+                    last_boundary = range.1;
                     if let Some(closing) = run.take() {
                         for (i, membership) in member.iter().enumerate() {
                             if let Some(owned) = membership
@@ -383,6 +395,24 @@ pub(crate) fn analyze_batch(
                     } else {
                         Stage::Attached
                     };
+                } else if let Some(owner) = receipt
+                    && matches!(kind, Some(QueueRecord::Human(_)))
+                    && matches.is_empty()
+                    && run.is_none()
+                {
+                    inputs.push(Input {
+                        body: body.clone(),
+                        owner: Some(owner),
+                        start: record.range.0,
+                        stage: Stage::Attached,
+                        fifo: false,
+                        command: true,
+                        absorbed: false,
+                        pending: Some(PendingMembership {
+                            range: record.range,
+                            row: record.value["uuid"].as_str().map(str::to_string),
+                        }),
+                    });
                 }
                 if let (Some(owner), Some(current)) = (owner, &run) {
                     if let Some(old) = &member[owner] {

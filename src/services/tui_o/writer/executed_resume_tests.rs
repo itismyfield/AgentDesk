@@ -225,6 +225,7 @@ async fn deliver(
     store
         .begin_fixture_era(&[cold.channel], Utc::now(), |channel| {
             Ok(Initialized {
+                initial_binding_seq: None,
                 policy_parent: None,
                 channel,
                 sources: vec![InitSource {
@@ -503,6 +504,7 @@ async fn resume_companion_live_era_advances_past_exact_terminals_and_restarts_wi
     store
         .begin_fixture_era(&[channel], Utc::now(), |channel| {
             Ok(Initialized {
+                initial_binding_seq: None,
                 policy_parent: None,
                 channel,
                 sources: Vec::new(),

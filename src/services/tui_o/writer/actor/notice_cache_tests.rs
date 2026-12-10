@@ -135,3 +135,72 @@ async fn transient_notice_census_failure_recovers_with_identical_key_and_posts_o
         assert_unchanged(&mut actor);
     }
 }
+
+/// Preparing notices probed `fresh` once per owed notice and the growing pending list once
+/// per ledger key, so membership work grew with the square of the replayed notices.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn notice_pending_membership_scales_without_reordering() {
+    use crate::services::tui_o::store::ledger::PieceOutcome;
+    use crate::services::tui_o::writer::actor::notice_work::PENDING_PROBES;
+    async fn replay(n: usize) -> usize {
+        let c = Case::new(&format!("pending-membership-{n}"));
+        let frame = c.frame();
+        c.register(&frame);
+        let ids = |age: &'static str| (0..n).map(move |i| format!("{age}-{i}"));
+        for id in ids("old") {
+            c.input(&id, &format!("prompt {id}"));
+        }
+        let mut actor = c.open();
+        c.run(&mut actor).await;
+        assert_eq!(c.notices(), n);
+        for id in ids("new") {
+            c.input(&id, &format!("prompt {id}"));
+        }
+        actor
+            .refresh_for_test(ShadowProvider::Claude)
+            .await
+            .unwrap();
+        let fresh = actor.read_sources_for_test();
+        // The pending order the linear scans produced before the fix.
+        let mut expected: Vec<UnitKey> = actor
+            .owed_for_test()
+            .iter()
+            .filter_map(|item| match item {
+                Derived::Piece(p) if p.unit_key.kind == UnitKind::InputNotice => Some(&p.unit_key),
+                _ => None,
+            })
+            .filter(|key| !fresh.contains(key))
+            .cloned()
+            .collect();
+        let ledger = actor.writer_mut_for_test().store().ledger();
+        let state = ledger.input_notices();
+        for key in state.evidence.values().filter_map(|e| e.unit_key.as_ref()) {
+            if ledger.latest_piece(key, 0).is_some() && !expected.contains(key) {
+                expected.push(key.clone());
+            }
+        }
+        assert_eq!(expected.len(), n, "every delivered notice stays pending");
+        PENDING_PROBES.with(|p| *p.borrow_mut() = (0, Vec::new()));
+        actor.prepare_notices_for_test(&fresh).await;
+        let (probes, pending) = PENDING_PROBES.with(|p| p.take());
+        assert_eq!(pending, expected, "pending keys keep their order");
+        drain(&mut actor).await;
+        assert_eq!(c.notices(), 2 * n, "each notice posts once");
+        let ledger = actor.writer_mut_for_test().store().ledger();
+        for id in ids("old").chain(ids("new")) {
+            assert!(
+                matches!(ledger.latest_piece(&input_key(&id), 0),
+                    Some((_, record)) if matches!(record.outcome, Some(PieceOutcome::Posted(_)))),
+                "{id} has its posted receipt"
+            );
+        }
+        probes
+    }
+    let small = replay(12).await;
+    let big = replay(24).await;
+    assert!(
+        big <= 2 * small + 8,
+        "membership probes must grow linearly: {small} -> {big}"
+    );
+}

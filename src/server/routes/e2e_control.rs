@@ -5,9 +5,10 @@ use axum::{
 };
 use poise::serenity_prelude::{ChannelId, MessageId};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::json;
 
 use super::AppState;
+use super::respond::{Reply, ok};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::discord::e2e_control::{self, DiscordFailureOperation};
 use crate::services::provider::ProviderKind;
@@ -61,7 +62,7 @@ pub(crate) async fn delete_discord_message(
     State(state): State<AppState>,
     Path((channel_id_raw, message_id_raw)): Path<(String, String)>,
     Json(request): Json<DiscordE2eControlRequest>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<Reply> {
     let provider = parse_provider(&request.provider)?;
     let channel_id = parse_snowflake(&channel_id_raw, "channel id", ChannelId::new)?;
     require_allowed_channel(channel_id.get())?;
@@ -83,88 +84,52 @@ pub(crate) async fn delete_discord_message(
                 format!("Discord message delete failed: {error}"),
             )
         })?;
-    Ok((
-        StatusCode::OK,
-        Json(Value::Object(serde_json::Map::from_iter([
-            ("ok".to_string(), Value::Bool(true)),
-            (
-                "provider".to_string(),
-                Value::String(provider.as_str().to_string()),
-            ),
-            (
-                "channel_id".to_string(),
-                Value::String(channel_id.get().to_string()),
-            ),
-            (
-                "message_id".to_string(),
-                Value::String(message_id.get().to_string()),
-            ),
-        ]))),
-    ))
+    Ok(ok(json!({
+        "ok": true,
+        "provider": provider.as_str(),
+        "channel_id": channel_id.get().to_string(),
+        "message_id": message_id.get().to_string(),
+    })))
+}
+
+fn failure_target(
+    request: &DiscordFailureInjectionRequest,
+) -> AppResult<(ProviderKind, u64, DiscordFailureOperation)> {
+    let provider = parse_provider(&request.provider)?;
+    let channel_id = parse_snowflake(&request.channel_id, "channel id", |id| id)?;
+    require_allowed_channel(channel_id)?;
+    let operation = DiscordFailureOperation::parse(&request.operation)
+        .ok_or_else(|| AppError::bad_request("operation must be send or delete"))?;
+    Ok((provider, channel_id, operation))
 }
 
 pub(crate) async fn inject_discord_failure(
     Json(request): Json<DiscordFailureInjectionRequest>,
-) -> AppResult<(StatusCode, Json<Value>)> {
-    let provider = parse_provider(&request.provider)?;
-    let channel_id = parse_snowflake(&request.channel_id, "channel id", |id| id)?;
-    require_allowed_channel(channel_id)?;
-    let operation = DiscordFailureOperation::parse(&request.operation)
-        .ok_or_else(|| AppError::bad_request("operation must be send or delete"))?;
+) -> AppResult<Reply> {
+    let (provider, channel_id, operation) = failure_target(&request)?;
     e2e_control::arm_failure(provider.clone(), channel_id, operation, request.count)
         .map_err(AppError::bad_request)?;
-    Ok((
-        StatusCode::OK,
-        Json(Value::Object(serde_json::Map::from_iter([
-            ("ok".to_string(), Value::Bool(true)),
-            (
-                "provider".to_string(),
-                Value::String(provider.as_str().to_string()),
-            ),
-            (
-                "channel_id".to_string(),
-                Value::String(channel_id.to_string()),
-            ),
-            (
-                "operation".to_string(),
-                serde_json::to_value(operation).expect("serializable operation"),
-            ),
-            (
-                "count".to_string(),
-                Value::Number(serde_json::Number::from(request.count)),
-            ),
-        ]))),
-    ))
+    Ok(ok(json!({
+        "ok": true,
+        "provider": provider.as_str(),
+        "channel_id": channel_id.to_string(),
+        "operation": operation,
+        "count": request.count,
+    })))
 }
 
 pub(crate) async fn clear_discord_failure(
     Json(request): Json<DiscordFailureInjectionRequest>,
-) -> AppResult<(StatusCode, Json<Value>)> {
-    let provider = parse_provider(&request.provider)?;
-    let channel_id = parse_snowflake(&request.channel_id, "channel id", |id| id)?;
-    require_allowed_channel(channel_id)?;
-    let operation = DiscordFailureOperation::parse(&request.operation)
-        .ok_or_else(|| AppError::bad_request("operation must be send or delete"))?;
+) -> AppResult<Reply> {
+    let (provider, channel_id, operation) = failure_target(&request)?;
     let removed = e2e_control::clear_failure(&provider, channel_id, operation);
-    Ok((
-        StatusCode::OK,
-        Json(Value::Object(serde_json::Map::from_iter([
-            ("ok".to_string(), Value::Bool(true)),
-            ("removed".to_string(), Value::Bool(removed)),
-            (
-                "provider".to_string(),
-                Value::String(provider.as_str().to_string()),
-            ),
-            (
-                "channel_id".to_string(),
-                Value::String(channel_id.to_string()),
-            ),
-            (
-                "operation".to_string(),
-                serde_json::to_value(operation).expect("serializable operation"),
-            ),
-        ]))),
-    ))
+    Ok(ok(json!({
+        "ok": true,
+        "removed": removed,
+        "provider": provider.as_str(),
+        "channel_id": channel_id.to_string(),
+        "operation": operation,
+    })))
 }
 
 #[cfg(test)]

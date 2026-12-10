@@ -102,16 +102,6 @@ fn campaign_list_json(campaigns: &[Campaign], view: ListView) -> Value {
     listed
 }
 
-fn pool(state: &AppState) -> AppResult<&sqlx::PgPool> {
-    state.pg_pool_ref().ok_or_else(|| {
-        AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Database,
-            "canonical PostgreSQL pool unavailable",
-        )
-    })
-}
-
 fn error(error: CampaignError) -> AppError {
     match error {
         CampaignError::Validation(message) => AppError::bad_request(message),
@@ -134,7 +124,7 @@ pub async fn list(
 ) -> AppResult<Response> {
     let limit = i64::from(query.limit.unwrap_or(100).clamp(1, 500));
     let offset = i64::from(query.offset.unwrap_or(0));
-    let pool = pool(&state)?;
+    let pool = state.require_pg_pool()?;
     let mut body = match query.view {
         ListView::Digest => json!({
             "campaigns": campaigns::list_digest(pool, limit, offset).await.map_err(error)?,
@@ -177,7 +167,7 @@ pub async fn get(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> AppResult<Response> {
-    let pool = pool(&state)?;
+    let pool = state.require_pg_pool()?;
     let campaign = campaigns::get(pool, &id).await.map_err(error)?;
     let mut live = campaigns::live_status(pool, std::slice::from_ref(&campaign))
         .await
@@ -206,7 +196,7 @@ pub async fn history(
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
     Ok(Json(
-        json!({ "revisions": campaigns::history(pool(&state)?, &id).await.map_err(error)? }),
+        json!({ "revisions": campaigns::history(state.require_pg_pool()?, &id).await.map_err(error)? }),
     ))
 }
 
@@ -215,7 +205,7 @@ pub async fn create(
     Json(body): Json<CreateCampaign>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     let id = body.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let pool = pool(&state)?;
+    let pool = state.require_pg_pool()?;
     let campaign = campaigns::create(pool, id, body.campaign)
         .await
         .map_err(error)?;
@@ -243,7 +233,7 @@ pub async fn delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
-    let revisions = campaigns::delete(pool(&state)?, &id)
+    let revisions = campaigns::delete(state.require_pg_pool()?, &id)
         .await
         .map_err(|e| match e {
             CampaignError::Conflict => {
@@ -261,7 +251,8 @@ pub async fn patch_node(
     Path((id, node_id)): Path<(String, String)>,
     Json(body): Json<PatchCampaignNode>,
 ) -> AppResult<Json<Value>> {
-    let mut campaign = campaigns::get(pool(&state)?, &id).await.map_err(error)?;
+    let pool = state.require_pg_pool()?;
+    let mut campaign = campaigns::get(pool, &id).await.map_err(error)?;
     if campaign.revision != body.expected_revision {
         return Err(error(CampaignError::Conflict));
     }
@@ -305,7 +296,7 @@ async fn replace_with_handoff(
     expected_revision: i64,
     input: CampaignInput,
 ) -> AppResult<Json<Value>> {
-    let pool = pool(state)?;
+    let pool = state.require_pg_pool()?;
     let campaign = campaigns::replace(pool, id, expected_revision, input)
         .await
         .map_err(error)?;

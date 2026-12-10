@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 mod agy_cell;
+pub(crate) mod claude_slot;
 pub mod environment;
 pub mod lifecycle;
 

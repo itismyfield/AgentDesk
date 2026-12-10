@@ -216,11 +216,12 @@ class ObservationContext:
     transcript_root: Path | None = None
 
 
-def _arm_phase_deadline(seconds: float):
+def _arm_phase_deadline(seconds: float, label_getter: Callable[[], str] | None = None):
     previous = signal.getsignal(signal.SIGALRM)
 
     def expire(_signum, _frame):
-        raise PhaseDeadlineExpired(f"E-35 phase exceeded {seconds:g}s")
+        scenario_label = (label_getter() if label_getter is not None else None) or "E-35"
+        raise PhaseDeadlineExpired(f"{scenario_label} phase exceeded {seconds:g}s")
 
     signal.signal(signal.SIGALRM, expire)
     signal.setitimer(signal.ITIMER_REAL, max(seconds, 0.001))
@@ -5585,7 +5586,12 @@ def main() -> int:
     partial_result_sink: dict[str, Any] = {}
     active_scenario: dict[str, Any] | None = None
     deferred_failure: dict[str, Any] | None = None
-    previous_alarm = _arm_phase_deadline(args.phase_deadline_s) if args.phase_deadline_s else None
+    selected_scenario = scenarios[0] if scenarios else {}
+
+    def phase_scenario_id() -> str:
+        return str((active_scenario or {}).get("id") or selected_scenario.get("id") or "E-35")
+
+    previous_alarm = _arm_phase_deadline(args.phase_deadline_s, phase_scenario_id) if args.phase_deadline_s else None
     try:
         with lease.acquire(lease_token, cell=cell.replace("-herdr", "-tui")) if not args.dry_run else _null_lease(run_id):
             for scenario in scenarios:
@@ -5603,7 +5609,7 @@ def main() -> int:
     except PhaseDeadlineExpired as error:
         partial = partial_result_sink.get("result")
         result = partial if isinstance(partial, dict) and not any(partial is row for row in results) else {
-            "id": str((active_scenario or {}).get("id", "E-35")), "cell": cell, "provider": cell_provider(cell),
+            "id": phase_scenario_id(), "cell": cell, "provider": cell_provider(cell),
             "runtime": cell_runtime(cell), "status": "fail", "reason": str(error),
             "durable_record_probe": {"status": "unevaluable", "reason": str(error)},
             "dirty_active_residue": {"possible": True, "cleanup_attempted": False},
@@ -5619,7 +5625,7 @@ def main() -> int:
         if not args.phase_deadline_s:
             raise
         partial = partial_result_sink.get("result") or {}
-        scenario_id = str((partial or active_scenario or {}).get("id", "E-35"))
+        scenario_id = str(partial.get("id") or phase_scenario_id())
         reason = f"{scenario_id} phase unevaluable: {type(error).__name__}: {error}"
         results.append({
             **partial,

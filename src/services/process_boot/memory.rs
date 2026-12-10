@@ -8,8 +8,12 @@ struct Memory {
     peak_rss_bytes: Option<u64>,
 }
 
-pub(super) fn log_sample(boot: &Boot, uptime_secs: u64) {
+pub(super) fn log_sample(boot: &Boot, uptime_secs: u64, kind: &str) {
     let memory = measure();
+    let [read_stamp, registry, notice_batch, native_sources, snapshot] =
+        super::TOTALS.each_ref().map(|[entries, bytes]| {
+            [entries, bytes].map(|total| total.load(std::sync::atomic::Ordering::Relaxed))
+        });
     tracing::info!(
         boot_id = %boot.id,
         uptime_secs,
@@ -17,7 +21,17 @@ pub(super) fn log_sample(boot: &Boot, uptime_secs: u64) {
         pss_bytes = memory.pss_bytes,
         phys_footprint_bytes = memory.phys_footprint_bytes,
         boot_peak_rss_bytes = memory.peak_rss_bytes,
-        "process boot memory sample"
+        read_stamp_entries = read_stamp[0],
+        read_stamp_bytes = read_stamp[1],
+        registry_entries = registry[0],
+        registry_bytes = registry[1],
+        notice_batch_entries = notice_batch[0],
+        notice_batch_bytes = notice_batch[1],
+        native_sources_entries = native_sources[0],
+        native_sources_bytes = native_sources[1],
+        snapshot_entries = snapshot[0],
+        snapshot_bytes = snapshot[1],
+        "process {kind} memory sample"
     );
 }
 

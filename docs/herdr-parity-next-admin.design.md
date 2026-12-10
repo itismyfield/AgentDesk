@@ -92,3 +92,5 @@ git grep -nE 'release_zombie_foreground_turn|release_turn_lease_if_matches|turn-
 | C native `/compact` | 3~5 / +95~165 | 검증된 idle Claude Herdr native submit 0 → exact pane submit 1회와 기존 응답. busy·unknown·다른 provider는 0회. identity/busy guard를 빼면 가짜 sibling 또는 busy pane 시험 RED. |
 
 후속 구현 레인은 터미널 더미·격리 PostgreSQL·recorded transport로 수정 전 RED와 후 GREEN을 재현한다. 보정된 추정과 이번 설계 커밋의 생산 실측은 레인 보고서에 둔다.
+
+<!-- doc-path-refs: removed policies/timeouts/idle-kill.js -->

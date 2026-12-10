@@ -53,7 +53,6 @@ src/db/postgres.rs
 src/server/mod.rs
 src/server/routes/agents.rs
 src/server/routes/agents_crud.rs
-src/server/routes/agents_setup.rs
 src/server/routes/escalation.rs
 src/server/routes/health_api.rs
 src/server/routes/kanban.rs

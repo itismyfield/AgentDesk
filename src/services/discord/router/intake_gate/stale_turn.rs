@@ -144,8 +144,7 @@ async fn classify_channel_stale_active_turn_proof(
 /// placeholder status are preserved. Returning `false` when the registry is
 /// unreachable is the conservative default — a missing registry happens
 /// during startup before the stall-watchdog would also be running, so
-/// deferring cleanup costs nothing. A session whose host is not a confirmed
-/// legacy tmux one is never force-cleaned either.
+/// deferring cleanup costs nothing. Hosted turns use their execution's own proof.
 /// The verdict is the witness of the one episode the clean may release.
 pub(super) async fn thread_guard_should_force_clean_stale_thread(
     shared: &std::sync::Arc<SharedData>,
@@ -153,9 +152,6 @@ pub(super) async fn thread_guard_should_force_clean_stale_thread(
     thread_id: serenity::ChannelId,
     now_unix_secs: i64,
 ) -> Option<ThreadGuardStaleWitness> {
-    if !stale_turn_release_admitted(shared, provider, thread_id).await {
-        return None;
-    }
     let proof =
         classify_channel_stale_active_turn_proof(shared, provider, thread_id, now_unix_secs)
             .await?;
@@ -173,6 +169,12 @@ pub(super) async fn thread_guard_release_stale_thread(
     thread_id: serenity::ChannelId,
     now_unix_secs: i64,
 ) -> bool {
+    match stale_turn_release_admitted(shared, provider, thread_id, now_unix_secs).await {
+        #[cfg(unix)]
+        StaleTurnAdmission::Released => return true,
+        StaleTurnAdmission::Kept => return false,
+        StaleTurnAdmission::Legacy => {}
+    }
     let witness =
         thread_guard_should_force_clean_stale_thread(shared, provider, thread_id, now_unix_secs);
     match witness.await {
@@ -181,19 +183,33 @@ pub(super) async fn thread_guard_release_stale_thread(
     }
 }
 
-/// Whether the turn's session is confirmed legacy, judged before the classification whose
-/// inflight load may rewrite the row; on `false`, logged, the intake queues and the guard keeps.
+enum StaleTurnAdmission {
+    Legacy,
+    #[cfg(unix)]
+    Released,
+    Kept,
+}
+
+/// The legacy classifier may write on read, so it only runs after its host guard admits it.
 async fn stale_turn_release_admitted(
-    shared: &SharedData,
+    shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
-) -> bool {
+    _now: i64,
+) -> StaleTurnAdmission {
     let refusal = crate::services::discord::admin_host_guard::turn_release_refusal;
     let Some(reason) = refusal(shared, provider, channel_id).await else {
-        return true;
+        return StaleTurnAdmission::Legacy;
     };
+    #[cfg(unix)]
+    {
+        let release = crate::services::discord::recovery_engine::herdr_stale_turn::release_if_idle;
+        if release(shared, provider, channel_id, _now).await {
+            return StaleTurnAdmission::Released;
+        }
+    }
     tracing::warn!(channel_id = channel_id.get(), %reason, "stale turn release refused");
-    false
+    StaleTurnAdmission::Kept
 }
 
 /// #2044 F7 (P3 — documentation): invariant note.
@@ -222,8 +238,11 @@ async fn release_queue_blocked_stale_active_turn(
     channel_id: serenity::ChannelId,
     now_unix_secs: i64,
 ) -> bool {
-    if !stale_turn_release_admitted(shared, provider, channel_id).await {
-        return false;
+    match stale_turn_release_admitted(shared, provider, channel_id, now_unix_secs).await {
+        #[cfg(unix)]
+        StaleTurnAdmission::Released => return true,
+        StaleTurnAdmission::Kept => return false,
+        StaleTurnAdmission::Legacy => {}
     }
     let Some(proof) =
         classify_channel_stale_active_turn_proof(shared, provider, channel_id, now_unix_secs).await
@@ -366,6 +385,12 @@ pub(in crate::services::discord) mod thread_guard_test_api {
         thread: serenity::ChannelId,
     ) -> Option<Witness> {
         let now = chrono::Utc::now().timestamp();
+        if !matches!(
+            stale_turn_release_admitted(shared, provider, thread, now).await,
+            StaleTurnAdmission::Legacy
+        ) {
+            return None;
+        }
         thread_guard_should_force_clean_stale_thread(shared, provider, thread, now).await
     }
 

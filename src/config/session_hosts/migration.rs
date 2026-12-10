@@ -10,7 +10,7 @@ use sqlx::{PgPool, Row};
 
 use super::approval_store::{ApprovalStore, Loaded};
 use super::projection::Projection;
-use super::{BootSessionHosts, ChannelEndpoint};
+use super::{BootSessionHosts, ChannelEndpoint, EndpointMode};
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -231,10 +231,21 @@ fn blocks(row: &MigrationRow, old: &BootSessionHosts, new: &BootSessionHosts) ->
             let Some(location) = &record.location else {
                 return true;
             };
-            let locator_matches = |ep: &ChannelEndpoint| {
+            // A remote user_default socket stays logical, so the row's remote path cannot match it.
+            let locator_matches = |boot: &BootSessionHosts, ep: &ChannelEndpoint| {
+                let logical = ep.socket_path.as_os_str().is_empty()
+                    && boot
+                        .local_node()
+                        .is_some_and(|node| node != ep.execution_node)
+                    && boot
+                        .config
+                        .herdr
+                        .endpoints
+                        .get(&ep.key)
+                        .is_some_and(|config| config.mode == EndpointMode::UserDefault);
                 location.execution_node == ep.execution_node
                     && location.endpoint_config_key == ep.key
-                    && location.socket_addr == ep.socket_path.to_string_lossy()
+                    && (logical || location.socket_addr == ep.socket_path.to_string_lossy())
                     && location.named_session == ep.herdr_session
             };
             let Some(endpoint) = new.channels.get(&row.channel) else {
@@ -243,22 +254,33 @@ fn blocks(row: &MigrationRow, old: &BootSessionHosts, new: &BootSessionHosts) ->
                 let kept = old.channels.get(&row.channel).is_some_and(|approved| {
                     let was = old.config.herdr.endpoints.get(&approved.key);
                     let now = new.config.herdr.endpoints.get(&approved.key);
-                    locator_matches(approved) && was.is_some() && was == now
+                    locator_matches(old, approved) && was.is_some() && was == now
                 });
                 let local = new.local_node.as_deref() == Some(location.execution_node.as_str());
                 let claude = record.owner.provider == "claude";
                 let bound = record.state == HostedState::Bound;
                 return !(kept && local && claude && bound && old.local_node == new.local_node);
             };
+            if old.local_node != new.local_node || !locator_matches(new, endpoint) {
+                return true;
+            }
+            // A mirror can first approve a mapping for an execution already bound elsewhere.
+            let remote = new
+                .local_node()
+                .is_some_and(|node| node != location.execution_node);
+            if remote
+                && record.state == HostedState::Bound
+                && !old.channels.contains_key(&row.channel)
+            {
+                return false;
+            }
             let source = |boot: &BootSessionHosts| {
                 boot.channels
                     .get(&row.channel)
                     .and_then(|ep| boot.config.herdr.endpoints.get(&ep.key))
                     .map(|ep| (ep.mode, ep.herdr_home.clone()))
             };
-            old.local_node != new.local_node
-                || !locator_matches(endpoint)
-                || source(old) != source(new)
+            source(old) != source(new)
         }
     }
 }

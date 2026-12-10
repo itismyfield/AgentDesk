@@ -10,11 +10,9 @@ use super::{
 
 #[cfg(unix)]
 pub mod compact;
-mod literal_chunks;
 mod preparation_hold;
 pub mod submission;
 mod user_receipt;
-use literal_chunks::split_literal_chunks;
 #[cfg(unix)]
 pub use preparation_hold::EffectPhase;
 pub use preparation_hold::PreparationHold;
@@ -32,6 +30,7 @@ pub(super) use draft_hold::{confirm_workspace_trust, dismiss_startup_dialog};
 mod timeout_draft_tests;
 
 use crate::services::provider::{CancelToken, cancel_requested};
+use crate::services::tui_input::literal_chunks::split_literal_chunks;
 
 const DEFAULT_LITERAL_CHUNK_CHARS: usize = 1800;
 const PROMPT_READY_CAPTURE_SCROLLBACK: i32 = -80;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui, ProcessBackend};
 use crate::services::discord::recovery_engine::o_cut_recorder::start_watching;
 use crate::services::tui_o::channel_policy::{Adoption, BodyCheck};
 use crate::services::tui_o::cutover::test_override;
@@ -71,9 +71,26 @@ async fn a_watcher_task_response_that_sends_no_body_leaves_a_pending_adoption() 
         });
         let check = BodyCheck::watch(channel, BODY);
         let recorder = start_watching(channel, check.clone(), false).await;
-        let (mut placeholder, mut restored, mut last_edit) = (None, false, String::new());
+        let previously_sent = matches!(case, "delivered" | "sent");
+        let mut inflight = InflightTurnState::new(
+            ProviderKind::Claude,
+            channel,
+            None,
+            1,
+            channel + 2,
+            0,
+            "prompt".into(),
+            None,
+            Some(session.clone()),
+            None,
+            None,
+            0,
+        );
+        inflight.runtime_kind = Some(ClaudeTui);
+        let mut placeholder = previously_sent.then(|| MessageId::new(channel + 1));
+        let (mut restored, mut last_edit) = (previously_sent, String::from("preview"));
         let (mut retry, mut visible, mut present, mut response_claim) = (false, false, false, None);
-        apply_watcher_task_response(
+        let outcome = apply_watcher_task_response(
             &recorder.http,
             &shared,
             &ProviderKind::Claude,
@@ -86,8 +103,9 @@ async fn a_watcher_task_response_that_sends_no_body_leaves_a_pending_adoption() 
             None,
             4_300,
             BODY,
-            false,
+            true,
             WatcherTaskResponseLocals {
+                inflight: (case != "identity").then_some(&inflight),
                 census_source:
                     crate::services::discord::outbound::body_census::BodySource::inherited(),
                 placeholder_msg_id: &mut placeholder,
@@ -100,6 +118,18 @@ async fn a_watcher_task_response_that_sends_no_body_leaves_a_pending_adoption() 
             },
         )
         .await;
+        assert_eq!(outcome.relay_ok, previously_sent, "{case}");
+        assert_eq!(outcome.direct_send_delivered, previously_sent, "{case}");
+        assert_eq!(
+            outcome.external_input_lease_consumed_by_relay, previously_sent,
+            "{case}"
+        );
+        assert_eq!(visible, previously_sent, "{case}");
+        assert_eq!(present, previously_sent, "{case}");
+        assert!(
+            !restored && placeholder.is_none() && response_claim.is_none(),
+            "{case}"
+        );
         if case == "identity" {
             let row = task_delivery::claim_existing_task_response_delivery(
                 None,
@@ -124,17 +154,40 @@ async fn a_watcher_task_response_that_sends_no_body_leaves_a_pending_adoption() 
         check.assert_settled();
         assert_eq!(check.adoption(), Adoption::Pending, "{case}");
     }
+}
+
+#[tokio::test]
+async fn watcher_task_response_posts_only_without_confirmed_tui_runtime() {
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::watcher_task_response_posts_only_without_confirmed_tui_runtime"
+    )) {
+        return;
+    }
 
     use crate::services::discord::outbound::raw_output::tests as recording;
     use crate::services::legacy_body_census::request_context::census_scope;
     use serde_json::{Value, json};
+    let temp = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(temp.path());
+    let shared = crate::services::discord::make_shared_data_for_tests();
     let log = recording::journal().await;
-    for (index, chunks) in [false, true].into_iter().enumerate() {
+    let cases = [
+        (ProviderKind::Claude, ClaudeTui, false, false),
+        (ProviderKind::Claude, ClaudeTui, true, false),
+        (ProviderKind::Codex, CodexTui, false, false),
+        (ProviderKind::Codex, CodexTui, true, false),
+        (ProviderKind::Claude, ProcessBackend, true, true),
+    ];
+    for (index, (provider, runtime, chunks, should_post)) in cases.into_iter().enumerate() {
         let channel = 4_325_415 + index as u64;
-        let session = format!("AgentDesk-claude-census-task-{channel}");
+        let session = format!("AgentDesk-{}-census-task-{channel}", provider.as_str());
         let jsonl = temp.path().join(format!("census-task-{channel}.jsonl"));
-        let _tui = test_override::bind_claude_tui_session(&session, &jsonl.to_string_lossy());
-        let _candidate = test_override::force_candidates(&[(channel, ClaudeTui)]);
+        let _tui = (!should_post)
+            .then(|| test_override::bind_tui_session(&session, runtime, &jsonl.to_string_lossy()));
+        let candidates = [(channel, runtime)];
+        let _candidate =
+            test_override::force_candidates(if should_post { &[] } else { &candidates });
         let body = if chunks {
             "watcher response line\n".repeat(100)
         } else {
@@ -146,7 +199,7 @@ async fn a_watcher_task_response_that_sends_no_body_leaves_a_pending_adoption() 
         }), &crate::services::session_backend::StreamLineState::new()).unwrap();
         let turn_key = task_delivery::durable_response_turn_key(
             channel,
-            "claude",
+            provider.as_str(),
             &session,
             channel + 1,
             "2026-11-04T00:00:00Z",
@@ -155,7 +208,7 @@ async fn a_watcher_task_response_that_sends_no_body_leaves_a_pending_adoption() 
             &body,
         );
         let mut row = crate::services::discord::inflight::InflightTurnState::new(
-            ProviderKind::Claude,
+            provider.clone(),
             channel,
             None,
             1,
@@ -168,8 +221,11 @@ async fn a_watcher_task_response_that_sends_no_body_leaves_a_pending_adoption() 
             None,
             0,
         );
-        row.runtime_kind = Some(ClaudeTui);
+        row.runtime_kind = Some(runtime);
         crate::services::discord::inflight::save_inflight_state(&row).unwrap();
+        let row = crate::services::discord::inflight::load_inflight_state(&provider, channel)
+            .expect("saved runtime evidence");
+        let check = (!should_post).then(|| BodyCheck::watch(channel, &body));
         let mock = recording::Mock::start((0..32).map(|n| recording::reply("200 OK", &[], &json!({
             "id":(930000+n).to_string(),"username":"bot","discriminator":"0001","avatar":null,"bot":true,
             "channel_id":channel.to_string(),"content":"answer", "author":{"id":"42","username":"bot","discriminator":"0001","avatar":null},
@@ -196,7 +252,7 @@ async fn a_watcher_task_response_that_sends_no_body_leaves_a_pending_adoption() 
                 Box::pin(apply_watcher_task_response(
                     &http,
                     &shared,
-                    &ProviderKind::Claude,
+                    &provider,
                     ChannelId::new(channel),
                     &session,
                     TaskNotificationKind::Background,
@@ -206,8 +262,9 @@ async fn a_watcher_task_response_that_sends_no_body_leaves_a_pending_adoption() 
                     Some(0),
                     4300,
                     &body,
-                    false,
+                    true,
                     WatcherTaskResponseLocals {
+                        inflight: Some(&row),
                         census_source:
                             crate::services::discord::outbound::body_census::BodySource::from_state(
                                 &row,
@@ -226,10 +283,6 @@ async fn a_watcher_task_response_that_sends_no_body_leaves_a_pending_adoption() 
         .await
         .expect("watcher task card and body must not await the journal writer");
         blocker.unlock().unwrap();
-        assert!(
-            outcome.direct_send_delivered && !retry,
-            "watcher task response must be delivered"
-        );
         recording::flushed().await;
         let wire: Vec<_> = mock
             .requests()
@@ -244,7 +297,18 @@ async fn a_watcher_task_response_that_sends_no_body_leaves_a_pending_adoption() 
             "one notice card"
         );
         let body_wire = wire.len() - 1;
-        assert!(body_wire >= if chunks { 2 } else { 1 });
+        if should_post {
+            assert!(body_wire >= 2, "{runtime:?}: {wire:?}");
+        } else {
+            assert_eq!(body_wire, 0, "{runtime:?}, multi-chunk={chunks}: W01g POST");
+        }
+        assert_eq!(outcome.relay_ok, should_post);
+        assert_eq!(outcome.direct_send_delivered, should_post);
+        assert_eq!(outcome.external_input_lease_consumed_by_relay, should_post);
+        assert_eq!(visible, should_post);
+        assert_eq!(present, should_post);
+        assert_eq!(response_claim.is_some(), should_post);
+        assert!(!retry);
         let rows: Vec<Value> = std::fs::read_to_string(&log)
             .unwrap()
             .lines()
@@ -258,10 +322,29 @@ async fn a_watcher_task_response_that_sends_no_body_leaves_a_pending_adoption() 
         );
         assert!(
             rows.iter().all(|r| r["census"]["site"] == "W01g"
-                && r["census"]["binding_mode"] == "TUI"
+                && r["census"]["binding_mode"] == "NON_TUI"
                 && r["census"]["output_class"] == "LegacyBody"),
             "actual saved source and W01g must survive every POST: {rows:?}"
         );
-        crate::services::discord::inflight::clear_inflight_state(&ProviderKind::Claude, channel);
+        if !should_post {
+            let response = task_delivery::claim_existing_task_response_delivery(
+                None,
+                channel,
+                provider.as_str(),
+                &session,
+                &turn_key,
+                task_delivery::ResponseDeliveryOwner::Sink,
+            )
+            .await
+            .unwrap();
+            assert!(
+                response.is_none(),
+                "a retired send must leave no response claim"
+            );
+        }
+        if let Some(check) = check {
+            check.assert_settled();
+            assert_eq!(check.adoption(), Adoption::Pending);
+        }
     }
 }

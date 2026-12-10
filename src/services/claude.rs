@@ -3,7 +3,8 @@ use crate::services::claude_tui::guarded_outcome::{self, OwnedWarmOutcome, Submi
 use crate::services::process::reaping::CommandReapExt;
 pub mod capability_probe;
 mod process_session_launch;
-pub use process_session_launch::execute_streaming_local_process;
+use process_session_launch::execute_streaming_local_process;
+mod headless_launch;
 
 #[cfg(unix)]
 pub mod tui_session_launch;
@@ -22,13 +23,14 @@ use crate::services::agent_protocol::{RuntimeHandoff, StreamMessage, is_valid_se
 use crate::services::claude_command::ClaudeCommandBuilder;
 use crate::services::claude_compact_context::{
     append_auto_compact_window_shell_env, apply_auto_compact_window_to_command,
-    claude_model_from_args, launch_auto_compact_window_for_session,
+    configured_launch_auto_compact_window,
 };
 #[cfg(unix)]
 use crate::services::claude_tui::hosting::{
     ClaudeTuiWarmFollowupOutcome, FollowupHost, emit_claude_tui_zero_harvest,
     try_claude_tui_warm_followup,
 };
+use crate::services::claude_tui::session::LaunchEffort;
 use crate::services::discord::replay_policy::live::{RawTap, Seen};
 use crate::services::process::{kill_child_tree, shell_escape};
 use crate::services::provider::restart_report_env::{
@@ -62,7 +64,10 @@ pub mod fresh_notice;
 #[cfg(unix)]
 pub mod herdr_return;
 #[cfg(unix)]
+pub mod herdr_stop_restored;
+#[cfg(unix)]
 pub mod herdr_turn;
+pub mod herdr_unanswered_stop;
 pub mod host_gate;
 #[cfg(unix)]
 pub mod session_handoff;
@@ -170,13 +175,9 @@ pub(crate) fn append_claude_mcp_config_arg(args: &mut Vec<String>, dispatch_type
     }
 }
 
-pub(crate) fn append_claude_fast_mode_arg(args: &mut Vec<String>, fast_mode_enabled: Option<bool>) {
-    let Some(enabled) = fast_mode_enabled else {
-        return;
-    };
-
-    args.push("--settings".to_string());
-    args.push(format!(r#"{{"fastMode":{enabled}}}"#));
+fn apply_headless_launch_env(command: &mut Command, effort: LaunchEffort<'_>) {
+    effort.apply_command_env(command);
+    apply_auto_compact_window_to_command(command, configured_launch_auto_compact_window());
 }
 
 fn build_tmux_launch_env_lines(
@@ -550,8 +551,7 @@ mod simple_launch_env_tests {
 }
 
 /// Execute a command using Claude CLI with streaming output
-/// If `system_prompt` is None, uses the default file manager system prompt.
-/// If `system_prompt` is Some(""), no system prompt is appended.
+/// A nonempty system prompt is appended to Claude's own system prompt.
 #[allow(clippy::too_many_arguments)]
 pub fn execute_command_streaming(
     prompt: &str,
@@ -568,8 +568,8 @@ pub fn execute_command_streaming(
     model_override: Option<&str>,
     fast_mode_enabled: Option<bool>,
     effort: Option<&str>,
-    compact_percent: Option<u64>,
-    compact_lower_bound_tokens: u64,
+    _compact_percent: Option<u64>,
+    _compact_lower_bound_tokens: u64,
     _cache_ttl_minutes: Option<u32>,
     dispatch_type: Option<&str>,
 ) -> Result<(), String> {
@@ -594,64 +594,19 @@ pub fn execute_command_streaming(
         );
     session_selection.log_start("claude.execute_command_streaming");
 
-    let default_system_prompt = r#"You are a terminal file manager assistant. Be concise. Focus on file operations. Respond in the same language as the user.
-
-SECURITY RULES (MUST FOLLOW):
-- NEVER execute destructive commands like rm -rf, format, mkfs, dd, etc.
-- NEVER modify system files in /etc, /sys, /proc, /boot
-- NEVER access or modify files outside the current working directory without explicit user path
-- NEVER execute commands that could harm the system or compromise security
-- ONLY suggest safe file operations: copy, move, rename, create directory, view, edit
-- If a request seems dangerous, explain the risk and suggest a safer alternative
-
-BASH EXECUTION RULES (MUST FOLLOW):
-- All commands MUST run non-interactively without user input
-- Use -y, --yes, or --non-interactive flags (e.g., apt install -y, npm init -y)
-- Use -m flag for commit messages (e.g., git commit -m "message")
-- Disable pagers with --no-pager or pipe to cat (e.g., git --no-pager log)
-- NEVER use commands that open editors (vim, nano, etc.)
-- NEVER use commands that wait for stdin without arguments
-- NEVER use interactive flags like -i
-
-IMPORTANT: Format your responses using Markdown for better readability:
-- Use **bold** for important terms or commands
-- Use `code` for file paths, commands, and technical terms
-- Use bullet lists (- item) for multiple items
-- Use numbered lists (1. item) for sequential steps
-- Use code blocks (```language) for multi-line code or command examples
-- Use headers (## Title) to organize longer responses
-- Keep formatting minimal and terminal-friendly"#;
-
     // Tool whitelist policy deprecated (#794): Claude CLI is invoked without
     // `--allowed-tools` so all currently-available tools (e.g. `Monitor`) are exposed.
     // The `allowed_tools` parameter still flows through for logging/context only.
     let _ = allowed_tools;
-    let mut args = vec![
-        "-p".to_string(),
-        "--dangerously-skip-permissions".to_string(),
-        "--verbose".to_string(),
-        "--output-format".to_string(),
-        "stream-json".to_string(),
-    ];
-    append_claude_mcp_config_arg(&mut args, dispatch_type);
-    append_claude_fast_mode_arg(&mut args, fast_mode_enabled);
-
-    // Apply model override if specified (e.g. "opus", "sonnet", "haiku")
-    if let Some(model) = model_override {
-        args.push("--model".to_string());
-        args.push(model.to_string());
-    }
-
-    // Append system prompt based on parameter
-    let effective_prompt = match system_prompt {
-        None => Some(default_system_prompt),
-        Some("") => None,
-        Some(p) => Some(p),
-    };
-    if let Some(sp) = effective_prompt {
-        args.push("--append-system-prompt".to_string());
-        args.push(sp.to_string());
-    }
+    let effective_prompt = system_prompt.filter(|prompt| !prompt.is_empty());
+    let launch_effort = LaunchEffort::parse(effort)?;
+    let mut args = headless_launch::args(
+        dispatch_type,
+        fast_mode_enabled,
+        model_override,
+        effective_prompt,
+        launch_effort,
+    );
 
     // Resume session if available
     if let Some(sid) = session_id {
@@ -724,8 +679,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                     teardown,
                     report_channel_id,
                     report_provider,
-                    compact_percent,
-                    compact_lower_bound_tokens,
+                    launch_effort,
                 );
             } else {
                 let (tmux_missing, pane_liveness) =
@@ -747,8 +701,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                         teardown,
                         report_channel_id,
                         report_provider,
-                        compact_percent,
-                        compact_lower_bound_tokens,
+                        launch_effort,
                     );
                 }
                 // Local without tmux → ProcessBackend (new path)
@@ -760,7 +713,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                     sender,
                     cancel_token,
                     tmux_name,
-                    (compact_percent, compact_lower_bound_tokens),
+                    launch_effort,
                 );
             }
         }
@@ -776,7 +729,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                 sender,
                 cancel_token,
                 tmux_name,
-                (compact_percent, compact_lower_bound_tokens),
+                launch_effort,
             );
         }
     }
@@ -803,15 +756,6 @@ IMPORTANT: Format your responses using Markdown for better readability:
     }
 
     let spawn_start = std::time::Instant::now();
-    let auto_compact_window = launch_auto_compact_window_for_session(
-        &format!(
-            "claude-direct-{}",
-            session_id.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_string)
-        ),
-        model_override,
-        compact_percent,
-        compact_lower_bound_tokens,
-    );
     let mut builder = ClaudeCommandBuilder::for_legacy(&claude_bin, &resolution);
     {
         let command = builder.command_mut();
@@ -831,8 +775,6 @@ IMPORTANT: Format your responses using Markdown for better readability:
         if let Some(provider) = report_provider {
             command.env(RESTART_REPORT_PROVIDER_ENV, provider.as_str());
         }
-        // Pin the resolved compact window over the gateway environment.
-        apply_auto_compact_window_to_command(command, auto_compact_window);
         crate::services::process::configure_child_process_group(command);
     }
     let mut command = builder.into_command()?;
@@ -841,6 +783,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
         report_channel_id,
     )?;
     crate::services::provider_auth_profile::apply_overlay_to_command(&mut command, &overlay)?;
+    apply_headless_launch_env(&mut command, launch_effort);
 
     let mut child = command.spawn_reaping().map_err(|e| {
         debug_log(&format!(
@@ -2332,8 +2275,7 @@ fn execute_streaming_local_tmux(
     teardown: Option<&TeardownClearance>,
     report_channel_id: Option<u64>,
     report_provider: Option<ProviderKind>,
-    compact_percent: Option<u64>,
-    compact_lower_bound_tokens: u64,
+    launch_effort: LaunchEffort<'_>,
 ) -> Result<(), String> {
     host_gate::tmux_turn_admitted(tmux_session_name)?;
     let publisher_observation =
@@ -2595,20 +2537,15 @@ fn execute_streaming_local_tmux(
     let escaped_args: Vec<String> = args.iter().map(|a| shell_escape(a)).collect();
     let script_path = crate::services::tmux_common::session_temp_path(tmux_session_name, "sh");
 
-    let auto_compact_window = launch_auto_compact_window_for_session(
-        tmux_session_name,
-        claude_model_from_args(args),
-        compact_percent,
-        compact_lower_bound_tokens,
-    );
     let mut env_lines = build_tmux_launch_env_lines(
         resolution.exec_path.as_deref(),
         report_channel_id,
         report_provider,
-        auto_compact_window,
+        configured_launch_auto_compact_window(),
     );
     env_lines.push_str(&auth_env_lines);
     env_lines.push_str(&prepared.env_lines());
+    launch_effort.append_shell_env(&mut env_lines);
 
     let mut escaped_claude_bin = String::new();
     claude_bin.append_shell_escaped_to(&mut escaped_claude_bin);

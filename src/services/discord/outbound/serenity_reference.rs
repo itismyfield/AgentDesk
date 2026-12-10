@@ -8,13 +8,11 @@ use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePos
 use super::delivery::{deliver_outbound, first_raw_message_id};
 use super::message::{DiscordOutboundMessage, OutboundReferenceContext, OutboundTarget};
 use super::policy::DiscordOutboundPolicy;
-use super::transport::{outbound_fingerprint, post_serenity_message_with_nonce};
+use super::transport::{outbound_fingerprint, parse_channel_id, post_serenity_message_with_nonce};
 use super::{DiscordOutboundClient, shared_outbound_deduper};
-use crate::domain::conversation::{ConversationId, MessageRef};
+use crate::domain::conversation::MessageRef;
 use crate::domain::outbound::result::DeliveryResult;
-use crate::services::discord::id_bridge::{
-    conversation_from_discord, discord_channel_from_conversation, discord_message_from_ref,
-};
+use crate::services::discord::id_bridge::{conversation_from_discord, discord_message_from_ref};
 use crate::services::discord::{SharedData, rate_limit_wait};
 
 pub mod recovery_notice;
@@ -233,18 +231,6 @@ impl DiscordOutboundClient for SerenityReferenceOutboundClient {
         .await
         .map_err(dispatch_post_error)
     }
-}
-
-fn parse_channel_id(raw: &str) -> Result<ChannelId, DispatchMessagePostError> {
-    let key = raw.parse::<u64>().map_err(|error| {
-        DispatchMessagePostError::new(
-            DispatchMessagePostErrorKind::Other,
-            format!("invalid Discord channel id {raw}: {error}"),
-        )
-    })?;
-    discord_channel_from_conversation(ConversationId::new(key)).map_err(|error| {
-        DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error.to_string())
-    })
 }
 
 fn parse_reference(

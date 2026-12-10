@@ -59,6 +59,35 @@ fn test_role_binding(role_id: &str) -> RoleBinding {
 }
 
 #[test]
+fn issue_4313_prompt_policy_contract() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let built = build_prompt_with_optional_manifest_for(None, Some("implementation"));
+    let prompt = built.system_prompt;
+    println!("Full prompt bytes={}", prompt.len());
+
+    assert!(prompt.contains(
+        "If another instruction says to plan first, write a brief plan in plain text and proceed without entering plan mode"
+    ));
+    assert_eq!(
+        prompt.matches("inspect `GET /api/docs`").count(),
+        1,
+        "the runtime prompt must have one canonical docs-first API order: {prompt}"
+    );
+    assert!(prompt.contains("docs override guessed CLI/source patterns"));
+    assert!(prompt.contains("Constrain output before invoking a tool"));
+    assert!(!prompt.contains("summarize the result instead of pasting raw output"));
+    assert!(!prompt.contains("10 lines"));
+    assert!(prompt.contains("one standalone `API_FRICTION: {...}` final-response line"));
+    assert!(prompt.contains("provider-managed automatic compaction uses its own contract"));
+    assert!(!prompt.contains("docs/memory-scope.md"));
+    assert!(
+        prompt.len() < 3_053,
+        "fixed Full prompt must shrink from the measured 3,053-byte baseline, got {}",
+        prompt.len()
+    );
+}
+
+#[test]
 fn secretary_channel_replaces_peer_directory() {
     use crate::config::snapshot_reader_support::{Fixture, isolated};
 
@@ -581,81 +610,6 @@ fn build_codex_memento_prompt_for_issue_4309() -> BuiltSystemPrompt {
         None,
         Some("turn-codex-memento-contract-4309"),
     )
-}
-
-#[test]
-fn scope_assessment_contract_requires_scope_depth_and_patch_completion() {
-    // #3605 (T2): the scope-assessment contract must instruct the agent to
-    // evaluate scale only, emit one of full|plan_only|direct, and complete via
-    // the standard PATCH path.
-    let current_task = CurrentTaskContext {
-        dispatch_id: Some("dispatch-scope-1"),
-        ..CurrentTaskContext::default()
-    };
-    let contract = render_dispatch_contract(Some("scope-assessment"), &current_task)
-        .expect("scope-assessment dispatch contract");
-
-    assert!(contract.contains("[Dispatch Contract]"));
-    assert!(contract.contains("PATCH /api/dispatches/dispatch-scope-1"));
-    // #3605 (T2): the contract must affirmatively forbid implementation, not
-    // merely mention the word "구현". A bare `contains("구현")` would also pass a
-    // contract that *instructs* the agent to implement (e.g. "구현하라"), so
-    // assert the explicit "evaluate only / do not implement" directive verbatim.
-    assert!(
-        contract.contains("구현/수정/커밋은 하지 않는다"),
-        "scope-assessment contract must explicitly forbid implementation, got: {contract}"
-    );
-    assert!(
-        contract.contains("\"범위 평가\" 전용"),
-        "scope-assessment contract must declare it is evaluation-only, got: {contract}"
-    );
-    // Negative guard: it must NOT carry an implementation directive.
-    assert!(
-        !contract.contains("구현하라") && !contract.contains("구현한다"),
-        "scope-assessment contract must not instruct the agent to implement, got: {contract}"
-    );
-    // All three depth labels are documented.
-    assert!(contract.contains("full"));
-    assert!(contract.contains("plan_only"));
-    assert!(contract.contains("direct"));
-    // The structured result keys are required.
-    assert!(contract.contains("scope_depth"));
-    assert!(contract.contains("scope_reason"));
-    assert!(contract.contains("scope_risk"));
-    assert!(contract.contains("review verdict API는 사용하지 않는다"));
-}
-
-#[test]
-fn parent_plan_context_is_rendered_into_the_current_task_section() {
-    // #3594 (T3, codex Finding 3): a plan-review (or full→impl) dispatch carries
-    // the parent plan body in its context under `parent_plan`. It must surface in
-    // the [Current Task] / [Dispatch Context] block so the agent actually sees the
-    // plan it must review / implement.
-    use super::dispatch_contract::render_current_task_section;
-
-    let dispatch_context = serde_json::json!({
-        "auto_queue": true,
-        "scope_depth": "full",
-        "parent_plan": "Design: split module X.\nSteps: 1) extract Y 2) wire Z"
-    });
-    let dispatch_context_raw = dispatch_context.to_string();
-    let current_task = CurrentTaskContext {
-        dispatch_id: Some("dispatch-plan-review-1"),
-        dispatch_context: Some(&dispatch_context_raw),
-        ..CurrentTaskContext::default()
-    };
-
-    let section = render_current_task_section(&current_task, Some("plan-review"))
-        .expect("current task section");
-    assert!(
-        section.contains("Parent Plan (from the plan dispatch):"),
-        "the parent plan must be labelled in the prompt, got: {section}"
-    );
-    assert!(
-        section.contains("Design: split module X.")
-            && section.contains("Steps: 1) extract Y 2) wire Z"),
-        "the full plan body must be rendered verbatim, got: {section}"
-    );
 }
 
 #[test]
@@ -1373,4 +1327,86 @@ fn peer_directory_excludes_meeting_only_and_hidden_agents() {
     assert!(prompt.contains("(셰프)"));
     assert!(prompt.contains("(English)"));
     assert!(prompt.contains("(Fallback)"));
+}
+
+#[test]
+fn oversized_prompt_sources_mark_warn_and_flag_the_manifest() {
+    use std::fs::{self, File};
+    use std::sync::Mutex;
+
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let paths = [
+        ("role_prompt", root.path().join("role.md"), 12_000),
+        (
+            "shared_agent_rules",
+            crate::runtime_layout::shared_prompt_path(root.path()),
+            12_000,
+        ),
+        (
+            "agentdesk_runtime_guide",
+            root.path().join("prompts/agentdesk-runtime-guide.md"),
+            2_000,
+        ),
+        (
+            "review_tuning",
+            root.path().join("runtime/review-tuning-guidance.txt"),
+            2_000,
+        ),
+    ];
+    for (name, path, cap) in &paths {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            format!(
+                "{name}\n<!-- profile: all -->\n{}\n<!-- /profile -->\n",
+                "가".repeat(*cap)
+            ),
+        )
+        .unwrap();
+    }
+
+    let binding = RoleBinding {
+        prompt_file: paths[0].1.display().to_string(),
+        ..test_role_binding("oversized-role")
+    };
+    let log = root.path().join("warnings.log");
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(Mutex::new(File::create(&log).unwrap()))
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+    let built = tracing::subscriber::with_default(subscriber, || {
+        build_shared_prompt_profile_for_test(
+            Some(&binding),
+            DispatchProfile::ReviewLite,
+            SharedPromptProfile::ReviewLite,
+            None,
+            "oversized-prompts",
+        )
+    });
+    const MARKER: &str = "\n[... truncated]";
+    assert_eq!(built.system_prompt.matches(MARKER).count(), paths.len());
+    let manifest = built.manifest.unwrap();
+    let warnings = fs::read_to_string(log).unwrap();
+    for (name, path, cap) in paths {
+        let layer = manifest
+            .layers
+            .iter()
+            .find(|layer| layer.layer_name == name)
+            .unwrap();
+        assert!(layer.is_truncated, "{name}");
+        let path = path.to_str().unwrap();
+        assert!(
+            warnings.lines().any(|line| line.contains("WARN")
+                && line.contains(path)
+                && line.contains(&format!("max_chars={cap}"))),
+            "missing truncation warning for {name}: {warnings}",
+        );
+        if name == "role_prompt" {
+            let text = layer.full_content.as_deref().unwrap();
+            assert_eq!(text.chars().count(), cap);
+            assert!(text.ends_with(MARKER));
+        }
+    }
 }

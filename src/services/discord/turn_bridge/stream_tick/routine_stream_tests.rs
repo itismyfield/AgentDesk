@@ -134,12 +134,12 @@ async fn drive(
         session_row_writer: &mut row_writer,
     };
     let claim = BodyClaim::new(channel.get(), None);
-    let rolled = match run_rollover_loop(&context, &mut tick, &mut dirty, claim).await {
-        ControlFlow::Continue(rolled) => rolled,
-        ControlFlow::Break(()) => panic!("owned inflight row lost authority"),
-    };
     assert_eq!(
-        refresh_streaming_response(&context, &mut tick, &mut dirty, rolled, "⠋", claim).await,
+        run_rollover_loop(&context, &mut tick, &mut dirty, claim).await,
+        ControlFlow::Continue(())
+    );
+    assert_eq!(
+        refresh_streaming_response(&context, &mut tick, &mut dirty, "⠋", claim).await,
         ControlFlow::Continue(())
     );
     let _ = runtime::authorize_visible_mutation(&context, &mut tick, "row owned").await;

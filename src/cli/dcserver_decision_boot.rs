@@ -1,16 +1,17 @@
 use crate::services::decision_gate::{self, SecretString};
 use tokio_util::sync::CancellationToken;
 
-static STAGED_KEY: std::sync::Mutex<Option<Option<SecretString>>> = std::sync::Mutex::new(None);
+static STAGED_KEYS: std::sync::Mutex<Option<[Option<SecretString>; 2]>> =
+    std::sync::Mutex::new(None);
 
-pub(crate) fn stage(captured: Option<SecretString>) {
-    *STAGED_KEY
+pub(crate) fn stage(captured: [Option<SecretString>; 2]) {
+    *STAGED_KEYS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(captured);
 }
 
 pub(crate) async fn initialize_staged() -> Result<(), &'static str> {
-    let staged = STAGED_KEY
+    let staged = STAGED_KEYS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take();
@@ -25,7 +26,7 @@ pub(crate) async fn initialize_staged() -> Result<(), &'static str> {
     }
 }
 
-pub(super) async fn initialize(captured: Option<SecretString>) -> bool {
+pub(super) async fn initialize(captured: [Option<SecretString>; 2]) -> bool {
     let Ok(termination) = StartupTermination::listen() else {
         tracing::info!(outcome = "Off(cancelled)", "Decision gate availability");
         return false;

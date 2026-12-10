@@ -19,6 +19,7 @@ pub(in crate::services::discord) mod committed_progress_tests;
 mod existing_panel_update;
 #[path = "streaming_status_tick/legacy_state.rs"]
 mod legacy_state;
+pub(super) use legacy_state::tui_streaming_source;
 
 pub(super) async fn update_streaming_status_tick(
     ctx: &StreamingStatusTickContext<'_>,
@@ -120,9 +121,13 @@ pub(super) async fn update_streaming_status_tick(
                 channel_id,
                 &tmux_session_name,
                 &output_path,
-                data_start_offset,
                 turn_identity_for_panel.as_ref(),
                 ctx.host,
+                OrphanTurnEvidence {
+                    range: data_start_offset..current_offset,
+                    source: ctx.source_authority,
+                    terminal_without_response: false,
+                },
             )
         {
             cleanup_orphan_external_input_status_panel(
@@ -186,8 +191,11 @@ pub(super) async fn update_streaming_status_tick(
         // Headless silent trigger (metadata.silent=true): skip both
         // status-panel and streaming-chunk edits to keep the channel
         // at zero bytes for the assistant turn.
-        let (streaming_silent_turn, census_source) =
-            legacy_state::streaming_source(ctx, turn_identity_for_panel.as_ref());
+        let (streaming_silent_turn, census_source) = legacy_state::streaming_source(
+            ctx,
+            turn_identity_for_panel.as_ref(),
+            suppress.suppress_tui_body,
+        );
         if streaming_silent_turn {
             commit_streaming_status_tick_state!();
             return StreamingStatusTickOutcome::ContinueStreamingLoop;
@@ -418,6 +426,12 @@ pub(super) async fn update_streaming_status_tick(
             commit_streaming_status_tick_state!();
             return StreamingStatusTickOutcome::Fallthrough;
         }
+        let unsent = full_response.get(response_sent_offset..).unwrap_or("");
+        let tui_tail = !unsent.is_empty() && *suppress.suppress_tui_body;
+        if tui_tail && !unsent.trim().is_empty() {
+            commit_streaming_status_tick_state!();
+            return StreamingStatusTickOutcome::Fallthrough;
+        }
         let banner_identity = turn_identity_for_panel.as_ref();
         let banner_user_msg_id = banner_identity
             .map(|identity| identity.user_msg_id)
@@ -427,7 +441,7 @@ pub(super) async fn update_streaming_status_tick(
             banner_identity.and_then(|identity| identity.turn_start_offset);
         loop {
             let raw_current_portion = full_response.get(response_sent_offset..).unwrap_or("");
-            if raw_current_portion.is_empty() {
+            if raw_current_portion.is_empty() || tui_tail {
                 break;
             }
 
@@ -600,7 +614,11 @@ pub(super) async fn update_streaming_status_tick(
             &full_response,
             status_panel_msg_id,
         );
-        let raw_current_portion = full_response.get(response_sent_offset..).unwrap_or("");
+        let raw_current_portion = if tui_tail {
+            ""
+        } else {
+            full_response.get(response_sent_offset..).unwrap_or("")
+        };
         if raw_current_portion.trim().is_empty()
             && !watcher_should_render_status_only_placeholder(
                 placeholder_msg_id.is_some(),

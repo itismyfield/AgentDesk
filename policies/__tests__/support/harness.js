@@ -173,7 +173,6 @@ function createAgentdeskMock(options) {
     httpPosts: [],
     idleCleanupChecks: [],
     httpGets: [],
-    deadlockAlerts: [],
     escalations: [],
     manualInterventions: [],
     stageMoves: [],
@@ -203,8 +202,7 @@ function createAgentdeskMock(options) {
       max_review_rounds: 3,
       maxEntryRetries: 3,
       requested_timeout_min: 45,
-      in_progress_stale_min: 120,
-      idle_workspace_minutes: "360"
+      in_progress_stale_min: 120
     },
     settings.config || {}
   );
@@ -638,10 +636,6 @@ function loadPolicy(relativePath, options) {
         return new Date().toISOString();
       },
       LOOP_GUARD_TTL_SEC: 3600,
-      notifyDeadlockManager(message, sourceName) {
-        state.deadlockAlerts.push({ message, source: sourceName || null });
-        return true;
-      },
       notifyHumanAlert() {
         return true;
       },

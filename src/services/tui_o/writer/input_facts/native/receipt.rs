@@ -57,16 +57,20 @@ pub(super) fn read(value: &Value, line: &[u8], range: (u64, u64)) -> Option<Fact
         "queue-operation" if value["operation"] == "enqueue" => {
             ("enqueue", exact_body(&value["content"])?)
         }
+        "queue-operation" if value["operation"] == "remove" && value.get("reason").is_none() => {
+            ("remove", exact_body(&value["content"])?)
+        }
         "attachment"
             if value["attachment"]["type"] == "queued_command"
                 && value["attachment"]["commandMode"] == "prompt"
-                && value["attachment"]["origin"]["kind"] == "human" =>
+                && (value["attachment"]["origin"]["kind"] == "human"
+                    || value["attachment"].get("origin").is_none()) =>
         {
             ("command", exact_body(&value["attachment"]["prompt"])?)
         }
         _ => return None,
     };
-    let row = if kind == "enqueue" {
+    let row = if matches!(kind, "enqueue" | "remove") {
         String::new()
     } else {
         value["uuid"].as_str().filter(|r| !r.is_empty())?.to_owned()
@@ -82,6 +86,12 @@ pub(super) fn read(value: &Value, line: &[u8], range: (u64, u64)) -> Option<Fact
         hashes,
         digest: format!("{:x}", digest.finalize()),
     })
+}
+
+impl Fact {
+    pub(super) fn is_command(&self) -> bool {
+        self.kind == "command"
+    }
 }
 /// A row with an id needs its recorded receipt; an absorption without one needs the ticket's
 /// single exact enqueue after its offset.
@@ -143,7 +153,18 @@ pub(super) fn candidates(
         if !matches!(fact.kind.as_str(), "user" | "command") {
             continue;
         }
-        if duplicates.contains(&fact.row) || confirmed_rows.contains(&fact.row) {
+        if confirmed_rows.contains(&fact.row) {
+            continue;
+        }
+        // Rows before a ticket's offset are never its candidates, so they name no hold.
+        let held = |step| {
+            for r in eligible.iter().filter(|r| owns_after(r, fact)) {
+                let note = format!("{} row {} at {}", fact.kind, fact.row, fact.range.0);
+                super::receipt_note::held(binding.channel_id, (Some(&r.ticket), 0), step, &note);
+            }
+        };
+        if duplicates.contains(&fact.row) {
+            held("duplicate_row");
             continue;
         }
         let owners: Vec<_> = eligible
@@ -165,8 +186,16 @@ pub(super) fn candidates(
                                 .is_some_and(|s| s.offset <= fact.range.0)))
             })
             .collect();
-        let [owner] = owners.as_slice() else { continue };
+        let [owner] = owners.as_slice() else {
+            held(if owners.is_empty() {
+                "no_owner"
+            } else {
+                "ambiguous_owner"
+            });
+            continue;
+        };
         if !owner.matches(binding) {
+            held("binding_mismatch");
             continue;
         }
         let offset = owner.ticket.source.as_ref().map_or(u64::MAX, |s| s.offset);
@@ -188,6 +217,7 @@ pub(super) fn candidates(
                 .count()
                 > 1
         {
+            held("repeated_body");
             continue;
         }
         let Some(observed_hash) = fact.hashes.iter().find(|h| *h == &owner.exact_frame_hash) else {
@@ -203,7 +233,28 @@ pub(super) fn candidates(
             row_digest: fact.digest.clone(),
         });
     }
+    // A waiting ticket with prompts after its offset but none carrying its exact body.
+    let prompt = |f: &&&Fact| matches!(f.kind.as_str(), "user" | "command");
+    for r in super::receipt_note::pending(binding.channel_id, registrations) {
+        let offset = r.ticket.source.as_ref().map_or(u64::MAX, |s| s.offset);
+        let later = facts.iter().filter(prompt).filter(|f| f.range.0 >= offset);
+        if !facts.iter().filter(prompt).any(|f| owns_after(r, f)) && later.clone().count() > 0 {
+            let note = format!("{} prompt rows after offset {offset}", later.count());
+            super::receipt_note::held(
+                binding.channel_id,
+                (Some(&r.ticket), 0),
+                "no_exact_row",
+                &note,
+            );
+        }
+    }
     result
+}
+
+/// The row carries the ticket's exact body at or after its offset; earlier rows are never its own.
+fn owns_after(r: &Registration, fact: &Fact) -> bool {
+    fact.hashes.contains(&r.exact_frame_hash)
+        && (r.ticket.source.as_ref()).is_none_or(|s| s.offset <= fact.range.0)
 }
 
 #[cfg(test)]

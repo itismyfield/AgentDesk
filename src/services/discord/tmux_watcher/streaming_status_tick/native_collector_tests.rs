@@ -1,4 +1,4 @@
-//! Native collector -> sink -> receipt -> preview test: synthetic JSONL and local HTTP only.
+//! Native collector, sink, and receipt test with synthetic JSONL and local HTTP.
 use crate::services::discord::tmux::tmux_watcher::streaming_status_tick::committed_progress_test_support::{TRAILING_BODY, capture_warns, isolate_root, recorder_for_cycle, seed_recovered_row};
 use crate::services::discord::inflight::{InflightTurnIdentity, load_inflight_state, save_inflight_state};
 use crate::services::discord::tmux::tmux_watcher::turn_stream_collector::*;
@@ -155,18 +155,20 @@ fn native_collector_case(test_name: &str, mode: u8) {
                 last_heartbeat_ts_ms: ctx.last_heartbeat_ts_ms.clone(),
             },
         );
-        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-            &fx.tmux,
-            crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
-                output_path: fx.output_path.clone(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: Some("synthetic-native".into()),
-                last_offset: 0,
-                relay_last_offset: None,
-            },
-        );
+        if cancellation != 0 {
+            crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
+                &fx.tmux,
+                crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
+                    runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
+                    output_path: fx.output_path.clone(),
+                    relay_output_path: None,
+                    input_fifo_path: None,
+                    session_id: Some("synthetic-native".into()),
+                    last_offset: 0,
+                    relay_last_offset: None,
+                },
+            );
+        }
         let file = std::fs::File::open(&fx.output_path).unwrap();
         let source_file = SourceFileIdentity::from_open_file(&file);
         let source_authority = WatcherSourceAuthority::for_test(
@@ -275,26 +277,16 @@ fn native_collector_case(test_name: &str, mode: u8) {
             &mut monitor,
             &mut render,
         );
+        let tick = crate::services::tui_o::turn_mode::test_tick::signal(fx.channel.get());
         let finish_input = async {
             use std::io::Write;
             if cancellation == 3 {
                 return;
             }
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-            while !rec
-                .bodies
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|body| body.contains(TRAILING_BODY))
-                && tokio::time::Instant::now() < deadline
-            {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            assert!(
-                !rec.seen("POST").is_empty(),
-                "preview must precede terminal input"
-            );
+            tokio::time::timeout(Duration::from_secs(5), tick)
+                .await
+                .expect("collector must tick before terminal input")
+                .expect("streaming tick observed");
             if cancellation == 1 {
                 ctx.cancel.store(true, Ordering::Release);
                 ctx.jsonl_notify.notify_one();
@@ -319,6 +311,14 @@ fn native_collector_case(test_name: &str, mode: u8) {
         let CollectOutcome::Fallthrough(mut turn) = outcome else {
             panic!("terminal collector discarded turn")
         };
+        assert!(
+            rec.bodies
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|body| !body.contains(TRAILING_BODY)),
+            "the native collector must leave commentary for terminal delivery",
+        );
         if cancellation == 1 || cancellation == 3 {
             use std::io::Write;
             assert!(!turn.found_result, "cancelled before terminal parsing");

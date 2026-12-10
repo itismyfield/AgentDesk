@@ -169,6 +169,203 @@ async fn assert_pending_without_effect(f: &Fixture) {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn boot_input_recovery_clears_writer_starting_notice_pg() {
+    use crate::services::cluster::intake_router_hook::TransientIntake;
+    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+    use crate::test_support::wait::poll_within;
+
+    const CASE: &str =
+        "boot_input_gateway_tests::boot_input_recovery_clears_writer_starting_notice_pg";
+    const HELD: &str = "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.";
+    if !cutover::test_override::isolated_binding_case(&format!(
+        "{}::{CASE}",
+        module_path!().rsplit_once("::").unwrap().0,
+    )) {
+        return;
+    }
+    for (channel, elapsed, posts, forbidden) in [
+        (73_369_555, 5, 0, false),
+        (73_369_556, 31, 1, false),
+        (73_369_558, 31, 1, true),
+    ] {
+        scenario(CASE, channel, "mac-a", move |f| {
+            Box::pin(async move {
+                prepare_gateway(f).await;
+                assert_eq!(
+                    cutover::intake_route::classify_input_placement("claude", f.channel).await,
+                    Err(TransientIntake::WriterStarting),
+                );
+                let event = gateway_message(f);
+                deliver_gateway(f, &event).await;
+                assert_one_custody(f);
+                let journal = pending_queue_file_path(
+                    &ProviderKind::Claude,
+                    &f.shared.token_hash,
+                    serenity::ChannelId::new(channel),
+                )
+                .unwrap()
+                .with_extension("custody-notices")
+                .join(format!("{}.json", f.message));
+                poll_within(
+                    async || {
+                        journal
+                            .exists()
+                            .then_some(())
+                            .ok_or_else(|| "watch has not started".into())
+                    },
+                    Duration::from_secs(5),
+                    "the real custody watch records its start",
+                )
+                .await
+                .unwrap();
+                assert_eq!(f.gateway_posts.post_count(channel, HELD), 0);
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(elapsed)).await;
+                tokio::time::resume();
+                if posts == 1 {
+                    poll_within(
+                        async || {
+                            (f.gateway_posts.visible_delivery_count(HELD) == 1)
+                                .then_some(())
+                                .ok_or_else(|| "no custody notice arrived".into())
+                        },
+                        Duration::from_secs(5),
+                        "an input still held past the deadline gets a notice",
+                    )
+                    .await
+                    .unwrap();
+                    deliver_gateway(f, &event).await;
+                    assert_one_custody(f);
+                }
+                if forbidden {
+                    f.gateway_posts.forbid_deletes();
+                }
+                release_and_assert_one_effect(f).await;
+                poll_within(
+                    async || {
+                        (if forbidden {
+                            std::fs::read_to_string(&journal)
+                                .ok()
+                                .and_then(|record| serde_json::from_str::<Value>(&record).ok())
+                                .is_some_and(|record| record["delivery"] == "DeleteUnavailable")
+                        } else {
+                            f.gateway_posts.visible_delivery_count(HELD) == 0
+                        })
+                        .then_some(())
+                        .ok_or_else(|| "custody notice still visible after delivery".into())
+                    },
+                    Duration::from_secs(6),
+                    "delivered input leaves no custody notice",
+                )
+                .await
+                .unwrap();
+                if forbidden {
+                    assert_eq!(f.gateway_posts.delete_refusals(), 1);
+                }
+                deliver_gateway(f, &event).await;
+                assert_eq!(f.gateway_posts.post_count(channel, HELD), posts);
+                assert_eq!(f.effects.load(Ordering::SeqCst), 1);
+            })
+        })
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn boot_input_recovery_keeps_writer_after_lease_socket_eof_pg() {
+    use crate::services::discord::runtime_bootstrap::gateway_lease::{
+        run_bot_spawn_gateway_lease_keepalive, try_acquire_discord_gateway_lease,
+    };
+    use crate::services::discord::runtime_bootstrap::{
+        GatewayHandbackBreaker, request_gateway_release,
+    };
+    use crate::services::discord::shared_state::gateway_lease_diagnostics::LeaseResult;
+    use crate::test_support::wait::{await_within, poll_within};
+
+    scenario(
+        "boot_input_gateway_tests::boot_input_recovery_keeps_writer_after_lease_socket_eof_pg",
+        73_369_557, "mac-a", |f| {
+            Box::pin(async move {
+                prepare_gateway(f).await;
+                f.release.add_permits(1);
+                poll_within(async || {
+                    host::channel_accepts(f.channel).then_some(()).ok_or_else(|| "writer starting".into())
+                }, Duration::from_secs(5), "writer starts before the transport fails").await.unwrap();
+                let generation = f.handles[0].generation();
+                let ready = f.shared.restart.current_generation;
+                let pool = f.shared.pg_pool.as_ref().unwrap();
+                let options = pool.connect_options();
+                let upstream = (options.get_host().to_owned(), options.get_port());
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let proxy_options = (*options).clone().host("127.0.0.1")
+                    .port(listener.local_addr().unwrap().port()).ssl_mode(sqlx::postgres::PgSslMode::Disable);
+                let (disconnect, cut) = tokio::sync::oneshot::channel();
+                let proxy = tokio::spawn(async move {
+                    let (mut client, _) = listener.accept().await.unwrap();
+                    let mut pg = tokio::net::TcpStream::connect((upstream.0.as_str(), upstream.1)).await.unwrap();
+                    tokio::select! {
+                        _ = cut => {},
+                        result = tokio::io::copy_bidirectional(&mut client, &mut pg) => panic!("lease socket closed before the fault: {result:?}"),
+                    }
+                    drop(client);
+                    std::future::pending::<()>().await;
+                    drop(pg);
+                });
+                let proxy_pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(proxy_options);
+                let provider = ProviderKind::Claude;
+                let token_hash = &f.shared.token_hash;
+                let lease = try_acquire_discord_gateway_lease(&proxy_pool, token_hash, &provider).await.unwrap().unwrap();
+                let pid = lease.session().pid;
+                let diagnostics = &f.shared.restart.gateway_lease_diagnostics;
+                let (rest, gateway, server) = discord_mock::start(f.gateway_posts.clone()).await;
+                let http = serenity::HttpBuilder::new("test-token").proxy(rest).ratelimiter_disabled(true).build();
+                let client = serenity::ClientBuilder::new_with_http(http, serenity::GatewayIntents::DIRECT_MESSAGES).await.unwrap();
+                *client.ws_url.lock().await = gateway;
+                let task = run_bot_spawn_gateway_lease_keepalive(
+                    lease, &f.shared, &provider, token_hash.clone(), client.shard_manager.clone(),
+                    GatewayHandbackBreaker::for_owner(provider.as_str(), token_hash),
+                );
+                tokio::task::yield_now().await;
+                disconnect.send(()).unwrap();
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(15)).await;
+                tokio::time::resume();
+                poll_within(async || {
+                    (diagnostics.projection().last_result == Some(LeaseResult::Held))
+                        .then_some(()).ok_or_else(|| "the disconnected backend still holds the lease".into())
+                }, Duration::from_secs(6), "real PostgreSQL refuses the first reacquire").await.unwrap();
+                let _ = await_within(request_gateway_release(&provider), Duration::from_secs(6)).await;
+                let root = crate::config::runtime_root().unwrap();
+                proxy.abort();
+                let _ = await_within(proxy, Duration::from_secs(5)).await;
+                assert!(!root.join("restart_pending").exists(), "an old session from this process cannot request a process restart");
+                poll_within(async || {
+                    let still_live: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1)")
+                        .bind(pid).fetch_one(pool).await.unwrap();
+                    (!still_live).then_some(()).ok_or_else(|| "old PG socket still draining".into())
+                }, Duration::from_secs(5), "the downstream close reaches PostgreSQL").await.unwrap();
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(15)).await;
+                tokio::time::resume();
+                poll_within(async || {
+                    diagnostics.projection().holder.and_then(|holder| holder.pid).filter(|new| *new != pid)
+                        .filter(|_| host::channel_accepts(f.channel))
+                        .ok_or_else(|| "fresh same-process lease and original writer not ready".into())
+                }, Duration::from_secs(6), "the same runtime recovers the lease in place").await.unwrap();
+                assert!(!root.join("restart_pending").exists());
+                assert!(!task.is_finished());
+                assert!(f.handles[0].live());
+                assert_eq!(f.handles[0].generation(), generation);
+                assert_eq!(f.shared.restart.current_generation, ready);
+                task.abort();
+                let _ = await_within(task, Duration::from_secs(5)).await;
+                server.abort();
+            })
+        },
+    ).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn writer_boot_native_gateway_redelivery_starts_one_original_after_ready_pg() {
     const CASE: &str = "boot_input_gateway_tests::writer_boot_native_gateway_redelivery_starts_one_original_after_ready_pg";
     const HELD: &str = "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.";
@@ -473,6 +670,24 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                 assert_eq!(before.v2_queue.is_some(), v2);
                 assert_eq!(before.queue_depth(), 1);
                 assert!(f.gateway_posts.written_texts().iter().all(|text| !text.starts_with("⛔")));
+                let posted = if v2 {
+                    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+                    let input = serenity::MessageId::new(f.message);
+                    if let Some(watch) = router::abort_transient_watch_for_test(&f.shared, channel, input) {
+                        crate::test_support::wait::poll_within(async || {
+                            watch.is_finished().then_some(()).ok_or_else(|| "old watch is running".into())
+                        }, Duration::from_secs(5), "stop the former runtime's watch").await.unwrap();
+                    }
+                    let path = pending_queue_file_path(&ProviderKind::Claude, &f.shared.token_hash, channel)
+                        .unwrap().with_extension("custody-notices").join(format!("{input}.json"));
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    let posted = f.message + 100;
+                    f.gateway_posts.seed_message(posted, "custody notice from prior process");
+                    std::fs::write(path, json!({"first_held_ms":0,"delivery":{"Posted":posted}}).to_string()).unwrap();
+                    Some(posted)
+                } else {
+                    None
+                };
                 let parts = parts_with_rest(
                     &f.shared,
                     &ProviderKind::Claude,
@@ -518,6 +733,12 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                             snapshot.queue_depth(), snapshot.pending_user_dispatch, f.gateway_posts.written_texts()))
                     }
                 }, Duration::from_secs(7), "held input must be refused and released").await.unwrap();
+                if let Some(posted) = posted {
+                    crate::test_support::wait::poll_within(async || {
+                        f.gateway_posts.deleted().contains(&posted).then_some(())
+                            .ok_or_else(|| "prior custody notice still visible".into())
+                    }, Duration::from_secs(6), "delete prior custody notice after V2 refusal").await.unwrap();
+                }
                 deliver_gateway(f, &event).await;
                 assert_eq!(f.gateway_posts.post_count(f.channel, held_notice), 1);
                 f.message += 1;

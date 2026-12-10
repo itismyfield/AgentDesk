@@ -96,11 +96,10 @@ class BodyProbeManifestTests(unittest.TestCase):
         import re
         source = (ROOT / "src/services/legacy_body_census/manifest.rs").read_text()
         expected = int(re.search(r"EXPECTED_PROBE_ROWS: usize = ([0-9]+);", source)[1])
-        census_total = sum(count for path, census in CENSUS.CENSUS.items()
-                           if census[1] == "CUT_D" or census[1].startswith("COV:")
-                           or path in ("footer_view_reconciler/mod.rs", "turn_bridge/headless_delivery.rs")
-                           for count in CENSUS.EXPECTED_PRIMITIVES[path].values())
-        self.assertEqual(expected, census_total)
+        snapshot = CENSUS.body_probe_snapshot(ROOT)
+        self.assertIsNone(snapshot["error"])
+        manifest = json.loads((ROOT / "scripts/tui_o_body_probes.json").read_text())
+        self.assertEqual(expected, len(manifest["probes"]))
 
     def test_w02_fallback_post_is_body_and_only_rollover_seed_is_nonbody(self):
         data = json.loads((ROOT / "scripts/tui_o_body_probes.json").read_text())

@@ -109,6 +109,10 @@ pub(super) fn digest(value: &impl serde::Serialize) -> String {
     hash[..16].iter().map(|b| format!("{b:02x}")).collect()
 }
 
+pub(super) fn original_digest(original: &PendingQueueItem) -> String {
+    digest(&canonical(original))
+}
+
 /// What the owner holds for a ticket, read without recovery or commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TicketStatus {
@@ -221,7 +225,7 @@ impl Custody {
             State::New => {}
         }
         let (next, outcome) = owner.fresh_candidate(&self.original, false)?;
-        let Some(next) = next else {
+        let Some(mut next) = next else {
             self.state = State::Done;
             return Ok(outcome);
         };
@@ -230,6 +234,15 @@ impl Custody {
             owner.snapshot.admission_sequence.saturating_add(1),
             uuid::Uuid::new_v4()
         );
+        let member = match outcome {
+            Admitted::Queued => next.items.last().map(original_digest),
+            Admitted::RetainedOpaque => Some(original_digest(&self.original)),
+            Admitted::Duplicate => None,
+        };
+        if let Some(member) = member {
+            next.unbound_admission_members
+                .insert(receipt.clone(), member);
+        }
         match owner.admit_commit(next, Some(receipt.clone())) {
             Ok(()) => {
                 self.state = State::Done;
@@ -444,7 +457,7 @@ impl Owner {
 /// its input between head and retained, and a delivery leaves a settled bind.
 impl SnapshotV2 {
     pub(super) fn queued_digest(&self, index: usize) -> Option<String> {
-        self.items.get(index).map(|item| digest(&canonical(item)))
+        self.items.get(index).map(original_digest)
     }
 
     pub(in super::super) fn closes_opaque_bind(&self, receipt: &str) -> bool {
@@ -483,6 +496,8 @@ impl SnapshotV2 {
                 let index = self.items.len() - 1;
                 let item = self.queued_digest(index).expect("admitted item is queued");
                 if item != whole {
+                    self.unbound_admission_members
+                        .insert(receipt.to_owned(), item);
                     return;
                 }
                 BindAt::Queued { index, item }

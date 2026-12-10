@@ -19,7 +19,6 @@ pub(in crate::services::decision_gate) fn parse_response(
     };
     let confidence = probability(&answer["confidence"])?;
     let (choice, probabilities) = match question {
-        #[cfg(any(test, feature = "test-support"))]
         Question::Noul { .. } if answer["type"] == "noul" => {
             let value = probability(&answer["noul"])?;
             (
@@ -45,7 +44,6 @@ pub(in crate::services::decision_gate) fn parse_response(
             }
             (DecisionValue::Choice(selected.into()), probabilities)
         }
-        #[cfg(any(test, feature = "test-support"))]
         Question::Score { levels, .. } if answer["type"] == "score" => {
             let score = answer["score"]
                 .as_f64()

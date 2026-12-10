@@ -317,3 +317,26 @@ async fn path_b_checks_native_custody_on_the_pin_and_late_rows_separately_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+/// Recovery and watcher share one elapsed-time parser; pin its contract.
+#[test]
+fn inflight_duration_ms_contract_8705() {
+    let past = (chrono::Local::now() - chrono::Duration::seconds(5))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let future = (chrono::Local::now() + chrono::Duration::hours(1))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let padded = format!("  {past}\n");
+    assert!(
+        matches!(inflight_duration_ms(Some(&padded)), Some(ms) if (4_000..60_000).contains(&ms))
+    );
+    for (input, want) in [
+        (None, None),
+        (Some("   "), None),
+        (Some("2026-13-40 99:00:00"), None),
+        (Some(future.as_str()), Some(0)),
+    ] {
+        assert_eq!(inflight_duration_ms(input), want, "{input:?}");
+    }
+}

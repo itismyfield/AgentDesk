@@ -2,6 +2,7 @@ from contextlib import redirect_stdout
 from hashlib import sha256
 from io import StringIO
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -9,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from scripts import check_crate_cfg_test as gate
+from scripts.rust_lex import COMMENT, LITERAL, blank_segments
 
 
 SCRIPT = Path(gate.__file__).resolve()
@@ -221,6 +223,17 @@ mod external;
         growth = self.run_gate()
         self.assertEqual(growth.returncode, 1, growth.stdout + growth.stderr)
         self.assertIn("CFG_TEST_BASELINE_FAIL added row", growth.stdout)
+
+    def test_retired_tmux_session_probe_stays_removed(self):
+        root = SCRIPT.parent.parent
+        diagnostics = "src/services/tmux_diagnostics.rs"
+        source = (root / diagnostics).read_text(encoding="utf-8")
+        (code,) = blank_segments(source, {COMMENT, LITERAL})
+        baseline = (root / gate.BASELINE).read_text(encoding="utf-8")
+        definition = re.compile(r"\bfn\s+(?:r#)?probe_tmux_session_exists\s*\(")
+        for path, contents in ((diagnostics, code), (gate.BASELINE, baseline)):
+            with self.subTest(path=path):
+                self.assertIsNone(definition.search(contents), f"Retired tmux probe in {path}")
 
     def test_allow_comment_must_be_in_base_as_an_allowance(self):
         ordinary = "#[cfg(test)]\nfn ordinary() {}\n"
