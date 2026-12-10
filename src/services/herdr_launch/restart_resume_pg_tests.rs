@@ -499,7 +499,7 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         if unverified {
             let (pin, _) =
                 events::claude_history_at(channel, &turn.owner.logical_key, Some(N0)).unwrap();
-            assert_eq!(pin.map(|(file, _)| file), Some(source));
+            assert_eq!(pin.as_ref().map(|(file, _)| file), Some(&source));
         }
         assert_eq!(host.creates.load(Ordering::SeqCst), 0, "{drift:?}: {error}");
         if truncated {
