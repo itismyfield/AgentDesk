@@ -501,6 +501,14 @@ def _production_texts(
     }
 
 
+def _candidate_symbols(text: str) -> Iterable[str]:
+    return (
+        symbol
+        for symbol in EXPECTED_CALL_SITES
+        if _symbol_basename(symbol) in text
+    )
+
+
 def _call_count_outside_definitions(text: str, symbol: str) -> int:
     definitions = [match.span() for match in DEFN_RES[symbol].finditer(text)]
     return sum(
@@ -529,7 +537,7 @@ def production_call_sites(
         scanned += 1
         rel = path.relative_to(root).as_posix()
         text = _texts[path] if _texts is not None else _production_text(path)
-        for symbol in EXPECTED_CALL_SITES:
+        for symbol in _candidate_symbols(text):
             hits = _call_count_outside_definitions(text, symbol)
             if hits:
                 found[symbol][rel] = hits
@@ -550,7 +558,7 @@ def production_definition_file_counts(
     for path in _production_paths(all_files, whole_file_skips):
         rel = path.relative_to(root).as_posix()
         text = _texts[path] if _texts is not None else _production_text(path)
-        for symbol in EXPECTED_CALL_SITES:
+        for symbol in _candidate_symbols(text):
             count = len(DEFN_RES[symbol].findall(text))
             if count:
                 found[symbol][rel] = count
