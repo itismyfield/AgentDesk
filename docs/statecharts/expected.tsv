@@ -14,6 +14,7 @@ agy-acp/AgyAcpDesignLoad.cfg	AgyAcpSession	-	-
 agy-acp/AgyAcpForceCancelFirst.cfg	AgyAcpSession	-	ForceEndsChild
 agy-acp/AgyAcpForceFirstOnly.cfg	AgyAcpSession	-	ForceEndsTurn
 agy-acp/AgyAcpForceNoWatchdog.cfg	AgyAcpSession	-	-
+agy-acp/AgyAcpHttpCancel.cfg	AgyAcpSession	-	-
 agy-acp/AgyAcpLoadLeak.cfg	AgyAcpSession	AtMostOnePost	-
 agy-acp/AgyAcpModelNoFence.cfg	AgyAcpSession	ModelConfirmedBeforePrompt	-
 agy-acp/AgyAcpModelSelection.cfg	AgyAcpSession	-	-
@@ -1071,6 +1072,10 @@ input-single-path/InputPathReadyCompactNoCompletion.cfg	InputPath	ReadySelfCompa
 input-single-path/InputPathReadyDraft.cfg	InputPath	-	-
 input-single-path/InputPathReadyDraftBypass.cfg	InputPath	ReadyNoHumanDraftExecution	-
 input-single-path/InputPathReadyFresh.cfg	InputPath	-	-
+input-single-path/InputPathReadyHerdrFooterAfter.cfg	InputPath	-	-
+input-single-path/InputPathReadyHerdrFooterBefore.cfg	InputPath	-	ReadyPendingEventuallySettles
+input-single-path/InputPathReadyHerdrFooterModalBypass.cfg	InputPath	ReadyNoModalKey	-
+input-single-path/InputPathReadyHerdrFooterStaleReservation.cfg	InputPath	ReadyNoStaleReservationKey	-
 input-single-path/InputPathReadyIdleRestartAfter.cfg	InputPath	-	-
 input-single-path/InputPathReadyIdleRestartBefore.cfg	InputPath	-	ReadyPendingEventuallyExecutes,ReadyRestartedIdleEventuallyReceives
 input-single-path/InputPathReadyIdleRestartContinuing.cfg	InputPath	-	ReadyPendingEventuallyExecutes,ReadyRestartedIdleEventuallyReceives
@@ -2698,6 +2703,9 @@ turn-presence/TurnPresenceRetiredSweep.cfg	TurnPresence	RetiredOnlyQuietNotUnkno
 turn-presence/TurnPresenceRetiredUnsafe.cfg	TurnPresence	NoForeignMarkerRemoval,NoLiveMarkerRemoval	-
 turn-presence/TurnPresenceTypingBefore.cfg	TurnPresenceTyping	NoTypingAfterIdle	-
 turn-presence/TurnPresenceTypingFixed.cfg	TurnPresenceTyping	-	-
+turn-presence/TurnPresenceWatchdogRebindBefore.cfg	TurnPresence	WatchdogNoNativeLegacyRebind	-
+turn-presence/TurnPresenceWatchdogRebindBeforeLiveness.cfg	TurnPresence	-	WatchdogNextInputStarts
+turn-presence/TurnPresenceWatchdogRebindFixed.cfg	TurnPresence	-	-
 turn-view/BusyActiveBefore.cfg	TurnView	OneBusyResult	-
 turn-view/BusyActiveFixed.cfg	TurnView	-	-
 turn-view/BusyActiveNoFallback.cfg	TurnView	OneBusyResult,NoInvisibleSettled	AcceptedEventuallyVisible

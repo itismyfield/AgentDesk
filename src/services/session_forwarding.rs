@@ -7,6 +7,7 @@ use sqlx::PgPool;
 
 use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCode};
 
+pub mod acp_cancel;
 mod cancel_lookup;
 pub mod probe;
 mod trusted_target;

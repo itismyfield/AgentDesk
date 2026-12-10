@@ -247,3 +247,243 @@ async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn http_cancel_reaches_disconnected_live_acp_pg() {
+    use crate::db::dispatched_sessions::disconnect_stale_fixed_session_by_key_pg;
+    use crate::db::dispatched_sessions::hosted_execution::{
+        ExpectedExecution, HostedExecution, HostedLocation, HostedOwner, HostedState, ProcessStamp,
+        SourceRef,
+    };
+    use crate::services::agy_acp::lifecycle_tests::{eventually, fake_launch};
+    use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay};
+    use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
+    use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
+    use crate::test_support::wait::WAIT_CAP;
+    use poise::serenity_prelude::ChannelId;
+    use serde_json::json;
+    use std::process::Stdio;
+    use uuid::Uuid;
+
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(temp.path());
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = ChannelId::new(5_176_439);
+    let message = 9_439;
+    let node = "acp-holder";
+    let key = "host:AgentDesk-antigravity-5176439";
+    let token = "discord_0123456789abcdef";
+    let channel_text = channel.get().to_string();
+    let mut id = Header::new(channel.get(), Uuid::new_v4(), "cancel-fixture".into());
+    id.owner_node = Some(node.into());
+    let nonce = id.execution_nonce.simple().to_string();
+    let dir = temp.path().join("relay");
+    let relay = Relay::create(&dir, id.clone()).unwrap();
+    let fake = fake_launch(temp.path(), "cancel");
+    let child = tokio::process::Command::new(fake.program)
+        .args(fake.args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let process = ProcessStamp {
+        pid: child.id().unwrap(),
+        start: "fixture".into(),
+    };
+    let relay_task = tokio::spawn(relay.run(child));
+    let mut controller = Controller::attach(&dir, &id).await.unwrap();
+    let cause = controller
+        .intent(json!({"queued_message": 123}))
+        .await
+        .unwrap();
+    controller.accept(Action {
+        cause: cause.start, key: "prompt/1".into(), members: vec!["123".into()],
+        direction: Direction::Request, rpc_id: Some(json!(1)),
+        raw: b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"sess-1\",\"prompt\":[]}}\n".to_vec(),
+    }).await.unwrap();
+    drop(controller);
+
+    let owner = HostedOwner {
+        provider: "antigravity".into(),
+        discord_token_hash: token.into(),
+        channel_id: channel_text.clone(),
+        logical_key: key.into(),
+        owner_node: node.into(),
+        runtime_root: temp.path().display().to_string(),
+    };
+    let source = SourceRef {
+        runtime_root: owner.runtime_root.clone(),
+        channel: channel_text.clone(),
+        provider: owner.provider.clone(),
+        logical_key: key.into(),
+        execution_nonce: nonce.clone(),
+        initial_source: Some(format!("{}:{}", id.log_id, dir.display())),
+        baseline_event_seq: None,
+    };
+    let mut record = HostedExecution::pending(owner, nonce.clone(), source);
+    record.state = HostedState::Bound;
+    record.location = Some(HostedLocation {
+        host: "herdr".into(),
+        execution_node: node.into(),
+        endpoint_config_key: "default".into(),
+        socket_addr: "/fixture-herdr.sock".into(),
+        named_session: "fixture".into(),
+        pane_id: "pane".into(),
+    });
+    record.expected = Some(ExpectedExecution {
+        binding_provider: "antigravity".into(),
+        binding_nonce: nonce,
+        root: process.clone(),
+        provider_process: process,
+        provenance: "fixture".into(),
+    });
+    sqlx::query(
+        "INSERT INTO sessions (session_key, channel_id, provider, identity_kind,
+                  discord_token_hash, instance_id, status, last_heartbeat, hosted_execution)
+                 VALUES ($1, $2, 'antigravity', 'discord_channel', $3, $4, 'turn_active',
+                         NOW() - INTERVAL '7 hours', $5)",
+    )
+    .bind(key)
+    .bind(&channel_text)
+    .bind(token)
+    .bind(node)
+    .bind(json!(record))
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        disconnect_stale_fixed_session_by_key_pg(&pool, key).await,
+        1
+    );
+
+    let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
+    let shared = crate::services::discord::health::register_inject_runtime_for_provider(
+        &registry,
+        &[channel.get()],
+        Some(pool.clone()),
+        crate::services::provider::ProviderKind::Antigravity,
+    )
+    .await;
+    let mailbox = shared.mailbox(channel);
+    let queued = pending_queue_item_to_intervention(
+        serde_json::from_value(json!({"author_id": 7, "message_id": message,
+            "source_message_ids": [message], "channel_id": channel.get(),
+            "queued_generation": 5, "text": "waiting ACP input"}))
+        .unwrap(),
+        std::time::SystemTime::now(),
+        std::time::Instant::now(),
+    );
+    let persistence = adk_discord::services::discord::queue_dispatch::persistence_context(
+        &shared,
+        &crate::services::provider::ProviderKind::Antigravity,
+        channel,
+    );
+    assert!(mailbox.enqueue(queued, persistence).await.enqueued);
+
+    let mut config = crate::config::Config::default();
+    config.server.auth_token = Some(TOKEN.into());
+    let owner_app = app_with(config.clone(), Some(pool.clone()), Some(registry), node);
+    let route = format!("/turns/{channel}/cancel");
+    let bearer = format!("Bearer {TOKEN}");
+    let auth = ("authorization", bearer.as_str());
+    let log = temp.path().join("cancel.log");
+    for (claimed_owner, claimed_nonce, claimed_log) in [
+        ("previous-holder", id.execution_nonce, id.log_id),
+        (node, id.execution_nonce, Uuid::new_v4()),
+        (node, Uuid::new_v4(), id.log_id),
+    ] {
+        let headers = [
+            auth,
+            ("x-agentdesk-forwarded-by", "origin"),
+            ("x-agentdesk-session-owner", claimed_owner),
+            (
+                "x-agentdesk-acp-execution",
+                &format!("{claimed_nonce}:{claimed_log}"),
+            ),
+        ];
+        assert_eq!(
+            post(&owner_app, &route, &headers, "").await.0,
+            StatusCode::CONFLICT
+        );
+    }
+    assert_eq!(
+        post(&owner_app, &format!("{route}?force=true"), &[auth], "")
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert!(
+        !std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("session/cancel")
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let _loopback = allow_loopback_for_test(address);
+    let origin_url = format!("http://{address}");
+    config.cluster.nodes.insert(
+        node.into(),
+        crate::config::ClusterNodeConfig {
+            trusted_forward_origin: Some(origin_url.clone()),
+            allow_private_forwarding: true,
+            allow_insecure_http_forwarding: true,
+            ..Default::default()
+        },
+    );
+    sqlx::query(
+        "INSERT INTO worker_nodes (instance_id, status, capabilities, last_heartbeat_at)
+                VALUES ($1, 'online', $2, NOW())",
+    )
+    .bind(node)
+    .bind(json!({"agentdesk_api": {"base_url": origin_url,
+            "recorded_acp_cancel_v1": true}}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let peer = Router::new().nest("/api", owner_app.clone());
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            peer.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let origin = app_with(config, Some(pool.clone()), None, "origin");
+    let (status, body) = post(&origin, &route, &[auth], "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["session_key"], key);
+    assert_eq!(
+        post(&owner_app, &route, &[auth], "").await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    let received = tokio::task::spawn_blocking(move || {
+        assert!(eventually(WAIT_CAP, || std::fs::read_to_string(&log)
+            .is_ok_and(|text| text.contains("session/cancel"))));
+        std::fs::read_to_string(log).unwrap()
+    })
+    .await
+    .unwrap();
+    let cancels = received
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|msg| msg["method"] == "session/cancel")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        cancels,
+        [json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"sess-1"}})]
+    );
+    let survivors = mailbox.snapshot().await.intervention_queue;
+    assert_eq!(survivors.len(), 1);
+    assert_eq!(survivors[0].message_id.get(), message);
+    assert_eq!(survivors[0].text, "waiting ACP input");
+    server.abort();
+    relay_task.abort();
+    pool.close().await;
+    db.drop().await;
+}
