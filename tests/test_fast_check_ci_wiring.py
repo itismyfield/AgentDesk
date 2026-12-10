@@ -82,7 +82,7 @@ PR_SCRIPTS_RUNNER = (
     "${{ fromJSON(github.event_name == 'pull_request' && "
     "github.event.pull_request.head.repo.full_name == github.repository && "
     "vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && "
-    "'[\"self-hosted\",\"linux\",\"x64\",\"adk-test\"]' || '[\"ubuntu-latest\"]') }}"
+    "'[\"self-hosted\",\"linux\",\"x64\",\"adk-test\"]' || '[\"ubuntu-24.04\"]') }}"
 )
 PR_SCRIPT_TOOLS_SETUP = (
     "if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; "
@@ -297,7 +297,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
 
     def test_pr_runner_variables_keep_fork_pull_requests_hosted(self) -> None:
         pr = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        hosted = ["ubuntu-latest"]
+        hosted = ["ubuntu-24.04"]
         context = {
             "github.event_name": "pull_request",
             "github.repository": "owner/repo",
@@ -454,7 +454,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         job = jobs["lint"]
 
         self.assertEqual(job["name"], "Lint runner")
-        self.assertEqual(job["runs-on"], "ubuntu-latest")
+        self.assertEqual(job["runs-on"], "ubuntu-24.04")
         self.assertEqual(job["if"], _LINT_FILTER)
         # Clippy compiles every target with the explicit CI feature set.
         self.assertEqual(
@@ -1070,7 +1070,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         mutation = yaml.safe_load(workflow)["jobs"]["relay_authority_mutations"]
         self.assertEqual(mutation["if"], RUST_REQUIRED_IF)
         self.assertEqual(mutation["needs"], "changes")
-        self.assertEqual(mutation["runs-on"], "ubuntu-latest")
+        self.assertEqual(mutation["runs-on"], "ubuntu-24.04")
         self.assertEqual(mutation["timeout-minutes"], 80)
         self.assertEqual(mutation["env"]["CARGO_PROFILE_DEV_DEBUG"], "0")
         self.assertEqual(mutation["env"]["CARGO_PROFILE_TEST_DEBUG"], "0")
@@ -1559,7 +1559,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
 
     def test_ci_required_is_published_only_by_the_judge(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        rogue = "  rogue:\n    name: {name}\n    runs-on: ubuntu-latest\n{extra}    steps:\n      - run: 'true'\n\n"
+        rogue = "  rogue:\n    name: {name}\n    runs-on: ubuntu-24.04\n{extra}    steps:\n      - run: 'true'\n\n"
         cases = (
             ("PR literal", workflow.replace("  lint:\n", rogue.format(name="CI required", extra="") + "  lint:\n", 1), {}),
         )
@@ -1576,7 +1576,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         cases = (
             ("PR lint job checks: write", workflow.replace(lint, lint.replace("    runs-on:", "    permissions:\n      checks: write\n    runs-on:", 1), 1), {}, {}, "lint must not grant checks: write"),
             ("PR top-level write-all", workflow.replace("\njobs:\n", "\npermissions: write-all\n\njobs:\n", 1), {}, {}, "<workflow> must not grant checks: write"),
-            ("workflow step calls check-runs", workflow, {"ci-extra.yml": "name: extra\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: " + gh_post}, {}, "ci-extra.yml: no CI file may call the check-runs API"),
+            ("workflow step calls check-runs", workflow, {"ci-extra.yml": "name: extra\non: push\njobs:\n  x:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: " + gh_post}, {}, "ci-extra.yml: no CI file may call the check-runs API"),
             ("another script calls the check run endpoint", workflow, {}, {"scripts/ci/rogue_publish.sh": gh_post}, "rogue_publish.sh: no CI file may call the check-runs API"),
         )
         for label, pr, extra, files, reason in cases:
@@ -1849,7 +1849,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         pr = PR_WORKFLOW.read_text(encoding="utf-8")
         job = job_block(main, "test_non_lib")
         for changed, message in (
-            (re.sub(r"    runs-on: >-\n(?:      .*\n)+?(?=    \S)", "    runs-on: ubuntu-latest\n", job),
+            (re.sub(r"    runs-on: >-\n(?:      .*\n)+?(?=    \S)", "    runs-on: ubuntu-24.04\n", job),
              "jobs.test_non_lib.runs-on violates repository hosted runner policy"),
             (job.replace("    needs: reuse_pr_sweep\n", "    needs: lint\n"),
              "job test_non_lib must run when no PR sweep was reused"),
@@ -2041,7 +2041,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         require = step_block(main_worker, "Require ripgrep")
         prefix = (
             "\n  ripgrep_probe:\n"
-            "    runs-on: ubuntu-latest\n"
+            "    runs-on: ubuntu-24.04\n"
             "    if: ${{ !github.event.pull_request.draft }}\n"
             "    steps:\n"
         )
@@ -2303,8 +2303,12 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
                     self.assert_hardening_fixture_rejected(f"cannot hash {path}", unreadable_file=path)
 
     def test_hardening_rejection_catalog_repository_workflows(self) -> None:
-        probe = "name: Policy probe\non: push\njobs:\n  probe:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"
+        probe = "name: Policy probe\non: push\njobs:\n  probe:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n"
         cases = (
+            ("floating hosted Ubuntu label", "probe.yaml must pin hosted Ubuntu to ubuntu-24.04",
+             {"extra_workflows": {"probe.yaml": probe.replace("ubuntu-24.04", "ubuntu-latest")}}),
+            ("floating hosted Ubuntu fallback", "probe.yaml must pin hosted Ubuntu to ubuntu-24.04",
+             {"extra_workflows": {"probe.yaml": probe.replace("ubuntu-24.04", "${{ fromJSON(vars.X && '[\"x\"]' || '[\"ubuntu-latest\"]') }}")}}),
             ("workflow directory symlink", ".github/workflows must not be a symlink",
              {"workflows_directory_symlink": True}),
             ("workflow file symlink", "linked.yaml must not be a symlink",
@@ -2319,9 +2323,9 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             ("jobs shape", "probe.yaml: jobs must be a YAML mapping",
              {"extra_workflows": {"probe.yaml": "name: No jobs\non: push\njobs: []\n"}}),
             ("retired variable", "probe.yaml: hosted runner policy forbids vars.MACOS_RUNNER",
-             {"extra_workflows": {"probe.yaml": probe.replace("ubuntu-latest", "${{ vars.MACOS_RUNNER }}")}}),
+             {"extra_workflows": {"probe.yaml": probe.replace("ubuntu-24.04", "${{ vars.MACOS_RUNNER }}")}}),
             ("hosted runner", "probe.yaml: jobs.probe.runs-on violates repository hosted runner policy",
-             {"extra_workflows": {"probe.yaml": probe.replace("ubuntu-latest", "self-hosted")}}),
+             {"extra_workflows": {"probe.yaml": probe.replace("ubuntu-24.04", "self-hosted")}}),
             ("typed YAML key", "probe.yaml: job IDs must be strings",
              {"extra_workflows": {"probe.yaml": probe.replace("probe:", "yes:")}}),
             ("duplicate YAML key", "probe.yaml: duplicate job IDs are forbidden: probe",
@@ -2412,7 +2416,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (cross, None, "    runs-on: ${{ matrix.os }}\n", "    runs-on: windows-latest\n", "cross-OS job must retain exact runs-on"),
             (cross, None, "    strategy:\n", "    strategy: []\n    unused:\n", "cross-OS job must retain its matrix strategy"),
             (cross, None, "      fail-fast: false\n", "      fail-fast: true\n", "cross-OS job matrix must fail independently"),
-            (cross, None, "        os: [windows-latest]\n", "        os: [ubuntu-latest]\n", "cross-OS job must retain the Windows matrix"),
+            (cross, None, "        os: [windows-latest]\n", "        os: [ubuntu-24.04]\n", "cross-OS job must retain the Windows matrix"),
             (rust_build, "Ensure swap for the lib test build", 'with: {size-gb: "24"}', 'with: {size-gb: "25"}', "PR rust_build must retain the exact swap step"),
             ("rust_scope", None, "      fail-fast: false\n", "      fail-fast: true\n", "must use the validated sweep matrix without fail-fast"),
             (relay, None, "    timeout-minutes: 80\n", "    timeout-minutes: 0120\n", "relay-authority mutations job must retain exact raw timeout-minutes"),
@@ -2469,7 +2473,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             ("lint", "Policy JS unit tests", None, "", 'job lint must have exactly one "Policy JS unit tests" step'),
             ("lint", "just lint", "          set -o pipefail\n", "", "main Clippy observation must retain exact argv and fail-closed compilation"),
             ("lint", "Upload Clippy observation", None, "", "main Clippy observation upload must remain exact"),
-            ("lint", None, "    runs-on: ubuntu-latest\n", "    runs-on: macos-latest\n", "main lint must run on ubuntu-latest"),
+            ("lint", None, "    runs-on: ubuntu-24.04\n", "    runs-on: macos-latest\n", "main lint must run on ubuntu-24.04"),
             ("lint", None, '      CARGO_BUILD_JOBS: "2"\n', '      CARGO_BUILD_JOBS: "3"\n', "main lint must cap concurrent Cargo builds at two"),
             ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: just fmt-check\n        env: {CARGO_BUILD_JOBS: '3'}\n", "main lint steps must not override the Cargo build cap"),
             ("lint", "just lint", "        shell: bash\n", "        shell: sh\n", "main warning ceiling must retain exact fail-closed execution"),
@@ -2523,7 +2527,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (job, "Build lib test binary", " --no-run", "", "must build exactly check + lib test binary without running tests"),
             (job, None, "    continue-on-error: true\n", "    continue-on-error: true\n    if: false\n", "must not gate or depend on other jobs"),
             (job, None, "    continue-on-error: true\n", "    continue-on-error: false\n", "must stay advisory"),
-            (job, None, "    runs-on: windows-latest\n", "    runs-on: ubuntu-latest\n", "must run on windows-latest"),
+            (job, None, "    runs-on: windows-latest\n", "    runs-on: ubuntu-24.04\n", "must run on windows-latest"),
         )
         self.assert_hardening_workflow_edits_rejected(WARM_WORKFLOW, cases)
         self.assert_hardening_workflow_edits_rejected(PR_WORKFLOW, (
@@ -2540,7 +2544,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             "scalar": "    runs-on: self-hosted\n",
             "matrix-custom-candidate": (
                 "    runs-on: ${{ matrix.os }}\n"
-                "    strategy:\n      matrix:\n        os: [ubuntu-latest, agentdesk-macos]\n"
+                "    strategy:\n      matrix:\n        os: [ubuntu-24.04, agentdesk-macos]\n"
             ),
             "matrix-policy-include-missing-runner": (
                 "    runs-on: ${{ matrix.runner }}\n"
@@ -2567,13 +2571,13 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
     def test_hardening_accepts_hosted_labels_and_repository_policy_static_matrices(self) -> None:
         variants = {
             label: f"    runs-on: {label}\n"
-            for label in ("ubuntu-latest",)
+            for label in ("ubuntu-24.04",)
         }
         variants.update({
-            "label-mapping-singleton-list": "    runs-on: {labels: [ubuntu-latest]}\n",
+            "label-mapping-singleton-list": "    runs-on: {labels: [ubuntu-24.04]}\n",
             "matrix-axis-include-exclude": (
                 "    runs-on: ${{ matrix.os }}\n"
-                "    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-latest]\n"
+                "    strategy:\n      matrix:\n        os: [ubuntu-24.04, macos-latest]\n"
                 "        include: [{os: windows-latest}]\n"
                 "        exclude: [{os: macos-latest}]\n"
             ),
@@ -2595,7 +2599,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
         for name, (key, value, accepted) in variants.items():
             with self.subTest(case=name):
                 workflow = {"name": "Runner probe", "on": "push", "jobs": {"probe": {
-                    "runs-on": "ubuntu-latest", "steps": [{"run": "echo ok", key: value}],
+                    "runs-on": "ubuntu-24.04", "steps": [{"run": "echo ok", key: value}],
                 }}}
                 result = self.run_hardening_fixture(
                     PR_WORKFLOW.read_text(encoding="utf-8"),
@@ -2669,7 +2673,7 @@ on: [push, workflow_dispatch]
 jobs:
   bypass:
     name: "CI required "
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - run: true
 """
@@ -2688,7 +2692,7 @@ on: push
 jobs:
   clean:
     name: Documentation check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - run: true
 """
@@ -2708,7 +2712,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest]
+        os: [ubuntu-24.04]
     steps:
       - run: true
 """
@@ -2725,7 +2729,7 @@ on: workflow_dispatch
 jobs:
   bypass:
     name: ${{ 'CI required' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - run: true
 """
@@ -2744,7 +2748,7 @@ on: workflow_dispatch
 jobs:
   bypass:
     name: CI require${{ 'd' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - run: true
 """
@@ -2766,7 +2770,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest]
+        os: [ubuntu-24.04]
     steps:
       - run: true
 """
@@ -2790,7 +2794,7 @@ on: workflow_dispatch
 jobs:
   bypass:
     name: {name}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - run: true
 """
@@ -2812,7 +2816,7 @@ on: push
 jobs:
   first: &shared_job
     name: Documentation check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - run: true
   second: *shared_job
@@ -2830,12 +2834,12 @@ jobs:
         collision = (
             "  yes:\n"
             "    name: Script checks\n"
-            "    runs-on: ubuntu-latest\n"
+            "    runs-on: ubuntu-24.04\n"
             "    steps:\n"
             "      - run: true\n\n"
             "  on:\n"
             "    name: harmless schema-collision decoy\n"
-            "    runs-on: ubuntu-latest\n"
+            "    runs-on: ubuntu-24.04\n"
             "    steps:\n"
             "      - run: true\n\n"
         )
@@ -2857,7 +2861,7 @@ jobs:
                 probe = (
                     f"  {key}:\n"
                     "    name: harmless key probe\n"
-                    "    runs-on: ubuntu-latest\n"
+                    "    runs-on: ubuntu-24.04\n"
                     "    steps:\n"
                     "      - run: true\n\n"
                 )
@@ -2873,7 +2877,7 @@ jobs:
                 self.assert_hardening_fixture_rejected(diagnostic, mutated)
         quoted = workflow.replace(
             "  required_contexts:\n",
-            '  "yes":\n    name: quoted-key probe\n    if: ${{ !github.event.pull_request.draft }}\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n\n  required_contexts:\n',
+            '  "yes":\n    name: quoted-key probe\n    if: ${{ !github.event.pull_request.draft }}\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n\n  required_contexts:\n',
             1,
         )
         self.assertEqual(self.run_hardening_fixture(quoted).returncode, 0)
