@@ -1,5 +1,5 @@
 //! A release admission never waits for another registry owner or loses an unflushed candidate.
-use super::super::lock_observation::{Guard, Key, Lock};
+use super::super::lock_observation::{Guard, Lock};
 use super::*;
 
 const CACHE_BUSY: &str = "native control cache busy";
@@ -98,7 +98,7 @@ impl Registry {
         namespace: &str,
         ticket: &Ticket,
     ) -> Result<Settlement, String> {
-        self.try_inspect_native_settlement(namespace, &ticket.key, ticket.into(), |current| {
+        self.try_inspect_native_settlement(namespace, ticket, |current| {
             if current.ticket != *ticket {
                 return Err("native settlement ticket mismatch".into());
             }
@@ -112,14 +112,10 @@ impl Registry {
     pub fn try_native_control_settlement(
         &self,
         namespace: &str,
-        key: &Value,
+        ticket: &Ticket,
         check: impl FnOnce(&Ticket) -> Result<(), String>,
     ) -> Result<Option<(Settlement, Intent)>, String> {
-        let observation = Key {
-            ticket: None,
-            attempt: key,
-        };
-        self.try_inspect_native_settlement(namespace, key, observation, |current| {
+        self.try_inspect_native_settlement(namespace, ticket, |current| {
             check(&current.ticket)?;
             let Some(value) = current.extra.get("control_intent") else {
                 return Ok(None);
@@ -133,14 +129,13 @@ impl Registry {
     fn try_inspect_native_settlement<T>(
         &self,
         namespace: &str,
-        key: &Value,
-        observation: Key<'_>,
+        ticket: &Ticket,
         inspect: impl FnOnce(&Settlement) -> Result<T, String>,
     ) -> Result<T, String> {
-        self.try_with_transaction_cache(observation, |cache, _| {
+        self.try_with_transaction_cache(ticket, |cache, _| {
             let snapshot = cache.state().ok_or("history cache unavailable")?;
             let (registration, _) = snapshot
-                .locate(namespace, key)
+                .locate(namespace, &ticket.key)
                 .ok_or("native registration missing")?;
             let current = registration
                 .native_settlement
@@ -193,7 +188,7 @@ impl Registry {
         namespace: &str,
         ticket: &Ticket,
     ) -> Result<RestoredRecord, String> {
-        self.try_with_transaction_cache(ticket.into(), |cache, _| {
+        self.try_with_transaction_cache(ticket, |cache, _| {
             let snapshot = cache.state().ok_or("history cache unavailable")?;
             let (registration, entry) = snapshot
                 .locate(namespace, &ticket.key)
@@ -393,7 +388,7 @@ impl Registry {
         check: impl FnOnce(&Snapshot) -> Result<C, String>,
         apply: impl FnOnce(&mut Snapshot, C) -> Result<T, String>,
     ) -> Result<T, String> {
-        self.try_with_transaction_cache(ticket.into(), |cached, pending| {
+        self.try_with_transaction_cache(ticket, |cached, pending| {
             let checked = check(cached.state().ok_or("history cache unavailable")?)?;
             let context = AtomicWriteContext::new("injected_frames_v2");
             let state = cached.state_mut().ok_or("history cache unavailable")?;
@@ -435,10 +430,10 @@ impl Registry {
     #[track_caller]
     fn try_with_transaction_cache<T>(
         &self,
-        key: Key<'_>,
+        ticket: &Ticket,
         apply: impl FnOnce(&mut read_stamp::Cache, &mut PendingPublication) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut observation = self.locks.observe(Some(key));
+        let mut observation = self.locks.observe(Some(ticket));
         let mut cached = try_mutex(&self.cached, &mut observation.cache, CACHE_BUSY)?;
         std::fs::create_dir_all(self.path.parent().ok_or("history parent missing")?)
             .map_err(|e| e.to_string())?;

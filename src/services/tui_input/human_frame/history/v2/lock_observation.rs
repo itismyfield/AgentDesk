@@ -1,7 +1,6 @@
 //! Samples registry lock ownership without waiting for the owner.
 use super::native::Ticket;
 use dashmap::{DashMap, try_result::TryResult};
-use serde_json::Value;
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::panic::Location;
@@ -69,27 +68,13 @@ impl Locks {
     }
 
     #[track_caller]
-    pub(super) fn observe<'a>(&'a self, key: Option<Key<'a>>) -> Observation<'a> {
+    pub(super) fn observe<'a>(&'a self, ticket: Option<&'a Ticket>) -> Observation<'a> {
         let caller = Location::caller();
         Observation {
             cache: Lock::new("cache", &self.cache, caller),
             history: Lock::new("history", &self.history, caller),
             publication: Lock::new("publication", &self.publication, caller),
-            key,
-        }
-    }
-}
-
-pub(super) struct Key<'a> {
-    pub(super) ticket: Option<&'a Ticket>,
-    pub(super) attempt: &'a Value,
-}
-
-impl<'a> From<&'a Ticket> for Key<'a> {
-    fn from(ticket: &'a Ticket) -> Self {
-        Self {
-            ticket: Some(ticket),
-            attempt: &ticket.key,
+            ticket,
         }
     }
 }
@@ -98,14 +83,14 @@ pub(super) struct Observation<'a> {
     pub(super) cache: Lock<'a>,
     pub(super) history: Lock<'a>,
     pub(super) publication: Lock<'a>,
-    key: Option<Key<'a>>,
+    ticket: Option<&'a Ticket>,
 }
 
 impl Drop for Observation<'_> {
     fn drop(&mut self) {
         // This scope outlives all three underlying guards.
         for lock in [&self.cache, &self.history, &self.publication] {
-            lock.report(self.key.as_ref());
+            lock.report(self.ticket);
         }
         let holder = self.cache.caller;
         if let Some(held_ms) = self.cache.held_ms
@@ -155,7 +140,7 @@ impl<'a> Lock<'a> {
         reason.into()
     }
 
-    fn report(&self, key: Option<&Key<'_>>) {
+    fn report(&self, ticket: Option<&Ticket>) {
         let lock = self.name;
         let caller = self.caller;
         let Some((reason, sample)) = self.refusal else {
@@ -163,12 +148,11 @@ impl<'a> Lock<'a> {
         };
         let holder = sample.map(|(site, _)| site);
         if let Some(count) = report_count((reason, caller, holder)) {
-            let ticket = key.and_then(|key| key.ticket);
             let episode = ticket.and_then(|ticket| ticket.owning_episode.as_ref());
             let channel_id = ticket.map(|ticket| ticket.channel_id);
             let user_msg_id = episode
                 .map(|e| e.user_message_id)
-                .or_else(|| key.and_then(|key| key.attempt["identity"]["primary"].as_u64()));
+                .or_else(|| ticket.and_then(|ticket| ticket.key["identity"]["primary"].as_u64()));
             let turn_nonce = episode.map(|e| e.turn_nonce.as_str());
             let holder = holder.map_or_else(|| "unobserved".to_owned(), ToString::to_string);
             let held_ms = sample.map(|(_, ms)| ms);

@@ -161,7 +161,7 @@ impl NativePrepared {
 
     fn control_settlement(&self) -> Result<Option<(super::Settlement, Intent)>, String> {
         self.history
-            .try_native_control_settlement(&self.namespace, &self.ticket.key, |ticket| {
+            .try_native_control_settlement(&self.namespace, &self.ticket, |ticket| {
                 self.check_bound_ticket(ticket)
             })
     }

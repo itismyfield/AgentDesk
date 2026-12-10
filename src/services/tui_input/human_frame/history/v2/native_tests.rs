@@ -528,16 +528,20 @@ fn native_control_cache_busy_reports_holder() {
         .finish();
     let history = f.history.clone();
     let contend = |_: &mut read_stamp::Cache| {
-        let error = join_within(
+        join_within(
             std::thread::spawn(move || {
                 tracing::subscriber::with_default(subscriber, || {
-                    history.try_native_settlement("native-fixture", &f.ticket)
+                    let settlement = history.try_native_settlement("native-fixture", &f.ticket);
+                    assert_eq!(settlement.unwrap_err(), "native control cache busy");
+                    let control =
+                        history.try_native_control_settlement("native-fixture", &f.ticket, |_| {
+                            panic!("busy lookup must skip the settlement check")
+                        });
+                    assert_eq!(control.unwrap_err(), "native control cache busy");
                 })
             }),
             WAIT_CAP,
-        )
-        .unwrap_err();
-        assert_eq!(error, "native control cache busy");
+        );
         Ok(())
     };
     let holder_line = line!() + 1;
@@ -546,28 +550,35 @@ fn native_control_cache_busy_reports_holder() {
     log_file.rewind().unwrap();
     let mut logs = String::new();
     log_file.read_to_string(&mut logs).unwrap();
-    let line = logs
+    let events: Vec<_> = logs
         .lines()
-        .find(|line| line.contains("native control lock busy"))
-        .unwrap_or_else(|| panic!("missing cache contention event in {logs:?}"));
-    assert!(
-        line.contains(&format!("holder={}:{holder_line}:", file!())),
-        "{line}"
+        .filter(|line| line.contains("native control lock busy"))
+        .collect();
+    assert_eq!(
+        events.len(),
+        2,
+        "missing cache contention event in {logs:?}"
     );
-    assert!(line.contains(&format!("caller={}:", file!())), "{line}");
-    assert!(line.contains("channel_id=81489741"), "{line}");
-    assert!(line.contains("turn_nonce=\"episode-81489741\""), "{line}");
-    assert!(line.contains("count=1"), "{line}");
-    let held_ms = line.split_once("held_ms=").unwrap().1;
-    assert!(
-        held_ms
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse::<u64>()
-            .is_ok(),
-        "{line}"
-    );
+    for line in events {
+        assert!(
+            line.contains(&format!("holder={}:{holder_line}:", file!())),
+            "{line}"
+        );
+        assert!(line.contains(&format!("caller={}:", file!())), "{line}");
+        assert!(line.contains("channel_id=81489741"), "{line}");
+        assert!(line.contains("turn_nonce=\"episode-81489741\""), "{line}");
+        assert!(line.contains("count=1"), "{line}");
+        let held_ms = line.split_once("held_ms=").unwrap().1;
+        assert!(
+            held_ms
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse::<u64>()
+                .is_ok(),
+            "{line}"
+        );
+    }
 }
 
 #[test]
