@@ -88,7 +88,7 @@ impl<'de> Deserialize<'de> for PersistedHostLocator {
 }
 
 impl InflightTurnState {
-    pub(in crate::services::discord) fn has_confirmed_tui_runtime(&self) -> bool {
+    pub fn has_confirmed_tui_runtime(&self) -> bool {
         !self.runtime_kind_unknown_on_disk
             && matches!(
                 self.runtime_kind,
