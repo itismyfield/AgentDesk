@@ -365,7 +365,8 @@ gateway-lease/GatewayTenureSlice1Failover.cfg	GatewayTenureQueue	NoHandledRequeu
 gateway-lease/GatewayTenureSlice1FailoverFrontGuard.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatchUpResidue	-
 gateway-lease/GatewayTenureSlice1Handback.cfg	GatewayTenureQueue	-	-
 herdr-durable-lock/HerdrDurableLock.cfg	HerdrDurableLock	-	-
-herdr-durable-lock/HerdrDurableLockBefore.cfg	HerdrDurableLock	CurrentInodeAccess,ExclusiveUpdate	-
+herdr-durable-lock/HerdrDurableLockBefore.cfg	HerdrDurableLock	CurrentInodeAccess,ExclusiveUpdate,RecordedSidecarKept	-
+herdr-durable-lock/HerdrDurableLockReapUnlocked.cfg	HerdrDurableLock	CurrentInodeAccess,ExclusiveUpdate,RecordedSidecarKept	-
 host-migration/HostMigration.cfg	HostMigration	NoDeadlock,RecordMatchesProcesses	-
 host-migration/HostMigrationClean.cfg	HostMigration	-	-
 host-migration/HostMigrationIdOnly.cfg	HostMigration	NoDeadlock	-
