@@ -45,7 +45,7 @@ verify_helper_hash scripts/ci/reuse_pr_sweep.py a79ba7309ebabce3c90b1dedc24ad223
 verify_helper_hash scripts/ci/pr_nextest_wiring.rb 57d4c25b28893d20cbf8a4103cff893ad9ebe3d6a0bc3f843b8768c0a821bbc7 || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
-verify_helper_hash scripts/ci/nextest_archives.py 5606336ed9dcc318995266195fc9ee1d797460dd0d0d71074a7e4ba3ce36abc4 || exit 1
+verify_helper_hash scripts/ci/nextest_archives.py 0181c0e4ce86b267f5a0f9678139be3a42e7d2cabe5d582b248193a8d0596976 || exit 1
 verify_helper_hash scripts/ci/runner-memory.sh a7ff404bcdfd4c9d035f9ac6eae780d30437ee838646b45d4ed53cf43e9d471c || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
 
