@@ -1,6 +1,8 @@
 //! Readers borrow the process registry's one decoded history instead of parsing the file again.
 use super::*;
 
+type NoticeRow = (Option<Entry>, Value);
+
 pub(super) fn view<T>(
     path: &Path,
     apply: impl FnOnce(Option<&Snapshot>) -> T,
@@ -74,7 +76,7 @@ fn owned_store(path: &Path, append: bool) -> Result<Option<Arc<Store>>, String> 
 pub(in super::super) fn notice_rows(
     path: &Path,
     session: &str,
-) -> Result<Option<Vec<(Option<Entry>, Value)>>, String> {
+) -> Result<Option<Vec<NoticeRow>>, String> {
     view(path, |state| {
         let Some(state) = state else {
             return Ok(None);

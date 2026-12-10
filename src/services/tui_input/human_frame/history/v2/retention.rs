@@ -71,8 +71,10 @@ impl Snapshot {
                 std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
             });
         }
-        let gone: HashSet<PathBuf> = (seen.into_iter())
-            .filter_map(|(path, gone)| gone.then(|| path.to_path_buf()))
+        let gone: HashSet<PathBuf> = seen
+            .into_iter()
+            .filter(|(_, gone)| *gone)
+            .map(|(path, _)| path.to_path_buf())
             .collect();
         if gone.is_empty() {
             return;
