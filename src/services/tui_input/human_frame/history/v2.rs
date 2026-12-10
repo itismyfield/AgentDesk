@@ -21,6 +21,7 @@ pub mod native_support;
 #[cfg(all(test, unix))]
 pub(crate) mod native_tests;
 mod read_stamp;
+pub(super) mod reader;
 mod retention;
 
 /// A 64-bit content digest; equal digests stand for equal bytes.
@@ -29,6 +30,14 @@ fn digest(bytes: &[u8]) -> u64 {
     let mut head = [0; 8];
     head.copy_from_slice(&hash.as_bytes()[..8]);
     u64::from_le_bytes(head)
+}
+
+fn encoded_digest(value: &impl Serialize) -> Result<u64, String> {
+    let mut hasher = blake3::Hasher::new();
+    serde_json::to_writer(&mut hasher, value).map_err(|e| e.to_string())?;
+    let mut head = [0; 8];
+    head.copy_from_slice(&hasher.finalize().as_bytes()[..8]);
+    Ok(u64::from_le_bytes(head))
 }
 
 pub use crate::domain::human_input::native_source::Source;
@@ -105,22 +114,8 @@ struct Passive {
     /// When a prune pass first saw the entry retired, in seconds since the epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retired_at: Option<u64>,
-    /// The entry's JSON and its digest, dropped whenever the entry changes.
-    #[serde(skip)]
-    encoded: Option<(String, u64)>,
 }
 impl Passive {
-    /// The entry's JSON and digest, encoding it only after a change.
-    fn encoding(&mut self) -> Result<&(String, u64), String> {
-        if self.encoded.is_none() {
-            let raw = serde_json::to_string(&*self).map_err(|e| e.to_string())?;
-            let digest = digest(raw.as_bytes());
-            self.encoded = Some((raw, digest));
-        }
-        self.encoded
-            .as_ref()
-            .ok_or_else(|| "missing passive encoding".into())
-    }
     /// Settled or abandoned queue evidence keeps every key and matched field; only display text no
     /// reader of it reads is emptied. Migrated V1 and retained entries keep everything.
     fn compact(&mut self) {
@@ -145,9 +140,6 @@ impl Passive {
                 &mut entry.screen_prefix,
             ]);
         }
-        if texts.iter().any(|text| !text.is_empty()) {
-            self.encoded = None;
-        }
         // Drop the allocation too: `clear` would keep every compacted frame's bytes resident.
         texts.into_iter().for_each(|text| *text = String::new());
     }
@@ -161,22 +153,15 @@ struct Snapshot {
     passive: Vec<Passive>,
 }
 impl Snapshot {
-    fn encode(&mut self) -> Result<String, String> {
-        let mut raw = format!(
-            "{{\"version\":{},\"live\":{},\"planned\":{},\"passive\":[",
-            self.version,
-            serde_json::to_string(&self.live).map_err(|e| e.to_string())?,
-            serde_json::to_string(&self.planned).map_err(|e| e.to_string())?
-        );
-        for (index, passive) in self.passive.iter_mut().enumerate() {
-            let (encoded, _) = passive.encoding()?;
-            if index > 0 {
-                raw.push(',');
-            }
-            raw.push_str(encoded);
-        }
-        raw.push_str("]}");
-        Ok(raw)
+    fn write(&self, out: impl std::io::Write) -> std::io::Result<()> {
+        let mut out = std::io::BufWriter::with_capacity(1 << 16, out);
+        serde_json::to_writer(&mut out, self)?;
+        std::io::Write::flush(&mut out)
+    }
+    fn digest(&self) -> Result<blake3::Hash, String> {
+        let mut hasher = blake3::Hasher::new();
+        self.write(&mut hasher).map_err(|e| e.to_string())?;
+        Ok(hasher.finalize())
     }
     fn locate(&self, namespace: &str, key: &Value) -> Option<(&Registration, Option<&Entry>)> {
         self.live
@@ -218,7 +203,7 @@ enum Ledger<'a> {
     V2(&'a mut Snapshot),
 }
 
-type PendingPublication = Option<(String, String)>;
+type PendingPublication = Option<(blake3::Hash, blake3::Hash)>;
 const CANDIDATE_UNCONFIRMED: &str = "history candidate durability unconfirmed";
 const PUBLICATION_UNCONFIRMED: &str = "history publication unconfirmed; preserve registration";
 
@@ -304,7 +289,7 @@ impl Registry {
         apply: impl FnOnce(Ledger<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
         use crate::services::discord::runtime_store::{
-            AtomicWriteContext, durable_publish::FlushStatus, durable_publish::*,
+            AtomicWriteContext, durable_publish::FlushStatus,
         };
         let mut observation = self.locks.observe(None);
         let mut cached = observation
@@ -333,26 +318,25 @@ impl Registry {
         }
         check(cached.state().ok_or("history cache unavailable")?)?;
         let state = cached.state_mut().ok_or("history cache unavailable")?;
-        let encoded = apply(Ledger::V2(state)).and_then(|result| {
+        let applied = apply(Ledger::V2(state)).and_then(|result| {
             self.prune_due(state);
             if self.encode_fault.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("history encoding failed".to_string());
             }
-            Ok((result, state.encode()?))
+            Ok(result)
         });
-        let (result, candidate) = match encoded {
+        let (result, candidate) = match applied.and_then(|result| Ok((result, cached.changed()?))) {
             Ok(value) => value,
             Err(error) => {
                 cached.clear();
                 return Err(error);
             }
         };
-        if cached.raw() == Some(candidate.as_str()) {
+        let Some(candidate) = candidate else {
             cached.measure();
             return Ok(result);
-        }
-        let published = critical_publish_status(&self.path, &candidate, context());
-        super::stamped::published(&self.path);
+        };
+        let published = cached.publish(&self.path, context());
         match published {
             Ok(FlushStatus::Flushed) => {
                 cached.published(candidate)?;
@@ -366,9 +350,9 @@ impl Registry {
                 Ok(result)
             }
             status => {
-                let old = cached.take_raw();
+                let old = cached.take_digest();
                 if status.is_ok() {
-                    *pending = old.map(|raw| (raw, candidate));
+                    *pending = old.map(|old| (old, candidate));
                 }
                 Err(PUBLICATION_UNCONFIRMED.into())
             }
@@ -489,7 +473,6 @@ impl Registry {
                 native.ticket.source = Some(source.clone());
             }
             passive.entry = Some(registration.frame.bind(key, source));
-            passive.encoded = None;
             Ok(())
         })
     }
@@ -543,7 +526,6 @@ impl Registry {
                         registration: Some(bound.registration),
                         entry: Some(bound.entry),
                         state: status.into(),
-                        encoded: None,
                         retired_at: None,
                     };
                     passive.compact();
@@ -560,7 +542,6 @@ impl Registry {
                         registration: Some(registration),
                         entry: None,
                         state: status.into(),
-                        encoded: None,
                         retired_at: None,
                     };
                     passive.compact();
@@ -582,7 +563,6 @@ impl Registry {
                     && rank(next) > rank(&passive.state)
                 {
                     passive.state = next.into();
-                    passive.encoded = None;
                     passive.compact();
                 }
             }
@@ -694,7 +674,6 @@ impl Registry {
                     .ok_or("unbound passive")?
                     .events
                     .push(event);
-                passive.encoded = None;
             }
             Ok(Some(true))
         })
@@ -926,40 +905,6 @@ fn owned(state: &Snapshot) -> Vec<(Entry, Option<usize>)> {
         }
     });
     live.chain(planned).chain(passive).collect()
-}
-
-/// What a non-scoped reader sees in a V2 file, as one store; `None` when the file is not V2.
-/// Read and parse failures stay errors.
-pub(super) fn unscoped_store(path: &Path) -> Result<Option<Arc<Store>>, String> {
-    if !is_v2(path)? {
-        return Ok(None);
-    }
-    let read = super::stamped::read(path, owned_entries).map_err(|e| e.to_string())?;
-    Ok(Some(read?))
-}
-
-/// The V1 append readers' store in a V2 file (`None` if not V2); they match only append entries,
-/// so a file with no `"append":` key is not parsed.
-pub(super) fn append_store(path: &Path) -> Result<Option<Arc<Store>>, String> {
-    if !is_v2(path)? {
-        return Ok(None);
-    }
-    let raw = std::fs::read(path).map_err(|e| e.to_string())?;
-    if !raw.windows(9).any(|window| window == b"\"append\":") {
-        return Ok(Some(Arc::default()));
-    }
-    Ok(Some(compat::reuse(path, raw, owned_entries)?))
-}
-
-/// The owned entries of the V2 file whose bytes are `raw`.
-fn owned_entries(raw: &[u8]) -> Result<Store, String> {
-    let raw = std::str::from_utf8(raw).map_err(|e| e.to_string())?;
-    let migration::Decoded::V2(state) = migration::decode(raw)? else {
-        return Err("frame history envelope changed while reading".into());
-    };
-    Ok(Store {
-        entries: owned(&state).into_iter().map(|(entry, _)| entry).collect(),
-    })
 }
 
 // Writer fixtures require Unix file identity and confirmed parent directory fsync.

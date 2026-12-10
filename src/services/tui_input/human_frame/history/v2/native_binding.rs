@@ -87,7 +87,6 @@ impl Registry {
                         .ticket
                         .source = Some(source.clone());
                     passive.entry = Some(registration.frame.bind(&ticket.key, source));
-                    passive.encoded = None;
                 }
                 Ok(())
             },
