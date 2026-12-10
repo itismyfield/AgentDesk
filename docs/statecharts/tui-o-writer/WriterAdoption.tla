@@ -241,7 +241,11 @@ Spec == Init /\ [][Next]_<<vars, agy>>
         /\ WF_vars(FreshAdopt) /\ WF_vars(WarmAdoptF) /\ WF_vars(OPost)
         /\ WF_vars(OtherTurnEnds) /\ WF_vars(HeadlessTerminal)
 
-NoLegacyBodyOnTui == lp = 0
+FooterTuiBody == agy.binding = "tui" /\ agy.provider \in {"claude", "codex"} /\ agy.body
+
+NoLegacyBodyOnTui ==
+    /\ lp = 0
+    /\ (Fix \in {"footerBefore", "footerAfter"} => (FooterTuiBody => agy.patch = "none"))
 AnswerAtMostOnce == op + lp <= 1
 UnadoptedNotOwned == store = "none" => Answer # "owned"
 RowClearedHasEvidence == rowCleared => Evidence
@@ -1029,6 +1033,41 @@ SwitchStoresPreservedAndBootCompletes ==
     /\ [][SwitchPreserve]_agy
     /\ (agy.boot = "starting") ~> (agy.boot = "running")
 
+\* W04 plans an edit against the registered target, including when a successor replaces it.
+FooterInit ==
+    /\ LegacyIdle /\ QuietLate
+    /\ agy = [phase |-> "empty", provider |-> "none", binding |-> "unknown",
+               body |-> FALSE, entry |-> "none", request |-> "none", patch |-> "none"]
+
+FooterRegister ==
+    /\ UNCHANGED <<vars, lateVars>> /\ agy.phase = "empty"
+    /\ \E provider \in {"claude", "codex", "other"}, binding \in {"tui", "nonTui", "unknown"},
+          body \in BOOLEAN :
+        agy' = [agy EXCEPT !.phase = "registered", !.provider = provider,
+                           !.binding = binding, !.body = body]
+
+FooterRequest ==
+    /\ UNCHANGED <<vars, lateVars>> /\ agy.phase = "registered"
+    /\ \E entry \in {"watcher", "bridge"}, request \in {"refresh", "supersede", "replace"} :
+        agy' = [agy EXCEPT !.phase = "requested", !.entry = entry, !.request = request]
+
+FooterEdit ==
+    /\ UNCHANGED <<vars, lateVars>> /\ agy.phase = "requested"
+    /\ (Fix = "footerBefore" \/ ~FooterTuiBody)
+    /\ agy' = [agy EXCEPT !.phase = "edited", !.patch = IF agy.body THEN "body" ELSE "status"]
+
+FooterSkip ==
+    /\ UNCHANGED <<vars, lateVars>> /\ agy.phase = "requested"
+    /\ Fix = "footerAfter" /\ FooterTuiBody
+    /\ agy' = [agy EXCEPT !.phase = "skipped"]
+
+FooterDone == agy.phase \in {"edited", "skipped"} /\ UNCHANGED <<vars, lateVars, agy>>
+FooterNext == FooterRegister \/ FooterRequest \/ FooterEdit \/ FooterSkip \/ FooterDone
+FooterSpec == FooterInit /\ [][FooterNext]_agy /\ WF_agy(FooterEdit \/ FooterSkip)
+
+FooterOtherEditsKept == ~FooterTuiBody => agy.phase # "skipped"
+FooterRequestDisposition == (agy.phase = "requested") ~> (agy.phase \in {"edited", "skipped"})
+
 \* W02: one verified, current Claude or Codex TUI frame and one queued input.
 \* lp counts a Legacy preview as one publication even if it spans several messages.
 W02Init ==
@@ -1252,4 +1291,49 @@ D07CustodyKeepsOwner ==
     (agy.running /\ agy.adoption = "Committed") => agy.openedAs = "Committed"
 D07OCanPost == (agy.running /\ D07Peek = "owned") ~> agy.posted
 D07NonTuiStillStreams == ~D07Pane ~> ("preview" \in agy.writes)
+
+\* D08 W10c/W10d under the existing store or fresh activation cohort premise.
+\* After cutover, a terminal body without O custody leaves the row and dispatch pending.
+D08CohortInit ==
+    /\ Init /\ site = "home" /\ root /\ exec = "none"
+    /\ sel \in {"default", "lateOff"}
+    /\ (store = "init" \/ (store = "none" /\ bound = "fresh"))
+
+D08FreshAdopt == turn = "none" /\ FreshAdopt
+
+D08TerminalLong(retired) ==
+    /\ Booted /\ turn = "running"
+    /\ (Answer = "owned" \/ ~retired)
+    /\ IF Answer = "owned"
+       THEN /\ rowCleared' = TRUE /\ turn' = "done" /\ waitMark' = FALSE
+            /\ dispatchSettled' = TRUE /\ UNCHANGED <<lp, adopt>>
+       ELSE /\ lp' = lp + 1 /\ rowCleared' = TRUE /\ turn' = "done"
+            /\ waitMark' = FALSE /\ dispatchSettled' = TRUE
+            /\ adopt' = IF adopt = "Pending" THEN "Released" ELSE adopt
+    /\ Fixed
+    /\ UNCHANGED <<store, oStart, otherCustody, op, attempts, restarts, recovered,
+                    rejected, commitWithOther, hturn, hp>>
+
+D08LongNext(retired) ==
+    /\ (Input \/ D08TerminalLong(retired) \/ WatcherDispatch
+        \/ D08FreshAdopt \/ EofHandoff \/ Reject \/ OPost \/ OtherTurnEnds \/ Restart
+        \/ HeadlessInput \/ HeadlessTerminal \/ Rest)
+    /\ UNCHANGED <<lateVars, agy>>
+D08LongBeforeNext == D08LongNext(FALSE)
+D08LongAfterNext == D08LongNext(TRUE)
+D08LongFair(retired) ==
+    /\ WF_vars(D08TerminalLong(retired))
+    /\ WF_vars(D08FreshAdopt) /\ WF_vars(OPost) /\ WF_vars(OtherTurnEnds)
+    /\ WF_vars(HeadlessTerminal)
+D08LongBeforeSpec == D08CohortInit /\ [][D08LongBeforeNext]_<<vars, lateVars, agy>>
+                     /\ D08LongFair(FALSE)
+D08LongAfterSpec == D08CohortInit /\ [][D08LongAfterNext]_<<vars, lateVars, agy>>
+                    /\ D08LongFair(TRUE)
+
+D08NoQueueGuardStall == (turn = "done") => (rowCleared /\ ~waitMark)
+D08QueueUnblocked == [](turn = "running" => <>(turn = "done" /\ rowCleared /\ ~waitMark))
+D08DispatchSettled == [](turn = "running" => <>(dispatchSettled))
+D08OwnedTurnSettles ==
+    (turn = "running" /\ Answer = "owned") ~>
+        (turn = "done" /\ rowCleared /\ ~waitMark /\ dispatchSettled)
 ====

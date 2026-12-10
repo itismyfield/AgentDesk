@@ -127,7 +127,7 @@ async fn input_hold_notice_is_one_row_per_hold_with_resend_guidance_pg() {
     let texts = posts(&pool, CHANNEL).await;
     assert_eq!(texts.len(), 2);
     for text in texts {
-        assert!(text.contains("전달되지 않았을 수") && text.contains("다시 보내 주세요"));
+        assert!(text.contains("미전달로 처리했습니다") && text.contains("새 메시지로 보내 주세요"));
     }
     drop(pool);
     db.drop().await;

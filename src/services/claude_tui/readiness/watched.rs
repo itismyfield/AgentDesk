@@ -259,7 +259,7 @@ impl Watched {
             return Expiry::Requiet;
         }
         // A quiet window, or every window spent: the transcript shows no turn, so the screen decides.
-        match pane().is_some_and(|capture| super::idle::shows_no_turn(&capture)) {
+        match pane().is_none_or(|capture| super::idle::shows_no_turn(&capture)) {
             true => Expiry::Unproven(Unproven::Refused),
             false => Expiry::Waits(WaitCause::Screen),
         }

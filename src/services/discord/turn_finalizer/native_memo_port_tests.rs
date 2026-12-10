@@ -949,8 +949,17 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
     let unchanged = port.inner.snapshot_since(origin.clone(), known).await;
     assert!(unchanged.unwrap().is_none());
 
-    Fixture::at(path, 83850062, true);
+    Fixture::at(path.clone(), 83850062, true);
+    let foreign = port.inner.snapshot_since(origin.clone(), known).await;
+    assert!(
+        foreign.unwrap().is_none(),
+        "another channel keeps this generation"
+    );
+
+    Fixture::at_message(path, f.ticket.channel_id, 83850064, true, s.target.clone());
     let moved = port.inner.snapshot_since(origin.clone(), known).await;
-    let moved = moved.unwrap().expect("a write is a new generation");
+    let moved = moved
+        .unwrap()
+        .expect("a same-channel write is a new generation");
     assert_ne!(moved.registry_revisions, idle.registry_revisions);
 }

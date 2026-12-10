@@ -24,6 +24,7 @@ impl Decoded {
                         .into(),
                         entry: Some(entry),
                         encoded: None,
+                        retired_at: None,
                     })
                     .collect(),
                 ..Default::default()
