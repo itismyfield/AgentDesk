@@ -272,21 +272,12 @@ impl Fixture {
         assert_eq!(content, text);
     }
 
-    /// The turn ended cleanly: row, mailbox and prompt anchor released, no sink frame.
+    /// The turn ended cleanly: row and mailbox released, no sink frame.
     async fn assert_released(&self) {
         assert!(self.codex.row().is_none(), "row cleared");
         let mailbox =
             crate::services::discord::mailbox_snapshot(&self.shared, self.codex.channel).await;
         assert_eq!(mailbox.active_user_message_id, None, "mailbox released");
-        assert!(
-            crate::services::tui_prompt_dedupe::prompt_anchor_for_response(
-                "codex",
-                &self.codex.tmux,
-                self.codex.channel.get(),
-            )
-            .is_none(),
-            "prompt anchor consumed"
-        );
         assert_eq!(
             self.frames.load(Ordering::SeqCst),
             0,

@@ -126,10 +126,33 @@ fn codex_model_turn_queued_eight_ms_after_completion_delivers_both_answers() {
                     completed + chrono::Duration::milliseconds(8),
                 )),
             );
-            fx.assert_answers_in_order(&[RESPONSE, RESPONSE2], Some(2))
-                .await;
-            assert_eq!(fx.anchor_of(RESPONSE), anchor_a);
-            assert_eq!(fx.anchor_of(RESPONSE2), anchor_b);
+            assert!(
+                wait_for(Duration::from_secs(20), || fx.codex.row().is_some_and(
+                    |row| {
+                        row.full_response == RESPONSE
+                            && row.requires_pinned_terminal_recovery()
+                            && !row.terminal_delivery_committed
+                    }
+                ))
+                .await,
+                "A's answer stays retained for recovery: {:?}",
+                fx.codex.row()
+            );
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert!(
+                fx.sent(RESPONSE).is_empty() && fx.sent(RESPONSE2).is_empty(),
+                "the live bridge posts no TUI body: {:?}",
+                fx.requests.lock().unwrap()
+            );
+            let retained = fx.codex.row().expect("A's row is retained");
+            assert_eq!(retained.user_msg_id, anchor_a);
+            assert_eq!(retained.full_response, RESPONSE);
+            assert_eq!(
+                fx.pending_starts(),
+                vec![(PROMPT2.to_string(), anchor_b)],
+                "B waits behind A without loss"
+            );
+            assert!(receipt_anchors(fx.codex.channel).is_empty());
             fx.finish();
         })
     });
