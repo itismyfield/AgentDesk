@@ -90,10 +90,8 @@ async fn a_withheld_paused_attach_leaves_the_row_registry_and_retries_untouched_
     db.drop().await;
 }
 
-// A Discord intake turn whose body the tui_o decision gives to O creates no legacy
-// output watcher and schedules no cold retry, whether its pane is live or not; it takes over and
-// pauses a live watcher of the same session and keeps the input row. A headless turn on that
-// same O channel keeps its existing paused-watcher handoff.
+// An intake turn whose body tui_o gives to O makes no legacy watcher or cold retry, pauses a
+// live same-session watcher and keeps the input row; a headless turn keeps its paused handoff.
 #[tokio::test]
 async fn intake_on_an_o_body_makes_no_legacy_watcher_and_keeps_the_input_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
