@@ -710,9 +710,9 @@ fn history_v2_round_trip_holds_one_snapshot_and_keeps_the_file_format() {
     assert_eq!((rollback.live.len(), rollback.passive.len()), (80, 7840));
 }
 /// Read-and-write peak cap over the raw text: the cached text, whole-file encoding and passive
-/// encodings held beside the snapshot measured {RED}%, the single snapshot {GREEN}%.
-const ROUND_CAP_PERCENT: u64 = 725;
-/// A write from a loaded snapshot streams to the file; holding a whole-file encoding measured {RED}%.
+/// encodings held beside the snapshot measured 1126%, the single snapshot 823% (debug, glibc, GCP).
+const ROUND_CAP_PERCENT: u64 = 975;
+/// A write from a loaded snapshot streams to the file; holding a whole-file encoding measured 97%.
 const WRITE_CAP_PERCENT: u64 = 25;
 
 /// #8471: passive evidence whose transcript was deleted leaves the file on the next write; a
