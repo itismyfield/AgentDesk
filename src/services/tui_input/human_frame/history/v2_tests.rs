@@ -2,6 +2,12 @@ use super::*;
 use crate::config::TestRuntimeRootGuard;
 use std::io::Write;
 
+impl Snapshot {
+    fn encode(&self) -> Result<String, String> {
+        serde_json::to_string(self).map_err(|e| e.to_string())
+    }
+}
+
 fn key(id: u64, source: &Path, pre: bool) -> Value {
     json!({"identity":{"primary":id,"queued_generation":5,"sources":[{"message_id":id,"queued_generation":5}]},
         "attempt":{"nonce":format!("nonce{id}"),"provider":"codex", "target":{"host":"tmux","owner":"history-pane","root":"/tmp","execution_nonce":"spawn"},

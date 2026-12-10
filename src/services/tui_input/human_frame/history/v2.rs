@@ -163,10 +163,6 @@ impl Snapshot {
         self.write(&mut hasher).map_err(|e| e.to_string())?;
         Ok(hasher.finalize())
     }
-    #[cfg(test)]
-    fn encode(&self) -> Result<String, String> {
-        serde_json::to_string(self).map_err(|e| e.to_string())
-    }
     fn locate(&self, namespace: &str, key: &Value) -> Option<(&Registration, Option<&Entry>)> {
         self.live
             .iter()
