@@ -63,12 +63,13 @@ fn retired(passive: &Passive) -> bool {
         })
 }
 
-fn delivery_evidence(passive: &Passive) -> bool {
+fn executed(passive: &Passive) -> bool {
     passive
         .registration
         .as_ref()
         .and_then(|r| r.native_settlement.as_ref())
-        .is_some_and(|s| super::native_delivery::has_delivery_evidence(s, passive.entry.as_ref()))
+        .and_then(|s| s.outcome.as_ref())
+        .is_some_and(|o| o.disposition == native::Disposition::Executed)
 }
 
 impl Snapshot {
@@ -92,7 +93,7 @@ impl Snapshot {
                 .and_then(|r| r.native_settlement.as_ref())
                 .is_some_and(|s| s.outcome.is_none() || !s.cleanup_complete);
             owned
-                || delivery_evidence(passive)
+                || executed(passive)
                 || transcript(passive).is_none_or(|path| !gone.contains(path))
         });
     }
@@ -135,7 +136,7 @@ impl Snapshot {
                 });
                 let candidate = match stale {
                     Ok(stale) => stale && expired,
-                    Err(std::io::ErrorKind::NotFound) => return delivery_evidence(passive),
+                    Err(std::io::ErrorKind::NotFound) => return executed(passive),
                     Err(_) => return true,
                 };
                 if candidate {

@@ -59,10 +59,7 @@ impl Delivered {
     }
 }
 
-pub(super) fn has_delivery_evidence(
-    settlement: &native::Settlement,
-    entry: Option<&Entry>,
-) -> bool {
+fn has_delivery_evidence(settlement: &native::Settlement, entry: Option<&Entry>) -> bool {
     settlement
         .outcome
         .as_ref()
