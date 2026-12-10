@@ -170,9 +170,8 @@ async fn notice_owner_same_source_resume_excludes_late_imessage_row_after_reopen
     assert_eq!(actor.notice_debt_extra_for_test(), 0);
 }
 
-/// Settlement reads the binding history once: a long log with duplicate `Resolved`, an
-/// interleaved `Bound`, and many unresolved successors still yields the first valid successor's
-/// seq as the receipt boundary, with work proportional to the log.
+/// One binding-history read: duplicate `Resolved`, interleaved `Bound` and many unresolved
+/// successors still yield the first valid successor's seq as receipt boundary, in linear work.
 #[test]
 fn notice_boundary_reads_binding_history_linearly_with_same_receipt_boundary() {
     use crate::services::tui_o::store::ledger::input_notices::NoticeOrigin;
