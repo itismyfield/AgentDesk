@@ -136,10 +136,8 @@ mod startup_reclaim;
 use adk_discord::services::discord::status_panel_orphan_store;
 #[cfg(test)]
 use adk_discord::services::discord::status_panel_singleton_store;
-// #4891 Task #26 Slice 1: dormant pure proofs; no production caller or authority.
 pub(crate) use adk_runtime::services::discord::session_notice;
 pub(crate) mod session_notice_delivery;
-mod status_panel_transition_v2;
 use adk_discord::services::discord::task_notification_delivery;
 #[cfg(unix)]
 mod subagent_card;

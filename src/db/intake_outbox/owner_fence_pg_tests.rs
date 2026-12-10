@@ -1,8 +1,6 @@
 use super::*;
 #[cfg(test)]
 use crate::db::auto_queue::test_support::TestPostgresDb;
-#[cfg(test)]
-use crate::services::cluster::intake_router_hook::owner_record::sweep_stale_pre_accept_claims_fenced;
 use crate::services::cluster::intake_router_hook::owner_record::{
     OwnerIdentity, TransferOutcome, transfer_owner_in_tx,
 };
@@ -277,7 +275,7 @@ async fn transfer_wait(actions: &[usize]) {
         let future = async {
             match action {
                 8 => Ok(sweep_stale_pre_accept_claims(&rr, 1).await? != 0),
-                9 => Ok(sweep_stale_pre_accept_claims_fenced(&rr, 1).await? != 0),
+                9 => Ok(sweep_stamped_claims(&rr, 1).await? != 0),
                 _ => write(&rr, id, action).await,
             }
         };
@@ -413,12 +411,7 @@ async fn owner_fence_sweeps_and_partial_progress_pg() {
         .await
         .unwrap();
     let before = (snapshot(&pool, stale).await, snapshot(&pool, partial).await);
-    assert_eq!(
-        sweep_stale_pre_accept_claims_fenced(&pool, 1)
-            .await
-            .unwrap(),
-        1
-    );
+    assert_eq!(sweep_stamped_claims(&pool, 1).await.unwrap(), 1);
     assert_eq!(snapshot(&pool, legacy).await["status"], "claimed");
     assert_eq!(snapshot(&pool, current).await["status"], "pending");
     assert_eq!(sweep_stale_pre_accept_claims(&pool, 1).await.unwrap(), 1);
@@ -435,11 +428,7 @@ async fn owner_fence_sweeps_and_partial_progress_pg() {
         RETURN NEW; END $$;
         CREATE TRIGGER refuse_sweep_fixture BEFORE UPDATE ON intake_outbox
         FOR EACH ROW EXECUTE FUNCTION refuse_sweep_fixture();").execute(&pool).await.unwrap();
-    assert!(
-        sweep_stale_pre_accept_claims_fenced(&pool, 1)
-            .await
-            .is_err()
-    );
+    assert!(sweep_stamped_claims(&pool, 1).await.is_err());
     assert_eq!(
         snapshot(&pool, first).await["status"],
         "pending",
@@ -605,7 +594,7 @@ async fn owner_fence_snapshot_cas_and_sweep_token_age_revalidation_pg() {
             if mode == 0 {
                 mark_done(&pool, id, "token").await
             } else {
-                Ok(sweep_stale_pre_accept_claims_fenced(&pool, 1).await? != 0)
+                Ok(sweep_stamped_claims(&pool, 1).await? != 0)
             }
         };
         tokio::pin!(writer);
