@@ -16,7 +16,7 @@ use crate::services::tui_o::store::spool::source_key;
 #[cfg(unix)]
 mod observe_memo;
 #[cfg(unix)]
-use super::super::input_facts::native::receipt_note::held;
+use super::super::input_facts::native::receipt_note::{held, held_pending, unbound};
 
 /// Receives every owed record with its stored source, even when derivation yields nothing.
 pub trait Owe {
@@ -463,17 +463,14 @@ impl NativeSources {
             provider: crate::services::tui_o::shadow::ShadowProvider::Claude,
             source: source.clone(),
         };
-        let registrations: Vec<_> = snapshot
-            .registrations
-            .into_iter()
-            .map(|mut registration| {
-                registration.devices.extend_from_slice(devices);
-                registration
-            })
-            .filter(|r| {
-                r.ticket.channel_id == channel && (r.ticket.source.is_none() || r.matches(&binding))
-            })
-            .collect();
+        let mut registrations = snapshot.registrations;
+        for registration in &mut registrations {
+            registration.devices.extend_from_slice(devices);
+        }
+        unbound(&binding, &registrations);
+        registrations.retain(|r| {
+            r.ticket.channel_id == channel && (r.ticket.source.is_none() || r.matches(&binding))
+        });
         let generation = (snapshot.registry_revisions.as_slice(), channel, devices);
         let stamp = seed.stamp(observe_memo::Use::Observed, generation, &registrations)?;
         let (evidence, barriers, receipts) = seed.analyzed(&registrations, stamp.spelled, raw)?;
@@ -794,7 +791,7 @@ impl<B: BindingEvents> Sources<B> {
             let mut kept = (snapshot.registrations.clone(), registry_revisions.clone());
             let Ok((mut observed, mut barriers)) = native
                 .observe(scope, &source, &origin, snapshot, None)
-                .inspect_err(|e| held(channel, (None, origin.binding_seq), "observe", e))
+                .inspect_err(|e| held_pending(channel, &kept.0, "observe", e))
             else {
                 continue;
             };
@@ -839,13 +836,17 @@ impl<B: BindingEvents> Sources<B> {
                 else {
                     continue;
                 };
-                observed.binding_seq = origin.binding_seq;
+                let seq = origin.binding_seq;
+                observed.binding_seq = seq;
                 let Ok((current, _)) = port
                     .inner
                     .snapshot(origin.clone())
                     .await
-                    .and_then(|snapshot| native.observe(scope, &source, &origin, snapshot, None))
-                    .inspect_err(note(origin.binding_seq, "receipt_observe"))
+                    .inspect_err(note(seq, "receipt_snapshot"))
+                    .and_then(|snapshot| {
+                        (native.observe(scope, &source, &origin, snapshot, None))
+                            .inspect_err(note(seq, "receipt_observe"))
+                    })
                 else {
                     continue;
                 };
@@ -854,26 +855,26 @@ impl<B: BindingEvents> Sources<B> {
                     .receipt(observed, current, 0, origin.clone())
                     .await
                 {
-                    note(origin.binding_seq, "receipt_submit")(&error);
+                    note(seq, "receipt_submit")(&error);
                     continue;
                 }
                 // The Event changed the fingerprint and self/foreign classification together.
-                let Ok(snapshot) = port.inner.snapshot(origin.clone()).await else {
+                let snapshot = port.inner.snapshot(origin.clone()).await;
+                let Ok(snapshot) = snapshot.inspect_err(note(seq, "recheck_snapshot")) else {
                     continue;
                 };
                 kept = (
                     snapshot.registrations.clone(),
                     snapshot.registry_revisions.clone(),
                 );
-                let Ok(fresh) = native.observe(scope, &source, &origin, snapshot, None) else {
+                let fresh = native.observe(scope, &source, &origin, snapshot, None);
+                let Ok(fresh) = fresh.inspect_err(note(seq, "recheck_observe")) else {
                     continue;
                 };
                 (observed, barriers) = fresh;
                 if !observed.receipts.is_empty() {
                     if observed.receipts[0].identity().1 == ticket {
-                        note(origin.binding_seq, "receipt_still_pending")(
-                            &"recorded receipt unseen".into(),
-                        );
+                        note(seq, "receipt_still_pending")(&"recorded receipt unseen".into());
                     }
                     continue;
                 }

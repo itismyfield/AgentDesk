@@ -147,15 +147,8 @@ pub(super) fn candidates(
             continue;
         }
         // Rows before a ticket's offset are never its candidates, so they name no hold.
-        let named = eligible.iter().find(|r| {
-            fact.hashes.contains(&r.exact_frame_hash)
-                && r.ticket
-                    .source
-                    .as_ref()
-                    .is_none_or(|s| s.offset <= fact.range.0)
-        });
         let held = |step| {
-            if let Some(r) = named {
+            for r in eligible.iter().filter(|r| owns_after(r, fact)) {
                 let note = format!("{} row {} at {}", fact.kind, fact.row, fact.range.0);
                 super::receipt_note::held(binding.channel_id, (Some(&r.ticket), 0), step, &note);
             }
@@ -230,7 +223,28 @@ pub(super) fn candidates(
             row_digest: fact.digest.clone(),
         });
     }
+    // A waiting ticket with prompts after its offset but none carrying its exact body.
+    let prompt = |f: &&&Fact| matches!(f.kind.as_str(), "user" | "command");
+    for r in super::receipt_note::pending(binding.channel_id, registrations) {
+        let offset = r.ticket.source.as_ref().map_or(u64::MAX, |s| s.offset);
+        let later = facts.iter().filter(prompt).filter(|f| f.range.0 >= offset);
+        if !facts.iter().filter(prompt).any(|f| owns_after(r, f)) && later.clone().count() > 0 {
+            let note = format!("{} prompt rows after offset {offset}", later.count());
+            super::receipt_note::held(
+                binding.channel_id,
+                (Some(&r.ticket), 0),
+                "no_exact_row",
+                &note,
+            );
+        }
+    }
     result
+}
+
+/// The row carries the ticket's exact body at or after its offset; earlier rows are never its own.
+fn owns_after(r: &Registration, fact: &Fact) -> bool {
+    fact.hashes.contains(&r.exact_frame_hash)
+        && (r.ticket.source.as_ref()).is_none_or(|s| s.offset <= fact.range.0)
 }
 
 #[cfg(test)]
