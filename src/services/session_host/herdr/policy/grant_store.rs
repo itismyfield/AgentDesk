@@ -80,6 +80,11 @@ impl FileGrantStore {
         let (directory, endpoints) = (self.0.clone(), endpoints.to_vec());
         tokio::task::spawn_blocking(move || {
             let mut restored = GrantRestoration::default();
+            match directory.reap_orphan_sidecars(std::time::SystemTime::now()) {
+                Ok(0) => {}
+                Ok(reaped) => tracing::info!(reaped, "herdr grant orphan lock sidecars reaped"),
+                Err(reason) => tracing::warn!(%reason, "herdr grant orphan lock sidecar sweep skipped"),
+            }
             for key in directory.keys()? {
                 let owned: Result<(HerdrLaunchEndpoint, Vec<u8>), String> = (|| {
                     let bytes = directory
