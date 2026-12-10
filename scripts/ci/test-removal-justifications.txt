@@ -1721,6 +1721,7 @@ adk-engine engine::ops::http_ops::tests::tick5min_reserves_idle_settlement_durin
 adk-engine engine::transition::dispatch_attached_tests::scope_assessment_dispatch_stays_in_requested | removed | The retired assessment no longer has a kickoff exception. Consultation coverage remains.
 adk-engine services::agents::delegation::tests::a_delegation_handoff_carries_a_server_minted_origin_pg | removed | i8289-caller-origin-mm-2 (landing train): test removed by the item, justification row restored at assembly
 adk-engine services::auto_queue::route::view::activate_next_dispatch_type_tests::completed_plan_advances_to_implementation_even_for_full | removed | Activation no longer selects work based on the retired planning stages.
+adk-engine services::calendar_sync::* | removed | i8705-track-c-menu-1(2026-12-10 사용자 승인): C14 카카오 캘린더·일정 동기화 기능 제거
 adk-engine services::campaign_execution::adk_observe::ci::tests::ci_for_a_previous_head_is_not_yet | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-engine services::campaign_execution::adk_observe::ci::tests::failed_required_check_outranks_a_missing_or_running_one | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-engine services::campaign_execution::adk_observe::ci::tests::merge_ref_on_the_recorded_base_binds_and_passes | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -1864,6 +1865,9 @@ adk-engine services::campaign_execution::view::tests::successors_distinguish_edg
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_warning_contains_exact_snapshot_used_by_gate | removed | keep-essential-tests-1202: 6범주 밖
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_window_reports_skips_and_drain_attempts_between_warnings | removed | keep-essential-tests-1202: 6범주 밖
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_window_uses_null_until_first_completed_drain | removed | keep-essential-tests-1202: 6범주 밖
+adk-engine services::kakao::transport_tests::ambiguous_create_is_not_repeated_and_response_size_is_bounded | removed | i8705-track-c-menu-1(2026-12-10 사용자 승인): C14 카카오 캘린더·일정 동기화 기능 제거
+adk-engine services::kakao::transport_tests::calendar_adoption_requires_owned_complete_matching_content | removed | i8705-track-c-menu-1(2026-12-10 사용자 승인): C14 카카오 캘린더·일정 동기화 기능 제거
+adk-engine services::kakao::transport_tests::calendar_uses_fixed_methods_query_form_and_independent_success_contracts | removed | i8705-track-c-menu-1(2026-12-10 사용자 승인): C14 카카오 캘린더·일정 동기화 기능 제거
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recursion_tests::terminal_managed_worktree_is_swept_via_recursion | removed | [platform=windows] Windows lacks process cwd inventory. terminal_managed_worktree_is_preserved_without_cwd_inventory covers checkout retention there. Linux and macOS retain the removal test.
 adk-engine services::provider_error_transcript::tests::qwen_terminal_error_requires_latest_complete_wrapper_envelope | removed | #8466 C: The Qwen wrapper error frame is retired
 adk-engine services::qwen::* | removed | #8466 C: The Qwen CLI runtime and session lifecycle are retired
@@ -3469,6 +3473,7 @@ agentdesk krx_tui_o_unix_tests::progress_drain_verified::a_verified_drain_postin
 agentdesk server::codex_oauth_usage_tests::quota_contract_preserves_measured_zero_and_unknown_usage | removed | i8277-server-codex-usage-fetch-mm-2 (landing train): test removed by the item, justification row restored at assembly
 agentdesk server::routes::api_transport_tests::skills_trend_groups_direct_calls_by_kst_day_pg | removed | #8711: Removed the skill usage trend HTTP endpoint.
 agentdesk server::routes::health_api::tests::public_health_json_omits_opencode_warm_server_array | removed | #8466 C: The retired OpenCode warm-server producer is gone
+agentdesk server::routes::kakao_calendar::* | removed | i8705-track-c-menu-1(2026-12-10 사용자 승인): C14 카카오 캘린더·일정 동기화 기능 제거
 agentdesk server::routes::provider_auth_profiles::tests::unsupported_provider_account_is_not_reported_as_empty_usage | removed | #8466 C: The Qwen-only account usage fallback is retired
 agentdesk server::routes::stats::memento_feedback_stats_pg_tests::kanban_blocked_counts_only_open_cards_pg | removed | renamed to stats_kanban_counts_use_one_statement_pg (#8400): open-only blocked 단언을 같은 픽스처(done-today·cancelled의 needs:human)로 흡수
 agentdesk services::discord::agent_handoff::tests::handoff_turn_target_reaches_grok_mailbox | removed | #8466 C: Renamed to handoff_turn_target_reaches_antigravity_mailbox to keep the primary-channel contract
@@ -4748,6 +4753,7 @@ agentdesk services::discord::tui_prompt_relay::tests::task_notification_status_o
 agentdesk services::discord::tui_prompt_relay::tests::worker_bridge_tail_anchors_to_turn_start_offset_not_utc_now_timestamp_scan | removed | keep-essential-tests-1202 (keep-shrink-tpr-mm): 6범주 밖
 agentdesk services::discord::tui_prompt_relay::tests::wrapped_local_command_stdout_with_appended_user_text_stays_human | removed | keep-essential-tests-1202 (keep-shrink-tpr-mm): 6범주 밖
 agentdesk services::discord::turn_presence::supervisor::tests::an_owned_front_wakes_its_owner_once_at_the_idle_transition_and_never_by_time | removed | [platform=windows] Windows has no directory fsync, so the queued V2 owner these tests adopt refuses every commit; Unix coverage retained (#6082).
+agentdesk services::krx_db_tests::calendar_sync_postgres::* | removed | i8705-track-c-menu-1(2026-12-10 사용자 승인): C14 카카오 캘린더·일정 동기화 기능 제거
 agentdesk services::turn_orchestrator::queued_head::v2::control::requeue_tests::a_cancel_moves_only_the_input_it_names | removed | [platform=windows] Windows has no directory fsync, so the queued V2 owner these tests adopt refuses every commit; Unix coverage retained (#6082).
 agentdesk services::turn_orchestrator::queued_head::v2::control::requeue_tests::a_clear_takes_untold_inputs_and_leaves_told_ones_retained | removed | [platform=windows] Windows has no directory fsync, so the queued V2 owner these tests adopt refuses every commit; Unix coverage retained (#6082).
 agentdesk services::turn_orchestrator::queued_head::v2::control::requeue_tests::an_equal_queued_copy_merges_in_retained_order_with_every_ticket | removed | [platform=windows] Windows has no directory fsync, so the queued V2 owner these tests adopt refuses every commit; Unix coverage retained (#6082).
