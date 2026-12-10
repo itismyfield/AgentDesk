@@ -115,7 +115,7 @@ async fn onboarding_bot_tokens_never_rest_in_kv_meta_pg() {
     fixture.drop().await;
 }
 
-/// #8466: completion still records agents, channels and the complete flag, but it no
+/// Completion still records agents, channels and the complete flag, but it no
 /// longer creates a template department row or assigns new agents to one.
 #[tokio::test(flavor = "current_thread")]
 async fn onboarding_completion_skips_department_writes_pg() {
