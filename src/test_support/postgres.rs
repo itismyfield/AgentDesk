@@ -1,9 +1,8 @@
 use crate::db::postgres::{self, PostgresTestLifecycleGuard};
 use sqlx::PgPool;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::time::Duration;
 
-use crate::test_support::wait::join_within;
+use crate::test_support::wait::{WAIT_CAP, join_within};
 
 pub struct TestPostgresDb {
     _lock: Option<PostgresTestLifecycleGuard>,
@@ -145,7 +144,7 @@ fn cleanup_test_postgres_db_from_drop(admin_url: String, database_name: String) 
 
     match spawn_result {
         Ok(handle) => {
-            if handle.join().is_err() {
+            if catch_unwind(AssertUnwindSafe(|| join_within(handle, WAIT_CAP))).is_err() {
                 eprintln!(
                     "db::auto_queue tests cleanup thread panicked for {cleanup_database_name}"
                 );

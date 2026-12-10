@@ -825,8 +825,6 @@ async fn agent_preferred_labels_for_channel(
 #[cfg(any(test, feature = "test-support"))]
 pub mod pg_tests {
     use super::*;
-    #[cfg(test)]
-    use crate::db::postgres::test_support::TestPostgresDb;
 
     pub fn ctx_for_channel<'a>(
         mode: IntakeRoutingMode,
@@ -949,7 +947,7 @@ pub mod pg_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn observe_mode_uses_live_foreign_owner_without_mutation() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         seed_worker_node(&pool, "worker-owner", serde_json::json!([]), "online").await;
         seed_session_owner(
@@ -989,7 +987,7 @@ pub mod pg_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn enforce_mode_inserts_outbox_row_with_payload_fields() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
 
         seed_agent_with_preference(
@@ -1045,7 +1043,7 @@ pub mod pg_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn preserving_request_skips_legacy_preferred_worker_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         seed_agent_with_preference(
             &pool,
@@ -1089,7 +1087,7 @@ pub mod pg_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn owner_beats_override_and_labels_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
 
         seed_agent_with_preference(
@@ -1151,7 +1149,7 @@ pub mod pg_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn gateway_moves_but_tmux_owner_stays_a_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
 
         seed_agent_with_preference(
@@ -1202,7 +1200,7 @@ pub mod pg_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn preserving_request_blocks_legacy_live_owner_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         seed_worker_node_with_capabilities(
             &pool,
@@ -1241,7 +1239,7 @@ pub mod pg_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stale_owner_never_falls_to_preference_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         seed_agent_with_preference(
             &pool,
@@ -1294,7 +1292,7 @@ pub mod pg_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn conflicting_live_owners_block_arbitrary_placement_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         for owner in ["worker-a", "worker-b"] {
             seed_worker_node(&pool, owner, serde_json::json!([]), "online").await;
@@ -1329,7 +1327,7 @@ pub mod pg_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn foreign_owner_attachment_is_blocked_without_outbox_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         seed_worker_node(
             &pool,
@@ -1403,7 +1401,7 @@ pub mod pg_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn no_owner_attachment_is_blocked_before_preferred_target_outbox_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         seed_agent_with_preference(
             &pool,
@@ -1446,7 +1444,7 @@ pub mod pg_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn enforce_owner_lookup_error_blocks_local_execution_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         sqlx::query("DROP TABLE sessions CASCADE")
             .execute(&pool)
@@ -1471,7 +1469,7 @@ pub mod pg_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn no_owner_agent_lookup_error_has_observe_enforce_parity_without_mutation_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         sqlx::query("DROP TABLE agents CASCADE")
             .execute(&pool)
@@ -1511,7 +1509,7 @@ pub mod pg_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn node_override_with_duplicate_message_returns_skipped_duplicate() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
 
         seed_agent_with_preference(
@@ -1565,7 +1563,7 @@ pub mod pg_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn distinct_open_route_never_executes_local_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
 
         seed_agent_with_preference(
@@ -1643,7 +1641,7 @@ pub mod pg_tests {
         // 3-tuple constraint fires and the hook MUST skip local
         // execution — running it would double-emit. Pin that the
         // attempt_no logic doesn't allocate `family_max + 1`.
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
 
         seed_agent_with_preference(&pool, "agent-dup", "ch-dup", serde_json::json!(["unreal"]))

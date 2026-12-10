@@ -268,10 +268,6 @@ jobs:
             # sync with `rust_compile` and document every relay exception.
             cross_os_rust:
               - 'crates/**'
-              - 'src/services/discord/health/state.rs'
-              - 'src/services/discord/health/health_port/stale_sweep.rs'
-              - 'src/services/discord/health/relay_state.rs'
-              - 'src/services/discord/health/relay_state/coord.rs'
               - 'src/services/decision_gate/**'
               - 'scripts/ci/run-writer-namespace-windows-targets.sh'
               - 'scripts/exact_rust_test_proof.py'
@@ -1295,7 +1291,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py a0624dede9101cd000cffcba13eade889a8b29db509f94323f6fa91616e8ff66
-          pin scripts/check-ci-runner-hardening.sh 017935c56e8ce39da41bc572287d321b4db34d0a7359f265c9540253d7725d41
+          pin scripts/check-ci-runner-hardening.sh 4c48266922b7b69903bb68d4b45d6b818f738ee71d9f2c238ba06c6f7b493b4f
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
