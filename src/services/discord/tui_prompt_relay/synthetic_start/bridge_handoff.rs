@@ -704,8 +704,9 @@ async fn capture_dormant(
         row.channel_id,
     )
     .try_lock_owned()
-    .ok()?;
-    if row.turn_source != TurnSource::ExternalInput
+    .ok();
+    if (serial.is_none() && !retained)
+        || row.turn_source != TurnSource::ExternalInput
         || (row.runtime_kind != Some(RuntimeHandoffKind::ClaudeTui)
             && !(!unpublished_only
                 && provider == ProviderKind::Codex
