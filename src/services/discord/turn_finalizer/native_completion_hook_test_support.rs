@@ -3,7 +3,6 @@ tokio::task_local! {
         (std::path::PathBuf, std::sync::Arc<std::sync::atomic::AtomicBool>);
 }
 
-#[cfg(test)]
 tokio::task_local! {
     pub static HOLD_SETTLEMENT_CACHE: std::time::Duration;
 }

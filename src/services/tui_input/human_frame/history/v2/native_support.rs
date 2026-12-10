@@ -9,9 +9,8 @@ pub struct Fixture {
     pub input: Value,
 }
 
-#[cfg(test)]
 impl Registry {
-    pub(crate) fn hold_cache_for_test(
+    pub fn hold_cache_for_test(
         &self,
         duration: std::time::Duration,
     ) -> std::thread::JoinHandle<()> {
@@ -26,7 +25,7 @@ impl Registry {
                 })
                 .unwrap();
         });
-        held.recv_timeout(crate::test_support::wait::WAIT_CAP)
+        held.recv_timeout(adk_test_support::test_support::wait::WAIT_CAP)
             .unwrap();
         holder
     }
