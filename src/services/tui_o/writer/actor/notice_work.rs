@@ -16,6 +16,14 @@ use sha2::Digest;
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! { pub static EVALUATIONS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) }; }
+/// Membership probes and the last pending list handed to the migration (#8471).
+#[cfg(any(test, feature = "test-support"))]
+thread_local! { pub static PENDING_PROBES: std::cell::RefCell<(usize, Vec<UnitKey>)> = const { std::cell::RefCell::new((0, Vec::new())) }; }
+fn probed<T>(value: T) -> T {
+    #[cfg(any(test, feature = "test-support"))]
+    PENDING_PROBES.with(|p| p.borrow_mut().0 += 1);
+    value
+}
 
 fn notice(item: &Derived) -> Option<&PieceWork> {
     match item {
@@ -333,16 +341,18 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             .owed
             .iter()
             .filter_map(notice)
-            .filter(|p| !fresh.contains(&p.unit_key))
+            .filter(|p| !fresh.iter().any(|k| probed(k == &p.unit_key)))
             .map(|p| p.unit_key.clone())
             .collect();
         let ledger = self.writer.store().ledger();
         let state = ledger.input_notices();
         for key in state.evidence.values().filter_map(|e| e.unit_key.as_ref()) {
-            if ledger.latest_piece(key, 0).is_some() && !pending.contains(key) {
+            if ledger.latest_piece(key, 0).is_some() && !pending.iter().any(|k| probed(k == key)) {
                 pending.push(key.clone());
             }
         }
+        #[cfg(any(test, feature = "test-support"))]
+        PENDING_PROBES.with(|p| p.borrow_mut().1.clone_from(&pending));
         let evidence = state
             .evidence
             .iter()
