@@ -39,9 +39,8 @@ pub(super) enum Decoded {
     V2(Snapshot),
 }
 
-/// The rollback reader's envelope check (`compat::envelope`) and the typed snapshot, read
-/// straight from the text: the document never becomes a value tree, so decoding holds the raw
-/// text and the snapshot only.
+/// Applies the rollback reader's `compat::envelope` check and decodes the typed snapshot directly.
+/// Decoding holds the raw text and snapshot without building a document-wide value tree.
 pub(super) fn decode(raw: &str) -> Result<Decoded, String> {
     let head: Envelope = serde_json::from_str(raw).map_err(|e| e.to_string())?;
     let Some(version) = head.version else {
@@ -57,9 +56,8 @@ pub(super) fn decode(raw: &str) -> Result<Decoded, String> {
         .map_err(|e| e.to_string())
 }
 
-/// The two top-level keys `compat::envelope` looks at; every other value is skipped unread.
-/// Like the value tree, a present `null` counts as present, a repeated key keeps its last, and
-/// a top-level list has no version, so it falls to the V1 reader as before.
+/// Checks the two top-level keys used by `compat::envelope` and skips other values.
+/// `null` counts as present, repeated keys keep their last value, and top-level lists fall through to V1.
 struct Envelope {
     version: Option<Value>,
     entries: bool,

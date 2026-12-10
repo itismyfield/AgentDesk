@@ -430,7 +430,7 @@ fn history_v2_passive_encoding_tracks_late_binding_receipts_and_settlement() {
     assert_eq!(disk["passive"][0]["entry"]["events"][0]["row"], "late-row");
 }
 
-/// #8471: the V2 writer's snapshot is read without building the whole document as a value
+/// The V2 writer's snapshot is read without building the whole document as a value
 /// tree. A child process decodes one synthetic V3 file and reports its peak resident growth.
 #[cfg(target_os = "linux")]
 #[test]
