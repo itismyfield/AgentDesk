@@ -13,6 +13,7 @@
 | `D08TerminalLong(TRUE)`, `Answer = "legacy"` 불가 | `terminal_outcome_delivery.rs:589-597`, `src/services/discord/inflight/host_locator.rs:152` | `unowned_tui_answer`가 짧은·긴 답 모두 `preserve_inflight_for_cleanup_retry`를 세우고 라이브 pinned 게시를 건너뜀 |
 | `RowEventuallySettled`, `D08OwnedTurnSettles` | `src/services/discord/turn_bridge/completion_postlude.rs:216,805-819`, `src/services/discord/turn_bridge/finalize_epilogue.rs:69-77` | 보존된 행은 postlude가 identity 확인 뒤 다시 저장하고, 대기 입력은 QUEUE-GUARD가 꺼내지 않음 |
 | `D08RetainedRecovery` | `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:110`, `src/services/discord/tui_prompt_relay/codex_idle_rollout.rs:123` → `src/services/discord/recovery_engine/idle_captured_response.rs:40,70` → `src/services/discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs:701-745` | 두 공급자의 idle relay가 같은 `recover_idle_partial_response`로 보존 행을 한 번 게시하고 정산 |
+| `D08LateAdopt` | `src/services/tui_o/writer/late_adopt/child_run.rs:197` → `src/services/tui_o/writer/adoption.rs:525,632` | 정산된 턴 뒤 Legacy frontier가 EOF를 덮은 idle 채널을 EOF에서 채택(`oStart = "EOF"`, 정산된 답을 O가 다시 게시하지 않음) |
 | `Restart` | `src/services/discord/recovery_engine/restore_inflight.rs:89,111` | 보존 행이 재시작 복구 대상 |
 | `HeadlessTerminal` | `terminal_outcome_delivery.rs:596` | 실패·빈 응답 안내와 비TUI는 기존 매크로 경로 |
 
@@ -31,8 +32,14 @@
 |---|---|---|
 | `WriterAdoptionD08LongBefore.cfg` | `NoLegacyBodyOnTui` | 위반: W10e 라이브 게시가 있는 제거 전 상태 |
 | `WriterAdoptionD08LongAfter.cfg` | `NoLegacyBodyOnTui`, `W21AnswerAtMostOnce`, `D08SettledHasReceipt`, `D08NoQueueGuardStall` | 통과 |
-| `WriterAdoptionD08LongAfter.cfg` | `D08OwnedTurnSettles`, `RowEventuallySettled`, `HeldTurnAnswered`, `D08QueueUnblocked`, `D08DispatchSettled` | 통과 |
-| `WriterAdoptionD08LongAfter.cfg` | `AdoptionSettles` | 위반: 기존 반례 |
+| `WriterAdoptionD08LongAfter.cfg` | `D08OwnedTurnSettles`, `RowEventuallySettled`, `HeldTurnAnswered`, `D08QueueUnblocked`, `D08DispatchSettled`, `AdoptionSettles` | 통과 |
+
+| cfg | 규칙 | RED | GREEN |
+|---|---|---|---|
+| `WriterAdoptionD08LongAfter.cfg` | `D08QueueUnblocked`, `D08DispatchSettled` | `D08RetainedRecovery` 없음: activation 전 `Input`의 `Answer = "legacy"` 턴이 `running`에 남음 | `D08RetainedRecovery` 추가 |
+| `WriterAdoptionD08LongAfter.cfg` | `AdoptionSettles` | `D08LateAdopt` 없음: 턴이 `done`이 된 뒤 `D08FreshAdopt`(`turn = "none"`만)가 열리지 않아 `adopt = "Deferred"`에 남음 | `D08LateAdopt` 추가 |
+
+`AdoptionSettles` 반례는 After 모델이 턴 하나만 두어 정산 뒤 채널이 다시 채택될 길이 없었던 모델 과잉 가정이다. 코드는 idle 채널을 늦은 채택(`late_adopt/child_run.rs:197`)으로 EOF에서 채택한다.
 
 `D08RetainedRecovery`를 넣기 전 After는 `D08QueueUnblocked`, `D08DispatchSettled`를 위반했다. 반례는 `store = "none"`, `bound = "fresh"`, `adopt = "Deferred"`에서 activation 전에 `Input`이 들어와 `Answer = "legacy"` 턴이 남는 것이다. late-adopt 수리(PR #8990) 뒤에도 같은 반례가 남았다. 정산 근거에 recovery receipt가 더해져 `RowClearedHasEvidence`, `NoEarlyDispatch`는 `D08SettledHasReceipt`로, `AnswerAtMostOnce`는 `W21AnswerAtMostOnce`로 바꿨다.
 

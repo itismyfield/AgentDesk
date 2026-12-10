@@ -1426,8 +1426,14 @@ D08RetainedRecovery ==
     /\ UNCHANGED <<store, oStart, otherCustody, lp, op, restarts, recovered,
                     rejected, commitWithOther, hturn, hp>>
 
+\* An idle channel whose settled range Legacy covers is adopted at EOF (adoption.rs:525, child_run.rs:197).
+D08LateAdopt ==
+    /\ Booted /\ turn = "done" /\ rowCleared /\ adopt = "Deferred" /\ bound = "fresh"
+    /\ ~Blocked /\ Commit("EOF")
+
 D08LongNext(retired) ==
-    /\ (Input \/ D08TerminalLong(retired) \/ (retired /\ D08RetainedRecovery) \/ WatcherDispatch
+    /\ (Input \/ D08TerminalLong(retired) \/ (retired /\ (D08RetainedRecovery \/ D08LateAdopt))
+        \/ WatcherDispatch
         \/ D08FreshAdopt \/ EofHandoff \/ Reject \/ OPost \/ OtherTurnEnds \/ Restart
         \/ HeadlessInput \/ HeadlessTerminal \/ Rest)
     /\ UNCHANGED <<lateVars, agy>>
@@ -1440,7 +1446,7 @@ D08LongFair(retired) ==
 D08LongBeforeSpec == D08CohortInit /\ [][D08LongBeforeNext]_<<vars, lateVars, agy>>
                      /\ D08LongFair(FALSE)
 D08LongAfterSpec == D08CohortInit /\ [][D08LongAfterNext]_<<vars, lateVars, agy>>
-                    /\ D08LongFair(TRUE) /\ WF_vars(D08RetainedRecovery)
+                    /\ D08LongFair(TRUE) /\ WF_vars(D08RetainedRecovery) /\ WF_vars(D08LateAdopt)
 
 D08NoQueueGuardStall == (turn = "done") => (rowCleared /\ ~waitMark)
 D08QueueUnblocked == [](turn = "running" => <>(turn = "done" /\ rowCleared /\ ~waitMark))
