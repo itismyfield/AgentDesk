@@ -10,7 +10,7 @@ TIME start=2026-11-16T01:58:47+09:00 / end=2026-11-16T02:14:35+09:00 elapsed=15m
 
 | 모델 값·행동 | main 코드 근거 | 투영한 계약 |
 |---|---|---|
-| `checked/denied/queued`, `hstatus={0,200,403,422,503}` | `agents_turn_target.rs:59,65`; `agents.rs:892,894`; `agents_turn_deliver.rs:345,347`; `message_handler/headless_turn.rs:159`; `turn_host.rs:177,191,203,208` | deterministic 권한/host/runtime 거절은 custody와 효과 이전. main generic ExecutorNotWired는 **422**; runtimeUnavailable는 503. 새 public start가 열렸다는 기능 규칙은 `HerdrExternalWired`로 별도 검사 |
+| `checked/denied/queued`, `hstatus={0,200,403,422,503}` | `agents_turn_target.rs:59,65`; `agents.rs` `start_agent_turn`; `agents_turn_deliver.rs:345,347`; `message_handler/headless_turn.rs:159`; `turn_host.rs:177,191,203,208` | deterministic 권한/host/runtime 거절은 custody와 효과 이전. main generic ExecutorNotWired는 **422**; runtimeUnavailable는 503. 새 public start가 열렸다는 기능 규칙은 `HerdrExternalWired`로 별도 검사 |
 | `hactivity={idle,busy,booting}`, `hprobe={none,idle,busy}` | N01 `owned_busy.rs:18,38,46`; N02 `:150,157,173,190`; N04 `busy/herdr.rs:211,215,218,237` | Idle/Busy/Held 관측값과 준비 중 보관을 분리. booting은 기존 부팅/restore/ready port의 유계 상태이며 새 실행 권한이 아님 |
 | `hreserved` 및 `HReturnRead` | N04 `busy/herdr.rs:252,258,277,280,288` | 공개 readiness 읽기예약은 **키 0**으로 반환한 다음 기존 Idle driver에 위임. 위임 자체는 물리 입력이 아님 |
 | `hepoch={1,2}`, `hreadEpoch={0,1,2}` | N03 `claude_handoff.rs:464,475`; N04 `busy/herdr.rs:258,280,297`; N07 `owner_input.rs:690,701,707`; `restore_inflight.rs:128,140,153,204` | 실제 nonce/generation 숫자 1/2가 아니다. prior/current execution nonce·process generation을 최대 1회 교체하는 **bounded projection**, 0은 proof 없음. owner node/token/root/provider/logical/channel/source identity도 이 비교 포트에 포함 |
