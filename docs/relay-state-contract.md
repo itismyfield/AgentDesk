@@ -359,8 +359,9 @@ the set comparison.
     it on consume.
   - `pause_epoch` has exactly one production writer, and it is **not** in
     `turn_bridge`: the watchdog increments it when it opens a pause window, in
-    `attach_paused_turn_watcher_inner`
-    (`sym:router::message_handler::watchdog::attach_paused_turn_watcher_inner`).
+    `open_turn_pause_window`
+    (`sym:router::message_handler::watchdog::open_turn_pause_window`), reached
+    from both `attach_paused_turn_watcher_inner` and `attach_intake_turn_watcher`.
 - Consumer: `watcher` checks these in `poll_watcher_output_or_continue`
   (`sym:tmux_watcher::loop_poll_prologue::poll_watcher_output_or_continue`),
   which owns both the resume guard and the late guard.
