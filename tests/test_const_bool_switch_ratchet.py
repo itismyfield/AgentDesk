@@ -46,6 +46,17 @@ class ConstBoolSwitchRatchetTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("src/a.rs:2 new `const NEW: bool` switch; use a config key", out)
 
+    def test_only_candidate_files_are_lexed_and_wrapped_switch_keeps_location(self):
+        self.put("src/numeric.rs", "const LIMIT: usize = 1;\n")
+        self.put("src/predicate.rs", "fn ready() -> bool { true }\n")
+        wrapped = "\npub const WRAPPED: bool =\n    false;\n"
+        self.put("src/wrapped.rs", wrapped)
+        with patch.object(ratchet, "declarations", wraps=declarations) as scan:
+            rc, out = self.run_main([])
+        self.assertEqual(rc, 1)
+        self.assertIn("src/wrapped.rs:2 new `const WRAPPED: bool` switch", out)
+        scan.assert_called_once_with(wrapped)
+
     def test_moved_or_repeated_switch_fails(self):
         self.assertTrue(problems({("src/b.rs", "OLD"): [1]}, Counter({("src/a.rs", "OLD"): 1})))
         self.assertTrue(problems({("src/a.rs", "OLD"): [1, 2]}, Counter({("src/a.rs", "OLD"): 1})))
