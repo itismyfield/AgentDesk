@@ -1464,7 +1464,7 @@ _restart_stage_marker_identity() {
   local source="$3"
   local scope="$4"
   local label="$5"
-  local stage identity
+  local stage identity generation
 
   _restart_nonce_is_path_safe "$nonce" || return 3
   identity="$(_restart_request_artifact_path "$root" restart_pending "$nonce")" || return 3
@@ -1474,6 +1474,12 @@ _restart_stage_marker_identity() {
     printf 'source=%s\n' "$source"
     printf 'scope=%s\n' "$scope"
     printf 'label=%s\n' "$label"
+    if [[ "${AGENTDESK_REPORT_PROVIDER:-}" =~ ^[a-zA-Z0-9_-]+$ && "${AGENTDESK_REPORT_CHANNEL_ID:-}" =~ ^[0-9]+$ ]] &&
+       generation="$(cat "$root/runtime/generation" 2>/dev/null)" &&
+       [[ "$generation" =~ ^[0-9]+$ ]]; then
+      printf 'report_provider=%s\nreport_channel=%s\nreport_generation=%s\n' \
+        "$AGENTDESK_REPORT_PROVIDER" "$AGENTDESK_REPORT_CHANNEL_ID" "$generation"
+    fi
     date -u '+requested_at=%Y-%m-%dT%H:%M:%SZ'
   } >"$stage"; then
     rm -f "$stage" 2>/dev/null || true

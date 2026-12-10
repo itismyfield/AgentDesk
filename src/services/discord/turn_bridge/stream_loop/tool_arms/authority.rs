@@ -68,10 +68,7 @@ fn strict_tool_fence_save(
 
 /// Mirror of `stream_tick`'s post-save reconcile for the tool arms: after a
 /// `Saved` the durable row is authoritative, so the loop locals this module's
-/// callers still hold must be re-seeded from it. Without this the arms write a
-/// stale anchor back through `edit_bound_current_message` and a stale body back
-/// through `inflight_state.full_response`, which the next merge flush then
-/// pushes onto the durable row (epoch and body regression).
+/// callers still hold must be re-seeded from it.
 pub(super) fn reconcile_tool_arm_locals_after_guarded_save(
     inflight_state: &InflightTurnState,
     expected_current_message: &mut (u64, usize),
@@ -115,18 +112,6 @@ pub(super) fn reconcile_tool_arm_locals_after_guarded_save(
     // those four ONLY — it does not extend to the two behaviour flags, which
     // this function DOES re-seed (see the `stage_tick_state_for_guard!` note).
     //
-    // The two callers below are the ONLY two tool-arm fence sites
-    // (`tool_arms.rs:287` restart, `tool_arms.rs:352` terminal ToolResult), and
-    // at both of them the loop's copies of those four were derived from the
-    // STREAM FRAME the arm is handling, not read from a durable row:
-    // `tool_arms.rs:174-181` assigns all four on every ToolUse and runs BEFORE
-    // the restart fence in that same arm, and the ToolResult arm re-derives
-    // `prev_tool_status` + `current_tool_line` from them again at
-    // `tool_arms.rs:551-556`, AFTER its fence. Re-seeding them from `on_disk`
-    // would replace the bridge's own frame projection with the watcher's older
-    // one and, in the ToolUse arm, erase the tool line for the tool that is
-    // starting right now.
-    //
     // Everything below IS re-seeded, and for one shared reason: each is a
     // stream-loop local that `stage_tick_state_for_guard!`
     // (`stream_tick.rs:291-304`) pushes back into the row on the NEXT tick.
@@ -159,16 +144,6 @@ pub(super) enum TerminalToolResultFence {
     Stop(StreamToolArmOutcome),
 }
 
-pub(super) fn stream_tool_outcome_after_restart_authority(
-    authority: Option<VisibleMutationAuthority>,
-) -> StreamToolArmOutcome {
-    if authority == Some(VisibleMutationAuthority::AuthorityLost) {
-        StreamToolArmOutcome::AuthorityLost
-    } else {
-        StreamToolArmOutcome::Continue
-    }
-}
-
 pub(super) fn terminal_tool_result_transition_permission(
     authority: VisibleMutationAuthority,
 ) -> Result<bool, StreamToolArmOutcome> {
@@ -195,15 +170,15 @@ pub(in crate::services::discord::turn_bridge::stream_loop) fn reconcile_exact_st
     true
 }
 
-pub(super) fn fence_restart_visible_mutation(
-    mut context: StreamToolAuthorityContext<'_>,
+pub(super) fn fence_tool_visible_mutation(
+    context: &mut StreamToolAuthorityContext<'_>,
 ) -> VisibleMutationAuthority {
     let intended_authority = crate::services::discord::inflight::StreamRelayAuthority::from_state(
         context.inflight_state,
     );
     let outcome = strict_tool_fence_save(
-        &mut context,
-        "turn_bridge::stream_loop::tool_restart_visible_fence",
+        context,
+        "turn_bridge::stream_loop::terminal_tool_result_visible_fence",
     );
     if matches!(
         outcome,
@@ -273,30 +248,7 @@ pub(super) async fn fence_terminal_tool_result_transition(
     ) else {
         return TerminalToolResultFence::NoTransition;
     };
-    let intended_authority = crate::services::discord::inflight::StreamRelayAuthority::from_state(
-        context.inflight_state,
-    );
-    let outcome = strict_tool_fence_save(
-        &mut context,
-        "turn_bridge::stream_loop::terminal_tool_result_visible_fence",
-    );
-    if outcome == crate::services::discord::inflight::GuardedSaveOutcome::Saved {
-        reconcile_tool_arm_locals_after_guarded_save(
-            context.inflight_state,
-            context.expected_current_message,
-            context.current_msg_id,
-            context.full_response,
-            context.response_sent_offset,
-            context.confirmed_offset,
-            context.any_tool_used,
-            context.has_post_tool_text,
-        );
-    }
-    let authority = visible_mutation_authority_after_guarded_save(
-        outcome,
-        context.inflight_state,
-        intended_authority,
-    );
+    let authority = fence_tool_visible_mutation(&mut context);
     match terminal_tool_result_transition_permission(authority) {
         Ok(true) => TerminalToolResultFence::Prefenced(
             context

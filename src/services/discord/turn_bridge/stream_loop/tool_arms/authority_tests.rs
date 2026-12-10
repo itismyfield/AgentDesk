@@ -60,7 +60,7 @@ fn transient_terminal_tool_result_fence_requeues_the_exact_frame_at_front() {
 ///    both flags `true` on the durable row. It writes them unconditionally and
 ///    touches no relay-owner field, so the strict fence's `authority_changed`
 ///    check does not trip.
-/// 2. The real `fence_restart_visible_mutation` saves and returns `Saved`, and
+/// 2. The real `fence_tool_visible_mutation` saves and returns `Saved`, and
 ///    the merge keeps the durable `true` because the loop's `false` equals the
 ///    baseline (`apply_local_change_if_durable_unchanged` needs
 ///    `local != before`). `inflight_state` now says `true`.
@@ -131,7 +131,7 @@ async fn watcher_stamped_tool_flags_survive_the_fence_and_the_next_real_stream_t
     let mut has_post_tool_text = false;
 
     let actor_nonce = baseline.turn_nonce.clone();
-    let authority = fence_restart_visible_mutation(StreamToolAuthorityContext {
+    let authority = fence_tool_visible_mutation(&mut StreamToolAuthorityContext {
         shared_owned: &shared,
         gateway: &gateway,
         persisted_inflight_baseline: &mut baseline,
@@ -326,11 +326,7 @@ async fn restart_text_in_read_only_turn_does_not_create_handoff() {
         ReplaceBehaviour, TerminalDeliveryDriver,
     };
 
-    let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
-    Arc::get_mut(&mut driver.shared)
-        .unwrap()
-        .runtime_ports
-        .announce_restart = |_| Err("no restart was executed".into());
+    let driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
     let mut row = driver.inflight.clone();
     let identity = crate::services::discord::inflight::InflightTurnIdentity::from_state(&row);
     let mut baseline = row.clone();
@@ -372,7 +368,6 @@ async fn restart_text_in_read_only_turn_does_not_create_handoff() {
                     channel_id: channel,
                     provider: &provider,
                     adk_session_key: &None,
-                    adk_session_name: &None,
                     role_binding: &None,
                     single_message_panel_footer_mode: false,
                     footer_owner: crate::services::discord::footer_view_reconciler::CompletionFooterOwner::new(row.user_msg_id, 0),
@@ -401,8 +396,6 @@ async fn restart_text_in_read_only_turn_does_not_create_handoff() {
                     active_background_child_session_ids: &mut Vec::new(),
                     pending_long_running_open_after_state_save: &mut None,
                     pending_long_running_retarget_after_state_save: &mut None,
-                    restart_followup_pending: &mut None,
-                    last_edit_text: &mut String::new(),
                     full_response: &mut String::new(),
                     response_sent_offset: &mut 0,
                     confirmed_offset: &mut 0,

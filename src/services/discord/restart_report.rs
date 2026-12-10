@@ -29,9 +29,11 @@ const RESTART_REPORT_VERSION: u32 = 2;
 const AWAITING_REPORT_MAX_AGE: chrono::Duration = chrono::Duration::minutes(5);
 const DELIVERY_RETRY_WINDOW: chrono::Duration = chrono::Duration::minutes(30);
 const MAX_DELIVERY_BACKOFF_SECS: i64 = 60;
+mod request;
 use crate::services::provider::restart_report_env::{
     RESTART_REPORT_CHANNEL_ENV, RESTART_REPORT_PROVIDER_ENV,
 };
+pub(super) use request::record_committed_handoff;
 pub(crate) type RestartReportError = String;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettleOutcome {
@@ -98,13 +100,14 @@ fn load_report(path: &Path) -> Result<Option<RestartCompletionReport>, String> {
     if let Ok(old) = serde_json::from_str::<LegacyRestartReport>(&raw) && old.version == 1 {
         if old.status == "skipped" { fs::remove_file(path).map_err(|e| e.to_string())?; return Ok(None); }
         let state = match old.status.as_str() { "ok" => RestartReportState::Succeeded, "pending" | "sigterm" => RestartReportState::Awaiting, "rolled_back" => RestartReportState::Failed(RestartFailure::RolledBack), _ => RestartReportState::Failed(RestartFailure::Unverified) };
-        let report = RestartCompletionReport { version: RESTART_REPORT_VERSION, provider: old.provider, channel_id: old.channel_id, attempt: RestartAttempt::new(), predecessor: None, state, created_at: old.completed_at, current_msg_id: old.current_msg_id, channel_name: old.channel_name, user_msg_id: old.user_msg_id, generation: old.generation, doctor_summary: old.doctor_summary, delivery_failure_count: 0, first_delivery_failure_at: None, next_delivery_at: None, permanently_rejected_bot_hashes: Default::default() };
+        let report = RestartCompletionReport { version: RESTART_REPORT_VERSION, provider: old.provider, channel_id: old.channel_id, attempt: RestartAttempt::new(), predecessor: None, state, created_at: old.completed_at, current_msg_id: old.current_msg_id, channel_name: old.channel_name, user_msg_id: old.user_msg_id, turn_id: None, generation: old.generation, doctor_summary: old.doctor_summary, delivery_failure_count: 0, first_delivery_failure_at: None, next_delivery_at: None, permanently_rejected_bot_hashes: Default::default() };
         save_report(path, &report)?; return Ok(Some(report));
     }
     let quarantine = path.with_extension("json.invalid"); let _ = fs::remove_file(&quarantine);
     if fs::rename(path, &quarantine).is_ok() { tracing::warn!("quarantined corrupt or unsupported restart report {}", path.display()); }
     Ok(None)
 }
+#[cfg(test)]
 pub(crate) fn announce_restart(
     context: &RestartReportContext,
 ) -> Result<RestartAttempt, RestartReportError> {
@@ -113,18 +116,7 @@ pub(crate) fn announce_restart(
         context,
     )
 }
-pub(crate) fn prepare_restart_handoff(
-    context: &RestartReportContext,
-    claim: Option<&RestartAttempt>,
-) -> Result<RestartAttempt, RestartReportError> {
-    let (Some(reports), Some(runtime)) = (
-        restart_reports_root(),
-        super::runtime_store::agentdesk_root(),
-    ) else {
-        return Err("restart report unavailable".to_string());
-    };
-    prepare_restart_handoff_in_root(&reports, &runtime, context, claim)
-}
+#[cfg(test)]
 pub(super) fn prepare_restart_handoff_in_root(
     reports: &Path,
     runtime: &Path,
@@ -149,17 +141,10 @@ pub(super) fn prepare_restart_handoff_in_root(
         adopted,
         &attempt,
         adopted.map(|report| report.attempt.clone()),
+        None,
     )
 }
-pub(crate) fn clear_restart_handoff(context: &RestartReportContext, attempt: &RestartAttempt) {
-    let Some(root) = restart_reports_root() else {
-        return;
-    };
-    let _ = compare_delete(
-        &restart_attempt_report_path(&root, context, attempt),
-        attempt,
-    );
-}
+#[cfg(test)]
 pub(super) fn announce_restart_in_root(
     root: &Path,
     context: &RestartReportContext,
@@ -177,7 +162,7 @@ pub(super) fn announce_restart_in_root(
             save_report(&archived, report)?;
         }
     }
-    write_restart_report(&path, context, prior.as_ref(), &attempt, None)
+    write_restart_report(&path, context, prior.as_ref(), &attempt, None, None)
 }
 fn write_restart_report(
     path: &Path,
@@ -185,6 +170,7 @@ fn write_restart_report(
     prior: Option<&RestartCompletionReport>,
     attempt: &RestartAttempt,
     predecessor: Option<RestartAttempt>,
+    turn: Option<&super::inflight::InflightTurnState>,
 ) -> Result<RestartAttempt, RestartReportError> {
     let report = RestartCompletionReport {
         version: RESTART_REPORT_VERSION,
@@ -196,12 +182,15 @@ fn write_restart_report(
         created_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
         current_msg_id: context
             .current_msg_id
+            .or_else(|| turn.map(|row| row.current_msg_id).filter(|id| *id != 0))
             .or_else(|| prior.and_then(|report| report.current_msg_id)),
         channel_name: context
             .channel_name
             .clone()
+            .or_else(|| turn.and_then(|row| row.channel_name.clone()))
             .or_else(|| prior.and_then(|report| report.channel_name.clone())),
         user_msg_id: prior.and_then(|report| report.user_msg_id),
+        turn_id: turn.map(super::inflight::InflightTurnState::effective_finalizer_turn_id),
         generation: super::runtime_store::process_generation(),
         doctor_summary: Some(crate::cli::doctor::startup::latest_startup_doctor_health_json(true)),
         delivery_failure_count: 0,
@@ -212,12 +201,7 @@ fn write_restart_report(
     save_report(path, &report)?;
     Ok(attempt.clone())
 }
-pub(crate) fn restart_claim_for_context(context: &RestartReportContext) -> Option<RestartAttempt> {
-    restart_reports_root().and_then(|reports| {
-        super::runtime_store::agentdesk_root()
-            .and_then(|runtime| restart_claim_for_context_in_root(&reports, &runtime, context))
-    })
-}
+#[cfg(test)]
 pub(super) fn restart_claim_for_context_in_root(
     root: &Path,
     runtime_root: &Path,
@@ -236,18 +220,6 @@ pub(super) fn restart_claim_for_context_in_root(
         let _ = fs::remove_file(path);
     }
     None
-}
-pub(crate) fn settle_restart_handoff(
-    context: &RestartReportContext,
-    attempt: &RestartAttempt,
-    state: RestartReportState,
-) -> Result<SettleOutcome, RestartReportError> {
-    let root = restart_reports_root().ok_or_else(|| "restart report unavailable".to_string())?;
-    settle_restart_path(
-        &restart_attempt_report_path(&root, context, attempt),
-        attempt,
-        state,
-    )
 }
 #[cfg(test)]
 pub(super) fn settle_restart_in_root(
