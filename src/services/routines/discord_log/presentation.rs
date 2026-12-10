@@ -79,8 +79,8 @@ impl RoutineDiscordLogger {
         let target = match self
             .resolve_routine_log_target(
                 thread.0,
-                Some(&routine.id),
-                Some(&routine.name),
+                &routine.id,
+                &routine.name,
                 routine.agent_id.as_deref(),
                 thread.1,
             )

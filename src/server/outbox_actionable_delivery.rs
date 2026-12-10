@@ -219,8 +219,8 @@ pub(super) fn failure_action(
     row: &PendingMessageOutboxRow,
     status: &str,
 ) -> super::MessageOutboxFailureAction {
-    // A permission rejection never heals on its own, so retrying only delays the operator alert.
     if status.starts_with("403 ")
+        || status.starts_with("422 ")
         || row.attachment.is_err()
         || (row.attachment.as_ref().is_ok_and(Option::is_some) && status == "400 Bad Request")
         || RETIRED_SEND_SOURCES.contains(&row.source.as_str())

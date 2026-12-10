@@ -9,7 +9,7 @@ const DISCORD_CONTENT_LIMIT_ERROR: &str =
     "Invalid Form Body (content: BASE_TYPE_MAX_LENGTH Must be 2000 or fewer in length)";
 
 pub fn classify_discord_post_error(error: serenity::Error) -> DispatchMessagePostError {
-    let detail = error.to_string();
+    let detail = crate::utils::redact::redact_known_secrets(&error.to_string());
     let lowered = detail.to_ascii_lowercase();
     let kind = if detail.contains("BASE_TYPE_MAX_LENGTH")
         || lowered.contains("2000 or fewer in length")
@@ -19,6 +19,16 @@ pub fn classify_discord_post_error(error: serenity::Error) -> DispatchMessagePos
     } else {
         DispatchMessagePostErrorKind::Other
     };
+    if let serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) = &error
+        && let Ok(status) = reqwest::StatusCode::from_u16(response.status_code.as_u16())
+    {
+        return DispatchMessagePostError::http(
+            kind,
+            status,
+            i64::try_from(response.error.code).ok(),
+            detail,
+        );
+    }
     DispatchMessagePostError::new(kind, detail)
 }
 

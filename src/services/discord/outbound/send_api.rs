@@ -172,7 +172,7 @@ pub async fn handle_senddm(
     let user_id_text = request.user_id.to_string();
     let dm_delivery_id = request.delivery_id();
 
-    match deliver_manual_dm_notification(
+    let result = deliver_manual_dm_notification(
         &SerenityManualOutboundClient { http },
         shared_outbound_deduper(),
         request.user_id,
@@ -186,8 +186,8 @@ pub async fn handle_senddm(
                 semantic_event_id: &delivery_id.1,
             }),
     )
-    .await
-    {
+    .await;
+    match result {
         ManualDeliveryOutcome::Sent {
             message_id,
             delivery,
@@ -209,12 +209,8 @@ pub async fn handle_senddm(
             }
             ("200 OK", response.to_string())
         }
-        ManualDeliveryOutcome::Failed { detail } => {
-            // #3643: surface the bot identity + Discord error (e.g. 50001 Missing
-            // Access) server-side. Without this the failure was visible only to
-            // the caller, so reports could not distinguish wrong-bot routing from
-            // an announce-bot permission/shared-guild gap. `detail` carries the
-            // serenity error string including the Discord error code.
+        ManualDeliveryOutcome::Failed { ref detail }
+        | ManualDeliveryOutcome::Refused { ref detail } => {
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::warn!(
                 bot = %request.bot,
@@ -225,7 +221,7 @@ pub async fn handle_senddm(
                 request.bot
             );
             (
-                "500 Internal Server Error",
+                result.failure_status(),
                 format!(r#"{{"ok":false,"error":"DM send failed: {}"}}"#, detail),
             )
         }
