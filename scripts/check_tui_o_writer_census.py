@@ -416,6 +416,9 @@ EXPECTED_GATES: dict[str, tuple[str, ...]] = {
     "src/services/discord/recovery_paths/restart.rs": (
         "try_recover_anchor_repost:peek",
     ),
+    "src/services/discord/router/message_handler/watchdog.rs": (
+        "attach_intake_turn_watcher:peek",
+    ),
     "src/services/discord/session_relay_sink.rs": (
         "deliver_response:peek",
         "deliver_response:peek",

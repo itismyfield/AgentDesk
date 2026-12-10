@@ -90,7 +90,7 @@ async fn a_withheld_paused_attach_leaves_the_row_registry_and_retries_untouched_
     db.drop().await;
 }
 
-// #7651 D12: a Discord intake turn whose body the tui_o decision gives to O creates no legacy
+// A Discord intake turn whose body the tui_o decision gives to O creates no legacy
 // output watcher and schedules no cold retry, whether its pane is live or not; it takes over and
 // pauses a live watcher of the same session and keeps the input row. A headless turn on that
 // same O channel keeps its existing paused-watcher handoff.
