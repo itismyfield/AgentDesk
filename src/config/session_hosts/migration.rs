@@ -290,7 +290,7 @@ pub async fn select_for_boot<S: ApprovalStore, R: RowSource>(
     store: &S,
     rows: &R,
 ) -> HostsBootSelection {
-    select(candidate, store, rows, &NoHoldStore, false).await
+    select(candidate, store, rows, &ConsentHolds, false).await
 }
 
 pub async fn select<S: ApprovalStore, R: RowSource, H: HoldSource>(
