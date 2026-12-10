@@ -29,12 +29,13 @@ cd docs/statecharts/session-lifecycle
 
 The command exits 1 when any rule breaks, which is the expected result for a model that documents a known gap.
 
-CI (`.github/workflows/statecharts-tlc.yml`, PRs touching this folder and nightly, alert only) runs every `.cfg` with plain TLC through `scripts/ci/statecharts_tlc.py` and fails when the broken rules differ from that config's row in `expected.tsv`; run it locally with `TLA2TOOLS` and `JAVA` set as above.
-A change that adds a config, breaks a rule or closes a known gap updates `expected.tsv` and the report in the same PR.
-The first three TSV fields retain their meaning (config, module, expected invariant/deadlock violations).
-An optional fourth field lists expected liveness violations; use comma-separated PROPERTY names or `-`.
+CI (`.github/workflows/statecharts-tlc.yml`, alert only) runs plain TLC through `scripts/ci/statecharts_tlc.py` for affected configs on PRs and for all configs on nightly and manual runs. Run it locally with `TLA2TOOLS` and `JAVA` set as above.
+Register a model in `expected/<area>/<Model>.tsv`, mirroring the directory and name of its `.tla` file. Update that file and the model report when a change adds a config, breaks a rule or closes a known gap.
+Each config has one tab-separated row with its path relative to the statecharts root, module name, expected safety violations, and optional expected liveness violations.
+List rule names with commas. Use `-` for no violations, or omit the fourth field when no liveness property is expected to break.
+Safety rules are invariant names and `NoDeadlock` for deadlock. Liveness names come from `PROPERTY` or `PROPERTIES`.
 An unlisted violation or an expected violation that now holds fails the check.
-An empty selection prints `NO_TARGETS`, runs no TLC, and returns nonzero; it is not a checked result.
+Model inputs that change without selecting a config fail with `NO_TARGETS`. PRs with only documentation changes report `NO_TARGETS(skip)`.
 
 `PROPERTY` and `PROPERTIES` require `SPECIFICATION <name>` instead of `INIT`/`NEXT`.
 Before model checking, the same TLC jar interprets the selected Spec and must find at least one applied temporal assumption.
@@ -51,7 +52,7 @@ The 300-second config budget includes the fairness precheck, every safety rerun 
 The precheck uses a Java 11+ source-file launcher and adds one JVM per config that declares PROPERTY.
 Measure the full checker and its per-config times before and after adding liveness.
 If a config exceeds that budget or the suite approaches 30 minutes, reduce its PR bounds and move the larger cfg
-to a separate nightly-only root with its own `expected.tsv` and explicit timeout/job budget.
+to a separate nightly-only root with its own `expected/` directory and explicit timeout/job budget.
 Wire that root into the scheduled workflow before moving it; do not omit a config from the current manifest to hide a timeout.
 
 ## Index
