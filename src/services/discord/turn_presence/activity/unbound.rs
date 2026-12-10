@@ -601,6 +601,7 @@ mod tests;
 
 mod binding_metadata;
 pub mod cross_runtime_owners;
+pub mod exact_bound;
 pub(super) mod herdr_bound;
 pub(super) mod hold_leaf;
 pub mod live;
