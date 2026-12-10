@@ -225,7 +225,7 @@ fn only_settled_or_abandoned_queue_registrations_are_compacted() {
     assert_eq!(abandoned["registration"]["frame"]["header"], "");
 }
 
-/// #8471: compaction returns the emptied display text's allocation, not only its length, while
+/// Compaction returns the emptied display text's allocation, not only its length, while
 /// retained text and every reader's answer stay as before, live and after a restart.
 #[test]
 fn compacted_frame_text_releases_capacity() {
