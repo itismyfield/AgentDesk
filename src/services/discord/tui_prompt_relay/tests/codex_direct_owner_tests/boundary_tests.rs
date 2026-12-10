@@ -55,7 +55,6 @@ struct Fixture {
     automatic: bool,
     codex: CodexChannel,
     requests: Requests,
-    http: Arc<serenity::Http>,
     frames: Arc<AtomicUsize>,
     observed: tokio::sync::broadcast::Receiver<ObservedTuiPrompt>,
     hooks: tokio::sync::broadcast::Sender<HookEvent>,
@@ -137,7 +136,7 @@ impl Fixture {
                 http.clone(),
             )
             .await;
-        let rest = crate::services::discord::shared_state::test_rest::install(http.clone());
+        let rest = crate::services::discord::shared_state::test_rest::install(http);
         registry.register("codex".into(), shared.clone()).await;
         let observed = crate::services::tui_prompt_dedupe::subscribe_observed_prompts();
         // The PG entry test uses production's callback; other scenarios relay observations explicitly.
@@ -162,7 +161,6 @@ impl Fixture {
             automatic,
             codex,
             requests,
-            http,
             frames,
             observed,
             hooks,
@@ -249,10 +247,7 @@ impl Fixture {
     }
 
     async fn delivered(&self, text: &str) -> bool {
-        recovered_delivery(&self.shared, &self.http, &self.codex, || {
-            !self.sent(text).is_empty()
-        })
-        .await
+        wait_for(Duration::from_secs(15), || !self.sent(text).is_empty()).await
     }
 
     /// The answer only edits `anchor` (streaming edits included) and its last edit's JSON

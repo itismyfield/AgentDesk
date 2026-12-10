@@ -698,6 +698,7 @@ async fn capture_dormant(
     let provider = row.provider_kind()?;
     let channel = ChannelId::new(row.channel_id);
     let tmux = row.tmux_session_name.as_deref()?;
+    let retained = !unpublished_only && row.requires_pinned_terminal_recovery();
     let serial = super::super::super::tui_direct_pending_start::channel_lock(
         provider.as_str(),
         row.channel_id,
@@ -723,9 +724,10 @@ async fn capture_dormant(
             .unwrap_or_else(|error| error.into_inner())
             .contains(tmux)
         || tui_direct_watcher_can_own_output(&shared.tmux_watchers, tmux, Some(output))
-        || crate::services::cluster::relay_producer_registry::global_relay_producer_registry()
-            .get_live_producer(tmux)
-            .is_some()
+        || (!retained
+            && crate::services::cluster::relay_producer_registry::global_relay_producer_registry()
+                .get_live_producer(tmux)
+                .is_some())
     {
         return None;
     }
@@ -734,15 +736,17 @@ async fn capture_dormant(
         tmux,
         row.channel_id,
     );
-    if live_lease.as_ref().is_some_and(|lease| {
+    let foreign = live_lease.as_ref().is_some_and(|lease| {
         lease.turn_id != row.external_turn_id
             || lease.session_key != row.session_key
             || lease.relay_owner != ExternalInputRelayOwner::BridgeAdapter
-    }) {
+    });
+    if foreign && !retained {
         return None;
     }
     let mut lease = live_lease
         .clone()
+        .filter(|_| !foreign)
         .unwrap_or_else(|| ExternalInputRelayLease::unassigned(Some(row.channel_id)));
     lease.turn_id = row.external_turn_id.clone();
     lease.session_key = row.session_key.clone();
@@ -861,15 +865,19 @@ async fn capture_dormant(
     }
     let current = locked.state().clone();
     drop(locked);
-    let lease = crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
-        provider.as_str(),
-        tmux,
-        lease,
-    );
+    let lease = if foreign {
+        lease
+    } else {
+        crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
+            provider.as_str(),
+            tmux,
+            lease,
+        )
+    };
     Some(DormantSyntheticClaim {
         row: current,
         actor,
-        _lease: (!unpublished_only)
+        _lease: (!unpublished_only && !foreign)
             .then(|| TuiDirectExternalInputLeaseGuard::new(provider, tmux, channel, &lease)),
         lease,
         _serial: serial,

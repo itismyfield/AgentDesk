@@ -349,62 +349,6 @@ async fn wait_for(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
     done()
 }
 
-async fn recover_retained(
-    shared: &Arc<SharedData>,
-    http: &Arc<serenity::Http>,
-    codex: &CodexChannel,
-) -> bool {
-    let Some(row) = codex
-        .row()
-        .filter(|row| row.requires_pinned_terminal_recovery() && !row.terminal_delivery_committed)
-    else {
-        return false;
-    };
-    let Some(output) = row.output_path.clone() else {
-        return false;
-    };
-    let registry =
-        crate::services::cluster::relay_producer_registry::global_relay_producer_registry();
-    let producer = registry.get_live_producer(&codex.tmux);
-    registry.deregister(&codex.tmux);
-    let gateway = crate::services::discord::gateway::DiscordGateway::new(
-        http.clone(),
-        shared.clone(),
-        ProviderKind::Codex,
-        None,
-    );
-    let recovered =
-        crate::services::discord::recovery_engine::recover_idle_partial_response_from_ready_source(
-            http,
-            shared,
-            &row,
-            Path::new(&output),
-            &gateway,
-        )
-        .await;
-    if let Some(producer) = producer {
-        registry.register(codex.tmux.clone(), producer);
-    }
-    recovered
-}
-
-async fn recovered_delivery(
-    shared: &Arc<SharedData>,
-    http: &Arc<serenity::Http>,
-    codex: &CodexChannel,
-    mut sent: impl FnMut() -> bool,
-) -> bool {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    while tokio::time::Instant::now() < deadline {
-        if sent() {
-            return true;
-        }
-        recover_retained(shared, http, codex).await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    sent()
-}
-
 fn receipt_anchors(channel: ChannelId) -> Vec<u64> {
     crate::services::discord::outbound::delivery_record::read_record(
         &ProviderKind::Codex,
@@ -602,7 +546,7 @@ async fn codex_direct_answer_scenario(root: &Path, split_tick: bool) {
         relays.push(relay);
     }
     let (requests, http, _server) = recording_discord(hook_first.channel.get()).await;
-    let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
+    let _rest = crate::services::discord::shared_state::test_rest::install(http);
     super::super::CODEX_IDLE_ROLLOUT_RELAY_STARTED.store(false, Ordering::Release);
     super::super::spawn_codex_idle_rollout_relay(shared.clone());
 
@@ -629,7 +573,7 @@ async fn codex_direct_answer_scenario(root: &Path, split_tick: bool) {
     assert!(hook_first.claim(&shared, 5_704_101, &lease).await.claimed);
     append_answer(&requests, &hook_first, split_tick).await;
     assert!(
-        recovered_delivery(&shared, &http, &hook_first, || !deliveries(
+        wait_for(Duration::from_secs(15), || !deliveries(
             &requests,
             hook_first.channel
         )
@@ -656,7 +600,7 @@ async fn codex_direct_answer_scenario(root: &Path, split_tick: bool) {
     assert!(claim.turn_start_offset < prompt_end);
     append(&claim_first.rollout, &answer_lines());
     assert!(
-        recovered_delivery(&shared, &http, &claim_first, || !deliveries(
+        wait_for(Duration::from_secs(15), || !deliveries(
             &requests,
             claim_first.channel
         )
@@ -701,7 +645,7 @@ async fn codex_direct_answer_scenario(root: &Path, split_tick: bool) {
     );
     resume.notify_one();
     assert!(
-        recovered_delivery(&shared, &http, &parked, || !deliveries(
+        wait_for(Duration::from_secs(15), || !deliveries(
             &requests,
             parked.channel
         )
@@ -762,7 +706,7 @@ async fn codex_direct_answer_scenario(root: &Path, split_tick: bool) {
     assert_eq!(tail_starts(repeat.channel), 0);
     append(&repeat.rollout, &(user_line() + &answer_lines()));
     assert!(
-        recovered_delivery(&shared, &http, &repeat, || !deliveries(
+        wait_for(Duration::from_secs(15), || !deliveries(
             &requests,
             repeat.channel
         )
