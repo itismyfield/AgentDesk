@@ -1,6 +1,6 @@
 use super::upsert_backlog_card_from_issue_pg;
-use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::kanban::{IssueCardUpsert, upsert_card_from_issue_pg};
+use crate::db::test_postgres_db::TestPostgresDb;
 use serde_json::{Value, json};
 
 fn issue_view(number: i64, labels: &[&str]) -> crate::github::IssueView {

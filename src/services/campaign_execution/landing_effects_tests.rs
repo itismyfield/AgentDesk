@@ -3,11 +3,11 @@
 use std::sync::Mutex;
 
 use super::*;
-use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::server_campaigns::{
     CommandOutcome, ReceiptResponse,
     command_transaction::{self, Preparation, StoreRequest},
 };
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::campaign::candidate_seal::CandidateSeal;
 use crate::services::campaign_execution::{
     adk_resources::AdkResources,

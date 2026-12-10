@@ -1,8 +1,8 @@
 //! How a journaled non-owner start ends, and its settlement at the queue's turn boundary.
 use super::*;
-use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::decisions::EventKind;
 use crate::db::decisions::test_support::{insert_event, row};
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::turns::TerminalOutcome;
 
 const CHANNEL: u64 = 8_211_501;

@@ -2,10 +2,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use sqlx::PgPool;
 
-use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::server_campaigns::{
     self as store, CommandOutcome, ReceiptResponse, StoreError, StoreResult,
 };
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::campaign::model::{Command, CommandEnvelope};
 use crate::services::campaign_execution::control::test_support as domain;
 

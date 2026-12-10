@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::{test_postgres_db::TestPostgresDb, intake_outbox as outbox};
+use crate::db::{intake_outbox as outbox, test_postgres_db::TestPostgresDb};
 use crate::services::cluster::intake_router_hook::owner_record::{custody, input_start};
 use custody::SwitchReadiness::{Unavailable, Wait};
 use serde_json::json;

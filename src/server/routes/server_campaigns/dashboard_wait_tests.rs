@@ -166,8 +166,8 @@ mod human_waits {
     use tower::ServiceExt;
 
     use crate::{
-        db::server_campaigns as store,
         db::dispatch_test_db::DispatchPostgresTestDb,
+        db::server_campaigns as store,
         domain::campaign::{
             decision_item::{ApprovalBinding, ForumApproval},
             model::{CampaignControl, Command, CommandEnvelope},

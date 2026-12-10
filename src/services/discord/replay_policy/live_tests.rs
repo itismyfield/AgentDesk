@@ -1,8 +1,8 @@
 use super::live::{LiveAttempt, Seen};
-use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::replay_disposition::write::{
     self, BeginFrom, CanonicalInput, EffectProjection, ExactAttempt,
 };
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::provider::CancelToken;
 use sqlx::PgPool;
 use std::sync::Arc;

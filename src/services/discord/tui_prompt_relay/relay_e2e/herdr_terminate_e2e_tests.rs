@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use super::{CHANNEL_ID, RelayE2eHarness, wait_until};
-use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
 };
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
 use crate::services::herdr_launch::clear_epoch::test_support::{Point, watch};
 use crate::services::provider::ProviderKind;

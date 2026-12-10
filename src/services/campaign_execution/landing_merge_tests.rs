@@ -108,11 +108,11 @@ async fn m7_fixed_worker_waits_for_approval_and_observes_main_after_stop_pg() {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::db::server_campaigns::{
         CommandOutcome, ReceiptResponse,
         command_transaction::{self, Preparation, StoreRequest},
     };
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::domain::campaign::{
         candidate_seal::CandidateSeal,
         decision_item::ForumApproval,

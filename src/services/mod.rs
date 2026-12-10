@@ -52,7 +52,6 @@ pub use adk_runtime::services::message_outbox;
 pub use adk_runtime::services::monitoring_store;
 pub(crate) use adk_runtime::services::tui_input;
 
-
 pub mod observability {
     // Named instead of a glob so the layer audit can follow each path to its owner.
     #[allow(unused_imports)]

@@ -8,11 +8,11 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use super::super::{GhIssue, GhPullRequestReference, sync_github_issues_for_repo_pg_with_adapter};
-use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::campaigns::{
     self, Campaign, CampaignError, CampaignInput, DriftReason, Node, NodeStatus,
     issue_sync::AUTO_COMPLETED_STAGE,
 };
+use crate::db::test_postgres_db::TestPostgresDb;
 
 const REPO: &str = "Owner/Repo";
 

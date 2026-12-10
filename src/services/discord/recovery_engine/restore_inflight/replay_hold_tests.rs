@@ -25,10 +25,7 @@ use crate::services::session_host::{HostLiveness, HostPresence, HostSessionRef};
 use crate::services::tui_o::cutover::test_override::force_channels;
 use poise::serenity_prelude::ChannelId;
 
-async fn fixture() -> (
-    crate::db::test_postgres_db::TestPostgresDb,
-    sqlx::PgPool,
-) {
+async fn fixture() -> (crate::db::test_postgres_db::TestPostgresDb, sqlx::PgPool) {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let version: String = sqlx::query_scalar("SELECT version()")

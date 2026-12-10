@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::pg_wire_proxy::PgWireProxy;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::engine::ops::register_globals_with_supervisor_and_pg;
 
 /// config scalar, config blob fallback, kv live, kv expiring later, kv missing.

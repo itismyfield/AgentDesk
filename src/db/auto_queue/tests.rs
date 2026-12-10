@@ -1359,11 +1359,11 @@ mod dispatch_terminal_sync_pg_tests {
 #[cfg(test)]
 mod card_soft_delete_pg_tests {
     use super::{GenerateCardFilter, list_backlog_cards_pg, list_generate_candidates_pg};
-    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::db::kanban_cards::{
         CardDeleteOutcome, IssueCardUpsert, ListCardsFilter, card_status_pg, list_cards_pg,
         load_card_json_pg, upsert_card_from_issue_pg,
     };
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::kanban_cards::entry_transactions::soft_delete_card_pg;
     use sqlx::PgPool;
 

@@ -61,8 +61,8 @@ async fn m5_webgpt_pro_reuses_its_receipt_and_stores_scope_evidence_pg() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::db::server_campaigns::command_transaction::{self, Preparation};
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::domain::campaign::pipeline_rules::MinimalPipelineScope;
     use crate::domain::campaign::profile::Observation;
     use crate::services::campaign_execution::{

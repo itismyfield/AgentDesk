@@ -303,8 +303,7 @@ async fn start_agent_turn<R: HeadlessTurnPort>(
         .map_err(|error| anyhow!("load agent bindings for {agent_id}: {error}"))?
         .ok_or_else(|| anyhow!("agent {agent_id} not found"))?;
     let resolve_channel = |value: &str| {
-        crate::config::resolve_channel_alias(value)
-            .or_else(|| value.parse::<u64>().ok())
+        crate::config::resolve_channel_alias(value).or_else(|| value.parse::<u64>().ok())
     };
     let provider = message
         .target_channel_id

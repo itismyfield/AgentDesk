@@ -7,14 +7,9 @@ fn now_us() -> DateTime<Utc> {
     Utc::now().trunc_subsecs(6)
 }
 
-async fn database(
-    prefix: &str,
-) -> (
-    crate::db::dispatch_test_db::DispatchPostgresTestDb,
-    PgPool,
-) {
-    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(prefix, "turn receipts")
-        .await;
+async fn database(prefix: &str) -> (crate::db::dispatch_test_db::DispatchPostgresTestDb, PgPool) {
+    let db =
+        crate::db::dispatch_test_db::DispatchPostgresTestDb::create(prefix, "turn receipts").await;
     let pool = db.connect_and_migrate().await;
     (db, pool)
 }

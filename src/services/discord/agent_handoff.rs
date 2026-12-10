@@ -355,10 +355,9 @@ fn resolve_agent_handoff_turn_target(
         }
     };
 
-    let Some(channel_id_num) =
-        crate::config::resolve_channel_alias(&channel_id)
-            .or_else(|| channel_id.parse::<u64>().ok())
-            .filter(|id| *id > 0)
+    let Some(channel_id_num) = crate::config::resolve_channel_alias(&channel_id)
+        .or_else(|| channel_id.parse::<u64>().ok())
+        .filter(|id| *id > 0)
     else {
         return Err(AgentHandoffError::internal(format!(
             "agent {to_agent_id} {} channel is invalid: {channel_id}",

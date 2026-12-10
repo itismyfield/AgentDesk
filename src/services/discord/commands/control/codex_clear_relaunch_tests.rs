@@ -2,11 +2,11 @@
 #![cfg(unix)]
 
 use super::*;
-use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind, upsert_hook_session_with_identity_pg,
 };
 use crate::db::dispatched_sessions::HookSessionUpsert;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::claude_tui::hook_server::adoption_retry::DurableKind;
 use crate::services::claude_tui::hook_server::observation_ingress::{
     IngressOutcome, observe_binding_hook,

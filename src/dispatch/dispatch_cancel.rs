@@ -637,8 +637,7 @@ mod pg_observability_tests {
         let pool = pg_db.connect_and_migrate().await;
 
         let dispatch_id = "dispatch-cancel-obs-3039";
-        crate::db::dispatch_test_db::seed_pg_dispatch(&pool, dispatch_id, "Cancel obs test")
-            .await;
+        crate::db::dispatch_test_db::seed_pg_dispatch(&pool, dispatch_id, "Cancel obs test").await;
 
         let changed = cancel_dispatch_and_reset_auto_queue_on_pg(
             &pool,

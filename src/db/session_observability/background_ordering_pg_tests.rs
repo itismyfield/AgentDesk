@@ -1,10 +1,10 @@
-use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::dispatched_session_canonical_identity::upsert_hook_session_with_identity_pg;
 use crate::db::dispatched_sessions::HookSessionUpsert;
 use crate::db::session_observability::{
     BackgroundChildSpawn, close_background_child_pg, insert_background_child_pg,
 };
 use crate::db::session_status::{AWAITING_BG, IDLE, normalize_session_status};
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::tmux_turn_liveness::idle_cleanup_session_is_unoccupied;
 use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::time::Duration;

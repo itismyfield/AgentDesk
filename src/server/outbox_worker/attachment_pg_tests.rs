@@ -11,10 +11,7 @@ type LegacyTextRow = (
     Option<Vec<u8>>,
 );
 
-async fn image_pool() -> (
-    crate::db::dispatch_test_db::DispatchPostgresTestDb,
-    PgPool,
-) {
+async fn image_pool() -> (crate::db::dispatch_test_db::DispatchPostgresTestDb, PgPool) {
     let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "agentdesk_outbox_image",
         "outbox image transport",

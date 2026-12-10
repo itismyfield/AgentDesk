@@ -324,10 +324,10 @@ async fn load_memento_feedback_counts(state: &AppState) -> Option<(i64, i64)> {
 #[cfg(test)]
 pub(super) mod memento_feedback_stats_pg_tests {
     use super::{AppState, load_memento_feedback_counts};
+    use crate::db::dispatch_test_db::DispatchPostgresTestDb;
     use crate::db::session_transcripts::{
         MementoFeedbackTurnStat, record_memento_feedback_turn_stats,
     };
-    use crate::db::dispatch_test_db::DispatchPostgresTestDb;
     use crate::logging::test_capture::pin_callsite_interest;
     use serde_json::json;
     use std::{

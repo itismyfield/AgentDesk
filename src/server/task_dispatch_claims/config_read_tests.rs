@@ -1,8 +1,8 @@
 //! Public claims use the last validated snapshot and keep rejected edits out of scheduling.
 
 use super::{claim_after_reading, claim_task_dispatches};
-use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::pg_wire_proxy::PgWireProxy;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::server::task_dispatch_claims::TaskDispatchClaimRequest;
 use crate::server::task_dispatch_claims::task_dispatch_claims_pg_tests as fixture;
 use std::time::Duration;

@@ -1,6 +1,6 @@
 use super::*;
-use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::intake_outbox::{InsertPendingPayload, insert_pending};
+use crate::db::test_postgres_db::TestPostgresDb;
 
 fn payload(node: &str, channel: &str) -> InsertPendingPayload {
     InsertPendingPayload {
