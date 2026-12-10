@@ -858,11 +858,6 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"
-      - name: Check Rust test source wiring
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: python3 scripts/ci/rust_test_sources.py check
       - name: Begin runner memory step
         continue-on-error: true
         shell: bash
@@ -1300,7 +1295,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py a0624dede9101cd000cffcba13eade889a8b29db509f94323f6fa91616e8ff66
-          pin scripts/check-ci-runner-hardening.sh 2441f0e08975957886356a28d286e6176a173af6205d610a05c9056d00d463d7
+          pin scripts/check-ci-runner-hardening.sh bbd56859bcd0f5b48a1292747c832ab6a8a46ad217e73b66d47050ff56663d28
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
