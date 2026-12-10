@@ -2,6 +2,21 @@ use super::*;
 use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::discord::inflight::load_inflight_state_read_only;
 
+pub(crate) fn requesting_turn_nonce(context: &RestartReportContext) -> Option<String> {
+    load_inflight_state_read_only(&context.provider, context.channel_id)
+        .filter(|row| {
+            context
+                .current_msg_id
+                .is_none_or(|id| row.current_msg_id == id)
+        })
+        .and_then(|row| row.turn_nonce)
+        .filter(|nonce| {
+            nonce
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
 pub(in crate::services::discord) fn record_committed_handoff(
     request: &str,
     nonce: &str,

@@ -97,21 +97,7 @@ fn create_quick_restart_marker_inner(
     if let Some(context) = report {
         use std::fmt::Write as _;
         let generation = crate::services::discord::runtime_store::process_generation();
-        let turn = crate::services::discord::inflight::load_inflight_state_read_only(
-            &context.provider,
-            context.channel_id,
-        )
-        .filter(|row| {
-            context
-                .current_msg_id
-                .is_none_or(|id| row.current_msg_id == id)
-        })
-        .and_then(|row| row.turn_nonce)
-        .filter(|nonce| {
-            nonce
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        });
+        let turn = crate::services::discord::restart_report::requesting_turn_nonce(context);
         let _ = write!(
             body,
             "report_provider={}\nreport_channel={}\nreport_generation={generation}\nreport_message={}\nreport_turn={}\n",

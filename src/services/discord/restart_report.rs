@@ -34,6 +34,7 @@ use crate::services::provider::restart_report_env::{
     RESTART_REPORT_CHANNEL_ENV, RESTART_REPORT_PROVIDER_ENV,
 };
 pub(super) use request::record_committed_handoff;
+pub(crate) use request::requesting_turn_nonce;
 pub(crate) type RestartReportError = String;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettleOutcome {
