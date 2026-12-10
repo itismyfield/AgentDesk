@@ -2,6 +2,7 @@ use crate::services::auto_queue::transactions;
 use chrono::{Duration as ChronoDuration, NaiveDate, Utc};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 mod campaign_nodes;
 

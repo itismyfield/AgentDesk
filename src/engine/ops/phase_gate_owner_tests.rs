@@ -1,6 +1,5 @@
-use crate::db::auto_queue::{
-    self, PhaseGateReconciliation, PhaseGateStateWrite, test_support::TestPostgresDb,
-};
+use crate::db::auto_queue::{self, PhaseGateReconciliation, PhaseGateStateWrite};
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::engine::loader::{LoadedPolicy, load_single_policy};
 use rquickjs::{Context, Runtime};
 use serde_json::{Value, json};
