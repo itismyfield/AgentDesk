@@ -1,0 +1,4 @@
+SPECIFICATION Spec
+CONSTANTS Mode = "before" Verified = TRUE
+INVARIANTS TypeOK OriginalPreserved NoDuplicateAdmission NoUnverifiedReady NoLegacyWatcher
+PROPERTIES ConfirmedProgress

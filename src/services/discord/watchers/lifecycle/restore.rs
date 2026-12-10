@@ -10,15 +10,11 @@ mod restore_core;
 
 #[path = "restore_retry.rs"]
 pub mod retry;
-use retry::{DeadSessionCleanup, RestoreScope};
+use retry::DeadSessionCleanup;
 
 /// On startup, scan for surviving tmux sessions (AgentDesk-*) and restore watchers.
 /// This handles the case where AgentDesk was restarted but tmux sessions are still alive.
-async fn restore_selected_tmux_watchers(
-    http: &Arc<serenity::Http>,
-    shared: &Arc<SharedData>,
-    scope: &RestoreScope,
-) {
+async fn restore_selected_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<SharedData>) {
     let settings_snapshot = { shared.settings.read().await.clone() };
     let provider = settings_snapshot.provider.clone();
 
@@ -36,7 +32,6 @@ async fn restore_selected_tmux_watchers(
     let agent_sessions: Vec<&str> = output
         .iter()
         .map(|l| l.trim())
-        .filter(|name| scope.includes(shared, name))
         .filter(|l| {
             parse_provider_and_channel_from_tmux_name(l)
                 .map(|(session_provider, _)| session_provider == provider)
@@ -452,13 +447,9 @@ async fn restore_selected_tmux_watchers(
             );
         }
 
-        let Ok(dead) = scope
-            .probe(channel_id.get(), &channel_name, session_name)
-            .await
-        else {
-            continue;
-        };
-        if let Some(dc) = dead {
+        if let Some(dc) =
+            DeadSessionCleanup::probe(channel_id.get(), &channel_name, session_name).await
+        {
             let ts = chrono::Local::now().format("%H:%M:%S");
             let observed = dc.observed;
             if let Some(diag) = build_tmux_death_diagnostic(session_name, Some(&output_path)) {

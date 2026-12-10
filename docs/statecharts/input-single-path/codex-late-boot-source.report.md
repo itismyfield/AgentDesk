@@ -1,0 +1,38 @@
+# Codex 늦은 소스 발견 — 레거시 watcher 재부착 제거 (#7651 D11)
+
+모델: `CodexLateBootSource.tla` (설정 `CodexLateBootSource*.cfg.example`, CI 미등록 예시 설정).
+범위: 첫 부팅 스캔 뒤 native Codex transcript를 발견했을 때의 두 번째 legacy watcher 등록만.
+범위 밖: 첫 부팅 공용 세션 등록·정리, `recovery_flush.rs`, D15 수동 복구, D22 자동 복구, agy.
+
+## 바뀐 전이와 코드 좌표
+
+| 전이 | 전(before) | 후(after) |
+|---|---|---|
+| BootScan | `watchers/lifecycle/restore_retry.rs` `restore_tmux_watchers` → retry 등록 + `restore.rs` `RestoreScope::Startup` | `restore_retry.rs:7` → `restore.rs:17` (scope·retry 등록 없음) |
+| Discover | `tui_prompt_relay/source_tick.rs` `codex_source_phase` rehydrate | 같음: `source_tick.rs:184,190(row_end_pass),200` |
+| LegacyAttach | `source_tick.rs` → `restore_retry::after_rehydration` → `restore.rs` `RestoreScope::Rehydrated` watcher 제출 | **삭제** |
+| ExactAdmit | (watcher 채널 바인딩이 Bound를 줌) | `turn_presence/activity.rs:497` → `activity/unbound/exact_bound.rs:11,26` — 검증된 Codex 소유권 증명이 런타임 바인딩의 정확한 source를 가리킬 때만 Bound |
+| Wake | (watcher가 깨움) | `source_tick.rs:151,205` `wake_exact_codex_owners` → `queue_io/backstop.rs:218` → `:812` 기존 입력 소유자 `owner_wake` (소스당 1회) |
+| Tick(반복) | retry 1회 예산 | `WOKEN` 집합과 watcher 확인으로 무동작 |
+
+## 진입점 전수표
+
+| 진입점 | 좌표 | D11 뒤 동작 |
+|---|---|---|
+| 첫 부팅 | `runtime_bootstrap/recovery_flush.rs:70` → `restore_retry.rs:7` | 기존 boot restore 그대로(범위 밖 정리 포함). 늦은 재시도 등록 없음 |
+| 늦은 발견 | `source_tick.rs:184` 완료 뒤 `:205` | 바인딩 유지, watcher 제출 0, 정확한 source면 소유자 wake 1회 |
+| 반복 tick | `source_tick.rs:184` | 같은 (채널, tmux, source) 재wake 없음, watcher 제출 0 |
+| 큐 kick | `queue_io/backstop.rs:218` | 소유자 있으면 `:812` owner wake, 없으면 지연 kick 후 `activity` 판독(정확한 source만 Idle) |
+
+## TLC 결과 (tla2tools 1.7.4, `-deadlock`)
+
+| 설정 | 기대 | 결과 |
+|---|---|---|
+| `CodexLateBootSourceBefore.cfg.example` (수정 전) | RED | `NoLegacyWatcher` 위반 (4 states) |
+| `CodexLateBootSourceAfter.cfg.example` (수정 후, 검증 source) | GREEN | No error (13 generated / 7 distinct) — 원본 보존·중복 0·`ConfirmedProgress` 성립 |
+| `CodexLateBootSourceAfterUnverified.cfg.example` | GREEN | No error — 미검증 source는 Ready 없음, 입력은 보존된 채 보류 |
+| `CodexLateBootSourceNoWake.cfg.example` (mutant: wake 미연결) | RED | `ConfirmedProgress` 위반 (영구 정지) |
+| `CodexLateBootSourceWakeUnverified.cfg.example` (mutant: 미검증 source admit) | RED | `NoUnverifiedReady` 위반 |
+
+불변식: `OriginalPreserved`(queue+admitted=1), `NoDuplicateAdmission`(≤1), `NoUnverifiedReady`, `NoLegacyWatcher`; 활성: `ConfirmedProgress`(검증 source ⇒ 원래 입력이 결국 1회 처리).
+코드 시험: `services::discord::tui_prompt_relay::source_tick::restore_after_rehydration_tests::delayed_codex_rehydration_restores_one_idle_watcher_pg` (ID 유지).
