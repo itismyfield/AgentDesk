@@ -16,8 +16,8 @@
 
 기기 전용 설정은 `~/.adk/e2e-continuous/config.json`(0600, 디렉터리 0700)이고 상태는 그 옆 `state/`다.
 이 파일이 없으면 배포 스크립트의 호출은 아무 일도 하지 않는다. 끄기는 이 파일의 `enabled=false` 한 곳이다.
-끄면 다음 tick(또는 다음 배포)이 `status.json`을 꺼짐으로 바꿔 소비자가 `DISABLED`·`enabled=0`·`pending_alerts=0`을 본다.
-outbox 원장과 tick job은 그대로 둔다. 끌 때 돌던 실행이 끝나며 켜짐으로 다시 쓰면 그다음 tick이 바로잡는다.
+끄면 다음 tick(또는 다음 배포)이 `status.json`을 꺼짐으로 바꿔 소비자가 `DISABLED`·`enabled=0`을 본다.
+tick job은 그대로 둔다. 끌 때 돌던 실행이 끝나며 켜짐으로 다시 쓰면 그다음 tick이 바로잡는다.
 한 번도 켠 적이 없어 status가 없는 기기에는 아무것도 쓰지 않는다.
 채널 ID·bot ID·경로만 담고 비밀값은 담지 않는다.
 
@@ -101,5 +101,5 @@ manifest의 `codex/herdr` 공백은 회전 묶음을 계속 막고, `E-51/herdr`
 
 ## 실패 처분
 
-알리기만 한다. 배포를 멈추거나 되돌리지 않는다. 비PASS 결과는 outbox에 남고 `E2E_MONITOR pending_alerts`로 보인다.
+알리기만 한다. 배포를 멈추거나 되돌리지 않는다. 비PASS 결과는 `summary.json`에 남고 `E2E_CHECK`로 보인다.
 operator에게 직접 보내는 전송은 아직 없다.

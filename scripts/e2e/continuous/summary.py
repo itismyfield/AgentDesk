@@ -236,7 +236,7 @@ def consume(value, status, *, head, now):
     check.update(suite=source.get("suite", "none"), head=source.get("head", head), age_s=None, stale=0)
     state = status if isinstance(status, dict) else {}
     monitor = {"enabled": int(state.get("enabled") is True), "heartbeat_age_s": None,
-               "last_run": state.get("last_completed_run") or "none", "pending_alerts": state.get("outbox_pending", 0),
+               "last_run": state.get("last_completed_run") or "none",
                "next_due": state.get("next_due") if state.get("next_due") is not None else "none"}
 
     heartbeat = _stamp(state.get("heartbeat_at"))
@@ -301,4 +301,4 @@ def format_lines(view):
             + f" live={check['live']}/{check['expected']} assertions={check['assertions']}/{check['assertions_expected']}"
             + " " + " ".join(f"{key}={_token(check[key])}" for key in ("age_s", "stale", "reason")),
             "E2E_MONITOR " + " ".join(f"{key}={_token(monitor[key])}" for key in
-                                     ("enabled", "heartbeat_age_s", "last_run", "pending_alerts", "next_due"))) + extra
+                                     ("enabled", "heartbeat_age_s", "last_run", "next_due"))) + extra

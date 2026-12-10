@@ -1,9 +1,9 @@
-"""Supervisor publication: durable run -> summary/outbox -> status; consumers only read."""
+"""Supervisor publication: durable run -> summary -> status; consumers only read."""
 from contextlib import contextmanager
 import threading
 import time
 
-from . import budget, outbox, plan, summary
+from . import budget, plan, summary
 from .store import read_json, write_json
 
 
@@ -18,7 +18,6 @@ def status(state, config, now, running=None):
             "rotation_interval_s": interval if interval is not None else config.get("core_interval_s"),
             "max_run_s": config.get("max_run_s", 600), "tick_grace_s": config.get("tick_grace_s", 60),
             "running": running, "last_completed_run": last.get("run_id"),
-            "outbox_pending": outbox.pending(state) if config.get("enabled") is True else 0,
             "next_due": due + interval if due is not None and interval is not None else None,
             **({"agy": agy(state, config, now)} if config.get("enabled") is True and plan.agy_cell(config) else {})}
 
@@ -65,8 +64,6 @@ def keepalive(state, config, run_id):
 def finish(state, record, config):
     value = summary.build(record, config)
     now = record.get("completed_at", time.time())
-    outbox.enqueue(state, value, now)
-    value["notification_pending"] = outbox.pending(state)
     write_json(state / "summaries" / f"{record['run_id']}.json", value)
     previous = read_json(state / "summary.json", {})
     if not previous or previous.get("completed_at", 0) <= value.get("completed_at", 0):

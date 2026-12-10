@@ -480,7 +480,7 @@ def _run_checked(driver, scenario, args, client, run_id, result):
             state = "not_applicable" if TMUX_STEPS.intersection(step) else "planned"
             print(f"[dry-run] {state}: {json.dumps(step, ensure_ascii=False)}")
         if scenario["id"] == "E-12":
-            print("[dry-run] planned: force cancel via turn API (expected-fail #5340 P11)")
+            print("[dry-run] planned: force cancel via turn API")
         if profile:
             print(f"[dry-run] expected-fail (execute, do not skip): {profile['issue']}")
         for item in result["not_applicable"]:
@@ -613,7 +613,7 @@ def _run_checked(driver, scenario, args, client, run_id, result):
                 is_clear = prompt.strip().split(maxsplit=1)[0:1] == ["!clear"]
                 if is_clear:
                     first_response, prompt_count = False, -1
-                elif profile and profile["issue"] in ("#5340 P10-2", herdr_stop.GAP) and prompt_count and first_response:
+                elif profile and profile["issue"] == herdr_stop.GAP and prompt_count and first_response:
                     marker = step.get("hold_marker") if step.get("request_key") == "QA" else step.get("body_marker")
                     open_gap(step_index, marker.replace("{run_id}", run_id) if marker else None)
                 window.mark_prompt_sent()
