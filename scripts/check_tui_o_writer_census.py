@@ -223,6 +223,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "tmux_watcher/provider_output_guard.rs": {"edit_channel_message*": 1},
     "tmux_watcher/streaming_status_tick.rs": {"edit_channel_message*": 3, "send_channel_message*": 2},
     "tmux_watcher/streaming_status_tick/existing_panel_update.rs": {"edit_channel_message*": 1},
+    # W01g still sends for headless, agy and unconfirmed runtime identities.
     "tmux_watcher/task_response_authority.rs": {"send_task_response_chunks_with_card_repair": 1},
     "tmux_watcher/terminal_abort_exits.rs": {"edit_channel_message*": 1, "send_channel_message*": 1},
     "tmux_watcher/terminal_direct_fallback.rs": {"send_long_message*": 1},
@@ -341,6 +342,7 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "tmux_watcher/provider_output_guard.rs": ("W02b", "COV:W02"),
     "tmux_watcher/streaming_status_tick.rs": ("W02", "CUT_D"),
     "tmux_watcher/streaming_status_tick/existing_panel_update.rs": ("1-A-panel", "KEEP_NONBODY"),
+    # The typed Claude/Codex TUI arm can promote cards and settle receipts only.
     "tmux_watcher/task_response_authority.rs": ("W01g", "CUT_D"),
     "tmux_watcher/terminal_abort_exits.rs": ("1-A-notice", "KEEP_NONBODY"),
     "tmux_watcher/terminal_direct_fallback.rs": ("W01a-c", "COV:W01"),
@@ -447,7 +449,7 @@ EXPECTED_GATES: dict[str, tuple[str, ...]] = {
         "update_streaming_status_tick:claim",
     ),
     "src/services/discord/tmux_watcher/task_response_authority.rs": (
-        "apply_watcher_task_response:claim",
+        "apply_watcher_task_response:claim",  # Remaining fallback, including unknown runtime.
     ),
     "src/services/discord/tmux_watcher/terminal_direct_fallback.rs": (
         "apply_watcher_direct_fallback_send:claim",
