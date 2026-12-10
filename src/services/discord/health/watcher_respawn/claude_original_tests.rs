@@ -355,3 +355,45 @@ async fn a_respawn_admitted_first_holds_the_original_start_until_it_ends() {
         }
     }
 }
+
+/// #7651 D6: a failed watchdog reattach leaves the unsettled original's relay owner and
+/// execution identity as it found them, so no ownerless legacy post can consume its queue.
+#[tokio::test]
+async fn a_failed_reattach_keeps_the_unsettled_original_relay_owner() {
+    use discord::inflight::{RelayOwnerKind, TurnSource};
+    let _absence = lock_watcher_absence_for_test().await;
+    let fx = Fixture::new(5_707_010).await;
+    let mut row = fx.row(5_707_110);
+    row.current_msg_id = 0;
+    row.turn_source = TurnSource::ExternalInput;
+    row.injected_prompt_message_id = Some(5_707_111);
+    row.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
+    row.ensure_finalizer_turn_id();
+    discord::inflight::save_inflight_state_create_new(&row).unwrap();
+    let pin = discord::inflight::InflightEpisodePin::from_state(&row);
+    let t0 = chrono::Utc::now().timestamp();
+    fx.arm_idle_absence(t0);
+
+    let tick = TickMailboxes::enumerate(&PROVIDER, vec![fx.shared.clone()]).await;
+    assert_eq!(
+        retry_pending_watcher_respawns(&fx.registry, &PROVIDER, &tick, t0).await,
+        1
+    );
+    assert_eq!(
+        fx.failed_attempts(),
+        Some(1),
+        "the reattach reported failure"
+    );
+    let kept = discord::inflight::load_inflight_state(&PROVIDER, fx.channel.get())
+        .expect("the original row stays");
+    assert_eq!(
+        kept.effective_relay_owner_kind(),
+        RelayOwnerKind::SessionBoundRelay,
+        "the reattach attempt must not hand the original to ownerless recovery"
+    );
+    assert!(pin.matches_state(&kept), "same execution identity");
+    assert_eq!(
+        (kept.user_msg_id, kept.turn_nonce.as_deref()),
+        (5_707_110, Some("nonce-5707110"))
+    );
+}
