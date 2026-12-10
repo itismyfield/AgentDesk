@@ -163,3 +163,63 @@ fn refusing_another_input_keeps_the_unsubmitted_effort_original() {
         assert_eq!(snapshot["refused_inputs"].as_array().unwrap().len(), 1);
     }
 }
+
+fn delivered_after_unkeyed_hold(channel: u64) -> Owner {
+    use crate::services::claude_tui::owner_input;
+    let _hold = owner_input::force_pre_key_hold_for_test(channel);
+    let mut owner = owner(channel);
+    admit(&mut owner, 1, "held then delivered");
+    let held = owner.reserve_unit(attempt("held"), named).unwrap();
+    let _ = owner.arm(&held, 0).unwrap();
+    let (_, proof) = owner_input::capture_scope(
+        "claude".into(),
+        json!({"host":"none","_attempt":held}),
+        channel,
+        std::sync::Arc::new(|_| Ok(())),
+        std::sync::Arc::new(|_, _| Ok(())),
+        std::sync::Arc::new(|_| Ok(())),
+        || owner_input::vetoed("readiness unproven"),
+    );
+    owner.hold_not_sent(&held, proof.unwrap(), 0).unwrap();
+    let delivered = owner.reserve_unit(attempt("delivered"), named).unwrap();
+    let _ = owner.arm(&delivered, 0).unwrap();
+    owner.settle(&delivered, true, 0).unwrap();
+    assert!(owner.snapshot.items.is_empty());
+    assert_eq!(owner.snapshot.unkeyed_attempts.len(), 1);
+    owner
+}
+
+#[test]
+fn expired_unkeyed_evidence_leaves_on_the_next_commit_without_a_tick() {
+    let _root = TestRuntimeRootGuard::new();
+    let channel = 872_001;
+    drop(delivered_after_unkeyed_hold(channel));
+    let file = path(channel);
+    let mut stored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let at = &mut stored["unkeyed_attempts"][0]["at_ms"];
+    *at = json!(at.as_u64().unwrap() - 86_400_001);
+    std::fs::write(&file, serde_json::to_string_pretty(&stored).unwrap()).unwrap();
+    let mut owner = owner(channel);
+    assert_eq!(owner.snapshot.unkeyed_attempts.len(), 1);
+    admit(&mut owner, 2, "next input");
+    assert!(owner.snapshot.unkeyed_attempts.is_empty());
+    assert!(owner.json().unwrap().get("unkeyed_attempts").is_none());
+}
+
+#[tokio::test]
+async fn clear_drops_unkeyed_evidence_of_departed_originals() {
+    use super::super::super::{ChannelMailboxRegistry, QueuePersistenceContext};
+    let _root = TestRuntimeRootGuard::new();
+    let channel = 872_002;
+    drop(delivered_after_unkeyed_hold(channel));
+    let registry = ChannelMailboxRegistry::default();
+    let handle = registry.handle(ChannelId::new(channel));
+    handle.v2_adopt(path(channel), "unit".into()).await.unwrap();
+    let ctx = QueuePersistenceContext::new(&ProviderKind::Claude, "v2-unit", None);
+    let cleared = handle.clear(ctx).await;
+    assert!(cleared.discarded_message_ids.is_empty());
+    let stored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path(channel)).unwrap()).unwrap();
+    assert!(stored.get("unkeyed_attempts").is_none());
+}
