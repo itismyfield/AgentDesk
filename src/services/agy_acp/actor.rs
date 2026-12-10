@@ -502,10 +502,7 @@ impl Actor {
         let session = self.resident.as_ref().and_then(|r| r.session.clone());
         match session.filter(|_| open.prompts > 0) {
             Some(session) => {
-                self.write(&rpc::notification(
-                    "session/cancel",
-                    wire::cancel_params(&session),
-                ));
+                self.write(&wire::cancel_notification(&session));
             }
             // Nothing was prompted yet: the input is not written at all.
             None => {

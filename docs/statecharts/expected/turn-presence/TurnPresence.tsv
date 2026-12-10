@@ -14,3 +14,6 @@ turn-presence/TurnPresenceRetiredRestartBeforeLiveness.cfg	TurnPresence	-	NewInp
 turn-presence/TurnPresenceRetiredRestartFixed.cfg	TurnPresence	-	-
 turn-presence/TurnPresenceRetiredSweep.cfg	TurnPresence	RetiredOnlyQuietNotUnknown	NewInputEventuallyStarts
 turn-presence/TurnPresenceRetiredUnsafe.cfg	TurnPresence	NoForeignMarkerRemoval,NoLiveMarkerRemoval	-
+turn-presence/TurnPresenceWatchdogRebindBefore.cfg	TurnPresence	WatchdogNoNativeLegacyRebind	-
+turn-presence/TurnPresenceWatchdogRebindBeforeLiveness.cfg	TurnPresence	-	WatchdogNextInputStarts
+turn-presence/TurnPresenceWatchdogRebindFixed.cfg	TurnPresence	-	-
