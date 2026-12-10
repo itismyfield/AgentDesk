@@ -186,6 +186,19 @@ class GitGateTests(unittest.TestCase):
         result = self.run_gate(base, head=None)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_strip_preserves_api_limit_audit_marker(self) -> None:
+        name = "src/utils/api_limits.rs"
+        source = (REPO_ROOT / name).read_text(encoding="utf-8")
+        self.write(name, source)
+        result = subprocess.run(
+            [sys.executable, "scripts/strip_comments.py", name],
+            cwd=self.root, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        actual = (self.root / name).read_text(encoding="utf-8")
+        self.assertEqual(actual.splitlines()[0], source.splitlines()[0])
+        self.assertNotIn("single canonical site", actual)
+
     def test_port_marker_requires_nightly_port_number_on_same_line(self) -> None:
         self.write("src/probe.rs", "fn probe() {}\n")
         base = self.commit("seed")
