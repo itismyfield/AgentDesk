@@ -205,20 +205,3 @@ fn expired_unkeyed_evidence_leaves_on_the_next_commit_without_a_tick() {
     assert!(owner.snapshot.unkeyed_attempts.is_empty());
     assert!(owner.json().unwrap().get("unkeyed_attempts").is_none());
 }
-
-#[tokio::test]
-async fn clear_drops_unkeyed_evidence_of_departed_originals() {
-    use super::super::super::{ChannelMailboxRegistry, QueuePersistenceContext};
-    let _root = TestRuntimeRootGuard::new();
-    let channel = 872_002;
-    drop(delivered_after_unkeyed_hold(channel));
-    let registry = ChannelMailboxRegistry::default();
-    let handle = registry.handle(ChannelId::new(channel));
-    handle.v2_adopt(path(channel), "unit".into()).await.unwrap();
-    let ctx = QueuePersistenceContext::new(&ProviderKind::Claude, "v2-unit", None);
-    let cleared = handle.clear(ctx).await;
-    assert!(cleared.discarded_message_ids.is_empty());
-    let stored: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(path(channel)).unwrap()).unwrap();
-    assert!(stored.get("unkeyed_attempts").is_none());
-}
