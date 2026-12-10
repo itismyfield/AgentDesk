@@ -1985,6 +1985,8 @@ session-lifecycle/HerdrHandoffNonceIdFixedRenumbered.cfg	HerdrHandoffNonce	-	-
 session-lifecycle/HerdrHandoffNonceIdFixedRenumberedAlive.cfg	HerdrHandoffNonce	-	-
 session-lifecycle/HerdrHandoffNonceIdFixedRenumberedDirect.cfg	HerdrHandoffNonce	-	-
 session-lifecycle/HerdrHandoffNonceIdFixedRewritten.cfg	HerdrHandoffNonce	-	-
+session-lifecycle/HerdrHandoffNonceIdLegacyRebootBefore.cfg	HerdrHandoffNonce	-	ResumeSameTranscript
+session-lifecycle/HerdrHandoffNonceIdLegacyRebootFixed.cfg	HerdrHandoffNonce	-	-
 session-lifecycle/HerdrHandoffNonceIdNoEnd.cfg	HerdrHandoffNonce	NoCapture	-
 session-lifecycle/HerdrHandoffNonceIdNoInode.cfg	HerdrHandoffNonce	OwnTranscript	-
 session-lifecycle/HerdrHandoffNonceIdNoNonce.cfg	HerdrHandoffNonce	NoCapture	-
