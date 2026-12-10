@@ -166,10 +166,8 @@ pub(super) async fn ensure_card_and_route(
     Ok((route, card, response_claim))
 }
 
-/// Who answers this terminal: `Some(true)` when O owns the channel, `Some(false)` for a confirmed
-/// Claude/Codex TUI task response whose O adoption is still undecided, `None` for Legacy. Either
-/// `Some` takes no Legacy claim or POST (#7651 W21); only an owned answer is settled through O, so
-/// an undecided one stays pending rather than recorded as delivered. Ownership is only read.
+/// Read-only routing. `Some(true)` settles through O for owned channels. `None` routes to Legacy.
+/// `Some(false)` leaves confirmed Claude/Codex TUI tasks pending for O. Both `Some` cases skip Legacy claims and POSTs.
 pub(super) fn o_answer(
     claim: BodyClaim<'_>,
     delivery: &super::SessionRelayDelivery,
