@@ -2,6 +2,20 @@
 
 `NativeCompletionRecord.tla` models the recording step between a durable native result and the existing row cleanup. The live boundary is `turn_finalizer/actor_state.rs::submit_native`. Boot reaches the same recorder from `turn_finalizer/native_restore.rs::BootInputs::restore` and `RestoredInput::settle_saved`. The recorder uses the settlement proven by its caller. Cleanup revalidates the result before removing the row. A startup recovery can verify the durable channel identity with an empty in-memory session map.
 
+## Native control lock contention
+
+The completion model begins at a durable result and abstracts registry lock acquisition. The watcher model covers terminal stall recovery separately.
+
+- **Invariant.** A busy cache, history file or pending publication leaves the clear and settlement state intact for the next attempt.
+- **Liveness.** With durable Executed evidence and the AFTER_CLEAR turn still owning its channel, the turn's new provider session ID is eventually stored.
+
+| Entry point | Behavior |
+|---|---|
+| `turn_orchestrator/closed_verdict.rs::clear_or_refused` → `clear_channel.rs::clear_channel_state` | Clear retries busy admission asynchronously for up to 3 seconds, with the original actor token guarding each retry. |
+| `history/v2/native_control.rs::try_with_transaction_cache` | Each lock is probed immediately. `native_not_sent` retries a busy result asynchronously for up to 1.5 seconds. |
+| `turn_finalizer/native_resubmit.rs::Seen::record` | A busy result makes the job eligible for retry after backoff, even at the same registry revision. |
+| `turn_finalizer/actor_state.rs::submit_native` → `terminal_handler.rs::prepare_saved_notice` | The Executed result reaches `native_completion.rs::record_selector` before actor cleanup. |
+
 The table covers the completion entry points audited for this slice.
 
 | Entry | Bridge or watcher coordinate | Native disposition and coordinate |
