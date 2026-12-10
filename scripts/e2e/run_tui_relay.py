@@ -53,7 +53,7 @@ import yaml  # type: ignore[import-untyped]
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from tui_relay import assertions, discord, durable_delivery, feature_accounting, fixtures, herdr, known_gap, lease, normal_intake_evidence, source_compare, tmux  # noqa: E402
+from tui_relay import assertions, discord, durable_delivery, feature_accounting, fixtures, herdr, known_gap, lease, normal_intake_evidence, run_marker_evidence, source_compare, tmux  # noqa: E402
 from tui_relay import channel_reset, health_readiness, herdr_restart, http_auth, midturn_kill, restart_guard, surface_assertions, wait_timeout  # noqa: E402
 from tui_relay import clear_fresh_session  # noqa: E402
 # Share the assertion schema without importing the live driver in static tools.
@@ -3882,7 +3882,7 @@ def run_one_cell(
         )
 
     observation_context = None
-    if any("autonomous_background_turn" in spec for spec in scenario.get("assertions") or []):
+    if any({"autonomous_background_turn", "run_marker_counts"} & set(spec) for spec in scenario.get("assertions") or []):
         observation_context = ObservationContext(
             api_base=client.base_url, channel_id=channel_id, provider=cell_provider(cell),
             transcript_root=getattr(args, "transcript_root", None),
@@ -5230,6 +5230,8 @@ def run_assertion(
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise HarnessEvidenceError(f"autonomous background native evidence failed: {error}") from error
         record["autonomous_background_turn"] = {"binding": binding, **evidence}
+    elif "run_marker_counts" in spec:
+        run_marker_evidence.check(spec["run_marker_counts"], window=window, record=record, context=observation_context, run_id=run_id, expand=expand_marker, evidence_error=HarnessEvidenceError)
     elif spec.get("no_duplicate_content"):
         assertions.no_duplicate_content(window)
     elif "utf16_chunk_integrity" in spec:
