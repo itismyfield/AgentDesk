@@ -28,7 +28,7 @@ BusyEmpty-composer key plans are modeled; existing stash/Cancel/receipt behavior
 
 P2 distinguishes shared observer Idle from an approved readiness terminal:
 tui_turn_state.rs:612 includes stop_hook_summary, while discord/turn_finalizer/transcript_lines.rs:463-475 emits a soft candidate
-and :918-940 explicitly retains later assistant text. The design adds a local terminal whitelist and source/turn-scoped
+and `turn_finalizer/transcript_lines/tests.rs` `process_watcher_lines_treats_stop_hook_summary_as_soft_terminal_candidate` explicitly retains later assistant text. The design adds a local terminal whitelist and source/turn-scoped
 continuation disposition before hook_server.rs:465 notify/:531 registry. The shared observer/parser stay unchanged.
 
 The model forces suppressed Stop→summary→timer read→late assistant→actual hard Finish.
