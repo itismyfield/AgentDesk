@@ -442,7 +442,7 @@ async fn protected_thread_restart_needs_no_receipts_for_closed_legacy_sources_pg
     const CH: u64 = 8_118_138;
     const PARENT: u64 = 8_118_139;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     exercise_protected_thread_restart(&pool, CH, PARENT, p5::BindingCause::Startup).await;
     exercise_protected_thread_restart(&pool, CH + 20, PARENT, p5::BindingCause::Clear).await;
@@ -533,7 +533,7 @@ async fn protected_pending_replaced_by_a_verified_launch_releases_only_an_absent
     const CHANNEL: u64 = 8_118_260;
     const PARENT: u64 = 8_118_261;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     exercise_replaced_pending(&pool, CHANNEL, PARENT, false).await;
     exercise_replaced_pending(&pool, CHANNEL + 2, PARENT, true).await;

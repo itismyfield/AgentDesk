@@ -37,7 +37,7 @@ fn retired(owner: &HostedOwner) -> HostedExecution {
 #[tokio::test]
 async fn unsent_create_retire_reads_idle_no_session_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let owner = test_owner(CHANNEL);
     let key =
@@ -84,7 +84,7 @@ async fn unsent_create_retire_reads_idle_no_session_pg() {
 
 #[tokio::test]
 async fn unplaced_pending_or_foreign_owner_or_inflight_still_holds_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let owner = test_owner(CHANNEL);
     let key =

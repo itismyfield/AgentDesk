@@ -2,7 +2,7 @@
 //! completion gates as every other derived entry point.
 
 use super::activate_command::finalize_activate_run_and_build_response;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::auto_queue::AutoQueueLogContext;
 use axum::http::StatusCode;
 use sqlx::PgPool;

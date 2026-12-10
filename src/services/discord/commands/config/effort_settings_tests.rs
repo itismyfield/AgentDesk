@@ -410,7 +410,7 @@ fn a_bound_codex_thread_under_a_herdr_parent_keeps_its_pane_on_effort_pg() {
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     fixture(|_, _, _| {
         runtime().block_on(async {
-            let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
                 pool.clone(),

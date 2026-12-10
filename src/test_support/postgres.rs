@@ -1,5 +1,9 @@
 use crate::db::postgres::{self, PostgresTestLifecycleGuard};
 use sqlx::PgPool;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::Duration;
+
+use crate::test_support::wait::join_within;
 
 pub struct TestPostgresDb {
     _lock: Option<PostgresTestLifecycleGuard>,
@@ -13,7 +17,7 @@ impl TestPostgresDb {
     pub async fn create() -> Self {
         let lock = crate::db::postgres::lock_test_lifecycle();
         let base = crate::db::postgres::postgres_test_database_url_base()
-            .expect("POSTGRES_TEST_DATABASE_URL_BASE required for db::auto_queue tests"); // agentdesk-audit: allow-unwrap — test-only fixture constructor requires an explicitly configured shared base
+            .expect("POSTGRES_TEST_DATABASE_URL_BASE required for shared PG tests"); // agentdesk-audit: allow-unwrap — test-only fixture constructor requires an explicitly configured shared base
         let admin_db = std::env::var("POSTGRES_TEST_ADMIN_DB")
             .ok()
             .filter(|value| !value.trim().is_empty())
@@ -38,10 +42,8 @@ impl TestPostgresDb {
         }
     }
 
-    /// Runs a child on an isolated copy after the template pool has closed.
     pub async fn with_clone_for_child<T>(&self, run: impl FnOnce(&str) -> T) -> T {
         let (base, _) = self.database_url.rsplit_once('/').unwrap();
-        // The template holds the lifecycle lock until the child and its clone are gone.
         let mut db = Self::uncreated(base, self.admin_url.clone(), None);
         postgres::clone_test_database(
             &db.admin_url,
@@ -58,10 +60,6 @@ impl TestPostgresDb {
     }
 
     pub async fn connect_and_migrate(&self) -> PgPool {
-        // Slot allocation holds a dedicated advisory-lock connection while it
-        // probes and updates through the pool. The global PG test default is a
-        // single connection to limit CI pressure, but these serialized tests
-        // need a small local pool to avoid self-deadlocking on that lock holder.
         let pool = crate::db::postgres::connect_test_pool_with_max_connections(
             &self.database_url,
             "db::auto_queue tests",
@@ -75,12 +73,6 @@ impl TestPostgresDb {
         pool
     }
 
-    // #2048 F3: allocate_slot_for_group_agent_pg acquires a dedicated advisory-lock
-    // connection *and* runs its inner allocation against the same pool. Tests that
-    // exercise that path (especially while a separate connection holds an
-    // auto_queue_slots row lock) need at least two concurrent connections, so the
-    // default lean test pool deadlocks. This helper keeps the lean default for
-    // other tests and only widens capacity for the dispatch-terminal-sync suite.
     pub async fn connect_and_migrate_with_max_connections(&self, max_connections: u32) -> PgPool {
         crate::db::postgres::connect_test_pool_with_max_connections_and_migrate(
             &self.database_url,

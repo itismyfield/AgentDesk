@@ -4,7 +4,7 @@ use super::super::drive::{Drive, claim_turn, wake};
 use super::super::effect::{Completion, Leaf, PreparedPayload};
 use super::super::pump::submit_front;
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::tui_input::human_frame::history::v2::Registry;
 use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
 use poise::serenity_prelude::{ChannelId, MessageId};

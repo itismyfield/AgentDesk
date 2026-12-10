@@ -76,7 +76,7 @@ async fn notified(pool: &PgPool, dispatch: &str) -> (bool, bool) {
 #[tokio::test]
 async fn orphan_recovery_clears_stale_links_and_requeues_pending_dispatches_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let sibling = 6_325_580_003u64;
     crate::db::agents::insert_agent_channels_for_tests(
@@ -107,7 +107,7 @@ async fn orphan_recovery_clears_stale_links_and_requeues_pending_dispatches_pg()
 #[tokio::test(flavor = "current_thread")]
 async fn recovery_orphan_boot_keeps_protected_dispatch_notify_fenced_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut dispatches = Vec::new();
     for (n, state) in [
@@ -247,7 +247,7 @@ const OWNER_NOW: i64 = 1_793_491_200_000;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn orphan_owner_boot_pid_cutoff_rearm_and_agent_identity_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let boot = chrono::Utc::now().timestamp() - 600;
     for id in [
@@ -327,7 +327,7 @@ async fn orphan_owner_boot_pid_cutoff_rearm_and_agent_identity_pg() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn orphan_owner_boot_requeues_older_dispatch_at_equal_created_at_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     owner_dispatch(&pool, "owner-same-second-old", 3_600).await;
     sqlx::query("INSERT INTO task_dispatches (id, kanban_card_id, to_agent_id, dispatch_type, status, title, created_at) SELECT 'owner-same-second-new', kanban_card_id, to_agent_id, dispatch_type, status, 'new', date_trunc('second', created_at) FROM task_dispatches WHERE id = 'owner-same-second-old'")
@@ -370,7 +370,7 @@ fn owner_shared(pool: &PgPool) -> std::sync::Arc<crate::services::discord::Share
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn orphan_owner_actual_boot_once_and_concurrent_tick_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     owner_dispatch(&pool, "owner-race", 3_600).await;
     owner_pid(chrono::Utc::now().timestamp());
@@ -430,7 +430,7 @@ async fn orphan_owner_actual_boot_once_and_concurrent_tick_pg() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn orphan_owner_actor_hook_flushes_deferred_confirmation_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     owner_dispatch(&pool, "owner-actor", 3_600).await;
     let dir = tempfile::tempdir().unwrap();

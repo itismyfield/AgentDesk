@@ -76,7 +76,7 @@ struct Fixture {
     agent: Option<&'static str>,
     _hosting: HostingConfig,
     _account: (TestEnvVarGuard, tempfile::TempDir, PathBuf),
-    _db: crate::db::auto_queue::test_support::TestPostgresDb,
+    _db: crate::db::postgres::test_support::TestPostgresDb,
 }
 
 /// Claude channels on the hosted TUI driver for the fixture's life.

@@ -13,7 +13,7 @@ use sqlx::PgPool;
 use super::{SupervisedWorkerRegistry, WORKER_SPECS, WorkerHandle};
 use crate::config::session_hosts::{ForcedSessionHosts, force_for_test};
 use crate::config::{Config, TestEnvVarGuard, TestRuntimeRootGuard};
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::engine::PolicyEngine;
 use crate::ke_assembly_test_host::slot_reset_host_pg_tests::host::{
     exec, slot, slot_map, thread_row, thread_rows,

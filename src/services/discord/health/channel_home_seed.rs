@@ -64,7 +64,7 @@ pub(super) async fn health_reasons(registry: &HealthRegistry) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::postgres::test_support::TestPostgresDb;
     use uuid::Uuid;
 
     #[tokio::test]

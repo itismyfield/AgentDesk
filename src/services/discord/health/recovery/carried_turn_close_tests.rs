@@ -197,7 +197,7 @@ mod cases {
             let runtime = crate::config::TestRuntimeRootGuard::new();
             let root = tempfile::tempdir().unwrap();
             let binding = discord::health::BindingRoot::enter(root.path());
-            let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             let shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
             let path = root.path().join(format!("{channel}.jsonl"));

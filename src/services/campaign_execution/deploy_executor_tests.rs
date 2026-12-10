@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::db::server_campaigns::{
     CommandOutcome, ReceiptResponse,
     command_transaction::{self, Preparation, StoreRequest},

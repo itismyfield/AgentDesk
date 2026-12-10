@@ -5,7 +5,7 @@ use super::queue_io::input_owner::drive::{self, Drive, Front, Handoff};
 use super::queue_io::input_owner::effect::{Completion, Leaf, PreparedPayload};
 use super::queue_io::input_owner::{held_watch, pump};
 use crate::config::TestRuntimeRootGuard;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::discord::inflight::{self, InflightTurnState, RelayOwnerKind};
 use crate::services::discord::router::message_handler::{OwnerTurn, owner_drive_for_test};
 use crate::services::discord::turn_completion_events::{self, TurnCompletionPhase};
@@ -245,7 +245,7 @@ mod restart_notice_tests {
         OLD_MESSAGE, RETRY, Rig, Transcript, WitnessSample, step, three_looks, until, until_async,
     };
     use crate::config::TestRuntimeRootGuard;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::postgres::test_support::TestPostgresDb;
     use crate::services::discord::turn_completion_events;
     use crate::services::provider::ProviderKind;
     use serenity::model::id::ChannelId;

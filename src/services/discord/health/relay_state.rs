@@ -1,8 +1,6 @@
-//! Pure watcher registry, frontier and lease state.
-
 pub mod coord;
 
-pub use super::lease;
+pub mod lease;
 pub use registry::RegistryState;
 
 pub mod registry {

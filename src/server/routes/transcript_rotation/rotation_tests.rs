@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::*;
 use crate::{
     config::{Config, TestRuntimeRootGuard},
-    db::auto_queue::test_support::TestPostgresDb,
+    db::postgres::test_support::TestPostgresDb,
     services::turn_orchestrator::{
         ChannelMailboxRegistry,
         queued_head::{

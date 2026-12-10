@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn a_restored_queued_command_opens_the_boot_gate_after_its_turn_ends_pg() {
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::postgres::test_support::TestPostgresDb;
     use crate::services::discord::turn_finalizer::native_prepare;
     use serde_json::json;
     use std::io::Write;
@@ -111,7 +111,7 @@ async fn native_completion_commits_the_row_origin_before_removing_it_pg() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     std::fs::create_dir_all(runtime.path().join("runtime")).unwrap();
     let dir = tempfile::tempdir_in(runtime.path().join("runtime")).unwrap();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let f = Fixture::at(dir.path().join("frames.json"), 8289001, true);
     let shared = b2b_shared(Some(pool.clone()));
@@ -159,7 +159,7 @@ async fn native_completion_commits_the_row_origin_before_removing_it_pg() {
 /// boot proceeds while PG is still down, and the next boot settles the receipt and the row.
 #[tokio::test]
 async fn native_receipt_debt_survives_restart_without_holding_boot_pg() {
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::postgres::test_support::TestPostgresDb;
     use crate::services::discord::inflight;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
@@ -253,7 +253,7 @@ async fn native_result_after_restart_mark_settles_at_next_boot_pg() {
     use crate::services::discord::{inflight, runtime_store::set_process_generation_for_tests};
     for down in [false, true] {
         let runtime = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         set_process_generation_for_tests(Some(1));
         let root = runtime.path().join("runtime");

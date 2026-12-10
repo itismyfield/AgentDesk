@@ -14,7 +14,7 @@ const CLAUDE: ProviderKind = ProviderKind::Claude;
 // row under one hash is Found, two bots' rows are a Conflict, and a name match is Missing.
 #[tokio::test]
 async fn derive_lookup_tries_every_registered_hash_by_exact_key_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = |n: u64| 1_479_671_301_387_060_000 + n;
     let hashes = |list: &[&str]| list.iter().map(|h| h.to_string()).collect::<Vec<_>>();
@@ -146,7 +146,7 @@ async fn derive_lookup_tries_every_registered_hash_by_exact_key_pg() {
 // candidate missed; found rows then need one id, then one reading of it.
 #[tokio::test]
 async fn merge_lets_conflicts_and_failed_reads_decide_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (first, second) = ("claude/h-a/host:w2b-first", "claude/h-a/host:w2b-second");
     seed_row(&pool, "claude", Some("h-a"), first, 11, None).await;

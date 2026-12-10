@@ -324,7 +324,7 @@ async fn on_each(
 ) {
     let guard = crate::config::TestRuntimeRootGuard::new();
     let root = guard.path().join("runtime");
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for (at, (host, row, presence, marker)) in (0u64..).zip(cases) {
         let mut orphan = Orphan::new(&root, first + at, &pool);

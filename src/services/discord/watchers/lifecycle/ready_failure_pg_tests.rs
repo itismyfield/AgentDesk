@@ -1,5 +1,5 @@
 use super::update_card_ready_failure_marker_pg;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use serde_json::{Value, json};
 
 async fn card_state(pool: &sqlx::PgPool) -> (Value, Option<String>) {

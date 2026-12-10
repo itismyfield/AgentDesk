@@ -4,7 +4,7 @@ use axum::{Router, http::StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::discord::health::{
     HealthRegistry, InjectPane, queue_texts, register_inject_runtime_for_provider,
     seed_external_turn_row_for_tests,

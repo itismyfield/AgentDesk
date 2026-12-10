@@ -167,7 +167,7 @@ mod receipt_settle_boot_tests {
     async fn a_boot_records_marked_and_silently_removed_rows_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared =
             crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool).await;
@@ -317,7 +317,7 @@ mod scheduled_turn_restart_tests {
 
         let _root = crate::config::TestRuntimeRootGuard::new();
         let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let launched =
             launch_agent_delivery(&pool, "restart-c3", "restart-c3-turn", true, "fail").await;

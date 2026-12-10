@@ -4,12 +4,12 @@
 use super::*;
 use crate::config::TestRuntimeRootGuard;
 use crate::services::discord::health::HealthRegistry;
+use crate::services::discord::health::health_port::OwnerInputRuntimePort;
+use crate::services::discord::health::health_port::owner_input::OwnerInput;
 use crate::services::discord::health::runtime_registry::RestoreRuntimeRegistry;
 use crate::services::discord::queue_io::input_owner::cold::v2_cold_observed;
 use crate::services::discord::runtime_store::discord_pending_queue_root;
 use crate::services::discord::{SharedData, shared_data_without_policy_for_tests};
-use crate::services::engine_runtime::health_port::OwnerInputRuntimePort;
-use crate::services::engine_runtime::health_port::owner_input::OwnerInput;
 use crate::services::scheduled_messages::test_access::{
     owner_input::{self, AgentTurnStartDisposition},
     poll_agent_delivery,

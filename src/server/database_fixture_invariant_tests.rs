@@ -45,8 +45,8 @@ mod tests {
     /// tests have no direct constructor calls and need no inventory exception.
     const PG_FIXTURE_SOURCES: &[(&str, &str)] = &[
         (
-            "db::auto_queue::test_support",
-            include_str!("../db/auto_queue/test_support.rs"),
+            "test_support::postgres",
+            include_str!("../test_support/postgres.rs"),
         ),
         (
             "db::dispatch_test_db_tests",

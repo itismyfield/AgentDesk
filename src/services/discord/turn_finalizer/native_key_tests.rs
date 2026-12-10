@@ -1,6 +1,6 @@
 use super::super::hook_test_support::{BIND_ON_READ, KeyRead};
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::claude_tui::owner_input;
 use crate::services::discord::{inflight, turn_finalizer::native_prepare::Handle};
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE};

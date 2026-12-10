@@ -1,6 +1,6 @@
 //! Real health reservation, webhook and CLI witnesses for non-TUI replay starts.
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::discord::admin_host_guard::tests::{api_child, intake_replay_rt};
 use crate::services::discord::replay_policy::activation::test_activation;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;

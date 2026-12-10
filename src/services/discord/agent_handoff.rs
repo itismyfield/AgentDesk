@@ -970,7 +970,7 @@ mod tests {
     async fn delegation_records_the_picked_channel_before_its_turn_starts_pg() {
         use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
         use crate::services::agents::delegation::{HandoffOrigin, handoff_origin};
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         seed_agent(&pool, "sec", Some("7100001"), None).await;
         seed_agent(&pool, "worker", Some("7100011"), Some("7100012")).await;

@@ -112,7 +112,7 @@ async fn run_basic_roundtrip(
         return Err("sandbox preflight fixture must use review_mode=disabled".to_string());
     }
 
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate_with_max_connections(8).await;
     seed_fixture(&pool, fixture).await?;
     let app = build_preflight_app(pool.clone(), fixture)?;
@@ -282,7 +282,7 @@ async fn run_phase_gate_paths(
         return Err("phase_gate_paths fixture must use review_mode=disabled".to_string());
     }
 
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate_with_max_connections(8).await;
     seed_fixture(&pool, fixture).await?;
     let app = build_preflight_app(pool.clone(), fixture)?;
@@ -490,7 +490,7 @@ async fn run_review_paths(
         return Err("review_paths fixture must declare agent_mode=controlled".to_string());
     }
 
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate_with_max_connections(8).await;
     seed_fixture(&pool, fixture).await?;
     let app = build_preflight_app(pool.clone(), fixture)?;
@@ -940,7 +940,7 @@ async fn run_multislot_recovery(
         );
     }
 
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate_with_max_connections(8).await;
     seed_fixture(&pool, fixture).await?;
     let app = build_preflight_app(pool.clone(), fixture)?;
@@ -1090,7 +1090,7 @@ async fn run_pipeline_compatibility(
     fixture: &PreflightFixture,
     report: &mut PreflightReport,
 ) -> Result<(), String> {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate_with_max_connections(8).await;
     seed_fixture(&pool, fixture).await?;
     let app = build_preflight_app(pool.clone(), fixture)?;

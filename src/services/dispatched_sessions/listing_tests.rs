@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::discord::host_defer_gate::tests::ScriptedTmux;
 
 use crate::db::session_agent_resolution::{

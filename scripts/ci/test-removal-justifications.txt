@@ -5076,3 +5076,18 @@ tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_script_checks_needs
 tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_script_checks_protected_step_inventory_is_pinned::pre-pair-aggregate-overwrite | removed | keep-essential-tests-1202: 규칙별 대표 1개 — 대표 test_script_checks_protected_step_inventory_is_pinned::interstitial-step
 tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_script_checks_run_accepts_equivalent_scalar_and_block_forms::scalar | removed | keep-essential-tests-1202: 규칙별 대표 1개 — 대표 test_hardening_accepts_every_repository_workflow::unmodified-workflows
 tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_writer_gate_wiring_step_is_direct_and_exact::hardening-deleted | removed | keep-essential-tests-1202: 규칙별 대표 1개 — 대표 test_writer_gate_wiring_step_is_direct_and_exact::command-drift
+adk-engine github::sync::terminal_open_alert_tests::enqueue_terminal_open_alert_pg_dedupes_within_ttl | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
+adk-engine github::sync::terminal_open_alert_tests::format_terminal_open_alert_contains_actionable_context | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
+adk-engine github::sync::terminal_open_alert_tests::parses_batched_graphql_issue_response | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
+adk-engine github::sync::terminal_open_alert_tests::pg_card_driven_reconcile_closes_old_closed_issue_missing_from_fetch_window | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
+adk-engine github::sync::terminal_open_alert_tests::pg_stale_candidate_selection_excludes_custom_terminal_status | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
+adk-engine github::sync::terminal_open_alert_tests::stale_candidate_selection_excludes_pipeline_terminal_statuses | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
+adk-engine github::sync::terminal_open_alert_tests::stale_candidate_selection_rotates_past_old_open_frontier | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
+adk-engine github::sync::terminal_open_alert_tests::stale_candidate_selection_skips_normal_fetch_window | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
+adk-engine github::sync::terminal_open_alert_tests::stale_fetch_failure_records_metric_without_dropping_normal_issues | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
+adk-engine github::sync::warning_tests::stale_reconcile_caller_keeps_repeats_debug_and_changed_errors_warn | removed | #8705 E①b GitHub 동기화 칸반 상태 감시 제거.
+adk-engine github::sync::warning_tests::terminal_open_caller_warns_repeats_and_recovers_from_loaded_state | removed | #8705 E①b GitHub 동기화 칸반 상태 감시 제거.
+adk-engine services::auto_queue::campaign_handoff_tests::postgres_minute_handoff_catches_cards_closed_by_github_sync_pg | removed | #8705 E①b GitHub 동기화가 칸반 카드를 닫는 경로 제거.
+adk-engine services::routines::store::tests::automation_candidate_card_observations_are_executor_only | removed | #8705 E①b 루틴의 자동화 후보 칸반 관측 소스 제거.
+agentdesk cli::direct::create_from_issue_pg_tests::create_from_issue_inserts_new_card_with_labels_pg | removed | #8705 E①b 직접 CLI 칸반 카드 생성 경로 제거.
+agentdesk cli::direct::create_from_issue_pg_tests::create_from_issue_on_existing_card_replaces_only_labels_pg | removed | #8705 E①b 직접 CLI 칸반 카드 생성 경로 제거.

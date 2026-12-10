@@ -6,7 +6,7 @@ use chrono::{Duration, Utc};
 use serde_json::json;
 use sqlx::PgPool;
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::discord::health::routine_ports::build_routine_discord_logger;
 use crate::services::routines::execution_mode::{ExecutionDefinition, RoutineExecutionMode};
 use crate::services::routines::runtime::RoutineRunOutcome;

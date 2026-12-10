@@ -202,7 +202,7 @@ async fn finalize(
 #[tokio::test(flavor = "current_thread")]
 async fn a_finalizer_clear_commits_its_event_terminal_before_the_row_goes_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -274,7 +274,7 @@ async fn a_finalizer_clear_commits_its_event_terminal_before_the_row_goes_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_forced_stop_that_removes_the_row_records_the_cancel_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));

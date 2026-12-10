@@ -16,7 +16,7 @@ pub async fn lock(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::postgres::test_support::TestPostgresDb;
     use std::time::Duration;
 
     #[tokio::test]

@@ -1,6 +1,6 @@
 use super::{NoticeRead, NoticeReadError, NoticeRouting, read};
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::db::replay_disposition::write::{
     self, BeginFrom, CanonicalInput, EffectProjection, ExactAttempt,
 };

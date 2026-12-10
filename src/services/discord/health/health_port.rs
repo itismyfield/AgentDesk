@@ -1,6 +1,3 @@
-//! Narrow KE ports onto the provider runtimes the Discord health registry holds.
-//! KE takes these instead of the registry, which implements them on its side.
-
 mod turn_stop;
 pub use turn_stop::{
     FINISH_UNOBSERVED_PATH, InflightDisposition, RuntimeTurnStopResult, TOKEN_SUPERSEDED_PATH,

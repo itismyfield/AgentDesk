@@ -1,6 +1,6 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::intake_outbox::FailedPreAcceptSweepOutcome;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::cluster::execution_requirements::tests::ready_node;
 use crate::services::session_forwarding::probe::fixture_tests::ScopedReadinessProbe;
 use chrono::{DateTime, Utc};

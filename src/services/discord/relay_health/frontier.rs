@@ -1,7 +1,7 @@
 use super::super::{SharedData, TmuxRelayCoord};
 #[cfg(all(unix, any(test, feature = "test-support")))]
-pub(crate) use crate::services::engine_runtime::relay_state::FrontierPublication;
-pub use crate::services::engine_runtime::relay_state::RelayFrontierToken;
+pub(crate) use crate::services::discord::health::relay_state::FrontierPublication;
+pub use crate::services::discord::health::relay_state::RelayFrontierToken;
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 #[cfg(all(unix, any(test, feature = "test-support")))]

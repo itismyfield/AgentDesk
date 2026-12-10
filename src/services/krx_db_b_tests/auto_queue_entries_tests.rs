@@ -6,7 +6,7 @@ use crate::db::auto_queue::entries::tests::{
     transition_count,
 };
 use crate::db::auto_queue::entries::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::auto_queue::transactions::{
     update_entry_status_on_pg, update_entry_status_on_pg_tx,
 };

@@ -57,7 +57,7 @@ async fn codex_draft_notice_is_one_non_turn_outbox_event_pg() {
         pool.close().await;
         return;
     }
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let first = enqueue_draft_notice(&pool, CHANNEL, &event(1001, "first-attempt"))
         .await

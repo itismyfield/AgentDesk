@@ -792,9 +792,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
         filters = paths_filter_definitions(workflow)
         jobs = yaml.safe_load(workflow)["jobs"]
         for path in (
-            "src/services/engine_runtime/mod.rs",
-            "src/services/engine_runtime/relay_state.rs",
-            "src/services/engine_runtime/relay_state/coord.rs",
+            "src/services/discord/health/state.rs",
+            "src/services/discord/health/relay_state.rs",
+            "src/services/discord/health/relay_state/coord.rs",
+            "src/services/discord/health/relay_state/lease.rs",
         ):
             with self.subTest(path=path):
                 context = {"github.event.pull_request.draft": False}

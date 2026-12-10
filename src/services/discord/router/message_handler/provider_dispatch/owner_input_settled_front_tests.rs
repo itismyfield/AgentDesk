@@ -241,7 +241,7 @@ fn assert_started_and_held(result: &Result<(), String>, retired: &[String]) {
 #[tokio::test(flavor = "current_thread")]
 async fn a_kept_front_another_node_completed_leaves_without_a_turn_pg() {
     let _env = env();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = ChannelId::new(CHANNEL);
     let previous = set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
@@ -334,7 +334,7 @@ async fn a_kept_front_another_node_completed_leaves_without_a_turn_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_front_with_merged_followers_starts_as_before_pg() {
     let _env = env();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = ChannelId::new(CHANNEL);
     let previous = set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));

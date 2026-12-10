@@ -3,7 +3,7 @@ use crate::db::auto_queue::phase_gates::{
     PhaseGateReconciliation, PhaseGateRepairOptions, PhaseGateStateWrite,
     save_phase_gate_state_on_pg,
 };
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::auto_queue::transactions::{
     reconcile_phase_gate_for_terminal_dispatch_on_pg_tx, repair_phase_gates_for_run_on_pg,
 };

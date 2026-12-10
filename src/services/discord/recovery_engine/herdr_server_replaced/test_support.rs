@@ -30,7 +30,7 @@ pub(super) const NONCE: &str = "7638b2000000000000000000000000aa";
 pub(super) const LOGICAL: &str = "replaced-server-session";
 
 pub struct Fx {
-    db: crate::db::auto_queue::test_support::TestPostgresDb,
+    db: crate::db::postgres::test_support::TestPostgresDb,
     pool: sqlx::PgPool,
     pub shared: Arc<SharedData>,
     #[cfg(any(test, feature = "test-support"))]
@@ -82,7 +82,7 @@ impl Fx {
         runtime_root: String,
         make_shared: fn(Option<sqlx::PgPool>) -> Arc<SharedData>,
     ) -> Self {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let mut shared = make_shared(Some(pool.clone()));
         Arc::get_mut(&mut shared).unwrap().token_hash = "replaced-token".into();

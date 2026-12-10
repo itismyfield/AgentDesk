@@ -10,7 +10,7 @@ use poise::serenity_prelude as serenity;
 use serde_json::{Value, json};
 use serenity::{ChannelId, MessageId, UserId};
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::discord::admin_host_guard::tests::Recorder;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::herdr_terminate::{probe_before_postlude, root_replaced, test_turn};

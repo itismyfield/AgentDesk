@@ -1512,7 +1512,7 @@ pub mod tests {
     #[cfg(test)]
     use super::*;
     #[cfg(test)]
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::postgres::test_support::TestPostgresDb;
     #[cfg(test)]
     use crate::test_support::wait::poll_within;
     use sqlx::{Connection, PgConnection, PgPool};

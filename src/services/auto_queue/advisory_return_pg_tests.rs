@@ -1,4 +1,4 @@
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::auto_queue::route::AutoQueueActivateDeps;
 use crate::services::auto_queue::route::command::force_pause_with_pg;
 use crate::services::auto_queue::route::fsm::attempt_restore_dispatch;
@@ -384,7 +384,7 @@ fn must_ok<T, E: std::fmt::Debug>(result: Result<T, E>, context: &str) -> T {
 
 #[tokio::test]
 async fn production_failure_wrapper_preserves_restoring_slot_binding_pg() {
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     must_ok(
         sqlx::query(
@@ -475,7 +475,7 @@ async fn production_failure_wrapper_preserves_restoring_slot_binding_pg() {
 
 /// A live consultation cannot take custody of a pending work entry.
 mod side_path_hijack_pg_tests {
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::postgres::test_support::TestPostgresDb;
     use crate::services::auto_queue::route::view::load_activate_card_state_pg;
     use sqlx::PgPool;
 

@@ -19,7 +19,7 @@ async fn a_restored_watcher_records_the_scheduled_outcome_before_its_release_pg(
     if !isolated_in("scheduled_watcher_harness_tests", test, &[]) {
         return;
     }
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     launch_agent_delivery(&pool, "i7420-watcher", TURN, true, "fail").await;
     let seed = format!("{}{}{}", user("T0"), said(T0), stop());
@@ -106,7 +106,7 @@ async fn a_held_herdr_scheduled_turn_settles_no_outcome_pg() {
     if !isolated_in("scheduled_watcher_harness_tests", test, &[]) {
         return;
     }
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     launch_agent_delivery(&pool, "i8399-watcher", TURN, true, "fail").await;
     let seed = format!("{}{}{}", user("T0"), said(T0), stop());

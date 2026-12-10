@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row as _};
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::engine::PolicyEngine;
 use crate::supervisor::{RuntimeSupervisor, SUPERVISOR_ACTOR, SupervisorAction, SupervisorSignal};
 

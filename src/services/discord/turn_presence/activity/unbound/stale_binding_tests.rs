@@ -1,12 +1,12 @@
 //! Restored binding-only state reads durable identity without starting or clearing a session.
 use crate::config::Config;
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedOwner, HostedState, load_hosted_execution_pg,
 };
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::discord::commands::control::codex_clear_relaunch_tests::settled_owner_observation;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::turn_presence::activity::tests::BindingRoot;

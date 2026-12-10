@@ -11,7 +11,7 @@ const THREAD: &str = "7157";
 const TMUX: &str = "AgentDesk-claude-receipt-boot-target";
 
 struct Fixture {
-    db: crate::db::auto_queue::test_support::TestPostgresDb,
+    db: crate::db::postgres::test_support::TestPostgresDb,
     pool: Arc<PgPool>,
     store: RoutineStore,
     executor: RoutineAgentExecutor,
@@ -20,7 +20,7 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = Arc::new(db.connect_and_migrate().await);
         sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_cc) VALUES ('receipt-agent', 'receipt', 'claude', '7156')")
             .execute(pool.as_ref()).await.unwrap();

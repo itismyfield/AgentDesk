@@ -1,4 +1,4 @@
-use crate::services::engine_runtime::EngineRuntime;
+use crate::services::discord::health::state::EngineRuntime;
 #[cfg(test)]
 use adk_discord::services::discord::abandon_request_store;
 use adk_discord::services::discord::adk_session;
@@ -252,7 +252,7 @@ pub(in crate::services::discord) use tmux_watcher_registry::{
     TmuxWatcherRegistryGuard, lock_tmux_watcher_registry, tmux_watcher_now_ms,
 };
 pub(in crate::services::discord) use {
-    crate::services::engine_runtime::relay_state::lease::DeliveryLeaseKey,
+    crate::services::discord::health::relay_state::lease::DeliveryLeaseKey,
     relay_health::RelayFrontierToken,
 };
 // Bootstrap uses this entry point for the startup sweep.
@@ -459,7 +459,7 @@ use adk_discord::services::discord::bot_settings_state;
 pub(super) use bot_settings_state::DiscordBotSettings;
 pub(super) use bot_settings_state::ModelPickerPendingState;
 
-pub(super) use crate::services::engine_runtime::session::CoreState;
+pub(super) use crate::services::discord::health::state::session::CoreState;
 
 use adk_discord::services::discord::shared_data;
 #[cfg(test)]
