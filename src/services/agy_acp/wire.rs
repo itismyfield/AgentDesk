@@ -68,8 +68,8 @@ pub(super) fn prompt_params(session: &str, text: &str) -> Value {
 }
 
 /// The `session/cancel` notification; agy still answers the open prompt with `cancelled`.
-pub(super) fn cancel_params(session: &str) -> Value {
-    json!({"sessionId": session})
+pub(super) fn cancel_notification(session: &str) -> Value {
+    super::rpc::notification("session/cancel", json!({"sessionId": session}))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

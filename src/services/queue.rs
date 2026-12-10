@@ -360,6 +360,17 @@ impl QueueService {
         forward_context: &crate::services::session_forwarding::ForwardCallerContext,
     ) -> ServiceResult<Value> {
         {
+            #[cfg(unix)]
+            if let Some(answer) = crate::services::session_forwarding::acp_cancel::cancel(
+                forward_context,
+                headers,
+                channel_id,
+                force,
+            )
+            .await?
+            {
+                return Ok(answer);
+            }
             if let Some(response) =
                 crate::services::session_forwarding::forward_remote_cancel_if_needed(
                     forward_context,
