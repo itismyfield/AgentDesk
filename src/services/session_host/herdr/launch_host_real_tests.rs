@@ -28,6 +28,7 @@ use crate::services::session_host::herdr_for_test::observe::{
 use crate::services::session_host::herdr_for_test::transport::{
     HerdrSocketConfig, HerdrSocketTransport,
 };
+use crate::services::session_host::herdr_for_test::wire::LineJsonFraming;
 
 const BASE: &str = "/private/tmp/herdr-093-p9a";
 
