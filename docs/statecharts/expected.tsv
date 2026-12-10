@@ -529,6 +529,8 @@ input-single-path/HerdrBusyInputRestartSentBefore.cfg	HerdrBusyInput	-	ScenarioR
 input-single-path/HerdrBusyInputSilentHold.cfg	HerdrBusyInput	-	BusyResolvedWithoutTurnEnd
 input-single-path/HerdrBusyInputTmux.cfg	HerdrBusyInput	-	-
 input-single-path/HerdrBusyInputTmuxBefore.cfg	HerdrBusyInput	-	-
+input-single-path/HerdrBusyInputWrappedChromeBefore.cfg	HerdrBusyInput	-	HealthyBusyEventuallyInjected
+input-single-path/HerdrBusyInputWrappedChromeFixed.cfg	HerdrBusyInput	-	-
 input-single-path/HerdrBusyInputWriterHeld.cfg	HerdrBusyInput	-	-
 input-single-path/HerdrBusyInputWriterHeldBefore.cfg	HerdrBusyInput	-	-
 input-single-path/HerdrBusyMarkerWindowAllMarkersBusy.cfg	HerdrBusyMarkerWindow	NoBusyKeyWithoutRunningTurn	-

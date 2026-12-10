@@ -26,6 +26,8 @@ UPPER_MANIFESTS = "crates/adk-upper-*/Cargo.toml"
 JUNIT_COUNTS = ("tests", "failures", "errors", "skipped")
 COLD_ENV = "ADK_CI_COLD_BUILD"
 HWM_LIMIT_BYTES = 10 * 1024 ** 3
+SCCACHE_NAMES = ("sccache", "sccache.exe")
+SCCACHE_STATS_TIMEOUT_SECONDS = 15
 
 
 def archive_groups(root):
@@ -66,6 +68,82 @@ def cold_bypass_errors(context):
     return [error for error, passed in checks.items() if not passed]
 
 
+def _sccache_wrapper(context):
+    for key in ("rustc_wrapper", "rustc_workspace_wrapper"):
+        value = (context.get(key) or "").strip()
+        if value and Path(value.replace("\\", "/")).name.lower() in SCCACHE_NAMES:
+            return value
+    return None
+
+
+def _sccache_mode(env, *snapshots):
+    if env.get("SCCACHE_GHA_ENABLED", "").strip().lower() not in ("", "0", "false", "no"):
+        rw_mode = env.get("SCCACHE_GHA_RW_MODE", "").strip()
+        if rw_mode:
+            return rw_mode
+    for snapshot in snapshots:
+        if snapshot and snapshot.get("effective_cache_mode"):
+            return snapshot["effective_cache_mode"]
+    return None
+
+
+def _sccache_counts(stats, field):
+    bucket = stats.get(field)
+    counts = bucket.get("counts") if isinstance(bucket, dict) else None
+    if not isinstance(counts, dict):
+        return None
+    parsed = {}
+    for language, value in counts.items():
+        if not isinstance(language, str) or isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return None
+        parsed[language] = value
+    return parsed
+
+
+def _sccache_snapshot(wrapper):
+    try:
+        result = subprocess.run([wrapper, "--show-stats", "--stats-format", "json"], capture_output=True,
+                                text=True, timeout=SCCACHE_STATS_TIMEOUT_SECONDS, check=False)
+        payload = json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    stats = payload.get("stats") if isinstance(payload, dict) else None
+    if not isinstance(stats, dict):
+        return None
+    hits, misses = _sccache_counts(stats, "cache_hits"), _sccache_counts(stats, "cache_misses")
+    requests = stats.get("compile_requests")
+    if hits is None or misses is None or (
+        requests is not None and (isinstance(requests, bool) or not isinstance(requests, int) or requests < 0)
+    ):
+        return None
+    effective = payload.get("effective_cache_mode")
+    effective = effective.strip() if isinstance(effective, str) and effective.strip() else None
+    return {"hits": hits, "misses": misses, "compile_requests": requests, "effective_cache_mode": effective}
+
+
+def _sccache_row(active, status, reason, cache_mode, hits=None, misses=None, hit_rate=None):
+    return {"active": active, "status": status, "reason": reason, "cache_mode": cache_mode,
+            "hits": hits, "misses": misses, "hit_rate": hit_rate}
+
+
+def _sccache_evidence(wrapper, env, before, after):
+    if not wrapper:
+        return _sccache_row(False, "unavailable", "inactive", None)
+    cache_mode = _sccache_mode(env, after, before)
+    if before is None or after is None:
+        return _sccache_row(True, "unavailable", "query_failed", cache_mode)
+    if (any(after["hits"].get(lang, 0) < count for lang, count in before["hits"].items())
+            or any(after["misses"].get(lang, 0) < count for lang, count in before["misses"].items())
+            or (before["compile_requests"] is not None and after["compile_requests"] is not None
+                and after["compile_requests"] < before["compile_requests"])):
+        return _sccache_row(True, "unavailable", "counter_reset", cache_mode)
+    hits = sum(after["hits"].values()) - sum(before["hits"].values())
+    misses = sum(after["misses"].values()) - sum(before["misses"].values())
+    total = hits + misses
+    return _sccache_row(True, "measured", None, cache_mode, hits, misses,
+                        round(hits / total, 4) if total else None)
+
+
 def merge_list(ci, merged, listing):
     if merged is None:
         return listing
@@ -94,9 +172,11 @@ def cmd_archive(ci, args):
         evidence.append({"sha": sha, "archive": None, "build": context, "errors": errors, "exit_code": 2})
         (out / "archives.json").write_text(json.dumps(evidence, indent=1, sort_keys=True) + "\n")
         return 2
+    sccache_bin = _sccache_wrapper(context)
     for stem, selection in archive_groups(root):
         archive = out / f"{stem}.tar.zst"
         argv = ["cargo", "nextest", "archive", "--lib", *selection, "--archive-file", str(archive)]
+        before = _sccache_snapshot(sccache_bin) if sccache_bin else None
         _memory_phase(args.memory_phase and f"{args.memory_phase} / {stem}")
         started, started_at = time.monotonic(), _now()
         cargo_session = None
@@ -106,10 +186,12 @@ def cmd_archive(ci, args):
                 code = cargo.wait()
         else:
             code = subprocess.run(argv).returncode
-        # The window lets cold-evidence drop the phase's pre-build `begin` sample.
+        elapsed, finished_at = round(time.monotonic() - started, 1), _now()
+        after = _sccache_snapshot(sccache_bin) if sccache_bin and before is not None else None
         row = {"sha": sha, "archive": archive.name, "build": context, "cargo_args": argv[1:], "exit_code": code,
-               "elapsed_seconds": round(time.monotonic() - started, 1), "build_started_at": started_at,
-               "build_finished_at": _now()}
+               "elapsed_seconds": elapsed, "build_started_at": started_at,
+               "build_finished_at": finished_at,
+               "sccache": _sccache_evidence(sccache_bin, os.environ, before, after)}
         if cargo_session is not None:
             row["cargo_session"] = cargo_session
         evidence.append(row)
