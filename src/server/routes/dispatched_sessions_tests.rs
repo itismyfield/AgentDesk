@@ -159,7 +159,6 @@ fn check_bound_herdr_output(owner_case: OutputOwnerCase) {
                 config,
                 Some(pool.clone()),
                 crate::services::dispatches::cluster_hooks::HOOKS,
-                crate::server::worker_registry::wait_for_leader_workers,
             )
             .await;
             assert_eq!(cluster.instance_id(), "single-node");
