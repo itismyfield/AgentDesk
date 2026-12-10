@@ -468,3 +468,35 @@ async fn turn_status_top_level_fields_unchanged_pg() {
         assert!(working[field].is_string(), "{field}: {working}");
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn agent_diag_legacy_row_omits_retired_tmux_probe_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let tmux = ScriptedTmux::install();
+    let (db, pool) = postgres().await;
+    let provider = crate::services::provider::ProviderKind::Claude;
+    let name = provider.build_tmux_session_name("i8709-diag");
+    let agent = "i8709-diag-agent";
+    let legacy = Case::Stored(Stored::Legacy);
+    seed_turn(
+        &pool,
+        legacy,
+        (agent, &name),
+        "i8709-host",
+        1_479_671_302_387_087_090,
+    )
+    .await;
+    tmux.take_calls();
+
+    let diag = super::agent_diag(State(state(pool.clone())), Path(agent.to_string())).await;
+    let (status, Json(body)) = diag.expect("diag answers");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["session_key"],
+        format!("claude/p4c2/i8709-host:{name}")
+    );
+    assert_eq!(body["status"], "turn_active", "{body}");
+    assert!(body["tmux_relay_adoption"].is_null(), "{body}");
+    assert_eq!(tmux.take_calls(), Vec::<String>::new(), "no tmux call");
+    db.drop().await;
+}

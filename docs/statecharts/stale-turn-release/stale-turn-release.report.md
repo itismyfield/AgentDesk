@@ -55,7 +55,7 @@ The Claude and Codex intake regressions seed an aged inflight row with the execu
 |---|---|
 | Registered Herdr | `src/services/session_host/herdr_registry.rs:114` asks the target to verify the pinned provider process on the current server after the registry validates the host marker and stored location. |
 | Legacy tmux | `src/services/session_host/tmux_host.rs:203` inherits the conservative default from `src/services/session_host/traits.rs:73`. Legacy stale-turn admission uses its existing gate. |
-| Process and unconfigured Herdr | `src/services/session_host/process_host.rs:21` and `src/services/session_host/herdr_host.rs:476` inherit the same default. |
+| Process and unconfigured Herdr | `src/services/session_host/process_host.rs:21` and `UnconfiguredHerdrHost` in `src/services/session_host/herdr_host.rs` inherit the same default. |
 
 ## Execution evidence
 

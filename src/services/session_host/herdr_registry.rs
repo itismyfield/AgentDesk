@@ -15,10 +15,7 @@ use super::herdr::observe::RestoreUnverified;
 use super::herdr::policy::permit::ExistingMutationEvidence;
 use super::herdr_gate::{HerdrPaneView, HerdrTarget, PaneProvider, PaneReading};
 use super::herdr_host::{HerdrHost, UnconfiguredHerdrHost};
-use super::model::{
-    HostCapabilities, HostError, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
-    HostSessionRef,
-};
+use super::model::{HostError, HostPresence, HostSessionRef};
 use super::traits::InteractiveSessionHost;
 use crate::config::session_hosts::BootSessionHosts;
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedState};
@@ -68,80 +65,10 @@ impl HerdrTransport for Shared {
     }
 }
 
-/// The endpoint host for reads only: input reaches a pane through its `HerdrTarget` gate.
-pub(crate) struct ReadOnlyHerdrHost(HerdrHost<Shared>);
-
-const INPUT_GATED: &str = "herdr_input_goes_through_its_mutation_gate";
-
-fn gated() -> Result<HostMutation, HostError> {
-    Ok(HostMutation::Refused(HostRefusal::Precondition(
-        INPUT_GATED.to_string(),
-    )))
-}
-
-impl InteractiveSessionHost for ReadOnlyHerdrHost {
-    fn kind(&self) -> HostKind {
-        self.0.kind()
-    }
-
-    fn capabilities(&self) -> HostCapabilities {
-        HostCapabilities {
-            send_text: false,
-            send_keys: false,
-            interrupt: false,
-            ..self.0.capabilities()
-        }
-    }
-
-    fn presence(&self, session: HostSessionRef<'_>) -> HostPresence {
-        self.0.presence(session)
-    }
-
-    fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness {
-        self.0.liveness(session)
-    }
-
-    fn send_text(&self, _: HostSessionRef<'_>, _: &str) -> Result<HostMutation, HostError> {
-        gated()
-    }
-
-    fn send_keys(&self, _: HostSessionRef<'_>, _: &[&str]) -> Result<HostMutation, HostError> {
-        gated()
-    }
-
-    fn interrupt(&self, _: HostSessionRef<'_>) -> Result<HostMutation, HostError> {
-        gated()
-    }
-
-    fn capture_screen(
-        &self,
-        session: HostSessionRef<'_>,
-        scroll_back: i32,
-    ) -> Result<String, HostError> {
-        self.0.capture_screen(session, scroll_back)
-    }
-
-    fn current_working_dir(
-        &self,
-        session: HostSessionRef<'_>,
-    ) -> Result<Option<PathBuf>, HostError> {
-        self.0.current_working_dir(session)
-    }
-
-    fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError> {
-        self.0.execution_pid(session)
-    }
-
-    #[cfg(unix)]
-    fn verify_stale_turn_execution(&self, target: &HerdrTarget) -> bool {
-        target.execution_alive()
-    }
-}
-
 struct Registered {
     endpoint: HerdrEndpoint,
     transport: Shared,
-    host: ReadOnlyHerdrHost,
+    host: HerdrHost<Shared>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -377,7 +304,7 @@ impl HerdrRegistry {
         let Ok(witness) = launch.unplaced_witness(&endpoint, &stored.execution_nonce) else {
             return;
         };
-        host.0.sweep_idle_workspaces(&super::IdleWorkspaceSweep {
+        host.sweep_idle_workspaces(&super::IdleWorkspaceSweep {
             logical_key: &stored.owner.logical_key,
             current,
             dispatch_in_flight,
@@ -386,7 +313,7 @@ impl HerdrRegistry {
         });
     }
 
-    fn host_for_execution(&self, stored: &HostedExecution) -> Option<&ReadOnlyHerdrHost> {
+    fn host_for_execution(&self, stored: &HostedExecution) -> Option<&HerdrHost<Shared>> {
         self.endpoint_for_execution(stored).map(|entry| &entry.host)
     }
 
@@ -463,7 +390,7 @@ impl HerdrRegistry {
             return None;
         }
 
-        let host = ReadOnlyHerdrHost(HerdrHost::new(entry.endpoint.clone(), transport));
+        let host = HerdrHost::new(entry.endpoint.clone(), transport);
         let screen = host.capture_screen(HostSessionRef::herdr_pane(view.pane_id()), scroll_back);
         if screen.is_ok() && !matches_execution() {
             return None;
@@ -616,7 +543,7 @@ impl HerdrRegistry {
 
 impl Registered {
     fn new(endpoint: HerdrEndpoint, transport: Shared) -> Self {
-        let host = ReadOnlyHerdrHost(HerdrHost::new(endpoint.clone(), transport.clone()));
+        let host = HerdrHost::new(endpoint.clone(), transport.clone());
         Self {
             endpoint,
             transport,
