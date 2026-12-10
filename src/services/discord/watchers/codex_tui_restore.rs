@@ -1,11 +1,10 @@
-use crate::services::discord::shared_state::RouterPorts;
-use crate::services::session_host;
 use crate::services::{
     agent_protocol::RuntimeHandoffKind,
     provider::ProviderKind,
     tmux_common,
     tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding},
 };
+use crate::services::{discord::shared_state::RouterPorts, session_host};
 use poise::serenity_prelude::ChannelId;
 
 #[cfg(unix)]
