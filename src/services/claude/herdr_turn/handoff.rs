@@ -73,12 +73,10 @@ fn resumed_session(
             source.path.display()
         ));
     };
-    if selected.renumbered.is_some()
-        && !std::fs::metadata(&source.path).is_ok_and(|meta| {
-            file_match(&source, file_identity(&meta)) == FileMatch::Exact && meta.len() >= offset
-        })
-    {
-        return Err("resume transcript shrank or changed identity after reboot".into());
+    if !std::fs::metadata(&source.path).is_ok_and(|meta| {
+        file_match(&source, file_identity(&meta)) == FileMatch::Exact && meta.len() >= offset
+    }) {
+        return Err("resume transcript shrank or changed identity before launch".into());
     }
     Ok(Some(source))
 }

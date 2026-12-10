@@ -229,6 +229,7 @@ enum ResumeDrift {
     Profile,
     Root,
     Truncated,
+    TruncatedBeforeRepin,
     Retry,
     ResetJournal,
     FreshRetry,
@@ -255,8 +256,10 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
     let session_id = uuid::Uuid::new_v4().to_string();
     let cwd = home.path();
     let bytes = format!("{}\n", serde_json::json!({"sessionId": session_id}));
+    let unverified = matches!(drift, ResumeDrift::TruncatedBeforeRepin);
+    let truncated = unverified || matches!(drift, ResumeDrift::Truncated);
     let mut captured = bytes.clone();
-    if matches!(drift, ResumeDrift::Truncated) {
+    if truncated {
         captured.push_str("{}\n");
     }
     let make_source = |provider_home: &Path| {
@@ -301,7 +304,7 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         serde_json::to_vec(&cursor).unwrap(),
     )
     .unwrap();
-    if matches!(drift, ResumeDrift::Truncated) {
+    if truncated {
         std::fs::OpenOptions::new()
             .write(true)
             .open(&source.path)
@@ -311,9 +314,10 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
     }
     let binding = serde_json::json!({
         "seq": 1, "channel_id": channel, "provider": "claude", "tmux_session": owner.logical_key,
-        "execution_nonce": N0, "old": null, "new": {"source": pinned}, "cause": "continuation",
+        "execution_nonce": N0, "old": null, "new": {"source": pinned},
+        "cause": if unverified { "resume" } else { "continuation" },
         "parent_hint": null, "evidence": {"hook_event": "session_start", "received_at": "2000-01-01T00:00:00Z"},
-        "committed_at": "2000-01-01T00:00:00Z", "verified": true,
+        "committed_at": "2000-01-01T00:00:00Z", "verified": !unverified,
     });
     let log = events::log_path(channel).unwrap().unwrap();
     std::fs::create_dir_all(log.parent().unwrap()).unwrap();
@@ -328,6 +332,28 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
     )
     .unwrap();
     write_claude_session_auth(&owner.logical_key, &session_id, "default").unwrap();
+    if unverified {
+        use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, context_path};
+        let context = BindingContext {
+            schema: 1,
+            provider: "claude".into(),
+            created_at: chrono::Utc::now(),
+            execution_nonce: N0.into(),
+            tmux_session: owner.logical_key.clone(),
+            channel_id: Some(channel),
+            owner_runtime_root: owner.runtime_root.clone(),
+            host: None,
+            expected_native_session_id: Some(session_id.clone()),
+            launch_mode: "resume".into(),
+            provider_root: None,
+            first_prompt_digest: None,
+            source_policy: None,
+            resume_start: None,
+        };
+        let context_file = context_path("claude", N0).unwrap();
+        std::fs::create_dir_all(context_file.parent().unwrap()).unwrap();
+        std::fs::write(context_file, serde_json::to_vec(&context).unwrap()).unwrap();
+    }
 
     let row = record(&owner, N0, HostedState::Retired);
     seed_row(pool, (!legacy).then(|| wire(&row))).await;
@@ -370,6 +396,7 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             ResumeDrift::None
             | ResumeDrift::Root
             | ResumeDrift::Truncated
+            | ResumeDrift::TruncatedBeforeRepin
             | ResumeDrift::Retry
             | ResumeDrift::ResetJournal
             | ResumeDrift::FreshRetry
@@ -469,14 +496,19 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             assert_eq!(raw["state"], "retired");
         }
     } else {
-        if matches!(drift, ResumeDrift::Truncated) {
+        if unverified {
+            let (pin, _) =
+                events::claude_history_at(channel, &turn.owner.logical_key, Some(N0)).unwrap();
+            assert_eq!(pin.map(|(file, _)| file), Some(source));
+        }
+        assert_eq!(host.creates.load(Ordering::SeqCst), 0, "{drift:?}: {error}");
+        if truncated {
             assert!(
-                error.contains("resume transcript shrank or changed identity after reboot"),
+                error.contains("resume transcript shrank or changed identity"),
                 "{error}"
             );
         }
         let raw = raw.unwrap();
-        assert_eq!(host.creates.load(Ordering::SeqCst), 0, "{drift:?}: {error}");
         assert_eq!(raw["state"], "retired", "{drift:?}: {error}");
         assert_eq!(marker_nonce.trim(), N0);
     }
@@ -634,6 +666,7 @@ async fn claude_resume_plan_rejects_stale_owner_target_and_clear_before_effect_p
         ResumeDrift::Profile,
         ResumeDrift::Root,
         ResumeDrift::Truncated,
+        ResumeDrift::TruncatedBeforeRepin,
     ] {
         sqlx::query("DELETE FROM sessions")
             .execute(&pool)

@@ -230,5 +230,9 @@ must match that verified file and still reach O's stored read offset. The
 binding has no recorded birth time or file size.
 
 `ResumeSameTranscript` requires delivery on that transcript from a queued
-request with the legacy end evidence. `IdLegacyRebootBefore` expects a
-liveness violation. `IdLegacyRebootFixed` expects all enabled rules to hold.
+request with the legacy end evidence. Both configurations use
+`ResumeLogged = TRUE`, so the last tmux resume nonce matches the binding.
+`IdLegacyRebootBefore` expects a liveness violation. `IdLegacyRebootFixed`
+expects all enabled rules to hold. When the last resume goes unlogged and
+leaves a different nonce, the absent marker cannot prove tmux ownership at
+the earlier nonce check, so that combination remains outside the guarantee.
