@@ -301,9 +301,18 @@ async fn agent_crud_ignores_retired_department_writes_pg() {
     let runtime = fixture.parent.path().join("runtime");
     let yaml = std::fs::read(crate::runtime_layout::config_file_path(&runtime)).unwrap();
     let config: Config = serde_yaml::from_slice(&yaml).unwrap();
+    let document: serde_yaml::Value = serde_yaml::from_slice(&yaml).unwrap();
+    let agents = document["agents"].as_sequence().unwrap();
     for (id, channel) in [("copy-alias", "303"), ("copy-inherited", "304")] {
+        let copy_yaml = agents
+            .iter()
+            .find(|agent| agent["id"].as_str() == Some(id))
+            .unwrap();
+        assert!(
+            copy_yaml.get("department").is_none(),
+            "{id} YAML contains a department key"
+        );
         let copy = config.agents.iter().find(|agent| agent.id == id).unwrap();
-        assert_eq!(copy.department, None, "{id}");
         assert_eq!(copy.name, "Updated Source");
         assert_eq!(copy.name_ko.as_deref(), Some("원본"));
         assert_eq!(copy.provider, "claude");
