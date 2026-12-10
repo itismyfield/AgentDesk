@@ -4,6 +4,9 @@
 use super::*;
 use std::time::{Duration, SystemTime};
 
+pub(super) mod recorded_recovery;
+use recorded_recovery::RecordedVerdict;
+
 const ORPHAN_SIDECAR_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Counts from one reaper pass; `already_ran` marks a caller that waited on
@@ -76,10 +79,17 @@ pub(super) enum BootPreparation {
     Failed,
 }
 
-async fn prepare_before_reap(provider: &ProviderKind) -> BootPreparation {
+async fn prepare_before_reap(
+    provider: &ProviderKind,
+    pg_pool: Option<&sqlx::PgPool>,
+) -> BootPreparation {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(latch) = super::super::store::boot_observation::preparing() {
         let _ = latch.await;
+    }
+    if let Err(error) = recorded_recovery::discover_before_reap(pg_pool, provider).await {
+        tracing::warn!(provider = provider.as_str(), %error, "recorded ACP discovery failed; rows preserved");
+        return BootPreparation::Failed;
     }
     let Some(root) = crate::services::discord::runtime_store::runtime_root() else {
         return BootPreparation::Unconfigured;
@@ -108,8 +118,8 @@ pub(super) async fn reap_inflight_rows_at_boot_with_guard(
     provider: &ProviderKind,
     pg_pool: Option<sqlx::PgPool>,
 ) -> BootReapReport {
-    let prepare = prepare_before_reap(provider);
-    reap_inflight_rows_after_preparation(guard, provider, pg_pool, prepare).await
+    let prepare = prepare_before_reap(provider, pg_pool.as_ref());
+    reap_inflight_rows_after_preparation(guard, provider, pg_pool.clone(), prepare).await
 }
 
 /// Every caller settles boot preparation before it may reserve the provider's pass;
@@ -263,6 +273,18 @@ pub(super) fn reap_inflight_rows_at_boot_in_root(
         if !unchanged {
             report.changed += 1;
             continue;
+        }
+        let recorded = stale.as_ref().and(locked.as_ref());
+        match recorded.map(|row| recorded_recovery::verdict(root, provider, row)) {
+            Some(RecordedVerdict::Preserve) => {
+                report.kept += 1;
+                continue;
+            }
+            Some(RecordedVerdict::Hold) => {
+                report.incomplete += 1;
+                continue;
+            }
+            Some(RecordedVerdict::Existing) | None => {}
         }
         if let (Some(reason), Some(locked)) = (&stale, &locked) {
             emit_loader_generation_gate_allowed(provider, locked, allocation, &path);
