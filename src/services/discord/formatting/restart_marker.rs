@@ -85,19 +85,19 @@ async fn reclaim_continuations(
 
 #[cfg(test)]
 mod tests {
-    use crate::services::agent_protocol::RuntimeHandoffKind;
-    use crate::services::discord::inflight::{self, InflightTurnState};
-    use crate::services::discord::recovery_engine::o_cut_recorder::{
-        start_rejecting_edits, start_rejecting_foreign_edits,
-    };
-    use crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root;
-    use crate::services::provider::ProviderKind;
+    use crate::services::discord::recovery_engine::o_cut_recorder::start_rejecting_foreign_edits;
     use poise::serenity_prelude::{ChannelId, MessageId};
 
     /// A 404-rejected Codex handoff edit reposts the marker once after reclaiming continuations,
     /// never showing the saved partial.
+    #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn rejected_restart_marker_edit_reposts_once_after_reclaiming_continuations() {
+        use crate::services::agent_protocol::RuntimeHandoffKind;
+        use crate::services::discord::inflight::{self, InflightTurnState};
+        use crate::services::discord::recovery_engine::o_cut_recorder::start_rejecting_edits;
+        use crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root;
+        use crate::services::provider::ProviderKind;
         const CHANNEL: u64 = 9_425_071;
         const MESSAGE: u64 = 9_425_911;
         let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
@@ -139,7 +139,6 @@ mod tests {
                 .await;
             assert!(handled, "{:?}", recorder.calls());
             let marker = crate::services::discord::turn_bridge::stale_inflight_message("");
-            #[cfg(unix)]
             {
                 let calls = recorder.calls();
                 let expected = [
