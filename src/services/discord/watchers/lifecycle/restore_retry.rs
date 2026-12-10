@@ -1,4 +1,3 @@
-use super::*;
 use crate::services::session_host::HostLiveness;
 
 /// A tmux session found not live at startup, with the pane liveness that found it.
