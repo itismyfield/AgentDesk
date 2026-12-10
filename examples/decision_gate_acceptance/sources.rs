@@ -1,8 +1,4 @@
-pub(crate) mod utils {
-    pub(crate) mod redact {
-        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/utils/redact.rs"));
-    }
-}
+pub(crate) use adk_base::utils;
 
 pub mod services {
     pub mod decision_gate {
