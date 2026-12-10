@@ -1066,6 +1066,10 @@ input-single-path/InputPathReadyCompactNoCompletion.cfg	InputPath	ReadySelfCompa
 input-single-path/InputPathReadyDraft.cfg	InputPath	-	-
 input-single-path/InputPathReadyDraftBypass.cfg	InputPath	ReadyNoHumanDraftExecution	-
 input-single-path/InputPathReadyFresh.cfg	InputPath	-	-
+input-single-path/InputPathReadyHerdrFooterAfter.cfg	InputPath	-	-
+input-single-path/InputPathReadyHerdrFooterBefore.cfg	InputPath	-	ReadyPendingEventuallySettles
+input-single-path/InputPathReadyHerdrFooterModalBypass.cfg	InputPath	ReadyNoModalKey	-
+input-single-path/InputPathReadyHerdrFooterStaleReservation.cfg	InputPath	ReadyNoStaleReservationKey	-
 input-single-path/InputPathReadyIdleRestartAfter.cfg	InputPath	-	-
 input-single-path/InputPathReadyIdleRestartBefore.cfg	InputPath	-	ReadyPendingEventuallyExecutes,ReadyRestartedIdleEventuallyReceives
 input-single-path/InputPathReadyIdleRestartContinuing.cfg	InputPath	-	ReadyPendingEventuallyExecutes,ReadyRestartedIdleEventuallyReceives

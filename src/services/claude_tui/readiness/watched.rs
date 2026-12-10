@@ -17,7 +17,8 @@ pub struct Watched {
     started: Option<DateTime<Utc>>,
     /// Windows this wait opened after its transcript moved.
     windows: u8,
-    /// Whether an older execution's missing source settles; only the Herdr first input opts in.
+    /// Only the Herdr first input opts in: an older execution's missing source settles, and spent
+    /// windows settle from hooks, transcript and reservation without reading the screen (#8081).
     settle_lost: bool,
 }
 pub fn watched(session: &str, path: Option<&Path>) -> Watched {
@@ -151,13 +152,15 @@ pub enum WaitCause {
 }
 
 impl Watched {
-    /// An older execution's missing source ends retained instead of held.
+    /// An older execution's missing source ends retained instead of held, and spent windows end
+    /// unproven whatever the screen shows.
     pub(crate) fn settling_lost_source(mut self) -> Self {
         self.settle_lost = true;
         self
     }
 
     /// `pane` is read only to settle a wait whose transcript moved: its screen must show no turn.
+    /// The Herdr first input never reads it.
     pub(crate) fn expired(&mut self, pane: impl FnOnce() -> Option<String>) -> Expiry {
         let Some((source, stamp)) = &self.seen else {
             // For an opted-in caller, an execution older than this run has nothing in flight to
@@ -259,7 +262,8 @@ impl Watched {
             return Expiry::Requiet;
         }
         // A quiet window, or every window spent: the transcript shows no turn, so the screen decides.
-        match pane().is_none_or(|capture| super::idle::shows_no_turn(&capture)) {
+        match self.settle_lost || pane().is_none_or(|capture| super::idle::shows_no_turn(&capture))
+        {
             true => Expiry::Unproven(Unproven::Refused),
             false => Expiry::Waits(WaitCause::Screen),
         }

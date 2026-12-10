@@ -412,17 +412,6 @@ fn write(
             let mut held = before_payload(logical, &detail, unproven);
             if let SubmissionError::Held(hold) = &mut held {
                 hold.modal = modal;
-                if crate::services::claude_tui::owner_input::scope_pre_key_hold_enabled()
-                    && matches!(
-                        stopped,
-                        InputRun::Refused(InputRefusal::Waits(
-                            crate::services::claude_tui::readiness::WaitCause::Screen
-                        ))
-                    )
-                {
-                    hold.reason =
-                        crate::services::claude_tui::input::PreparationHold::HERDR_SCREEN_UNPROVEN;
-                }
             }
             return Err(held);
         }

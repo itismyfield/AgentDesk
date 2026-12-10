@@ -379,7 +379,7 @@ stateDiagram-v2
   - 보류 감시 `held_input_screen` [services/claude/herdr_turn/first_input.rs:731](../../../src/services/claude/herdr_turn/first_input.rs#L731): 위와 같은 판정으로 `Ready`/`Unknown`. 그 전에 앞 보류가 남긴 자기 프레임을 지운다([services/claude/herdr_turn/first_input.rs:710](../../../src/services/claude/herdr_turn/first_input.rs#L710)).
   - 자기 쓰기 승인 `composer_lock.rs` `composer_admission`, tmux 초안 보류 `draft_hold.rs`.
   - `Waits(Modal)`은 [services/claude/herdr_turn/first_input.rs:405](../../../src/services/claude/herdr_turn/first_input.rs#L405)에서 준비 보류가 되고, 감시가 모달이 사라진 캡처에서 깨운다.
-- **기존 코드(이 조각이 넓히지 않음, 후속 범위)**: 대기 창 끝 busy 화면 `Waits(Screen)`(origin/main `src/services/claude_tui/readiness/watched.rs:264`), `own_turn` busy 화면(`src/services/claude/herdr_turn/composer.rs` `own_turn`), legacy Herdr busy 주입 `judge`(origin/main `src/services/discord/health/turn_deliver/inject/herdr.rs:159`). 이 조각은 `watched.rs`의 캡처 실패를 진행으로 좁혔을 뿐 분기를 늘리지 않았다. 남은 정리는 후속 #8818·#8691-s2 범위다.
+- **기존 코드(이 조각이 넓히지 않음, 후속 범위)**: (대기 창 끝 busy 화면 `Waits(Screen)`·`own_turn` busy 화면은 #8081에서 Herdr 첫 입력에서 뺐다 — 아래 절) legacy Herdr busy 주입 `judge`(origin/main `src/services/discord/health/turn_deliver/inject/herdr.rs:159`). 이 조각은 `watched.rs`의 캡처 실패를 진행으로 좁혔을 뿐 분기를 늘리지 않았다. 남은 정리는 후속 #8818·#8691-s2 범위다.
 
 | 영역 | 진입점 | 화면 판독 결과 | 처리 | 남긴/바꾼 이유와 탈출 조건 |
 |---|---|---|---|---|
@@ -387,9 +387,9 @@ stateDiagram-v2
 | `hold_resolve` 판정 | [claude/herdr_turn/hold_resolve.rs:116](../../../src/services/claude/herdr_turn/hold_resolve.rs#L116), [claude/herdr_turn/hold_resolve.rs:358](../../../src/services/claude/herdr_turn/hold_resolve.rs#L358), [claude/herdr_turn/hold_resolve.rs:440](../../../src/services/claude/herdr_turn/hold_resolve.rs#L440) | 읽지 않음 | transcript의 전달 증거, receipt 만료, 보관 안내를 판정한다 | 감시는 transcript·만료 시각·30초 재시도만 본다. |
 | 첫 입력 `when_idle` | 정착된 stop 정리 [services/claude/herdr_turn/composer.rs:147](../../../src/services/claude/herdr_turn/composer.rs#L147) → `clear_if_sent` [services/claude/herdr_stop_restored.rs:37](../../../src/services/claude/herdr_stop_restored.rs#L37), 예약 뒤 판정 [services/claude/herdr_turn/composer.rs:205](../../../src/services/claude/herdr_turn/composer.rs#L205) | 정착된 stop 뒤 입력창 상자 없음·판독 불가(대화상자 없음) / 대화상자·모달 / `Person`·`AgentDesk` / `Unread`·`None`·빈 입력창 | 판정 없이 진행 / `Modal` 보류 / `Unknown` 보류 / 진행 | 남김: 보이는 글과 모달만 보류. 정리는 그 stop의 입력과 정확히 같은 글만 지운다. 탈출: 아래 감시가 글·모달이 사라진 캡처에서 깨운다. |
 | 첫 입력 보류 감시 | [services/claude/herdr_turn/first_input.rs:390](../../../src/services/claude/herdr_turn/first_input.rs#L390) → `held_input_screen` [services/claude/herdr_turn/first_input.rs:697](../../../src/services/claude/herdr_turn/first_input.rs#L697), 정착된 stop 정리 [services/claude/herdr_turn/first_input.rs:710](../../../src/services/claude/herdr_turn/first_input.rs#L710), 판정 [services/claude/herdr_turn/first_input.rs:731](../../../src/services/claude/herdr_turn/first_input.rs#L731) | transcript 준비 없음 / 위 `when_idle`과 같은 판정 | `Unknown`(화면 읽지 않음, [services/claude/herdr_turn/first_input.rs:728](../../../src/services/claude/herdr_turn/first_input.rs#L728)) / 같은 판정으로 `Ready`/`Unknown` | 남김: 제출 경로와 같은 계약이어야 감시가 헛깨우지 않는다. 판독 실패는 `Ready`다. |
-| 대기 창 종료 판정 | [services/claude_tui/readiness/watched.rs:262](../../../src/services/claude_tui/readiness/watched.rs#L262) | `None`·빈 캡처·busy 표시 없음 / busy footer가 보임 | `Expiry::Unproven(Refused)` / `Expiry::Waits(WaitCause::Screen)` | 남김: `shows_no_turn`은 busy 표시만 보므로 빈 캡처와 `None`은 `Screen`이 되지 않는다. |
-| 대기 창 끝 `OwnTurn` | [services/claude/herdr_turn/composer.rs:189](../../../src/services/claude/herdr_turn/composer.rs#L189) → `own_turn` [services/claude/herdr_turn/composer.rs:252](../../../src/services/claude/herdr_turn/composer.rs#L252) | `Unproven::Refused`(화면 읽지 않음) / `Unproven::Retained`에서 busy 표시 / `Retained`에서 `None`·busy 없음 / `Lost` | 보류 키 전이 아니면 `WaitCause::OwnTurn` 보류 / `OwnTurn` 보류 / `Unproven`으로 거절(보류 아님) / `Unproven` | 남김: 우리 턴이 아직 돈다는 증거일 때만 `OwnTurn`이다. 판독 실패는 `OwnTurn`이 되지 않는다. 탈출: 그 턴의 transcript 기록이 준비 증명을 만들면 감시가 깨운다. |
-| 대기 창 끝 `Screen` | [services/claude/herdr_turn/composer.rs:198](../../../src/services/claude/herdr_turn/composer.rs#L198) → [services/claude/herdr_turn/first_input.rs:419](../../../src/services/claude/herdr_turn/first_input.rs#L419) → `HERDR_SCREEN_UNPROVEN` [services/claude/herdr_turn/first_input.rs:424](../../../src/services/claude/herdr_turn/first_input.rs#L424) | 위 `Waits(Screen)`(busy footer가 보임) | `WaitCause::Screen` → `HERDR_SCREEN_UNPROVEN` 보류 | 남김: 돌고 있는 턴이 화면에 보일 때만이다. 탈출: transcript 준비 증명이 생기면 감시([services/claude/herdr_turn/first_input.rs:390](../../../src/services/claude/herdr_turn/first_input.rs#L390))가 깨운다. |
+| 대기 창 종료 판정 | [services/claude_tui/readiness/watched.rs:265](../../../src/services/claude_tui/readiness/watched.rs#L265) | Herdr 첫 입력(`settling_lost_source`): 읽지 않음 / tmux 준비(`wait.rs`)만: `None`·빈 캡처·busy 표시 없음 / busy footer가 보임 | Herdr: `Expiry::Unproven(Refused)` / tmux: `Unproven(Refused)` / `Waits(WaitCause::Screen)` | 바꿈(#8081): Herdr는 훅·transcript·예약만으로 정산한다. 좁은 pane에서 줄바꿈된 옛 busy footer가 보류를 만들던 분기를 뺐다(시험 `a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn`). |
+| 대기 창 끝 `OwnTurn` | [services/claude/herdr_turn/composer.rs:190](../../../src/services/claude/herdr_turn/composer.rs#L190) | 읽지 않음 | 보류 키 전이 아닐 때 `Unproven::Refused`만 `WaitCause::OwnTurn` 보류 / `Retained`·`Lost`·보류 키 전 `Refused`는 `Unproven`으로 기존 미전송 정산 | 바꿈(#8081): `own_turn`의 `Retained` busy 화면 판독을 뺐다. 끝난 같은 실행의 옛 footer는 우리 턴 증거가 아니다(시험 `a_herdr_unproven_refusal_is_a_timed_hold_not_its_own_turn`의 `QuietBusy`). |
+| 대기 창 끝 `Screen` | 삭제(#8081): `first_input.rs`의 `Waits(Screen)`→`HERDR_SCREEN_UNPROVEN` 연결과 그 상수·`effect.rs` 분기 | — | Herdr에서 `Screen` 원인이 생기지 않는다 | 기한 정산은 `Unproven` → 보류 키 전 `ReadinessHeld`(기존 `effect.rs` `run`의 미전송 정산)로 간다. |
 | 입력창 본문·stash 판정 | [claude_tui/busy_inject/ownership.rs:79](../../../src/services/claude_tui/busy_inject/ownership.rs#L79), [claude_tui/busy_inject/screen.rs:209](../../../src/services/claude_tui/busy_inject/screen.rs#L209), [claude_tui/busy_inject/screen.rs:220](../../../src/services/claude_tui/busy_inject/screen.rs#L220), [claude_tui/busy_inject/screen.rs:114](../../../src/services/claude_tui/busy_inject/screen.rs#L114) | 완전한 본문과 일반 footer / 인접 stash 표지 / 측정하지 않은 effort 행 | 본문 판독 / 사람 글을 보호하고 프레임 정리 생략 / stash는 미확정, C-s 생략 | 상자와 footer가 본문을 증명하면 effort 상태줄에서도 해시를 대조할 수 있다. 스크롤백에 인용된 표지는 stash 근거에서 제외한다. |
 | tmux 준비 시간 초과 | [services/claude_tui/input.rs:417](../../../src/services/claude_tui/input.rs#L417) → `stranded_draft_is_ours` [services/claude_tui/input/draft_hold.rs:66](../../../src/services/claude_tui/input/draft_hold.rs#L66) | `AgentDesk` / `Person` / `Unread`·`None`·빈 입력창 | `clear_prompt_draft`로 정리 / `draft_recovery_hold` 보류 / 정리도 보류도 없음 | 남김: 보이는 사람 초안만 보류. 탈출: 초안이 사라지면 `watch_draft`가 깨운다. |
 | tmux 정리 직전 재확인 | [services/claude_tui/input.rs:419](../../../src/services/claude_tui/input.rs#L419) → `clear_prompt_draft` [services/claude_tui/input/draft_hold.rs:86](../../../src/services/claude_tui/input/draft_hold.rs#L86) | `AgentDesk` / `Person` / `Unread`·`None`·빈 입력창 | 지움 / `cleanup_not_owned` 보류 / 지우지 않고 보류도 없음 | 바꿈: 재캡처가 판독 불가이면 `cleanup_not_owned`로 보류했다. 보이지 않는 글은 지우지 않을 뿐 보류하지 않는다. |
@@ -485,6 +485,46 @@ tla2tools 1.7.4에서 신규 2개 설정과 기존 6개 설정(`EnqueueFail`, `R
 - 기록: 턴마다 `herdr turn: input hold released`·`herdr_input_hold_pending`·`input hold still in flight` 로그와 `runtime/herdr_input_holds` 파일 수를 본다.
 - 합격선: 영구 보류 0건(보류는 모두 15초 만료 또는 전달로 풀림), 같은 입력 2회 제출 0건, 풀린 뒤 입력창에 우리 프레임이 남은 턴 0건.
 - 불합격이면 해당 채널을 tmux 호스트로 되돌리고 그 턴의 로그를 이슈에 남긴다.
+
+## #8081 Herdr 첫 키 전 구조 판정
+
+Herdr 첫 입력의 대기 창 끝은 화면의 busy 문구를 읽지 않는다. 현재 실행의 훅(SessionStart·Stop 원장), transcript 꼬리, 우리 예약(`pending`·compact)만 양성 증거다. 양성 증거가 없으면 기존 `Unproven` 미전송 정산으로 간다. 모달·실제 초안·실행 불일치·취소 보호는 그대로다. 비-Herdr tmux 준비(`readiness/wait.rs`)의 `Waits(Screen)`은 이 조각 범위 밖이라 그대로 둔다.
+
+### 수정 전후 결과 (TLC, `InputPath` → `ClaudeReadiness`, N=1)
+
+| cfg | Mut | 수정 전 코드에 해당 | 결과 | 기대 |
+|---|---|---|---|---|
+| `InputPathReadyHerdrFooterBefore.cfg` | `ready-herdr-footer-before` | 예(옛 footer가 `HerdrScreenHolds`로 보류, 깨움 없음) | `ReadyPendingEventuallySettles` 위반 | 위반(RED) |
+| `InputPathReadyHerdrFooterAfter.cfg` | `ready-herdr-footer-after` | 아니오(수정 후) | 오류 없음, 35,088 distinct | 통과(GREEN) |
+| `InputPathReadyHerdrFooterStaleReservation.cfg` | `ready-herdr-footer-stale-reservation` | 뮤턴트: 재실행 뒤 옛 예약으로 키 | `ReadyNoStaleReservationKey` 위반 | 위반 |
+| `InputPathReadyHerdrFooterModalBypass.cfg` | `ready-herdr-footer-modal-bypass` | 뮤턴트: 대화상자 아래 예약 | `ReadyNoModalKey` 위반 | 위반 |
+
+수정 후 모드는 `ReadyNoDuplicate`(키 최대 1회)·`ReadyRetainedOnce`·`ReadyExpiryOnlyUnproven`·`ReadyNoHumanDraftExecution`·`ReadyNoStaleReservationKey`·`ReadyNoModalKey`를 모두 지킨다. 기존 `InputPathReadyIdleRestart{Before,After}`·`InputPathReadyModalWatch{Before,After}`·`ClaudeReadinessTrustFixed`는 기대 그대로다.
+
+### 전이별 코드 좌표
+
+| TLA 전이 | 코드 |
+|---|---|
+| `Hold(i)`(증거 없음·모달) [ClaudeReadiness.tla:323](ClaudeReadiness.tla#L323) | 기한 전 대기 [services/claude/herdr_turn/composer.rs:173](../../../src/services/claude/herdr_turn/composer.rs#L173), 모달 보류 [composer.rs:207](../../../src/services/claude/herdr_turn/composer.rs#L207) |
+| `Expire(i)`(기한, `~HerdrScreenHolds`) [ClaudeReadiness.tla:334](ClaudeReadiness.tla#L334) | `expired` 끝 [services/claude_tui/readiness/watched.rs:265](../../../src/services/claude_tui/readiness/watched.rs#L265) → [composer.rs:195](../../../src/services/claude/herdr_turn/composer.rs#L195) → `held` [discord/queue_io/input_owner/effect.rs:236](../../../src/services/discord/queue_io/input_owner/effect.rs#L236) → `run` 미전송 정산 [effect.rs:120](../../../src/services/discord/queue_io/input_owner/effect.rs#L120) |
+| `HerdrScreenHolds`(수정 전만) [ClaudeReadiness.tla:217](ClaudeReadiness.tla#L217) | 삭제된 `Waits(Screen)`·`own_turn` `Retained` 화면 판독 |
+| `Prepare(i)`(예약) [ClaudeReadiness.tla:354](ClaudeReadiness.tla#L354) | `observe_restored`→`reserve` [composer.rs:174](../../../src/services/claude/herdr_turn/composer.rs#L174) |
+| `Revoke`(실행 세대 불일치) [ClaudeReadiness.tla:393](ClaudeReadiness.tla#L393) | `reservation.current()` [composer.rs:221](../../../src/services/claude/herdr_turn/composer.rs#L221), `ConfirmedTurn`·`start` 대조 [watched.rs:183](../../../src/services/claude_tui/readiness/watched.rs#L183) |
+| `Submit`(키 1회) [ClaudeReadiness.tla:396](ClaudeReadiness.tla#L396) | `send()`·`reservation.sent()` [composer.rs:225](../../../src/services/claude/herdr_turn/composer.rs#L225) |
+| `HerdrRelaunch` [ClaudeReadiness.tla:577](ClaudeReadiness.tla#L577) | 새 nonce의 `Source`가 바뀌면 `SourceMoved` [watched.rs:183](../../../src/services/claude_tui/readiness/watched.rs#L183) |
+| `HerdrDialogOpens`/`HerdrDialogCloses` [ClaudeReadiness.tla:584](ClaudeReadiness.tla#L584) | `modal_open` [composer.rs:236](../../../src/services/claude/herdr_turn/composer.rs#L236), 깨움 `held_input_screen` [services/claude/herdr_turn/first_input.rs:686](../../../src/services/claude/herdr_turn/first_input.rs#L686) |
+| `IdleWake`·`Observe`(wake) [ClaudeReadiness.tla:429](ClaudeReadiness.tla#L429), [ClaudeReadiness.tla:294](ClaudeReadiness.tla#L294) | 보류 감시 등록 [first_input.rs:388](../../../src/services/claude/herdr_turn/first_input.rs#L388) |
+
+### 첫 시도·기한·wake·취소 진입점 전수표
+
+| 종류 | 진입점 | 화면 판독 | 결과 |
+|---|---|---|---|
+| 첫 시도 | `write` [first_input.rs:243](../../../src/services/claude/herdr_turn/first_input.rs#L243) → `composer::run_ready` [first_input.rs:349](../../../src/services/claude/herdr_turn/first_input.rs#L349) → `when_idle` [composer.rs:159](../../../src/services/claude/herdr_turn/composer.rs#L159) | 증명·예약 뒤 1회(모달·초안 보호만) | 키 최대 1회 |
+| 기한 | `wait_for` 시간 초과 → `watched.expired(\|\| None)` [composer.rs:188](../../../src/services/claude/herdr_turn/composer.rs#L188) | 없음 | `Requiet`(짧은 창) / `Unproven` 정산 / `Waits(Running·Fenced·Pending·Compact·SourceMoved·…)` / 보류 키 전이 아니면 `Refused`→`OwnTurn` |
+| wake | `held_input_screen` [first_input.rs:686](../../../src/services/claude/herdr_turn/first_input.rs#L686)(transcript 준비 뒤에만 캡처), 보류 레코드 감시 `hold_resolve::watch` [first_input.rs:366](../../../src/services/claude/herdr_turn/first_input.rs#L366) | 준비 증명 뒤에만 | 다시 첫 시도 |
+| 취소 | 시작 전 [composer.rs:146](../../../src/services/claude/herdr_turn/composer.rs#L146), 대기 중 `WaitStop::Cancelled` [composer.rs:184](../../../src/services/claude/herdr_turn/composer.rs#L184), 키 뒤 `Cancelled { confirmed: 0 }` [composer.rs:228](../../../src/services/claude/herdr_turn/composer.rs#L228) | 없음 | 키 0, 예약 `not_sent` |
+
+`InteractiveSessionHost::submit` 구현(Herdr·hc)은 바꾸지 않았고 호출부에 호스트 종류 분기를 더하지 않았다. tmux는 은퇴(#8709)라 대상이 아니다.
 
 ## 한계 (설계 6장 A1~A16로 넘김)
 

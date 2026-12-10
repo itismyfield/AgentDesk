@@ -40,7 +40,7 @@ enum Case {
     MovedFenced,
     /// The same wait and metadata row under a screen that shows a turn.
     MovedBusy,
-    /// An idle transcript never moves, but the pane still shows its own turn.
+    /// An idle transcript never moves under an ended turn's stale busy footer (#8081).
     QuietBusy,
 }
 use Case::{Moved, MovedBusy, MovedFenced, MovedRunning};
@@ -389,7 +389,8 @@ fn owner_outcome_with_pre_key_hold(cases: &[(Case, u64)], enabled: bool) {
             assert_eq!(items.len(), if case == Moved { 2 } else { 1 });
             assert!(retained.is_empty());
             let hold_count = snapshot["readiness_holds"].as_array().map_or(0, Vec::len);
-            assert_eq!(hold_count, usize::from(case == Moved), "{case:?}");
+            // The stale footer holds nothing of its own: the unproven settlement times it (#8081).
+            assert_eq!(hold_count, 1, "{case:?}");
             if case == Moved {
                 assert_eq!(
                     snapshot["readiness_holds"][0]["members"]

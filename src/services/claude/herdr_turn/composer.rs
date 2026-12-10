@@ -184,9 +184,10 @@ pub(crate) fn when_idle(
             Err(WaitStop::Cancelled) => return InputRun::Cancelled { confirmed: 0 },
             Err(WaitStop::TimedOut) => (),
         }
-        match watched.expired(&mut capture) {
+        // Hooks, transcript and reservation decide; a stale busy footer holds nothing (#8081).
+        match watched.expired(|| None) {
             Expiry::Requiet => budget = budget.min(readiness::WINDOW),
-            Expiry::Unproven(end) if own_turn(end, &mut capture, pre_key_hold) => {
+            Expiry::Unproven(end @ readiness::Unproven::Refused) if !pre_key_hold => {
                 let cause = readiness::WaitCause::OwnTurn;
                 tracing::info!(session, ?end, ?cause, "herdr composer readiness wait held");
                 return InputRun::Refused(InputRefusal::Waits(cause));
@@ -245,24 +246,6 @@ pub(crate) fn unread_after_settled_stop(path: &std::path::Path, pane: Option<&st
     let unread =
         pane.is_none_or(|pane| composer_unreadable(pane) && !dialog_open(pane) && !selector(pane));
     unread && crate::services::claude::herdr_unanswered_stop::settled_end(path).is_some()
-}
-
-/// Whether an unproven wait saw the session's own turn: its transcript moved, or its screen shows a
-/// turn over unchanged bytes. The front then waits for that turn's end instead of ending.
-fn own_turn(
-    end: crate::services::claude_tui::readiness::Unproven,
-    capture: impl FnOnce() -> Option<String>,
-    pre_key_hold: bool,
-) -> bool {
-    use crate::services::claude_tui::readiness::Unproven;
-    match end {
-        Unproven::Refused => !pre_key_hold,
-        Unproven::Retained => capture().is_some_and(|pane| {
-            let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(&pane);
-            crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(&plain)
-        }),
-        Unproven::Lost => false,
-    }
 }
 
 /// Sends `/exit` only after its existing composer and stash checks.

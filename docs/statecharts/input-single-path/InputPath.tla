@@ -529,6 +529,8 @@ ReadyRestartIdleEventuallyReceives == Readiness!RestartIdleEventuallyReceives
 ReadyRetainedOnce == Readiness!RetainedOnce
 ReadyExpiryOnlyUnproven == Readiness!ExpiryOnlyUnproven
 ReadyPendingEventuallySettles == Readiness!PendingEventuallySettles
+ReadyNoStaleReservationKey == Readiness!NoStaleReservationKey
+ReadyNoModalKey == Readiness!NoModalKey
 
 ReadyNoUnsafeClearRetire == Readiness!NoUnsafeClearRetire
 ReadyClearCursorPreserved == Readiness!ClearCursorPreserved

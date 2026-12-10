@@ -290,7 +290,10 @@ fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
         InputRun::Applied
     });
     composer::READY_WAIT_FOR_TESTS.with(|budget| budget.set(None));
-    assert_eq!(run, InputRun::Refused(InputRefusal::Unproven(Unproven::Retained)));
+    assert_eq!(
+        run,
+        InputRun::Refused(InputRefusal::Unproven(Unproven::Retained))
+    );
     assert!(keys.get() <= 1, "the settlement writes at most one key");
     let mut relaunch = r.ctx.clone();
     relaunch.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
