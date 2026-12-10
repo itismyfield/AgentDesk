@@ -23,6 +23,71 @@ use std::time::Duration;
 
 const CHILD: &str = "ADK_7453_CHILD";
 
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_text_in_read_only_turn_does_not_create_handoff() {
+    let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
+    let shared = Arc::get_mut(&mut driver.shared).unwrap();
+    shared.runtime_ports.announce_restart = |_| Err("no restart was executed".into());
+    driver.inflight.provider = ProviderKind::Codex.as_str().into();
+    inflight::save_inflight_state_create_new(&driver.inflight).unwrap();
+
+    let actor = Arc::new(CancelToken::from_persisted_turn_nonce(
+        driver.inflight.turn_nonce.clone(),
+    ));
+    assert!(
+        mailbox_try_start_turn(
+            &driver.shared,
+            ChannelId::new(DRIVER_CHANNEL_ID),
+            actor.clone(),
+            UserId::new(1),
+            MessageId::new(DRIVER_USER_MSG_ID),
+        )
+        .await
+    );
+    crate::services::discord::increment_global_active(&driver.shared, "read-only tool turn");
+
+    let command = "agentdesk restart-dcserver";
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (id, name, input) in [
+        (
+            "read",
+            "Read",
+            serde_json::json!({"file_path": "docs/restart-dcserver.md"}),
+        ),
+        (
+            "pipe",
+            "exec_command",
+            serde_json::json!({"cmd": format!("cat guide.md | awk '/{command}/'")}),
+        ),
+    ] {
+        tx.send(StreamMessage::ToolUse {
+            name: name.into(),
+            input: input.to_string(),
+            tool_use_id: Some(id.into()),
+        })
+        .unwrap();
+        tx.send(StreamMessage::ToolResult {
+            content: format!("The runbook documents `{command}`."),
+            is_error: false,
+            tool_use_id: Some(id.into()),
+        })
+        .unwrap();
+    }
+    let body = "I read the runbook.";
+    tx.send(StreamMessage::Text {
+        content: body.into(),
+    })
+    .unwrap();
+    spawn_turn_bridge(driver.shared.clone(), actor, rx, context(&driver));
+    let row = wait_saved(body, body.len()).await;
+    let notice = driver
+        .observations()
+        .iter()
+        .any(|effect| effect.content.starts_with("♻️ dcserver 재시작 중"));
+    assert_eq!((row.restart_mode, notice), (None, false));
+}
+
 fn isolated(name: &str, owned: bool) -> bool {
     if std::env::var(CHILD).as_deref() == Ok(name) {
         return true;
