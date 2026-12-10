@@ -1474,4 +1474,28 @@ W21DeferredResponseSettles ==
     (adopt = "Deferred" /\ turn = "running") ~> (adopt = "Committed" \/ attempts = 1)
 W21TaskAnswered == (turn = "running") ~> (op = 1 \/ attempts = 1)
 W21OwnedTaskAnswered == (turn = "running" /\ Answer = "owned") ~> (op = 1)
+
+LateFrontierInit ==
+    /\ LegacyIdle /\ QuietLate
+    /\ \E frontier \in {0, 2} :
+        agy = [adoption |-> "Deferred", frontier |-> frontier, eof |-> 2,
+               next |-> 0, legacyPosts |-> {0}, oPosts |-> {}]
+
+LateFrontierAdopt ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.adoption = "Deferred"
+    /\ (agy.frontier = agy.eof \/ Fix = "lateFrontierCleared")
+    /\ agy' = [agy EXCEPT !.adoption = "Committed", !.next = agy.eof]
+
+LateFrontierOPost ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.adoption = "Committed" /\ agy.next <= agy.eof
+    /\ agy' = [agy EXCEPT !.oPosts = @ \cup {agy.next}, !.next = @ + 1]
+
+LateFrontierNext == LateFrontierAdopt \/ LateFrontierOPost \/ UNCHANGED <<vars, lateVars, agy>>
+LateFrontierSpec == LateFrontierInit /\ [][LateFrontierNext]_<<vars, lateVars, agy>>
+    /\ WF_agy(LateFrontierAdopt)
+
+LateFrontierNoRepost == agy.legacyPosts \cap agy.oPosts = {}
+LateFrontierAdopts == (agy.adoption = "Deferred") ~> (agy.adoption = "Committed")
 ====
