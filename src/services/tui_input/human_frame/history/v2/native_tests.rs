@@ -523,7 +523,7 @@ fn native_control_cache_waits_briefly_and_reports_a_stuck_holder() {
         .history
         .hold_cache_for_test(std::time::Duration::from_millis(100));
     let settlement = f.history.try_native_settlement("native-fixture", &f.ticket);
-    holder.join().unwrap();
+    join_within(holder, WAIT_CAP);
     assert_eq!(settlement.unwrap().ticket, f.ticket);
 
     let mut log_file = tempfile::tempfile().unwrap();

@@ -602,7 +602,7 @@ mod merge_tests {
                 .hold_cache_for_test(Duration::from_millis(hold_ms));
             let result = mailbox.clear_or_refused(context()).await.unwrap();
             let still_held = !holder.is_finished();
-            holder.join().unwrap();
+            crate::test_support::wait::join_within(holder, crate::test_support::wait::WAIT_CAP);
             assert_eq!(custody.calls.load(Ordering::SeqCst), 1, "{hold_ms} ms hold");
             if hold_ms == 100 {
                 assert!(result.persistence.failed.is_empty());

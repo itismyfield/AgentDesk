@@ -1872,6 +1872,7 @@ adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recu
 adk-engine services::provider_error_transcript::tests::qwen_terminal_error_requires_latest_complete_wrapper_envelope | removed | #8466 C: The Qwen wrapper error frame is retired
 adk-engine services::qwen::* | removed | #8466 C: The Qwen CLI runtime and session lifecycle are retired
 adk-engine services::qwen_tmux_wrapper::* | removed | #8466 C: The Qwen managed tmux wrapper is retired
+adk-engine services::turn_orchestrator::clear_channel::merge_tests::clear_retries_native_contention_without_releasing_a_successor | removed | Renamed and replaced by clear_waits_for_brief_native_contention_within_one_admission: clear no longer retries on cache contention; the registry lock waits a bounded time within one admission.
 adk-runtime config::config_path::tests::config_file_paths_are_built_only_by_the_resolver | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime config::config_path::tests::explicit_path_wins_over_every_root | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime config::config_path::tests::legacy_file_is_read_when_canonical_is_absent | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -2290,6 +2291,7 @@ adk-runtime services::tmux_common::mcp_auth_required_tests::detects_plural_serve
 adk-runtime services::tmux_common::mcp_auth_required_tests::ignores_assistant_prose_with_all_tokens_above_ready_composer | removed | #8081 removed the MCP auth banner detector after prompt readiness and the composer gate stopped using it; mcp_banner_does_not_block_prompt_submission covers the replacement contract.
 adk-runtime services::tmux_common::mcp_auth_required_tests::ignores_normal_ready_composer_with_connected_mcp | removed | #8081 removed the MCP auth banner detector after prompt readiness and the composer gate stopped using it; mcp_banner_does_not_block_prompt_submission covers the replacement contract.
 adk-runtime services::tmux_common::mcp_auth_required_tests::ignores_partial_token_prose | removed | #8081 removed the MCP auth banner detector after prompt readiness and the composer gate stopped using it; mcp_banner_does_not_block_prompt_submission covers the replacement contract.
+adk-runtime services::tui_input::human_frame::history::v2::native_tests::native_control_cache_busy_reports_holder | removed | Renamed and replaced by native_control_cache_waits_briefly_and_reports_a_stuck_holder: same holder report, now after a bounded wait that also covers brief contention.
 adk-runtime services::tui_o::alarm::postgres_tests::suppression_settles_existing_rows_and_errors_retry_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::tui_o::alarm::postgres_tests::writer_alarm_retries_after_insert_failure_without_another_raise_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::tui_o::alarm::tests::an_alarm_is_never_sent_to_its_own_channel | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
