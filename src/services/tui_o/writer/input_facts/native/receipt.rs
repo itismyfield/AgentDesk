@@ -57,16 +57,20 @@ pub(super) fn read(value: &Value, line: &[u8], range: (u64, u64)) -> Option<Fact
         "queue-operation" if value["operation"] == "enqueue" => {
             ("enqueue", exact_body(&value["content"])?)
         }
+        "queue-operation" if value["operation"] == "remove" && value.get("reason").is_none() => {
+            ("remove", exact_body(&value["content"])?)
+        }
         "attachment"
             if value["attachment"]["type"] == "queued_command"
                 && value["attachment"]["commandMode"] == "prompt"
-                && value["attachment"]["origin"]["kind"] == "human" =>
+                && (value["attachment"]["origin"]["kind"] == "human"
+                    || value["attachment"].get("origin").is_none()) =>
         {
             ("command", exact_body(&value["attachment"]["prompt"])?)
         }
         _ => return None,
     };
-    let row = if kind == "enqueue" {
+    let row = if matches!(kind, "enqueue" | "remove") {
         String::new()
     } else {
         value["uuid"].as_str().filter(|r| !r.is_empty())?.to_owned()
@@ -82,6 +86,12 @@ pub(super) fn read(value: &Value, line: &[u8], range: (u64, u64)) -> Option<Fact
         hashes,
         digest: format!("{:x}", digest.finalize()),
     })
+}
+
+impl Fact {
+    pub(super) fn is_command(&self) -> bool {
+        self.kind == "command"
+    }
 }
 /// A row with an id needs its recorded receipt; an absorption without one needs the ticket's
 /// single exact enqueue after its offset.

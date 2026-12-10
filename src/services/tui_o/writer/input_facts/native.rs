@@ -302,14 +302,38 @@ mod projection {
         pub fn analyze(&self, registrations: &[Registration]) -> Result<Analysis, String> {
             self.analyze_closed(registrations, None)
         }
+        pub(crate) fn analyze_for_settlement(
+            &self,
+            registrations: &[Registration],
+            raw: Option<&terminal::RawWitness>,
+        ) -> Result<Analysis, String> {
+            let mut analysis = self.analyze_closed(registrations, raw)?;
+            // A bare remove at the prefix edge can still acquire its command row.
+            if self.raw_closer(raw).is_none()
+                && let Some(last) = self.facts.last()
+                && matches!(last.event, Some(Event::Withdraw(_)))
+                && last.receipt.is_some()
+            {
+                analysis.evidence.retain(|evidence| {
+                    evidence.disposition != Disposition::WithdrawnNotExecuted
+                        || evidence.range.1 != last.range.1
+                });
+            }
+            Ok(analysis)
+        }
+        fn raw_closer<'a>(
+            &self,
+            raw: Option<&'a terminal::RawWitness>,
+        ) -> Option<&'a terminal::RawWitness> {
+            raw.filter(|raw| !self.idle() && raw.tail.through == self.through)
+        }
         /// `raw` adds one closing edge after the last complete record; it is never a record.
         pub fn analyze_closed(
             &self,
             registrations: &[Registration],
             raw: Option<&terminal::RawWitness>,
         ) -> Result<Analysis, String> {
-            let open = self.state != super::super::TurnState::Idle;
-            let raw = raw.filter(|raw| open && raw.tail.through == self.through);
+            let raw = self.raw_closer(raw);
             let closer = raw.map(|raw| Fact {
                 range: raw.range(),
                 row: None,
