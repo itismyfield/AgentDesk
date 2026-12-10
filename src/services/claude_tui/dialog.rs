@@ -41,6 +41,7 @@ fn keep_paused_screen(session: &str, plain: &str, paused: bool) {
     }
     drop(sessions);
     let Some(dir) = crate::config::runtime_root() else {
+        tracing::warn!(session, "session paused screen not kept: no runtime root");
         return;
     };
     let dir = dir.join("captures").join("session-paused");

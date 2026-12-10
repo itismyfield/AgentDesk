@@ -175,8 +175,11 @@ pub(crate) fn when_idle(
         }
     };
     // A box-less or broken screen after a settled stop passes; a read draft still holds.
+    let modal = pane
+        .as_deref()
+        .is_some_and(|pane| modal_open(session, pane));
     if let Some(pane) = pane.filter(|pane| !unread_after_settled_stop(path, Some(pane))) {
-        if modal_open(session, &pane) {
+        if modal {
             reservation.not_sent();
             let cause = readiness::WaitCause::Modal;
             tracing::info!(session, ?cause, "herdr composer held under a dialog");
