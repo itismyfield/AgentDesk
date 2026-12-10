@@ -478,25 +478,6 @@ pub fn kill_session_output_timeout(
     kill_session_output_internal_with_timeout(session_name, reason, timeout)
 }
 
-/// Kill a tmux session, returning an error on failure (for anyhow contexts).
-#[allow(dead_code)]
-pub fn kill_session_checked(session_name: &str, reason: &str) -> Result<(), String> {
-    let output = kill_session_output_internal(session_name, reason)
-        .map_err(|e| format!("tmux kill-session spawn failed: {e}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        if stderr.is_empty() {
-            Err(format!("tmux kill-session failed for {session_name}"))
-        } else {
-            Err(format!(
-                "tmux kill-session failed for {session_name}: {stderr}"
-            ))
-        }
-    }
-}
-
 /// Send keys to a tmux session.
 ///
 /// `keys` are passed as separate arguments — typically `["some-text", "Enter"]`.
