@@ -4,6 +4,7 @@ use super::hold_record::{self, Held, HoldRecord, SendOutcome};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::readiness::Reservation;
 use crate::services::claude_tui::source_verify::renumbered_file;
+use crate::services::tui_o::shadow::capture::{FileMatch, file_identity};
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -374,16 +375,15 @@ fn unlink(nonce: &str, disposition: Disposition) -> Result<Verdict, String> {
 /// A user record after the hold's offset in the same file whose body is the frame.
 fn delivered(record: &HoldRecord) -> bool {
     use std::io::{BufRead, Seek};
-    use std::os::unix::fs::MetadataExt;
     let Ok(mut file) = std::fs::File::open(&record.transcript) else {
         return false;
     };
     let Ok(meta) = file.metadata() else {
         return false;
     };
-    let current = (meta.dev(), meta.ino());
+    let current = file_identity(&meta);
     let file_matches = record.file.is_none_or(|saved| {
-        saved == current
+        FileMatch::between(saved, current) == FileMatch::Exact
             || renumbered_file(
                 saved,
                 chrono::DateTime::parse_from_rfc3339(&record.recorded_at)
