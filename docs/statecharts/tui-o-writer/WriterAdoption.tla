@@ -1371,4 +1371,40 @@ D08DispatchSettled == [](turn = "running" => <>(dispatchSettled))
 D08OwnedTurnSettles ==
     (turn = "running" /\ Answer = "owned") ~>
         (turn = "done" /\ rowCleared /\ ~waitMark /\ dispatchSettled)
+
+\* After the card is confirmed, NotDelivered preserves the response at the sink's frontier.
+\* waitMark records the negative acknowledgement. attempts counts W01g watcher posts.
+W21Pending ==
+    /\ turn = "running" /\ Answer # "owned" /\ ~waitMark /\ waitMark' = TRUE
+    /\ Fixed
+    /\ UNCHANGED <<store, adopt, oStart, turn, otherCustody, lp, op, rowCleared,
+                    dispatchSettled, attempts, restarts, recovered, rejected, commitWithOther, hturn, hp>>
+
+\* W01g can send the outstanding response while Legacy retains custody.
+\* This projection assumes the watcher runs and its transport is available.
+W21WatcherResponse ==
+    /\ turn = "running" /\ waitMark /\ Answer = "legacy"
+    /\ attempts' = 1 /\ turn' = "done" /\ rowCleared' = TRUE
+    /\ dispatchSettled' = TRUE /\ waitMark' = FALSE
+    /\ adopt' = IF adopt = "Pending" THEN "Released" ELSE adopt
+    /\ Fixed
+    /\ UNCHANGED <<store, oStart, otherCustody, lp, op, restarts, recovered,
+                    rejected, commitWithOther, hturn, hp>>
+
+W21AfterNext ==
+    /\ (Input \/ D08TerminalLong(TRUE) \/ W21Pending \/ W21WatcherResponse
+        \/ D08FreshAdopt \/ Reject \/ OPost \/ OtherTurnEnds \/ Restart
+        \/ HeadlessInput \/ HeadlessTerminal \/ Rest)
+    /\ UNCHANGED <<lateVars, agy>>
+W21BeforeSpec == D08LongBeforeSpec
+W21AfterSpec == D08CohortInit /\ [][W21AfterNext]_<<vars, lateVars, agy>>
+    /\ D08LongFair(TRUE) /\ WF_vars(W21Pending) /\ WF_vars(W21WatcherResponse)
+
+W21AnswerAtMostOnce == lp + op + attempts <= 1
+W21SettlementHasEvidence == (rowCleared \/ dispatchSettled) => (Duty \/ op = 1 \/ attempts = 1)
+W21PendingRetainsResponse == waitMark => (~rowCleared /\ ~dispatchSettled /\ lp = 0)
+W21DeferredResponseSettles ==
+    (adopt = "Deferred" /\ turn = "running") ~> (adopt = "Committed" \/ attempts = 1)
+W21TaskAnswered == (turn = "running") ~> (op = 1 \/ attempts = 1)
+W21OwnedTaskAnswered == (turn = "running" /\ Answer = "owned") ~> (op = 1)
 ====

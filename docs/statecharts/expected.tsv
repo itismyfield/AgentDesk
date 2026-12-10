@@ -1552,6 +1552,7 @@ input-single-path/RefusedDispositionBefore.cfg	RefusedDisposition	RefusedStaysOu
 input-single-path/RefusedDispositionDrainSkipsRefused.cfg	RefusedDisposition	-	NoticeExactlyOnce
 input-single-path/RefusedDispositionFixed.cfg	RefusedDisposition	-	-
 input-single-path/RefusedDispositionNoDedupe.cfg	RefusedDisposition	NoticeAtMostOnce	NoticeExactlyOnce
+input-single-path/RefusedDispositionReadiness.cfg	RefusedDisposition	-	-
 input-single-path/RefusedDispositionRetainContinuation.cfg	RefusedDisposition	NoBodyOnceSettled	-
 input-single-path/RefusedDispositionRetryAdmits.cfg	RefusedDisposition	RefusedStaysOut,NoKeyAfterEnd	NoticeExactlyOnce
 input-single-path/ReservedIdEnqueueBefore.cfg	ReservedIdEnqueue	NoReservationQueueOverlap	-
@@ -2461,6 +2462,8 @@ tui-o-writer/WriterAdoptionOwnedMut.cfg	WriterAdoption	UnadoptedNotOwned,RowClea
 tui-o-writer/WriterAdoptionProviderSwitch.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionStage1.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionUnadoptedOwned.cfg	WriterAdoption	UnadoptedNotOwned,RowClearedHasEvidence	-
+tui-o-writer/WriterAdoptionW21After.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAdoptionW21Before.cfg	WriterAdoption	NoLegacyBodyOnTui	AdoptionSettles
 tui-o-writer/WriterAdoptionWatcherNoGuard.cfg	WriterAdoption	NoEarlyDispatch	-
 tui-o-writer/WriterAgyAbandon.cfg	WriterAdoption	-	AgyAcceptedEnds
 tui-o-writer/WriterAgyBorrowOld.cfg	WriterAdoption	AgyNoSilentLoss	-
