@@ -2,8 +2,9 @@
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::resume_plan;
 use crate::services::herdr_launch::{ResumePreparation, launch_with_preparation};
+use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
+use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match, same_file};
 use crate::services::tui_prompt_dedupe::{binding_context as context, binding_events as events};
-use std::os::unix::fs::MetadataExt;
 
 #[derive(Default)]
 struct Selection {
@@ -12,6 +13,7 @@ struct Selection {
     binding: Option<BindingEvent>,
     // The original pin and the observed file differ only by device after a verified reboot.
     target: Option<Approval>,
+    renumbered: Option<events::SourceId>,
 }
 
 struct Approval {
@@ -35,9 +37,9 @@ fn launch_error(stage: &str, error: String) -> String {
 fn resumed_session(
     turn: &HerdrTurn<'_>,
     overlay: &ProviderAuthOverlay,
-    requested: Option<&str>,
+    selected: &Selection,
 ) -> Result<Option<events::SourceId>, String> {
-    let Some(session) = requested else {
+    let Some(session) = selected.session.as_deref() else {
         return Ok(None);
     };
     // As on tmux, a session of another account is never continued under this one.
@@ -49,17 +51,34 @@ fn resumed_session(
     let working_dir = Path::new(turn.working_dir);
     let home = overlay.home.as_deref();
     let Some(source) = session_handoff::transcript_file(working_dir, session, home)? else {
+        if selected.renumbered.is_some() {
+            return Err("resume transcript differs from the approved target".into());
+        }
         use crate::services::claude_tui::transcript_tail::claude_transcript_path;
         let missing = claude_transcript_path(working_dir, session, home)?;
         let channel = Some(turn.channel_id);
         super::super::fresh_notice::announce(Some(turn.pool), channel, session, &missing);
         return Ok(None);
     };
-    if !session_handoff::o_reads(turn.channel_id, &source)? {
+    if selected
+        .renumbered
+        .as_ref()
+        .is_some_and(|verified| verified != &source)
+    {
+        return Err("resume transcript differs from the approved target".into());
+    }
+    let Some(offset) = session_handoff::resume_offset(turn.channel_id, &source)? else {
         return Err(format!(
             "herdr turn: O reads no cursor on {}, so a resume would post it again",
             source.path.display()
         ));
+    };
+    if selected.renumbered.is_some()
+        && !std::fs::metadata(&source.path).is_ok_and(|meta| {
+            file_match(&source, file_identity(&meta)) == FileMatch::Exact && meta.len() >= offset
+        })
+    {
+        return Err("resume transcript shrank or changed identity after reboot".into());
     }
     Ok(Some(source))
 }
@@ -121,8 +140,8 @@ pub(super) fn launched_source(
             .map_err(|e| launch_error("current_session", e))
     };
     let first = select(earlier.as_mut())?;
-    let prior = resumed_session(turn, &overlay, first.session.as_deref())
-        .map_err(|e| launch_error("resume_source", e))?;
+    let prior =
+        resumed_session(turn, &overlay, &first).map_err(|e| launch_error("resume_source", e))?;
     if prior.is_some() && !first.retired && earlier.liveness() != session_handoff::Liveness::Ended {
         runtime
             .block_on(session_handoff::pinned_tmux::end(
@@ -134,8 +153,8 @@ pub(super) fn launched_source(
             .map_err(|e| launch_error("close_legacy", e))?;
     }
     let selected = select(earlier.as_mut())?;
-    let resumed = resumed_session(turn, &overlay, selected.session.as_deref())
-        .map_err(|e| launch_error("resume_source", e))?;
+    let resumed =
+        resumed_session(turn, &overlay, &selected).map_err(|e| launch_error("resume_source", e))?;
     let home = overlay.home.as_deref();
     let session_id = if let Some(source) = &resumed {
         source.session_id.clone()
@@ -177,9 +196,9 @@ pub(super) fn launched_source(
         Some((actual, approval)) => {
             let pin = approval.source;
             let binding = approval.pin;
-            if actual.path != pin.path
-                || actual.ino != pin.ino
-                || (actual.dev != pin.dev) != approval.reboot_handoff
+            if !same_file(actual, &pin)
+                || (file_match(&pin, (actual.dev, actual.ino)) == FileMatch::Renumbered)
+                    != approval.reboot_handoff
             {
                 return Err(
                     "herdr launch: resume transcript differs from the approved target".into(),
@@ -218,7 +237,7 @@ pub(super) fn launched_source(
                     }
                     Some(file) => {
                         events::codex::source_file_matches(file)
-                            && (!approved || verified_file(file, None))
+                            && (!approved || verified_file(file, None).is_some())
                             && crate::services::tmux_common::claude_session_auth_matches(
                                 &owner,
                                 &file.session_id,
@@ -353,7 +372,7 @@ fn select_session(
         // of the same transcript logs nothing either, so its marker is no live owner once it ended.
         match (nonce, observe_spawn_nonce_marker(logical)) {
             (Some(recorded), SpawnNonceMarker::Known(current))
-                if recorded != current && !ended_tmux_execution(logical, prior.earlier) =>
+                if recorded != current && !ended_tmux_execution(logical, prior.earlier, false) =>
             {
                 return Err("handoff binding belongs to another execution".into());
             }
@@ -374,10 +393,17 @@ fn select_session(
         }
         Err(error) => return Err(error.to_string()),
     };
-    let reboot_handoff = (metadata.dev(), metadata.ino()) != (source.dev, source.ino);
-    if reboot_handoff && !(verified_file(&source, pinned_at) && prior.ended(logical, nonce)) {
-        return Err("handoff transcript identity changed".into());
-    }
+    let observed = file_identity(&metadata);
+    let renumbered = match file_match(&source, observed) {
+        FileMatch::Exact => None,
+        FileMatch::Renumbered => Some(
+            verified_file(&source, pinned_at)
+                .filter(|verified| file_match(verified, observed) == FileMatch::Exact)
+                .filter(|_| prior.end_reason(logical, nonce, true).is_some())
+                .ok_or("handoff transcript identity changed")?,
+        ),
+        FileMatch::Other => return Err("handoff transcript identity changed".into()),
+    };
     let retired = !legacy && nonce.is_some_and(|nonce| prior.retired(nonce));
     if needs_pin && !legacy {
         records = read()?;
@@ -392,8 +418,8 @@ fn select_session(
         if !matches!(&marker, context::SpawnNonceMarker::Known(current) if current == nonce) {
             return None;
         }
-        let prior_end = if prior.retired(nonce) { "herdr_retired" }
-            else if ended_tmux_execution(logical, prior.earlier) { "tmux_ended" } else { return None; };
+        let reboot_handoff = renumbered.is_some();
+        let prior_end = prior.end_reason(logical, Some(nonce), reboot_handoff)?;
         Some(Approval { source: source.clone(), pin: pin.clone(), prior_end, reboot_handoff })
     }).flatten();
     let session = if legacy {
@@ -406,16 +432,18 @@ fn select_session(
         retired,
         binding: bound_event(&records, logical).cloned(),
         target,
+        renumbered,
     })
 }
 
-/// Whether the marker names a tmux execution whose session is proven gone. Herdr writes its own
-/// host marker before its nonce, so a Herdr create never reads as tmux here.
 fn ended_tmux_execution(
     logical: &str,
     earlier: &mut dyn session_handoff::EarlierExecution,
+    allow_unmarked: bool,
 ) -> bool {
-    crate::services::claude::host_gate::tmux_marked(logical)
+    let marker = read_host_kind_marker(logical);
+    (marker == HostKindMarker::Known(crate::domain::host_observation::HostKind::Tmux)
+        || (allow_unmarked && marker == HostKindMarker::Absent))
         && earlier.liveness() == session_handoff::Liveness::Ended
 }
 
@@ -427,10 +455,20 @@ pub(super) struct PriorExecution<'a> {
 }
 
 impl PriorExecution<'_> {
-    /// The tmux proof, or the channel's row naming execution `nonce` Retired.
-    fn ended(&mut self, logical: &str, nonce: Option<&str>) -> bool {
-        nonce.is_some_and(|nonce| self.retired(nonce))
-            || ended_tmux_execution(logical, self.earlier)
+    fn end_reason(
+        &mut self,
+        logical: &str,
+        nonce: Option<&str>,
+        reboot_handoff: bool,
+    ) -> Option<&'static str> {
+        let allow_unmarked = reboot_handoff && matches!(self.row, Some(HostedRecord::Legacy));
+        if nonce.is_some_and(|nonce| self.retired(nonce)) {
+            Some("herdr_retired")
+        } else if ended_tmux_execution(logical, self.earlier, allow_unmarked) {
+            Some("tmux_ended")
+        } else {
+            None
+        }
     }
 
     /// Whether the channel's row names execution `nonce` of this owner Retired: that state is
@@ -522,15 +560,17 @@ fn pin_retired_resume(
 fn verified_file(
     source: &events::SourceId,
     pinned_at: Option<chrono::DateTime<chrono::Utc>>,
-) -> bool {
+) -> Option<events::SourceId> {
     use crate::services::claude_tui::source_verify::{
         Observation, PinJudgment, judge_pin, observe_transcript,
     };
     let opened = observe_transcript(&source.path);
     let seen = Observation::Opened(opened.as_ref());
     let path = source.path.as_path();
-    let judged = judge_pin(Some(source), pinned_at, &source.session_id, path, seen);
-    matches!(judged, PinJudgment::Verified(_))
+    match judge_pin(Some(source), pinned_at, &source.session_id, path, seen) {
+        PinJudgment::Verified(source) => Some(source),
+        _ => None,
+    }
 }
 
 pub(super) async fn promote_auth(turn: &HerdrTurn<'_>, id: i64, nonce: &str) -> Result<(), String> {
@@ -545,7 +585,7 @@ pub(super) async fn promote_auth(turn: &HerdrTurn<'_>, id: i64, nonce: &str) -> 
         if !matches!(context::observe_spawn_nonce_marker(logical), context::SpawnNonceMarker::Known(current) if current == nonce)
             || crate::services::tui_prompt_dedupe::herdr_listing(logical) != Some((nonce.to_owned(), true))
             || !latest_logged(turn.channel_id, logical).is_some_and(|event| event.execution_nonce.as_deref() == Some(nonce)
-                && matches!(event.new, BindingTarget::Source(file) | BindingTarget::Resolved { source: file, .. } if file.session_id == native && verified_file(&file, None)))
+                && matches!(event.new, BindingTarget::Source(file) | BindingTarget::Resolved { source: file, .. } if file.session_id == native && verified_file(&file, None).is_some()))
         {
             return Ok(());
         }
