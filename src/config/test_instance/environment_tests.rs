@@ -931,6 +931,112 @@ fn review_builder_purposes_and_metadata_admission() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_claude_slot_admits_tui_transcript_and_declared_cli() {
+    use crate::services::claude_command::ClaudeCommandBuilder;
+    use crate::services::claude_tui::transcript_tail::claude_transcript_path;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    const CHILD: &str = "ADK_LINUX_CLAUDE_SLOT_CHILD";
+    const SELECTOR: &str = concat!(
+        module_path!(),
+        "::linux_claude_slot_admits_tui_transcript_and_declared_cli"
+    );
+    const REJECTED: &str = "test instance host declaration rejected";
+
+    if std::env::var_os(CHILD).is_some() {
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(std::io::stderr)
+            .finish();
+        let _trace = tracing::subscriber::set_default(subscriber);
+        initialize().unwrap();
+        let instance = current().unwrap().unwrap();
+        let root = &instance.root;
+        let home = root.ancestors().nth(4).unwrap();
+        let slot = claude_slot::directory(home, 2);
+        let session_id = "00000000-0000-4000-8000-000000000001";
+        let transcript = claude_transcript_path(root, session_id, Some(&slot))
+            .expect("declared Linux slot must admit Claude TUI transcripts");
+        assert!(transcript.starts_with(slot.join("projects")));
+        assert_eq!(
+            claude_transcript_path(root, session_id, Some(&claude_slot::directory(home, 3)))
+                .unwrap_err(),
+            REJECTED
+        );
+        let cli = home.join(".local/bin/claude");
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        symlink(&cli, &transcript).unwrap();
+        assert_eq!(
+            claude_transcript_path(root, session_id, Some(&slot)).unwrap_err(),
+            REJECTED
+        );
+
+        let wrapper = |program: &Path, settings: &Path| {
+            let mut builder =
+                ClaudeCommandBuilder::for_tmux_wrapper_argv(program.to_str().unwrap());
+            builder
+                .command_mut()
+                .arg("--settings")
+                .arg(settings)
+                .args(environment::claude_launch_args());
+            builder.into_command()
+        };
+        let settings = root.join("tmp/claude-hooks.json");
+        assert!(wrapper(&cli, &settings).is_ok());
+        let other_cli = root.join("fixture-worktree/target/debug/claude");
+        assert_eq!(wrapper(&other_cli, &settings).unwrap_err(), REJECTED);
+        assert_eq!(
+            wrapper(&cli, &slot.join("foreign-hooks.json")).unwrap_err(),
+            REJECTED
+        );
+        return;
+    }
+
+    let (_temp, root, home) = claude_login_fixture(false);
+    let cli = home.join(".local/bin/claude");
+    let version = home.join(".local/share/claude/versions/2.1.341");
+    std::fs::create_dir_all(version.parent().unwrap()).unwrap();
+    std::fs::rename(&cli, &version).unwrap();
+    symlink(&version, &cli).unwrap();
+    let slot = claude_slot::directory(&home, 2);
+    std::fs::create_dir_all(&slot).unwrap();
+    std::fs::set_permissions(&slot, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let credential = slot.join(".credentials.json");
+    std::fs::write(&credential, "{}").unwrap();
+    std::fs::set_permissions(credential, std::fs::Permissions::from_mode(0o600)).unwrap();
+    for name in ["manifest.json", "receipt.json"] {
+        let path = root.join(name);
+        let mut value = read_json(&path).unwrap();
+        value["claude_login"] = serde_json::json!({
+            "mode": "test_slot", "account_slot": 2, "login_home": home,
+            "config_dir": slot, "cli": version,
+        });
+        std::fs::write(path, value.to_string()).unwrap();
+    }
+    let path = root.join("config/org.yaml");
+    let mut org = read_json(&path).unwrap();
+    org["provider_auth_profiles"]["test-claude"]["home"] = serde_json::json!(slot);
+    std::fs::write(path, org.to_string()).unwrap();
+    let output = tests::command(&root)
+        .args(["--exact", SELECTOR, "--nocapture"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    tests::assert_single_test_passed(&output, SELECTOR);
+    let logs = String::from_utf8_lossy(&output.stderr);
+    for check in [
+        "validate_provider_home.path",
+        "checked_path.symlink",
+        "admit_claude_wrapper.program",
+        "admit_claude_wrapper.settings",
+    ] {
+        assert!(logs.contains(&format!(r#"check="{check}""#)), "{logs}");
+    }
+}
+
 mod login_admission_tests {
     use crate::config::test_instance::{environment, tests};
     use crate::db::dispatched_sessions::hosted_execution::{
