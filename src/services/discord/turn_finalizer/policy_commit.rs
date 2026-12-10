@@ -202,7 +202,7 @@ async fn run_tail(
         shared,
         "turn_finalizer_policy_cleanup",
         skip_reaction,
-        relay_owner,
+        (relay_owner, None),
     );
     if decision != PolicyTailDecision::Granted {
         return None;

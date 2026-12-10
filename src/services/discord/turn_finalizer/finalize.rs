@@ -297,7 +297,12 @@ pub(super) async fn do_finalize_with_probe(
         shared,
         "turn_finalizer_cleanup",
         skip_completion_reaction,
-        relay_owner_kind,
+        (
+            relay_owner_kind,
+            submit_snapshot
+                .filter(|snapshot| snapshot.user_msg_id == key.user_msg_id)
+                .and_then(|snapshot| snapshot.completed_input_generation),
+        ),
     );
 
     let has_pending = if mute_settlement {

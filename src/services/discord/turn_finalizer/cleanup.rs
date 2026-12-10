@@ -24,23 +24,6 @@ struct ReactionCleanupRequest {
     source: &'static str,
 }
 
-/// Finalizer-owned reaction cleanup for terminal paths that skipped the normal
-/// watcher/bridge `⏳ -> ✅` block.
-///
-/// Reachable production matrix:
-/// * `watcher` / `bridge` / `monitor` submitters pass `clear_inflight = false`,
-///   so they never run this helper; watcher owns the normal committed-output
-///   reaction block when it is safe to claim completion.
-/// * `gate_backstop()` is not a production `submit_terminal` context. It is
-///   reached only by `run_backstop_finalize -> do_finalize` after a deferred
-///   busy-pane gate, where no caller remains to clear inflight or the reaction.
-/// * the no-owner restored-watcher path mutates watcher context into the same
-///   `clear_inflight && kickoff_queue && !completion_cleanup` shape.
-///   That path also skipped the normal watcher block, so it needs this fallback.
-/// * `AlreadyFinalized` losers only inherit their submitter context, so they
-///   cannot become the backstop reaction owner after someone else won the gate.
-/// * `StandbyRelay` owns its output outside the bridge-owned delivery path, so
-///   a real completion gets the same idempotent `⏳` removal / `✅` add here.
 pub(super) fn finalized_reaction_lifecycle(
     key: TurnKey,
     event: &TerminalEvent,
@@ -48,7 +31,7 @@ pub(super) fn finalized_reaction_lifecycle(
     shared: &Arc<SharedData>,
     source: &'static str,
     skip_completion_reaction: bool,
-    relay_owner_kind: RelayOwnerKind,
+    completion: (RelayOwnerKind, Option<u64>),
 ) {
     if key.user_msg_id == 0 || skip_completion_reaction {
         return;
@@ -58,9 +41,10 @@ pub(super) fn finalized_reaction_lifecycle(
         return;
     }
     let backstop_cleanup = ctx.clear_inflight && ctx.kickoff_queue && !ctx.allow_completion_cleanup;
-    let standby_completion_cleanup = relay_owner_kind == RelayOwnerKind::StandbyRelay
-        && matches!(event, TerminalEvent::Complete);
-    if !backstop_cleanup && !standby_completion_cleanup {
+    let (relay_owner, completed_input_generation) = completion;
+    let completed = matches!(event, TerminalEvent::Complete)
+        && (completed_input_generation.is_some() || relay_owner == RelayOwnerKind::StandbyRelay);
+    if !backstop_cleanup && !completed {
         return;
     }
     schedule_reaction_cleanup(
@@ -68,8 +52,8 @@ pub(super) fn finalized_reaction_lifecycle(
         ReactionCleanupRequest {
             channel_id: key.channel_id,
             message_id,
-            generation: key.generation,
-            add_checkmark: standby_completion_cleanup || !matches!(event, TerminalEvent::Cancel),
+            generation: completed_input_generation.unwrap_or(key.generation),
+            add_checkmark: !matches!(event, TerminalEvent::Cancel),
             source,
         },
     );
@@ -190,6 +174,7 @@ pub struct SyntheticClaimSnapshot {
     /// Recovery captures this before transport; compare it in the mailbox actor.
     pub recovery_actor: Option<std::sync::Weak<crate::services::provider::CancelToken>>,
     pub user_msg_id: u64,
+    pub(super) completed_input_generation: Option<u64>,
     pub turn_nonce: Option<String>,
     pub turn_source_external: bool,
     pub relay_owner_watcher: bool,
@@ -220,6 +205,7 @@ impl SyntheticClaimSnapshot {
         Self {
             recovery_actor: None,
             user_msg_id: row.user_msg_id,
+            completed_input_generation: None,
             turn_nonce: row.turn_nonce.clone(),
             turn_source_external: row.turn_source == TurnSource::ExternalInput,
             relay_owner_watcher: row.relay_owner_kind == RelayOwnerKind::Watcher,
@@ -233,6 +219,15 @@ impl SyntheticClaimSnapshot {
             turn_start_offset: row.turn_start_offset,
             relay_ownership_only: row.relay_ownership_only,
             relay_owner_kind: row.effective_relay_owner_kind(),
+        }
+    }
+    pub(in crate::services::discord) fn for_completed_input(
+        row: &crate::services::discord::inflight::InflightTurnState,
+    ) -> Self {
+        Self {
+            completed_input_generation: (!row.rebind_origin && !row.silent_turn)
+                .then_some(row.born_generation),
+            ..Self::from_row(row)
         }
     }
 }
@@ -1329,7 +1324,7 @@ mod tests {
                 );
                 let key = TurnKey::new(channel, message.get(), shared.restart.current_generation)
                     .with_episode_nonce(token.turn_nonce());
-                let mut snapshot = SyntheticClaimSnapshot::from_row(&row);
+                let mut snapshot = SyntheticClaimSnapshot::for_completed_input(&row);
                 snapshot.recovery_actor = Some(Arc::downgrade(&token));
                 let context = FinalizeContext {
                     allow_completion_cleanup: true,
