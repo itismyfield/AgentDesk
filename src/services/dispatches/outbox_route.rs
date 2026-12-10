@@ -22,7 +22,7 @@ use crate::services::dispatches::discord_delivery::{
 use crate::services::dispatches::result_header::{
     ResultHeaderMergeStatus, build_review_decision_completion_header,
     build_review_decision_dispatch_header, build_work_completion_result_header,
-    prepend_result_header,
+    prepend_result_header, truncate_chars,
 };
 use crate::services::engine_runtime::health_port::SlotRowGuard;
 use crate::services::git::GitCommand;
@@ -727,20 +727,6 @@ pub(crate) const DISPATCH_MESSAGE_HARD_LIMIT: usize = 1800;
 const DISPATCH_TITLE_PRIMARY_LIMIT: usize = 160;
 const DISPATCH_TITLE_COMPACT_LIMIT: usize = 96;
 const DISPATCH_TITLE_MINIMAL_LIMIT: usize = 72;
-
-fn truncate_chars(value: &str, limit: usize) -> String {
-    let total = value.chars().count();
-    if total <= limit {
-        return value.to_string();
-    }
-    if limit <= 1 {
-        return "…".chars().take(limit).collect();
-    }
-
-    let mut truncated: String = value.chars().take(limit - 1).collect();
-    truncated.push('…');
-    truncated
-}
 
 fn compact_dispatch_title(title: &str, limit: usize) -> String {
     let first_line = title
