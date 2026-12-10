@@ -430,5 +430,173 @@ fn history_v2_passive_encoding_tracks_late_binding_receipts_and_settlement() {
     assert_eq!(disk["passive"][0]["entry"]["events"][0]["row"], "late-row");
 }
 
+/// #8471: the V2 writer's snapshot is read without building the whole document as a value
+/// tree. A child process decodes one synthetic V3 file and reports its peak resident growth.
+#[cfg(target_os = "linux")]
+#[test]
+fn history_v2_snapshot_decode_peak_is_capped_and_reads_the_same_snapshot() {
+    const CHILD: &str = "ADK_HISTORY_DECODE_PEAK_CHILD";
+    let bytes = |key: &str| {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let kib = status
+            .lines()
+            .find_map(|line| line.strip_prefix(key))
+            .unwrap();
+        kib.trim()
+            .trim_end_matches("kB")
+            .trim()
+            .parse::<u64>()
+            .unwrap()
+            * 1024
+    };
+    if let Some(fixture) = std::env::var_os(CHILD) {
+        let raw = std::fs::read_to_string(fixture).unwrap();
+        std::fs::write("/proc/self/clear_refs", "5").unwrap();
+        let before = bytes("VmRSS:");
+        let decoded = migration::decode(&raw).unwrap();
+        let peak = bytes("VmHWM:").saturating_sub(before);
+        let migration::Decoded::V2(mut snapshot) = decoded else {
+            panic!("V3 snapshot")
+        };
+        let counts = (
+            snapshot.live.len(),
+            snapshot.planned.len(),
+            snapshot.passive.len(),
+        );
+        println!(
+            "DECODE_PEAK raw={} peak={peak} counts={counts:?}",
+            raw.len()
+        );
+        assert_eq!(
+            snapshot.encode().unwrap(),
+            raw,
+            "decoded evidence re-encodes unchanged"
+        );
+        return;
+    }
+    let _root = TestRuntimeRootGuard::new();
+    let (dir, path, history) = setup();
+    let row = |id: u64, pre: bool| {
+        let key = key(id, &path, pre);
+        let text = super::super::super::idle("ann", "7", &format!("synthetic prompt {id}"));
+        let frame = Frame::new("ann", &text);
+        let source = source(&key, &path);
+        let mut entry = frame.bind(&key, &source);
+        entry.events.push(Event {
+            key: format!("event-{id}"),
+            row: Some(format!("row-{id}")),
+            kind: "receipt".into(),
+        });
+        let registration = Registration {
+            namespace: "history-test".into(),
+            key,
+            frame,
+            source: (!pre).then_some(source),
+            native_settlement: None,
+        };
+        (registration, entry)
+    };
+    let mut snapshot = Snapshot {
+        version: 3,
+        ..Default::default()
+    };
+    for id in 0..8_000 {
+        let (registration, entry) = row(id, id % 5 == 0);
+        match id % 100 {
+            0 => snapshot.planned.push(registration),
+            1 => snapshot.live.push(Bound {
+                entry,
+                registration,
+            }),
+            _ => snapshot.passive.push(Passive {
+                registration: Some(registration),
+                entry: Some(entry),
+                state: if id % 3 == 0 { "retained" } else { "settled" }.into(),
+                retired_at: (id % 7 == 0).then_some(id),
+                encoded: None,
+            }),
+        }
+    }
+    let raw = snapshot.encode().unwrap();
+    let fixture = dir.path().join("history-v3.json");
+    std::fs::write(&fixture, &raw).unwrap();
+    let test = module_path!().split_once("::").unwrap().1.to_owned()
+        + "::history_v2_snapshot_decode_peak_is_capped_and_reads_the_same_snapshot";
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(CHILD, &fixture)
+        .args([test.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = stdout
+        .lines()
+        .find_map(|l| Some(l.split_once("DECODE_PEAK ")?.1))
+        .unwrap_or_else(|| panic!("{stdout}"));
+    println!("DECODE_PEAK {report}");
+    assert!(report.contains("counts=(80, 80, 7840)"), "{report}");
+    let peak: u64 = report
+        .split("peak=")
+        .nth(1)
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        peak <= raw.len() as u64 * CAP_PERCENT / 100,
+        "decode peak {peak} over {CAP_PERCENT}% of {} raw bytes",
+        raw.len()
+    );
+    // Field order, spacing, an unknown field, and a record from before `planned` read the same.
+    let small = Snapshot {
+        version: 3,
+        live: snapshot.live[..2].to_vec(),
+        planned: vec![],
+        passive: snapshot.passive[..2].to_vec(),
+    };
+    let mut expected = small;
+    let canonical = expected.encode().unwrap();
+    let mut reordered: serde_json::Map<String, Value> = serde_json::from_str(&canonical).unwrap();
+    reordered.remove("planned");
+    let reordered = json!({"passive": reordered["passive"], "future": {"x": [1]},
+        "live": reordered["live"], "version": 3});
+    let pretty = serde_json::to_string_pretty(&reordered).unwrap();
+    let migration::Decoded::V2(mut read) = migration::decode(&pretty).unwrap() else {
+        panic!("reordered V3")
+    };
+    assert_eq!(read.encode().unwrap(), canonical);
+    let migration::Decoded::Legacy(store) = migration::decode(" { \"entries\" : [] } ").unwrap()
+    else {
+        panic!("V1 store")
+    };
+    assert!(store.entries.is_empty());
+    // Refused envelopes leave the file exactly as found.
+    std::fs::create_dir_all(history.path.parent().unwrap()).unwrap();
+    for refused in [
+        r#"{"version":3,"entries":[],"live":[],"passive":[]}"#,
+        r#"{"version":null,"live":[],"passive":[]}"#,
+        r#"{"version":4,"live":[],"passive":[]}"#,
+        r#"{"version":2.0,"live":[],"passive":[]}"#,
+    ] {
+        assert!(migration::decode(refused).is_err(), "{refused}");
+        std::fs::write(&history.path, refused).unwrap();
+        let input = input(&key(9_000, &path, false), "refused frame");
+        assert!(
+            history.prepare("history-test", &input).is_err(),
+            "{refused}"
+        );
+        assert_eq!(std::fs::read_to_string(&history.path).unwrap(), refused);
+    }
+}
+/// Decode peak cap, as a percentage of the raw text: the value-tree decode measured 1036%, the typed
+/// decode 625% (debug, glibc, WSL).
+const CAP_PERCENT: u64 = 800;
+
 #[path = "v2/s4_tests.rs"]
 mod s4;
