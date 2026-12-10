@@ -638,9 +638,8 @@ fn history_v2_snapshot_decode_peak_is_capped_and_reads_the_same_snapshot() {
 /// decode 625% (debug, glibc, WSL).
 const CAP_PERCENT: u64 = 800;
 
-/// #8471: a registry read and write of the same 12 MB V3 file keeps one decoded snapshot. Neither
-/// the file text nor a whole-file encoding is held, and the streamed file keeps the V2 writer's
-/// byte format, which the rollback reader still reads.
+/// A registry read and write of one 12 MB V3 file holds only the decoded snapshot, and the streamed
+/// file keeps the V2 writer's byte format that the rollback reader reads.
 #[cfg(target_os = "linux")]
 #[test]
 fn history_v2_round_trip_holds_one_snapshot_and_keeps_the_file_format() {
@@ -715,8 +714,8 @@ const ROUND_CAP_PERCENT: u64 = 975;
 /// A write from a loaded snapshot streams to the file; holding a whole-file encoding measured 97%.
 const WRITE_CAP_PERCENT: u64 = 25;
 
-/// #8471: passive evidence whose transcript was deleted leaves the file on the next write; a
-/// history keeps no frame for a transcript nobody can read again.
+/// Passive evidence whose transcript was deleted leaves the file on the next write; no frame is kept
+/// for a transcript nobody can read again.
 #[test]
 fn history_v2_next_write_drops_evidence_of_a_deleted_transcript() {
     let _root = TestRuntimeRootGuard::new();
