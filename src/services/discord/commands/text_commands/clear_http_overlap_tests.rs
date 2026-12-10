@@ -434,6 +434,12 @@ mod channel_clear_api {
         let channel = ChannelId::new(CHANNEL);
         map_channel(&shared, channel, "i8979").await;
         let token = test_turn::start(&shared, channel, 51, "turn-a").await;
+        let provider = crate::services::provider::ProviderKind::Claude;
+        let context =
+            crate::services::discord::queue_persistence_context(&shared, &provider, channel);
+        let waiting = super::input(61, "waiting behind the turn");
+        let queued = shared.mailbox(channel).enqueue(waiting, context).await;
+        assert!(queued.enqueued, "waiting input queued");
         let (rest_log, _rest) = test_rest::recording_mock(7_000, CHANNEL).await;
         let mut config = crate::config::Config::default();
         config.server.auth_token = Some(AUTH.into());
@@ -458,6 +464,11 @@ mod channel_clear_api {
             ),
             (&json!(true), &json!(false), &json!(CHANNEL.to_string())),
             "a running turn is stopped and cleared as !clear does, not refused: {running}"
+        );
+        assert_eq!(
+            (&running["turn_stopped"], &running["discarded_count"]),
+            (&json!(true), &json!(1)),
+            "{running}"
         );
         assert!(
             running["notice"]
@@ -487,6 +498,11 @@ mod channel_clear_api {
         assert_eq!(
             (&idle["cleared"], &idle["refused"]),
             (&json!(true), &json!(false))
+        );
+        assert_eq!(
+            (&idle["turn_stopped"], &idle["discarded_count"]),
+            (&json!(false), &json!(0)),
+            "{idle}"
         );
         assert_notice_posted(&rest_log, &idle);
 
