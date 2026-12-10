@@ -153,8 +153,15 @@ fn resolve_direct_bound_target(
 pub(super) fn start_metadata(
     metadata: Option<serde_json::Value>,
     origin_id: Option<String>,
+    dm_user_id: Option<serde_json::Value>,
 ) -> Result<Option<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     use crate::services::agents::input_result::start_metadata_with_origin;
+    if dm_user_id.is_some() {
+        return Err(target_error(
+            StatusCode::BAD_REQUEST,
+            "unsupported dm_user_id",
+        ));
+    }
     start_metadata_with_origin(metadata, origin_id.as_deref())
         .map_err(|error| target_error(StatusCode::BAD_REQUEST, error))
 }
@@ -182,19 +189,13 @@ pub(super) async fn external_turn_conflict(
 pub(super) async fn check_http_start(
     registry: Option<&HealthRegistry>,
     target: &AgentTurnTarget,
-    (source, metadata, dm_requested): (Option<&str>, Option<&serde_json::Value>, bool),
+    (source, metadata): (Option<&str>, Option<&serde_json::Value>),
     notice: Option<&str>,
 ) -> Option<(StatusCode, Json<serde_json::Value>)> {
-    if let Some(response) = super::agents_turn_deliver::agy_input::start_redirect(
-        target,
-        source,
-        metadata,
-        dm_requested,
-    ) {
+    if let Some(response) =
+        super::agents_turn_deliver::agy_input::start_redirect(target, source, metadata)
+    {
         return Some(response);
-    }
-    if dm_requested {
-        return None;
     }
     let conflict = check_start_target(registry, target).await?;
     super::imessage_input_notice::not_echoed(notice, target.channel_id, "start", "conflict");
