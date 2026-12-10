@@ -63,6 +63,67 @@ fn an_identity_hold_no_ready_read_ends_is_refused_unsent_at_its_due() {
 }
 
 #[test]
+fn automatic_readiness_refusal_owes_failure_without_resend_notice() {
+    use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let routine = json!({"origin":"routine","source":"routine","routine_id":"routine-1",
+        "run_id":"run-1","metadata":{"routine_id":"routine-1","routine_run_id":"run-1"}});
+    let wake_watch = json!({"origin":"headless","source":"wake-watch",
+        "metadata":{"human_input":{"origin_id":"wake-1"}}});
+    let unknown = json!({"origin":"headless","metadata":{"human_input":{"origin_id":"unknown-1"}}});
+    for (context, expected_origin, owed_notices) in [
+        (Some(routine), Some("run-1"), 0),
+        (Some(wake_watch), Some("wake-1"), 0),
+        (None, None, 1),
+        (Some(unknown), Some("unknown-1"), 1),
+    ] {
+        let dir = queue_dir();
+        let mut owner = owner(&dir, &[]);
+        let ticket = || Ticket::new("readiness-expiry").unwrap();
+        let mut original = item(85, 7);
+        if let Some(context) = context {
+            original = item(SYNTHETIC_KEY_BASE + 85, 7);
+            original.author_is_bot = true;
+            owner
+                .admit_with_context(&original, ticket(), context)
+                .unwrap();
+        } else {
+            owner.enqueue_fixture(&original).unwrap();
+        }
+        let front = owner.front().unwrap();
+        let hold = owner
+            .hold_readiness(&front, "missing_launch", 1_000)
+            .unwrap();
+        owner.tick(hold.due_at_ms).unwrap();
+        drop(owner);
+        let owner = Owner::adopt(dir.path().join("q.json"), "readiness".into()).unwrap();
+        assert!(owner.front().is_none());
+
+        let refused = &owner.snapshot.refused_fronts;
+        assert_eq!(refused.len(), 1);
+        assert_eq!(
+            refused
+                .iter()
+                .filter(|entry| !entry.notice.enqueued)
+                .count(),
+            owed_notices
+        );
+        let owed = owner.owed_drops();
+        assert_eq!(owed.len(), usize::from(expected_origin.is_some()));
+        if let Some(origin) = expected_origin {
+            assert_eq!(owed[0].origins, [origin]);
+            assert_eq!(owed[0].outcome, TerminalOutcome::Failed);
+            assert_eq!(owed[0].message_id, original.message_id);
+        }
+        if expected_origin == Some("run-1") {
+            let saved = &owner.snapshot.routine_withdrawals[&ticket().receipt(&original)];
+            assert!(saved.rejection.is_some());
+        }
+    }
+}
+
+#[test]
 fn a_legacy_readiness_hold_without_members_can_only_refuse_its_front() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let dir = queue_dir();
