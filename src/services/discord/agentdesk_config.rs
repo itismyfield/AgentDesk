@@ -225,10 +225,10 @@ fn role_binding_from_agent(agent: &crate::config::AgentDef, provider: ProviderKi
 fn find_agent_channel_for_provider<'a>(
     agent: &'a crate::config::AgentDef,
     provider: &ProviderKind,
-) -> Option<(&'static str, &'a AgentChannel)> {
+) -> Option<(&'a str, &'a AgentChannel)> {
     agent.channels.iter().find_map(|(provider_key, channel)| {
-        let provider_key = crate::services::provider::intern_provider_id(provider_key)?;
-        (binding_provider(agent, provider_key, channel).as_ref() == Some(provider))
+        let runs = crate::config::retired_providers::binding_runs(provider_key, channel);
+        (runs && binding_provider(agent, provider_key, channel).as_ref() == Some(provider))
             .then_some((provider_key, channel))
     })
 }

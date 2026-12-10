@@ -109,9 +109,15 @@ pub fn register(provider: &ProviderKind, channels: &[u64]) {
 pub fn registered(provider: &ProviderKind) -> Vec<u64> {
     let registered = lock(&REGISTERED);
     let set = registered.get(provider.as_str());
-    let turns = crate::services::tui_o::turn_mode::transcript_turns;
-    set.map(|set| set.iter().copied().filter(|&c| turns(c)).collect())
+    set.map(|set| set.iter().copied().filter(|&c| supervised(c)).collect())
         .unwrap_or_default()
+}
+
+/// Watched and health-reported only on turn mode and while config leaves its binding running.
+fn supervised(channel: u64) -> bool {
+    let stopped = crate::config::retired_providers::channel_binding_stopped;
+    crate::services::tui_o::turn_mode::transcript_turns(channel)
+        && !crate::config_live_reload::current().is_some_and(|config| stopped(&config, channel))
 }
 
 /// A pending hourglass is safe only while this provider supervises the confirmed channel.

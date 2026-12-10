@@ -1,10 +1,25 @@
 //! Config entries that still name a removed provider. They load unchanged but never run.
 
-use super::Config;
+use super::{AgentChannel, Config};
 use crate::domain::provider::retired_provider_id;
 
 fn names_retired(raw: Option<&str>) -> bool {
     raw.and_then(retired_provider_id).is_some()
+}
+
+/// A binding runs as its own `provider`, else as its slot key; only a retired provider stops it.
+pub fn binding_runs(key: &str, channel: &AgentChannel) -> bool {
+    let provider = channel.provider();
+    !names_retired(Some(provider.as_deref().unwrap_or(key)))
+}
+
+/// Whether config binds `channel` only through bindings that do not run.
+pub fn channel_binding_stopped(config: &Config, channel: u64) -> bool {
+    let bound = config.agents.iter().flat_map(|agent| agent.channels.iter());
+    let mut bound = bound
+        .filter(|(_, binding)| binding.channel_id().and_then(|id| id.parse().ok()) == Some(channel))
+        .peekable();
+    bound.peek().is_some() && bound.all(|(key, binding)| !binding_runs(key, binding))
 }
 
 /// Config paths naming a retired provider, sorted so the warning text is stable.
@@ -20,7 +35,7 @@ pub fn retired_provider_refs(config: &Config) -> Vec<String> {
             refs.push(format!("agents.{}.provider", agent.id));
         }
         for (key, channel) in agent.channels.iter() {
-            if names_retired(Some(key)) || names_retired(channel.provider().as_deref()) {
+            if !binding_runs(key, channel) {
                 refs.push(format!("agents.{}.channels.{key}", agent.id));
             }
         }

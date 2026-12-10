@@ -2667,6 +2667,8 @@ turn-mailbox/RecoveryKickoffIdentityBeforeReal.cfg	RecoveryKickoffIdentity	-	-
 turn-mailbox/RecoveryKickoffIdentityBeforeZero.cfg	RecoveryKickoffIdentity	-	MailboxEventuallyReleased
 turn-mailbox/RecoveryKickoffIdentityWeakZero.cfg	RecoveryKickoffIdentity	NoWrongRelease	-
 turn-presence/TurnPresence.cfg	TurnPresence	-	-
+turn-presence/TurnPresenceBindingScopeBefore.cfg	TurnPresenceBindingScope	ProviderDecidesRetirement,NoStoppedBindingInHealth	-
+turn-presence/TurnPresenceBindingScopeFixed.cfg	TurnPresenceBindingScope	-	-
 turn-presence/TurnPresenceM1.cfg	TurnPresence	NoProgressIdentityUnknown,NoProgressIdentityNotice	EventuallyStableBusy,PublicationContinues
 turn-presence/TurnPresenceM2.cfg	TurnPresence	-	PublicationContinues
 turn-presence/TurnPresenceM3.cfg	TurnPresence	NoOldProofAfterObservedBoundary,NoWrongAdmission,NoWrongPublication	-
