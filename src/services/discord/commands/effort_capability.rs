@@ -3,6 +3,9 @@ use poise::serenity_prelude::ChannelId;
 
 use crate::services::provider::ProviderKind;
 
+mod bounded_cache_file;
+mod codex_efforts;
+
 const CLAUDE_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 pub(in crate::services::discord) struct Capability {
@@ -102,7 +105,7 @@ pub(in crate::services::discord) fn for_model(
             );
             match home {
                 Ok(home) => codex(
-                    super::super::model_catalog::effort::codex_supported_efforts(
+                    codex_efforts::codex_supported_efforts(
                         model,
                         home.as_deref(),
                     ),

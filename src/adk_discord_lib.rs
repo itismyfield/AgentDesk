@@ -391,7 +391,6 @@ pub mod services {
         pub(super) use bot_runtime::status_update_interval;
         use bot_settings_state::CHANNEL_ROSTER_MAX_USERS;
         pub(super) use bot_settings_state::DiscordBotSettings;
-        pub(super) use bot_settings_state::ModelPickerPendingState;
         pub(super) use bot_settings_state::UserRecord;
         pub(in crate::services) use compact_turn_authority::ManagedCompactTurnIdentity;
         use compact_turn_authority::compact_eligible_turn_source;

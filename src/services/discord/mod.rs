@@ -56,9 +56,6 @@ use adk_discord::services::discord::mailbox_finish;
 use adk_discord::services::discord::mailbox_probe;
 pub(crate) use adk_engine::services::discord::inject_disposition;
 pub(crate) use adk_engine::services::discord::internal_api;
-mod mcp_credential_watcher;
-mod model_catalog;
-mod model_picker_interaction;
 pub(crate) mod monitoring_status;
 pub(crate) use adk_runtime::services::discord::org_schema;
 #[cfg(test)]
@@ -457,7 +454,6 @@ use session_runtime::{
 
 use adk_discord::services::discord::bot_settings_state;
 pub(super) use bot_settings_state::DiscordBotSettings;
-pub(super) use bot_settings_state::ModelPickerPendingState;
 
 pub(super) use crate::services::engine_runtime::session::CoreState;
 

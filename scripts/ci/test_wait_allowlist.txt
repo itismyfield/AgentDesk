@@ -56,7 +56,6 @@ src/services/discord/inflight/save_store/identity_gate/runtime_stamp/claude_term
 src/services/discord/inject_disposition_test_support.rs
 src/services/discord/inject_disposition_tests.rs
 src/services/discord/live_bridge/guard_tests.rs
-src/services/discord/model_catalog/bounded_cache_file.rs
 src/services/discord/outbound/delivery_record.rs
 src/services/discord/queue_io/input_owner/drive_tests.rs
 src/services/discord/queue_io/input_owner/native_receipt_tests.rs

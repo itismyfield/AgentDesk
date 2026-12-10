@@ -14,12 +14,6 @@ pub(in crate::services::discord::commands) fn feature_settings_parent(
 }
 
 pub(in crate::services::discord) trait ProviderSettingsExt {
-    fn settings_provider(
-        self: &Arc<Self>,
-        channel: serenity::ChannelId,
-        provider: &ProviderKind,
-    ) -> impl Future<Output = ProviderKind> + Send;
-
     fn feature_settings_channel_id(
         self: &Arc<Self>,
         provider: &ProviderKind,
@@ -42,14 +36,6 @@ pub(in crate::services::discord) trait ProviderSettingsExt {
 }
 
 impl ProviderSettingsExt for SharedData {
-    async fn settings_provider(
-        self: &Arc<Self>,
-        channel: serenity::ChannelId,
-        provider: &ProviderKind,
-    ) -> ProviderKind {
-        effective_provider_for_channel(self, channel, provider, None).await
-    }
-
     async fn feature_settings_channel_id(
         self: &Arc<Self>,
         provider: &ProviderKind,
@@ -256,91 +242,6 @@ pub(in crate::services::discord) async fn pending_relaunch(
     )
 }
 
-pub(in crate::services::discord) async fn update_channel_model_override(
-    shared: &Arc<SharedData>,
-    token: &str,
-    channel_id: serenity::ChannelId,
-    provider: &ProviderKind,
-    next_override: Option<String>,
-) -> io::Result<bool> {
-    shared.check_settings_owner(provider, channel_id).await?;
-    let (channel_name, cwd) = super::effort::session_facts(shared, channel_id).await;
-    let host = super::super::super::admin_host_guard::host_decision_of;
-    let host = host(shared, provider, channel_id.get()).await;
-    let mut settings = shared.settings.write().await;
-    let current = shared
-        .overrides
-        .model_overrides
-        .get(&channel_id)
-        .map(|v| v.clone());
-    if same_model_override(current.as_deref(), next_override.as_deref()) {
-        return Ok(false);
-    }
-    let role = shared.dispatch.role_overrides.entry(channel_id);
-    let dispatch_role = match &role {
-        dashmap::mapref::entry::Entry::Occupied(entry) => Some(*entry.get()),
-        dashmap::mapref::entry::Entry::Vacant(_) => None,
-    };
-    let model = super::effort::model_for_write(
-        provider,
-        channel_id,
-        channel_name.as_deref(),
-        dispatch_role,
-        next_override.as_deref(),
-    );
-    let next = (model.as_deref(), cwd.as_deref());
-    super::effort::check_saved_model(&settings, channel_id, provider, next)?;
-    // A local Claude TUI takes the new model by restarting on its session, keeping its context.
-    let relaunch = claude_local_tui_relaunch_applies(provider, channel_id, &host);
-    let reset = !host.is_herdr()
-        && !relaunch
-        && session_reset_required_for_model_change(
-            provider,
-            current.as_deref(),
-            next_override.as_deref(),
-        );
-    let mut candidate = settings.clone();
-    let key = channel_id.get().to_string();
-    if relaunch {
-        candidate.channel_relaunch_pending.insert(key.clone());
-    } else if host.is_herdr() {
-        candidate.channel_relaunch_pending.remove(&key);
-    }
-    match &next_override {
-        Some(model) => {
-            candidate.channel_model_overrides.insert(key, model.clone());
-        }
-        None => {
-            candidate.channel_model_overrides.remove(&key);
-        }
-    }
-    candidate.try_save_bot_settings(token)?;
-    super::super::control::cancel_relaunch_confirmation(channel_id);
-    super::super::control::forget_relaunch_failures(channel_id);
-    *settings = candidate;
-    match next_override {
-        Some(model) => {
-            shared.overrides.model_overrides.insert(channel_id, model);
-        }
-        None => {
-            shared.overrides.model_overrides.remove(&channel_id);
-        }
-    }
-    if reset {
-        shared
-            .overrides
-            .model_session_reset_pending
-            .insert(channel_id);
-    } else {
-        shared
-            .overrides
-            .model_session_reset_pending
-            .remove(&channel_id);
-    }
-    sync_session_reset_pending(shared, channel_id);
-    Ok(true)
-}
-
 pub(in crate::services::discord) async fn update_channel_fast_mode(
     shared: &Arc<SharedData>,
     token: &str,
@@ -503,18 +404,6 @@ mod truthful_tests {
                     .contains_key(&channel.get().to_string())
             );
         });
-
-        let channel = serenity::ChannelId::new(6486);
-        let result = rt.block_on(update_channel_model_override(
-            &shared,
-            "test-token",
-            channel,
-            &ProviderKind::Codex,
-            Some("model-a".into()),
-        ));
-        assert!(result.is_err());
-        assert!(!shared.overrides.model_overrides.contains_key(&channel));
-        assert!(!shared.overrides.session_reset_pending.contains(&channel));
     }
 
     #[cfg(unix)]
@@ -534,20 +423,14 @@ mod truthful_tests {
         let shared =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let channel = serenity::ChannelId::new(648640);
-        let error = update_channel_model_override(
-            &shared,
-            "test-token",
-            channel,
-            &ProviderKind::Codex,
-            Some("model-a".into()),
-        )
-        .await
-        .unwrap_err();
+        let error = update_channel_codex_goals(&shared, "test-token", channel, true)
+            .await
+            .unwrap_err();
         assert!(
             error.to_string().contains("노드 `remote-owner` 소유"),
             "{error}"
         );
-        assert!(!shared.overrides.model_overrides.contains_key(&channel));
+        assert!(!shared.overrides.codex_goals_channels.contains(&channel));
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
         pool.close().await;
         db.drop().await;

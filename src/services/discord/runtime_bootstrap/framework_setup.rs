@@ -1,12 +1,5 @@
 use super::*;
 
-pub(super) fn credential_watcher_dedupe_window() -> Option<std::time::Duration> {
-    let config = crate::config::runtime_config().mcp;
-    config
-        .watch_credentials
-        .then(|| std::time::Duration::from_secs(config.credential_notify_dedupe_secs))
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_bot_framework_setup(
     ctx: &serenity::Context,
@@ -78,27 +71,6 @@ pub(super) async fn run_bot_framework_setup(
     // Background: hot-reload skills on file changes (30s polling)
     // Scans home-level AND all active project-level skill directories.
     super::spawns::run_bot_spawn_skills_hot_reload(&shared_for_tmux, &provider_for_setup);
-
-    // #799: MCP credential watcher (Claude only).
-    // Watches ~/.claude.json and ~/.claude/.mcp.json (the MCP server registries)
-    // and posts a one-line notification to all active Claude sessions when the
-    // registered server set changes, so the operator can run /restart to pick up
-    // newly-authenticated MCP servers without losing context. The OAuth token file
-    // (~/.claude/.credentials.json) is intentionally not watched (#3554) — its
-    // refresh churn is not an MCP change.
-    if matches!(provider_for_setup, ProviderKind::Claude) {
-        if let Some(dedupe_window) = credential_watcher_dedupe_window() {
-            super::mcp_credential_watcher::spawn_watcher(
-                shared_for_tmux.clone(),
-                dedupe_window,
-                "🔔 MCP credential 변화 감지됨. 새 MCP 적용하려면 `/restart`.",
-            );
-        } else {
-            tracing::info!(
-                "MCP credential watcher disabled via config (mcp.watch_credentials=false)"
-            );
-        }
-    }
 
     // Restore inflight turns FIRST, then flush restart reports.
     // Recovery skips channels that have a pending restart report,
@@ -207,7 +179,6 @@ pub(in crate::services::discord) fn run_bot_build_slash_commands()
         commands::cmd_stop(),
         commands::cmd_cancel_queued(),
         commands::cmd_skill(),
-        commands::cmd_model(),
         commands::cmd_node(),
         commands::cmd_sidecar(),
         commands::cmd_fast(),

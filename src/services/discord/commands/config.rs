@@ -1,106 +1,23 @@
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use poise::serenity_prelude as serenity;
 
-use super::super::model_catalog::{
-    SOURCE_DISPATCH_ROLE, SOURCE_PROVIDER_DEFAULT, SOURCE_ROLE_MAP, SOURCE_RUNTIME_OVERRIDE,
-    is_default_picker_value,
-};
 use super::super::settings::{load_last_session_path, resolve_role_binding, save_bot_settings};
 use super::super::{Context, Error, SharedData, check_auth, check_owner};
-use super::model_ui::{
-    build_model_picker_options, build_model_picker_summary_lines, has_pending_model_change,
-    provider_card_color,
-};
 use crate::services::provider::ProviderKind;
 
-const MODEL_PICKER_PENDING_TTL: Duration = Duration::from_secs(30 * 60);
-pub(in crate::services::discord) const MODEL_PICKER_CUSTOM_ID: &str = "agentdesk:model-picker";
-pub(in crate::services::discord) const MODEL_SUBMIT_CUSTOM_ID: &str = "agentdesk:model-submit";
-pub(in crate::services::discord) const MODEL_RESET_CUSTOM_ID: &str = "agentdesk:model-reset";
-pub(in crate::services::discord) const MODEL_CANCEL_CUSTOM_ID: &str = "agentdesk:model-cancel";
-const MODEL_PICKER_SUBMIT_LABEL: &str = "저장";
-const MODEL_PICKER_RESET_LABEL: &str = "기본값";
-const MODEL_PICKER_CANCEL_LABEL: &str = "취소";
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::services::discord) enum ModelPickerAction {
-    Select,
-    Submit,
-    Reset,
-    Cancel,
-}
-
-pub(in crate::services::discord) fn same_model_override(
-    current: Option<&str>,
-    next: Option<&str>,
-) -> bool {
-    match (current, next) {
-        (None, None) => true,
-        (Some(lhs), Some(rhs)) => lhs.eq_ignore_ascii_case(rhs),
-        _ => false,
-    }
-}
-
-fn session_reset_required_for_model_change(
+fn runtime_model(
     provider: &ProviderKind,
-    current_override: Option<&str>,
-    next_override: Option<&str>,
-) -> bool {
-    if same_model_override(current_override, next_override) {
-        return false;
-    }
-
-    if next_override.is_none() {
-        return !provider.default_model_behavior().resume_without_reset;
-    }
-
-    true
-}
-
-// Source-label constants live in model_catalog; re-export locally for test readability.
-use SOURCE_DISPATCH_ROLE as DISPATCH_ROLE_OVERRIDE_SOURCE;
-use SOURCE_PROVIDER_DEFAULT as PROVIDER_DEFAULT_SOURCE;
-use SOURCE_ROLE_MAP as ROLE_MAP_SOURCE;
-use SOURCE_RUNTIME_OVERRIDE as RUNTIME_OVERRIDE_SOURCE;
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(in crate::services::discord) struct EffectiveModelSnapshot {
-    pub(in crate::services::discord) override_model: Option<String>,
-    pub(in crate::services::discord) dispatch_role_model: Option<String>,
-    pub(in crate::services::discord) role_model: Option<String>,
-    pub(in crate::services::discord) effective: String,
-    pub(in crate::services::discord) source: &'static str,
-    pub(in crate::services::discord) default_model: String,
-    pub(in crate::services::discord) default_source: &'static str,
-}
-
-fn resolve_effective_model(
     override_model: Option<&str>,
     dispatch_role_model: Option<&str>,
     role_model: Option<&str>,
-) -> (String, &'static str) {
-    if let Some(model) = override_model {
-        (model.to_string(), RUNTIME_OVERRIDE_SOURCE)
-    } else if let Some(model) = dispatch_role_model {
-        (model.to_string(), DISPATCH_ROLE_OVERRIDE_SOURCE)
-    } else if let Some(model) = role_model {
-        (model.to_string(), ROLE_MAP_SOURCE)
-    } else {
-        ("default".to_string(), PROVIDER_DEFAULT_SOURCE)
-    }
-}
-
-fn resolve_default_model(
-    dispatch_role_model: Option<&str>,
-    role_model: Option<&str>,
-) -> (String, &'static str) {
-    if let Some(model) = dispatch_role_model {
-        (model.to_string(), DISPATCH_ROLE_OVERRIDE_SOURCE)
-    } else if let Some(model) = role_model {
-        (model.to_string(), ROLE_MAP_SOURCE)
-    } else {
-        ("default".to_string(), PROVIDER_DEFAULT_SOURCE)
+) -> Option<String> {
+    match override_model.or(dispatch_role_model).or(role_model) {
+        Some(model) => Some(model.to_string()),
+        None => provider
+            .default_model_behavior()
+            .runtime_model
+            .map(ToString::to_string),
     }
 }
 
@@ -225,43 +142,6 @@ pub(in crate::services::discord) use super::super::shared_state::{
     clear_fast_mode_reset_pending_for_provider, fast_mode_reset_entry_matches_provider,
     fast_mode_reset_pending_for_provider, fast_mode_reset_pending_key, sync_session_reset_pending,
 };
-pub(in crate::services::discord) async fn effective_model_snapshot(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) -> EffectiveModelSnapshot {
-    let override_model = shared
-        .overrides
-        .model_overrides
-        .get(&channel_id)
-        .map(|value| value.clone());
-    let dispatch_role_model = resolve_dispatch_role_model(shared, channel_id);
-    let channel_name = {
-        let data = shared.core.lock().await;
-        data.sessions
-            .get(&channel_id)
-            .and_then(|session| session.channel_name.clone())
-    };
-    let role_model =
-        resolve_role_binding(channel_id, channel_name.as_deref()).and_then(|binding| binding.model);
-    let (effective, source) = resolve_effective_model(
-        override_model.as_deref(),
-        dispatch_role_model.as_deref(),
-        role_model.as_deref(),
-    );
-    let (default_model, default_source) =
-        resolve_default_model(dispatch_role_model.as_deref(), role_model.as_deref());
-
-    EffectiveModelSnapshot {
-        override_model,
-        dispatch_role_model,
-        role_model,
-        effective,
-        source,
-        default_model,
-        default_source,
-    }
-}
-
 pub(in crate::services::discord) async fn current_working_dir(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
@@ -282,21 +162,6 @@ pub(in crate::services::discord) async fn current_working_dir(
     )
 }
 
-fn runtime_model_for_turn(
-    provider: &ProviderKind,
-    effective_model: &str,
-    source: &'static str,
-) -> Option<String> {
-    if source == PROVIDER_DEFAULT_SOURCE && effective_model.eq_ignore_ascii_case("default") {
-        provider
-            .default_model_behavior()
-            .runtime_model
-            .map(ToString::to_string)
-    } else {
-        Some(effective_model.to_string())
-    }
-}
-
 mod effort;
 pub(super) mod provider_settings;
 pub(in crate::services::discord) use effort::{
@@ -305,234 +170,33 @@ pub(in crate::services::discord) use effort::{
 };
 pub(in crate::services::discord) use provider_settings::{
     claude_local_tui_relaunch_applies, pending_relaunch, update_channel_codex_goals,
-    update_channel_fast_mode, update_channel_model_override,
+    update_channel_fast_mode,
 };
-
-pub(in crate::services::discord) fn would_channel_model_override_change(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-    next_override: Option<&str>,
-) -> bool {
-    let current_override = shared
-        .overrides
-        .model_overrides
-        .get(&channel_id)
-        .map(|value| value.clone());
-    !same_model_override(current_override.as_deref(), next_override)
-}
 
 pub(in crate::services::discord) async fn resolve_model_for_turn(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
     provider: &ProviderKind,
 ) -> Option<String> {
-    let snapshot = effective_model_snapshot(shared, channel_id).await;
-    runtime_model_for_turn(provider, &snapshot.effective, snapshot.source)
-}
-
-fn prune_model_picker_pending(shared: &Arc<SharedData>) {
-    let now = Instant::now();
-    let expired: Vec<_> = shared
+    let override_model = shared
         .overrides
-        .model_picker_pending
-        .iter()
-        .filter_map(|entry| {
-            if now.duration_since(entry.updated_at) > MODEL_PICKER_PENDING_TTL {
-                Some(*entry.key())
-            } else {
-                None
-            }
-        })
-        .collect();
-
-    for message_id in expired {
-        shared.overrides.model_picker_pending.remove(&message_id);
-    }
-}
-
-pub(in crate::services::discord) fn remember_model_picker_pending(
-    shared: &Arc<SharedData>,
-    message_id: serenity::MessageId,
-    owner_user_id: serenity::UserId,
-    target_channel_id: serenity::ChannelId,
-    pending_model: Option<String>,
-) {
-    prune_model_picker_pending(shared);
-    shared.overrides.model_picker_pending.insert(
-        message_id,
-        super::super::ModelPickerPendingState {
-            owner_user_id,
-            target_channel_id,
-            pending_model,
-            updated_at: Instant::now(),
-        },
-    );
-}
-
-pub(in crate::services::discord) fn clear_model_picker_pending(
-    shared: &Arc<SharedData>,
-    message_id: serenity::MessageId,
-) {
-    shared.overrides.model_picker_pending.remove(&message_id);
-}
-
-pub(in crate::services::discord) fn model_picker_pending_to_override(
-    pending_model: Option<&str>,
-) -> Option<Option<String>> {
-    match pending_model {
-        None => None,
-        Some(value) if is_default_picker_value(value) => Some(None),
-        Some(value) => Some(Some(value.to_string())),
-    }
-}
-
-pub(in crate::services::discord) fn build_model_picker_custom_id(
-    target_channel_id: serenity::ChannelId,
-) -> String {
-    format!("{}:{}", MODEL_PICKER_CUSTOM_ID, target_channel_id.get())
-}
-
-pub(in crate::services::discord) fn build_model_submit_custom_id(
-    target_channel_id: serenity::ChannelId,
-) -> String {
-    format!("{}:{}", MODEL_SUBMIT_CUSTOM_ID, target_channel_id.get())
-}
-
-pub(in crate::services::discord) fn build_model_reset_custom_id(
-    target_channel_id: serenity::ChannelId,
-) -> String {
-    format!("{}:{}", MODEL_RESET_CUSTOM_ID, target_channel_id.get())
-}
-
-pub(in crate::services::discord) fn build_model_cancel_custom_id(
-    target_channel_id: serenity::ChannelId,
-) -> String {
-    format!("{}:{}", MODEL_CANCEL_CUSTOM_ID, target_channel_id.get())
-}
-
-pub(in crate::services::discord) fn parse_model_picker_custom_id(
-    custom_id: &str,
-    fallback_channel_id: serenity::ChannelId,
-) -> Option<(ModelPickerAction, serenity::ChannelId)> {
-    fn parse_target(
-        custom_id: &str,
-        prefix: &str,
-        fallback_channel_id: serenity::ChannelId,
-    ) -> Option<serenity::ChannelId> {
-        if custom_id == prefix {
-            return Some(fallback_channel_id);
-        }
-
-        let raw_id = custom_id.strip_prefix(prefix)?.strip_prefix(':')?;
-        let parsed = raw_id.parse::<u64>().ok()?;
-        Some(serenity::ChannelId::new(parsed))
-    }
-
-    parse_target(custom_id, MODEL_PICKER_CUSTOM_ID, fallback_channel_id)
-        .map(|channel_id| (ModelPickerAction::Select, channel_id))
-        .or_else(|| {
-            parse_target(custom_id, MODEL_SUBMIT_CUSTOM_ID, fallback_channel_id)
-                .map(|channel_id| (ModelPickerAction::Submit, channel_id))
-        })
-        .or_else(|| {
-            parse_target(custom_id, MODEL_RESET_CUSTOM_ID, fallback_channel_id)
-                .map(|channel_id| (ModelPickerAction::Reset, channel_id))
-        })
-        .or_else(|| {
-            parse_target(custom_id, MODEL_CANCEL_CUSTOM_ID, fallback_channel_id)
-                .map(|channel_id| (ModelPickerAction::Cancel, channel_id))
-        })
-}
-
-pub(in crate::services::discord) fn build_model_picker_embed_from_snapshot(
-    snapshot: &EffectiveModelSnapshot,
-    provider: &ProviderKind,
-    pending_model: Option<&str>,
-    notice: Option<&str>,
-    working_dir: Option<&str>,
-) -> serenity::CreateEmbed {
-    let lines = build_model_picker_summary_lines(
+        .model_overrides
+        .get(&channel_id)
+        .map(|value| value.clone());
+    let dispatch_role_model = resolve_dispatch_role_model(shared, channel_id);
+    let channel_name = {
+        let data = shared.core.lock().await;
+        data.sessions
+            .get(&channel_id)
+            .and_then(|session| session.channel_name.clone())
+    };
+    let role_model =
+        resolve_role_binding(channel_id, channel_name.as_deref()).and_then(|binding| binding.model);
+    runtime_model(
         provider,
-        &snapshot.effective,
-        snapshot.source,
-        pending_model,
-        snapshot.override_model.as_deref(),
-        notice,
-        working_dir,
-    );
-    serenity::CreateEmbed::new()
-        .title("Model Picker")
-        .description(lines.join("\n"))
-        .color(provider_card_color(provider))
-}
-
-pub(in crate::services::discord) fn build_model_picker_action_rows(
-    target_channel_id: serenity::ChannelId,
-    provider: &ProviderKind,
-    pending_model: Option<&str>,
-    override_model: Option<&str>,
-    default_model: &str,
-    default_source: &'static str,
-    working_dir: Option<&str>,
-) -> Vec<serenity::CreateActionRow> {
-    let menu = serenity::CreateSelectMenu::new(
-        build_model_picker_custom_id(target_channel_id),
-        serenity::CreateSelectMenuKind::String {
-            options: build_model_picker_options(
-                provider,
-                pending_model,
-                override_model,
-                default_model,
-                default_source,
-                working_dir,
-            ),
-        },
-    )
-    .placeholder("모델 선택")
-    .min_values(1)
-    .max_values(1);
-
-    let can_submit = has_pending_model_change(pending_model, override_model);
-
-    let submit_button =
-        serenity::CreateButton::new(build_model_submit_custom_id(target_channel_id))
-            .label(MODEL_PICKER_SUBMIT_LABEL)
-            .style(serenity::ButtonStyle::Primary)
-            .disabled(!can_submit);
-
-    let can_reset = override_model.is_some()
-        || pending_model.is_some_and(|pending| !is_default_picker_value(pending));
-    let reset_button = serenity::CreateButton::new(build_model_reset_custom_id(target_channel_id))
-        .label(MODEL_PICKER_RESET_LABEL)
-        .style(serenity::ButtonStyle::Secondary)
-        .disabled(!can_reset);
-
-    let cancel_button =
-        serenity::CreateButton::new(build_model_cancel_custom_id(target_channel_id))
-            .label(MODEL_PICKER_CANCEL_LABEL)
-            .style(serenity::ButtonStyle::Danger);
-
-    vec![
-        serenity::CreateActionRow::SelectMenu(menu),
-        serenity::CreateActionRow::Buttons(vec![submit_button, reset_button, cancel_button]),
-    ]
-}
-
-pub(in crate::services::discord) fn build_model_picker_components_from_snapshot(
-    snapshot: &EffectiveModelSnapshot,
-    target_channel_id: serenity::ChannelId,
-    provider: &ProviderKind,
-    pending_model: Option<&str>,
-    working_dir: Option<&str>,
-) -> Vec<serenity::CreateActionRow> {
-    build_model_picker_action_rows(
-        target_channel_id,
-        provider,
-        pending_model,
-        snapshot.override_model.as_deref(),
-        &snapshot.default_model,
-        snapshot.default_source,
-        working_dir,
+        override_model.as_deref(),
+        dispatch_role_model.as_deref(),
+        role_model.as_deref(),
     )
 }
 
