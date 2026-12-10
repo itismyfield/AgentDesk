@@ -151,7 +151,7 @@ pub(super) fn rehydrate_codex_source_bindings(shared: &Arc<SharedData>) {
 async fn wake_exact_codex_owners(shared: &Arc<SharedData>) {
     static WOKEN: Mutex<std::collections::BTreeSet<(u64, String, String)>> =
         Mutex::new(std::collections::BTreeSet::new());
-    use crate::services::discord::turn_presence::activity::unbound::exact_bound::LocalCodexSource;
+    use crate::services::discord::turn_presence::activity::unbound::exact_bound::codex_wake_source;
     for (tmux, _) in
         crate::services::tui_prompt_dedupe::runtime_bindings_for_kind(RuntimeHandoffKind::CodexTui)
     {
@@ -164,15 +164,13 @@ async fn wake_exact_codex_owners(shared: &Arc<SharedData>) {
         if shared.tmux_watchers.channel_binding(&channel_id).is_some() {
             continue;
         }
-        let Some(source) = LocalCodexSource::admitted(shared, channel_id).await else {
+        let Some(output_path) = codex_wake_source(shared, channel_id, &tmux).await else {
             continue;
         };
-        if source.session != tmux
-            || !WOKEN.lock().unwrap_or_else(|e| e.into_inner()).insert((
-                channel,
-                tmux,
-                source.output_path,
-            ))
+        if !WOKEN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((channel, tmux, output_path))
         {
             continue;
         }

@@ -16,7 +16,16 @@ pub(in crate::services::discord) struct LocalCodexSource {
     channel: ChannelId,
     pub(in crate::services::discord) session: String,
     session_id: String,
-    pub(in crate::services::discord) output_path: String,
+    output_path: String,
+}
+
+pub async fn codex_wake_source(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    session: &str,
+) -> Option<String> {
+    let source = LocalCodexSource::admitted(shared, channel).await?;
+    (source.session == session).then_some(source.output_path)
 }
 
 impl LocalCodexSource {
