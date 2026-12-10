@@ -149,16 +149,6 @@ pub(crate) fn redacted_thinking_transcript_event() -> SessionTranscriptEvent {
     }
 }
 
-pub(crate) fn inflight_duration_ms(started_at: Option<&str>) -> Option<i64> {
-    let started_at = started_at?.trim();
-    if started_at.is_empty() {
-        return None;
-    }
-    let parsed = chrono::NaiveDateTime::parse_from_str(started_at, "%Y-%m-%d %H:%M:%S").ok()?;
-    let elapsed = chrono::Local::now().naive_local() - parsed;
-    Some(elapsed.num_milliseconds().max(0))
-}
-
 pub(crate) fn load_restored_provider_session_id(
     pg_pool: Option<&sqlx::PgPool>,
     token_hash: &str,
