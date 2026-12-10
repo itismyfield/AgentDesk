@@ -2614,7 +2614,7 @@ if _dashboard_build_commit keep "$REPO" "$ADK_REL/dashboard/dist"; then
     KEEP_DEPLOYED_DASHBOARD=1
     STAGING_PHASE_STARTED="$SECONDS"
 else
-    _preflight_resource_contention || exit 1
+    if [ "$PEER_BINARY_ACCEPTED" = 1 ] || [ -n "${AGENTDESK_DEPLOY_BINARY:-}" ]; then _preflight_resource_contention || exit 1; fi
     _ensure_dashboard_dependencies
     echo "▸ Building dashboard..."
     DASHBOARD_BUILD_COMMIT="$(_dashboard_build_commit capture "$REPO")" || DASHBOARD_BUILD_COMMIT=""
