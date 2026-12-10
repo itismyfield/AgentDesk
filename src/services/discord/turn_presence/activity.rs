@@ -1088,8 +1088,7 @@ impl Ports for LivePorts {
 
     #[cfg(all(unix, any(test, feature = "test-support")))]
     fn session_present(&self, session: &str) -> bool {
-        use crate::services::platform::tmux::session_presence;
-        use crate::services::session_host::SessionPresence;
+        use crate::services::{platform::tmux::session_presence, session_host::SessionPresence};
         session_presence(session) != SessionPresence::Missing
     }
 

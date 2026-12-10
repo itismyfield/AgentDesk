@@ -1,8 +1,7 @@
 //! The gated content write returns before Source and provider completion observation.
 use super::*;
 use crate::services::claude_tui::guarded_outcome::{self, SubmissionError};
-use crate::services::session_host;
-use crate::services::tui_o::shadow::capture::file_identity;
+use crate::services::{session_host, tui_o::shadow::capture::file_identity};
 
 mod submitted {
     use super::Attached;

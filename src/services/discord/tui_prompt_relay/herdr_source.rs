@@ -17,20 +17,17 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedCasOutcome, HostedLookup, HostedLookupKey, HostedOwner, HostedRecord, HostedState,
     bind_pg, load_hosted_execution_pg,
 };
-use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::session_host::HerdrExecutionMatch;
 use crate::services::session_host::with_tmux_source_authority;
-use crate::services::session_host::{
-    self, HerdrEndpointId, HerdrExecutionReader, HerdrPaneReading,
-};
-use crate::services::tui_prompt_dedupe::binding_events::{
-    self, BindingEvent, BindingTarget, SourceId,
-};
 use crate::services::tui_prompt_dedupe::pane_registration::{
     register_claude_pane_under_source_authority,
     register_restored_codex_pane_under_source_authority,
 };
 use crate::services::tui_prompt_dedupe::{self as dedupe, Persisted, Record, TuiRuntimeBinding};
+use crate::services::{agent_protocol::RuntimeHandoffKind, session_host::HerdrExecutionMatch};
+use crate::services::{
+    session_host::{self, HerdrEndpointId, HerdrExecutionReader, HerdrPaneReading},
+    tui_prompt_dedupe::binding_events::{self, BindingEvent, BindingTarget, SourceId},
+};
 use dedupe::withhold_herdr_execution;
 use dedupe::{admit_herdr_execution, runtime_binding_for_tmux_session_under_source_authority};
 

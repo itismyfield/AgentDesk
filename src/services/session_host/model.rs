@@ -1,5 +1,4 @@
-use crate::services::platform::tmux::PaneLiveness;
-use crate::services::session_host::SessionPresence;
+use crate::services::{platform::tmux::PaneLiveness, session_host::SessionPresence};
 
 pub use crate::domain::host_observation::HostKind;
 

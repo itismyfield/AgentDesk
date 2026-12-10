@@ -131,8 +131,7 @@ fn end_process(
 
     #[cfg(unix)]
     let tmux_unconfirmed = {
-        use crate::services::platform::tmux;
-        use crate::services::session_host::SessionPresence;
+        use crate::services::{platform::tmux, session_host::SessionPresence};
         match tmux::session_presence(session_name) {
             SessionPresence::Missing => false,
             // A failed probe may hide a live session: kill it too, confirmed only if the kill lands.

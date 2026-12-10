@@ -1,6 +1,4 @@
 use super::*;
-use crate::services::session_host;
-use crate::services::tui_o::store::StoreError;
 use crate::services::tui_o::store::codex_provenance::submit_floor::{
     DurableClosedEpisode, NativeFloor, PreparedLaunch, SubmitFloor,
 };
@@ -13,6 +11,7 @@ use crate::services::tui_prompt_dedupe::codex_verified::provenance::{
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::{
     CodexEpisodeSpan, ExecutionProofRef,
 };
+use crate::services::{session_host, tui_o::store::StoreError};
 use tokio::sync::{mpsc, oneshot};
 
 #[derive(Clone, Debug)]

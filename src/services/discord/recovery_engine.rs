@@ -329,8 +329,7 @@ impl RecoveryPhase {
 }
 
 use crate::services::discord::host_liveness;
-use crate::services::provider::session_probe::SessionLiveness;
-use crate::services::session_host::HostPresence;
+use crate::services::{provider::session_probe::SessionLiveness, session_host::HostPresence};
 
 /// Restart decisions with side effects use the shared execution guard. An unclear
 /// observation on a host-aware turn leaves its row and restart report in place.

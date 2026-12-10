@@ -154,8 +154,7 @@ pub(super) async fn kill_tmux_with_context(
         );
     }
     let reason_is_idle_cleanup = reason_is_idle_cleanup_reason(reason);
-    use crate::services::platform::tmux::session_presence;
-    use crate::services::session_host::SessionPresence;
+    use crate::services::{platform::tmux::session_presence, session_host::SessionPresence};
     let probe_name = tmux_name.clone();
     let tmux_presence = tokio::task::spawn_blocking(move || session_presence(&probe_name))
         .await

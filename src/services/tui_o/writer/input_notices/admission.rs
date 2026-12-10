@@ -2,8 +2,6 @@
 
 use super::super::pieces::PieceWork;
 use super::{NoticeOrigin, NoticeOwnership, observed_notice_attempt};
-use crate::services::discord::session_notice::input_notice;
-use crate::services::session_host;
 use crate::services::tui_input::human_frame::history;
 use crate::services::tui_o::shadow::{SourceId, UnitKind};
 use crate::services::tui_o::store::ledger::exclusion_reason::{
@@ -11,6 +9,7 @@ use crate::services::tui_o::store::ledger::exclusion_reason::{
 };
 use crate::services::tui_o::store::{ChannelStore, ledger::LedgerEntry};
 use crate::services::tui_prompt_dedupe::binding_events::{self as p5, BindingEvent, BindingTarget};
+use crate::services::{discord::session_notice::input_notice, session_host};
 
 mod refusal {
     #[derive(Debug, PartialEq, Eq)]

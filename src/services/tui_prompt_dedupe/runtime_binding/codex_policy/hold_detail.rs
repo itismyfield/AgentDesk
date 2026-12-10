@@ -1,6 +1,5 @@
 use super::*;
-use crate::services::codex_tui::canary;
-use crate::services::session_host;
+use crate::services::{codex_tui::canary, session_host};
 
 // Observe the held gate without its TTL purge or publication side effects.
 pub fn codex_verified_hold_detail(tmux: &str) -> &'static str {

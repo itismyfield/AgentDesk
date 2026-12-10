@@ -3,8 +3,7 @@ use crate::db::channel_custody_lock;
 use crate::services::cluster::intake_router_hook::owner_record::{
     OwnerIdentity, adoption, cleanup, custody, fallback::Target, plan, snapshot,
 };
-use crate::services::cluster::intake_router_hook::*;
-use crate::services::session_host;
+use crate::services::{cluster::intake_router_hook::*, session_host};
 
 /// `None` keeps the existing placement path: fallback off, out of scope, or an unadopted session.
 pub(super) async fn route(

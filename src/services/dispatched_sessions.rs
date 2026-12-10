@@ -8,13 +8,12 @@ use crate::db::session_status::{is_user_wait_status, normalize_incoming_session_
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::engine_runtime::health_port::ManagedResetPort;
-use crate::services::provider::ProviderKind;
-use crate::services::session_host;
 use crate::services::session_selector_validity::{
     claude_selector_file_activity_sample, provider_is_claude, raw_provider_resume_selector,
     selected_provider_resume_selector_with_claude_home, selected_provider_session,
 };
 use crate::services::turn_lifecycle::{ForceKillRow, TurnLifecycleTarget, force_kill_turn_for_row};
+use crate::services::{provider::ProviderKind, session_host};
 use axum::{
     Json,
     extract::{Path, Query, State},

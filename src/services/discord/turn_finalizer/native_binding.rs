@@ -4,12 +4,11 @@ use crate::services::claude_tui::source_verify::{
     Observation as FileObservation, PinJudgment, is_top_level_transcript, judge_pin,
     observe_transcript,
 };
-use crate::services::session_host;
-use crate::services::tui_input::human_frame::history::v2::Source;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::writer::binding::{BindingEvent, ChannelBindingLog};
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context};
 use crate::services::turn_orchestrator::{PreKeyPin, QueuePersistenceContext};
+use crate::services::{session_host, tui_input::human_frame::history::v2::Source};
 use std::io::{Read, Seek, SeekFrom};
 
 fn persistence(shared: &SharedData) -> QueuePersistenceContext {

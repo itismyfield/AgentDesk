@@ -18,8 +18,7 @@
 use super::manual_rebind_output_path::saved_output_path_for_rebind_resolution;
 use super::manual_rebind_override::upsert_rebind_session_id_override;
 use super::*;
-use crate::services::provider::session_probe::SessionLiveness;
-use crate::services::session_host;
+use crate::services::{provider::session_probe::SessionLiveness, session_host};
 
 pub mod adoption;
 mod codex_tui_replay;

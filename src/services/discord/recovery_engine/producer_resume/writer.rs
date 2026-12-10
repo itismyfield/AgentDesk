@@ -1,6 +1,5 @@
 use super::*;
-use crate::services::provider::CancelToken;
-use crate::services::session_host;
+use crate::services::{provider::CancelToken, session_host};
 use std::io::Write;
 use std::sync::mpsc;
 

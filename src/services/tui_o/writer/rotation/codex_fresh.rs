@@ -3,9 +3,8 @@
 
 use super::*;
 use crate::services::codex_tui::execution_end::identity::{self, SourceFailure};
-use crate::services::session_host::current_tmux_owner_marker;
-use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
+use crate::services::{session_host::current_tmux_owner_marker, tui_o::store::ChannelStore};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Fresh {

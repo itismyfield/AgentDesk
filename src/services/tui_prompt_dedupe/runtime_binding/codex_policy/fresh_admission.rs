@@ -1,11 +1,10 @@
 //! Fresh input placement and scoped source restoration share identity, never consumption grants.
 
 use super::*;
-use crate::services::discord::codex_absence::InflightObs;
-use crate::services::session_host;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::capture::{file_identity, same_file};
 use crate::services::tui_prompt_dedupe::codex_verified::VerifiedSourceSnapshot;
+use crate::services::{discord::codex_absence::InflightObs, session_host};
 
 #[cfg(any(test, feature = "test-support"))]
 static OWNERSHIP_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

@@ -2,13 +2,12 @@
 
 use super::*;
 use crate::services::codex_tui::execution_end::{identity, producer};
-use crate::services::session_host;
-use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::codex_end::{CodexEnd, ContextSnapshot, EndBasis};
 use crate::services::tui_prompt_dedupe::binding_context::{
     BindingContext, SpawnNonceMarker, execution_context, observe_spawn_nonce_marker,
     stable_host_identity,
 };
+use crate::services::{session_host, tui_o::store::ChannelStore};
 
 struct Edge {
     old_key: String,

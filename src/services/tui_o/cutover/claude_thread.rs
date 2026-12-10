@@ -1,7 +1,5 @@
 //! A Claude thread reserves the source frontier its writer will own.
 
-use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::session_host;
 use crate::services::tui_o::writer::binding::{
     BindingEvent, BindingEvents, BindingRecord, ChannelBindingLog,
 };
@@ -10,6 +8,7 @@ use crate::services::tui_prompt_dedupe::binding_context::{
     BindingContext, SpawnNonceMarker, execution_context, observe_spawn_nonce_marker,
 };
 use crate::services::tui_prompt_dedupe::binding_events::claude_fold;
+use crate::services::{agent_protocol::RuntimeHandoffKind, session_host};
 
 #[cfg(unix)]
 pub fn launch_policy(channel: u64) -> Option<String> {

@@ -1,9 +1,8 @@
 //! A fresh admission's delivery hold and immutable launch proof share the adoption lock.
 
 use super::*;
-use crate::services::session_host;
-use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_prompt_dedupe::binding_context::{self, BindingContext};
+use crate::services::{session_host, tui_o::shadow::SourceId};
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug)]

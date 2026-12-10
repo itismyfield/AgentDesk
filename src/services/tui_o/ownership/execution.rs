@@ -1,8 +1,7 @@
 //! A boot snapshot authorizes a local channel host; every raw effect still checks PG.
 use super::OwnershipGate;
-use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
-use crate::services::session_host;
 use crate::services::tui_o::channel_policy::Candidate;
+use crate::services::{cluster::intake_router_hook::owner_record::OwnerIdentity, session_host};
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, PgPool};
 use std::sync::Arc;

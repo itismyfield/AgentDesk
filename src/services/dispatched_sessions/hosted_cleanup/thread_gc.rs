@@ -9,9 +9,8 @@ use crate::db::dispatched_sessions::{
 use crate::db::session_agent_resolution::parse_thread_channel_id_from_session_key;
 use crate::domain::host_observation::{HostKind, HostKindMarker};
 use crate::domain::session_identity::SessionIdentity;
-use crate::services::platform::tmux::session_presence;
-use crate::services::session_host::SessionPresence;
 use crate::services::session_host::{self, HostLiveness, HostSessionRef, host_for};
+use crate::services::{platform::tmux::session_presence, session_host::SessionPresence};
 
 use crate::services::tui_o::store::thread_children::ChildStore;
 

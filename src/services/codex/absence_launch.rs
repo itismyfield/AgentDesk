@@ -1,7 +1,6 @@
 use super::*;
-use crate::services::discord::codex_absence::InflightObs;
-use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::clear_relaunch;
+use crate::services::{discord::codex_absence::InflightObs, session_host};
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) type AdmissionObserver =

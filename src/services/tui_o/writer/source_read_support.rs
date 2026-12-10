@@ -2,10 +2,9 @@
 
 use super::{actor, binding::ChannelBindingLog};
 use crate::config::TestEnvVarGuard;
-use crate::services::session_host;
 use crate::services::{
     claude_tui::hook_server::observation_ingress::observe_binding_hook,
-    tmux_common as tc,
+    session_host, tmux_common as tc,
     tui_o::{
         shadow::ShadowProvider,
         store::{ChannelStore, InitSource, Initialized, OStore, StoreConfig, ledger::PieceOutcome},

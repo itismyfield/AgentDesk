@@ -707,8 +707,7 @@ pub(in crate::services::discord::inflight) fn stamp_runtime_handoff_if_matches_i
 mod tests {
     use super::*;
     use crate::services::codex_tui::session::write_codex_tui_rollout_marker_with_start_offset as write_marker;
-    use crate::services::session_host::session_temp_path;
-    use crate::services::tui_prompt_dedupe as dedupe;
+    use crate::services::{session_host::session_temp_path, tui_prompt_dedupe as dedupe};
     fn runtime_seed(
         provider: ProviderKind,
         channel_id: u64,

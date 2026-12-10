@@ -340,9 +340,8 @@ mod tests {
 
     #[test]
     fn probe_tmux_session_exists_truth_table() {
-        use crate::services::session_host::HostPresence;
-        use crate::services::session_host::SessionPresence;
         use crate::services::session_host::legacy_collapse::probe_failed_to_missing;
+        use crate::services::{session_host::HostPresence, session_host::SessionPresence};
         for (presence, exists) in [
             (SessionPresence::Present, true),
             (SessionPresence::Missing, false),

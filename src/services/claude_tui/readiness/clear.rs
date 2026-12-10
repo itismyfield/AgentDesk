@@ -1,9 +1,8 @@
 //! A current clear can prepare its first input before publishing the new transcript binding.
 use super::{ledger, source, source::Source};
-use crate::services::session_host;
-use crate::services::tui_prompt_dedupe;
 #[cfg(unix)]
 use crate::services::tui_prompt_dedupe::{binding_context, binding_events};
+use crate::services::{session_host, tui_prompt_dedupe};
 use chrono::{DateTime, Utc};
 use std::path::Path;
 

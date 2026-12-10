@@ -8,8 +8,7 @@ pub(super) mod prepared;
 pub(super) use first_writer_end::presence;
 
 use super::*;
-use crate::services::session_host;
-use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
+use crate::services::{session_host, tui_prompt_dedupe::binding_context::PreparedIncarnation};
 
 type ThreadLaunchPolicy = fn(u64) -> Option<String>;
 pub enum ResumePane<'a> {

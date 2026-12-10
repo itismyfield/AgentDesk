@@ -157,8 +157,7 @@ where
         SpawnNonceMarker::Absent => {
             #[cfg(unix)]
             {
-                use crate::services::platform::tmux;
-                use crate::services::session_host::SessionPresence;
+                use crate::services::{platform::tmux, session_host::SessionPresence};
                 return if tmux::session_presence(owner) == SessionPresence::Missing
                     && crate::services::session_backend::process_session_pid(owner).is_none()
                 {

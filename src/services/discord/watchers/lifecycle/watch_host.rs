@@ -9,9 +9,8 @@ use poise::serenity_prelude::ChannelId;
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::services::discord::SharedData;
 use crate::services::discord::host_key_derivation::derive_hosted_lookup;
-use crate::services::provider::ProviderKind;
-use crate::services::session_host::HostKind;
 use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
+use crate::services::{provider::ProviderKind, session_host::HostKind};
 
 /// How long one sessions-row read may hold a watcher start or a death.
 const ROW_BUDGET: Duration = Duration::from_secs(2);

@@ -1,6 +1,5 @@
 //! Physical record boundaries are read checkpoints, never delivery receipts.
-use crate::services::cluster::stream_relay::SourceFileIdentity;
-use crate::services::session_host;
+use crate::services::{cluster::stream_relay::SourceFileIdentity, session_host};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};

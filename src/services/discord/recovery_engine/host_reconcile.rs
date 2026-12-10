@@ -11,11 +11,10 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
     legacy_return::returned_pg, load_hosted_execution_pg,
 };
-use crate::services::session_host::HerdrExecutionMatch;
-use crate::services::session_host::HerdrExecutionReader;
 use crate::services::session_host::{HostKind, HostPresence, HostRecover, HostRecovery};
 use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
 use crate::services::session_host::{HostSessionRef, SocketHerdrReader, herdr_endpoints, host_for};
+use crate::services::{session_host::HerdrExecutionMatch, session_host::HerdrExecutionReader};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostReconcile {

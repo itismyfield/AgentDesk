@@ -9,9 +9,7 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hos
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::{SharedData, inflight, org_schema, runtime_store};
 use crate::services::platform::tmux::session_inventory::{Observation, observe_inventory};
-use crate::services::session_host;
-use crate::services::tmux_common;
-use crate::services::tui_o::writer::binding::ChannelBindingLog;
+use crate::services::{session_host, tmux_common, tui_o::writer::binding::ChannelBindingLog};
 use poise::serenity_prelude::ChannelId;
 use std::sync::{Arc, Mutex, Weak};
 

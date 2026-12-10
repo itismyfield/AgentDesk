@@ -2,8 +2,7 @@
 //! canonical Source and the descriptor its replay reads; it never becomes a pinned range.
 
 use super::*;
-use crate::services::provider::CancelToken;
-use crate::services::session_host;
+use crate::services::{provider::CancelToken, session_host};
 
 /// What a Herdr reader's typed terminal frame claims; admission trusts none of it on its own.
 pub(super) struct HerdrFrame {

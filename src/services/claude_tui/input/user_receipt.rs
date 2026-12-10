@@ -1,8 +1,7 @@
 //! One submission's open transcript and byte boundary; pane idleness is never its receipt.
-use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
 use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding};
+use crate::services::{agent_protocol::RuntimeHandoffKind, session_host};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::Arc;

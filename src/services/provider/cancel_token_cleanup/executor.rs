@@ -9,8 +9,7 @@ use super::authority::{
     self, KillAuthorization, KillAuthorizationState, SessionKillGuard, TmuxBinding,
 };
 use super::target::CapturedProcess;
-use crate::services::provider::CancelToken;
-use crate::services::session_host;
+use crate::services::{provider::CancelToken, session_host};
 use std::sync::atomic::Ordering;
 
 /// Cleanup intent for a managed tmux turn.

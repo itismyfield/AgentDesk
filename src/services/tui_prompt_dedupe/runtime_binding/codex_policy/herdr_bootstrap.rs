@@ -4,9 +4,8 @@
 use super::super::{SourcePolicyState, disposition, verified_panes};
 use super::absent_open;
 use crate::services::codex_tui::canary::CANARY_TMUX;
-use crate::services::herdr_launch::herdr_canary;
-use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_context::SpawnNonceMarker;
+use crate::services::{herdr_launch::herdr_canary, session_host};
 
 /// The pinned nonce when `channel` is the Herdr canary that only its old verified pin blocks, with
 /// no spawn marker, no owned rollout marker and no tmux pane left.

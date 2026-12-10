@@ -2,10 +2,9 @@
 
 use serde::Serialize;
 
-use crate::services::session_host::TmuxSourceAuthority;
-use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
 use crate::services::tui_prompt_dedupe::binding_events::BindingEvent;
+use crate::services::{session_host::TmuxSourceAuthority, tui_o::shadow::SourceId};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum HostPath {

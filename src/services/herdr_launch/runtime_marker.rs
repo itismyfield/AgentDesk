@@ -3,10 +3,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOwner, HostedState};
-use crate::services::platform::tmux;
-use crate::services::session_host::SessionPresence;
 use crate::services::session_host::{self, HostKind};
-use crate::services::tmux_common as tc;
+use crate::services::{platform::tmux, session_host::SessionPresence, tmux_common as tc};
 use tc::runtime_hint_fence::RuntimeHintFence;
 
 pub(super) fn clear_fresh(

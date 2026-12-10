@@ -1,11 +1,10 @@
 //! A source visit is the binding owner's verified pin within one immutable execution.
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::source_verify::{self, FirstRecord, OpenedTranscript};
-use crate::services::cluster::stream_relay::SourceFileIdentity;
-use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{
     self as dedupe, binding_context as context, binding_events,
 };
+use crate::services::{cluster::stream_relay::SourceFileIdentity, session_host};
 use chrono::{DateTime, Utc};
 use std::{fs, path::PathBuf};
 

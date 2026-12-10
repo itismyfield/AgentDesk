@@ -1,6 +1,4 @@
-use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::inflight;
-use crate::services::session_host;
+use crate::services::{agent_protocol::RuntimeHandoffKind, discord::inflight, session_host};
 
 pub(crate) struct PendingCodexTuiRebindRelay {
     pub(crate) rollout_path: String,

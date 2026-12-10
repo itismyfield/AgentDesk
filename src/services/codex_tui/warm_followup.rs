@@ -1,5 +1,4 @@
-use crate::services::discord::codex_absence::replacement::Replacement;
-use crate::services::session_host;
+use crate::services::{discord::codex_absence::replacement::Replacement, session_host};
 #[cfg(unix)]
 pub mod submit;
 #[cfg(unix)]
