@@ -314,12 +314,10 @@ AgyDies ==
                    steerFailLeft, forceLeft, steerFailed, noticed, orphan, clearedSent,
                    receiptVars, intentDue, recorded, oldExits, pathVars>>
 
-\* No update within the inactivity budget, or no cancelled answer within the cancel budget:
-\* kill the child's own process group and close the open turns.
-WatchdogKill ==
-    /\ Watchdog /\ running /\ proc = "up" /\ open # {}
+CancelDeadline ==
+    /\ Watchdog /\ running /\ proc = "up" /\ open # {} /\ cancelSent
     /\ proc' = "dead" /\ attached' = NoGen /\ loading' = FALSE /\ zombie' = TRUE
-    /\ FailOpenTurns(IF cancelSent THEN "cancelled" ELSE "failure") /\ open' = {}
+    /\ FailOpenTurns("cancelled") /\ open' = {}
     /\ cancelReq' = FALSE /\ cancelSent' = FALSE /\ forceReq' = FALSE
     /\ forceAsked' = FALSE /\ curExit' = (RecordMode # "off")
     /\ UNCHANGED <<running, stored, nextGen, clearedGen, st, sentCount, turnOf, posts, refusedIn,
@@ -514,18 +512,16 @@ Rest == AllSettled /\ UNCHANGED vars
 CoreNext ==
     \/ \E i \in Inputs : Arrive(i) \/ ReplayOld(i) \/ Settle(i) \/ StreamTick(i)
     \/ Spawn \/ NewSession \/ Reattach \/ ReattachRefused \/ LoadAnswered
-    \/ AgyResponds \/ SteerErrored \/ AgyDies \/ WatchdogKill \/ ZombieResponse
+    \/ AgyResponds \/ SteerErrored \/ AgyDies \/ CancelDeadline \/ ZombieResponse
     \/ UserStop \/ SendCancel \/ Clear \/ CloseAfterTurn \/ Crash \/ SweepOrphan \/ Boot \/ Rest
     \/ ForceStop \/ ForceIntent \/ SendTerminate \/ \E latest \in BOOLEAN : ExitReported(latest)
     \/ Reload \/ PrintTurn
 
 Next == (SendPrompt \/ (CoreNext /\ UNCHANGED modelVars)) /\ UNCHANGED http
 
-\* agy itself is not assumed to answer (no fairness on AgyResponds or SteerErrored): only
-\* AgentDesk's own steps, the watchdog included, are fair.
 Fairness ==
     /\ WF_coreVars(Spawn) /\ WF_coreVars(NewSession) /\ WF_coreVars(Reattach) /\ WF_coreVars(LoadAnswered)
-    /\ WF_coreVars(SendPrompt) /\ WF_coreVars(SendCancel) /\ WF_coreVars(WatchdogKill)
+    /\ WF_coreVars(SendPrompt) /\ WF_coreVars(SendCancel) /\ WF_coreVars(CancelDeadline)
     /\ WF_coreVars(ZombieResponse) /\ WF_coreVars(Boot) /\ WF_coreVars(CloseAfterTurn)
     /\ WF_coreVars(SweepOrphan) /\ WF_coreVars(SendTerminate) /\ WF_coreVars(ForceIntent)
     /\ WF_coreVars(PrintTurn)
@@ -735,9 +731,11 @@ NoPromotion == ~(forceReq /\ cancelSent /\ proc = "up")
 \* The path fixed at boot holds for the whole process: no input goes to `-p` beside an ACP child.
 SessionKeepsPath == ~switched
 NoLateExit == ~(oldExits > 0 /\ proc = "up" /\ recorded)
-\* Liveness: every accepted input is eventually covered by one terminal post
-\* (answer, failure notice or cancel notice), steered inputs included.
-EveryInputSettles == \A i \in Inputs : (st[i] # "absent") ~> (posts[i] >= 1)
+AwaitingProvider == running /\ proc = "up" /\ open # {} /\ ~cancelReq
+EveryInputSettles ==
+    ([]<> ~AwaitingProvider) =>
+        (\A i \in Inputs : (st[i] # "absent") ~> (posts[i] >= 1))
+CancelSettles == \A i \in Inputs : (i \in open /\ cancelSent) ~> (posts[i] >= 1)
 \* Liveness: a forced stop ends the open turn even if agy never answers its cancel.
 ForceEndsTurn == forceReq ~> (open = {})
 \* Liveness: a forced stop ends its child, also when agy's answer closed the turn first.

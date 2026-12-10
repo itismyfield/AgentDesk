@@ -100,7 +100,13 @@ pub(in crate::services::discord) async fn handle_text_command(
         TextCommand::Clear => {
             let cleared = async {
                 let report = super::control::clear_audit::ClearCommand::Text
-                    .run(&ctx.http, data, channel_id, msg.author.id)
+                    .run(
+                        &ctx.http,
+                        &data.shared,
+                        &data.provider,
+                        channel_id,
+                        msg.author.id,
+                    )
                     .await?;
                 let _ = msg.reply(&ctx.http, report.excluding(msg.id).reply()).await;
                 anyhow::Ok(())
