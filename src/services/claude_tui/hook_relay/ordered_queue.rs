@@ -1879,7 +1879,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(response_path).unwrap()).unwrap();
         assert_eq!(
             response.result.as_ref(),
-            Some(&first_body),
+            Ok(&first_body),
             "durable worker response must retain the cached Stop receipt"
         );
         // Cached replay must not re-run receiver side effects (broadcast once, not twice).
