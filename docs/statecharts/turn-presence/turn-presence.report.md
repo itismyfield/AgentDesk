@@ -63,7 +63,7 @@ Base `68695a5794`, Refs #7651. The periodic watchdog pinned the current inflight
 | `WatchdogSweep` | `health/watcher_respawn.rs:171` re-arms an unwatched open turn on every tick, including after boot |
 | `WatchdogRestart`/`WatchdogBoot` | The absence map and watchers are process memory; the row survives |
 
-Entry census into the legacy rebind from the watchdog retry: W1 `retry_pending_watcher_respawns` (`watcher_respawn.rs:211` → `live_bridge_guard.rs:21` → `:564`); W2 `sweep_and_retry_absences` (`:171`, reaches W1); W3 `respawn_watcher_after_force_clean` (`:659` → `health.rs:747`). The fix gates W3 at its only watchdog caller. The kind comes only from the row's explicit `runtime_kind`. An unset kind, a changed row or a failed lock keeps the existing path.
+Entry census into the legacy rebind from the watchdog retry: W1 `retry_pending_watcher_respawns` in `health/watcher_respawn.rs` calls `retry_pending_watcher_respawn` in `health/watcher_respawn/live_bridge_guard.rs`, which admits `retry_pending_watcher_respawn_admitted` in `health/watcher_respawn.rs`. W2 `sweep_and_retry_absences` in `health/watcher_respawn.rs` reaches W1. W3 `respawn_watcher_after_force_clean` in `health/watcher_respawn.rs` calls `rebind_inflight_after_force_clean` in `health.rs`. The fix gates W3 at its only watchdog caller. The kind comes only from the row's explicit `runtime_kind`. An unset kind, a changed row or a failed lock keeps the existing path.
 
 The model has one assumption. A legacy watcher attached to a native episode suppresses tui_o settlement, so the turn's owner never ends while it holds the channel.
 

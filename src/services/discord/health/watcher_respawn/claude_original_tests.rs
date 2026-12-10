@@ -356,8 +356,8 @@ async fn a_respawn_admitted_first_holds_the_original_start_until_it_ends() {
     }
 }
 
-/// #7651 D14: a due retry on a pinned native TUI episode never re-enters the legacy watcher
-/// rebind; the same provider's explicit legacy-wrapper episode still reaches it.
+/// A due retry on a pinned native TUI episode skips legacy watcher rebind. The same provider's
+/// explicit legacy-wrapper episode still reaches the rebind.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn watchdog_does_not_rebind_native_tui() {
     use crate::services::agent_protocol::RuntimeHandoffKind;
