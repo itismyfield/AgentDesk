@@ -6,12 +6,11 @@ use crate::services::tui_o::shadow::{SourceId, capture::same_file};
 use crate::services::tui_o::shadow::{binding_reader::source_id_for, capture::SourceCapture};
 use serde::{Deserialize, Serialize};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
-    path::Path,
 };
 
 use chrono::{DateTime, Utc};
