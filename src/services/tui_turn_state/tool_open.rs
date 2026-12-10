@@ -86,7 +86,7 @@ pub(super) fn widen<T>(
 
 /// Folds one Claude record into the open calls; true when the record is a turn boundary.
 fn claude_step(json: &Value, open: &mut HashSet<String>) -> bool {
-    if json.get("isSidechain") == Some(&Value::Bool(true)) || json.get("agentId").is_some() {
+    if claude_sidechain_record(json) || json.get("agentId").is_some() {
         return false;
     }
     let blocks = json.pointer("/message/content").and_then(Value::as_array);

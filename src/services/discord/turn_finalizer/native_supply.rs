@@ -80,10 +80,14 @@ pub(super) struct SourceFence {
     channel: u64,
     bindings: Arc<dyn BindingEvents>,
     origin: NoticeOrigin,
+    #[cfg(any(test, feature = "test-support"))]
+    binding_root: Option<std::path::PathBuf>,
 }
 
 impl SourceFence {
     pub(super) fn commit<T>(&self, write: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        #[cfg(any(test, feature = "test-support"))]
+        let _root = source_binding::BindingRoot::enter(self.binding_root.as_deref());
         crate::services::tmux_common::with_tmux_source_authority(
             &self.origin.logical_session,
             |_| {
@@ -126,6 +130,8 @@ impl Port {
             channel: self.channel,
             bindings: self.bindings.clone(),
             origin,
+            #[cfg(any(test, feature = "test-support"))]
+            binding_root: crate::services::tui_prompt_dedupe::binding_events::test_root(),
         }
     }
 }

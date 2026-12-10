@@ -15,6 +15,7 @@ use crate::services::provider::CancelToken;
 use crate::services::session_host::HerdrTarget;
 
 pub type BusyProbe = Box<dyn FnMut() -> Screen + Send>;
+const TARGET_CHANGED: &str = "busy_target_identity_changed";
 
 #[derive(Clone, Copy)]
 pub enum BusyWait {
@@ -176,7 +177,6 @@ enum_labels!(
         SourceAuthorityBusy => "source_authority_busy",
         SourceMissing => "source_missing",
         SourceChanged => "source_changed",
-        JsonlUnknown => "jsonl_unknown",
     }
     pub(crate) fn as_str(self) -> &'static str
 );
@@ -255,12 +255,16 @@ impl BusyObservation {
 
     pub fn probe(&self) -> BusyProbe {
         let context = self.context.clone();
-        Box::new(
-            move || match context.as_ref().map(|context| context.read()) {
-                Some(read) if read.state == BusyState::Busy || read.idle_verified => Screen::Ready,
-                _ => Screen::Unknown,
-            },
-        )
+        Box::new(move || {
+            if context.as_ref().is_some_and(|context| {
+                let read = context.read();
+                read.source.is_some() || read.idle_verified
+            }) {
+                Screen::Ready
+            } else {
+                Screen::Unknown
+            }
+        })
     }
 
     pub fn prepare_busy(
@@ -303,17 +307,12 @@ impl BusyObservation {
         let Some(context) = self.context.as_ref() else {
             return false;
         };
-        if request.session != context.logical {
-            return false;
-        }
-        let read = context.read();
-        matches!(read.state, BusyState::Busy | BusyState::Idle)
-            && read.source.is_some_and(|source| source.id == expected.id)
+        request.session == context.logical && context.source_matches_before_key(expected)
     }
 
-    fn held(&self) -> BusyReport {
+    fn target_changed(&self) -> BusyReport {
         BusyReport::outcome(BusyOutcome::NotSent {
-            reason: "busy_source_unavailable".into(),
+            reason: TARGET_CHANGED.into(),
             wait: BusyWait::Unproven,
             probe: Some(self.probe()),
         })
