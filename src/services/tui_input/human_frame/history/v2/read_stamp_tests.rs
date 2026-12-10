@@ -533,3 +533,37 @@ fn another_channels_write_keeps_this_channels_view_and_revision() {
     assert!(!changed.registrations[0].candidate);
     assert_eq!(derived(), derived_before + 1, "only the written item");
 }
+
+#[test]
+fn a_write_and_the_next_channel_view_do_not_reencode_a_large_passive_history() {
+    let (_runtime, dir) = scratch();
+    let path = dir.path().join("frames.json");
+    let f = Fixture::at(path.clone(), 80810001, true);
+    let mut synthetic = f.history.json().unwrap();
+    let registration = synthetic["live"][0]["registration"].clone();
+    synthetic["passive"] = (0..2000)
+        .map(|at| {
+            let mut registration = registration.clone();
+            registration["key"]["attempt"]["nonce"] = json!(format!("passive-{at}"));
+            json!({"registration": registration, "entry": null, "state": "abandoned"})
+        })
+        .collect();
+    let raw = synthetic.to_string();
+    std::fs::write(&path, &raw).unwrap();
+    let history = Registry::at(path);
+    let channel = f.ticket.channel_id;
+    history.native_classification_for_channel(channel).unwrap();
+    history.transaction(|_| Ok(())).unwrap();
+    history.native_classification_for_channel(channel).unwrap();
+
+    DIGESTED.with(|digested| digested.set(0));
+    history.try_native_not_sent(NS, &f.ticket).unwrap();
+    let view = history.native_classification_for_channel(channel).unwrap();
+    assert!(!view.registrations[0].candidate);
+    let digested = DIGESTED.with(std::cell::Cell::get);
+    assert!(
+        digested < raw.len() as u64 / 10,
+        "digested {digested} bytes of a {} byte history",
+        raw.len()
+    );
+}

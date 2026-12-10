@@ -32,9 +32,19 @@ fn digest(bytes: &[u8]) -> u64 {
     u64::from_le_bytes(head)
 }
 
+#[cfg(test)]
+thread_local! { static DIGESTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+
+#[cfg(test)]
+fn note_digested(hasher: &blake3::Hasher) {
+    DIGESTED.with(|digested| digested.set(digested.get() + hasher.count()));
+}
+
 fn encoded_digest(value: &impl Serialize) -> Result<u64, String> {
     let mut hasher = blake3::Hasher::new();
     serde_json::to_writer(&mut hasher, value).map_err(|e| e.to_string())?;
+    #[cfg(test)]
+    note_digested(&hasher);
     let mut head = [0; 8];
     head.copy_from_slice(&hasher.finalize().as_bytes()[..8]);
     Ok(u64::from_le_bytes(head))
@@ -161,6 +171,8 @@ impl Snapshot {
     fn digest(&self) -> Result<blake3::Hash, String> {
         let mut hasher = blake3::Hasher::new();
         self.write(&mut hasher).map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        note_digested(&hasher);
         Ok(hasher.finalize())
     }
     fn locate(&self, namespace: &str, key: &Value) -> Option<(&Registration, Option<&Entry>)> {
