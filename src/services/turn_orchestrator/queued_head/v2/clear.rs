@@ -230,6 +230,7 @@ impl Owner {
         next.items.truncate(kept);
         next.head_injection = head;
         next.retained_inputs.clear();
+        next.forget_unkeyed_attempts(u64::MAX);
         next.prune_readiness_holds();
         next.unfinished_handoff = None;
         effort_continue::close_dropped(&mut next, effort_continue::Dropped::All);

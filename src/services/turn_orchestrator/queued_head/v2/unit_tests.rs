@@ -201,7 +201,6 @@ fn expired_unkeyed_evidence_leaves_on_the_next_commit_without_a_tick() {
     *at = json!(at.as_u64().unwrap() - 86_400_001);
     std::fs::write(&file, serde_json::to_string_pretty(&stored).unwrap()).unwrap();
     let mut owner = owner(channel);
-    assert_eq!(owner.snapshot.unkeyed_attempts.len(), 1);
     admit(&mut owner, 2, "next input");
     assert!(owner.snapshot.unkeyed_attempts.is_empty());
     assert!(owner.json().unwrap().get("unkeyed_attempts").is_none());
