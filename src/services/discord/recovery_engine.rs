@@ -100,6 +100,8 @@ pub mod runtime;
 pub mod completion_delivery;
 #[path = "recovery_engine/restart_notice.rs"]
 mod restart_notice;
+#[path = "recovery_engine/unadopted_answer.rs"]
+mod unadopted_answer;
 // #3834 r2: behavior-preserving extraction of the restart-path inflight recovery
 // scan (`restore_inflight_turns`) plus its tmux retry/output-path helpers into a
 // leaf module. Entry points are re-exported below so external paths stay stable.
@@ -124,6 +126,11 @@ pub mod herdr_before_start_restart;
 #[cfg(unix)]
 #[path = "recovery_engine/herdr_row_end.rs"]
 pub mod herdr_row_end;
+#[cfg(unix)]
+#[path = "recovery_engine/herdr_stale_turn.rs"]
+pub mod herdr_stale_turn;
+#[path = "recovery_engine/o_delivery_progress.rs"]
+pub mod o_delivery_progress;
 #[cfg(all(test, unix))]
 #[path = "recovery_engine/turn_mode_restart_tests.rs"]
 mod turn_mode_restart_tests;

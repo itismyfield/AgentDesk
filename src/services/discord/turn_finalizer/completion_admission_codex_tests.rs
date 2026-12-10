@@ -38,6 +38,8 @@ fn finished_turn() -> LedgerEntry {
         #[cfg(unix)]
         native_inputs: HashMap::new(),
         #[cfg(unix)]
+        native_control: None,
+        #[cfg(unix)]
         native_boot_inputs: HashMap::new(),
         recovery_lease: None,
         phase: Phase::Finalized,
@@ -209,6 +211,7 @@ fn init_from_start(
     use crate::services::tui_o::store::{InitSource, Initialized, OStore, StoreConfig};
     let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root);
     let init = Initialized {
+        initial_binding_seq: None,
         policy_parent: None,
         channel: CHANNEL,
         sources: vec![InitSource {

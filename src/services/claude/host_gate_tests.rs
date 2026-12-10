@@ -41,8 +41,7 @@ fn wrapper_turn(name: &str, clearance: Option<&TeardownClearance>) -> Result<(),
         clearance,
         None,
         None,
-        None,
-        0,
+        LaunchEffort::default(),
     )
 }
 
@@ -458,8 +457,7 @@ fn test_instance_claude_wrapper_script_executes_declared_environment_and_argv() 
                 None,
                 None,
                 None,
-                None,
-                0,
+                LaunchEffort::default(),
             );
             assert!(
                 result

@@ -9,12 +9,13 @@ import os
 from pathlib import Path
 import re
 import select
+import shutil
 import signal
 import subprocess
 import sys
 import time
 
-from .files import InstanceError, safe_absolute, publish_runtime, instance_root, read_regular_text
+from .files import InstanceError, _open_parent, safe_absolute, publish_runtime, instance_root, read_regular_text
 from . import identity
 from .lease import LEASE_ENV, LeaseBusy, acquire, open_candidate
 from .manifest import API_PORTS, PG_PORTS, check_port, child_environment, validate, worktree_identity
@@ -227,6 +228,31 @@ def required_frame(stream, deadline):
     return frame, stream
 
 
+def _runnable_image(root, binary, source, digest, held):
+    """Run a group- or other-writable build output (umask 0002) from an owned 0755 copy."""
+    if not os.fstat(source.fileno()).st_mode & 0o022:
+        return binary, source
+    parent, leaf = _open_parent(root, 'runtime/agentdesk', private=True)
+    try:
+        try:
+            os.unlink(leaf, dir_fd=parent)
+        except FileNotFoundError:
+            pass
+        source.seek(0)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        with os.fdopen(os.open(leaf, flags, 0o700, dir_fd=parent), 'wb') as target:
+            shutil.copyfileobj(source, target, 1 << 20)
+            os.fchmod(target.fileno(), 0o755)
+            target.flush()
+            os.fsync(target.fileno())
+        copy = held.enter_context(os.fdopen(os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent), 'rb'))
+    finally:
+        os.close(parent)
+    if hashlib.file_digest(copy, 'sha256').hexdigest() != digest:
+        raise InstanceError('owned executable copy differs from the build artifact')
+    return root / 'runtime/agentdesk', copy
+
+
 def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
               stop_grace, max_gateway=1, spawn=subprocess.Popen, resources=None, control_stream=None):
     _bounds(wall_timeout, stop_grace, max_gateway)
@@ -255,12 +281,13 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
         root = Path(manifest["root"])
         observed = identity.probe(root, admission, started+wall_timeout,
                                   declared_roles=manifest["profile"]["bots"]) if admission is not None else None
-        with _acquire_instance(manifest, stop_grace) as owner:
+        with _acquire_instance(manifest, stop_grace) as owner, ExitStack() as held:
             check_port(manifest["api"]["port"], API_PORTS)
             check_port(manifest["postgres"]["port"], PG_PORTS)
             owner.verify()
             if worktree_identity(manifest["worktree"]) != head:
                 raise InstanceError("lifecycle source HEAD changed")
+            binary, source = _runnable_image(root, binary, source, binary_sha256, held)
             remaining = wall_timeout - (time.monotonic() - started)
             if remaining <= 0:
                 raise InstanceError("lifecycle startup budget exhausted")

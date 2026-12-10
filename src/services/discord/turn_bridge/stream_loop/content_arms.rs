@@ -191,7 +191,7 @@ pub(super) async fn handle_stream_content_message(
                             {
                                 last_assistant_text_line = Some(line);
                             }
-                            push_transcript_event(
+                            SessionTranscriptEvent::append(
                                 &mut transcript_events,
                                 SessionTranscriptEvent {
                                     content: content.clone(),
@@ -241,7 +241,7 @@ pub(super) async fn handle_stream_content_message(
                             // Keep them out of the user-visible Discord response
                             // and use only a neutral progress marker.
                             state_dirty = true;
-                            push_transcript_event(
+                            SessionTranscriptEvent::append(
                                 &mut transcript_events,
                                 redacted_thinking_transcript_event(summary),
                             );
@@ -373,7 +373,7 @@ pub(super) async fn handle_stream_content_message(
                                 inflight_state.session_id = Some(s);
                             }
                             if !session_died_retry && !ctx.herdr_aborted {
-                                push_transcript_event(
+                                SessionTranscriptEvent::append(
                                     &mut transcript_events,
                                     SessionTranscriptEvent {
                                         summary: Some(if result.trim().is_empty() {
@@ -461,7 +461,7 @@ pub(super) async fn handle_stream_content_message(
                                 sync_terminal_error_delivery_state_for_bridge_owner(&full_response, &mut response_sent_offset, &mut bridge_confirmed_response_sent_offset,
                                     inflight_state, channel_id, watcher_owns_assistant_relay && watcher_relay_available_for_turn);
                             }
-                            push_transcript_event(
+                            SessionTranscriptEvent::append(
                                 &mut transcript_events,
                                 SessionTranscriptEvent {
                                     tool_name: last_tool_name.clone(),

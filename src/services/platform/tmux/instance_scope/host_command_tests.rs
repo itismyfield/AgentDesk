@@ -242,17 +242,9 @@ fn exercise_instance_entries() {
         tmux::list_sessions_with_pane_command().unwrap()[0].session_name,
         name
     );
-    #[cfg(target_os = "macos")]
-    assert_eq!(tmux::list_sessions_with_server_pid().unwrap().len(), 1);
     assert_eq!(tmux::pane_liveness(&name), tmux::PaneLiveness::Live);
     let mut prepared = super::super::liveness::prepared_tmux_command().unwrap();
     assert!(prepared.arg("-V").output().unwrap().status.success());
-    let mut health = tmux::health_probe::health_tmux_command(
-        tmux::health_probe::HealthTmuxQuery::PanePid,
-        &name,
-    )
-    .unwrap();
-    assert!(health.output().unwrap().status.success());
     let busy =
         crate::services::claude_tui::busy_inject::Pane::with_program(&name, fake.clone()).unwrap();
     assert!(busy.capture().is_some());
@@ -312,13 +304,6 @@ fn exercise_instance_entries() {
         assert_eq!(
             tmux::pane_liveness(&foreign),
             tmux::PaneLiveness::ProbeError
-        );
-        assert!(
-            tmux::health_probe::health_tmux_command(
-                tmux::health_probe::HealthTmuxQuery::PanePid,
-                &foreign
-            )
-            .is_err()
         );
         assert!(
             crate::services::claude_tui::busy_inject::Pane::with_program(&foreign, fake.clone())

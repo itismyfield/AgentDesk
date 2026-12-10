@@ -71,6 +71,11 @@ pub fn composer_owner_in_session(session: &str, capture: &str) -> ComposerOwner 
     composer_owner_for(capture, Some(session))
 }
 
+/// No composer box is on the screen at all; a box whose text reads ambiguous is not this.
+pub fn composer_unreadable(capture: &str) -> bool {
+    screen::typed(capture).is_none()
+}
+
 fn composer_owner_for(capture: &str, session: Option<&str>) -> ComposerOwner {
     let screen = screen::read(capture);
     // The transient hint only proves a live paste; keep the older empty-composer fallback.
@@ -80,8 +85,15 @@ fn composer_owner_for(capture: &str, session: Option<&str>) -> ComposerOwner {
     match screen::typed(capture) {
         Some(false) => ComposerOwner::Empty,
         Some(true) => {
-            if screen.stash != screen::Stash::AbsentInRecognizedLayout {
-                return ComposerOwner::Unread;
+            let stashed = screen::shows_stash(capture);
+            if stashed || screen.footer != screen::Footer::Normal {
+                // Text in the box beside a shown stash marker is a person's draft, read as such.
+                return match screen::input_box(capture) {
+                    screen::Composer::Text(rows) if stashed && !injected_rows(&rows, session) => {
+                        ComposerOwner::Person
+                    }
+                    _ => ComposerOwner::Unread,
+                };
             }
             match screen.composer {
                 screen::Composer::Text(rows) if injected_rows(&rows, session) => {

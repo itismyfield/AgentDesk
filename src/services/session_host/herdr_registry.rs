@@ -109,6 +109,11 @@ impl InteractiveSessionHost for ReadOnlyHerdrHost {
     fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError> {
         self.0.execution_pid(session)
     }
+
+    #[cfg(unix)]
+    fn verify_stale_turn_execution(&self, target: &HerdrTarget) -> bool {
+        target.execution_alive()
+    }
 }
 
 struct Registered {
@@ -364,6 +369,42 @@ impl HerdrRegistry {
         self.endpoints.iter().find_map(|entry| {
             super::herdr_gate::on_endpoint(location, &entry.endpoint).then_some(&entry.host)
         })
+    }
+
+    #[cfg(unix)]
+    pub fn stale_turn_target_matches(
+        &self,
+        stored: &HostedExecution,
+        locator: Option<&super::model::HostedRuntimeLocator>,
+    ) -> bool {
+        use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
+        let Some((host, location)) = self
+            .host_for_execution(stored)
+            .zip(stored.location.as_ref())
+        else {
+            return false;
+        };
+        read_host_kind_marker(&stored.owner.logical_key) == HostKindMarker::Known(host.kind())
+            && locator.is_none_or(|locator| {
+                locator.host_kind == host.kind()
+                    && locator.host_session_id == location.named_session
+                    && locator.pane.as_deref() == Some(location.pane_id.as_str())
+                    && locator
+                        .execution_node
+                        .as_ref()
+                        .is_none_or(|node| node == &location.execution_node)
+            })
+    }
+
+    #[cfg(unix)]
+    pub fn verify_stale_turn_execution(&self, stored: &HostedExecution) -> bool {
+        if !self.stale_turn_target_matches(stored, None) {
+            return false;
+        }
+        let host = self.host_for_execution(stored);
+        let target = self.target_with_evidence(stored, ExistingMutationEvidence::default());
+        host.zip(target)
+            .is_some_and(|(host, target)| host.verify_stale_turn_execution(&target))
     }
 
     /// Read the stored pane through the registered endpoint that owns its location.

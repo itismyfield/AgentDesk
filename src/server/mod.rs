@@ -31,6 +31,7 @@ pub(crate) mod routine_services;
 mod startup_preflight;
 pub(crate) mod task_dispatch_claims;
 pub(crate) mod test_phase_runs;
+mod validation;
 mod web_surface;
 mod worker_recovery;
 mod worker_registry;

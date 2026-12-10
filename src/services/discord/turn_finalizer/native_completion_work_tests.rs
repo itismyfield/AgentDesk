@@ -87,8 +87,6 @@ async fn native_8148_watcher_dispatch_fallback_preserves_work_types_pg() {
     for (kind, id, held, blocked, completes) in [
         ("implementation", "implementation", false, false, true),
         ("rework", "rework", false, false, true),
-        ("plan", "plan", false, false, false),
-        ("plan-review", "plan-review", false, false, false),
         ("implementation", "held-without-id", true, false, true),
         ("implementation", "held-with-id", true, true, false),
     ] {

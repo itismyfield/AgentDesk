@@ -312,6 +312,132 @@ fn unmapped(hosts: &mut BootSessionHosts) {
     hosts.config.herdr.channels.clear();
 }
 
+#[tokio::test]
+async fn migration_approves_matching_remote_mirror_mapping() {
+    const ROW_BLOCKER: &str = "channel 41 row 123";
+    const HOLD_BLOCKER: &str = "channel 41 unresolved hold";
+    let matching = located(HostedState::Bound);
+    let mut other_socket = matching.clone();
+    let HostedRecord::Known(other) = &mut other_socket else {
+        unreachable!();
+    };
+    other.location.as_mut().unwrap().socket_addr = "/fixture/other.sock".into();
+    let mirror = Some("mirror-node");
+    for (name, local_node, record, held, blocker) in [
+        (
+            "same remote execution",
+            mirror,
+            matching.clone(),
+            false,
+            None,
+        ),
+        (
+            "local execution",
+            Some("test-node"),
+            matching.clone(),
+            false,
+            Some(ROW_BLOCKER),
+        ),
+        (
+            "different socket",
+            mirror,
+            other_socket,
+            false,
+            Some(ROW_BLOCKER),
+        ),
+        (
+            "pending execution",
+            mirror,
+            located(HostedState::Pending),
+            false,
+            Some(ROW_BLOCKER),
+        ),
+        (
+            "unknown row location",
+            mirror,
+            HostedRecord::Known(record(&owner("41"), "unlocated", HostedState::Pending)),
+            false,
+            Some(ROW_BLOCKER),
+        ),
+        (
+            "unknown local node",
+            None,
+            matching.clone(),
+            false,
+            Some(ROW_BLOCKER),
+        ),
+        (
+            "unresolved hold",
+            mirror,
+            matching,
+            true,
+            Some(HOLD_BLOCKER),
+        ),
+    ] {
+        let mut candidate = fixture();
+        candidate.local_node = local_node.map(str::to_owned);
+        candidate
+            .config
+            .herdr
+            .endpoints
+            .get_mut("one")
+            .unwrap()
+            .mode = EndpointMode::UserDefault;
+        let mut old = candidate.clone();
+        unmapped(&mut old);
+        let store = Store::new(Some(old.clone()));
+        let rows = Rows::new(vec![row(record)]);
+        let holds = Holds::<true>::new(Ok(if held { vec![CHANNEL] } else { vec![] }));
+
+        let selected = select(candidate.clone(), &store, &rows, &holds, false)
+            .await
+            .into_hosts();
+
+        assert_eq!(
+            reason(&selected),
+            blocker.map(|_| "session_hosts_migration_refused"),
+            "{name}"
+        );
+        if let Some(blocker) = blocker {
+            assert_eq!(selected.migration().unwrap().blockers, [blocker], "{name}");
+            assert_eq!(Projection::of(&selected), Projection::of(&old), "{name}");
+            assert!(store.saved.borrow().is_empty(), "{name}");
+        } else {
+            let expected = Projection::of(&candidate);
+            assert_eq!(Projection::of(&selected), expected, "{name}");
+            assert_eq!(*store.saved.borrow(), [expected], "{name}");
+        }
+    }
+}
+
+// A remote user_default endpoint has no local socket path; the Bound row keeps the remote one.
+#[test]
+fn migration_remote_user_default_logical_socket_matches_bound_remote_row() {
+    use EndpointMode::{LegacyDedicated as Legacy, UserDefault as User};
+    let HostedRecord::Known(mut bound) = located(HostedState::Bound) else {
+        unreachable!();
+    };
+    bound.location.as_mut().unwrap().socket_addr = "/Users/remote/herdr.sock".into();
+    for (node, socket, mode, blocked) in [
+        ("mirror-node", "", User, false),
+        ("test-node", "", User, true),
+        ("mirror-node", "/fixture/herdr.sock", User, true),
+        ("mirror-node", "", Legacy, true),
+    ] {
+        let mut new = remap(fixture(), socket);
+        new.local_node = Some(node.into());
+        new.config.herdr.endpoints.get_mut("one").unwrap().mode = mode;
+        let mut old = new.clone();
+        unmapped(&mut old);
+        let row = row(HostedRecord::Known(bound.clone()));
+        assert_eq!(
+            blocks(&row, &old, &new),
+            blocked,
+            "{node} {socket} {mode:?}"
+        );
+    }
+}
+
 // Removing only a channel's mapping lets its Bound local Claude execution return to tmux on its
 // first turn; any other row, or any other change to the endpoint it runs on, still refuses.
 #[tokio::test]

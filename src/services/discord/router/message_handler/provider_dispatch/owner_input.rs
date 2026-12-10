@@ -27,6 +27,7 @@ use crate::services::session_host::HerdrTarget;
 use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
 use crate::services::turn_host::TurnHost;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
+use poise::serenity_prelude::MessageId;
 use serde_json::{Value, json};
 mod native_input;
 use native_input::submit;
@@ -546,6 +547,19 @@ async fn paste_busy(
         }
     }
     let payload = bodies.join("\n\n");
+    if let Some(shared) = &runtime
+        && let Some(http) = shared.serenity_http_or_token_fallback()
+    {
+        for item in std::iter::once(&head).chain(claim.followers()) {
+            crate::services::discord::router::intake_dispatch::watch_notice_sources(
+                (shared, &http),
+                &provider,
+                ChannelId::new(channel),
+                MessageId::new(item.message_id),
+                item.source_message_ids.iter().copied().map(MessageId::new),
+            );
+        }
+    }
     let timing = crate::logging::intake_timing::carry();
     Some(tokio::task::spawn_blocking(move || {
         let _timing = timing.entered();
@@ -971,12 +985,7 @@ async fn start_idle(
         .map(|transport| transport.intake_deps(&shared));
     let deps = deps.ok_or("NotSent(\"discord_unavailable\")")?;
     let mailbox = shared.mailbox(channel);
-    // A routine, scheduled or HTTP start keeps its provenance; a user's input keeps none.
-    let kept = match front.0.clone() {
-        Some(ticket) => mailbox.v2_admission_context(front.1.clone(), ticket).await,
-        None => Ok(None),
-    };
-    let kept = kept.map_err(effect::unsent)?;
+    let kept = start_wait::checked_context(&shared, (channel, deps.http), &mailbox, &front).await?;
     preclaim_wait::before_claim(&shared, channel, &front).await?;
     // A start waits unclaimed behind a turn it did not start; that turn's idle wakes the owner.
     let wait = match &kept {

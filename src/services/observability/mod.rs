@@ -64,8 +64,6 @@ pub(super) const RETENTION_SWEEP_INTERVAL: Duration = Duration::from_secs(3600);
 pub(super) const DEFAULT_OBSERVABILITY_EVENT_RETENTION_DAYS: i64 = 30;
 pub(super) const DEFAULT_QUALITY_EVENT_RETENTION_DAYS: i64 = 90;
 pub(super) const DEFAULT_COUNTER_SNAPSHOT_RETENTION_DAYS: i64 = 7;
-pub(super) const DEFAULT_COUNTER_LIMIT: usize = 200;
-pub(super) const MAX_COUNTER_LIMIT: usize = 500;
 
 // #3561 — relay-loss operator monitor. The hourly job reports each signal at
 // most once per run; `RELAY_SIGNAL_REPEAT_WARN_SECS` bounds how often the
@@ -224,27 +222,6 @@ pub(super) const AGENT_QUALITY_EVENT_TYPES: &[&str] = &[
     "queue_stuck",
 ];
 
-pub(crate) fn live_analytics_counter_values(
-    filters: &AnalyticsFilters,
-    counter_limit: usize,
-) -> Vec<Value> {
-    let limit = helpers::normalized_counter_limit(counter_limit);
-    worker::snapshot_rows(&runtime(), Some(filters))
-        .into_iter()
-        .take(limit)
-        .filter_map(|row| {
-            let snapshot = helpers::counter_snapshot_from_values(
-                &row.provider,
-                &row.channel_id,
-                row.values,
-                "live",
-                helpers::now_kst(),
-            );
-            serde_json::to_value(snapshot).ok()
-        })
-        .collect()
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct CounterKey {
     pub(super) provider: String,
@@ -381,46 +358,6 @@ pub(super) struct SnapshotRow {
     pub(super) provider: String,
     pub(super) channel_id: String,
     pub(super) values: CounterValues,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct AnalyticsFilters {
-    pub provider: Option<String>,
-    pub channel_id: Option<String>,
-    pub event_type: Option<String>,
-    pub event_limit: usize,
-    pub counter_limit: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct AnalyticsCounterSnapshot {
-    pub provider: String,
-    pub channel_id: String,
-    pub turn_attempts: u64,
-    pub guard_fires: u64,
-    pub watcher_replacements: u64,
-    pub recovery_fires: u64,
-    pub turn_successes: u64,
-    pub turn_failures: u64,
-    /// #2049 Finding 20: `Option<f64>` so consumers (dashboards) can tell
-    /// "no observations yet" apart from "0% success". Before this change
-    /// `turn_attempts.max(1)` divided successes by 1 whenever attempts=0,
-    /// which made a stray success on a never-started counter render as
-    /// "100% success rate of 0 attempts".
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub success_rate: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub failure_rate: Option<f64>,
-    pub snapshot_at: String,
-    pub source: String,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct InvariantAnalyticsFilters {
-    pub provider: Option<String>,
-    pub channel_id: Option<String>,
-    pub invariant: Option<String>,
-    pub limit: usize,
 }
 
 pub struct InvariantViolation<'a> {

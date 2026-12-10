@@ -26,6 +26,7 @@
 //! recovery code should add helpers here if they are cross-path, and in the
 //! path-specific module otherwise.
 
+mod anchor_repost_gate;
 /// #3089 A6a: sibling holding the recovery anchored short-replace controller
 /// cutover (flag + pure predicate + `DeliveryOutcome → RecoveryRelayOutcome`
 /// adapter with the #3297 probe). Kept here (a sub-1000-prod-LoC, ratchet-free

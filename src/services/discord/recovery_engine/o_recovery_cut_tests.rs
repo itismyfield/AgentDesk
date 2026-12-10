@@ -2,8 +2,8 @@
 //! a captured range is consumed without a send, and no delivery evidence is written.
 
 use super::completion_delivery::{
-    RECOVERED_WITHOUT_TEXT, relay_captured_recovery_terminal_notice, relay_recovery_body_notice,
-    relay_recovery_body_to_placeholder,
+    RECOVERED_WITHOUT_TEXT, RECOVERY_NEUTRAL_NOTICE, relay_captured_recovery_terminal_notice,
+    relay_recovery_body_notice, relay_recovery_body_to_placeholder,
 };
 use super::o_cut_recorder::{start, start_watching};
 use super::*;
@@ -441,6 +441,66 @@ async fn o_delegated_captured_recovery_range_is_consumed_without_send() {
                 .any(|content| content.contains(BODY)),
             "an unlisted channel keeps relaying the captured range"
         );
+
+        // A confirmed TUI row O has not taken never sends its answer: the same restart settlement
+        // shows only the bodyless neutral notice and removes the row that holds the next input.
+        let provider = ProviderKind::Claude;
+        for (channel, kind) in [
+            (9_425_013, RuntimeHandoffKind::ClaudeTui),
+            (9_425_014, RuntimeHandoffKind::CodexTui),
+        ] {
+            let recorder = start(channel).await;
+            for owned in [false, true] {
+                let _o = owned.then(|| force_channels(&[(channel, kind)]));
+                inflight::save_inflight_state(&recovery_state(channel, channel + 9, kind)).unwrap();
+                let state = inflight::load_inflight_state(&provider, channel).unwrap();
+                let (http, shared, row, claude) = (&recorder.http, &shared, &state, &provider);
+                let relay = |text: String| async move {
+                    relay_captured_recovery_terminal_notice(http, shared, claude, row, &text).await
+                };
+                let settle = super::idle_captured_response::settle_ready_without_output;
+                assert!(settle(&shared, &provider, &state, relay).await);
+                let shown = recorder.contents();
+                assert!(
+                    shown.iter().all(|content| !content.contains(BODY)),
+                    "{shown:?}"
+                );
+                assert_eq!(shown, vec![RECOVERY_NEUTRAL_NOTICE.to_string()]);
+                assert!(no_delivery_record(&provider, channel));
+                assert!(inflight::load_inflight_state(&provider, channel).is_none());
+            }
+        }
+
+        // A receipt the database refuses keeps the marked row, the only evidence of its receipt,
+        // until the next admission commits it and frees the channel.
+        let channel = 9_425_015;
+        let blocked = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(50))
+            .connect_lazy("postgres://agentdesk@127.0.0.1:1/blocked")
+            .unwrap();
+        let down = crate::services::discord::make_shared_data_for_tests_with_storage(Some(blocked));
+        let recorder = start(channel).await;
+        let kind = RuntimeHandoffKind::ClaudeTui;
+        inflight::save_inflight_state(&recovery_state(channel, channel + 9, kind)).unwrap();
+        let state = inflight::load_inflight_state(&provider, channel).unwrap();
+        let (http, sent, row, claude) = (&recorder.http, &shared, &state, &provider);
+        let relay = |text: String| async move {
+            relay_captured_recovery_terminal_notice(http, sent, claude, row, &text).await
+        };
+        let settle = super::idle_captured_response::settle_ready_without_output;
+        assert!(settle(&down, &provider, &state, relay).await);
+        let kept = inflight::load_inflight_state(&provider, channel).expect("the marked row stays");
+        let failed = crate::db::turns::TerminalOutcome::Failed;
+        assert_eq!(
+            kept.terminal_receipt.map(|stamp| stamp.outcome),
+            Some(failed),
+            "relay attempts {}",
+            kept.recovery_relay_attempts
+        );
+        assert!(!kept.terminal_delivery_committed);
+        let settle_marked = crate::services::discord::receipt_settle::settle_marked_row;
+        assert!(settle_marked(&shared, &provider, channel).await);
+        assert!(inflight::load_inflight_state(&provider, channel).is_none());
     })
     .await;
 }
