@@ -23,11 +23,11 @@ async fn official_restart_records_one_handoff_for_its_turn_and_generation() {
     let context = RestartReportContext {
         provider: provider.clone(),
         channel_id,
-        current_msg_id: Some(row.current_msg_id),
+        current_msg_id: None,
         channel_name: None,
     };
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/_defaults.sh");
-    for (index, source) in ["cli", "deploy"].into_iter().enumerate() {
+    for (index, source) in ["cli", "deploy", "detached"].into_iter().enumerate() {
         let nonce = uuid::Uuid::new_v4().to_string();
         if source == "cli" {
             crate::cli::dcserver_restart_marker::create_quick_restart_marker_for_attempt(
@@ -38,14 +38,37 @@ async fn official_restart_records_one_handoff_for_its_turn_and_generation() {
             )
             .unwrap();
         } else {
-            assert!(std::process::Command::new("bash")
-                .args(["-c", r#"source "$1" && _restart_stage_marker_identity "$2" "$3" deploy-release release fixture && _restart_link_canonical_marker "$2" "$3""#, "restart-fixture"])
-                .arg(&script)
-                .arg(root)
-                .arg(&nonce)
-                .env("BASH_ENV", "/dev/null")
-                .env("AGENTDESK_REPORT_PROVIDER", provider.as_str())
-                .env("AGENTDESK_REPORT_CHANNEL_ID", channel_id.to_string())
+            let shell = |action: &str| {
+                let mut command = std::process::Command::new("bash");
+                command
+                    .args(["-c", action, "restart-fixture"])
+                    .arg(&script)
+                    .arg(root)
+                    .arg(&nonce)
+                    .env("BASH_ENV", "/dev/null")
+                    .env("AGENTDESK_REPORT_PROVIDER", provider.as_str())
+                    .env("AGENTDESK_REPORT_CHANNEL_ID", channel_id.to_string());
+                command
+            };
+            let captured = shell(r#"source "$1" && _restart_report_origin "$2""#)
+                .output()
+                .unwrap();
+            assert!(captured.status.success());
+            let origin = String::from_utf8(captured.stdout).unwrap();
+            assert!(
+                origin
+                    .trim_end()
+                    .ends_with(row.turn_nonce.as_deref().unwrap())
+            );
+            if source == "detached" {
+                assert!(inflight::clear_inflight_state(&provider, channel_id));
+                let mut successor = row.clone();
+                successor.user_msg_id += 100;
+                successor.turn_nonce = Some(uuid::Uuid::new_v4().to_string());
+                inflight::save_inflight_state_create_new(&successor).unwrap();
+            }
+            assert!(shell(r#"source "$1" && _restart_stage_marker_identity "$2" "$3" deploy-release release fixture "$4" && _restart_link_canonical_marker "$2" "$3""#)
+                .arg(origin.trim_end())
                 .status()
                 .unwrap()
                 .success());
@@ -73,7 +96,10 @@ async fn official_restart_records_one_handoff_for_its_turn_and_generation() {
         let report: RestartCompletionReport =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(report.attempt.as_str(), nonce);
-        assert_eq!(report.turn_id, Some(row.effective_finalizer_turn_id()));
+        assert_eq!(
+            report.turn_id,
+            (source != "detached").then(|| row.effective_finalizer_turn_id())
+        );
         assert_eq!(report.generation, generation);
         assert_eq!(
             crate::cli::restart_terminal_proof::terminal_proof(root, &nonce),

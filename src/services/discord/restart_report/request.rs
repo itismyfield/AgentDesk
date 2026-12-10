@@ -37,13 +37,14 @@ pub(in crate::services::discord) fn record_committed_handoff(
     let path = restart_attempt_report_path(&reports, &context, &attempt);
     let _lock = lock_restart_report_path(&path)?;
     if load_report(&path)?.is_none() {
-        let turn =
-            load_inflight_state_read_only(&context.provider, context.channel_id).filter(|row| {
-                row.restart_mode == Some(InflightRestartMode::DrainRestart)
-                    && row.restart_generation == Some(generation)
-                    && context
-                        .current_msg_id
-                        .is_none_or(|id| row.current_msg_id == id)
+        let turn = field("report_turn")
+            .filter(|turn| !turn.is_empty())
+            .and_then(|turn| {
+                load_inflight_state_read_only(&context.provider, context.channel_id).filter(|row| {
+                    row.restart_mode == Some(InflightRestartMode::DrainRestart)
+                        && row.restart_generation == Some(generation)
+                        && row.turn_nonce.as_deref() == Some(turn)
+                })
             });
         write_restart_report(&path, &context, None, &attempt, None, turn.as_ref())?;
     }
