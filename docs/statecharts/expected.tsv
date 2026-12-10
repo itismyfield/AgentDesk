@@ -672,6 +672,7 @@ input-single-path/HerdrComposerWaitCauseBeforeHealthy.cfg	HerdrComposerWaitCause
 input-single-path/HerdrComposerWaitCauseBeforeLaunching.cfg	HerdrComposerWaitCause	-	-
 input-single-path/HerdrComposerWaitCauseBeforeOwnMoved.cfg	HerdrComposerWaitCause	NoSilentLoss	OwnDelivers
 input-single-path/HerdrComposerWaitCauseBeforeOwnScreen.cfg	HerdrComposerWaitCause	NoSilentLoss	OwnDelivers
+input-single-path/HerdrComposerWaitCauseBeforeSessionPaused.cfg	HerdrComposerWaitCause	DialogNamed,PausedSendsNoKeys	-
 input-single-path/HerdrComposerWaitCauseBeforeSourceNone.cfg	HerdrComposerWaitCause	-	Resolution
 input-single-path/HerdrComposerWaitCauseBeforeUnread.cfg	HerdrComposerWaitCause	-	Resolution
 input-single-path/HerdrComposerWaitCauseFixedDialog.cfg	HerdrComposerWaitCause	-	-
@@ -681,6 +682,7 @@ input-single-path/HerdrComposerWaitCauseFixedFence.cfg	HerdrComposerWaitCause	-	
 input-single-path/HerdrComposerWaitCauseFixedHealthy.cfg	HerdrComposerWaitCause	-	-
 input-single-path/HerdrComposerWaitCauseFixedLaunching.cfg	HerdrComposerWaitCause	-	-
 input-single-path/HerdrComposerWaitCauseFixedOverlay.cfg	HerdrComposerWaitCause	-	-
+input-single-path/HerdrComposerWaitCauseFixedSessionPaused.cfg	HerdrComposerWaitCause	-	-
 input-single-path/HerdrComposerWaitCauseFixedSourceNone.cfg	HerdrComposerWaitCause	-	-
 input-single-path/HerdrComposerWaitCauseFixedTmuxLost.cfg	HerdrComposerWaitCause	-	Resolution
 input-single-path/HerdrComposerWaitCauseFixedUnread.cfg	HerdrComposerWaitCause	-	Resolution
