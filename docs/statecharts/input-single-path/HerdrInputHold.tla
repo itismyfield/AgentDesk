@@ -76,6 +76,7 @@ Recorded(landed, pasted) ==
            readable |-> Scenario # "unreadable",
            blind |-> FALSE,
            screenCase |-> "plain",
+           preparation |-> "none",
            clearReady |-> FALSE,             \* exact batch plan (memory)
            prefixRecorded |-> FALSE,         \* framed prefix digest (durable)
            person |-> "none",
@@ -446,9 +447,41 @@ Fairness == /\ WF_vars(Render) /\ WF_vars(PasteWindow) /\ WF_vars(ReceiptWindow)
             /\ (Scenario # "expiryRestart" \/ WF_vars(Crash))
 Spec == Init /\ [][Next]_vars /\ Fairness
 
+PreparationInit == \E source \in {"idle", "running"}, screen \in {"plain", "staleFooter"} :
+    h = [Recorded("no", FALSE) EXCEPT !.preparation = source, !.screenCase = screen]
+
+PreparationExpires(settleStale) ==
+    /\ h.preparation = "idle" /\ h.hold
+    /\ (settleStale \/ h.screenCase = "plain")
+    /\ h' = [Unhold(h) EXCEPT !.nxt = "retained"]
+
+PreparationProof == /\ h.preparation = "running"
+                    /\ h' = [h EXCEPT !.preparation = "proven"]
+PreparationWake == /\ h.preparation = "proven" /\ h.hold
+                   /\ h' = [Unhold(h) EXCEPT !.nxt = "held"]
+PreparationSubmit == /\ h.preparation = "proven" /\ h.nxt = "held" /\ ~h.hold
+                     /\ h' = [h EXCEPT !.nxt = "submitted", !.origSubmits = @ + 1,
+                                       !.merged = @ \/ h.composer # "empty"]
+
+ExpiryScreenNext(settleStale) ==
+    IF h.preparation = "none" THEN Next
+    ELSE PreparationExpires(settleStale) \/ PreparationProof \/ PreparationWake \/ PreparationSubmit \/ Stay
+
+ExpiryScreenInit == Init \/ PreparationInit
+ExpiryScreenFairness(settleStale) ==
+    /\ (h.preparation = "none" => Fairness)
+    /\ WF_vars(PreparationExpires(settleStale)) /\ WF_vars(PreparationProof)
+    /\ WF_vars(PreparationWake) /\ WF_vars(PreparationSubmit)
+
+ExpiryScreenBeforeSpec == ExpiryScreenInit /\ [][ExpiryScreenNext(FALSE)]_vars
+                          /\ ExpiryScreenFairness(FALSE)
+ExpiryScreenSpec == ExpiryScreenInit /\ [][ExpiryScreenNext(TRUE)]_vars
+                    /\ ExpiryScreenFairness(TRUE)
+
 \* ---------------- rules ----------------
 TypeOK == /\ h.composer \in {"empty", "ours", "edited", "person", "prefix", "bracket"}
           /\ h.landed \in {"no", "pending", "yes"}
+          /\ h.preparation \in {"none", "idle", "running", "proven"}
           /\ h.transcriptFile \in TranscriptFiles /\ h.frameMatches \in BOOLEAN
           /\ h.nxt \in {"queued", "held", "refused", "retained", "submitted"}
           /\ h.cleanup \in {"none", "clearing", "cleared"}
@@ -456,6 +489,8 @@ TypeOK == /\ h.composer \in {"empty", "ours", "edited", "person", "prefix", "bra
           /\ h.rows \subseteq Keys /\ h.holdId \in {1, 2}
           /\ h.origSubmits \in 0..2 /\ h.unclear \in 0..UnclearLimit
 OriginalAtMostOnce == h.origSubmits <= 1
+PreparationKeysRequireProof == h.preparation # "none" /\ h.origSubmits # 0 => h.preparation = "proven"
+RunningPreparationKeepsHold == h.preparation = "running" => h.hold
 NoPasteOverResidue == ~h.merged
 NoHumanTextDeleted == /\ ~h.humanDeleted
                       /\ (h.screenCase = "shortPrefix" /\ h.up /\ h.restarts # 0

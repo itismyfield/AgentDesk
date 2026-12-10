@@ -30,6 +30,7 @@ pub enum Completion {
     ReadinessHeld(String),
     /// No key reached the pane and the owner holds the proof; the original stays in custody.
     NotSent(String),
+    RetainNotSent(String),
     /// No key reached the pane and no later look can supply its evidence: the owner drops the
     /// input with one notice. Only the leaf answers this; `run` reports it as a NotSent.
     Refused(String),
@@ -122,7 +123,7 @@ pub async fn run(
             || (pre_key_hold
                 && match &completion {
                     Completion::Refused(_) => true,
-                    Completion::Held(_) => false,
+                    Completion::Held(_) | Completion::RetainNotSent(_) => false,
                     // A proven pre-key refusal holds whatever the leaf reported, even its Err.
                     _ => !crate::services::turn_orchestrator::queued_head::v2::permanent_no_key(
                         proof.reason(),
@@ -171,6 +172,7 @@ pub async fn run(
             | Completion::TurnHeld(reason)
             | Completion::ReadinessHeld(reason)
             | Completion::NotSent(reason)
+            | Completion::RetainNotSent(reason)
             | Completion::Refused(reason) => Completion::NotSent(reason),
             other => Completion::NotSent(format!("{other:?}")),
         });
@@ -193,6 +195,7 @@ pub async fn run(
         | Completion::TurnHeld(reason)
         | Completion::ReadinessHeld(reason)
         | Completion::NotSent(reason)
+        | Completion::RetainNotSent(reason)
         | Completion::Refused(reason) => Completion::WriteUncertain(format!("unproven: {reason}")),
         other => other,
     })
@@ -236,6 +239,9 @@ pub(super) fn loads(pane: busy_inject::Pane) -> impl FnMut() -> bool + Send + 's
 fn held(hold: &crate::services::claude_tui::input::PreparationHold) -> Completion {
     use crate::services::claude_tui::readiness::Unproven;
     match hold.unproven {
+        Some(Unproven::IdleWithStaleScreen) => {
+            Completion::RetainNotSent(format!("unproven: {hold:?}"))
+        }
         Some(Unproven::Refused) => Completion::Refused(format!("unproven: {hold:?}")),
         Some(Unproven::Retained | Unproven::Lost) => {
             Completion::NotSent(format!("unproven: {hold:?}"))

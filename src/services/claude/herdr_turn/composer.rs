@@ -184,13 +184,10 @@ pub(crate) fn when_idle(
             Err(WaitStop::Cancelled) => return InputRun::Cancelled { confirmed: 0 },
             Err(WaitStop::TimedOut) => (),
         }
-        match watched.expired(&mut capture) {
+        match watched.expired_with(|end, same_idle_source| {
+            settle_expiry(end, same_idle_source, capture().as_deref(), pre_key_hold)
+        }) {
             Expiry::Requiet => budget = budget.min(readiness::WINDOW),
-            Expiry::Unproven(end) if own_turn(end, &mut capture, pre_key_hold) => {
-                let cause = readiness::WaitCause::OwnTurn;
-                tracing::info!(session, ?end, ?cause, "herdr composer readiness wait held");
-                return InputRun::Refused(InputRefusal::Waits(cause));
-            }
             Expiry::Unproven(end) => return InputRun::Refused(InputRefusal::Unproven(end)),
             Expiry::ConfirmedTurn(_) => {
                 return InputRun::Refused(InputRefusal::Waits(readiness::WaitCause::Running));
@@ -247,21 +244,31 @@ pub(crate) fn unread_after_settled_stop(path: &std::path::Path, pane: Option<&st
     unread && crate::services::claude::herdr_unanswered_stop::settled_end(path).is_some()
 }
 
-/// Whether an unproven wait saw the session's own turn: its transcript moved, or its screen shows a
-/// turn over unchanged bytes. The front then waits for that turn's end instead of ending.
-fn own_turn(
+fn settle_expiry(
     end: crate::services::claude_tui::readiness::Unproven,
-    capture: impl FnOnce() -> Option<String>,
+    same_idle_source: bool,
+    pane: Option<&str>,
     pre_key_hold: bool,
-) -> bool {
-    use crate::services::claude_tui::readiness::Unproven;
-    match end {
-        Unproven::Refused => !pre_key_hold,
-        Unproven::Retained => capture().is_some_and(|pane| {
-            let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(&pane);
+) -> crate::services::claude_tui::readiness::Expiry {
+    use crate::services::claude_tui::readiness::{Expiry, Unproven, WaitCause, idle};
+    let busy = pane.filter(|pane| match end {
+        Unproven::Retained => {
+            let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(pane);
             crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(&plain)
-        }),
-        Unproven::Lost => false,
+        }
+        _ => !idle::shows_no_turn(pane),
+    });
+    if same_idle_source
+        && busy
+            .is_some_and(|pane| !modal_open(pane) && composer_owner(pane) == ComposerOwner::Empty)
+    {
+        return Expiry::Unproven(Unproven::IdleWithStaleScreen);
+    }
+    match end {
+        Unproven::Refused if busy.is_some() => Expiry::Waits(WaitCause::Screen),
+        Unproven::Refused if !pre_key_hold => Expiry::Waits(WaitCause::OwnTurn),
+        Unproven::Retained if busy.is_some() => Expiry::Waits(WaitCause::OwnTurn),
+        _ => Expiry::Unproven(end),
     }
 }
 

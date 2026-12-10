@@ -107,6 +107,7 @@ pub enum Unproven {
     Refused,
     /// An execution older than this run lost its source: retained with its resend ask.
     Lost,
+    IdleWithStaleScreen,
 }
 
 /// What a budget that ended without a proof says of its source.
@@ -157,8 +158,19 @@ impl Watched {
         self
     }
 
-    /// `pane` is read only to settle a wait whose transcript moved: its screen must show no turn.
     pub(crate) fn expired(&mut self, pane: impl FnOnce() -> Option<String>) -> Expiry {
+        self.expired_with(|end, _| {
+            if end == Unproven::Refused
+                && pane().is_some_and(|capture| !super::idle::shows_no_turn(&capture))
+            {
+                Expiry::Waits(WaitCause::Screen)
+            } else {
+                Expiry::Unproven(end)
+            }
+        })
+    }
+
+    pub(crate) fn expired_with(&mut self, settle: impl FnOnce(Unproven, bool) -> Expiry) -> Expiry {
         let Some((source, stamp)) = &self.seen else {
             // For an opted-in caller, an execution older than this run has nothing in flight to
             // publish a source: retained with its resend ask instead of held for good.
@@ -242,6 +254,10 @@ impl Watched {
         if let Some(cause) = fenced.then_some(WaitCause::Fenced).or(open) {
             return Expiry::Waits(cause);
         }
+        let same_idle_source = source.nonce.is_some()
+            && stamp.is_some()
+            && tail.as_ref().and_then(|tail| tail.native.as_deref())
+                == Some(source.native.as_str());
         if !moved && self.windows == 0 {
             let cleared_by = tail.as_ref().and_then(|tail| tail.cleared_by.as_deref());
             tracing::info!(
@@ -249,7 +265,7 @@ impl Watched {
                 ?cleared_by,
                 "readiness retained an unproven idle source"
             );
-            return Expiry::Unproven(Unproven::Retained);
+            return settle(Unproven::Retained, same_idle_source);
         }
         if moved && self.windows < WINDOWS {
             self.windows += 1;
@@ -258,11 +274,7 @@ impl Watched {
             }
             return Expiry::Requiet;
         }
-        // A quiet window, or every window spent: the transcript shows no turn, so the screen decides.
-        match pane().is_none_or(|capture| super::idle::shows_no_turn(&capture)) {
-            true => Expiry::Unproven(Unproven::Refused),
-            false => Expiry::Waits(WaitCause::Screen),
-        }
+        settle(Unproven::Refused, same_idle_source)
     }
 }
 

@@ -215,7 +215,9 @@ fn resumed_start_closes_on_the_first_turn_record_or_permission_marker_after_it()
 #[test]
 fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
     use super::super::guarded_outcome::SubmissionError;
+    use super::super::host_input::{InputRefusal, InputRun};
     use super::super::input::submission::tests::{ScriptedTmux, view};
+    use crate::services::claude::herdr_turn::composer;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let r = Rig::new();
     r.assistant("old answer");
@@ -258,10 +260,10 @@ fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
         Expiry::Unproven(Unproven::Refused),
         "a blank screen shows no turn"
     );
+    let border = "─".repeat(35);
     let running = || {
         Some(format!(
-            "✻ Thinking… (3s · esc to interrupt)\n{}",
-            view("", false)
+            "✻ Thinking… (13s · ↓ 1.2k tokens ·\nesc to interru\npt)\n{border}\n❯ \n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2"
         ))
     };
     assert_eq!(
@@ -269,6 +271,27 @@ fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
         Expiry::Waits(WaitCause::Screen),
         "a running turn on screen waits"
     );
+    daemon_restart(&r.session);
+    let path = r.path.clone();
+    let native = r.ctx.expected_native_session_id.clone();
+    let moved = after_first_look(&r.session, move || {
+        let mut file = OpenOptions::new().append(true).open(path).unwrap();
+        writeln!(file, "{}", json!({"type":"ai-title","sessionId":native})).unwrap();
+    });
+    let sends = std::cell::Cell::new(0);
+    let budget =
+        composer::READY_WAIT_FOR_TESTS.with(|slot| slot.replace(Some(Duration::from_millis(500))));
+    let run = composer::when_idle(&r.session, &r.path, running, None, || {
+        sends.set(sends.get() + 1);
+        InputRun::Applied
+    });
+    composer::READY_WAIT_FOR_TESTS.with(|slot| slot.set(budget));
+    crate::test_support::wait::join_within(moved, crate::test_support::wait::WAIT_CAP);
+    assert!(
+        matches!(run, InputRun::Refused(InputRefusal::Unproven(_))),
+        "{run:?}"
+    );
+    assert_eq!(sends.get(), 0);
     let mut relaunch = r.ctx.clone();
     relaunch.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
     let marker = crate::services::tmux_common::session_temp_path(&r.session, "spawn_nonce");
@@ -280,7 +303,12 @@ fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
         "a relaunched source waits"
     );
     fs::write(&marker, &r.ctx.execution_nonce).unwrap();
+    let mut seen = watched(&r.session, Some(&r.path));
     r.assistant("still Running");
+    assert!(matches!(
+        seen.expired(|| panic!("confirmed turn requires no capture")),
+        Expiry::ConfirmedTurn(_)
+    ));
     assert_eq!(unproven(), None, "a running turn ends by itself");
     assert!(tmux.sends().is_empty());
     super::super::input::FOLLOWUP_TIMEOUT_FOR_TESTS.with(|budget| budget.set(None));

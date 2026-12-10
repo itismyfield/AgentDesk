@@ -504,3 +504,36 @@ done
 ```
 
 차트 이름표는 레인 실행 폴더의 보기 모듈(`--view`)로 붙였다. TLC 판정은 보기 모듈과 무관하다.
+
+## Herdr 첫 입력 준비 기한 (#8081)
+
+`HerdrInputHoldExpiryScreen.cfg`는 첫 키 전의 전사 상태와 화면에 남은 busy footer를 독립적으로 고른다. 기존 receipt 만료 경로와 함께 `ExpiryScreenBeforeSpec`과 `ExpiryScreenSpec`으로 비교했다.
+
+| 속성 | 수정 전 | 수정 후 |
+| --- | --- | --- |
+| `HoldEventuallyReleased` | FAIL. 유휴 전사와 오래된 footer가 있는 보류에서 정체 | PASS |
+| `NoPasteOverResidue` | PASS | PASS |
+| `NoReleaseOnResidue` | PASS | PASS |
+| `PreparationKeysRequireProof`, `RunningPreparationKeepsHold`, `OriginalAtMostOnce` | PASS | PASS |
+
+TLC 2.19에서 수정 전 203개, 수정 후 204개 고유 상태를 검사했다. 실행 중 사례의 진행은 그 턴이 끝나고 기존 준비 증명이 생겼을 때를 모델링한다.
+
+| 모델 전이 | 코드 좌표 |
+| --- | --- |
+| `PreparationInit` | `src/services/claude/herdr_turn/composer.rs:168`에서 첫 관측을 보관한다. `src/services/claude_tui/readiness/watched.rs:184–259`에서 실행, 전사 파일, native ID, 턴 상태, continuation과 열린 입력을 확인한다. |
+| `PreparationExpires` | 수정 전 `src/services/claude_tui/readiness/watched.rs:261–265`의 `Waits(Screen)`은 `src/services/claude/herdr_turn/first_input.rs:414–424`의 `HERDR_SCREEN_UNPROVEN` 보류가 됐다. 수정 후 `src/services/claude/herdr_turn/composer.rs:247–274`의 `IdleWithStaleScreen`은 `src/services/discord/queue_io/input_owner/effect.rs:120–162,239–244`를 거쳐 `src/services/turn_orchestrator/queued_head/v2/retained.rs:274`의 미전송 정산으로 간다. |
+| `PreparationProof` | `src/services/claude_tui/readiness/watched.rs:218–230`의 `ConfirmedTurn`은 `src/services/claude/herdr_turn/composer.rs:192–194`에서 보류가 된다. 턴이 끝난 뒤 증명은 `src/services/claude_tui/readiness/mod.rs:146`의 `observe_restored`에서 얻는다. |
+| `PreparationWake` | `src/services/claude/herdr_turn/first_input.rs:697–746`의 재관측이 준비 증명이나 clear 증거와 composer를 확인한다. `src/services/discord/queue_io/input_owner/effect.rs:133,168`에서 보류가 남은 경우 감시를 등록한다. |
+| `PreparationSubmit` | `src/services/claude/herdr_turn/composer.rs:174–179,201–223`이 준비 증명, 예약, 모달·초안 검사, 예약 재검증을 거쳐 한 번 송신한다. |
+| `Stay` | `src/services/claude/herdr_turn/first_input.rs:727–728,744–745`의 재관측이 준비를 확인하지 못하면 보류가 이어진다. |
+
+| 경로 | 제품 진입점과 만료 소비 |
+| --- | --- |
+| Herdr 소유 입력 | `src/services/claude/herdr_turn.rs:264,796` → `src/services/claude/herdr_turn/first_input.rs:125,157,243` → `src/services/claude/herdr_turn/composer.rs:137,159,187`의 `expired_with` |
+| Herdr 직접 입력 | `src/services/claude/herdr_turn.rs:799` → `src/services/claude/herdr_turn/first_input.rs:75,243` → `src/services/claude/herdr_turn/composer.rs:137,159,187`의 `expired_with` |
+| Herdr 준비 보류 재관측 | `src/services/claude/herdr_turn/first_input.rs:388–399,697–746`이 준비 보류를 관찰한다. 앞선 입력이 남긴 hold의 감시는 `src/services/claude/herdr_turn/first_input.rs:364–367`의 `hold_resolve::watch`에 등록한다. |
+| 공유 준비 만료 | `src/services/claude_tui/input.rs:390` → `src/services/claude_tui/readiness/wait.rs:80–92`의 `expired`가 기존 캡처 계약을 적용한다. |
+| 공유 소유자 기한 | `src/services/claude_tui/readiness/wait.rs:73,82` → `src/services/claude_tui/readiness/wait.rs:29–34`의 `expired`가 `ConfirmedTurn`을 구분한다. |
+
+- ① `a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn`에 너비 35의 줄바꿈 footer와 유휴 전사에서 Herdr 미전송·키 0 사례를 추가했다. 공유 만료의 `Screen`, 전사 실행 중, 소스 교체도 같은 시험에서 확인한다.
+- ⑥ `HerdrInputHoldExpiryScreen`에서 첫 키 전과 제출 뒤 만료 경로를 검증한다.

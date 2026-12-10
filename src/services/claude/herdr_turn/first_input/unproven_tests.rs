@@ -77,7 +77,7 @@ fn a_wait_whose_transcript_moved_holds_across_a_restart_and_delivers_after_the_t
 }
 
 #[test]
-fn a_moved_transcript_under_a_turn_a_fence_or_a_busy_screen_keeps_the_front_waiting() {
+fn a_moved_transcript_waits_for_a_turn_or_fence_and_retains_under_a_stale_footer() {
     owner_outcome(&[
         (MovedRunning, 821_712),
         (MovedFenced, 821_713),
@@ -86,7 +86,7 @@ fn a_moved_transcript_under_a_turn_a_fence_or_a_busy_screen_keeps_the_front_wait
 }
 
 #[test]
-fn a_herdr_unproven_refusal_is_a_timed_hold_not_its_own_turn() {
+fn a_herdr_unproven_refusal_holds_but_an_idle_source_with_a_stale_footer_retains() {
     owner_outcome_with_pre_key_hold(&[(Moved, 8_459_211), (Case::QuietBusy, 8_459_212)], true);
 }
 
@@ -386,8 +386,8 @@ fn owner_outcome_with_pre_key_hold(cases: &[(Case, u64)], enabled: bool) {
             snapshot["retained_inputs"].as_array().unwrap(),
         );
         if enabled {
-            assert_eq!(items.len(), if case == Moved { 2 } else { 1 });
-            assert!(retained.is_empty());
+            assert_eq!(items.len(), if case == Moved { 2 } else { 0 });
+            assert_eq!(retained.len(), usize::from(case == Case::QuietBusy));
             let hold_count = snapshot["readiness_holds"].as_array().map_or(0, Vec::len);
             assert_eq!(hold_count, usize::from(case == Moved), "{case:?}");
             if case == Moved {
@@ -402,7 +402,7 @@ fn owner_outcome_with_pre_key_hold(cases: &[(Case, u64)], enabled: bool) {
             tui_prompt_dedupe::clear_tmux_runtime_binding(&logical);
             continue;
         }
-        if matches!(case, Case::Running | MovedRunning | MovedFenced | MovedBusy)
+        if matches!(case, Case::Running | MovedRunning | MovedFenced)
             || matches!(case, Case::Continuing | Moved)
         {
             let unit = if case == Moved { 2 } else { 1 };
