@@ -778,14 +778,7 @@ fn note_wait(channel: u64, again: &Refused, last: &mut Option<String>, stalled: 
 }
 
 fn committed<I: HostIo>(waiting: &Waiting<'_, I>, alarms: &I::Alarms, snapshot: &Snapshot) {
-    if let Some(skipped) = snapshot.skipped() {
-        tracing::info!(
-            channel = waiting.channel,
-            from = skipped.start,
-            to = skipped.end,
-            "[tui_o] late adoption skipped Legacy transcript bytes"
-        );
-    }
+    snapshot.log_skipped(waiting.channel);
     if let Some(alarm) = snapshot.abandoned() {
         tracing::info!(
             channel = waiting.channel,

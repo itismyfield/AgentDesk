@@ -835,6 +835,17 @@ impl Snapshot {
         self.skipped.as_ref()
     }
 
+    pub(super) fn log_skipped(&self, channel: u64) {
+        if let Some(skipped) = self.skipped() {
+            tracing::info!(
+                channel,
+                from = skipped.start,
+                to = skipped.end,
+                "[tui_o] late adoption skipped Legacy transcript bytes"
+            );
+        }
+    }
+
     /// Why an adoption must wait: a record past Legacy's frontier that Legacy may still send.
     pub fn owed(&self) -> Option<Refused> {
         let current = self.pinned.first()?;
