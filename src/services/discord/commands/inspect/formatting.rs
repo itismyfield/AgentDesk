@@ -4,6 +4,7 @@ use serde_json::Value;
 use super::model::{InspectContextConfig, LatestTurn, LifecycleEventRow};
 use crate::db::prompt_manifests::{PromptContentVisibility, PromptManifest};
 use crate::services::discord::formatting::escape_for_code_fence;
+pub(super) use crate::services::discord::formatting::truncate_chars;
 
 const NO_RECENT_TURN_DATA: &str = "최근 턴 데이터 없음";
 pub(super) const REPORT_LINE_MAX: usize = 100;
@@ -200,15 +201,6 @@ pub(super) fn format_kst(value: DateTime<Utc>) -> String {
 
 pub(super) fn non_negative_u64(value: i64) -> u64 {
     u64::try_from(value.max(0)).unwrap_or(u64::MAX)
-}
-
-pub(super) fn truncate_chars(value: &str, max_chars: usize) -> String {
-    let char_count = value.chars().count();
-    if char_count <= max_chars {
-        return value.to_string();
-    }
-    let keep = max_chars.saturating_sub(3);
-    format!("{}...", value.chars().take(keep).collect::<String>())
 }
 
 pub(super) fn wrap_line(line: &str, max_chars: usize) -> Vec<String> {
