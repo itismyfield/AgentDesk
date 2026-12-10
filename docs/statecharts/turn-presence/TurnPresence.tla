@@ -416,6 +416,85 @@ NoForeignMarkerRemoval == ~history.removedForeign
 \* scheduling are fair. A foreign successor or permanently unreadable input is not promised progress.
 NewInputEventuallyStarts == history.input ~> history.started
 
+\* #7651 D14: the periodic watchdog's legacy watcher retry over a pinned episode.
+\* Entry census (all paths into the legacy rebind from the watchdog retry):
+\*   W1 watcher_respawn.rs:211 retry_pending_watcher_respawns -> live_bridge_guard.rs:21 -> :564 admitted
+\*   W2 watcher_respawn.rs:171 sweep_and_retry_absences -> W1 (same admitted retry)
+\*   W3 watcher_respawn.rs:659 respawn_watcher_after_force_clean -> health.rs:747 rebind (legacy_rebind_enter :364)
+\* Kinds are the row's explicit runtime_kind; the successor episode keeps the run's kind.
+WatchdogNative == {"claude_tui", "codex_tui"}
+WatchdogInit ==
+    /\ CoreInit
+    /\ \E kind \in WatchdogNative \cup {"legacy_tmux_wrapper"}:
+        history = [kind |-> kind, row |-> 1, pin |-> 0, step |-> "idle", absence |-> TRUE,
+                   up |-> TRUE, restarted |-> FALSE, successor |-> FALSE,
+                   entered |-> FALSE, verifiedNativeEntry |-> FALSE, attached |-> FALSE,
+                   touchedOther |-> FALSE, settled |-> FALSE, input |-> FALSE, started |-> FALSE]
+\* watcher_respawn.rs:581 due gate, :650 load+pin the current row.
+WatchdogPin ==
+    /\ history.up /\ history.absence /\ history.step = "idle" /\ ~history.settled
+    /\ history' = [history EXCEPT !.step = "pinned", !.pin = history.row]
+\* A successor episode can win between the pin and the decision (bounded to one).
+WatchdogSuccessor ==
+    /\ history.up /\ ~history.successor /\ ~history.started
+    /\ history' = [history EXCEPT !.row = 2, !.successor = TRUE, !.settled = FALSE]
+\* fixed: native_tui_retire.rs:18 lock_inflight_episode exact pin, :22 explicit kind, :31 retire.
+\* Otherwise watcher_respawn.rs:659 enters the rebind; health.rs:747 refuses a mismatched pin,
+\* so only a verified pin attaches. Retiring clears only this channel's absence entry; a retire
+\* without the exact pin would drop the successor's retry (touchedOther).
+WatchdogDecide(mode) ==
+    /\ history.up /\ history.step = "pinned"
+    /\ LET verified == history.pin = history.row
+           native == history.kind \in WatchdogNative
+           retire == mode = "fixed" /\ verified /\ native
+       IN history' = [history EXCEPT !.step = "idle",
+            !.absence = IF retire THEN FALSE ELSE @,
+            !.entered = @ \/ ~retire,
+            !.verifiedNativeEntry = @ \/ (~retire /\ verified /\ native),
+            !.attached = @ \/ (~retire /\ verified),
+            !.touchedOther = @ \/ (retire /\ history.pin # history.row)]
+\* tui_o row end settles the native owner (claude_idle_runtime.rs:8-50, herdr_row_end.rs:34-72);
+\* a legacy watcher holding the native channel suppresses it. A legacy-wrapper episode settles
+\* through its attached watcher's own completion.
+WatchdogOwnerSettle ==
+    /\ history.up /\ ~history.settled
+    /\ IF history.kind \in WatchdogNative THEN ~history.attached ELSE history.attached
+    /\ history' = [history EXCEPT !.settled = TRUE, !.absence = FALSE]
+WatchdogNewInput ==
+    /\ history.up /\ ~history.input
+    /\ history' = [history EXCEPT !.input = TRUE]
+\* queue_io/input_owner/closed.rs:11-34 and queue_dispatch.rs:218-243 wake the queue after settle.
+WatchdogStart ==
+    /\ history.up /\ history.input /\ history.settled /\ ~history.started
+    /\ history' = [history EXCEPT !.started = TRUE]
+\* The absence map and any watcher are process memory; the row survives restart.
+WatchdogRestart ==
+    /\ history.up /\ ~history.restarted /\ ~history.started
+    /\ history' = [history EXCEPT !.up = FALSE, !.restarted = TRUE, !.step = "idle",
+                     !.absence = FALSE, !.attached = FALSE]
+WatchdogBoot ==
+    /\ ~history.up
+    /\ history' = [history EXCEPT !.up = TRUE]
+\* Every tick the sweep (watcher_respawn.rs:171) re-arms an unwatched open turn, after boot too.
+WatchdogSweep ==
+    /\ history.up /\ ~history.absence /\ ~history.settled /\ ~history.attached
+    /\ history' = [history EXCEPT !.absence = TRUE]
+WatchdogDone == history.started /\ UNCHANGED vars
+WatchdogWork(mode) == WatchdogPin \/ WatchdogDecide(mode) \/ WatchdogOwnerSettle
+    \/ WatchdogNewInput \/ WatchdogStart \/ WatchdogBoot \/ WatchdogSweep
+WatchdogNext(mode) == /\ UNCHANGED coreVars
+    /\ (WatchdogWork(mode) \/ WatchdogSuccessor \/ WatchdogRestart \/ WatchdogDone)
+WatchdogFair(mode) == WF_history(WatchdogPin) /\ WF_history(WatchdogDecide(mode))
+    /\ WF_history(WatchdogOwnerSettle) /\ WF_history(WatchdogNewInput)
+    /\ WF_history(WatchdogStart) /\ WF_history(WatchdogBoot) /\ WF_history(WatchdogSweep)
+WatchdogBeforeSpec == WatchdogInit /\ [][WatchdogNext("before")]_vars /\ WatchdogFair("before")
+WatchdogFixedSpec == WatchdogInit /\ [][WatchdogNext("fixed")]_vars /\ WatchdogFair("fixed")
+WatchdogNoNativeLegacyRebind == ~history.verifiedNativeEntry
+WatchdogNoOtherEpisodeChange == ~history.touchedOther
+WatchdogLegacyControlReaches ==
+    history.kind = "legacy_tmux_wrapper" => <>history.entered
+WatchdogNextInputStarts == history.input ~> history.started
+
 \* Restart presence observes durable evidence twice before publishing. A single change
 \* between reads represents inflight recovery, ownership, a new execution, or a read fault.
 RestartTrace(kind, inventory, owner, inflight) ==

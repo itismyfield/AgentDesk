@@ -2686,6 +2686,9 @@ turn-presence/TurnPresenceRetiredSweep.cfg	TurnPresence	RetiredOnlyQuietNotUnkno
 turn-presence/TurnPresenceRetiredUnsafe.cfg	TurnPresence	NoForeignMarkerRemoval,NoLiveMarkerRemoval	-
 turn-presence/TurnPresenceTypingBefore.cfg	TurnPresenceTyping	NoTypingAfterIdle	-
 turn-presence/TurnPresenceTypingFixed.cfg	TurnPresenceTyping	-	-
+turn-presence/TurnPresenceWatchdogRebindBefore.cfg	TurnPresence	WatchdogNoNativeLegacyRebind	-
+turn-presence/TurnPresenceWatchdogRebindBeforeLiveness.cfg	TurnPresence	-	WatchdogNextInputStarts
+turn-presence/TurnPresenceWatchdogRebindFixed.cfg	TurnPresence	-	-
 turn-view/BusyActiveBefore.cfg	TurnView	OneBusyResult	-
 turn-view/BusyActiveFixed.cfg	TurnView	-	-
 turn-view/BusyActiveNoFallback.cfg	TurnView	OneBusyResult,NoInvisibleSettled	AcceptedEventuallyVisible
