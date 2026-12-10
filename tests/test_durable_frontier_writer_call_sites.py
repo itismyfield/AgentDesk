@@ -602,6 +602,26 @@ class DiscriminationTests(unittest.TestCase):
         finally:
             guard._SKIP_PIN.skip_pin_drift = original
 
+    def test_validated_scan_files_composes_module_graph_once(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        write(root, "src/main.rs", "#[cfg(test)] mod helper;\nmod tests;\nfn main() {}\n")
+        write(root, "src/helper.rs", "")
+        write(root, "src/tests.rs", "")
+        pin = guard._SKIP_PIN
+        with patch.object(
+            pin, "_composed_declarations", wraps=pin._composed_declarations
+        ) as composed:
+            all_files, skips = pin.validated_scan_files(
+                root, guard.SCAN_ROOT, guard.is_test_file, pinned_paths={"src/helper.rs"}
+            )
+        self.assertEqual(composed.call_count, 1)
+        self.assertEqual(
+            sorted(path.relative_to(root).as_posix() for path in skips),
+            ["src/helper.rs", "src/tests.rs"],
+        )
+        self.assertEqual(len(all_files), 3)
+
     def test_empty_production_input_reports_the_resolver_guard_not_a_fallback_path(self):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root)
