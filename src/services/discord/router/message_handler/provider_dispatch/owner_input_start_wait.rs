@@ -186,18 +186,24 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
     use crate::services::claude_tui::host_input::busy::BusyState;
     let origin = super::InputOrigin::from_context(Some(context));
     // A start apart from the channel's key keeps its native wait and existing typed refusal order.
-    let channel_turn = match keyed_to_channel(origin) {
-        Some(keyed) => keyed,
-        None => {
-            super::super::super::headless_turn::owner_start_takes_channel(shared, context).await
-        }
-    };
-    if !channel_turn {
-        return Observed::Legacy;
-    }
     let provider = &shared.provider;
-    let key =
-        crate::services::discord::adk_session::turn_session_key(shared, channel, provider).await;
+    let (key, verified_thread) = match keyed_to_channel(origin) {
+        Some(false) => return Observed::Legacy,
+        Some(true) => (
+            crate::services::discord::adk_session::turn_session_key(shared, channel, provider)
+                .await,
+            false,
+        ),
+        None => match super::super::super::headless_turn::owner_channel_start_key(
+            shared, channel, context,
+        )
+        .await
+        {
+            Some((None, true)) => return Observed::Native(Screen::Unknown),
+            Some(target) => target,
+            None => return Observed::Legacy,
+        },
+    };
     use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
     let host = crate::services::turn_host::for_observation(
         shared.pg_pool.as_ref(),
@@ -233,12 +239,15 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
         };
         (live_rollout(screen, bound, alive), None, None)
     } else {
-        let logical = match bound {
-            true => match start_target(shared, channel, context).await {
+        let logical = match (bound, verified_thread) {
+            (true, true) => key
+                .as_deref()
+                .and_then(crate::services::discord::session_identity::tmux_name_from_session_key),
+            (true, false) => match start_target(shared, channel, context).await {
                 Ok(Some(target)) => Some(target.tmux),
                 _ => return Observed::Native(Screen::Unknown),
             },
-            false => None,
+            (false, _) => None,
         };
         // The reader judges absent/retired rows before needing a pane name.
         let named = logical.as_deref().unwrap_or("");
