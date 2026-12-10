@@ -151,6 +151,15 @@ Herdr readiness reads the shared output gate in `src/services/herdr_launch.rs`. 
 
 `src/services/discord/outbound/o_writer_legacy.rs:71`은 메모리 오프셋과 영속 전달 기록을 합친 값을 `Some`으로 반환한다. `delivery_record/frontier.rs:50–84,210–225`에서 기록이 없거나 세대·EOF 검증을 통과하지 못하면 메모리 값만 남는다. 재시작 뒤 확인된 새 전달이 없으면 이 값은 0이다.
 
+| 규칙 또는 진입점 | 코드 확인 |
+|---|---|
+| 지연 채택의 EOF 초기화 | `writer/deferred.rs:340–366`에서 안정된 소스를 대상으로 pin한다. `writer/adoption.rs:622–635`에서 frontier를 한 번 읽어 불일치를 판정하고, `At::Cleared`와 같은 분기로 EOF까지의 prefix를 고정한다. |
+| 게시 직전 재검사 | `writer/adoption.rs:795–824`에서 바인딩, 파일 버전, 커서, Legacy tail을 다시 검사한다. EOF 초기화에서는 frontier를 다시 읽지 않는다. EOF가 일치한 pin은 기존 frontier 재검사를 거친다. |
+| 채택 후 게시 및 로그 | `writer/adoption.rs:336–343`에서 고정한 EOF가 O의 전달 시작점이 된다. `writer/deferred.rs:780–788`에서 채택이 커밋되면 건너뛴 범위를 한 번 기록한다. 이후 턴은 같은 provider 세션의 EOF 뒤에서 읽으므로 provider 종료가 필요 없다. |
+| Herdr prelaunch와 스레드 실행 경계 | `writer/host/first_init.rs:420–433`과 `writer/late_adopt/child_run.rs:193–202`는 기존 settled pin을 사용한다. `writer/deferred.rs:711–729`는 초기화 pin을 전달 완료의 증거로 샘플링하지 않는다. |
+
+수정 전 `late_adopt_zero_frontier_starts_at_eof_without_reposting`은 `Deferred`에 머물러 실패했다. 1건 실행, 0건 통과, 종료 101.
+
 ## W04 완료 푸터 (#7651 D06)
 
 완료 메시지의 저장된 provider, 출처의 binding, 본문 유무가 후속 편집을 결정한다.

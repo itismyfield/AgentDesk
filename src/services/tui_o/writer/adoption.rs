@@ -3,6 +3,7 @@
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -490,6 +491,7 @@ pub struct Snapshot {
     frontier: u64,
     /// The nonblocking cursor observation a late pin must still hold at publication.
     late: Option<LegacyCursor>,
+    skipped: Option<Range<u64>>,
 }
 
 /// Where a pin starts the current source.
@@ -503,6 +505,13 @@ pub enum At {
     Cleared,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PinMode {
+    Standard,
+    LateSettled,
+    LateClearing,
+}
+
 /// Pins every source the channel's `events` bind; the current one starts at Legacy's cursor, after
 /// a closed turn and with Legacy's delivered frontier on a record at or before it.
 pub fn pin(
@@ -513,13 +522,29 @@ pub fn pin(
     pin_at(legacy, events, channel, At::Cursor)
 }
 
-/// Late adoption never takes the stalled EOF handoff.
 pub fn pin_late(
     legacy: &dyn LegacyView,
     events: &[BindingEvent],
     channel: u64,
 ) -> Result<Snapshot, Refused> {
-    pin_at_mode(legacy, events, channel, At::Cursor, true).map_err(|refused| match &refused.hold {
+    pin_late_mode(legacy, events, channel, PinMode::LateSettled)
+}
+
+pub(super) fn pin_late_clearing(
+    legacy: &dyn LegacyView,
+    events: &[BindingEvent],
+    channel: u64,
+) -> Result<Snapshot, Refused> {
+    pin_late_mode(legacy, events, channel, PinMode::LateClearing)
+}
+
+fn pin_late_mode(
+    legacy: &dyn LegacyView,
+    events: &[BindingEvent],
+    channel: u64,
+    mode: PinMode,
+) -> Result<Snapshot, Refused> {
+    pin_at_mode(legacy, events, channel, At::Cursor, mode).map_err(|refused| match &refused.hold {
         Hold::Cursor { .. } | Hold::OpenTurn(_) | Hold::Delivery { .. } => {
             Refused::retry(refused.to_string())
         }
@@ -535,7 +560,7 @@ pub fn pin_at(
     channel: u64,
     at: At,
 ) -> Result<Snapshot, Refused> {
-    pin_at_mode(legacy, events, channel, at, false)
+    pin_at_mode(legacy, events, channel, at, PinMode::Standard)
 }
 
 fn pin_at_mode(
@@ -543,7 +568,7 @@ fn pin_at_mode(
     events: &[BindingEvent],
     channel: u64,
     at: At,
-    late: bool,
+    mode: PinMode,
 ) -> Result<Snapshot, Refused> {
     #[cfg(any(test, feature = "test-support"))]
     super::activation::test_hook::run(channel, super::activation::test_hook::Step::Snapshot)
@@ -564,6 +589,7 @@ fn pin_at_mode(
         let (tmux, path) = (tmux.clone(), current.path.clone());
         Refused::new(Hold::Cursor { tmux, path }, detail)
     };
+    let late = mode != PinMode::Standard;
     let observed = if late {
         legacy.late_cursor(&tmux).map_err(Refused::retry)?
     } else {
@@ -593,19 +619,22 @@ fn pin_at_mode(
         Unread::Short(detail) => waiting(detail),
         Unread::Other(detail) => Refused::retry(detail),
     };
-    // An ended session's delivery record may name an earlier transcript of it: it starts at its end.
-    let (head, undelivered, frontier) = if at == At::Cleared {
+    let recorded = (at != At::Cleared)
+        .then(|| legacy.frontier(channel, &tmux, start))
+        .flatten();
+    let skipped = (mode == PinMode::LateClearing && recorded != Some(start))
+        .then(|| recorded.unwrap_or_default().min(start)..start);
+    let (head, undelivered, frontier) = if at == At::Cleared || skipped.is_some() {
         (read(current, start, None).map_err(unread)?, None, start)
     } else {
-        let frontier = legacy.frontier(channel, &tmux, start);
-        if late && frontier != Some(start) {
+        if late && recorded != Some(start) {
             return Err(Refused::retry(format!(
-                "Legacy frontier {frontier:?} does not cover EOF {start}"
+                "Legacy frontier {recorded:?} does not cover EOF {start}"
             )));
         }
         let not_authority =
             || Refused::new(Hold::Final, "the delivery record is not authoritative");
-        let frontier = frontier.ok_or_else(not_authority)?;
+        let frontier = recorded.ok_or_else(not_authority)?;
         let mut turns = Turns::new(frontier);
         let head = read(current, start, Some(&mut turns)).map_err(unread)?;
         let open = || {
@@ -668,6 +697,7 @@ fn pin_at_mode(
         undelivered,
         frontier,
         late: origin,
+        skipped,
     })
 }
 
@@ -775,7 +805,8 @@ impl Snapshot {
         if let Some(expected) = self.late.as_ref() {
             let observed = legacy.late_cursor(&self.tmux).map_err(Refused::retry)?;
             if &observed != expected
-                || legacy.frontier(channel, &self.tmux, current.len) != Some(current.len)
+                || (self.skipped.is_none()
+                    && legacy.frontier(channel, &self.tmux, current.len) != Some(current.len))
             {
                 return Err(Refused::retry(
                     "Legacy cursor or frontier changed after late pin",
@@ -798,6 +829,10 @@ impl Snapshot {
     /// Where O starts on the current source.
     pub fn start(&self) -> u64 {
         self.pinned.first().map_or(0, |pinned| pinned.len)
+    }
+
+    pub(super) fn skipped(&self) -> Option<&Range<u64>> {
+        self.skipped.as_ref()
     }
 
     /// Why an adoption must wait: a record past Legacy's frontier that Legacy may still send.
