@@ -2463,7 +2463,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/server/mod.rs`
 - `src/server/routes/agents.rs`
 - `src/server/routes/agents_crud.rs`
-- `src/server/routes/agents_setup.rs`
 - `src/server/routes/health_api.rs`
 - `src/server/routes/kanban.rs`
 - `src/server/routes/resume.rs`
