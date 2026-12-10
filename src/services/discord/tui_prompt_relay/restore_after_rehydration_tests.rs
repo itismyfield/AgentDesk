@@ -42,6 +42,7 @@ fn delayed_codex_rehydration_restores_one_idle_watcher_pg() {
                     "the real source phase must keep the transcript binding"
                 );
             }
+            fixture.admit_once().await;
             assert_eq!(
                 submitted.submissions(),
                 0,
