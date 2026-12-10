@@ -174,6 +174,13 @@ class ClaudeLoginTests(TestCase):
         self.assertNotIn('claude_login', json.loads((Path(m['root'])/'receipt.json').read_text()))
         self.assertEqual(child_environment(m, {})['PATH'], str(self.fixture.worktree/'target/debug')+':/usr/bin:/bin')
 
+    def test_claude_login_refuses_to_start_without_owned_resources(self):
+        from scripts.dev_instance import lifecycle
+        manifest = self.fixture.prepare(claude_login=self.login)
+        with self.assertRaisesRegex(InstanceError, 'a Claude login requires owned runtime resources'):
+            lifecycle.supervise(self.fixture.base, manifest['instance_id'], {}, binary_sha256='0'*64,
+                                head=manifest['head'], wall_timeout=5, stop_grace=.1, resources=None)
+
     def test_slot_one_and_noncanonical_binding_are_rejected_before_create(self):
         for key, value in [('account_slot', 1), ('account_slot', True), ('mode', 'implicit'),
                            ('config_dir', str(self.fixture.home/'other')), ('extra', 'forbidden')]:
@@ -347,9 +354,13 @@ class ClaudeLoginTests(TestCase):
         code, manifest = prepare()
         self.assertEqual(code, 0, manifest)
         root = Path(manifest['root'])
-        self.assertEqual((manifest['claude_login']['mode'], manifest['claude_login']['config_dir']), ('test_slot', str(slot)))
-        self.assertEqual(child_environment(manifest, {})['CLAUDE_CONFIG_DIR'], str(slot))
-        self.assertEqual(json.loads((root/'config/org.yaml').read_text())['provider_auth_profiles']['test-claude']['home'], str(slot))
+        data = root/'home/.adk/profiles/claude/test-claude'
+        self.assertEqual((manifest['claude_login']['mode'], manifest['claude_login']['config_dir']), ('test_slot', str(data)))
+        self.assertEqual(child_environment(manifest, {})['CLAUDE_CONFIG_DIR'], str(data))
+        self.assertEqual(json.loads((root/'config/org.yaml').read_text())['provider_auth_profiles']['test-claude']['home'], str(data))
+        self.assertEqual(json.loads((data/'.claude.json').read_text())['projects'],
+                         {str(root/'workspaces/claude'): {'hasTrustDialogAccepted': True}})
+        self.assertEqual(json.loads((data/'settings.json').read_text()), {'skipDangerousModePermissionPrompt': True})
         self.assertEqual(os.listdir(slot), ['.credentials.json'])
         self.assertFalse([p for p in root.rglob('*') if p.is_file() and sentinel in p.read_text(errors='replace')])
         self.assertFalse(list(root.rglob('.credentials.json')))
