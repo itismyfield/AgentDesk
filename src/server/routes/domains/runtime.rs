@@ -1,10 +1,10 @@
 //! Node-local execution, health, hooks and session control shared by all profiles.
 //! Configuration and orchestration administration is composed separately.
 use super::super::{
-    ApiRouter, AppState, agents, agents_crud, agents_input_result, agents_turn_deliver, cluster,
-    decision_api, decisions, dispatched_sessions, dispatches, dm_reply, health_api, hooks,
-    monitoring, prompt_audit, protected_api_domain, provider_cli_api, queue_api, queued_inputs_api,
-    termination_events, transcript_rotation, turn_lease,
+    ApiRouter, AppState, agents, agents_crud, agents_input_result, agents_turn_deliver,
+    channel_clear_api, cluster, decision_api, decisions, dispatched_sessions, dispatches, dm_reply,
+    health_api, hooks, monitoring, prompt_audit, protected_api_domain, provider_cli_api, queue_api,
+    queued_inputs_api, termination_events, transcript_rotation, turn_lease,
 };
 use axum::{
     Router,
@@ -116,6 +116,10 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route(
                 "/channels/{id}/queued-inputs/cancel",
                 post(queued_inputs_api::cancel_queued_inputs),
+            )
+            .route(
+                "/channels/{id}/clear",
+                post(channel_clear_api::clear_channel),
             )
             .route(
                 "/channels/{id}/watcher-state",
