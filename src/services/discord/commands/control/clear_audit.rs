@@ -1,45 +1,43 @@
 use std::sync::Arc;
 
-use poise::serenity_prelude::{ChannelId, Http, UserId};
+use poise::serenity_prelude::{ChannelId, Http};
 use sqlx::PgPool;
 
 use super::clear_report::{ClearReport, ExecutionCleanup};
 use crate::db::discord_audit::{self, Event};
-use crate::services::discord::Data;
+use crate::services::discord::SharedData;
+use crate::services::provider::ProviderKind;
 
-pub(in crate::services::discord::commands) enum ClearCommand {
+pub(in crate::services::discord) enum ClearCommand {
     Slash,
     Text,
+    Http { reason: String },
 }
 
 impl ClearCommand {
-    /// The command boundary supplies the Discord author after intake authorization.
-    pub(in crate::services::discord::commands) async fn run(
+    pub(in crate::services::discord) async fn run(
         self,
         http: &Arc<Http>,
-        data: &Data,
+        shared: &Arc<SharedData>,
+        provider: &ProviderKind,
         channel: ChannelId,
-        actor: UserId,
+        actor: impl std::fmt::Display,
     ) -> anyhow::Result<ClearReport> {
-        let command = match self {
-            Self::Slash => "/clear",
-            Self::Text => "!clear",
+        let (command, reason) = match self {
+            Self::Slash => ("/clear", None),
+            Self::Text => ("!clear", None),
+            Self::Http { reason } => ("POST /api/channels/{id}/clear", Some(reason)),
         };
-        let Some(pool) = data.shared.pg_pool.as_ref() else {
-            return super::clear_channel_session_state(
-                http,
-                &data.shared,
-                &data.provider,
-                channel,
-                command,
-            )
-            .await;
+        let Some(pool) = shared.pg_pool.as_ref() else {
+            return super::clear_channel_session_state(http, shared, provider, channel, command)
+                .await;
         };
         let mut audit = ClearAudit::new(pool, channel, actor, command);
+        audit.reason = reason;
         let report = super::clear_channel_session_state_with_audit(
             http,
-            &data.shared,
-            &data.provider,
+            shared,
+            provider,
             channel,
             command,
             None,
@@ -57,6 +55,7 @@ pub(super) struct ClearAudit<'a> {
     channel: String,
     actor: String,
     command: &'static str,
+    reason: Option<String>,
     session_key: Option<String>,
     target_upgraded: bool,
     #[cfg(unix)]
@@ -67,15 +66,16 @@ impl<'a> ClearAudit<'a> {
     pub(super) fn new(
         pool: &'a PgPool,
         channel: ChannelId,
-        actor: UserId,
+        actor: impl std::fmt::Display,
         command: &'static str,
     ) -> Self {
         Self {
             pool,
             key: format!("reset:{}", uuid::Uuid::new_v4()),
             channel: channel.get().to_string(),
-            actor: actor.get().to_string(),
+            actor: actor.to_string(),
             command,
+            reason: None,
             session_key: None,
             target_upgraded: false,
             #[cfg(unix)]
@@ -160,6 +160,14 @@ impl<'a> ClearAudit<'a> {
             .session_key
             .as_deref()
             .map_or(("channel", self.channel.as_str()), |key| ("session", key));
+        let mut detail = serde_json::json!({
+            "channel_id": self.channel,
+            "command": self.command,
+            "outcome": outcome,
+        });
+        if let Some(reason) = &self.reason {
+            detail["reason"] = serde_json::json!(reason);
+        }
         discord_audit::stage(
             self.pool,
             Event {
@@ -168,11 +176,7 @@ impl<'a> ClearAudit<'a> {
                 entity_id,
                 action: "reset",
                 actor: &self.actor,
-                detail: serde_json::json!({
-                    "channel_id": self.channel,
-                    "command": self.command,
-                    "outcome": outcome,
-                }),
+                detail,
             },
         )
         .await

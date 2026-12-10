@@ -8390,6 +8390,53 @@
     "path": "/api/channels/{id}/queued-inputs/cancel"
   },
   {
+    "category": "queue",
+    "description": "Clear (reset) a channel's AI session the way the `!clear` text command and `/clear` do, through the same function: discards waiting inputs, stops a running turn, forgets the provider session so the next turn starts a new one, records the reset audit (command `POST /api/channels/{id}/clear`, with the request reason), and posts the same cleared notice in the channel. Like `!clear`, a running turn is stopped and cleared rather than refused; cleanup it could not confirm is returned in `reason` as the notice's warning line. `refused` is true (HTTP 409) only when the clear itself failed, with the failure in `reason`. Without `provider` the channel's configured provider binding picks the runtime.",
+    "example": {
+      "request": {
+        "body": {
+          "reason": "stuck session after adoption"
+        },
+        "path": {
+          "id": "1311000000000000002"
+        }
+      },
+      "response": {
+        "channel_id": "1311000000000000002",
+        "cleared": true,
+        "notice": "세션을 초기화했어요.\n대기 메시지 0건을 비웠어요.",
+        "notice_message_id": "1311000000000000003",
+        "provider": "claude",
+        "reason": null,
+        "refused": false
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "id": {
+        "description": "Discord channel ID",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "provider": {
+        "description": "Provider runtime to clear when the channel has no provider binding",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "reason": {
+        "description": "Why the session is reset; stored in the reset audit record",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/channels/{id}/clear"
+  },
+  {
     "category": "ops",
     "description": "Read-only snapshot of the tmux-watcher lifecycle state for a channel. Core fields (#964): provider, attached, tmux_session, last_relay_offset, inflight_state_present, last_relay_ts_ms, last_capture_offset, unread_bytes, desynced (orphan/cross-owner/stale capture divergence, 30s threshold), reconnect_count, has_pending_queue. unread_bytes is nullable and null means UNMEASURED, never 0: the tail could not be counted against the row's relay frontier (no row output_path, a failed stat on it, or a row/watcher tmux mismatch), so folding null to 0 reads an unknown tail as a drained one. #1133 enriched diagnostics (omitted when source is absent): inflight_started_at, inflight_updated_at, inflight_user_msg_id, inflight_current_msg_id, watcher_owner_channel_id, tmux_session_alive (PID check via `tmux has-session`), mailbox_active_user_msg_id. #4408 phase-2 (I1, omitted when unknown): bound_output_path and bound_session_id expose the transcript path / provider session the relay tail is actually bound to (inflight `output_path`/`session_id` first, else the in-memory tmux runtime binding's relay path), so an out-of-band watchdog can compare the server's asserted selector against its own growth-aware transcript pick. Returns 404 when no watcher / inflight / mailbox engagement exists for the channel.",
     "example": {
