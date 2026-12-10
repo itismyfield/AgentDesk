@@ -728,6 +728,7 @@ pub(super) async fn complete_recovery_visible_turn(
             {
                 super::tmux::sniff_background_agent_pending_for_completion(
                     tmux_session_name.as_deref(),
+                    true,
                 )
                 .await
             }
