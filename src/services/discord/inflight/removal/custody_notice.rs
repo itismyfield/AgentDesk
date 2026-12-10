@@ -249,6 +249,14 @@ async fn needs_notice(pool: &PgPool, notice: &Notice) -> bool {
                 tracing::warn!(session = %notice.session, %error, "custody turn receipt unknown");
             }
         }
+        // A channel that completed a later turn before this boot already moved past the input.
+        match crate::db::turns::channel_completed_turn_after(pool, channel, anchor).await {
+            Ok(true) => return false,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(session = %notice.session, %error, "custody later turn unknown");
+            }
+        }
     }
     !turn_delivered(pool, notice).await
 }
