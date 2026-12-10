@@ -731,9 +731,7 @@ pub(crate) fn held_input_screen(
     if composer::unread_after_settled_stop(clear_path, capture.as_deref())
         || capture.as_deref().is_none_or(|capture| {
             use crate::services::claude_tui::busy_inject::{ComposerOwner, composer_owner};
-            !crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(
-                capture,
-            ) && !composer::dialog_open(capture)
+            !composer::modal_open(capture)
                 && !matches!(
                     composer_owner(capture),
                     ComposerOwner::Person | ComposerOwner::AgentDesk

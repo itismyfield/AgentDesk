@@ -101,35 +101,8 @@ fn observation(capture: Option<&str>, exit: bool) -> ControlFlow<bool> {
     }
 }
 
-/// A dialog open at the bottom of the pane, a permission prompt among them: a question, at least
-/// two numbered choices from `1.`, then its `Esc to cancel` footer with no composer below it.
 pub fn dialog_open(pane: &str) -> bool {
-    let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(pane);
-    let lines: Vec<&str> = (plain.lines().map(str::trim))
-        .filter(|line| !line.is_empty())
-        .collect();
-    let footer = lines
-        .iter()
-        .rposition(|line| line.to_ascii_lowercase().contains("esc to cancel"));
-    let Some(footer) = footer.filter(|at| lines.len() - at <= 2) else {
-        return false;
-    };
-    let above = &lines[footer.saturating_sub(12)..footer];
-    let Some(question) = above.iter().rposition(|line| line.ends_with('?')) else {
-        return false;
-    };
-    // The numbers each choice line opens with, a `❯` cursor aside.
-    let numbers: Vec<&str> = (above[question + 1..].iter())
-        .filter_map(|line| {
-            let line = line.trim_start_matches('\u{276f}').trim_start();
-            let (number, rest) = line.split_once(". ")?;
-            (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) && !rest.is_empty())
-                .then_some(number)
-        })
-        .collect();
-    numbers.len() >= 2
-        && numbers[0] == "1"
-        && !(lines[footer + 1..].iter()).any(|line| line.starts_with('\u{276f}'))
+    crate::services::claude_tui::dialog::dialog_kind(pane).is_some()
 }
 
 /// The capture precedes the gated paste; it never clears a draft or confirms a dialog. Only the
@@ -232,7 +205,7 @@ pub(crate) fn when_idle(
 }
 
 /// A dialog or an interactive modal covers the composer; no key goes under it.
-fn modal_open(pane: &str) -> bool {
+pub(super) fn modal_open(pane: &str) -> bool {
     dialog_open(pane)
         || crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(pane)
 }
