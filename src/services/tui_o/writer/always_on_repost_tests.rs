@@ -200,3 +200,66 @@ async fn always_on_missing_post_reposts_once_at_confirmation_boundary_pg() {
 async fn always_on_restart_requires_fresh_confirmation_before_one_repost_pg() {
     confirmation_case(false, true).await;
 }
+
+/// Idle publishing ticks borrow no PG once the re-post hook settled idle; a wake reads PG at once.
+#[tokio::test]
+async fn idle_actor_skips_repost_pg_until_wake_pg() {
+    use crate::logging::pg_census::test_access as census;
+    use crate::services::tui_o::shadow::ShadowProvider;
+    use crate::services::tui_o::writer::actor::Actor;
+    use crate::services::tui_o::writer::binding::ChannelBindingLog;
+    use crate::services::tui_o::writer::pieces::UnitDeriver;
+    use crate::services::tui_o::writer::rotation::Sources;
+    use tracing::instrument::WithSubscriber;
+
+    let db = TestPostgresDb::create().await;
+    let migrated = db.connect_and_migrate().await;
+    let pool = census::census_pool(&db.database_url, 4).await;
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let io = Io::over(&harness.port);
+    let hook = default_hook(&harness, pool.clone(), &io);
+    let writer = harness.writer().with_repost(Some(Box::new(hook)));
+    let bindings = Arc::new(ChannelBindingLog::new(CHANNEL, ShadowProvider::Codex));
+    let sources = Sources::new(CHANNEL, ShadowProvider::Codex, Arc::clone(&bindings));
+    let deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
+    let mut actor = Actor::new_for_test(writer, deriver, sources, bindings);
+    let (dispatch, acquires) = census::acquire_census();
+
+    let before = acquires("tui_o.repost");
+    actor
+        .repost_if_ready_for_test()
+        .with_subscriber(dispatch.clone())
+        .await;
+    let boot_acquires = acquires("tui_o.repost") - before;
+
+    let before = acquires("tui_o.repost");
+    for _ in 0..65 {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::time::resume();
+        actor
+            .repost_if_ready_for_test()
+            .with_subscriber(dispatch.clone())
+            .await;
+    }
+    let idle_acquires = acquires("tui_o.repost") - before;
+
+    let before = acquires("tui_o.repost");
+    actor.writer_mut_for_test().wake_repost_for_test();
+    actor
+        .repost_if_ready_for_test()
+        .with_subscriber(dispatch)
+        .await;
+    let wake_acquires = acquires("tui_o.repost") - before;
+
+    pool.close().await;
+    migrated.close().await;
+    db.drop().await;
+    assert_eq!(
+        (idle_acquires, boot_acquires),
+        (0, 1),
+        "idle publishing ticks must borrow no PG and empty boot skips receipts"
+    );
+    assert!(wake_acquires > 0, "wake reads PG immediately");
+}

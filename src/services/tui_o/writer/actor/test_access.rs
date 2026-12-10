@@ -130,6 +130,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         self.debt_waits()
     }
 
+    pub async fn repost_if_ready_for_test(&mut self) {
+        self.repost_if_ready().await;
+    }
+
     pub fn undelivered_for_test(&mut self, asked: u64) -> Option<Undelivered> {
         self.undelivered(asked)
     }

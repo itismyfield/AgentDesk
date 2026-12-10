@@ -169,3 +169,67 @@ async fn unchanged_unbound_hold_skips_pg_collection_until_refresh_pg() {
     );
     assert_eq!(supervisor.state()["reason"], "session_identity_unresolved");
 }
+
+/// Unchanged idle ticks skip unbound re-collection past 15 s, and a transient validate_collected
+/// rejection never publishes Unknown/superseded onto Presence.
+#[tokio::test(flavor = "current_thread")]
+async fn idle_unbound_skips_recollection_and_transient_superseded_never_publishes_pg() {
+    use crate::services::discord::queue_dispatch::kickoff::install_owner_race_pause;
+    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+
+    let id = 69_189_262;
+    let rig = Rig::new_on(make, id, false, false).await;
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+    let supervisor = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, id);
+    let initial = tokio::time::Instant::now();
+    supervisor.tick_at(initial).await;
+    assert_eq!(supervisor.state()["reason"], "no_session");
+
+    let count = Arc::new(Pause {
+        at: usize::MAX,
+        count: AtomicUsize::new(0),
+        entered: Default::default(),
+        resume: Default::default(),
+    });
+    lock(&PAUSES).insert(id, count.clone());
+    let _count = PauseGuard(id);
+    for tick in 1..=10 {
+        supervisor
+            .tick_at(initial + LiveSupervisor::SUPERVISOR_TICK * tick)
+            .await;
+    }
+    let idle_recollects = count.count.load(Ordering::SeqCst);
+
+    let watch = rig.watch();
+    let (entered, resume) =
+        install_owner_race_pause(rig.channel, "activity_before_final_publication");
+    let (shared, watch_for_read, channel) = (rig.shared.clone(), watch.clone(), rig.channel);
+    let task = tokio::spawn(async move {
+        read(&shared, &ProviderKind::Claude, channel, watch_for_read).await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(20), entered.notified())
+        .await
+        .expect("validate_collected did not reach publication pause");
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let (drop_tx, drop_rx) = std::sync::mpsc::channel();
+    let watch_thread = watch.clone();
+    let holder = std::thread::spawn(move || {
+        let _guard = lock(&watch_thread);
+        held_tx.send(()).unwrap();
+        let _ = drop_rx.recv_timeout(std::time::Duration::from_secs(20));
+    });
+    held_rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .unwrap();
+    resume.notify_one();
+    let (answer, stamp) = task.await.unwrap();
+    let _ = drop_tx.send(());
+    holder.join().unwrap();
+    assert_eq!(answer, observed(Activity::Unknown, "superseded"));
+    let published_superseded = stamp.publish(&watch, || ()).await.is_some();
+    assert_eq!(
+        (idle_recollects, published_superseded),
+        (0, false),
+        "idle ticks must skip unbound PG re-collection and transient validate_collected rejection must never publish"
+    );
+}
