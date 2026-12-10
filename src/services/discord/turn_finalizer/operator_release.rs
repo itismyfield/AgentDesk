@@ -368,15 +368,18 @@ async fn release_on_actor(
             channel, session,
         )
     });
-    let session_key = row.and_then(|row| row.session_key).or_else(|| {
-        session.as_deref().map(|session| {
-            crate::services::discord::adk_session::build_namespaced_session_key(
-                &shared.token_hash,
-                provider,
-                session,
-            )
-        })
-    });
+    let session_key = row
+        .as_ref()
+        .and_then(|row| row.session_key.clone())
+        .or_else(|| {
+            session.as_deref().map(|session| {
+                crate::services::discord::adk_session::build_namespaced_session_key(
+                    &shared.token_hash,
+                    provider,
+                    session,
+                )
+            })
+        });
     let provider_preserved = token.turn_nonce() == Some(current.turn_nonce.as_str())
         && (token.herdr_interrupt_state().is_some()
             || token.tmux_session_name().is_some_and(|name| {
@@ -429,7 +432,7 @@ async fn release_on_actor(
             if let Some(presence) = presence {
                 presence.commit();
             }
-            if let (Some(pool), Some(session_key)) =
+            let session_idle = if let (Some(pool), Some(session_key)) =
                 (shared.pg_pool.as_ref(), session_key.as_deref())
             {
                 crate::db::dispatched_sessions::idle_released_turn_pg(
@@ -437,8 +440,28 @@ async fn release_on_actor(
                 ).await.map_err(|error| {
                     tracing::warn!(%error, channel_id = channel.get(), "released turn session projection failed");
                     LeaseError::Conflict("lease released but session cleanup failed".into())
-                })?;
+                })
+            } else {
+                Ok(())
+            };
+            #[cfg(unix)]
+            if row_after_receipt
+                && let Some(row) = row.as_ref()
+                && !row.relay_ownership_only
+                && row.channel_id == channel.get()
+                && row.user_msg_id == current.user_message_id
+            {
+                // A proven-terminal stalled release closes the turn through the same
+                // idempotent input completion view as normal native completion.
+                crate::services::discord::outbound::completed_turn_ledger::o_pending::mark_done(
+                    shared,
+                    row,
+                    MessageId::new(row.user_msg_id),
+                    "native_stall_release",
+                )
+                .await;
             }
+            session_idle?;
             if !matches!(
                 clear_outcome.get(),
                 Some(
