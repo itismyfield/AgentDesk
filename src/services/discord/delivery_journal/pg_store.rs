@@ -81,8 +81,7 @@ fn restore_stored_event(row: StoredJournalEvent) -> Result<JournalEvent, ()> {
     })
 }
 
-/// The only production raw PostgreSQL append entry point for the delivery journal.
-pub(in crate::services::discord::session_relay_sink::journal) async fn append_delivery_journal_batch(
+pub(super) async fn append_delivery_journal_batch(
     pool: &sqlx::PgPool,
     events: &[JournalEvent],
 ) -> Result<AppendResult, sqlx::Error> {
@@ -102,7 +101,6 @@ pub(in crate::services::discord::session_relay_sink::journal) async fn append_de
         ) {
             continue;
         }
-        // Both producers serialize before reading admission state, through the commit ACK.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(format!("strict-submission:{}", metadata.episode))
             .execute(&mut *transaction)
