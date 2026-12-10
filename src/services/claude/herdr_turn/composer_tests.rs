@@ -881,9 +881,23 @@ Sonnet 5.5's safeguards flagged this session.
             }})
         };
         rig.answer("pane.read", reply("recent_unwrapped"));
+        let captures = || {
+            std::fs::read_dir(root.path().join("captures").join("session-paused"))
+                .map(|dir| {
+                    dir.map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
         let recheck = super::super::first_input::held_input_screen(
             &logical, &target, false, NONCE, &path, &path,
         );
+        let kept = if kind == Some(DialogKind::SessionPaused) {
+            vec![screen.clone()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(captures(), kept, "{name}: kept screen");
         let result = run_ready(
             &logical,
             &path,
@@ -910,6 +924,7 @@ Sonnet 5.5's safeguards flagged this session.
         );
         assert_eq!(result, expected_result, "{name}");
         assert_eq!(recheck, expected_recheck, "{name}: held input recheck");
+        assert_eq!(captures(), kept, "{name}: kept once while paused");
         rig.answer("pane.read", reply("visible"));
         let registry = herdr_endpoints();
         let host = registry.sole_host_for_test().unwrap();
