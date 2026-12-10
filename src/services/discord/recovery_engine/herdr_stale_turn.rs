@@ -18,23 +18,26 @@ use turn_finalizer::{
     FinalizeContext, FinalizeOutcome, SyntheticClaimSnapshot, TerminalEvent, TurnKey,
 };
 
+/// Whether the channel's closed hosted turn was released; `None` when its row carries no hosted
+/// start evidence, so the turn is not this release's to judge.
 pub async fn release_if_idle(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    now: i64,
-) -> bool {
-    release(shared, provider, channel, now).await.is_some()
+) -> Option<bool> {
+    let row = inflight::load_inflight_state_read_only(provider, channel.get())?;
+    row.herdr_turn_start.as_ref()?;
+    Some(release(shared, provider, channel, row).await.is_some())
 }
 
+/// The pinned turn's closed record and the host's process check prove it ended; row age is not used.
 async fn release(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    now: i64,
+    row: inflight::InflightTurnState,
 ) -> Option<()> {
     let read_row = || inflight::load_inflight_state_read_only(provider, channel.get());
-    let row = read_row()?;
     let saved = row.herdr_turn_start.as_ref()?;
     let logical = row.tmux_session_name.as_deref()?;
     let nonce = row
@@ -55,11 +58,6 @@ async fn release(
         || row.runtime_kind_unknown_on_disk
         || row.turn_source != inflight::TurnSource::Managed
         || !inflight::row_is_current_generation(&row, generation)
-        || !inflight::inflight_state_is_stale(
-            &row,
-            now,
-            inflight::INFLIGHT_STALENESS_THRESHOLD_SECS,
-        )
         || row.long_running_placeholder_active
         || row.restart_mode.is_some()
         || row.rebind_origin

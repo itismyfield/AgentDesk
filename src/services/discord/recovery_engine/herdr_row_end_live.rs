@@ -40,13 +40,8 @@ pub(super) async fn end_live(
             .try_snapshot()
             .await
             .is_ok_and(|state| state.queue_depth() > 0)
-        && super::super::herdr_stale_turn::release_if_idle(
-            shared,
-            provider,
-            channel,
-            chrono::Utc::now().timestamp(),
-        )
-        .await
+        && super::super::herdr_stale_turn::release_if_idle(shared, provider, channel).await
+            == Some(true)
     {
         return Some(());
     }
