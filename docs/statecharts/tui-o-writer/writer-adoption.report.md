@@ -138,6 +138,19 @@ Herdr readiness reads the shared output gate in `src/services/herdr_launch.rs`. 
 
 `WriterAdoptionProviderSwitch.cfg` checks boot progress, peer independence, pane readoption and first activation, shadow isolation, and preservation of the two stores.
 
+## 상태 차트
+
+지연 채택 대기 상태에서 바인딩과 transcript EOF가 안정됐고 활성 응답의 소유권이 없다고 가정한다. 모델은 Discord에 실제 게시된 턴과 Legacy가 기억하는 frontier를 독립적으로 기록한다. frontier가 EOF와 같으면 기존 경로로 채택한다. 불일치하면 현재 EOF를 시작점으로 채택한다. 이전 미전달분은 건너뛸 수 있다.
+
+| TLC 1.7.4 설정 | `LateFrontierAdopts` | `LateFrontierNoRepost` |
+|---|---|---|
+| `WriterAdoptionLateFrontierBefore.cfg` | RED. frontier 0, EOF 2에서 대기 상태가 지속된다. | 통과 |
+| `WriterAdoptionLateFrontierAfter.cfg` | GREEN. frontier 0과 EOF 모두에서 결국 채택한다. | 통과 |
+
+두 cfg만 선택한 `scripts/ci/statecharts_tlc.py` 결과는 `STEP_RC=0`이다.
+
+`src/services/discord/outbound/o_writer_legacy.rs:71`은 메모리 오프셋과 영속 전달 기록을 합친 값을 `Some`으로 반환한다. `delivery_record/frontier.rs:50–84,210–225`에서 기록이 없거나 세대·EOF 검증을 통과하지 못하면 메모리 값만 남는다. 재시작 뒤 확인된 새 전달이 없으면 이 값은 0이다.
+
 ## W04 완료 푸터 (#7651 D06)
 
 완료 메시지의 저장된 provider, 출처의 binding, 본문 유무가 후속 편집을 결정한다.

@@ -363,6 +363,28 @@ fn restarted(f: &Late, rows: usize) -> (Vec<SourceId>, u64) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn late_adopt_zero_frontier_starts_at_eof_without_reposting() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::late_adopt_zero_frontier_starts_at_eof_without_reposting"
+    )) {
+        return;
+    }
+    let f = Late::new();
+    let source = source_id_for("s1", &f.path).unwrap();
+    startup_binds(&f, &[source]);
+    let history = [row("late-old", "old delivered payload"), closed()].concat();
+    append(&f.path, &history);
+    let handle = f.start();
+    f.assert_new_once(history.len() as u64).await;
+    await_within(handle.stop_and_join(), WAIT_CAP)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn late_adopt_history_logged_before_the_reservation_commits_and_posts_new_once() {
     if !test_override::isolated_binding_case(concat!(
         module_path!(),
