@@ -167,6 +167,8 @@ pub struct DriverGateway {
     pub yields_per_call: usize,
     /// When set, each send, edit or replace is checked against the watched adoption on entry.
     pub check: Arc<std::sync::OnceLock<crate::services::tui_o::channel_policy::BodyCheck>>,
+    /// `None` forbids queued dispatch; `Some(n)` counts each queued turn the epilogue starts.
+    pub queued_dispatches: Arc<Mutex<Option<usize>>>,
     pub notice_nonces: Arc<Mutex<Vec<String>>>,
 }
 
@@ -347,7 +349,11 @@ impl TurnGateway for DriverGateway {
         _has_more_queued_turns: bool,
         _dispatch_lease: Option<Arc<crate::services::turn_orchestrator::DispatchLease>>,
     ) -> GatewayFuture<'a, Result<(), String>> {
-        panic!("terminal delivery driver must not dispatch a queued turn")
+        let mut count = self.queued_dispatches.lock().unwrap();
+        *count
+            .as_mut()
+            .expect("terminal delivery driver must not dispatch a queued turn") += 1;
+        Box::pin(async { Ok(()) })
     }
 
     fn validate_live_routing<'a>(
@@ -396,6 +402,7 @@ pub struct TerminalDeliveryDriver {
     pub completed_publications: Arc<AtomicUsize>,
     pub published_bodies: Arc<Mutex<Vec<String>>>,
     pub body_check: Arc<std::sync::OnceLock<crate::services::tui_o::channel_policy::BodyCheck>>,
+    pub queued_dispatches: Arc<Mutex<Option<usize>>>,
     pub notice_nonces: Arc<Mutex<Vec<String>>>,
     pub inflight: InflightTurnState,
     pub body: String,
@@ -496,6 +503,7 @@ impl TerminalDeliveryDriver {
         let completed_publications = Arc::new(AtomicUsize::new(0));
         let published_bodies = Arc::new(Mutex::new(Vec::new()));
         let body_check = Arc::new(std::sync::OnceLock::new());
+        let queued_dispatches = Arc::new(Mutex::new(None));
         let notice_nonces = Arc::new(Mutex::new(Vec::new()));
         #[cfg(unix)]
         let published_census = Arc::new(Mutex::new(Vec::new()));
@@ -511,6 +519,7 @@ impl TerminalDeliveryDriver {
             replace,
             yields_per_call,
             check: body_check.clone(),
+            queued_dispatches: queued_dispatches.clone(),
             notice_nonces: notice_nonces.clone(),
         });
 
@@ -524,6 +533,7 @@ impl TerminalDeliveryDriver {
             completed_publications,
             published_bodies,
             body_check,
+            queued_dispatches,
             notice_nonces,
             inflight,
             body: DRIVER_BODY.to_string(),
@@ -650,6 +660,41 @@ impl TerminalDeliveryDriver {
                 response_sent_offset: 0,
             },
         )
+    }
+
+    pub fn parts_for_long_delivery(
+        &self,
+        provider: ProviderKind,
+        tmux_last_offset: Option<u64>,
+        dispatch_id: Option<&str>,
+    ) -> (TerminalOutcomeDeliveryContext, TerminalOutcomeDeliveryState) {
+        let (mut ctx, mut state) = self.parts();
+        ctx.user_msg_id = None;
+        ctx.tmux_last_offset = tmux_last_offset;
+        ctx.should_complete_work_dispatch_after_delivery = dispatch_id.is_some();
+        state.provider = provider;
+        state.dispatch_id = dispatch_id.map(str::to_string);
+        if dispatch_id.is_none() {
+            state.terminal_full_replay_cleanup_msg_ids.clear();
+        }
+        (ctx, state)
+    }
+}
+
+impl TerminalOutcomeDeliveryOutput {
+    pub fn preserves_inflight(&self) -> bool {
+        self.preserve_inflight_for_cleanup_retry
+    }
+    pub fn status_panel_terminal_committed(&self) -> bool {
+        self.status_panel_terminal_committed
+    }
+    pub fn bridge_should_emit_completion(&self) -> bool {
+        self.bridge_should_emit_completion
+    }
+    pub fn scheduled_outcome(
+        &self,
+    ) -> Option<crate::services::scheduled_messages::turn_completion::ScheduledTurnOutcome> {
+        self.inflight_state.scheduled.outcome()
     }
 }
 

@@ -4,6 +4,8 @@
 //! 10-minute cap the owner retains the original unsent with one notice instead.
 use super::*;
 use crate::db::turns::TerminalOutcome;
+use crate::services::agents::origin_metadata::metadata_origin_id;
+use serde_json::Value;
 
 /// How long a held front waits for a ready read before the owner refuses it unsent.
 const READINESS_HOLD_MS: u64 = 10_000;
@@ -22,6 +24,68 @@ const START_UNPROVEN: &str = "start_unproven";
 pub(super) fn uncapped(original: &PendingQueueItem) -> bool {
     use crate::services::claude_tui::owner_input::pre_key_hold_enabled;
     original.channel_id.is_some_and(pre_key_hold_enabled)
+}
+
+fn queued_binds<'a>(
+    snapshot: &'a SnapshotV2,
+    index: usize,
+    member: &'a RefusedMember,
+) -> impl Iterator<Item = &'a AdmissionBind> {
+    snapshot.admission_binds.iter().filter(move |bind| {
+        matches!(&bind.at, BindAt::Queued { index: at, item }
+            if *at == index && *item == member.fingerprint)
+    })
+}
+
+fn execution(bind: &AdmissionBind) -> Option<&Value> {
+    bind.context.as_ref()?.execution.as_ref()
+}
+
+fn automatic_headless_start(context: &Value) -> bool {
+    context["origin"] == "headless" && !ChannelMailboxHandle::person_input(Some(context))
+}
+
+impl SnapshotV2 {
+    /// Records an owned routine's rejection for its run observer, or confirms that a known
+    /// headless automation can use the failure receipt already owed by the removal.
+    fn settle_automatic_readiness_refusal(
+        &mut self,
+        index: usize,
+        original: &PendingQueueItem,
+        reason: &str,
+        now: u64,
+    ) -> bool {
+        let member = refused::refused_member(original);
+        let start = {
+            let mut binds = queued_binds(self, index, &member);
+            binds
+                .next()
+                .filter(|_| binds.next().is_none())
+                .and_then(|bind| execution(bind).map(|context| (bind, context)))
+        };
+        let Some((bind, context)) = start else {
+            return false;
+        };
+        if context["origin"] == "routine"
+            && let Some(run_id) = context["run_id"]
+                .as_str()
+                .filter(|id| !id.trim().is_empty())
+        {
+            let origins = vec![run_id.to_owned()];
+            let receipt = bind.receipt.clone();
+            let rejection = (
+                source_admission::digest(context),
+                false,
+                Some(reason.to_owned()),
+            );
+            self.remember_routine_withdrawal(receipt, rejection);
+            self.owe(original.message_id, origins, TerminalOutcome::Failed, now);
+            return true;
+        }
+        automatic_headless_start(context)
+            && matches!(context["source"].as_str(), Some("routine" | "wake-watch"))
+            && metadata_origin_id(context.get("metadata")).is_some()
+    }
 }
 
 impl ReadinessHold {
@@ -275,7 +339,7 @@ impl Owner {
     }
 
     /// Refuses the expired front `expected` holds in one commit: its unit leaves, origins fail,
-    /// and only sources, fingerprints and one notice stay. `Ok(false)` when no longer that front.
+    /// and only sources, fingerprints and any owed notice stay. `Ok(false)` for a stale front.
     pub fn refuse_readiness_front(
         &mut self,
         expected: &ReadinessHold,
@@ -291,6 +355,12 @@ impl Owner {
         let mut next = self.snapshot.clone();
         let scheduled_receipts = next.scheduled_refusal_receipts(unit.iter(), None);
         next.owe_queued(0..unit.len(), TerminalOutcome::Failed, now);
+        let reason = format!("readiness_deadline: {}", expected.cause);
+        let mut notice_satisfied = true;
+        for (index, original) in unit.iter().enumerate() {
+            notice_satisfied &=
+                next.settle_automatic_readiness_refusal(index, original, &reason, now);
+        }
         for item in &unit {
             next.items.remove(0);
             next.unbind_item(0);
@@ -304,10 +374,10 @@ impl Owner {
             },
             members: unit.iter().map(refused::refused_member).collect(),
             scheduled_receipts,
-            reason: format!("readiness_deadline: {}", expected.cause),
+            reason,
             notice: NoticeIntent {
                 kind: refused::READINESS_UNPROVEN.into(),
-                enqueued: false,
+                enqueued: notice_satisfied,
             },
             refused_at_ms: now,
         });
@@ -357,18 +427,9 @@ impl Owner {
         next.owe_queued(0..unit.len(), TerminalOutcome::Failed, now);
         for (index, original) in unit.iter().enumerate() {
             let member = refused::refused_member(original);
-            let automatic_start = next.admission_binds.iter().any(|bind| {
-                matches!(&bind.at, BindAt::Queued { index: at, item }
-                    if *at == index && *item == member.fingerprint)
-                    && bind
-                        .context
-                        .as_ref()
-                        .and_then(|c| c.execution.as_ref())
-                        .is_some_and(|context| {
-                            context["origin"] == "headless"
-                                && !ChannelMailboxHandle::person_input(Some(context))
-                        })
-            });
+            let automatic_start = queued_binds(&next, index, &member)
+                .filter_map(execution)
+                .any(automatic_headless_start);
             next.retained_inputs.push(RetainedInput {
                 input: InputAttempt {
                     identity: member.identity,

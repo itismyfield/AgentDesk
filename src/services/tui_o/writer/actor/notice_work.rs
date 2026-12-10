@@ -16,6 +16,14 @@ use sha2::Digest;
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! { pub static EVALUATIONS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) }; }
+/// Membership probes and the last pending list handed to the migration.
+#[cfg(any(test, feature = "test-support"))]
+thread_local! { pub static PENDING_PROBES: std::cell::RefCell<(usize, Vec<UnitKey>)> = const { std::cell::RefCell::new((0, Vec::new())) }; }
+fn probed<T>(value: T) -> T {
+    #[cfg(any(test, feature = "test-support"))]
+    PENDING_PROBES.with(|p| p.borrow_mut().0 += 1);
+    value
+}
 
 fn notice(item: &Derived) -> Option<&PieceWork> {
     match item {
@@ -329,20 +337,23 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         if changed.is_empty() {
             return;
         }
-        let mut pending: Vec<_> = self
-            .owed
-            .iter()
-            .filter_map(notice)
-            .filter(|p| !fresh.contains(&p.unit_key))
-            .map(|p| p.unit_key.clone())
+        // Hash lookups keep membership linear in the replayed notices; `pending` keeps its order.
+        let fresh: HashSet<&UnitKey> = fresh.iter().collect();
+        let owed: Vec<&UnitKey> = (self.owed.iter().filter_map(notice))
+            .map(|p| &p.unit_key)
+            .filter(|key| !probed(fresh.contains(key)))
             .collect();
+        let mut seen: HashSet<&UnitKey> = owed.iter().copied().collect();
+        let mut pending: Vec<UnitKey> = owed.into_iter().cloned().collect();
         let ledger = self.writer.store().ledger();
         let state = ledger.input_notices();
         for key in state.evidence.values().filter_map(|e| e.unit_key.as_ref()) {
-            if ledger.latest_piece(key, 0).is_some() && !pending.contains(key) {
+            if ledger.latest_piece(key, 0).is_some() && probed(seen.insert(key)) {
                 pending.push(key.clone());
             }
         }
+        #[cfg(any(test, feature = "test-support"))]
+        PENDING_PROBES.with(|p| p.borrow_mut().1.clone_from(&pending));
         let evidence = state
             .evidence
             .iter()

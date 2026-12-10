@@ -1,9 +1,9 @@
-//! Read the screen and foreground list of the stored pane on the same server.
-use super::{ForegroundProcesses, HerdrTarget, Reads, contract, pane_probe};
+//! Read the foreground list of the stored pane on the same server.
+use super::{ForegroundProcesses, HerdrTarget, Reads, pane_probe};
 
 impl HerdrTarget {
-    /// `None` means a listed tool is in the foreground. An unreported list alone is neutral.
-    pub fn hold_bound_capture(&self) -> Result<Option<String>, ()> {
+    /// A listed foreground tool keeps the execution busy.
+    pub fn hold_bound_foreground_idle(&self) -> Result<bool, ()> {
         let pane = &self.0;
         let expected = pane.expected.as_ref().ok_or(())?;
         let witness = pane.transport.server_witness().map_err(|_| ())?;
@@ -34,13 +34,9 @@ impl HerdrTarget {
                 .iter()
                 .any(|&pid| pid != expected.root.pid && pid != expected.provider_process.pid)
             {
-                return Ok(None);
+                return Ok(false);
             }
         }
-        let call = pane.call(contract::capture_ansi_request(&pane.pane, -80));
-        let outcome = pane.transport.call_with_witness(&call, &witness);
-        contract::capture_result(&call, outcome, &pane.pane)
-            .map(Some)
-            .map_err(|_| ())
+        Ok(true)
     }
 }

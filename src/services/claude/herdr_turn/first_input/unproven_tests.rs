@@ -665,8 +665,8 @@ fn a_restored_front_held_by_a_draft_wakes_once_the_draft_clears() {
     held_front_wakes_once_cleared(None, true);
 }
 
-// With no readiness proof the first look still reads the dialog; the front wakes once a finished
-// turn proves the source and the dialog is gone.
+// With no readiness proof the dialog is not read and the front holds keyless; it wakes once a
+// finished turn proves the source and the dialog is gone.
 #[test]
 fn a_dialog_over_an_unproven_front_holds_and_wakes_once_proven_and_dismissed() {
     held_front_wakes_once_cleared(Some(DIALOG), false);
@@ -802,12 +802,11 @@ fn held_front_wakes_once_cleared(dialog: Option<&str>, proven: bool) {
         .unwrap();
     assert!(matches!(held, effect::Completion::NotSent(_)), "{held:?}");
     if dialog.is_some() {
+        // No proof means no screen read, so the hold does not name the dialog; it takes no key.
         let refusal = format!("{held:?}");
-        let hold = crate::services::discord::OwnerHoldForTest::from_refusal(&refusal);
-        assert!(refusal.contains("Waits(Modal)") && refusal.contains("modal: true"));
         assert!(
-            hold.unwrap().notice().contains("승인 창 응답 대기"),
-            "{held:?}"
+            refusal.contains("herdr_composer_not_ready") && refusal.contains("modal: false"),
+            "{refusal}"
         );
     }
     assert!(rig.sends().is_empty(), "the hold takes no key");

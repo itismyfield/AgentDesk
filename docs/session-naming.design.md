@@ -532,7 +532,6 @@ S2 거절 경계 델타: registration CAS 거절은 name-only cleanup과 분리�
 | `docs/agent-maintenance/multinode-two-node-smoke.md` | 38 | AgentDesk-* 보호 규칙을 owner metadata 확인 및 foreign 세션 무조작 규칙으로 대체. |
 | `docs/agent-maintenance/opencode-usability-spec.md` | 292, 371, 410, 477, 522 | AgentDesk-side/managed 등 일반 복합어. 세션 이름 무관, 변경하지 않음. |
 | `docs/claude-md-load-order.md` | 46 | AgentDesk-side/managed 등 일반 복합어. 세션 이름 무관, 변경하지 않음. |
-| `docs/design/kakao-calendar.md` | 11 | AgentDesk-side/managed 등 일반 복합어. 세션 이름 무관, 변경하지 않음. |
 | `docs/gemini-cli-0.38.1-review-issue-36.md` | 14 | AgentDesk-side/managed 등 일반 복합어. 세션 이름 무관, 변경하지 않음. |
 | `docs/generated/cli-reference.md` | 75, 712, 1238 | reset-tmux 설명은 소스 수정 후 공식 생성기 재생성; --no-agentdesk 설명 무관. |
 | `docs/plans/discord-tui-relay-unification.md` | 174, 176, 186 | 과거 path 사례는 legacy 예시로 남기고 신형 경로 계약 링크 추가. |

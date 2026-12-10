@@ -32,15 +32,13 @@ pub(super) const CANONICAL_CATEGORIES: [&str; 8] = [
 pub(super) fn canonical_category(category: &str) -> &'static str {
     match category {
         "agents" => "agents",
-        "kanban" | "kanban-repos" | "pipeline" | "pm" | "reviews" | "automation-candidates" => {
-            "kanban"
-        }
+        "kanban" | "kanban-repos" | "pipeline" | "pm" | "reviews" => "kanban",
         "dispatches" | "dispatched-sessions" | "internal" | "messages" | "sessions" => "dispatches",
         "auto-queue" | "campaigns" | "cron" | "queue" => "queue",
         "routines" => "routines",
         "analytics" | "auth" | "cluster" | "docs" | "health" | "monitoring" | "stats"
         | "provider-cli" | "claude-accounts" => "ops",
-        "discord" | "github" | "github-dashboard" | "kakao-calendar" => "integrations",
+        "discord" | "github" | "github-dashboard" => "integrations",
         "memory" | "onboarding" | "policies" | "settings" | "skills" => "admin",
         _ => "ops",
     }
@@ -86,15 +84,9 @@ pub(super) fn category_to_group(category: &str) -> &'static str {
         // agents — agents, agent-setup, roles
         "agents" => "agents",
         // integrations — discord, github, provider, mcp
-        "discord" | "github" | "github-dashboard" | "kakao-calendar" => "integrations",
+        "discord" | "github" | "github-dashboard" => "integrations",
         // automation — auto-queue, policies, scheduler, cron, maintenance
-        "auto-queue"
-        | "automation-candidates"
-        | "campaigns"
-        | "queue"
-        | "cron"
-        | "policies"
-        | "routines" => "automation",
+        "auto-queue" | "campaigns" | "queue" | "cron" | "policies" | "routines" => "automation",
         // config — settings, onboarding, knowledge, source-of-truth, skills, memory
         "settings" | "onboarding" | "skills" | "memory" => "config",
         // observability — analytics, metrics, events, slo, diagnostics,
@@ -175,9 +167,6 @@ pub(super) fn category_description(category: &str) -> &'static str {
         "auth" => "Current authentication session state.",
         "auto-queue" => {
             "Auto-queue generation, activation, slot repair, and queue execution control."
-        }
-        "automation-candidates" => {
-            "Loop-enabled automation candidate cards, iteration results, worktrees, and final gates."
         }
         "cron" => "Registered cron jobs per agent.",
         "cluster" => "Multinode worker-node registry, heartbeat, and role diagnostics.",
