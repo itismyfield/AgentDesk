@@ -265,6 +265,7 @@ async fn settle_row(
         }
     }
     let silent = matches!(settle, Settle::Silent | Settle::Restart(_));
+    let mut cleanup_card = silent;
     if silent {
         diagnostics::phase(provider, channel.get(), "commit");
         commit(pool, &seen).await?;
@@ -280,7 +281,9 @@ async fn settle_row(
         diagnostics::phase(provider, channel.get(), "commit");
         commit(pool, &seen).await?;
         diagnostics::phase(provider, channel.get(), "notice");
-        if notice(&http, shared, provider, &row, settle).await != RecoveryRelayOutcome::Delivered {
+        let outcome = notice(&http, shared, provider, &row, settle).await;
+        cleanup_card = outcome == RecoveryRelayOutcome::NoticeOnly;
+        if !outcome.delivered() && !cleanup_card {
             kept(&row, "notice not delivered");
             return Err("notice_not_delivered");
         }
@@ -304,7 +307,7 @@ async fn settle_row(
     drop(transition);
     let notice = super::super::queue_io::input_owner::closed::closed;
     notice(shared, provider, channel, "herdr_row_end");
-    if silent {
+    if cleanup_card {
         placeholder::spawn_cleanup(shared, provider, &row);
     }
     Ok(())
