@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 use super::actor::{self, Event};
 #[cfg(test)]
-use super::actor::{Deadlines, Handle, TurnRequest};
+use super::actor::{Handle, TurnRequest};
 #[cfg(test)]
 use super::rpc::Inbound;
 #[cfg(test)]
@@ -27,10 +27,7 @@ use crate::test_support::wait::WAIT_CAP;
 use crate::test_support::wait::{join_within, recv_within};
 
 #[cfg(test)]
-const QUICK: Deadlines = Deadlines {
-    inactivity: Duration::from_secs(2),
-    cancel: Duration::from_millis(300),
-};
+const QUICK_CANCEL: Duration = Duration::from_millis(300);
 
 pub use super::fake_agent::{acp_turn, assert_refusal_account_quota_outcome, fake_launch};
 
@@ -210,7 +207,7 @@ fn an_earlier_childs_model_reply_never_answers_the_next_childs_write() {
     use super::actor::TurnEvent;
     use super::rpc::RpcError;
 
-    let handle = actor::spawn(None, QUICK);
+    let handle = actor::spawn(None, QUICK_CANCEL);
     let start = |turn: u64, dir: &Path| {
         let (events, rx) = channel();
         let request = TurnRequest {
@@ -358,7 +355,7 @@ fn done(result: &str, session: Option<&str>) -> String {
 fn fake_agent_turns_map_to_the_runner_message_shapes() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
-    let handle = actor::spawn(None, QUICK);
+    let handle = actor::spawn(None, QUICK_CANCEL);
     let short = run(&handle, fake_launch(dir, "short"), None, None, None);
     assert_eq!(short, (Ok(()), vec![text("hello"), done("hello", None)]));
 
@@ -386,9 +383,8 @@ fn fake_agent_turns_map_to_the_runner_message_shapes() {
     for (mode, expected) in [
         ("empty", "without any response text"),
         ("eof", "exited before the turn finished"),
-        ("hang", "no activity before its deadline"),
     ] {
-        let handle = actor::spawn(None, QUICK);
+        let handle = actor::spawn(None, QUICK_CANCEL);
         let (result, messages) = run(&handle, fake_launch(dir, mode), None, None, None);
         assert_eq!(result, Ok(()), "{mode}");
         assert!(
@@ -396,14 +392,8 @@ fn fake_agent_turns_map_to_the_runner_message_shapes() {
             "{mode}: {messages:?}"
         );
     }
-    let hang = pid_file(dir, "hang.log.pid");
-    assert!(
-        eventually(WAIT_CAP, || !alive(hang)),
-        "deadline stops the child"
-    );
-
     let v2 = run(
-        &actor::spawn(None, QUICK),
+        &actor::spawn(None, QUICK_CANCEL),
         fake_launch(dir, "v2"),
         None,
         None,
@@ -415,7 +405,7 @@ fn fake_agent_turns_map_to_the_runner_message_shapes() {
     );
     assert!(!log(dir, "v2").contains("session/new"));
     let auth = run(
-        &actor::spawn(None, QUICK),
+        &actor::spawn(None, QUICK_CANCEL),
         fake_launch(dir, "auth"),
         None,
         None,
@@ -425,7 +415,7 @@ fn fake_agent_turns_map_to_the_runner_message_shapes() {
     assert!(auth.contains("인증") && !auth.contains("https"), "{auth}");
 
     let perm = run(
-        &actor::spawn(None, QUICK),
+        &actor::spawn(None, QUICK_CANCEL),
         fake_launch(dir, "perm"),
         None,
         None,
@@ -440,11 +430,30 @@ fn fake_agent_turns_map_to_the_runner_message_shapes() {
 }
 
 #[test]
+fn a_silent_acp_child_can_answer_its_open_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let handle = actor::spawn(None, QUICK_CANCEL);
+    let (running, launch) = (handle.clone(), fake_launch(dir.path(), "delayed"));
+    let turn = std::thread::spawn(move || run(&running, launch, None, None, None));
+    let reply = join_within(turn, WAIT_CAP);
+    let pid = pid_file(dir.path(), "delayed.log.pid");
+    let transcript = log(dir.path(), "delayed");
+    assert_eq!(
+        reply,
+        (Ok(()), vec![text("hello"), done("hello", None)]),
+        "child {pid}, alive: {}\n{transcript}",
+        alive(pid),
+    );
+    assert!(alive(pid));
+    assert_eq!(transcript.matches("session/prompt").count(), 1);
+}
+
+#[test]
 fn system_prompt_rides_the_session_when_supported_else_the_first_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     for mode in ["append", "short"] {
-        let handle = actor::spawn(None, QUICK);
+        let handle = actor::spawn(None, QUICK_CANCEL);
         for _ in 0..2 {
             assert_eq!(
                 run(&handle, fake_launch(dir, mode), None, Some("SYS"), None).0,
@@ -479,26 +488,17 @@ fn a_person_stop_asks_agy_to_cancel_and_teardown_or_silence_ends_the_child() {
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().to_path_buf();
-        let handle = actor::spawn(
-            None,
-            Deadlines {
-                inactivity: WAIT_CAP,
-                ..QUICK
-            },
-        );
+        let handle = actor::spawn(None, QUICK_CANCEL);
         let token = std::sync::Arc::new(CancelToken::new());
-        let (stopper, at) = (token.clone(), dir.clone());
-        let canceller = std::thread::spawn(move || {
-            assert!(eventually(WAIT_CAP, || log(&at, mode).contains("session/prompt")));
-            stopper.publish_cancel(source);
-        });
-        let turn = run(&handle, fake_launch(&dir, mode), None, None, Some(&token));
+        let (running, launch, stop) = (handle.clone(), fake_launch(&dir, mode), token.clone());
+        let turn = std::thread::spawn(move || run(&running, launch, None, None, Some(&stop)));
+        assert!(eventually(WAIT_CAP, || log(&dir, mode).contains("session/prompt")));
+        token.publish_cancel(source);
         assert_eq!(
-            turn,
+            join_within(turn, Duration::from_secs(2)),
             (Ok(()), vec![]),
             "{source}: §4.1(a) a token-cancelled turn adds no terminal message"
         );
-        join_within(canceller, WAIT_CAP);
         assert_eq!(log(&dir, mode).contains("session/cancel"), asks, "{source}");
         let pid = pid_file(&dir, &format!("{mode}.log.pid"));
         let gone = eventually(Duration::from_secs(2), || !alive(pid));
@@ -543,7 +543,7 @@ fn the_agy_recording_holds_an_acp_turn_and_refuses_a_non_uuid_session() {
             cancel: None,
             conversation: None,
         };
-        let result = turn::drive(&actor::spawn(None, QUICK), request, outputs);
+        let result = turn::drive(&actor::spawn(None, QUICK_CANCEL), request, outputs);
         assert_eq!(result.is_ok(), mode == "uuid", "{result:?}");
         assert_eq!(
             log(root.path(), mode).contains("session/prompt"),
@@ -568,7 +568,7 @@ fn the_agy_recording_holds_an_acp_turn_and_refuses_a_non_uuid_session() {
 fn a_reply_from_an_earlier_child_never_closes_the_current_turn() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path().to_path_buf();
-    let handle = actor::spawn(None, QUICK);
+    let handle = actor::spawn(None, QUICK_CANCEL);
     assert_eq!(
         run(&handle, fake_launch(&dir, "eof"), None, None, None).0,
         Ok(())
@@ -599,7 +599,7 @@ fn a_long_answer_reaches_turn_bridge_as_the_print_path_sends_it() {
     let dir = tempfile::tempdir().unwrap();
     let conversation = "0d4f6a2e-6b8c-4f57-9a43-2f0d1b6c7e11";
     let (_, acp) = run(
-        &actor::spawn(None, QUICK),
+        &actor::spawn(None, QUICK_CANCEL),
         fake_launch(dir.path(), "long"),
         Some(conversation),
         None,
@@ -622,11 +622,10 @@ fn a_long_answer_reaches_turn_bridge_as_the_print_path_sends_it() {
 #[test]
 fn hard_stop_kills_only_that_destination_child_and_its_descendants() {
     let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
-    let patient = Deadlines {
-        inactivity: WAIT_CAP,
-        ..QUICK
-    };
-    let handles = [actor::spawn(None, patient), actor::spawn(None, patient)];
+    let handles = [
+        actor::spawn(None, QUICK_CANCEL),
+        actor::spawn(None, QUICK_CANCEL),
+    ];
     let turns: Vec<_> = (0..2)
         .map(|i| {
             let (handle, launch) = (handles[i].clone(), fake_launch(dirs[i].path(), "group"));
@@ -666,11 +665,7 @@ fn hard_stop_kills_only_that_destination_child_and_its_descendants() {
 fn a_forced_stop_that_agys_answer_outran_still_ends_the_child() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path().to_path_buf();
-    let patient = Deadlines {
-        inactivity: WAIT_CAP,
-        cancel: WAIT_CAP,
-    };
-    let handle = actor::spawn(None, patient);
+    let handle = actor::spawn(None, WAIT_CAP);
     let token = std::sync::Arc::new(CancelToken::new());
     let (stopper, at, actor) = (token.clone(), dir.clone(), handle.clone());
     let answer = std::thread::spawn(move || {
@@ -700,7 +695,7 @@ fn a_forced_stop_that_agys_answer_outran_still_ends_the_child() {
 fn an_earlier_child_exit_never_removes_the_next_child_record() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path().to_path_buf();
-    let handle = actor::spawn(Some(dir.clone()), QUICK);
+    let handle = actor::spawn(Some(dir.clone()), QUICK_CANCEL);
     let token = std::sync::Arc::new(CancelToken::new());
     let (stopper, at) = (token.clone(), dir.clone());
     let canceller = std::thread::spawn(move || {
@@ -813,7 +808,7 @@ fn boot_sweep_clears_only_the_recorded_group_and_holds_on_probe_errors() {
     assert!(child::sweep_recorded(&record).is_err() && record.exists() && alive(pid));
     let launch = fake_launch(dir, "short");
     let held = run(
-        &actor::spawn(Some(dir.into()), QUICK),
+        &actor::spawn(Some(dir.into()), QUICK_CANCEL),
         launch,
         None,
         None,
@@ -838,7 +833,7 @@ fn boot_sweep_clears_only_the_recorded_group_and_holds_on_probe_errors() {
     );
     assert_eq!(process_group_probe(pid), ProcessGroupProbe::Live);
     let (result, messages) = run(
-        &actor::spawn(Some(dir.into()), QUICK),
+        &actor::spawn(Some(dir.into()), QUICK_CANCEL),
         fake_launch(dir, "short"),
         None,
         None,
