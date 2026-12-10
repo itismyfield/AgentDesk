@@ -281,9 +281,8 @@ pub(super) async fn attach_paused_turn_watcher_for_inflight(
     Some(owner_channel_id)
 }
 
-/// The Discord intake O-body takeover. When the existing tui_o decision gives the row's body to
-/// O, the turn only takes over and pauses the run's live watcher and returns its owner; `None`
-/// leaves the legacy paused attach to the caller.
+/// When `tui_o` owns the body, takes over and pauses the run's live watcher and returns its owner.
+/// `None` leaves the legacy paused attach to the caller.
 pub(super) fn attach_intake_turn_watcher(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
