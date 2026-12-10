@@ -153,3 +153,31 @@ stateDiagram-v2
 | `AgyHistoryReadFailed`, `AgyRestore` | 읽기 실패나 잘못된 커서는 보류하고 소유권 상실은 `Error::Authority`로 반환한다. 다시 시도하면 저장된 하한으로 최신 이력부터 조회한다. [mod.rs:305](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L305), [mod.rs:111](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L111) |
 
 병합 뒤 TLC 1.7.4에서 `WriterAgyHistoryConfirm.cfg`, `WriterAgyHistoryFloor.cfg`, `WriterAgyLong.cfg`가 기대와 일치했다. `exact_receipt_survives_more_than_1000_later_messages`는 합성 요청의 첫 POST 뒤 메시지 1,001건이 추가돼도, 저널을 재개한 writer가 표준 완료 루프에서 원래 메시지의 영수증을 저장하고 각 조각과 footer를 한 번씩만 게시하는지 검사한다. [agy_delivery_tests.rs:368](../../../src/services/tui_o/writer/agy_delivery/agy_delivery_tests.rs#L368)
+
+## 하한과 같은 밀리초의 역순 첫 게시
+
+Discord snowflake는 같은 밀리초 안에서 숫자 순서가 게시 순서와 다를 수 있다. 첫 POST 직전에 저장한 최신 ID가 하한일 때, 같은 밀리초에 생성됐지만 숫자가 더 작은 첫 조각은 `id > 하한` 조회에서 빠져 `Held`로 멈췄다. 확인 조회는 이제 하한이 속한 밀리초의 시작(`id >> 22 << 22`)부터 포함하고, 가장 오래된 ID가 그 시작보다 작아질 때까지 페이지를 이어 읽는다. 같은 페이지에서 일치를 찾았더라도 하한의 밀리초 구간을 끝까지 확인한다. 대상·봇·correlation·본문 해시가 일치하는 후보가 정확히 한 건일 때만 영수증을 저장하고, 0건·복수·조회 실패는 `Held`로 남겨 다시 POST하지 않는다. 저널 형식은 바꾸지 않고 기존 `HandedOffWithHistory { floor, bot }`를 그대로 읽는다. 시간 비교는 `src/services/tui_o/store/ledger.rs:443`의 `>> 22` 밀리초 해석과 같다.
+
+모델은 `AgyHistoryCases`에 `sameMs`(하한보다 숫자가 작은 같은 밀리초의 첫 조각)를 더한다. `AgyHistoryPage`가 조회 하한을 `confirmation.lower`에 기록하고, `AgyHistoryBoundary`는 하한이 `floorMillisecond`일 때만 `sameMs` 표본을 일치로 센다. `AgyReceipt`는 확정한 표본 종류를 `history.receipt`에 남긴다. `Mut = "strictFloor"`는 수정 전 `id > 하한` 조회를 표현한다.
+
+| 설정 | 수정 전(`strictFloor`) | 수정 후 |
+|---|---|---|
+| `AgyNoDuplicate` | 유지 | 유지 |
+| `AgyHistoryReceiptIsUnique` | 유지 | 유지 |
+| `AgyHistoryAdvances` | `sameMs`에서 위반(`WriterAgyHistoryConfirmStrictFloor.cfg`) | 유지(`WriterAgyHistoryConfirm.cfg`) |
+
+TLC 1.7.4에서 `WriterAdoption.tla`에 걸린 81개 설정이 `expected.tsv`와 일치했다.
+
+| 모델 전이 | 코드 좌표 |
+|---|---|
+| `AgyHandOff` | `history_floor`가 최신 ID를 `HistoryFloor::After`로 반환하고 `State::hand_off`가 저장한다. [mod.rs:387](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L387), [agy_delivery.rs:79](../../../src/services/tui_o/store/agy_delivery.rs#L79) |
+| `AgyHistoryPage` | `confirm`이 저장된 하한을 밀리초 시작으로 바꾸고 각 페이지에서 그 이상인 ID만 후보로 본다. [mod.rs:290](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L290), [mod.rs:319](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L319), [mod.rs:383](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L383) |
+| `AgyHistoryBoundary` | 마지막 쪽이거나 가장 오래된 ID가 밀리초 시작보다 작을 때 고유 후보를 확정한다. [mod.rs:336](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L336) |
+| `AgyReceipt` | `deliver`가 확인된 메시지 ID로 영수증을 추가하고 시도를 지운다. [mod.rs:244](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L244), [mod.rs:268](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L268) |
+
+| 진입점 | 경로 |
+|---|---|
+| 원래 lease로 재개 | `Replay::open` → `advance` → `deliver` → `confirm`. [mod.rs:91](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L91), [mod.rs:140](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L140) |
+| 저널에서 lease 복원 | `Replay::recover` → `advance` → `deliver` → `confirm`. [mod.rs:102](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L102) |
+
+두 번째 이후 조각은 저장된 이전 영수증 ID보다 큰 ID만 보는 기존 규칙을 유지한다. `restart_confirms_first_post_minted_below_floor_in_same_millisecond`는 하한보다 숫자가 작은 같은 밀리초 ID로 첫 조각을 게시한 뒤 영수증 저장 실패와 `Replay::recover`를 재현하고, 같은 메시지 ID로 영수증 1건과 추가 POST 0회를 단언한다. [agy_delivery_tests.rs:412](../../../src/services/tui_o/writer/agy_delivery/agy_delivery_tests.rs#L412)
