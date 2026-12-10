@@ -185,8 +185,7 @@ load_script_check_inputs() {
   fi
 }
 script_check_selected=""
-# Timing is log-only; fixtures that copy just this runner keep running without it.
-source scripts/ci/script_check_timing.sh 2>/dev/null || { script_check_timing_start() { :; }; script_check_timing_end() { :; }; }
+source scripts/ci/script_check_timing.sh
 banner() {
   # Sharded and list runs accept only checks opened by run_check.
   if [ -n "$SCRIPT_CHECK_SHARD$SCRIPT_CHECK_LIST$script_check_self_tests_only" ] && [ -z "$script_check_selected" ]; then

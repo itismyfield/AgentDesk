@@ -230,13 +230,29 @@ class ScriptCheckShardOwnership(unittest.TestCase):
                                        ("census", "timing other shard", "true"),
                                        ("guards", "timing fail", "false")]
         )
+        env = clean_env()
+        # The fixture fails on purpose; keep it out of the enclosing CI step summary.
+        env.pop("GITHUB_STEP_SUMMARY", None)
         with tempfile.TemporaryDirectory(prefix="script-check-timing-") as tmp:
             script = Path(tmp) / "ci-script-checks.sh"
             script.write_text(prelude + checks, encoding="utf-8")
             result = subprocess.run(
-                ["bash", str(script), "--shard", "guards"], cwd=REPO_ROOT, env=clean_env(),
+                ["bash", str(script), "--shard", "guards"], cwd=REPO_ROOT, env=env,
                 capture_output=True, text=True, timeout=120,
             )
+            # A passing-only runner in a root with every helper except timing.
+            (Path(tmp) / "scripts/ci").mkdir(parents=True)
+            inputs = "scripts/ci/script_check_inputs.py"
+            (Path(tmp) / inputs).write_bytes((REPO_ROOT / inputs).read_bytes())
+            script.write_text(prelude + checks.split("\nif run_check census")[0], encoding="utf-8")
+            missing = subprocess.run(
+                ["bash", str(script), "--shard", "guards"], cwd=tmp, env=env,
+                capture_output=True, text=True, timeout=120,
+            )
+        # Without the timing helper the runner must fail, never pass untimed.
+        self.assertNotEqual(missing.returncode, 0, missing.stdout)
+        self.assertIn("script_check_timing.sh", missing.stderr)
+        self.assertNotIn("=== timing ok ===", missing.stdout)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("::error title=timing fail::FAIL: timing fail", result.stdout)
         rows = [line.split("\t") for line in result.stdout.splitlines()
@@ -245,6 +261,17 @@ class ScriptCheckShardOwnership(unittest.TestCase):
                          [("guards", "ok", "timing ok"), ("guards", "fail rc=1", "timing fail")])
         for row in rows:
             self.assertRegex(row[3], r"^\d+\.\d{3}$")
+
+    def test_timing_summary_reads_gh_run_log_prefixes(self) -> None:
+        log = ("Script checks runner (guards)\tRun checks\t2026-12-10T22:28:40Z "
+               "SCRIPT_CHECK_TIME\tguards\tok\t1.500\ta\n"
+               "SCRIPT_CHECK_TIME\tguards\tfail rc=1\t2.250\tb\n")
+        result = subprocess.run(
+            ["bash", "scripts/ci/script_check_timing.sh", "summarize"], cwd=REPO_ROOT,
+            input=log, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("shard\tguards\t3.750\t2 checks", result.stdout.splitlines())
 
 
 GIANT_DEADLINE_CHECK = "Giant deadline warning reporter contract"

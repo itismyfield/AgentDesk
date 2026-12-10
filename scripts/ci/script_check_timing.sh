@@ -41,7 +41,8 @@ script_check_timing_end() {
 # Per-shard totals, then every check slowest first, from one or more CI logs.
 script_check_timing_summarize() {
   awk -F '\t' '
-    { sub(/^[^\t]*SCRIPT_CHECK_TIME\t/, "SCRIPT_CHECK_TIME\t") }
+    # gh run logs prefix "job<TAB>step<TAB>timestamp "; drop everything before the marker.
+    { i = index($0, "SCRIPT_CHECK_TIME\t"); if (i > 1) $0 = substr($0, i) }
     $1 == "SCRIPT_CHECK_TIME" && NF >= 5 {
       total[$2] += $4; count[$2]++
       printf "check\t%s\t%s\t%s\t%s\n", $2, $4, $3, $5 | "sort -t \"\t\" -k3,3gr"
