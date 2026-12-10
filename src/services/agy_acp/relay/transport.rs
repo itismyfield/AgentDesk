@@ -11,7 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
 use super::journal::{check_socket, invalid};
-use super::{Action, Grant, Header, Prefix, Record, SOCKET, Shared, Span};
+use super::{Action, CancelExecution, Grant, Header, Prefix, Record, SOCKET, Shared, Span};
 
 const MAX_FRAME: usize = 64 << 20;
 
@@ -19,6 +19,7 @@ const MAX_FRAME: usize = 64 << 20;
 #[serde(tag = "op", content = "data", rename_all = "snake_case")]
 enum Request {
     Attach(Header),
+    Cancel(CancelExecution),
     Intent(Value),
     Accept(Action),
     Frontier,
@@ -28,6 +29,7 @@ enum Request {
 #[serde(tag = "result", content = "data", rename_all = "snake_case")]
 enum Reply {
     Attached(Grant),
+    Cancelled(bool),
     Recorded(Span),
     Frontier(u64),
     Held,
@@ -71,6 +73,10 @@ fn same_user(socket: &UnixStream) -> io::Result<()> {
 pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<()> {
     same_user(&socket)?;
     let first = tokio::time::timeout(Duration::from_secs(10), read(&mut socket)).await??;
+    if let Request::Cancel(execution) = first {
+        let sent = shared.with(move |state| state.cancel(execution)).await?;
+        return write(&mut socket, &Reply::Cancelled(sent)).await;
+    }
     let Request::Attach(header) = first else {
         return Err(invalid("expected relay attach"));
     };
@@ -87,7 +93,9 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
                         Request::Intent(body) => s.intent(epoch, body).map(Reply::Recorded),
                         Request::Accept(action) => s.accept(epoch, action).map(Reply::Recorded),
                         Request::Frontier => Ok(Reply::Frontier(s.log.end())),
-                        Request::Attach(_) => Err(invalid("connection already attached")),
+                        Request::Attach(_) | Request::Cancel(_) => {
+                            Err(invalid("connection already attached"))
+                        }
                     }
                 })
                 .await;
@@ -104,6 +112,17 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
         biased;
         _ = seat.wait_for(|current| *current != epoch) => Ok(()),
         result = requests => result,
+    }
+}
+
+pub(crate) async fn cancel_execution(dir: &Path, execution: CancelExecution) -> io::Result<bool> {
+    check_socket(dir)?;
+    let mut socket = UnixStream::connect(dir.join(SOCKET)).await?;
+    same_user(&socket)?;
+    write(&mut socket, &Request::Cancel(execution)).await?;
+    match read(&mut socket).await? {
+        Reply::Cancelled(sent) => Ok(sent),
+        _ => Err(invalid("unexpected relay cancel reply")),
     }
 }
 

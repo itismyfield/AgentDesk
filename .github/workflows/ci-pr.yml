@@ -319,6 +319,7 @@ jobs:
               - 'src/services/legacy_body_census/**'
               # queue/ and the cancel lookup wire the forced Herdr cancel behind cfg(unix).
               - 'src/services/queue/**'
+              - 'src/services/session_forwarding/acp_cancel.rs'
               - 'src/services/session_forwarding/cancel_lookup.rs'
               - 'src/services/session_forwarding/probe/tests.rs'
               # The recovery root issuer is a cfg(unix) file outside src/cli.

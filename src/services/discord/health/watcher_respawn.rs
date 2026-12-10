@@ -57,6 +57,7 @@ mod claude_original_tests;
 use absence_state::{WatcherAbsenceKey, WatcherAbsenceState, respawn_backoff_secs};
 mod idle_relay_absence;
 mod live_bridge_guard;
+mod native_tui_retire;
 use live_bridge_guard::retry_pending_watcher_respawn;
 
 use idle_relay_absence::observe_routable_unwatched_tui_sessions;
@@ -651,6 +652,9 @@ async fn retry_pending_watcher_respawn_admitted(
         .map(discord::inflight::InflightEpisodePin::from_state);
     if let Some(pin) = expected_episode.as_ref() {
         reclaim_watcherless_session_bound_relay(registry, provider, channel_id, pin).await;
+    }
+    if native_tui_retire::retires(provider, channel_id, expected_episode.as_ref()) {
+        return false;
     }
     let spawned = respawn_watcher_after_force_clean(
         registry,

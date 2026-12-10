@@ -366,7 +366,7 @@ mod tests {
             resume["_meta"]["antigravity"]["systemPrompt"]["append"],
             "SYS"
         );
-        let cancel = rpc::notification("session/cancel", wire::cancel_params("s-1"));
+        let cancel = wire::cancel_notification("s-1");
         assert_eq!(
             round_trip(&cancel),
             Inbound::Notification {

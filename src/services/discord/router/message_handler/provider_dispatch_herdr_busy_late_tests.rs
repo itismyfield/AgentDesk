@@ -2,7 +2,9 @@
 use super::*;
 use crate::services::discord::queue_io::input_owner::drive::{Drive, Handoff, wake};
 use crate::services::discord::router::message_handler::provider_dispatch as dispatch;
-use crate::services::tui_prompt_dedupe::binding_events::{BindingTarget, binding_events_since};
+use crate::services::tui_prompt_dedupe::binding_events::{
+    BindingEvent, BindingTarget, SourceId, binding_events_since, subscribe_binding_events,
+};
 use tokio::sync::mpsc;
 
 enum Pass {
@@ -223,20 +225,37 @@ pub(super) fn write_on_enter(
 }
 
 fn resolved(session: &str, path: &Path, logical: &str, nonce: &str) -> bool {
-    binding_events_since(CHANNEL, 0)
-        .unwrap()
+    let events = binding_events_since(CHANNEL, 0).unwrap();
+    let own = |event: &&BindingEvent| {
+        event.tmux_session == logical && event.execution_nonce.as_deref() == Some(nonce)
+    };
+    let names = |source: &SourceId| source.session_id == session && source.path.as_path() == path;
+    let closed = events.iter().filter(own).any(|pending| {
+        matches!(&pending.new, BindingTarget::Pending { payload_session_id, .. } if payload_session_id == session)
+            && events.iter().filter(own).any(|event| {
+                matches!(&event.new, BindingTarget::Resolved { pending_seq, source }
+                    if *pending_seq == pending.seq && names(source))
+            })
+    });
+    let current = events
         .iter()
+        .filter(own)
         .rev()
-        .find(|event| {
-            event.tmux_session == logical
-                && event.execution_nonce.as_deref() == Some(nonce)
-                && !matches!(event.new, BindingTarget::Rejected { .. })
-        })
-        .is_some_and(|event| {
-            matches!(&event.new,
-        BindingTarget::Resolved { source, .. }
-            if source.session_id == session && source.path.as_path() == path)
-        })
+        .find(|event| !matches!(event.new, BindingTarget::Rejected { .. }));
+    closed && current.is_some_and(|event| {
+        matches!(&event.new, BindingTarget::Source(source) | BindingTarget::Resolved { source, .. }
+                if names(source))
+    })
+}
+
+async fn binding_resolved(session: &str, path: &Path, logical: &str, nonce: &str) {
+    let mut commits = subscribe_binding_events(CHANNEL).unwrap();
+    while !resolved(session, path, logical, nonce) {
+        commits
+            .changed()
+            .await
+            .expect("the binding log stays observed");
+    }
 }
 
 #[test]
@@ -791,17 +810,11 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
             .expect("own unwind releases the pending source wake");
         release.send(()).unwrap();
         let settled = source_input_settled(&intake, &original, &heads).await;
-        crate::test_support::wait::poll_within(
-            async || {
-                resolved(&session, &path, fx.logical(), &nonce)
-                    .then_some(())
-                    .ok_or_else(|| "the successor binding is still pending".into())
-            },
+        crate::test_support::wait::await_within(
+            binding_resolved(&session, &path, fx.logical(), &nonce),
             LIMIT,
-            "the retried front resolves its own binding",
         )
-        .await
-        .unwrap();
+        .await;
         assert_eq!(settled["items"], json!([]));
         assert!(settled["head_injection"].is_null());
         let sends = fx.rig.sends();

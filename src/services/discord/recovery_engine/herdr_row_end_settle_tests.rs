@@ -360,7 +360,8 @@ fn a_row_without_its_input_time_ends_with_the_neutral_notice_pg() {
             let (taken, _reset) = run.sentinel().await;
             run.pass().await;
             assert_ended(&run, NEUTRAL_NOTICE, &taken).await;
-            assert_eq!(run.texts(), [NEUTRAL_NOTICE], "only the neutral notice");
+            assert_eq!(run.mock.delivered_texts(), [NEUTRAL_NOTICE]);
+            assert_eq!(run.mock.post_count(UNTIMED, NEUTRAL_NOTICE), 1);
             run.close().await;
         },
     );
@@ -459,13 +460,8 @@ fn the_sweep_wakes_a_stalled_end_pass_pg() {
             );
             let ended = wait(Duration::from_secs(30), || run.durable().is_none()).await;
             assert!(ended, "the woken pass ends the row: {:?}", run.texts());
-            settled_tasks().await;
             let texts = run.texts();
-            assert_eq!(
-                texts.iter().filter(|t| t.contains(ANSWER)).count(),
-                1,
-                "{texts:?}"
-            );
+            assert!(!texts.iter().any(|t| t.contains(ANSWER)), "{texts:?}");
             assert!(!herdr::held(), "the execution's input hold is released");
             run.close().await;
         },

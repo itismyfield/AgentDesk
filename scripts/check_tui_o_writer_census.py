@@ -197,6 +197,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "recovery_engine/completion_delivery.rs": {"relay_recovered_body_to_placeholder": 3},
     "recovery_engine/herdr_before_start_restart.rs": {"replace_message_with_outcome": 1},
     "recovery_engine/herdr_row_end.rs": {"relay_recovered_terminal_text_to_placeholder": 2},
+    "recovery_engine/restart_notice.rs": {"send_terminal_notice_http_once": 1},
     "recovery_engine/restore_inflight.rs": {"relay_recovered_terminal_text_to_placeholder": 2},
     "recovery_engine/terminal_text_idempotency.rs": {"replace_long_message*": 2, "send_long_message*": 2},
     "recovery_paths/controller_cutover.rs": {"deliver_turn_output*": 1},
@@ -310,11 +311,13 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "placeholder_sweeper.rs": ("1-D-notice", "KEEP_NONBODY"),
     # Control Notice via the reference helper; no O body authority or original/body text.
     "queue_io/turn_admission.rs": ("INPUT-FENCE-notice", "KEEP_NONBODY"),
+    # W30 confirmed TUI exits before these shared funnels. Keep non-target W30 and W31 coverage.
     "recovery_engine/completion_delivery.rs": ("W30,W31", "CUT_D"),
     # Dormant restart stop notice on the turn's own message, sent only when O peek is Ok(false).
     "recovery_engine/herdr_before_start_restart.rs": ("1-D-notice", "KEEP_NONBODY"),
     # Neutral restart notice on the turn's own card or a new message: no body, claim or context.
     "recovery_engine/herdr_row_end.rs": ("1-D-notice", "KEEP_NONBODY"),
+    "recovery_engine/restart_notice.rs": ("W30-notice", "KEEP_NONBODY"),
     "recovery_engine/restore_inflight.rs": ("1-D-notice", "KEEP_NONBODY"),
     "recovery_engine/terminal_text_idempotency.rs": ("W32", "COV:W32"),
     "recovery_paths/controller_cutover.rs": ("W30a", "COV:W30"),
@@ -336,10 +339,12 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "session_relay_sink.rs": ("W20", "CUT_D"),
     "session_relay_sink/journal.rs": ("W20b", "COV:W20"),
     "session_relay_sink/short_controller.rs": ("W20a", "COV:W20"),
-    "session_relay_sink/task_notification_context.rs": ("W20d,W21", "COV:W20"),
+    # W21 confirmed TUI responses bypass this sink's claim and POST; W20d and non-TUI sends remain gated.
+    "session_relay_sink/task_notification_context.rs": ("W20d,W21", "CUT_D"),
     "startup_reclaim.rs": ("1-D-notice", "KEEP_NONBODY"),
     "subagent_card.rs": ("SUBAGENT-CARD", "KEEP_NONBODY"),
-    "task_notification_delivery/response_chunks.rs": ("W21", "COV:W20"),
+    # Shared transport still called by the watcher and non-TUI delivery routes.
+    "task_notification_delivery/response_chunks.rs": ("W21", "CUT_D"),
     "tmux_placeholder_suppression/ops.rs": ("W05", "KEEP_NONBODY"),
     "tmux_restart_handoff.rs": ("W34", "CUT_D"),
     "tmux_watcher.rs": ("W01,W03", "CUT_D", "tmux_watcher/terminal_direct_fallback.rs"),
@@ -424,12 +429,12 @@ EXPECTED_GATES: dict[str, tuple[str, ...]] = {
     ),
     "src/services/discord/session_relay_sink.rs": (
         "deliver_response:peek",
-        "deliver_response:peek",
         "deliver_response:claim",
         "deliver_response:claim",
     ),
     "src/services/discord/session_relay_sink/task_notification_context.rs": (
-        "task_response_claim_for_card:peek",
+        # A confirmed Claude/Codex TUI task response is O's: W21 takes no Legacy claim (#7651).
+        "o_answer:peek",
         "deliver_new_message_with_task_authority:claim",
         "deliver_new_message_with_task_authority:claim",
     ),
