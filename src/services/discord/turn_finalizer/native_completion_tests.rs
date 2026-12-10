@@ -906,29 +906,34 @@ fn native_8261_completion_stores_the_run_session_as_channel_selector_pg() {
                 use crate::services::discord::turn_finalizer::terminal_handler::native_supply::{
                     native_completion::hook_tests::HOLD_SETTLEMENT_LOCK, port,
                 };
+                use crate::services::tui_o::{shadow::SourceRange, writer::input_notices::NoticeOrigin};
                 use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 
                 let (key, actor) = b2b_active(&f, &shared).await;
-                supply_register(&f, &shared, key, Some(actor.clone())).await;
-                let prepared = NativePrepared::capture(
-                    &f.history, NS, f.ticket.clone(), key, Some(actor), &shared,
-                ).await.unwrap();
-                let batch = b2b_batch(&f);
-                let target = &f.ticket.source.as_ref().unwrap().target;
-                let work = prepared
-                    .admit(&batch, &batch, 0, target, &f.history, &shared).await.unwrap();
+                supply_register(&f, &shared, key, Some(actor)).await;
+                let mut batch = b2b_batch(&f);
+                batch.generation = key.generation;
+                batch.binding_seq = 1;
+                let origin = NoticeOrigin {
+                    record: SourceRange { source: batch.binding.source.clone(), start: 0, end: batch.through },
+                    logical_session: "fixture-pane".into(),
+                    binding_seq: batch.binding_seq,
+                    execution_nonce: "incarnation-1".into(),
+                };
+                let capture = SupplyCapture::new(&f, &fixture.root.join("after-clear-store"), true);
+                let port = port(channel_id, shared.clone(), capture.bindings);
                 let lock_path = fixture.root.join("after-clear.lock");
                 let open_lock = || {
                     std::fs::OpenOptions::new().read(true).write(true).open(&lock_path).unwrap()
                 };
                 let lock = open_lock();
                 let first = HOLD_SETTLEMENT_LOCK
-                    .scope(lock.try_clone().unwrap(), b2b_submit(&shared, work, &f.history))
+                    .scope(lock.try_clone().unwrap(), await_within(
+                        port.inner.offer(batch.clone(), batch, 0, origin), WAIT_CAP,
+                    ))
                     .await;
                 lock.unlock().unwrap();
                 assert_eq!(first, Err("native control history busy".into()));
-                let capture = SupplyCapture::new(&f, &fixture.root.join("after-clear-store"), true);
-                let port = port(channel_id, shared.clone(), capture.bindings);
                 let revision = f.history.native_classification_revision().unwrap();
                 HOLD_SETTLEMENT_LOCK
                     .scope(lock.try_clone().unwrap(), await_within(port.inner.retry(), WAIT_CAP))
