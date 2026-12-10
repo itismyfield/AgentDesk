@@ -304,13 +304,9 @@ fi
 
 if run_check guards "shellcheck scripts"; then
 if command -v shellcheck >/dev/null 2>&1; then
-  FAILED=0
-  while IFS= read -r f; do
-    shellcheck -S warning "$f" || FAILED=1
-  done < <(find . -name '*.sh' -not -path './target/*' -not -path './.git/*')
-  if [ "$FAILED" -ne 0 ]; then
-    exit "$FAILED"
-  fi
+  # Keep batches small to limit the run time of multi-file ShellCheck invocations.
+  find . -name '*.sh' -not -path './target/*' -not -path './.git/*' -print0 |
+    xargs -0 -r -n 4 shellcheck -S warning
 else
   echo "::warning::shellcheck not found; skipping shell script lint"
 fi
