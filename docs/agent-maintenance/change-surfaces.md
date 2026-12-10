@@ -2447,6 +2447,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/cli/doctor/orchestrator.rs`
 - `src/cli/init.rs`
 - `src/cli/provider_cli/mod.rs`
+- `src/config/test_instance/environment.rs`
 - `src/db/auto_queue/entries.rs`
 - `src/db/dispatched_sessions.rs`
 - `src/db/dispatches/mod.rs`
