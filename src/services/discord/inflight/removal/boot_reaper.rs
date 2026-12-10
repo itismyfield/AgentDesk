@@ -4,7 +4,7 @@
 use super::*;
 use std::time::{Duration, SystemTime};
 
-pub(super) mod recorded_recovery;
+pub(in crate::services::discord) mod recorded_recovery;
 use recorded_recovery::RecordedVerdict;
 
 const ORPHAN_SIDECAR_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);

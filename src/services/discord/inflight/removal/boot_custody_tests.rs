@@ -568,39 +568,79 @@ async fn recorded_acp_boot_preserves_only_matching_execution() {
     let (matching, other) = (5_997_301, 5_997_302);
     let (matching_nonce, matching_row) = recorded(matching, false);
     let (other_nonce, other_row) = recorded(other, true);
-    test_rows::install(vec![matching_row, other_row]);
-    let seed = |channel_id: u64, nonce: Option<&str>, generation: Option<u64>, age: i64| {
+    test_rows::install(Ok(vec![matching_row, other_row]));
+    let state = |channel_id: u64, nonce: Option<&str>, generation: Option<u64>, owed: bool| {
         let mut state = row(channel_id, None);
         state.provider = AGY.as_str().into();
         state.hosted_execution_nonce = nonce.map(str::to_owned);
         state.restart_generation = generation;
-        let path = inflight_state_path(&env.dir(), &AGY, channel_id);
+        if owed {
+            state.input_origin_ids = vec![format!("origin-{channel_id}")];
+        }
+        state
+    };
+    let seed = |env: &Env, state: &InflightTurnState, age: i64| {
+        let path = inflight_state_path(&env.dir(), &AGY, state.channel_id);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        super::super::stale_read_test_support::rewrite(&path, &state, age);
+        super::super::stale_read_test_support::rewrite(&path, state, age);
         path
     };
-    let kept = seed(matching, Some(&matching_nonce), None, STALE);
-    let foreign_log = seed(other, Some(&other_nonce), None, STALE);
-    let print_row = seed(5_997_303, None, None, STALE);
+    let unmarked = |path: &Path| {
+        let row: InflightTurnState = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        row.terminal_receipt.is_none()
+    };
+    let owed = state(matching, Some(&matching_nonce), None, true);
+    let kept = seed(&env, &owed, STALE);
+    let foreign_log = seed(&env, &state(other, Some(&other_nonce), None, false), STALE);
+    let print_row = seed(&env, &state(5_997_303, None, None, false), STALE);
 
     let report = reap_inflight_rows_at_boot_with_guard(&BootReapOnce::default(), &AGY, None).await;
     assert_eq!((report.kept, report.reaped_stale), (1, 2), "{report:?}");
     assert!(
-        kept.exists(),
-        "the recorded execution's row survives the boot reaper"
+        kept.exists() && unmarked(&kept),
+        "the recorded execution's row survives the boot reaper without a failed receipt"
     );
     assert!(!foreign_log.exists() && !print_row.exists());
 
-    seed(matching, Some(&matching_nonce), Some(G - 2), 0);
+    let old_generation = state(matching, Some(&matching_nonce), Some(G - 2), true);
+    seed(&env, &old_generation, 0);
     assert_eq!(
         invalidate_stale_generation_in_root(&env.dir(), &AGY, G),
         Vec::new()
     );
-    assert!(kept.exists(), "generation invalidation keeps it too");
-    seed(matching, Some(&other_nonce), Some(G - 2), 0);
+    assert!(
+        kept.exists() && unmarked(&kept),
+        "generation invalidation keeps it unmarked too"
+    );
+    let restore = super::boot_reaper::recorded_recovery::without_recorded;
+    assert!(
+        restore(vec![old_generation.clone()]).is_empty(),
+        "the general restore is not handed the recorded execution"
+    );
+    seed(
+        &env,
+        &state(matching, Some(&other_nonce), Some(G - 2), false),
+        0,
+    );
     assert_eq!(
         invalidate_stale_generation_in_root(&env.dir(), &AGY, G),
         vec![(matching, Some(G - 2))],
         "another execution on the same channel keeps the existing verdict"
     );
+
+    drop(env);
+    let env = Env::new();
+    test_rows::install(Err("sessions unavailable".into()));
+    let held = seed(&env, &old_generation, 0);
+    let report = reap_inflight_rows_at_boot_with_guard(&BootReapOnce::default(), &AGY, None).await;
+    assert_eq!(report.incomplete, 1, "{report:?}");
+    assert_eq!(
+        invalidate_stale_generation_in_root(&env.dir(), &AGY, G),
+        Vec::new()
+    );
+    assert!(
+        held.exists() && unmarked(&held),
+        "a failed discovery holds the row at both boundaries"
+    );
+    assert!(restore(vec![old_generation]).is_empty());
 }

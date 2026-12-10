@@ -13,6 +13,7 @@ type SessionRow = ([Option<String>; 4], Value);
 struct RecordedBoot {
     preserved: Vec<Execution>,
     held: Vec<Execution>,
+    failed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +35,12 @@ fn published(root: &Path, provider: &ProviderKind) -> Option<Arc<RecordedBoot>> 
     map.get(&key).cloned()
 }
 
+fn publish(root: PathBuf, provider: &ProviderKind, boot: RecordedBoot) {
+    let key = (root, provider.as_str().to_owned());
+    let mut map = discovered().lock().unwrap_or_else(|p| p.into_inner());
+    map.insert(key, Arc::new(boot));
+}
+
 pub(in super::super) fn verdict(
     root: &Path,
     provider: &ProviderKind,
@@ -42,8 +49,12 @@ pub(in super::super) fn verdict(
     let Some(nonce) = row.hosted_execution_nonce.as_deref() else {
         return RecordedVerdict::Existing;
     };
-    let Some(boot) = published(root, provider) else {
+    if *provider != ProviderKind::Antigravity {
         return RecordedVerdict::Existing;
+    }
+    let boot = match published(root, provider) {
+        Some(boot) if !boot.failed => boot,
+        _ => return RecordedVerdict::Hold,
     };
     let names = |execution: &Execution| execution.0 == row.channel_id && execution.1 == nonce;
     if boot.preserved.iter().any(names) {
@@ -63,6 +74,31 @@ pub(in super::super) fn keeps(
     verdict(root, provider, row) != RecordedVerdict::Existing
 }
 
+pub(in crate::services::discord::inflight) fn mark_owed(
+    path: &Path,
+    provider: &ProviderKind,
+    row: &InflightTurnState,
+) -> Option<InflightTurnState> {
+    let root = path.parent().and_then(Path::parent)?;
+    if keeps(root, provider, row) {
+        return None;
+    }
+    crate::services::discord::inflight::terminal_receipt_stamp::keep_owed_row_marked(path, row)
+}
+
+pub(in crate::services::discord) fn without_recorded(
+    mut states: Vec<InflightTurnState>,
+) -> Vec<InflightTurnState> {
+    let Some(root) = inflight_runtime_root() else {
+        return states;
+    };
+    states.retain(|row| {
+        let provider = row.provider_kind();
+        provider.is_none_or(|provider| !keeps(&root, &provider, row))
+    });
+    states
+}
+
 pub(super) async fn discover_before_reap(
     pool: Option<&sqlx::PgPool>,
     provider: &ProviderKind,
@@ -70,9 +106,31 @@ pub(super) async fn discover_before_reap(
     let Some(root) = inflight_runtime_root() else {
         return Ok(());
     };
-    if published(&root, provider).is_some() {
+    if *provider != ProviderKind::Antigravity
+        || published(&root, provider).is_some_and(|boot| !boot.failed)
+    {
         return Ok(());
     }
+    match discover(pool, provider).await {
+        Ok(boot) => {
+            publish(root, provider, boot);
+            Ok(())
+        }
+        Err(error) => {
+            let failed = RecordedBoot {
+                failed: true,
+                ..RecordedBoot::default()
+            };
+            publish(root, provider, failed);
+            Err(error)
+        }
+    }
+}
+
+async fn discover(
+    pool: Option<&sqlx::PgPool>,
+    provider: &ProviderKind,
+) -> Result<RecordedBoot, String> {
     let node = crate::config::session_hosts::local_node();
     let runtime = crate::config::runtime_root().map(|root| root.display().to_string());
     let local = |record: &HostedExecution| {
@@ -86,13 +144,9 @@ pub(super) async fn discover_before_reap(
         .filter_map(|(identity, raw)| herdr_execution(Some(raw), identity))
         .filter(local)
         .collect();
-    let boot = tokio::task::spawn_blocking(move || classify(records))
+    tokio::task::spawn_blocking(move || classify(records))
         .await
-        .map_err(|error| format!("recorded ACP discovery: {error}"))?;
-    let key = (root, provider.as_str().to_owned());
-    let mut map = discovered().lock().unwrap_or_else(|p| p.into_inner());
-    map.entry(key).or_insert_with(|| Arc::new(boot));
-    Ok(())
+        .map_err(|error| format!("recorded ACP discovery: {error}"))
 }
 
 async fn session_rows(
@@ -101,7 +155,7 @@ async fn session_rows(
 ) -> Result<Vec<SessionRow>, String> {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(rows) = test_rows::take() {
-        return Ok(rows);
+        return rows;
     }
     let Some(pool) = pool else {
         return Ok(Vec::new());
@@ -203,13 +257,15 @@ pub(in crate::services::discord::inflight) mod test_rows {
     use super::SessionRow;
     use std::cell::RefCell;
 
-    thread_local!(static ROWS: RefCell<Option<Vec<SessionRow>>> = const { RefCell::new(None) });
+    type Rows = Result<Vec<SessionRow>, String>;
 
-    pub(in crate::services::discord::inflight) fn install(rows: Vec<SessionRow>) {
+    thread_local!(static ROWS: RefCell<Option<Rows>> = const { RefCell::new(None) });
+
+    pub(in crate::services::discord::inflight) fn install(rows: Rows) {
         ROWS.set(Some(rows));
     }
 
-    pub(super) fn take() -> Option<Vec<SessionRow>> {
+    pub(super) fn take() -> Option<Rows> {
         ROWS.take()
     }
 }

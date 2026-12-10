@@ -165,13 +165,31 @@ Coordinates at this slice's head. "Not in slice 1" marks a design step that a la
 
 ## Boot keeps the recorded execution (S3a)
 
-[`AgyAcpRelay.cfg`](AgyAcpRelay.cfg) also checks `NoOwnRowLost` and `NoOtherRowKept` (184 distinct states). Boot discovery runs before any boot retirement. It reads each Bound record this node and runtime root own, then the relay journal header that the record's `initial_source` names. A row is kept only when its channel and execution nonce name a record whose header has the same log ID, nonce, destination and owner node. A journal that cannot be read for a transient reason holds the rows that name it. A journal that belongs to another execution, a row of another execution on the same channel, and a row with no recorded nonce (the older `--print` rows) keep the existing verdict. [`AgyAcpBootReapFirst.cfg`](AgyAcpBootReapFirst.cfg) runs the reaper before discovery and breaks `NoOwnRowLost` in 11 states. The model has no transition that starts an execution at boot. In the code, a kept stale row stays hidden from the general restore loader, so a boot does not start it again. Reattach and replay come in a later slice.
+[`AgyAcpRelay.cfg`](AgyAcpRelay.cfg) also checks `NoOwnRowLost`, `NoOtherRowKept`, `NoFailedReceiptOnOwn` and `NoBootRerun` (376 distinct states).
+
+Boot discovery runs for Antigravity only, before any boot retirement. It reads each Bound record that this node and runtime root own, then the relay journal header named by the record's `initial_source`. A row is kept only when its channel and execution nonce name a record whose header has the same log ID, nonce, destination and owner node.
+
+A row is held, neither marked nor removed, in two cases:
+- the journal cannot be read for a transient reason;
+- discovery failed or has not run, in which case every Antigravity row with a hosted nonce is held.
+
+These keep the existing verdict: a journal that belongs to another execution, a row of another execution on the same channel, and a row with no recorded nonce (the older `--print` rows).
+
+The kept check runs before the owed-origin failed receipt at both removal boundaries. The general restore's `settle_boot` is never handed a kept row, so it neither settles it nor runs it again. Reattach and replay come in a later slice.
+
+| Mutant | Change | Breaks |
+|---|---|---|
+| [`AgyAcpBootReapFirst.cfg`](AgyAcpBootReapFirst.cfg) | the reaper runs before discovery | `NoOwnRowLost` |
+| [`AgyAcpReceiptBeforeKeep.cfg`](AgyAcpReceiptBeforeKeep.cfg) | the owed-origin failed receipt is written before the kept check | `NoFailedReceiptOnOwn` |
+| [`AgyAcpRestoreKept.cfg`](AgyAcpRestoreKept.cfg) | the general restore is handed the kept row | `NoBootRerun` |
 
 | Transition | Code |
 |---|---|
-| `Find` | `src/services/discord/inflight/removal/boot_reaper.rs:90` → `boot_reaper/recorded_recovery.rs:66` `discover_before_reap`; header `:158` → `src/services/agy_acp/relay/journal.rs:309` `Prefix::header`; host read `recorded_recovery.rs:186` `InteractiveSessionHost::recover`; kept `:167`, held `:173` |
-| `Reap` (boot reaper) | `boot_reaper.rs:205` `reap_inflight_rows_at_boot_in_root`; verdict under the row lock `:279`/`:283` before unlink `:313` |
-| `Reap` (generation invalidation) | `src/services/discord/inflight/removal.rs:352` `recorded_recovery::keeps` under the row lock, before unlink `:363` |
+| `Find` | `src/services/discord/inflight/removal/boot_reaper.rs:90` → `boot_reaper/recorded_recovery.rs:102` `discover_before_reap`; failure published as held `:124`; header `:212` → `src/services/agy_acp/relay/journal.rs:309` `Prefix::header`; host read `recorded_recovery.rs:240` `InteractiveSessionHost::recover`; kept `:221`, held `:227` |
+| `Reap` (loader verdict) | `src/services/discord/inflight/removal.rs:637` → `recorded_recovery.rs:77` `mark_owed`: kept check before `keep_owed_row_marked` |
+| `Reap` (boot reaper) | `boot_reaper.rs:279`/`:283` under the row lock, before unlink `:313` |
+| `Reap` (generation invalidation) | `removal.rs:351` `recorded_recovery::keeps` under the row lock, before the failed receipt `:352` and unlink `:363` |
+| `Restore` | `src/services/discord/receipt_settle.rs:362` → `recorded_recovery.rs:89` `without_recorded` |
 | `Boot` | `src/services/discord/runtime_bootstrap/native_input.rs:51,75` → `reap_inflight_rows_at_boot_blocking` |
 | `Crash` | Process exit (no code) |
 
@@ -180,8 +198,8 @@ Every boot entry point that removes or restores a row:
 | Entry point | Caller | S3a |
 |---|---|---|
 | Boot reaper | `runtime_bootstrap/native_input.rs:51` (native boot), `:75` (other boots) | discovery first, then the kept verdict under the lock |
-| Generation invalidation | `runtime_bootstrap/queued_recovery.rs:214` → `inflight/removal.rs:257` | the kept verdict under the lock |
-| General restore | `runtime_bootstrap/queued_recovery.rs:227` → `recovery_engine/restore_inflight.rs:94` `load_inflight_states` | unchanged; a stale kept row stays hidden |
+| Generation invalidation | `runtime_bootstrap/queued_recovery.rs:214` → `inflight/removal.rs:257` | the kept verdict under the lock, before the failed receipt |
+| General restore | `runtime_bootstrap/queued_recovery.rs:227` → `recovery_engine/restore_inflight.rs:94` → `receipt_settle.rs:362` | kept rows filtered out |
 
 ## Model selection (S3)
 
