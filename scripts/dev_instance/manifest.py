@@ -233,15 +233,13 @@ def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_por
     if claude_login is not None:
         claude_login = _claude_login_for_root(claude_login, root)
         check_claude_slot(claude_login)
-    seeded = claude_login is not None and claude_login["mode"] != "test_slot"
-    if seeded:
         claude_login["config_dir"] = str(provider_home(root, "claude"))
     head = worktree_identity(worktree)
     manifest = declared_manifest(base, instance_id, worktree, head, profile,
                                  allocate_port(api_port, API_PORTS), allocate_port(pg_port, PG_PORTS), claude_login, agy_login)
     safe_absolute(base).mkdir(mode=0o700, parents=True, exist_ok=True)
     create_layout(root)
-    if seeded:
+    if claude_login is not None:
         write_private_json(root, provider_home(root, "claude").relative_to(root) / ".claude.json",
                            {"hasCompletedOnboarding": True, "theme": "dark",
                             "projects": {str(root / "workspaces/claude"): {"hasTrustDialogAccepted": True}}})
