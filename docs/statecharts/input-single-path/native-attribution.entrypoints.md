@@ -880,7 +880,7 @@ PortTransferred는 durable 결과+내 lease 없음+foreign row의 조합에서 d
 | `clear_channel.rs::clear_channel_state`, `checked_purge.rs::purge_queue` | active anchor를 실제로 release하는 기존 분기만 admission. persistence 실패·native refusal은 row/queue/lease 보존 |
 | `policy_close.rs::close` → `clear_store/identity.rs::AckedPolicyReceipt::try_clear_admitted` | actor claims 뒤 기존 row lock/receipt predicate까지 통과한 지점에서 intent/result CAS. 원래 receipt 불일치/lock busy면 결과 기록0 |
 | `lease_release.rs::detach_active_turn_anchor` | scoped handle의 lifetime도 기존 lease detach와 함께 끝남. 새 actor에 오래된 권한 승계0 |
-| `history/v2/native_control.rs::try_native_control/try_native_not_sent` | full registration/ticket·AnyKey·nonterminal NotSent·Cancelled/OperatorReleased; try mutex/flock·durable CAS·candidate retry/third-state 보존 |
+| `history/v2/native_control.rs::try_native_control/try_native_not_sent` | full registration/ticket·AnyKey·nonterminal NotSent·Cancelled/OperatorReleased; cache→history file→pending publication 공통 300ms 상한·durable CAS·candidate retry/third-state 보존 |
 | `native_policy.rs::reconcile` / `native_restore.rs::RestoredInput::proof/drive` | saved control proof, exact actor release→runtime row CAS→cleanup ack→terminal custody→기존 ledger admission/wake. successor/runtime 불일치는 삭제/wake 없는 debt-only 종결 |
 | `circuit_removal.rs::handoff_before_discard_locked`, `rebind_reap.rs` 두 unlink | 기존 sidecar lock 아래 `preserve_native_before_discard`를 먼저 완료. custody try-lock/보존 실패면 삭제 거절. 새 삭제 권한0 |
 

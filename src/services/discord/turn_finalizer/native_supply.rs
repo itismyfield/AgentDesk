@@ -370,9 +370,7 @@ impl Port {
                                     (&proof.fingerprint, &proof.devices),
                                 )
                                 .inspect_err(|error| {
-                                    if !Registry::is_native_publication_unconfirmed(error)
-                                        && !Registry::is_native_control_busy(error)
-                                    {
+                                    if !Registry::is_native_publication_unconfirmed(error) {
                                         refused = Some(error.clone());
                                     }
                                 })

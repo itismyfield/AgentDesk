@@ -341,7 +341,6 @@ async fn settle_controls(shared: &Arc<SharedData>, inputs: &[NativePrepared]) ->
         match input.settle_control(shared, &input.history).await {
             Ok(Some(allowed)) => wake &= allowed,
             Ok(None) => return None,
-            Err(error) if Registry::is_native_control_busy(&error) => return None,
             Err(error) => {
                 tracing::warn!(%error, "native control debt retained");
                 return None;

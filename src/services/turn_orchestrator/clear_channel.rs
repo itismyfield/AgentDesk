@@ -17,8 +17,6 @@ use super::{
 };
 use crate::services::discord::runtime_store::{AtomicWriteContext, critical_publish};
 use crate::services::provider::CancelToken;
-#[cfg(unix)]
-use crate::services::tui_input::human_frame::history::v2::Registry;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ActivePolicy {
@@ -26,35 +24,14 @@ pub(super) enum ActivePolicy {
     Preserve,
 }
 
-pub(super) type ClearAttempt = (ClearChannelResult, Option<Arc<CancelToken>>);
-
 pub(super) fn dispatch(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
     persistence: QueuePersistenceContext,
     active: ActivePolicy,
-    retry_actor: Option<Arc<CancelToken>>,
-    reply: super::closed_verdict::VerdictReply<ClearAttempt>,
+    reply: super::closed_verdict::VerdictReply<ClearChannelResult>,
 ) {
-    if retry_actor.as_ref().is_some_and(|old| {
-        state
-            .cancel_token
-            .as_ref()
-            .is_some_and(|current| !Arc::ptr_eq(old, current))
-    }) {
-        tracing::warn!(
-            channel_id = channel_id.get(),
-            "clear retry refused by a successor turn"
-        );
-        let _ = reply.send((native_refused(false), None));
-        return;
-    }
-    let result = clear_and_signal(state, channel_id, persistence, active);
-    let retry = state
-        .cancel_token
-        .clone()
-        .filter(|_| result.persistence.native_busy);
-    let _ = reply.send((result, retry));
+    let _ = reply.send(clear_and_signal(state, channel_id, persistence, active));
 }
 
 /// Clears the state and frees turn-finished waiters when the active turn is released.
@@ -106,21 +83,8 @@ pub struct ClearPersistence {
     pub failed: Vec<&'static str>,
     /// Durable input could not be counted, or the mailbox did not answer.
     pub count_unknown: bool,
-    pub(super) native_busy: bool,
     /// The running turn's ids with its absorbed sources and a starting turn's: never waiting.
     pub not_waiting: Vec<MessageId>,
-}
-
-fn native_refused(busy: bool) -> ClearChannelResult {
-    ClearChannelResult {
-        persistence: ClearPersistence {
-            failed: vec!["native_input"],
-            count_unknown: true,
-            native_busy: busy,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
 }
 
 impl ClearPersistence {
@@ -178,12 +142,15 @@ pub(super) fn clear_channel_state(
     if active == ActivePolicy::Release
         && let Err(error) = super::policy_close::admit_control(state, channel_id, false)
     {
-        #[cfg(unix)]
-        let busy = Registry::is_native_control_busy(&error);
-        #[cfg(not(unix))]
-        let busy = false;
-        tracing::debug!(channel_id = channel_id.get(), %error, busy, "clear native input control was refused");
-        return native_refused(busy);
+        tracing::warn!(channel_id = channel_id.get(), %error, "clear could not admit native input control");
+        return ClearChannelResult {
+            persistence: ClearPersistence {
+                failed: vec!["native_input"],
+                count_unknown: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
     }
     if let Some(result) = queued_head::clear_v2_channel(state, channel_id, &persistence, active) {
         return result;

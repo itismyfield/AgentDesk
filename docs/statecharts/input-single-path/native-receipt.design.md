@@ -98,10 +98,10 @@ Port/registry CAS가 **durable settlement를 새로 읽어** 확인한다. 임�
 4. 수신 Port는 registry I/O 전에 binding/domain/capture 및 full registration을 확인한다. receipt
    확정에는 **역사적 등록**의 권한만 필요하며 현재 mailbox가 busy라는 이유로 primary 권한을 만들지 않는다.
    outcome/cleanup이 끝난 등록에도 진짜 늦은 receipt는 추가할 수 있으나 terminal 결과는 불변이다.
-5. registry worker는 try-mutex/try-file-lock 안에서 full Ticket/source/hash/AnyKey/fingerprint와 event owner를
+5. registry worker는 cache·history file·pending publication 락의 300ms 공통 획득 상한 안에서 full Ticket/source/hash/AnyKey/fingerprint와 event owner를
    다시 검사한다. abandoned/known-not-sent에는 새 receipt를 쓰지 않는다. 기존 durability 경로로
    flush가 확인된 **기존 Event**만 ACK한다.
-   lock busy/corrupt/unknown schema/unconfirmed flush는 Err이며 Event 성공으로 세지 않는다.
+   lock 획득 시간 초과/corrupt/unknown schema/unconfirmed flush는 Err이며 Event 성공으로 세지 않는다.
 6. actor/Watch/O mutex를 잡은 채 registry lock이나 PG를 기다리지 않는다. synchronous filesystem 작업은
    Port의 `spawn_blocking` 작업에서 수행하고 async ACK로 회수한다. finalizer/mailbox actor에는 blocking 작업을
    넣지 않는다. 새 observer/전역 task/retry loop 없이 다음 기존 O poll이 보유 facts로 재시도한다.
@@ -139,7 +139,7 @@ receipt ACK만으로 `CompletionAdmissionPlan`, global_active 또는 다음 head
 때문에 새로운 전역 차단을 얹지 않는다.
 
 새 pending map/enum/journal이나 범용 V2 transaction 모드는 필요 없다. exact native mutation의 기존
-try-settlement 포트를 재사용한다. flush 실패/lock busy면 후보와 기존 job을 보존하고 기존 poll에서 재시도한다.
+상한 대기를 쓰는 기존 settlement 포트를 재사용한다. flush 실패나 lock 획득 시간 초과는 후보와 기존 job을 보존하며 다음 유효한 poll에서 다시 평가한다.
 결과/barrier CAS가 guard 사이에 바뀐 fingerprint/first-result를 다시 검사하는 보호도 그대로다.
 
 ```mermaid
@@ -243,7 +243,7 @@ main 병합을 제외해 보는 참고값이며 공식 CAP 측정을 대신하�
 | `native_8148_receipt_on_resource_proof` | ON reader/open/prefix byte 증가 0, 등록/receipt 갱신 재독 0 | 재평가에서 source 재개방 |
 | `native_8148_receipt_reader_compat` / old v2/v3·saved barrier | snapshot exact hash 추가 전후 기존 fingerprint bytes 동일, Event/old Ticket/old saved result 보존; unknown schema는 오류 | exact hash의 serde skip 제거·receipt 소실 |
 | `native_8148_receipt_visible_unconfirmed` / Port submit·barrier | inspect에 Event가 보여도 flush 실패 중 result/barrier/cleanup 0; 새 Registry·기존 pending job 모두 guard 재시도 뒤 1회 | try-settlement durability preflight 제거 |
-| `native_8148_receipt_busy_or_unflushed` | try-lock/flush 실패 시 성공 ACK 0, 같은 guard로 재시도, Event 중복 0 | unconfirmed 성공 처리 |
+| `native_8148_receipt_busy_or_unflushed` | 락 획득 시간 초과/flush 실패 시 성공 ACK 0, 같은 guard로 재시도, Event 중복 0 | unconfirmed 성공 처리 |
 
 기존 isolated e2e의 leaf가 `history.receipt()`를 직접 호출하던 부분은 실제 생산자가 확인하게 바꾼다.
 원문/UUID 일치 단언은 보존하고, receipt 확인 단언을 AnyKey ACK 뒤 O worker의 실제 확인 결과로 옮긴다.

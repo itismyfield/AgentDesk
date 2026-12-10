@@ -1,5 +1,5 @@
 //! The mailbox half of a before-start policy close: one actor step claims the exact episode, clears
-//! its receipt without waiting, then releases, debits, fences and witnesses before reading on.
+//! its receipt, then releases, debits, fences and witnesses before reading on.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -22,7 +22,7 @@ macro_rules! at {
     };
 }
 
-/// The close's one durable effect: the non-blocking exact clear of its acked receipt row.
+/// The close's one durable effect: the exact clear of its acked receipt row.
 pub trait ControlCustody: Send + Sync {
     fn input(&self) -> &str;
     fn owns(
