@@ -193,9 +193,8 @@ impl crate::services::session_host::herdr::contract::HerdrTransport for PaneSnap
     }
 }
 
-// #8128: a channel whose stored execution is a bound Herdr pane reports that pane's state in
-// /status and /health instead of `unsupported-host`, and an unanswered probe never reads as
-// `missing`; no tmux command runs for it.
+// A bound Herdr pane reads its own state in /status and /health, never `unsupported-host`; an
+// unanswered probe never reads `missing`, and no tmux command runs.
 #[cfg(unix)]
 #[tokio::test]
 async fn diagnostic_reports_show_herdr_presence_pg() {

@@ -32,9 +32,8 @@ fn tmux_session_exists(_name: &str) -> bool {
     false
 }
 
-/// The channel session's pane state. A session the host check keeps off a by-name tmux probe
-/// reads its stored execution's presence instead; an unanswered read is never `missing`. The
-/// flag says the by-name tmux probe found a live pane, so its cwd may be read by that name.
+/// The pane state, from the stored execution when the host check refuses the by-name tmux probe
+/// (an unanswered read is never `missing`); the flag marks a live pane that probe found.
 async fn tmux_state_label(
     shared: &SharedData,
     provider: &ProviderKind,

@@ -35,9 +35,8 @@ pub(super) async fn channel_refusal(
         })
 }
 
-/// The stored execution's pane presence for a session [`channel_refusal`] keeps off its
-/// tmux name, read through the registered endpoint that owns it; `None` when no stored
-/// execution or endpoint answers.
+/// The stored execution's pane presence for a session [`channel_refusal`] keeps off its tmux
+/// name, read through the endpoint that owns it; `None` when no execution or endpoint answers.
 pub(super) async fn stored_presence(
     shared: &SharedData,
     provider: &ProviderKind,
