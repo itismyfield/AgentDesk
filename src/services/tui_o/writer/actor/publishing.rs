@@ -94,7 +94,7 @@ where
     let mut quiescent = false;
     let mut tick = idle::Tick::new(&actor);
     let mut restart_notices = writer::restart_notice::Delivery::default();
-    let mut next = None;
+    let mut next: Option<Duration> = None;
     while !actor.writer.is_stopped() && !*stop.borrow() {
         actor.writer.retry_cycle = None;
         let wake = match next.take() {
