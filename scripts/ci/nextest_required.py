@@ -25,7 +25,8 @@ RUST_PHASES = ((RUST_BUILD_JOBS, ("rust_build",)), (RUST_TEST_JOBS, ("rust_tests
 # A gate is the changes outputs that make a job expected to run; "!x" reads x == "false", () always runs.
 CONTEXTS = {
     "Lint": (*RUST_PHASES, (("lint",), ("rust_or_policy", "relay_contract"))),
-    "Script checks": (*RUST_PHASES, (("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2"), ())),
+    "Script checks": (*RUST_PHASES, (("scripts", "scripts_guards", "scripts_census", "scripts_contracts",
+                                      "scripts_contracts2", "scripts_contracts3"), ())),
     "Fast check (ubuntu-latest)": (*RUST_PHASES, (("lint",), ("rust_or_policy", "relay_contract"))),
     "High-risk recovery": ((RUST_BUILD_JOBS, ("rust_build", "high_risk_recovery")),
                            (RUST_TEST_JOBS, ("rust_tests", "high_risk_recovery"))),
