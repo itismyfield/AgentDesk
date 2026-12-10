@@ -1323,16 +1323,11 @@ pub async fn load_session_event_payload_pg(
             s.cwd,
             s.last_heartbeat,
             s.session_info,
-            a.department,
             a.sprite_number,
             a.avatar_emoji,
-            s.thread_channel_id,
-            d.name AS department_name,
-            d.name_ko AS department_name_ko,
-            d.color AS department_color
+            s.thread_channel_id
          FROM sessions s
          LEFT JOIN agents a ON s.agent_id = a.id
-         LEFT JOIN departments d ON a.department = d.id
          WHERE s.session_key = $1",
     )
     .bind(session_key)
@@ -1369,13 +1364,9 @@ pub async fn load_session_event_payload_pg(
         "cwd": row.try_get::<Option<String>, _>("cwd").map_err(|error| format!("decode postgres cwd for session event {session_key}: {error}"))?,
         "last_seen_at": last_seen_at.map(|value| value.to_rfc3339()),
         "session_info": row.try_get::<Option<String>, _>("session_info").map_err(|error| format!("decode postgres session_info for session event {session_key}: {error}"))?,
-        "department_id": row.try_get::<Option<String>, _>("department").map_err(|error| format!("decode postgres department for session event {session_key}: {error}"))?,
         "sprite_number": row.try_get::<Option<i64>, _>("sprite_number").map_err(|error| format!("decode postgres sprite_number for session event {session_key}: {error}"))?,
         "avatar_emoji": row.try_get::<Option<String>, _>("avatar_emoji").map_err(|error| format!("decode postgres avatar_emoji for session event {session_key}: {error}"))?.unwrap_or_else(|| "\u{1F916}".to_string()),
         "thread_channel_id": row.try_get::<Option<String>, _>("thread_channel_id").map_err(|error| format!("decode postgres thread_channel_id for session event {session_key}: {error}"))?,
-        "department_name": row.try_get::<Option<String>, _>("department_name").map_err(|error| format!("decode postgres department_name for session event {session_key}: {error}"))?,
-        "department_name_ko": row.try_get::<Option<String>, _>("department_name_ko").map_err(|error| format!("decode postgres department_name_ko for session event {session_key}: {error}"))?,
-        "department_color": row.try_get::<Option<String>, _>("department_color").map_err(|error| format!("decode postgres department_color for session event {session_key}: {error}"))?,
         "connected_at": null,
     })))
 }

@@ -152,7 +152,6 @@ pub mod services {
     pub mod auto_queue;
     pub mod automation_candidate_contract;
     pub mod automation_candidate_materializer;
-    pub mod calendar_sync;
     pub mod campaign_execution;
     pub mod codex_tmux_wrapper;
     pub mod decision_gate;

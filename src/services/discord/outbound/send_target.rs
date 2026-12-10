@@ -70,9 +70,10 @@ pub(super) async fn routine_thread_parent_hint(
         return None;
     };
 
-    let agent_id = match sqlx::query_scalar::<_, String>(
-        r#"
-        SELECT agent_id
+    let (agent_id, provider, model) =
+        match sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
+            r#"
+        SELECT agent_id, provider, model
           FROM routines
          WHERE discord_thread_id = $1
            AND agent_id IS NOT NULL
@@ -80,41 +81,38 @@ pub(super) async fn routine_thread_parent_hint(
          ORDER BY updated_at DESC
          LIMIT 1
         "#,
-    )
-    .bind(thread_channel_id.get().to_string())
-    .fetch_optional(pg_pool)
-    .await
+        )
+        .bind(thread_channel_id.get().to_string())
+        .fetch_optional(pg_pool)
+        .await
+        {
+            Ok(Some(row)) => row,
+            Ok(None) => return None,
+            Err(error) => {
+                tracing::warn!(
+                    "routine thread auth lookup failed for {}: {}",
+                    thread_channel_id.get(),
+                    error
+                );
+                return None;
+            }
+        };
+
+    // The thread was opened under the routine's provider route, which need not be the primary channel.
+    use adk_engine::services::routines::provider_choice::{AgentProviderChannels, ProviderChoice};
+    let channel = match AgentProviderChannels::load(pg_pool, &agent_id)
+        .await
+        .and_then(|channels| channels.route(&agent_id, &ProviderChoice { provider, model }))
     {
-        Ok(Some(agent_id)) => agent_id,
-        Ok(None) => return None,
+        Ok(route) => route.channel,
         Err(error) => {
-            tracing::warn!(
-                "routine thread auth lookup failed for {}: {}",
-                thread_channel_id.get(),
-                error
-            );
+            tracing::warn!("routine thread auth found no parent route for {agent_id}: {error}");
             return None;
         }
     };
-
-    let bindings = match crate::db::agents::load_agent_channel_bindings_pg(pg_pool, &agent_id).await
-    {
-        Ok(Some(bindings)) => bindings,
-        Ok(None) => return None,
-        Err(error) => {
-            tracing::warn!(
-                "routine thread auth failed to load agent bindings for {agent_id}: {error}"
-            );
-            return None;
-        }
-    };
-
-    let Some(primary_channel) = bindings.primary_channel() else {
-        return None;
-    };
-    let Some(parent_channel_id) = parse_channel_target_value(&primary_channel) else {
+    let Some(parent_channel_id) = parse_channel_target_value(&channel) else {
         tracing::warn!(
-            "routine thread auth found invalid primary channel for {agent_id}: {primary_channel}"
+            "routine thread auth found invalid parent channel for {agent_id}: {channel}"
         );
         return None;
     };
@@ -211,5 +209,30 @@ mod send_target_parse_tests {
         assert!(SEND_TARGET_CONTRACT.contains("agent:<roleId>"));
         assert!(!SEND_TARGET_CONTRACT.contains("user:<id>"));
         assert!(!SEND_TARGET_CONTRACT.contains("role:<name>"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn routine_thread_hint_follows_the_routine_provider_channel_pg() {
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::raw_sql(
+            "INSERT INTO agents (id, name, provider, discord_channel_cc, discord_channel_cdx)
+                 VALUES ('split-agent', 'split agent', 'claude', '6551001', '6551002');
+             INSERT INTO routines (id, script_ref, name, agent_id, provider, discord_thread_id, status)
+                 VALUES ('codex-routine', 'r.js', 'codex routine', 'split-agent', 'codex', '6551009', 'enabled'),
+                        ('gone-routine', 'r.js', 'gone routine', 'split-agent', 'codex', '6551010', 'detached');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let hint =
+            |thread| super::routine_thread_parent_hint(Some(&pool), super::ChannelId::new(thread));
+
+        assert_eq!(hint(6551009).await, Some(super::ChannelId::new(6551002)));
+        assert_eq!(hint(6551010).await, None);
+        assert_eq!(hint(6551011).await, None);
+
+        pool.close().await;
+        db.drop().await;
     }
 }

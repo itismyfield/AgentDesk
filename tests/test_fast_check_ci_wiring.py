@@ -287,7 +287,7 @@ def just_recipe_commands(justfile: str, recipe_name: str) -> tuple[str, ...]:
 class FastCheckCiWiringTests(unittest.TestCase):
     def test_pr_script_tool_install_retries_apt_update_once(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        for job_id in ("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2"):
+        for job_id in ("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2", "scripts_contracts3"):
             with self.subTest(job=job_id):
                 commands = [
                     step["run"] for step in jobs[job_id]["steps"]
@@ -304,7 +304,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "github.event.pull_request.head.repo.full_name": "fork/repo",
         }
         trusted = {**context, "github.event.pull_request.head.repo.full_name": "owner/repo"}
-        for job_id in ("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2"):
+        for job_id in ("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2", "scripts_contracts3"):
             with self.subTest(job=job_id):
                 expression = pr[job_id]["runs-on"].removeprefix("${{ fromJSON(").removesuffix(") }}")
                 for event, toggle, expected in (
@@ -1434,7 +1434,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         cross_os = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}"
         expected_if = {
             "changes": "${{ !github.event.pull_request.draft }}", "required_contexts": JUDGE_IF, "scripts": MIRROR_IF, "scripts_guards": MIRROR_IF, "scripts_census": MIRROR_IF, "scripts_contracts": MIRROR_IF,
-            "scripts_contracts2": MIRROR_IF,
+            "scripts_contracts2": MIRROR_IF, "scripts_contracts3": MIRROR_IF,
             "rust_build": rust_gate, "pg15_owner_proof": n_gate, "base_compare": n_gate, "test_evidence": uncached_gate,
             "test_non_lib": uncached_gate.replace(" }}", " && needs.changes.outputs.rust_tests == 'true' }}"),
             "rust_scope": uncached_build + " && needs.rust_build.outputs.scope_workers != '[]' }}",

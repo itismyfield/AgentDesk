@@ -3,7 +3,8 @@ use super::{
     CaptureBatch, CaptureOutcome, CaptureSource, CapturedRecord, Kind, SourceAnomaly, SourceId,
 };
 use super::{
-    Fingerprint, MAX_PARTIAL_BYTES, TAIL_GUARD_BYTES, file_identity, read_at, update_guard,
+    Fingerprint, MAX_PARTIAL_BYTES, TAIL_GUARD_BYTES, file_identity, read_at,
+    release_consumed_partial_capacity, update_guard,
 };
 use std::fs::File;
 use std::io;
@@ -15,7 +16,7 @@ pub struct ObservationCapture {
     snapshot_len: u64,
     captured_through: u64,
     cursor: u64,
-    partial: Vec<u8>,
+    pub(super) partial: Vec<u8>,
     guard: Vec<u8>,
     aligning: bool,
     forward_bytes: u64,
@@ -177,6 +178,7 @@ impl ObservationCapture {
             (consumed, search) = (end, end);
         }
         self.partial.drain(..consumed);
+        release_consumed_partial_capacity(&mut self.partial, consumed);
         self.captured_through += consumed as u64;
         Ok(CaptureBatch {
             source: self.source.clone(),

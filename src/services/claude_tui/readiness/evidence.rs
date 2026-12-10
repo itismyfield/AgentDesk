@@ -1,7 +1,7 @@
 //! Bounded transcript evidence, including the terminal and activity before a completed compact.
 use crate::services::tui_turn_state::{
     CompactionStep, IdleCompaction, claude_completed_reply, claude_idle_metadata,
-    claude_measured_turn_duration, claude_quiet_stop_summary,
+    claude_measured_turn_duration, claude_quiet_stop_summary, claude_sidechain_record,
 };
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -118,6 +118,10 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
             return None;
         }
         let record: Value = serde_json::from_slice(&line).ok()?;
+        if claude_sidechain_record(&record) {
+            line.clear();
+            continue;
+        }
         if let Some(native) = record["sessionId"]
             .as_str()
             .or_else(|| record["session_id"].as_str())
@@ -290,6 +294,10 @@ pub(super) fn activity_after(
             return None;
         }
         let record: Value = serde_json::from_slice(&line).ok()?;
+        if claude_sidechain_record(&record) {
+            line.clear();
+            continue;
+        }
         if record["sessionId"]
             .as_str()
             .or_else(|| record["session_id"].as_str())
