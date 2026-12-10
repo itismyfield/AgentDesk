@@ -517,6 +517,90 @@ mod tests {
     }
 
     #[test]
+    fn agy_native_command_terminal_output() {
+        let long = format!("{}END", "가".repeat(700));
+        let tail = format!("…{}END", "가".repeat(665));
+        let announce = json!({"sessionUpdate": "tool_call", "toolCallId": "c",
+            "kind": "execute", "title": "Run", "rawInput": {"CommandLine": "make"}});
+        let settle = |extra: Value| {
+            let mut update = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c",
+                "status": "completed"});
+            update
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            update
+        };
+        let rows: [(&str, bool, Value, Option<(&str, bool)>); 6] = [
+            (
+                "camel tail, non-zero exit",
+                true,
+                settle(json!({"rawOutput": {"combinedOutput": long, "exitCode": 2}})),
+                Some((&tail, true)),
+            ),
+            (
+                "snake output, kind on final frame",
+                true,
+                settle(json!({"kind": "execute",
+                    "rawOutput": {"combined_output": "ok\n", "exit_code": 0}})),
+                Some(("ok\n", false)),
+            ),
+            (
+                "kind only on final frame",
+                false,
+                settle(
+                    json!({"kind": "execute", "rawOutput": {"combinedOutput": "x", "exitCode": 1}}),
+                ),
+                Some(("x", true)),
+            ),
+            (
+                "no native output falls back to content",
+                true,
+                settle(
+                    json!({"content": [{"type": "content", "content": {"type": "text", "text": "summary"}}],
+                    "rawOutput": {"exitCode": 0}}),
+                ),
+                Some(("summary", false)),
+            ),
+            (
+                "ordinary tool keeps content",
+                false,
+                settle(
+                    json!({"kind": "read", "content": [{"type": "text", "text": "file"}],
+                    "rawOutput": {"combinedOutput": "ignored", "exitCode": 1}}),
+                ),
+                Some(("file", false)),
+            ),
+            (
+                "other session is refused",
+                true,
+                settle(json!({"rawOutput": {"combinedOutput": "x", "exitCode": 0}})),
+                None,
+            ),
+        ];
+        for (name, announced, update, expected) in rows {
+            let mut executing = std::collections::HashSet::new();
+            if announced {
+                let frame = json!({"sessionId": "s", "update": announce});
+                assert!(
+                    wire::parse_update(&frame, "s", &mut executing).is_some(),
+                    "{name}"
+                );
+            }
+            let session = if expected.is_some() { "s" } else { "other" };
+            let frame = json!({"sessionId": session, "update": update});
+            let result = wire::parse_update(&frame, "s", &mut executing);
+            let want = expected.map(|(content, is_error)| wire::Update::ToolResult {
+                id: Some("c".into()),
+                content: content.into(),
+                is_error,
+            });
+            assert_eq!(result, want, "{name}");
+            assert_eq!(executing.is_empty(), expected.is_some(), "{name}");
+        }
+    }
+
+    #[test]
     fn native_questions_read_their_choices_and_answer_with_an_option_id() {
         let ask = json!({"sessionId": "s", "toolCall": {"toolCallId": "interaction_7", "title": " Which? "},
             "options": [{"optionId": "a", "name": "Apples", "kind": "allow_once"},

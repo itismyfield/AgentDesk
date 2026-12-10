@@ -148,13 +148,19 @@ pub(super) fn parse_update(
         }
         "tool_call_update" => match field("status").as_str() {
             Some("completed" | "failed") => {
-                // A command's exit code decides, even when only the first frame named the kind.
-                let kind = call.kind.or(executing.remove(call.id).then_some("execute"));
-                let status = native_command(&ToolCall { kind, ..call }).status;
+                let settled = executing.remove(call.id);
+                let kind = call.kind.or(settled.then_some("execute"));
+                let native = native_command(&ToolCall { kind, ..call });
+                let output = native
+                    .output
+                    .filter(|output| kind == Some("execute") && !output.is_empty());
                 Update::ToolResult {
                     id,
-                    content: bounded(&flatten_content(field("content"))),
-                    is_error: status.as_deref() == Some("failed"),
+                    content: match output {
+                        Some(output) => bounded_tail(&output),
+                        None => bounded(&flatten_content(field("content"))),
+                    },
+                    is_error: native.status.as_deref() == Some("failed"),
                 }
             }
             _ => Update::Other,
@@ -185,6 +191,17 @@ fn bounded(text: &str) -> String {
         end -= 1;
     }
     format!("{}…", &text[..end])
+}
+
+fn bounded_tail(text: &str) -> String {
+    if text.len() <= TOOL_TEXT_BYTES {
+        return text.to_owned();
+    }
+    let mut start = text.len() - TOOL_TEXT_BYTES;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("…{}", &text[start..])
 }
 
 /// D1 = A: pick `allow_once`, else `allow_always`; with neither, or while cancelling, cancel.
