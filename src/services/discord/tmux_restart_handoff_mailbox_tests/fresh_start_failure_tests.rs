@@ -115,7 +115,6 @@ fn fail_fresh_turn(
         None,
         0,
         None,
-        None,
     )
 }
 

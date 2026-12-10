@@ -5,6 +5,7 @@ use sqlx::Row as SqlxRow;
 
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::server::routes::AppState;
+use crate::utils::format::normalize_whitespace;
 
 const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
 const DISCORD_MESSAGE_CHAR_LIMIT: usize = 2000;
@@ -129,10 +130,6 @@ fn format_reason_lines(reasons: &[String]) -> String {
         .map(|reason| format!("- {reason}"))
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn normalize_whitespace(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn truncate_chars(value: &str, max_chars: usize) -> String {
