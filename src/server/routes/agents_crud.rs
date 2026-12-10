@@ -1299,8 +1299,7 @@ mod config_secret_tests {
         let path = crate::runtime_layout::config_file_path(root.path());
         write_secret_config(&path, "agents:\n  - id: dup-agent\n    name: Dup\n");
 
-        super::update_duplicate_config_metadata("dup-agent", Some("Renamed"), None, None, None)
-            .unwrap();
+        super::update_duplicate_config_metadata("dup-agent", Some("Renamed"), None, None).unwrap();
 
         assert_secrets_on_disk(&path);
         let saved = crate::config::load_from_path(&path).unwrap();
