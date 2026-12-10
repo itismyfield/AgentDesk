@@ -421,10 +421,30 @@ fn unavailable_herdr_output_keeps_owned_input_in_custody_pg() {
 
 #[test]
 fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
+    background_parent_settles_before_queued_inputs(DetachedWork::Task);
+}
+
+#[test]
+fn monitor_parent_settles_before_followup_pg() {
+    background_parent_settles_before_queued_inputs(DetachedWork::Monitor);
+}
+
+enum DetachedWork {
+    Task,
+    Monitor,
+}
+
+fn background_parent_settles_before_queued_inputs(work: DetachedWork) {
     use crate::services::tui_input::human_frame::history::v2::{Registry, native::Disposition};
     use crate::test_support::wait::poll_within;
 
-    let fx = Fixture::new("background-task-queue", None);
+    let fx = Fixture::new(
+        match work {
+            DetachedWork::Task => "background-task-queue",
+            DetachedWork::Monitor => "monitor-parent-queue",
+        },
+        None,
+    );
     let (_, started) = reconnect::launch(&fx, &Arc::new(Launcher::default()));
     let _registry = fx.rig.registry_on_this_thread();
     let _admission = open_admission();
@@ -439,10 +459,13 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
                 "source_message_ids":[message], "queued_generation":1, "text":text
             })).unwrap()
         };
-        let primary = admit_input(primary_id, "start the background agent");
+        let primary = admit_input(primary_id, match work {
+            DetachedWork::Task => "start the background agent",
+            DetachedWork::Monitor => "start the monitor",
+        });
         assert!(matches!(admit(&intake.mailbox, &primary, AdmissionTicket::new()).await,
             OwnerAdmission::Accepted(_)));
-        let (drive, _, _passes) = actual_drive(&intake);
+        let (drive, _, mut passes) = actual_drive(&intake);
         wake(drive.clone());
         poll_within(async || {
             if heads.lock().unwrap().len() == 2
@@ -454,6 +477,9 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
                 Err("the initial native input has not reached its own active turn".into())
             }
         }, LIMIT, "native primary is active").await.unwrap();
+        if matches!(work, DetachedWork::Monitor) {
+            next_pass(&mut passes).await;
+        }
         let user_hook = |paste: &Value| {
             let prompt = paste["text"].as_str().unwrap()
                 .trim_start_matches("\u{1b}[200~").trim_end_matches("\u{1b}[201~");
@@ -483,24 +509,41 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
             }, LIMIT, "the primary opens a native run before its Stop record").await
         })).unwrap();
         let session = &started.session;
+        let tool_id = "toolu_background";
+        let (name, input, result, launch) = match work {
+            DetachedWork::Task => (
+                "Task", json!({"run_in_background":true}), "launched",
+                json!({"status":"async_launched","isAsync":true,"agentId":"child"}),
+            ),
+            DetachedWork::Monitor => (
+                "Monitor", json!({"command":"printf ready","description":"watch for readiness"}),
+                "Monitor started (task btest1234, expires in 10m unless stopped)",
+                json!({"taskId":"btest1234","timeoutMs":600000,"persistent":false}),
+            ),
+        };
         append(&started.path, &[
             json!({"type":"assistant","uuid":uuid(),"sessionId":session,"apiBlockIndex":0,"message":{
                 "id":uuid(),"role":"assistant","stop_reason":"tool_use","content":[
-                    {"type":"tool_use","id":"task","name":"Task","input":{"run_in_background":true}}
+                    {"type":"tool_use","id":tool_id,"name":name,"input":input}
                 ]}}),
             json!({"type":"user","uuid":uuid(),"sessionId":session,"message":{"role":"user","content":[
-                {"type":"tool_result","tool_use_id":"task","content":"launched"}
-            ]},"toolUseResult":{"status":"async_launched","isAsync":true,"agentId":"child"}}),
+                {"type":"tool_result","tool_use_id":tool_id,"content":result}
+            ]},"toolUseResult":launch}),
         ]);
         append(&started.path, &[
             json!({"type":"assistant","uuid":uuid(),"sessionId":session,"apiBlockIndex":0,
                 "message":{"id":uuid(),"role":"assistant","stop_reason":"end_turn",
                 "content":[{"type":"text","text":"HTTP session answered 1"}]}}),
             json!({"type":"system","subtype":"turn_duration","durationMs":17,"sessionId":session}),
-            json!({"type":"progress","sessionId":session,"isSidechain":true,
-                "agentId":"child","data":{"type":"agent_progress"}}),
         ]);
+        if matches!(work, DetachedWork::Task) {
+            append(&started.path, &[
+                json!({"type":"progress","sessionId":session,"isSidechain":true,
+                    "agentId":"child","data":{"type":"agent_progress"}}),
+            ]);
+        }
         stop();
+        let stopped = std::time::Instant::now();
         append(&started.path, &[
             json!({"type":"api-request-route","sessionId":session}),
             json!({"type":"permission-mode","sessionId":session}),
@@ -515,7 +558,13 @@ fn background_task_lease_releases_herdr_front_and_follower_in_order_pg() {
             assert!(matches!(admit(&intake.mailbox, &admit_input(message, text), AdmissionTicket::new()).await,
                 OwnerAdmission::Accepted(_)));
         }
+        if matches!(work, DetachedWork::Monitor) {
+            assert!(stopped.elapsed() < Duration::from_secs(2));
+        }
         wake(drive);
+        if matches!(work, DetachedWork::Monitor) {
+            assert_eq!(next_handoff_pass(&mut passes).await, Some(Ok(())));
+        }
         poll_within(async || {
             if fx.rig.sends().len() == before + 6 && state(&intake).await["items"] == json!([]) {
                 Ok(())
