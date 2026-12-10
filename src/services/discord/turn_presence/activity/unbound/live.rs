@@ -120,7 +120,7 @@ pub fn registrations() -> Result<Vec<RegisteredChannelBinding>, String> {
     if let Some(config) = config {
         for agent in &config.agents {
             for (key, channel) in agent.channels.iter() {
-                if crate::services::provider::intern_provider_id(key).is_none() {
+                if !crate::config::retired_providers::binding_runs(key, channel) {
                     continue;
                 }
                 let Some(id) = channel.channel_id().and_then(|id| id.parse::<u64>().ok()) else {

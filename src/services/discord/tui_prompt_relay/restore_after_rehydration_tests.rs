@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
 use crate::services::discord::router::message_handler::codex_resume_companion_queue_tests::Fixture;
 use crate::services::discord::task_supervisor::watcher_spawn_observation::Scope;
 use crate::services::discord::tmux::watcher_install_fixture as install;
@@ -34,6 +35,7 @@ fn delayed_codex_rehydration_restores_one_idle_watcher_pg() {
                 .assert_activity(Activity::Unknown, "watcher_unbound")
                 .await;
 
+            let wake = KickoffCompletion::install(fixture.channel());
             let mut next_rehydrate = tokio::time::Instant::now();
             codex_source_phase(fixture.shared(), &mut next_rehydrate).await;
             assert!(
@@ -53,11 +55,25 @@ fn delayed_codex_rehydration_restores_one_idle_watcher_pg() {
                     .is_none()
             );
             fixture.assert_settled();
+            assert_eq!(
+                wake.started_requests(),
+                1,
+                "the exact source wakes the queue"
+            );
             fixture.admit_once().await;
             for _ in 0..2 {
                 next_rehydrate = tokio::time::Instant::now();
                 codex_source_phase(fixture.shared(), &mut next_rehydrate).await;
+                assert!(
+                    dedupe::runtime_binding_for_tmux_session(&fixture.install.session).is_some(),
+                    "later ticks must keep the transcript binding"
+                );
             }
+            assert_eq!(
+                wake.started_requests(),
+                1,
+                "the same source only wakes once"
+            );
             assert_eq!(
                 submitted.submissions(),
                 0,

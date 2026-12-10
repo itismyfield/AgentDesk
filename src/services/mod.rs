@@ -2,7 +2,6 @@ pub(crate) use adk_engine::services::agent_channels;
 pub use adk_engine::services::agents;
 pub use adk_engine::services::api_friction;
 pub use adk_engine::services::auto_queue;
-pub use adk_engine::services::automation_candidate_materializer;
 pub use adk_engine::services::campaign_execution;
 pub use adk_engine::services::codex_tmux_wrapper;
 pub use adk_engine::services::decision_gate;
