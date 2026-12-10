@@ -4,8 +4,10 @@ import io
 import json
 import os
 from pathlib import Path
+import select
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -556,17 +558,31 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
                 "name=str(os.getpid())+'.sock';s=socket.socket(socket.AF_UNIX);s.bind(name);s.listen(1)\n"
                 f"def leave(*_):\n {leave}\n"
                 "signal.signal(signal.SIGHUP,leave);signal.signal(signal.SIGTERM,leave)\n"
+                "r=socket.socket(socket.AF_UNIX);r.connect(sys.argv[1]);r.sendall(str(os.getpid()).encode());r.close()\n"
                 "time.sleep(60)\n")
-        before = set((self.root/'tmp').glob('cc-socks/*.sock'))
+        scratch = tempfile.mkdtemp(prefix='pane-', dir='/tmp')
+        self.addCleanup(os.rmdir, scratch)
+        ready = socket.socket(socket.AF_UNIX)
+        ready.bind(os.path.join(scratch, 'ready'))
+        self.addCleanup(os.unlink, os.path.join(scratch, 'ready'))
+        self.addCleanup(ready.close)
+        ready.listen(1)
+        session = self.manifest['hosts']['tmux']['prefix']+'-claude'
+        tmux = ['tmux', '-S', self.manifest['hosts']['tmux']['socket']]
         environment = {'PATH': '/usr/bin:/bin', 'TMUX_TMPDIR': self.manifest['hosts']['tmux']['tmpdir']}
-        subprocess.run(['tmux', '-S', self.manifest['hosts']['tmux']['socket'], 'new-session', '-d', '-s',
-                        self.manifest['hosts']['tmux']['prefix']+'-claude', '-c', str(self.root),
-                        sys.executable+' -c '+shlex.quote(pane)], env=environment, check=True)
-        deadline = time.monotonic() + 10
-        while not set((self.root/'tmp').glob('cc-socks/*.sock')) - before:
-            self.assertLess(time.monotonic(), deadline)
-            time.sleep(.05)
-        return int(next(iter(set((self.root/'tmp').glob('cc-socks/*.sock')) - before)).stem)
+        subprocess.run([*tmux, 'new-session', '-d', '-s', session, '-c', str(self.root),
+                        sys.executable+' -c '+shlex.quote(pane)+' '+shlex.quote(os.path.join(scratch, 'ready'))],
+                       env=environment, check=True)
+        while not select.select([ready], [], [], 1)[0]:
+            alive = subprocess.run([*tmux, 'has-session', '-t', '='+session], env=environment,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.assertEqual(alive.returncode, 0, 'pane exited before binding its socket')
+        channel, _ = ready.accept()
+        with channel:
+            pid = b''
+            while chunk := channel.recv(32):
+                pid += chunk
+        return int(pid)
 
     @unittest.skipUnless(shutil.which('tmux', path='/usr/bin:/bin'), 'instance tmux server requires tmux')
     def test_keeper_close_removes_unclean_and_stale_pane_sockets_without_a_prior_witness(self):
