@@ -55,8 +55,8 @@ struct Fixture {
     automatic: bool,
     codex: CodexChannel,
     requests: Requests,
+    http: Arc<serenity::Http>,
     frames: Arc<AtomicUsize>,
-    finalized: tokio::sync::broadcast::Receiver<inflight::InflightSignal>,
     observed: tokio::sync::broadcast::Receiver<ObservedTuiPrompt>,
     hooks: tokio::sync::broadcast::Sender<HookEvent>,
     _relay: crate::services::cluster::stream_relay::StreamRelayHandle,
@@ -128,7 +128,6 @@ impl Fixture {
         );
         crate::services::cluster::relay_producer_registry::global_relay_producer_registry()
             .register(codex.tmux.clone(), relay.producer());
-        let finalized = shared.inflight_signals.subscribe();
         let failing_posts = Arc::new(AtomicUsize::new(0));
         let (requests, http, server) =
             recording_discord_failing(codex.channel.get(), failing_posts).await;
@@ -138,7 +137,7 @@ impl Fixture {
                 http.clone(),
             )
             .await;
-        let rest = crate::services::discord::shared_state::test_rest::install(http);
+        let rest = crate::services::discord::shared_state::test_rest::install(http.clone());
         registry.register("codex".into(), shared.clone()).await;
         let observed = crate::services::tui_prompt_dedupe::subscribe_observed_prompts();
         // The PG entry test uses production's callback; other scenarios relay observations explicitly.
@@ -163,8 +162,8 @@ impl Fixture {
             automatic,
             codex,
             requests,
+            http,
             frames,
-            finalized,
             observed,
             hooks,
             _relay: relay,
@@ -250,29 +249,9 @@ impl Fixture {
     }
 
     async fn delivered(&self, text: &str) -> bool {
-        wait_for(Duration::from_secs(15), || !self.sent(text).is_empty()).await
-    }
-
-    /// HTTP precedes finalization; each owning bridge turn must finish before the settle drain.
-    async fn wait_completed_turns(&mut self, turn_ids: &[u64]) -> usize {
-        let tmux = self.codex.tmux.clone();
-        let settle = async move {
-            let visits = poll_notes(&tmux, PollNote::Visit);
-            assert!(
-                wait_for(Duration::from_secs(10), || poll_notes(
-                    &tmux,
-                    PollNote::Visit
-                ) >= visits + 2)
-                .await,
-                "the idle loop stopped during the completion settle window"
-            );
-        };
-        completion_wait_tests::wait(
-            &mut self.finalized,
-            self.codex.channel.get(),
-            turn_ids,
-            settle,
-        )
+        recovered_delivery(&self.shared, &self.http, &self.codex, || {
+            !self.sent(text).is_empty()
+        })
         .await
     }
 
@@ -358,7 +337,7 @@ impl Fixture {
                 "answers keep input order"
             );
         }
-        assert_eq!(self.wait_completed_turns(&anchors).await, answers.len());
+        assert_eq!(receipt_anchors(self.codex.channel), anchors);
         if let Some(tails) = tails {
             assert_eq!(tail_starts(self.codex.channel), tails, "one tail per input");
         }
@@ -489,7 +468,7 @@ fn codex_direct_answer_keeps_its_boundary_when_a_discord_prompt_lands_first() {
             );
             tokio::time::sleep(Duration::from_secs(2)).await;
             fx.assert_answer(RESPONSE, anchor);
-            assert_eq!(fx.wait_completed_turns(&[anchor]).await, 1);
+            assert_eq!(receipt_anchors(fx.codex.channel), vec![anchor]);
             assert_eq!(
                 tail_starts(fx.codex.channel),
                 1,
@@ -536,7 +515,5 @@ fn codex_direct_same_prompt_twice_keeps_each_answer_on_its_own_input() {
     });
 }
 
-/// Completion identity and the final settle drain shared by direct-input fixtures.
-mod completion_wait_tests;
 /// Answers ending around a Stop hook, a queued shell turn, or a Discord turn's steer.
 mod loss_tests;
