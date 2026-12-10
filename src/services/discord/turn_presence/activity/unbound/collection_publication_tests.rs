@@ -204,9 +204,10 @@ async fn idle_unbound_skips_recollection_and_transient_superseded_never_publishe
     let (entered, resume) =
         install_owner_race_pause(rig.channel, "activity_before_final_publication");
     let (shared, watch_for_read, channel) = (rig.shared.clone(), watch.clone(), rig.channel);
-    let task = tokio::spawn(async move {
-        read(&shared, &ProviderKind::Claude, channel, watch_for_read).await
-    });
+    let task =
+        tokio::spawn(
+            async move { read(&shared, &ProviderKind::Claude, channel, watch_for_read).await },
+        );
     tokio::time::timeout(std::time::Duration::from_secs(20), entered.notified())
         .await
         .expect("validate_collected did not reach publication pause");
