@@ -193,9 +193,26 @@ async fn a_herdr_claude_footer_waits_for_the_child_subagent_stop() {
     }
     let host = HostSnapshot::read(&h.shared, &CLAUDE, h.channel, &h.tmux).await;
     assert_eq!(host.refresh_sync(&h.tmux), WatchHost::Herdr);
+    let host = std::sync::Arc::new(host);
     h.take_tmux_calls();
-    let pending = async || host_gate::background_agent_pending(&host, Some(h.tmux.clone())).await;
-    let parent_done = pending().await;
+    let root = std::path::PathBuf::from(std::env::var_os("AGENTDESK_ROOT_DIR").unwrap());
+    let tmux = h.tmux.clone();
+    let pending = || {
+        let (root, tmux, host) = (root.clone(), tmux.clone(), host.clone());
+        let worker = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .on_thread_start(move || {
+                    crate::services::tui_prompt_dedupe::binding_events::set_test_root(Some(&root))
+                })
+                .build()
+                .unwrap()
+                .block_on(host_gate::background_agent_pending(&host, Some(tmux)))
+        });
+        crate::test_support::wait::join_within(worker, crate::test_support::wait::WAIT_CAP)
+    };
+    let parent_done = pending();
     let mut headers = axum::http::HeaderMap::new();
     let envelope = binding::HookBindingEnvelope {
         context: binding::CapturedContext::Captured(ctx.clone().into()),
@@ -218,7 +235,7 @@ async fn a_herdr_claude_footer_waits_for_the_child_subagent_stop() {
             "hook_event_name":"SubagentStop","agent_id":"child-a","agent_transcript_path":child}),
         false,
     );
-    let child_done = pending().await;
+    let child_done = pending();
     assert_eq!(
         (parent_done, child_done, h.take_tmux_calls()),
         (true, false, Vec::<String>::new())
