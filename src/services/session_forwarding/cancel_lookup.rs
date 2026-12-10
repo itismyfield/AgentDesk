@@ -45,8 +45,8 @@ pub async fn load_cancel_turn_hosted(
     select(pool, channel_id, |row| Ok(read(row).ok())).await
 }
 
-async fn select<R>(
-    pool: &PgPool,
+pub(super) async fn select<'e, R>(
+    executor: impl sqlx::PgExecutor<'e>,
     channel_id: &str,
     read: impl Fn(&PgRow) -> Result<R, sqlx::Error>,
 ) -> ServiceResult<Option<(CancelTurnSessionInfo, R)>> {
@@ -96,7 +96,7 @@ async fn select<R>(
          ORDER BY s.last_heartbeat DESC NULLS LAST, s.session_key ASC",
     )
     .bind(channel_id)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
     .map_err(|error| active_turn_error(error, channel_id))?;
 
