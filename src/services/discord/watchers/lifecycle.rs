@@ -106,8 +106,7 @@ pub mod watcher_install_fixture;
 
 #[path = "lifecycle/restore.rs"]
 mod restore;
-pub use self::restore::retry as restore_retry;
-pub use self::restore_retry::restore_tmux_watchers;
+pub use self::restore::retry::restore_tmux_watchers;
 #[path = "lifecycle/restore_mapping.rs"]
 mod restore_mapping;
 use self::restore_mapping::add_configured_channel_bindings;
