@@ -3,7 +3,7 @@
 use crate::db::intake_outbox_delivery_proof::{
     mark_done_from_delivery_proof, settle_dispatched_unknown, try_lock_dispatched_for_proof,
 };
-use crate::services::discord::session_relay_sink::journal::judge_obligation_window;
+use crate::services::discord::delivery_journal::judge_obligation_window;
 use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
