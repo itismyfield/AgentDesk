@@ -43,10 +43,6 @@ async fn a_restored_queued_command_opens_the_boot_gate_after_its_turn_ends_pg() 
         close.clone(),
         json!({"type":"queue-operation", "operation":"enqueue", "content":pasted}),
         json!({"type":"queue-operation", "operation":"remove", "content":pasted}),
-        json!({"type":"attachment", "uuid":"own-command", "sessionId":"native", "attachment":{
-            "type":"queued_command", "prompt":pasted, "commandMode":"prompt"
-        }}),
-        answer("own-answer", "the queued answer"),
     ];
     for row in rows {
         writeln!(transcript, "{row}").unwrap();
@@ -67,6 +63,23 @@ async fn a_restored_queued_command_opens_the_boot_gate_after_its_turn_ends_pg() 
     assert!(!native_prepare::boot_ready(&shared, channel).await);
 
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    capture.poll(&shared).await;
+    let removal = f.history.native_settlement(&namespace, &f.ticket).unwrap();
+    assert_eq!(
+        removal.outcome, None,
+        "bare remove at EOF must remain unsettled"
+    );
+    assert!(!native_prepare::boot_ready(&shared, channel).await);
+
+    let command = json!({"type":"attachment", "uuid":"own-command", "sessionId":"native", "attachment":{
+        "type":"queued_command", "prompt":pasted, "commandMode":"prompt"
+    }});
+    writeln!(
+        transcript,
+        "{command}\n{}",
+        answer("own-answer", "the queued answer")
+    )
+    .unwrap();
     capture.poll(&shared).await;
     assert!(
         !native_prepare::boot_ready(&shared, channel).await,

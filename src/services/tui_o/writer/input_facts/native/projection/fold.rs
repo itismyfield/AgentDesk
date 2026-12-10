@@ -311,6 +311,10 @@ pub(super) fn reduce(
                     })
                     .collect();
                 if let [at] = matches.as_slice() {
+                    // A bare remove at the prefix edge can still acquire its command row.
+                    if record.receipt.is_some() && index + 1 == records.len() && closer.is_none() {
+                        continue;
+                    }
                     // Claude can log consumption as a bare remove followed by its command.
                     // Require both exact bodies and the unique enqueue's registered owner.
                     if !delivered
