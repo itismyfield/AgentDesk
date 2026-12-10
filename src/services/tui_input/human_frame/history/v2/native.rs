@@ -216,19 +216,13 @@ impl RestoredRecord {
 
 /// Returns no work for historical envelopes; a v3 read must succeed before any boot deletion.
 pub fn boot_records(path: &Path, provider: &str) -> Result<Vec<Value>, String> {
-    match std::fs::read_to_string(path) {
-        Ok(raw) => boot_records_in(&raw, provider),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-        Err(error) => Err(error.to_string()),
-    }
+    reader::view(path, |s| {
+        s.map_or(Ok(vec![]), |s| boot_records_in(s, provider))
+    })?
 }
 
-/// `boot_records` over registry text the caller already read.
-pub(super) fn boot_records_in(raw: &str, provider: &str) -> Result<Vec<Value>, String> {
-    let snapshot = match migration::decode(raw)? {
-        migration::Decoded::Legacy(_) => return Ok(vec![]),
-        migration::Decoded::V2(snapshot) => snapshot,
-    };
+/// `boot_records` over a history the caller already holds.
+pub(super) fn boot_records_in(snapshot: &Snapshot, provider: &str) -> Result<Vec<Value>, String> {
     let mut registrations = snapshot
         .live
         .iter()
@@ -452,7 +446,6 @@ impl Registry {
                             registration: Some(incoming.clone()),
                             entry: recovered_entry(),
                             state: "retained".into(),
-                            encoded: None,
                             retired_at: None,
                         });
                     }
@@ -463,7 +456,6 @@ impl Registry {
                 }) {
                     passive.entry = recovered_entry();
                     passive.registration = Some(incoming.clone());
-                    passive.encoded = None;
                 } else {
                     snapshot.passive.push(Passive {
                         registration: Some(incoming.clone()),
@@ -478,7 +470,6 @@ impl Registry {
                             "retained"
                         }
                         .into(),
-                        encoded: None,
                         retired_at: None,
                     });
                 }
@@ -868,7 +859,6 @@ impl Registry {
                     .ok_or("native registration missing")?;
                 let result = apply(registration)?;
                 let channel = native_channel(registration);
-                passive.encoded = None;
                 (result, channel)
             };
             snapshot.version = 3;

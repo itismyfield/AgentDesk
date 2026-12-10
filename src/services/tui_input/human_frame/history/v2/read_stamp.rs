@@ -1,5 +1,5 @@
 //! The registry's decoded history is reused without reading while the file keeps the stamp its
-//! bytes were read under. A mutable snapshot drops its derived views before publication.
+//! bytes were read under. Only the bytes' digest is kept; a changed snapshot streams to the file.
 use super::*;
 use crate::services::process_boot::{Gauge, cache};
 use crate::services::tui_o::shadow::capture::Fingerprint;
@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 const SETTLED: Duration = Duration::from_secs(2);
 
 struct Kept {
-    raw: String,
+    digest: blake3::Hash,
     state: Snapshot,
     legacy: bool,
     #[cfg(unix)]
@@ -35,15 +35,16 @@ pub(super) struct Cache {
 }
 
 impl Cache {
-    pub(super) fn raw(&self) -> Option<&str> {
-        self.kept.as_ref().map(|kept| kept.raw.as_str())
+    /// The digest of the file bytes the kept snapshot was read from or published as.
+    pub(super) fn digest(&self) -> Option<blake3::Hash> {
+        self.kept.as_ref().map(|kept| kept.digest)
     }
 
     pub(super) fn state(&self) -> Option<&Snapshot> {
         self.kept.as_ref().map(|kept| &kept.state)
     }
 
-    /// A mutation invalidates derived views. Its raw bytes keep their stamp until publication.
+    /// A mutation invalidates derived views. The kept digest names the file until publication.
     pub(super) fn state_mut(&mut self) -> Option<&mut Snapshot> {
         let kept = self.kept.as_mut()?;
         #[cfg(unix)]
@@ -51,11 +52,13 @@ impl Cache {
         Some(&mut kept.state)
     }
 
-    fn replace(&mut self, raw: String, decoded: migration::Decoded) {
+    fn replace(&mut self, digest: blake3::Hash, decoded: migration::Decoded) {
         let legacy = matches!(decoded, migration::Decoded::Legacy(_));
+        let mut state = decoded.into_snapshot();
+        state.drop_lost();
         self.kept = Some(Kept {
-            raw,
-            state: decoded.into_snapshot(),
+            digest,
+            state,
             legacy,
             #[cfg(unix)]
             revision: next_revision(),
@@ -70,10 +73,40 @@ impl Cache {
         self.measure();
     }
 
-    pub(super) fn take_raw(&mut self) -> Option<String> {
-        let raw = self.kept.take().map(|kept| kept.raw);
+    pub(super) fn take_digest(&mut self) -> Option<blake3::Hash> {
+        let digest = self.kept.take().map(|kept| kept.digest);
         self.measure();
-        raw
+        digest
+    }
+
+    /// The digest of the changed snapshot's bytes, or `None` when they are the file's. Entries
+    /// whose transcript is gone are dropped first.
+    pub(super) fn changed(&mut self) -> Result<Option<blake3::Hash>, String> {
+        let kept = self.kept.as_mut().ok_or("history cache missing")?;
+        kept.state.drop_lost();
+        let digest = kept.state.digest()?;
+        Ok((digest != kept.digest).then_some(digest))
+    }
+
+    /// Streams the kept snapshot to `path` through a durable publication.
+    pub(super) fn publish(
+        &self,
+        path: &Path,
+        context: crate::services::discord::runtime_store::AtomicWriteContext<'_>,
+    ) -> Result<crate::services::discord::runtime_store::durable_publish::FlushStatus, String> {
+        use crate::services::discord::runtime_store::durable_publish::critical_publish_stream;
+        let state = self.state().ok_or("history cache missing")?;
+        critical_publish_stream(path, |file| state.write(file), context)
+    }
+
+    /// The file's V2 history for a reader, `None` for a V1 store or a missing file; no lock taken.
+    pub(super) fn current(&mut self, path: &Path) -> Result<Option<&Snapshot>, String> {
+        self.load(path, SystemTime::now(), fstat, true, |_| Ok(()))?;
+        Ok(self
+            .kept
+            .as_ref()
+            .filter(|kept| !kept.legacy)
+            .map(|kept| &kept.state))
     }
 
     /// Reports the kept bytes, derived views and snapshot rows to the process memory samples.
@@ -87,11 +120,8 @@ impl Cache {
         let (views, view_bytes) = self.views.usage();
         #[cfg(not(unix))]
         let (views, view_bytes) = (0, 0);
-        let raw = self.raw();
-        self.gauge.set(
-            usize::from(raw.is_some()) + views,
-            raw.map_or(0, str::len) + view_bytes,
-        );
+        self.gauge
+            .set(usize::from(self.kept.is_some()) + views, view_bytes);
     }
 
     fn measure_snapshot(&self) {
@@ -100,18 +130,11 @@ impl Cache {
             return;
         };
         let state = &kept.state;
-        let encoded: usize = state
-            .passive
-            .iter()
-            .filter_map(|p| p.encoded.as_ref())
-            .map(|(raw, _)| raw.len())
-            .sum();
         self.snapshot.set(
             state.live.len() + state.planned.len() + state.passive.len(),
             size_of_val(state.live.as_slice())
                 + size_of_val(state.planned.as_slice())
-                + size_of_val(state.passive.as_slice())
-                + encoded,
+                + size_of_val(state.passive.as_slice()),
         );
     }
 
@@ -120,9 +143,9 @@ impl Cache {
     }
 
     /// Names the bytes a transaction just published from the snapshot it changed.
-    pub(super) fn published(&mut self, raw: String) -> Result<(), String> {
+    pub(super) fn published(&mut self, digest: blake3::Hash) -> Result<(), String> {
         let kept = self.kept.as_mut().ok_or("history cache disappeared")?;
-        kept.raw = raw;
+        kept.digest = digest;
         kept.stamp = None;
         kept.legacy = false;
         #[cfg(unix)]
@@ -154,14 +177,14 @@ impl Cache {
         now: SystemTime,
         stat: impl FnMut(&std::fs::File) -> std::io::Result<Fingerprint>,
         missing_is_empty: bool,
-        check_raw: impl FnOnce(&str) -> Result<(), String>,
+        check: impl FnOnce(&blake3::Hash) -> Result<(), String>,
     ) -> Result<bool, String> {
         let stamp = self.kept.as_ref().and_then(|kept| kept.stamp.as_ref());
         if let Some(stamp) = stamp
             && std::fs::metadata(path)
                 .is_ok_and(|meta| Fingerprint::of(&meta).ok().as_ref() == Some(stamp))
         {
-            check_raw(self.raw().ok_or("history cache missing")?)?;
+            check(&self.digest().ok_or("history cache missing")?)?;
             return Ok(true);
         }
         #[cfg(test)]
@@ -175,10 +198,12 @@ impl Cache {
             }
             Err(e) => return Err(e.to_string()),
         };
-        check_raw(&raw)?;
-        if self.raw() != Some(raw.as_str()) {
+        let digest = blake3::hash(raw.as_bytes());
+        check(&digest)?;
+        if self.digest() != Some(digest) {
             let decoded = migration::decode(&raw)?;
-            self.replace(raw, decoded);
+            drop(raw);
+            self.replace(digest, decoded);
             self.measure();
         }
         if let Some(kept) = &mut self.kept {
@@ -199,14 +224,14 @@ impl Registry {
             AtomicWriteContext,
             durable_publish::{FlushStatus, retry_published_status},
         };
-        cache.load(&self.path, SystemTime::now(), fstat, true, |raw| {
+        cache.load(&self.path, SystemTime::now(), fstat, true, |digest| {
             if let Some((old, candidate)) = pending.as_ref() {
-                if raw == candidate {
+                if digest == candidate {
                     let context = AtomicWriteContext::new("injected_frames_v2");
                     if retry_published_status(&self.path, context) != FlushStatus::Flushed {
                         return Err(unconfirmed.into());
                     }
-                } else if raw != old {
+                } else if digest != old {
                     return Err(
                         "history changed after an unconfirmed publication; preserve both".into(),
                     );
@@ -309,7 +334,6 @@ impl Cache {
     fn measure_views(&self, rebuild: bool) {
         self.measure_read_stamp();
         if rebuild {
-            // Indexing can cache passive encodings in the snapshot.
             self.measure_snapshot();
         }
     }

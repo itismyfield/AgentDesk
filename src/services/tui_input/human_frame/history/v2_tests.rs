@@ -493,7 +493,6 @@ fn v3_fixture(path: &Path) -> Snapshot {
                 entry: Some(entry),
                 state: if id % 3 == 0 { "retained" } else { "settled" }.into(),
                 retired_at: (id % 7 == 0).then_some(id),
-                encoded: None,
             }),
         }
     }
@@ -547,7 +546,7 @@ fn history_v2_snapshot_decode_peak_is_capped_and_reads_the_same_snapshot() {
         let before = peak_start();
         let decoded = migration::decode(&raw).unwrap();
         let peak = resident("VmHWM:").saturating_sub(before);
-        let migration::Decoded::V2(mut snapshot) = decoded else {
+        let migration::Decoded::V2(snapshot) = decoded else {
             panic!("V3 snapshot")
         };
         let counts = (
@@ -568,7 +567,7 @@ fn history_v2_snapshot_decode_peak_is_capped_and_reads_the_same_snapshot() {
     }
     let _root = TestRuntimeRootGuard::new();
     let (dir, path, history) = setup();
-    let mut snapshot = v3_fixture(&path);
+    let snapshot = v3_fixture(&path);
     let raw = snapshot.encode().unwrap();
     let fixture = dir.path().join("history-v3.json");
     std::fs::write(&fixture, &raw).unwrap();
@@ -592,14 +591,13 @@ fn history_v2_snapshot_decode_peak_is_capped_and_reads_the_same_snapshot() {
         planned: vec![],
         passive: snapshot.passive[..2].to_vec(),
     };
-    let mut expected = small;
-    let canonical = expected.encode().unwrap();
+    let canonical = small.encode().unwrap();
     let mut reordered: serde_json::Map<String, Value> = serde_json::from_str(&canonical).unwrap();
     reordered.remove("planned");
     let reordered = json!({"passive": reordered["passive"], "future": {"x": [1]},
         "live": reordered["live"], "version": 3});
     let pretty = serde_json::to_string_pretty(&reordered).unwrap();
-    let migration::Decoded::V2(mut read) = migration::decode(&pretty).unwrap() else {
+    let migration::Decoded::V2(read) = migration::decode(&pretty).unwrap() else {
         panic!("reordered V3")
     };
     assert_eq!(read.encode().unwrap(), canonical);

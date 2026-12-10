@@ -31,7 +31,8 @@ fn kept(dir: &Path, channel: u64) -> (PathBuf, Cache, String) {
         cache.refresh(&path, later(), fstat).unwrap();
     }
     assert_eq!(cache.reads, 1, "a settled stamp is kept");
-    let raw = cache.raw().unwrap().to_string();
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(cache.digest(), Some(blake3::hash(raw.as_bytes())));
     (path, cache, raw)
 }
 
@@ -136,9 +137,10 @@ fn a_change_during_the_read_is_not_kept_under_the_new_stamp() {
             fstat(file)
         };
         cache.refresh(&path, later(), changing).unwrap();
-        assert_eq!(cache.raw(), Some(raw.as_str()), "{case}: the old bytes");
+        let digest = |raw: &str| Some(blake3::hash(raw.as_bytes()));
+        assert_eq!(cache.digest(), digest(&raw), "{case}: the old bytes");
         cache.refresh(&path, later(), fstat).unwrap();
-        assert_eq!(cache.raw(), Some(new.as_str()), "{case}");
+        assert_eq!(cache.digest(), digest(&new), "{case}");
     }
 }
 
@@ -373,7 +375,7 @@ fn native_durability_read_refreshes_the_cache_after_external_replacement() {
     let f = Fixture::at(path.clone(), 83850052, true);
     let mut cache = f.history.cached.lock().unwrap();
     cache.refresh(&path, later(), fstat).unwrap();
-    let raw = cache.raw().unwrap().to_owned();
+    let raw = std::fs::read_to_string(&path).unwrap();
     let before = cache.reads;
     drop(cache);
     use crate::services::discord::runtime_store::durable_publish::flush_probe::{

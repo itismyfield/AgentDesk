@@ -146,15 +146,7 @@ fn indexed(slot: Slot, settlement: &native::Settlement, abandoned: bool, digest:
     }
 }
 
-fn encoded_digest(value: &impl Serialize) -> Result<u64, String> {
-    Ok(digest(
-        serde_json::to_string(value)
-            .map_err(|e| e.to_string())?
-            .as_bytes(),
-    ))
-}
-
-/// The snapshot's settlement items; a passive item's digest is its kept encoding's.
+/// The snapshot's settlement items, each with its encoding's digest.
 fn index(state: &mut Snapshot) -> Result<Vec<Indexed>, String> {
     let mut items = Vec::new();
     for (at, bound) in state.live.iter().enumerate() {
@@ -184,7 +176,7 @@ fn index(state: &mut Snapshot) -> Result<Vec<Indexed>, String> {
         }) else {
             continue;
         };
-        let digest = passive.encoding()?.1;
+        let digest = encoded_digest(&*passive)?;
         items.push(Indexed { digest, ..item });
     }
     Ok(items)
