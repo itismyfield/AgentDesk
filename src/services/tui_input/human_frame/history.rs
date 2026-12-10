@@ -17,7 +17,6 @@ pub mod notice_owner;
 mod screen;
 #[cfg(test)]
 mod screen_tests;
-#[cfg(any(test, feature = "test-support"))]
 pub mod v2;
 use v2::native::same_file_at_path;
 
