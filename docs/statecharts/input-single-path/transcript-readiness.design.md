@@ -197,7 +197,7 @@ daemon만 재시작하고 provider는 살아 있으면 새 Start를 기다리지
 ### Terminal whitelist와 continuation/suppression 최소 계약 (P2)
 
 공유 tui_turn_state.rs:612는 system/stop_hook_summary·turn_duration·init를 모두 Idle로 분류한다.
-반면 discord/tmux_output_stream.rs:610-626은 stop_hook_summary를 SoftStopHookSummary candidate로만 내고
+반면 discord/turn_finalizer/transcript_lines.rs:463-475은 stop_hook_summary를 SoftStopHookSummary candidate로만 내고
 :918-940 시험은 그 뒤 late assistant text를 같은 응답에 합친다. 이 두 계약은 다르다.
 readiness 전용 wrapper는 공유 observer/stream parser를 바꾸지 않고 아래 추가 조건을 적용한다.
 
