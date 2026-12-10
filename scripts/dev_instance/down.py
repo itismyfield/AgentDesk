@@ -97,8 +97,8 @@ def _retired_owner(owner):
         if (owner.get('state') not in {'RUNNING', 'HOLD'}
                 or str(uuid.UUID(owner['nonce'])) != owner['nonce']
                 or type(owner.get('keeper_pid')) is not int or owner['keeper_pid'] <= 1
-                or type(owner.get('resources')) is not list or len(owner['resources']) != 3
-                or {child['kind'] for child in owner['resources']} != {'postgres', 'herdr', 'tmux'}):
+                or type(owner.get('resources')) is not list
+                or sorted(child['kind'] for child in owner['resources']) not in (['herdr', 'postgres'], ['herdr', 'postgres', 'tmux'])):
             return False
         pids = [owner['keeper_pid']] + [child['pid'] for child in owner['resources']]
         return all(type(pid) is int and pid > 1 and not lifecycle._pid_alive(pid) for pid in pids)

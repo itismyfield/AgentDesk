@@ -760,6 +760,16 @@ class ResourceAuthorityTests(ResourceFixture):
                 owner.start()
         spawn.assert_not_called()
 
+    def test_instance_without_tmux_on_its_path_owns_no_tmux_server(self):
+        owner = self.owner()
+        owner._startup = owner.deadline
+        with mock.patch.object(resources.shutil, "which", return_value=None) as which, \
+                mock.patch.object(subprocess, "Popen") as spawn:
+            owner._start_tmux()
+        which.assert_called_once_with("tmux", path=owner.environment["PATH"])
+        spawn.assert_not_called()
+        self.assertEqual((owner.items, owner.tmux), ([], {}))
+
     def test_unreaped_handle_is_retained_as_pending(self):
         owner = self.owner()
         child = mock.Mock()

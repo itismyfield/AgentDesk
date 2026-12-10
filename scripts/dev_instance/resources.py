@@ -35,6 +35,8 @@ def _alive(pid):
         return True
     except ProcessLookupError:
         return False
+    except PermissionError:
+        return True
 
 
 def _descendants(pid):
@@ -259,7 +261,7 @@ class ResourceOwner:
     def _start_tmux(self):
         tmux = shutil.which("tmux", path=self.environment["PATH"])
         if tmux is None:
-            raise InstanceError("instance tmux executable unavailable")
+            return
         child = self._spawn("tmux", [tmux, "-D", "-f", "/dev/null", "-S", self.manifest["hosts"]["tmux"]["socket"]],
                             env=self.environment, cwd=str(self.root), stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
@@ -301,12 +303,14 @@ class ResourceOwner:
                     self._herdr.close(deadline=deadline)
                 elif kind == "tmux":
                     panes = _descendants(child.pid)
+                    self._adopt_pane_sockets(panes)
                     self._stop(child, deadline)
                     for pid in panes:
                         while _alive(pid):
                             if time.monotonic() >= deadline:
                                 raise CleanupPending(self)
                             time.sleep(.02)
+                    self._adopt_pane_sockets(panes)
                 else:
                     self._stop(child, deadline, signal.SIGINT if kind == "postgres" else signal.SIGTERM)
                 if child.poll() is None:
@@ -320,22 +324,25 @@ class ResourceOwner:
         self._closed = True
         return True
 
-    def _adopt_pane_sockets(self):
-        server = next((child for kind, child in zip(self._kinds, self.items)
-                       if kind == "tmux" and child.poll() is None), None)
+    def _adopt_pane_sockets(self, panes):
         directory = self.root / PANE_SOCKETS
-        if server is None or not stat.S_ISDIR(_lstat(directory, stat.S_IFREG)):
+        if not stat.S_ISDIR(_lstat(directory, stat.S_IFREG)):
             return
-        panes = _descendants(server.pid)
         for name in os.listdir(directory):
             match = re.fullmatch(r"([1-9][0-9]*)\.sock", name)
-            metadata = (directory / name).lstat()
-            if (match and int(match[1]) in panes and stat.S_ISSOCK(metadata.st_mode)
-                    and metadata.st_uid == os.geteuid()):
+            try:
+                metadata = (directory / name).lstat()
+            except FileNotFoundError:
+                continue
+            if (match and (int(match[1]) in panes or not _alive(int(match[1])))
+                    and stat.S_ISSOCK(metadata.st_mode) and metadata.st_uid == os.geteuid()):
                 self.sockets[str(directory / name)] = (metadata.st_dev, metadata.st_ino)
 
     def witness(self):
-        self._adopt_pane_sockets()
+        server = next((child for kind, child in zip(self._kinds, self.items)
+                       if kind == "tmux" and child.poll() is None), None)
+        if server is not None:
+            self._adopt_pane_sockets(_descendants(server.pid))
         sockets = {}
         for path, identity in self.sockets.items():
             try:

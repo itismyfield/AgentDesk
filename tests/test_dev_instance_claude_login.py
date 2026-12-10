@@ -174,6 +174,13 @@ class ClaudeLoginTests(TestCase):
         self.assertNotIn('claude_login', json.loads((Path(m['root'])/'receipt.json').read_text()))
         self.assertEqual(child_environment(m, {})['PATH'], str(self.fixture.worktree/'target/debug')+':/usr/bin:/bin')
 
+    def test_claude_login_refuses_to_start_without_owned_resources(self):
+        from scripts.dev_instance import lifecycle
+        manifest = self.fixture.prepare(claude_login=self.login)
+        with self.assertRaisesRegex(InstanceError, 'a Claude login requires owned runtime resources'):
+            lifecycle.supervise(self.fixture.base, manifest['instance_id'], {}, binary_sha256='0'*64,
+                                head=manifest['head'], wall_timeout=5, stop_grace=.1, resources=None)
+
     def test_slot_one_and_noncanonical_binding_are_rejected_before_create(self):
         for key, value in [('account_slot', 1), ('account_slot', True), ('mode', 'implicit'),
                            ('config_dir', str(self.fixture.home/'other')), ('extra', 'forbidden')]:

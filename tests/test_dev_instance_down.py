@@ -517,35 +517,76 @@ resources.ResourceOwner = Owner
 with socket.socket(fileno=int(sys.argv[1])) as lifeline:
     root=Path(sys.argv[2]); keeper.serve(lifeline,read_json(root/'manifest.json'),read_json(Path(sys.argv[3])),'fixture')
 '''
-        pane = ("import os,signal,socket,sys,time\n"
-                "os.makedirs('tmp/cc-socks',mode=0o700,exist_ok=True);os.chdir('tmp/cc-socks')\n"
-                "name=str(os.getpid())+'.sock';s=socket.socket(socket.AF_UNIX);s.bind(name);s.listen(1)\n"
-                "def leave(*_):\n os.unlink(name);sys.exit(0)\n"
-                "signal.signal(signal.SIGHUP,leave);signal.signal(signal.SIGTERM,leave)\n"
-                "time.sleep(60)\n")
         process, parent = self._fixture_keeper(program)
         ready = keeper.receive(parent)
         self.assertEqual(ready['state'], 'RUNNING', ready)
         server = ready['resources'][0]['pid']
-        tmux = ['tmux', '-S', self.manifest['hosts']['tmux']['socket']]
-        environment = {'PATH': '/usr/bin:/bin', 'TMUX_TMPDIR': self.manifest['hosts']['tmux']['tmpdir']}
-        subprocess.run([*tmux, 'new-session', '-d', '-s', self.manifest['hosts']['tmux']['prefix']+'-claude',
-                        '-c', str(self.root), sys.executable+' -c '+shlex.quote(pane)], env=environment, check=True)
-        deadline = time.monotonic() + 10
-        while not list((self.root/'tmp').glob('cc-socks/*.sock')):
-            self.assertLess(time.monotonic(), deadline)
-            time.sleep(.05)
-        claude = int(next((self.root/'tmp').glob('cc-socks/*.sock')).stem)
+        claude = self._pane(unlink=True)
+        self._stale_pane_socket()
         self._acknowledge_and_down(process, parent)
         for pid in (server, claude):
             with self.assertRaises(ProcessLookupError): os.kill(pid, 0)
 
-    def _fixture_keeper(self, program):
-        spec = self.fixture.home/'resources.json'
+    def _fixture_spec(self):
         binary = self.fixture.home/'fixture-bin'
         binary.write_text('#!/bin/sh\nexit 0\n')
         binary.chmod(0o700)
-        spec.write_text(json.dumps(dict(postgres_bin=str(binary),initdb_bin=str(binary),psql_bin=str(binary),herdr_bin=str(binary),startup_timeout=5,stop_grace=2,max_aux=3,pg_pool=4,pg_reserve=1)))
+        return dict(postgres_bin=str(binary),initdb_bin=str(binary),psql_bin=str(binary),herdr_bin=str(binary),startup_timeout=5,stop_grace=2,max_aux=3,pg_pool=4,pg_reserve=1)
+
+    def _stale_pane_socket(self):
+        import socket
+        dead = subprocess.Popen([sys.executable, '-c', 'pass'])
+        dead.wait(timeout=5)
+        directory = self.root/'tmp/cc-socks'
+        directory.mkdir(mode=0o700, exist_ok=True)
+        descriptor = os.open('.', os.O_RDONLY)
+        try:
+            os.chdir(directory)
+            with socket.socket(socket.AF_UNIX) as stale:
+                stale.bind(f'{dead.pid}.sock')
+        finally:
+            os.fchdir(descriptor)
+            os.close(descriptor)
+        return directory/f'{dead.pid}.sock'
+
+    def _pane(self, unlink):
+        leave = "os.unlink(name);sys.exit(0)" if unlink else "os._exit(0)"
+        pane = ("import os,signal,socket,sys,time\n"
+                "os.makedirs('tmp/cc-socks',mode=0o700,exist_ok=True);os.chdir('tmp/cc-socks')\n"
+                "name=str(os.getpid())+'.sock';s=socket.socket(socket.AF_UNIX);s.bind(name);s.listen(1)\n"
+                f"def leave(*_):\n {leave}\n"
+                "signal.signal(signal.SIGHUP,leave);signal.signal(signal.SIGTERM,leave)\n"
+                "time.sleep(60)\n")
+        before = set((self.root/'tmp').glob('cc-socks/*.sock'))
+        environment = {'PATH': '/usr/bin:/bin', 'TMUX_TMPDIR': self.manifest['hosts']['tmux']['tmpdir']}
+        subprocess.run(['tmux', '-S', self.manifest['hosts']['tmux']['socket'], 'new-session', '-d', '-s',
+                        self.manifest['hosts']['tmux']['prefix']+'-claude', '-c', str(self.root),
+                        sys.executable+' -c '+shlex.quote(pane)], env=environment, check=True)
+        deadline = time.monotonic() + 10
+        while not set((self.root/'tmp').glob('cc-socks/*.sock')) - before:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.05)
+        return int(next(iter(set((self.root/'tmp').glob('cc-socks/*.sock')) - before)).stem)
+
+    @unittest.skipUnless(shutil.which('tmux', path='/usr/bin:/bin'), 'instance tmux server requires tmux')
+    def test_keeper_close_removes_unclean_and_stale_pane_sockets_without_a_prior_witness(self):
+        from scripts.dev_instance import resources
+        from scripts.dev_instance.files import validate_tree
+        owner = resources.ResourceOwner(self.manifest, self._fixture_spec(), time.monotonic() + 20)
+        owner._startup, owner._started = owner.deadline, True
+        owner._start_tmux()
+        self.addCleanup(lambda: owner.close(time.monotonic() + 5))
+        stale = self._stale_pane_socket()
+        claude = self._pane(unlink=False)
+        self.assertTrue(owner.close(time.monotonic() + 10))
+        self.assertEqual(list((self.root/'tmp/cc-socks').iterdir()), [])
+        self.assertFalse(stale.exists())
+        with self.assertRaises(ProcessLookupError): os.kill(claude, 0)
+        validate_tree(self.root)
+
+    def _fixture_keeper(self, program):
+        spec = self.fixture.home/'resources.json'
+        spec.write_text(json.dumps(self._fixture_spec()))
         import socket
         parent, child = socket.socketpair()
         process = subprocess.Popen([sys.executable,'-c',program,str(child.fileno()),str(self.root),str(spec)],
