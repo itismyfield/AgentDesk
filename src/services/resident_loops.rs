@@ -1,7 +1,6 @@
 //! Loops meant to run for the whole process: a panic or return is logged instead of
 //! silently ending the loop, and health reads which loops are still running.
 
-use std::any::Any;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
@@ -9,6 +8,8 @@ use std::sync::{Mutex, Once, OnceLock};
 
 use futures::FutureExt;
 use serde::Serialize;
+
+use crate::utils::observed_task::panic_payload_summary;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -53,7 +54,7 @@ where
             }
             Err(payload) => {
                 record(&name, LoopState::Panicked);
-                let panic = panic_message(payload.as_ref());
+                let panic = panic_payload_summary(payload.as_ref());
                 tracing::error!(task_name = %name, %panic, "resident loop panicked");
             }
         }
@@ -81,16 +82,6 @@ pub fn health_json() -> serde_json::Value {
     serde_json::json!({ "running": running, "stopped": stopped })
 }
 
-fn panic_message(payload: &(dyn Any + Send)) -> String {
-    if let Some(message) = payload.downcast_ref::<&str>() {
-        return (*message).to_string();
-    }
-    if let Some(message) = payload.downcast_ref::<String>() {
-        return message.clone();
-    }
-    "non-string panic payload".to_string()
-}
-
 /// Logs every panic through tracing before the previous hook runs, so it reaches the
 /// configured log sink and not only stderr.
 pub(crate) fn install_panic_hook() {
@@ -102,7 +93,7 @@ pub(crate) fn install_panic_hook() {
                 .location()
                 .map(|at| format!("{}:{}", at.file(), at.line()));
             let thread = std::thread::current().name().map(str::to_string);
-            let panic = panic_message(info.payload());
+            let panic = panic_payload_summary(info.payload());
             tracing::error!(location, thread, %panic, "panic");
             previous(info);
         }));
@@ -148,7 +139,6 @@ mod tests {
 
     #[test]
     fn panic_summaries_use_the_shared_observed_task_helper() {
-        use crate::utils::observed_task::panic_payload_summary;
         let borrowed: Box<dyn std::any::Any + Send> = Box::new("borrowed");
         let owned: Box<dyn std::any::Any + Send> = Box::new(String::from("owned"));
         let other: Box<dyn std::any::Any + Send> = Box::new(7_u8);
