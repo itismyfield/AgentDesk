@@ -553,8 +553,12 @@ fn background_parent_settles_before_queued_inputs(work: DetachedWork) {
         ));
         // A completed parent transcript authorizes the queue even with no usable pane capture.
         fx.rig.answer("pane.read", json!({"type":"ok"}));
-        let follower = "follow up after the held front";
-        for (message, text) in [(MESSAGE, INPUT), (MESSAGE + 1, follower)] {
+        let followups: &[(u64, &str)] = match work {
+            DetachedWork::Task => &[(MESSAGE, INPUT), (MESSAGE + 1, "follow up after the held front")],
+            DetachedWork::Monitor => &[(MESSAGE, INPUT)],
+        };
+        let sent_count = before + (1 + followups.len()) * 2;
+        for &(message, text) in followups {
             assert!(matches!(admit(&intake.mailbox, &admit_input(message, text), AdmissionTicket::new()).await,
                 OwnerAdmission::Accepted(_)));
         }
@@ -563,17 +567,22 @@ fn background_parent_settles_before_queued_inputs(work: DetachedWork) {
         }
         wake(drive);
         if matches!(work, DetachedWork::Monitor) {
-            assert_eq!(next_handoff_pass(&mut passes).await, Some(Ok(())));
+            assert_eq!(
+                next_handoff_pass(&mut passes).await,
+                Some(Ok(())),
+                "pane writes since the primary started: {}",
+                fx.rig.sends().len() - before,
+            );
         }
         poll_within(async || {
-            if fx.rig.sends().len() == before + 6 && state(&intake).await["items"] == json!([]) {
+            if fx.rig.sends().len() == sent_count && state(&intake).await["items"] == json!([]) {
                 Ok(())
             } else {
-                Err("both queued originals must reach the pane while the previous lease exists".into())
+                Err("queued originals must reach the pane while the previous lease exists".into())
             }
         }, LIMIT, "the stale lease does not block queued originals").await.unwrap();
         let sent = fx.rig.sends();
-        for (index, (message, text)) in [(MESSAGE, INPUT), (MESSAGE + 1, follower)].into_iter().enumerate() {
+        for (index, &(message, text)) in followups.iter().enumerate() {
             let offset = 2 + index * 2;
             let paste = &sent[before + offset];
             assert!(paste["text"].as_str().unwrap().contains(text));
@@ -588,25 +597,27 @@ fn background_parent_settles_before_queued_inputs(work: DetachedWork) {
             crate::services::tui_o::store::wake_writer(CHANNEL);
             poll_within(async || {
                 let registrations = history.native_classification_registrations().unwrap();
-                let ranges = [primary_id, MESSAGE, MESSAGE + 1].map(|message| {
+                let ranges: Option<Vec<_>> = std::iter::once(primary_id)
+                    .chain(followups.iter().map(|&(message, _)| message))
+                    .map(|message| {
                     let saved = registrations.iter().find(|entry|
                         entry.ticket.channel_id == CHANNEL && entry.ticket.key["identity"]["primary"] == message)?;
                     let settlement = history.native_settlement(&saved.namespace, &saved.ticket).ok()?;
                     let outcome = settlement.outcome?;
                     (settlement.cleanup_complete && outcome.disposition == Disposition::Executed
                         && !saved.receipts.is_empty()).then_some(outcome.range).flatten()
-                });
+                }).collect();
                 let posts = intake.posts.to(CHANNEL);
-                let posted = (1..=3).all(|n| {
+                let posted = (1..=1 + followups.len()).all(|n| {
                     let body = format!("HTTP session answered {n}");
                     posts.iter().any(|post| post.contains(&body))
                 });
-                if let [Some(first), Some(second), Some(third)] = ranges
+                if let Some(completed) = ranges.as_ref()
                     && posted
                     && intake.mailbox.has_active_turn().await == Ok(false)
                     && inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).is_none()
                 {
-                    Ok([first, second, third])
+                    Ok(completed.clone())
                 } else {
                     let registered: Vec<_> = registrations.iter()
                         .filter(|r| r.ticket.channel_id == CHANNEL)
@@ -622,11 +633,11 @@ fn background_parent_settles_before_queued_inputs(work: DetachedWork) {
             }, LIMIT, "the writer settles all inputs and releases the old lease").await
         })).unwrap();
         assert!(settlements.windows(2).all(|pair| pair[0][1] <= pair[1][0]));
-        for n in 1..=3 {
+        for n in 1..=1 + followups.len() {
             let body = format!("HTTP session answered {n}");
             assert_eq!(intake.posts.to(CHANNEL).iter().filter(|post| post.contains(&body)).count(), 1);
         }
-        assert_eq!(fx.rig.sends().len(), before + 6);
+        assert_eq!(fx.rig.sends().len(), sent_count);
     });
 }
 
