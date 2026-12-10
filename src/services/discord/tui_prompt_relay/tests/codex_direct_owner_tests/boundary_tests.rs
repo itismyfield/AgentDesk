@@ -495,8 +495,21 @@ fn codex_direct_same_prompt_twice_keeps_each_answer_on_its_own_input() {
             fx.scanned_past(second_end).await;
             super::super::super::relay_observed_prompt(&fx.shared, first).await;
             let first_anchor = fx.codex.row().expect("first claim").user_msg_id;
+            assert!(
+                fx.delivered(RESPONSE).await,
+                "first answer never reached Discord: {:?}",
+                fx.requests.lock().unwrap()
+            );
             super::super::super::relay_observed_prompt(&fx.shared, second).await;
-            let second_anchor = fx.pending_starts()[0].1;
+            assert!(
+                wait_for(Duration::from_secs(10), || fx
+                    .codex
+                    .row()
+                    .is_some_and(|row| row.user_msg_id != first_anchor))
+                .await,
+                "second claim"
+            );
+            let second_anchor = fx.codex.row().expect("second claim").user_msg_id;
             fx.assert_answers_in_order(&[RESPONSE, RESPONSE2], Some(2))
                 .await;
             assert_eq!(fx.anchor_of(RESPONSE), first_anchor);
