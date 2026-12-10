@@ -141,7 +141,7 @@ Added: Policy `U`; scenarios `own_moved`, `own_screen`, `own_restart`, `own_stop
 | `Attempt` cause `Refused` (moved, windows spent, screen shows no turn) | `claude_tui/readiness/watched.rs:170` |
 | `Attempt` cause `Unproven`/`UnprovenTurn` (unmoved, screen not read) | `watched.rs:159` |
 | `Attempt` cause `NoSource` settled for an older launch (`Unproven::Lost`) | `watched.rs:100` |
-| U: `OwnTurn` from a moved transcript or a busy screen; held | `claude/herdr_turn/composer.rs:231` → `own_turn` `composer.rs:272` |
+| U: `OwnTurn` from a moved transcript or a busy screen; held | `claude/herdr_turn/composer.rs` `when_idle` → `own_turn` |
 | held front keeps the preparation watch, no retained or refused record | `claude/herdr_turn/first_input.rs:232`, `:273`; `queue_io/input_owner/effect.rs:128` (`hold_not_sent`) |
 | `settled` (resend ask) / `refused` | `effect.rs:204-210` → `queued_head/v2/retained.rs:201` / `v2/refused.rs:12` |
 | `OwnTurnEnd` wake (turn boundary, held watch) | `queue_io/input_owner/drive.rs:113`, `held_watch.rs:65`; probe `first_input.rs:232-260` |
