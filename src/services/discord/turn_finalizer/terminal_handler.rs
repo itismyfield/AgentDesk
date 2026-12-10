@@ -850,6 +850,9 @@ pub(super) async fn prepare_saved_notice(
     shared: &Arc<SharedData>,
 ) -> Result<Settlement, String> {
     use crate::services::tui_input::human_frame::history::v2::native::Disposition;
+    #[cfg(test)]
+    let _holder = native_supply::native_completion::hook_tests::HOLD_SETTLEMENT_CACHE
+        .try_with(|duration| history.hold_cache_for_test(*duration));
     let mut settlement = history.try_native_settlement(namespace, ticket)?;
     if settlement.cleanup_complete {
         return Ok(settlement);

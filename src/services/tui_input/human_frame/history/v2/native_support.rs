@@ -9,6 +9,29 @@ pub struct Fixture {
     pub input: Value,
 }
 
+#[cfg(test)]
+impl Registry {
+    pub(crate) fn hold_cache_for_test(
+        &self,
+        duration: std::time::Duration,
+    ) -> std::thread::JoinHandle<()> {
+        let history = self.clone();
+        let (ready, held) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            history
+                .inspect_cache(|_| {
+                    ready.send(()).unwrap();
+                    std::thread::sleep(duration);
+                    Ok(())
+                })
+                .unwrap();
+        });
+        held.recv_timeout(crate::test_support::wait::WAIT_CAP)
+            .unwrap();
+        holder
+    }
+}
+
 impl Fixture {
     pub fn at(path: PathBuf, channel: u64, primary: bool) -> Self {
         Self::at_execution(path, channel, primary, "incarnation-1")

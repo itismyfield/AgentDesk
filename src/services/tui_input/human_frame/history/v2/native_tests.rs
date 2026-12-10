@@ -512,13 +512,20 @@ fn native_8148_p2_receipt_adoption_keeps_facts_and_rejects_foreign_owners() {
 }
 
 #[test]
-fn native_control_cache_busy_reports_holder() {
+fn native_control_cache_waits_briefly_and_reports_a_stuck_holder() {
     use crate::test_support::wait::{WAIT_CAP, join_within};
     use std::io::{Read, Seek};
 
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let dir = test_dir(&runtime);
     let f = Fixture::at(dir.path().join("frames.json"), 81489741, true);
+    let holder = f
+        .history
+        .hold_cache_for_test(std::time::Duration::from_millis(100));
+    let settlement = f.history.try_native_settlement("native-fixture", &f.ticket);
+    holder.join().unwrap();
+    assert_eq!(settlement.unwrap().ticket, f.ticket);
+
     let mut log_file = tempfile::tempfile().unwrap();
     crate::logging::test_capture::pin_callsite_interest();
     let subscriber = tracing_subscriber::fmt()

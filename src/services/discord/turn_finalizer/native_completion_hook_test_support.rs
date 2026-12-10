@@ -3,6 +3,11 @@ tokio::task_local! {
         (std::path::PathBuf, std::sync::Arc<std::sync::atomic::AtomicBool>);
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub static HOLD_SETTLEMENT_CACHE: std::time::Duration;
+}
+
 pub(super) fn lock_registry() -> Option<std::fs::File> {
     RECORD_REGISTRY_LOCK
         .try_with(|(path, entered)| {

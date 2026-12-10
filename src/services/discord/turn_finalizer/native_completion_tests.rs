@@ -851,12 +851,25 @@ fn native_8261_completion_stores_the_run_session_as_channel_selector_pg() {
     runtime.block_on(async {
         let fixture = CompletionFixture::new().await;
         let (pool, shared) = (&fixture.pool, fixture.shared(1));
-        let cases = ["fresh", "boot", "cleared", "clear-boundary", "rotated", "foreign"];
+        let cases = ["after-clear", "fresh", "boot", "cleared", "clear-boundary", "rotated", "foreign"];
         for (index, case) in cases.into_iter().enumerate() {
-            let f = Fixture::at(
+            let channel_id = 82610500 + index as u64;
+            let after_clear = case == "after-clear";
+            let message_id = if after_clear {
+                crate::db::session_transcripts::record_channel_clear_boundary(
+                    Some(pool), &channel_id.to_string(),
+                ).await.unwrap();
+                let millis = chrono::Utc::now().timestamp_millis() + 1 - 1_420_070_400_000;
+                (millis as u64) << 22
+            } else {
+                channel_id + 1
+            };
+            let f = Fixture::at_message(
                 fixture.root.join(format!("{case}.json")),
-                82610500 + index as u64,
+                channel_id,
+                message_id,
                 true,
+                json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
             );
             let mut row = b2b_row(&f);
             let (channel, key) = (ChannelId::new(row.channel_id), format!("fixture-host:{case}"));
@@ -889,13 +902,29 @@ fn native_8261_completion_stores_the_run_session_as_channel_selector_pg() {
                     left_session_ids: Vec::new(),
                 });
             }
-            let evidence = proof(&f, Some("own answer"), Disposition::Executed);
-            let settlement = durable(&f, &evidence);
-            let turn = TurnKey::new(channel, row.user_msg_id, row.born_generation)
-                .with_episode_nonce(row.turn_nonce.as_deref());
-            record(&shared, &settlement, &evidence, turn, Some(&row), None).await;
+            if after_clear {
+                use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::hook_tests::HOLD_SETTLEMENT_CACHE;
+                let (key, actor) = b2b_active(&f, &shared).await;
+                let prepared = NativePrepared::capture(&f.history, NS, f.ticket.clone(), key, Some(actor), &shared)
+                    .await.unwrap();
+                prepared.any_key(&f.history).unwrap();
+                let batch = b2b_batch(&f);
+                let target = &f.ticket.source.as_ref().unwrap().target;
+                let work = prepared.admit(&batch, &batch, 0, target, &f.history, &shared).await.unwrap();
+                let completed = HOLD_SETTLEMENT_CACHE.scope(Duration::from_millis(100), b2b_submit(&shared, work, &f.history)).await;
+                assert_eq!(completed, Ok(true), "AFTER_CLEAR must finish through native settlement");
+                let saved = f.history.native_settlement(NS, &f.ticket).unwrap();
+                assert!(saved.cleanup_complete);
+                assert_eq!(saved.outcome.unwrap().disposition, Disposition::Executed);
+            } else {
+                let evidence = proof(&f, Some("own answer"), Disposition::Executed);
+                let settlement = durable(&f, &evidence);
+                let turn = TurnKey::new(channel, row.user_msg_id, row.born_generation)
+                    .with_episode_nonce(row.turn_nonce.as_deref());
+                record(&shared, &settlement, &evidence, turn, Some(&row), None).await;
+            }
             let expected = match case {
-                "fresh" | "boot" => Some(run),
+                "after-clear" | "fresh" | "boot" => Some(run),
                 "rotated" => Some("moved-on".to_string()),
                 _ => None,
             };

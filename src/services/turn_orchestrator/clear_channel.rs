@@ -482,13 +482,11 @@ mod merge_tests {
         atomic::{AtomicBool, AtomicUsize, Ordering},
     };
 
-    struct Admission {
-        allowed: AtomicBool,
+    struct Admission<F> {
         calls: AtomicUsize,
-        refusal: &'static str,
-        asked: tokio::sync::Notify,
+        admit: F,
     }
-    impl ControlCustody for Admission {
+    impl<F: Fn() -> Result<(), String> + Send + Sync> ControlCustody for Admission<F> {
         fn input(&self) -> &str {
             "clear-admission"
         }
@@ -503,11 +501,7 @@ mod merge_tests {
         }
         fn admit(&self, _: bool) -> Result<(), String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            self.asked.notify_one();
-            self.allowed
-                .load(Ordering::SeqCst)
-                .then_some(())
-                .ok_or_else(|| self.refusal.into())
+            (self.admit)()
         }
     }
 
@@ -554,11 +548,16 @@ mod merge_tests {
                 std::fs::write(&path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
             }
             let before = std::fs::read(&path).unwrap();
+            let allowed = Arc::new(AtomicBool::new(false));
+            let allow_admission = allowed.clone();
             let admission = Arc::new(Admission {
-                allowed: AtomicBool::new(false),
                 calls: AtomicUsize::new(0),
-                refusal: "native admission unavailable",
-                asked: Default::default(),
+                admit: move || {
+                    allow_admission
+                        .load(Ordering::SeqCst)
+                        .then_some(())
+                        .ok_or_else(|| "native admission unavailable".into())
+                },
             });
             state.control_custody = Some(admission.clone());
             let signal = super::super::turn_finished_signal(channel);
@@ -572,7 +571,7 @@ mod merge_tests {
             assert!(Arc::ptr_eq(state.cancel_token.as_ref().unwrap(), &actor));
             assert!(signal.wait().now_or_never().is_none());
 
-            admission.allowed.store(true, Ordering::SeqCst);
+            allowed.store(true, Ordering::SeqCst);
             let cleared = clear_and_signal(&mut state, channel, context(), ActivePolicy::Release);
             assert!(cleared.persistence.failed.is_empty());
             assert!(cleared.removed_token.is_some());
@@ -590,53 +589,63 @@ mod merge_tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn clear_retries_native_contention_without_releasing_a_successor() {
+    #[tokio::test]
+    async fn clear_waits_for_brief_native_contention_within_one_admission() {
+        use crate::services::tui_input::human_frame::history::v2::{
+            native::Disposition, native_support::Fixture,
+        };
         use crate::services::turn_orchestrator::ChannelMailboxRegistry;
         use poise::serenity_prelude::UserId;
+        use std::time::Duration;
 
-        let _root = crate::config::TestRuntimeRootGuard::new();
+        let root = crate::config::TestRuntimeRootGuard::new();
         let registry = ChannelMailboxRegistry::default();
-        for replace in [false, true] {
-            let channel = ChannelId::new(8_720_100 + u64::from(replace));
+        for (index, hold_ms) in [100, 2_000].into_iter().enumerate() {
+            let channel = ChannelId::new(8_720_100 + index as u64);
             let mailbox = registry.handle(channel);
             let actor = Arc::new(CancelToken::new());
+            let f = Fixture::at(
+                root.path().join(format!("frames-{index}.json")),
+                channel.get(),
+                true,
+            );
+            f.history
+                .note_native_any_key("native-fixture", &f.ticket)
+                .unwrap();
             mailbox
                 .restore_active_turn(actor.clone(), UserId::new(7), MessageId::new(100))
                 .await;
+            let history = f.history.clone();
             let custody = Arc::new(Admission {
-                allowed: AtomicBool::new(false),
                 calls: AtomicUsize::new(0),
-                refusal: "native control cache busy",
-                asked: Default::default(),
+                admit: move || {
+                    history.try_native_control(
+                        "native-fixture",
+                        &f.ticket,
+                        Disposition::Cancelled,
+                        None,
+                    )
+                },
             });
             assert!(mailbox.install_control_custody(custody.clone()).await);
-            let clear = mailbox.clear_or_refused(context());
-            tokio::pin!(clear);
-            tokio::select! {
-                _ = custody.asked.notified() => {}
-                _ = &mut clear => panic!("clear returned after the first busy admission"),
-            }
-            let successor = Arc::new(CancelToken::new());
-            if replace {
-                mailbox
-                    .restore_active_turn(successor.clone(), UserId::new(7), MessageId::new(101))
-                    .await;
-            }
-            custody.allowed.store(true, Ordering::SeqCst);
-            let result = clear.await.unwrap();
-            if replace {
+            let holder = f
+                .history
+                .hold_cache_for_test(Duration::from_millis(hold_ms));
+            let result = mailbox.clear_or_refused(context()).await.unwrap();
+            let still_held = !holder.is_finished();
+            holder.join().unwrap();
+            assert_eq!(custody.calls.load(Ordering::SeqCst), 1, "{hold_ms} ms hold");
+            if hold_ms == 100 {
+                assert!(result.persistence.failed.is_empty());
+                assert!(Arc::ptr_eq(&result.removed_token.unwrap(), &actor));
+            } else {
+                assert!(still_held, "clear outlasted the acquisition budget");
                 assert_eq!(result.persistence.failed, ["native_input"]);
                 assert!(result.removed_token.is_none());
                 assert!(Arc::ptr_eq(
                     &mailbox.snapshot().await.cancel_token.unwrap(),
-                    &successor
+                    &actor
                 ));
-                assert_eq!(custody.calls.load(Ordering::SeqCst), 1);
-            } else {
-                assert!(result.persistence.failed.is_empty());
-                assert!(Arc::ptr_eq(&result.removed_token.unwrap(), &actor));
-                assert_eq!(custody.calls.load(Ordering::SeqCst), 2);
             }
         }
     }
