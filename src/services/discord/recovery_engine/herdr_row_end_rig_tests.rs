@@ -663,16 +663,17 @@ async fn assert_ended(run: &Run, text: &str, taken: &Mutex<Vec<bool>>) {
     let delivered = wait(Duration::from_secs(30), || run.durable().is_none()).await;
     assert!(delivered, "the row ends: {:?}", run.texts());
     let shown = wait(Duration::from_secs(10), || {
-        run.texts().iter().any(|t| t.contains(text))
+        run.mock.delivered_texts().iter().any(|t| t.contains(text))
     })
     .await;
-    let texts = run.texts();
+    let texts = run.mock.delivered_texts();
     assert!(shown, "the notice arrives: {texts:?}");
     assert_eq!(
         texts.iter().filter(|t| t.contains(text)).count(),
         1,
         "one notice of {text:?}: {texts:?}"
     );
+    let texts = run.texts();
     assert!(!texts.iter().any(|t| t.contains(STALE)), "{texts:?}");
     assert!(
         !texts

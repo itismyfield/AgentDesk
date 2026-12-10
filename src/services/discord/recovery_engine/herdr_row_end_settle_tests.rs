@@ -360,7 +360,8 @@ fn a_row_without_its_input_time_ends_with_the_neutral_notice_pg() {
             let (taken, _reset) = run.sentinel().await;
             run.pass().await;
             assert_ended(&run, NEUTRAL_NOTICE, &taken).await;
-            assert_eq!(run.texts(), [NEUTRAL_NOTICE], "only the neutral notice");
+            assert_eq!(run.mock.delivered_texts(), [NEUTRAL_NOTICE]);
+            assert_eq!(run.mock.post_count(UNTIMED, NEUTRAL_NOTICE), 1);
             run.close().await;
         },
     );
