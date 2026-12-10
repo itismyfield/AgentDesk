@@ -221,6 +221,31 @@ class ScriptCheckShardOwnership(unittest.TestCase):
                         self.assertIn("unassigned fixture", result.stderr)
                         self.assertNotIn("unassigned fixture", result.stdout.splitlines())
 
+    def test_executed_checks_each_report_one_timing_row(self) -> None:
+        source = SCRIPT.read_text(encoding="utf-8")
+        prelude = source[:source.index("\nif run_check ")]
+        checks = "".join(
+            f'\nif run_check {shard} "{title}"; then\n{body}\nfi\n'
+            for shard, title, body in [("guards", "timing ok", "true"),
+                                       ("census", "timing other shard", "true"),
+                                       ("guards", "timing fail", "false")]
+        )
+        with tempfile.TemporaryDirectory(prefix="script-check-timing-") as tmp:
+            script = Path(tmp) / "ci-script-checks.sh"
+            script.write_text(prelude + checks, encoding="utf-8")
+            result = subprocess.run(
+                ["bash", str(script), "--shard", "guards"], cwd=REPO_ROOT, env=clean_env(),
+                capture_output=True, text=True, timeout=120,
+            )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("::error title=timing fail::FAIL: timing fail", result.stdout)
+        rows = [line.split("\t") for line in result.stdout.splitlines()
+                if line.startswith("SCRIPT_CHECK_TIME\t")]
+        self.assertEqual([(r[1], r[2], r[4]) for r in rows],
+                         [("guards", "ok", "timing ok"), ("guards", "fail rc=1", "timing fail")])
+        for row in rows:
+            self.assertRegex(row[3], r"^\d+\.\d{3}$")
+
 
 GIANT_DEADLINE_CHECK = "Giant deadline warning reporter contract"
 GIANT_DEADLINE_ACS = [f"c1_{number:02d}" for number in range(1, 14)]

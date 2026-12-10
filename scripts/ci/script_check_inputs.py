@@ -13,6 +13,7 @@ from fnmatch import fnmatchcase
 COMMON_INPUTS = (
     "scripts/ci-script-checks.sh",
     "scripts/ci/script_check_inputs.py",
+    "scripts/ci/script_check_timing.sh",
     "tests/test_script_check_inputs.py",
     ".github/workflows/**",
     "scripts/ci/generated_artifact_report.py",

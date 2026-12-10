@@ -287,6 +287,8 @@ class ScriptCheckInputSelection(unittest.TestCase):
             helper = root / "scripts/ci/script_check_inputs.py"
             if not remove_helper:
                 helper.write_bytes(HELPER.read_bytes())
+            timing = "scripts/ci/script_check_timing.sh"
+            (root / timing).write_bytes((ROOT / timing).read_bytes())
             runner = root / "scripts/ci-script-checks.sh"
             runner.write_text(prefix + "\n".join(bodies))
             return subprocess.run(["/bin/bash", str(runner)], cwd=root,
