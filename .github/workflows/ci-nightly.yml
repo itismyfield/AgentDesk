@@ -27,7 +27,7 @@ env:
 jobs:
   dashboard:
     name: Dashboard (Node 22) nightly
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -263,7 +263,7 @@ jobs:
   # The nightly Linux sweep uses six hosted workers and the strict retry policy.
   rust_build:
     name: Rust tests build and plan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Timeout, permissions and checkout depth match ci-pr.yml, whose base comparison needs them.
     timeout-minutes: 100
     permissions:
@@ -377,7 +377,7 @@ jobs:
     name: Rust tests (worker ${{ matrix.worker }})
     needs: rust_build
     if: ${{ !cancelled() && needs.rust_build.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -498,7 +498,7 @@ jobs:
     name: Rust tests evidence
     needs: [rust_build, rust_tests]
     if: ${{ !cancelled() && needs.rust_build.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -540,7 +540,7 @@ jobs:
 
   postgres_full:
     name: PostgreSQL full tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
       RUST_BACKTRACE: 1
@@ -647,7 +647,7 @@ jobs:
 
   scripts:
     name: Script checks nightly
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -762,7 +762,7 @@ jobs:
 
   cli_smoke:
     name: CLI smoke
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -796,7 +796,7 @@ jobs:
   # from a file outside the PR path filter fails here within a day.
   relay_authority_mutations_full:
     name: Relay authority mutations full (${{ matrix.shard }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 80
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"

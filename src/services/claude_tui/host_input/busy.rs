@@ -59,8 +59,7 @@ impl BusyReport {
                 | Veto::PaneUnavailable
                 | Veto::NotBusy
                 | Veto::TranscriptUnavailable
-                | Veto::LoadFailed
-                | Veto::ScreenUnread => BusyWait::Unproven,
+                | Veto::LoadFailed => BusyWait::Unproven,
             },
             probe,
         })
