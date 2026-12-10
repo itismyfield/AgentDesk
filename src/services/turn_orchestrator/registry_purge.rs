@@ -590,13 +590,8 @@ mod tests {
         GLOBAL_CHANNEL_MAILBOXES.remove(&channel);
     }
 
-    /// #3297 r3 — the registry-level retry helper turns a tombstone refusal
-    /// into a successful enqueue on a FRESHLY minted actor (the production
-    /// path for the verdict→unlink FIFO window). A sync `#[test]` holds the
-    /// shared env lock with no await in scope (the awaits run inside
-    /// `block_on`), so no `await_holding_lock` allow is needed.
     #[test]
-    fn enqueue_closed_retry_lands_on_a_fresh_actor_after_purge() {
+    fn enqueue_during_purge_lands_on_the_successor() {
         let _lock = lock_test_env();
         let tmp = tempfile::tempdir().unwrap();
         unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
@@ -610,35 +605,26 @@ mod tests {
             let registry = ChannelMailboxRegistry::default();
             let channel = ChannelId::new(93_293_103);
             let stale_handle = registry.handle(channel);
-            assert_eq!(
-                registry.remove_idle_entry(channel).await,
-                MailboxPurgeOutcome::Removed
-            );
+            let mut purge = std::pin::pin!(registry.remove_idle_entry(channel));
+            assert!(futures::poll!(purge.as_mut()).is_pending());
+            assert!(!stale_handle.has_active_turn().await.unwrap());
 
-            let result = registry
-                .enqueue_with_closed_retry(
-                    channel,
-                    make_intervention(12, "retry onto fresh actor"),
-                    test_persistence("registry-purge-r3-retry"),
-                    None,
+            let fresh_handle = registry.handle(channel);
+            let persistence = test_persistence("registry-purge-r3");
+            let result = fresh_handle
+                .enqueue(
+                    make_intervention(12, "arrived during purge"),
+                    persistence.clone(),
                 )
                 .await;
-            assert!(
-                result.enqueued,
-                "the retry helper must land the enqueue on a fresh registry actor"
-            );
+            assert!(result.enqueued, "{:?}", result.refusal_reason);
             assert!(result.persistence_error.is_none());
-
-            // The intervention lives on the REGISTERED (fresh) actor — not on
-            // the tombstone the stale handle still points at.
-            let fresh_handle = registry.handle(channel);
+            assert!(!fresh_handle.same_actor(&stale_handle));
             assert_eq!(fresh_handle.snapshot().await.intervention_queue.len(), 1);
+            assert_eq!(purge.await, MailboxPurgeOutcome::Removed);
             assert!(stale_handle.snapshot().await.intervention_queue.is_empty());
 
-            // Drain the durable queue file before the tempdir goes away.
-            let _ = fresh_handle
-                .purge_queue(test_persistence("registry-purge-r3-retry"), false)
-                .await;
+            let _ = fresh_handle.purge_queue(persistence, false).await;
             GLOBAL_CHANNEL_MAILBOXES.remove(&channel);
         });
     }
