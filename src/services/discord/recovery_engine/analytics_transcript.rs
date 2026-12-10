@@ -12,13 +12,7 @@ pub(super) fn extract_turn_analytics_from_output(
 }
 
 pub(super) fn recovered_turn_duration_ms(started_at: Option<&str>) -> Option<i64> {
-    let started_at = started_at?.trim();
-    if started_at.is_empty() {
-        return None;
-    }
-    let parsed = chrono::NaiveDateTime::parse_from_str(started_at, "%Y-%m-%d %H:%M:%S").ok()?;
-    let elapsed = chrono::Local::now().naive_local() - parsed;
-    Some(elapsed.num_milliseconds().max(0))
+    crate::services::discord::tmux::inflight_duration_ms(started_at)
 }
 
 pub(super) async fn lookup_turn_finished_dispatch_kind(
