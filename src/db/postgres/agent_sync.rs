@@ -71,7 +71,6 @@ async fn retire_agent_pg(tx: &mut Transaction<'_, Postgres>, agent_id: &str) -> 
     }
 }
 
-/// Clears nullable references before deleting the agent row.
 async fn delete_agent_row_pg(conn: &mut PgConnection, agent_id: &str) -> Result<(), sqlx::Error> {
     for sql in [
         "UPDATE github_repos SET default_agent_id = NULL WHERE default_agent_id = $1",
