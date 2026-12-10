@@ -1,11 +1,3 @@
-//! Diagnostic report builders extracted from `diagnostics.rs` (#3479).
-//!
-//! Verbatim move of the runtime/channel/inflight/queue report string builders
-//! plus the snapshot-normalization and runtime-labeling helpers they consume.
-//! Behavior-preserving: bodies are byte-identical to the originals; only the
-//! module path depth (`super::super::` -> `super::super::super::`) and the
-//! re-export visibility were adjusted for the new child-module location.
-
 use std::fs;
 use std::sync::Arc;
 use std::time::Instant;
@@ -32,8 +24,25 @@ fn tmux_session_exists(_name: &str) -> bool {
     false
 }
 
-/// The pane state, from the stored execution when the host check refuses the by-name tmux probe
-/// (an unanswered read is never `missing`); the flag marks a live pane that probe found.
+async fn stored_state_label(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    tmux_session_name: Option<&str>,
+) -> &'static str {
+    use super::super::super::admin_host_guard::stored_presence;
+    use crate::services::session_host::model::HostPresence;
+    let Some(session_name) = tmux_session_name else {
+        return "unknown";
+    };
+    match stored_presence(shared, provider, channel_id.get(), session_name).await {
+        Some(HostPresence::Present) => "alive",
+        Some(HostPresence::Missing) => "missing",
+        Some(HostPresence::ProbeFailed) => "probe-failed",
+        None => "unsupported-host",
+    }
+}
+
 async fn tmux_state_label(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -43,19 +52,10 @@ async fn tmux_state_label(
     let Some(session_name) = tmux_session_name else {
         return ("unknown", false);
     };
-    use super::super::super::admin_host_guard::{channel_refusal, stored_presence};
-    use crate::services::session_host::model::HostPresence;
-    let channel_id = channel_id.get();
-    if channel_refusal(shared, provider, channel_id, session_name)
-        .await
-        .is_some()
-    {
-        let label = match stored_presence(shared, provider, channel_id, session_name).await {
-            Some(HostPresence::Present) => "alive",
-            Some(HostPresence::Missing) => "missing",
-            Some(HostPresence::ProbeFailed) => "probe-failed",
-            None => "unsupported-host",
-        };
+    use super::super::super::admin_host_guard::channel_refusal;
+    let refused = channel_refusal(shared, provider, channel_id.get(), session_name).await;
+    if refused.is_some() {
+        let label = stored_state_label(shared, provider, channel_id, tmux_session_name).await;
         (label, false)
     } else if tmux_session_has_live_pane(session_name) {
         ("alive", true)
@@ -229,8 +229,8 @@ pub(in crate::services::discord) async fn build_health_report(
     let raw_provider_session_id_text =
         raw_provider_session_id.unwrap_or_else(|| "(none)".to_string());
     let raw_provider_session_id_short = shorten_session_identifier(&raw_provider_session_id_text);
-    let (tmux_alive, _) =
-        tmux_state_label(shared, provider, channel_id, tmux_session_name.as_deref()).await;
+    let tmux_alive =
+        stored_state_label(shared, provider, channel_id, tmux_session_name.as_deref()).await;
     let channel_state = if channel_recovering {
         "recovering"
     } else if active_request {
