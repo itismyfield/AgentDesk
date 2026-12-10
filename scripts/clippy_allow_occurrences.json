@@ -380,7 +380,7 @@
     {
       "path": "src/services/discord/router/message_handler/watchdog.rs",
       "lint": "too_many_arguments",
-      "count": 2
+      "count": 1
     },
     {
       "path": "src/services/discord/router/response_format.rs",

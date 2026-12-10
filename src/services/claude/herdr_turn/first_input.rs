@@ -1,6 +1,7 @@
 //! The gated content write returns before Source and provider completion observation.
 use super::*;
 use crate::services::claude_tui::guarded_outcome::{self, SubmissionError};
+use crate::services::tui_o::shadow::capture::file_identity;
 
 mod submitted {
     use super::Attached;
@@ -142,9 +143,8 @@ pub(super) fn submit_owned(
     let transcript = attached.transcript.display().to_string();
     let source = match std::fs::metadata(&attached.transcript) {
         Ok(meta) if lineage == crate::services::claude_tui::owner_input::Lineage::Existing => {
-            use std::os::unix::fs::MetadataExt;
             serde_json::json!({"kind":"existing","session_id":attached.session_id,
-                "transcript":transcript,"file":[meta.dev(), meta.ino()],"offset":meta.len()})
+                "transcript":transcript,"file":file_identity(&meta),"offset":meta.len()})
         }
         _ => serde_json::json!({"kind":"pre_source","expected_session_id":attached.session_id,
             "expected_transcript":transcript,"binding_watermark":null}),
@@ -433,7 +433,6 @@ fn held_record(
     before: u64,
     started_at: chrono::DateTime<chrono::Utc>,
 ) -> hold_record::HoldRecord {
-    use std::os::unix::fs::MetadataExt;
     let file = std::fs::metadata(&attached.transcript).ok();
     hold_record::HoldRecord {
         schema: 2,
@@ -445,7 +444,7 @@ fn held_record(
         frame_sha256: hold_record::sha256_hex(prompt.as_bytes()),
         screen_exact: hold_record::screen_exact(prompt),
         transcript: attached.transcript.display().to_string(),
-        file: file.map(|meta| (meta.dev(), meta.ino())),
+        file: file.as_ref().map(file_identity),
         offset_before: before,
         started_at: started_at.to_rfc3339(),
         send_outcome: hold_record::SendOutcome::InFlight,

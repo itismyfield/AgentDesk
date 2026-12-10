@@ -1962,19 +1962,29 @@ pub(super) async fn handle_text_message(
         // Pause the tmux-session owner watcher before writing to the provider
         // FIFO. In thread follow-ups, the watcher may be owned by the parent
         // channel rather than the requested thread channel.
-        let _ = attach_paused_turn_watcher_for_inflight(
+        if attach_intake_turn_watcher(
             shared,
-            http.clone(),
-            &provider,
             channel_id,
-            watcher_tmux_name,
-            watcher_output_path,
-            inflight_offset,
-            "turn_start_message",
-            final_thread_parent.map(|(parent_channel_id, _)| parent_channel_id),
+            watcher_tmux_name.as_deref(),
+            watcher_output_path.is_some(),
             &mut inflight_state,
         )
-        .await;
+        .is_none()
+        {
+            let _ = attach_paused_turn_watcher_for_inflight(
+                shared,
+                http.clone(),
+                &provider,
+                channel_id,
+                watcher_tmux_name,
+                watcher_output_path,
+                inflight_offset,
+                "turn_start_message",
+                final_thread_parent.map(|(parent_channel_id, _)| parent_channel_id),
+                &mut inflight_state,
+            )
+            .await;
+        }
 
         // Auto-sync worktree before sending message to session
         {

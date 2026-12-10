@@ -246,7 +246,13 @@ impl Registry {
     pub async fn native_not_sent(&self, namespace: &str, ticket: &Ticket) -> Result<(), String> {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1500);
         loop {
-            match self.try_native_not_sent(namespace, ticket) {
+            let (history, namespace, ticket) = (self.clone(), namespace.to_owned(), ticket.clone());
+            let result = tokio::task::spawn_blocking(move || {
+                history.try_native_not_sent(&namespace, &ticket)
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+            match result {
                 Err(error)
                     if Self::is_native_control_busy(&error)
                         && tokio::time::Instant::now() < deadline =>
@@ -444,8 +450,10 @@ impl Registry {
             .truncate(false)
             .open(self.path.with_extension("lock"))
             .map_err(|e| e.to_string())?;
-        lock.try_lock()
-            .map_err(|_| observation.history.busy(HISTORY_BUSY))?;
+        lock.try_lock().map_err(|error| match error {
+            std::fs::TryLockError::WouldBlock => observation.history.busy(HISTORY_BUSY),
+            std::fs::TryLockError::Error(error) => error.to_string(),
+        })?;
         let _lock = observation.history.hold(lock);
         let mut pending = try_mutex(
             &self.pending,
