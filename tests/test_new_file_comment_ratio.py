@@ -31,6 +31,7 @@ fn main() {
     "#;
     let slash = '/';
     // SAFETY: the pointer is valid.
+
     // cfg-test-in-crate: allow fixture boundary
     // CONSUMED-BY: decorative text
     let _ = (url, raw, slash); // ordinary trailing
@@ -50,7 +51,7 @@ fn main() {
             check = run("--check")
             self.assertEqual(check.returncode, 1, check.stderr)
             self.assertIn(f"{path}:7", check.stdout)
-            self.assertIn(f"{path}:18", check.stdout)
+            self.assertIn(f"{path}:19", check.stdout)
             self.assertEqual(path.read_text(), source)
             self.assertEqual((first := run()).returncode, 0, first.stderr)
             stripped = path.read_text()
@@ -67,6 +68,44 @@ fn main() {
             self.assertEqual(run("--check").returncode, 0)
             self.assertEqual(run().returncode, 0)
             self.assertEqual(path.read_text(), stripped)
+
+    def test_preserves_windows_safety_and_mit_attribution(self) -> None:
+        safety = (
+            "    // SAFETY: null security attributes request a non-inheritable handle; the\n"
+            "    // unnamed job is private to this process, so no unrelated job is opened.\n"
+        )
+        attribution = "// Ported from pingdotgg/t3code (MIT): apps/server/src/provider/acp/AntigravityAcpSupport.ts\n"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "probe.rs"
+            expected = attribution + "\nfn probe() {\n" + safety + (
+                "    let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };\n"
+                "}\n"
+            )
+            path.write_text(expected.replace("fn probe", "// removable\nfn probe"))
+            result = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "scripts" / "strip_comments.py"), str(path)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(path.read_text(), expected)
+
+    def test_clap_block_comments_are_removed_and_help_is_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "probe.rs"
+            path.write_text(
+                "#[derive(clap::Parser)]\n/* declaration */\nstruct Args {\n"
+                "    /* ordinary /* nested */ explanation */\n"
+                "    /// Input file\n    input: String,\n}\n"
+            )
+            result = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "scripts" / "strip_comments.py"), str(path)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                path.read_text(),
+                "#[derive(clap::Parser)]\nstruct Args {\n    /// Input file\n    input: String,\n}\n",
+            )
 
 
 class GitGateTests(unittest.TestCase):
@@ -146,6 +185,20 @@ class GitGateTests(unittest.TestCase):
         )
         result = self.run_gate(base, head=None)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_port_marker_requires_nightly_port_number_on_same_line(self) -> None:
+        self.write("src/probe.rs", "fn probe() {}\n")
+        base = self.commit("seed")
+        self.write("src/probe.rs", "const PORT: u16 = 8791; // port for the fixture\n")
+        result = self.run_gate(base, head=None)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.write(
+            "src/probe.rs",
+            "const PORT: u16 = 8799;\n// port selection follows the configuration.\n",
+        )
+        result = self.run_gate(base, head=None)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("src/probe.rs:2", result.stdout)
 
     def test_deletion_and_pure_rename_pass(self) -> None:
         self.write("src/old.rs", "// old prose\nfn old() { /* delete */ } // keep\n")

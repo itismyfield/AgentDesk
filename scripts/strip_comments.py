@@ -25,7 +25,7 @@ MARKER_FILE = Path(__file__).with_name("comment_markers.txt")
 LICENSE = re.compile(
     r"^[ \t]*(?://[!/]?|/\*[!*]?|\*)?[ \t]*"
     r"(?:SPDX-License-Identifier:|SPDX-FileCopyrightText:|Copyright\b|"
-    r"Licensed under\b|License[ \t]*:|All rights reserved\b)",
+    r"Licensed under\b|License[ \t]*:|All rights reserved\b|Ported from [^\r\n]+ \(MIT\):)",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -66,17 +66,43 @@ def comments(text: str) -> Iterator[Comment]:
         raise ValueError(f"unterminated block comment at line {first}")
 
 
+def blank_block_comments(text: str, spans: list[Comment]) -> str:
+    parts = []
+    cursor = 0
+    for span in spans:
+        if text.startswith("/*", span.start):
+            parts.append(text[cursor:span.start])
+            parts.append(re.sub(r"[^\r\n]", " ", text[span.start:span.end]))
+            cursor = span.end
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
 def removable_comments(text: str, path: str, markers) -> Iterator[Comment]:
     rules = [(marker, context) for scope, marker, context in markers if scope.fullmatch(path)]
+    spans = list(comments(text))
     docs = set()
     if any(context == "clap" for _, context in rules) and "///" in text and any(derive in text for derive in CLAP_DERIVES):
-        docs = clap_doc_lines(text, path)
-    for comment in comments(text):
+        docs = clap_doc_lines(blank_block_comments(text, spans), path)
+    safety_line, safety_indent = 0, None
+    for comment in spans:
         value = text[comment.start:comment.end]
-        if value.startswith("// SAFETY:") or LICENSE.search(value):
+        line_start = text.rfind("\n", 0, comment.start) + 1
+        prefix = text[line_start:comment.start]
+        standalone = not prefix.strip() and value.startswith("//") and not value.startswith(("///", "//!"))
+        continuation = standalone and comment.first_line == safety_line + 1 and prefix == safety_indent
+        if value.startswith("// SAFETY:") or continuation:
+            safety_line = comment.last_line
+            safety_indent = prefix if standalone else None
             continue
-        if not any(rule.match(value) and (not context or context == "clap" and comment.first_line in docs)
-                   for rule, context in rules):
+        if LICENSE.search(value):
+            continue
+        contexts = {
+            "": True,
+            "clap": comment.first_line in docs,
+            "port": any(port in prefix or port in value for port in ("8791", "8799")),
+        }
+        if not any(rule.match(value) and contexts[context] for rule, context in rules):
             yield comment
 
 
