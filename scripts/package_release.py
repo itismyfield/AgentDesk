@@ -102,7 +102,25 @@ def download_census_evidence(root: Path, directory: Path) -> tuple[str, str]:
         raise ValueError(reason) from None
 
 
-def census_bundle(root: Path, staging: Path, head: str, dirty: bool, binary: Path, *, log_unavailable: bool = False) -> dict:
+def preserve_census_rollback(manifest: Path, files: dict[str, Path]) -> None:
+    attestation = json.loads(manifest.read_bytes()).get("legacy_body_census", {})
+    if attestation.get("available") is not True:
+        return
+    for kind, path in files.items():
+        backup = path.with_suffix(".json.prev")
+        if backup.is_file():
+            continue
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != attestation.get(f"{kind}_sha256"):
+            raise ValueError("could not preserve previous census evidence")
+        with tempfile.TemporaryDirectory(dir=path.parent) as scratch:
+            temporary = Path(scratch) / path.name
+            temporary.write_bytes(raw)
+            temporary.replace(backup)
+
+
+def census_bundle(root: Path, staging: Path, head: str, dirty: bool, binary: Path, *,
+                  log_unavailable: bool = False, rollback_manifest: Path | None = None) -> dict:
     # Optional observation must never change whether the native release can be packaged.
     try:
         if dirty:
@@ -124,10 +142,12 @@ def census_bundle(root: Path, staging: Path, head: str, dirty: bool, binary: Pat
                    for k in ("binary_sha256", "required_test_ids", "archive_sha256", "plan_digest"))):
             raise ValueError("CI evidence does not match the deploy SHA or CI run identity")
         runtime_hash = sha256(binary)
-        for kind, raw in files.items():
-            path = staging / f"runtime/legacy_body_census-test-{kind}.json"
+        destinations = {kind: staging / f"runtime/legacy_body_census-test-{kind}.json" for kind in files}
+        if rollback_manifest is not None and rollback_manifest.is_file():
+            preserve_census_rollback(rollback_manifest, destinations)
+        for kind, path in destinations.items():
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(raw)
+            path.write_bytes(files[kind])
         return {"available":True, **{f"{k}_sha256":hashlib.sha256(v).hexdigest() for k, v in files.items()},
                 "runtime_binary_sha256":runtime_hash, "ci_run_id":expected["ci_run_id"],
                 "ci_run_attempt":expected["ci_run_attempt"]}

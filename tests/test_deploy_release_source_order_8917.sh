@@ -85,7 +85,14 @@ source_manifest_census() (
     if [ "$1" = dirty ]; then
         touch "$REPO/untracked"
     fi
-    python3 - "$REPO" "$(git -C "$REPO" rev-parse HEAD)" "$1" <<'PY' || return 1
+    export STAGED_SOURCE_ID
+    head="$(git -C "$REPO" rev-parse HEAD)"
+    STAGED_SOURCE_ID="$head aarch64-apple-darwin"
+    case "$1" in
+        binary-sha-mismatch) STAGED_SOURCE_ID="$(printf '%040d' 0) aarch64-apple-darwin" ;;
+        unverified-binary) STAGED_SOURCE_ID="" ;;
+    esac
+    python3 - "$REPO" "$head" "$1" <<'PY' || return 1
 import hashlib
 import json
 import os
@@ -105,6 +112,33 @@ if case != "no-evidence":
         (directory / f"legacy_body_census-test-{kind}.json").write_text(json.dumps(identity))
 PY
     _write_release_source_manifest >"$ADK_REL/deploy.log" 2>&1 || return 1
+    if [ "$1" = rollback-census ]; then
+        cp "$REL_BINARY" "$REL_BINARY_BACKUP"
+        REL_BINARY_BACKUP_FRESH=1
+        eval "$region"
+        cp "$LIVE" "$ADK_REL/expected.json"
+        printf 'replacement\n' >"$REL_BINARY"
+        git -C "$REPO" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm replacement || return 1
+        head="$(git -C "$REPO" rev-parse HEAD)"
+        STAGED_SOURCE_ID="$head aarch64-apple-darwin"
+        python3 - "$AGENTDESK_CENSUS_EVIDENCE_DIR" "$head" <<'PYTHON' || return 1
+import json
+from pathlib import Path
+import sys
+
+for path in Path(sys.argv[1]).glob("legacy_body_census-test-*.json"):
+    data = json.loads(path.read_text())
+    data.update(build_sha=sys.argv[2], ci_run_id="72")
+    path.write_text(json.dumps(data))
+PYTHON
+        AGENTDESK_CENSUS_CI_RUN_ID=72
+        _write_release_source_manifest >>"$ADK_REL/deploy.log" 2>&1 || return 1
+        python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["legacy_body_census"]["ci_run_id"] == "72"' "$LIVE" || return 1
+        RELEASE_SOURCE_WRITTEN=1
+        HOME="$ADK_REL/home"
+        _rollback_release_binary >>"$ADK_REL/deploy.log" 2>&1 || return 1
+        cmp "$LIVE" "$ADK_REL/expected.json" || return 1
+    fi
     python3 - "$LIVE" "$REL_BINARY" "$1" <<'PY'
 import hashlib
 import json
@@ -114,7 +148,7 @@ import sys
 
 manifest, binary, case = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 payload = json.loads(manifest.read_text())
-if case == "matching-evidence":
+if case in ("matching-evidence", "rollback-census"):
     attestation = payload["legacy_body_census"]
     assert attestation["available"] is True
     assert attestation["runtime_binary_sha256"] == hashlib.sha256(binary.read_bytes()).hexdigest()
@@ -122,7 +156,8 @@ if case == "matching-evidence":
     for kind in ("evidence", "identity"):
         name = f"legacy_body_census-test-{kind}.json"
         raw = manifest.with_name(name).read_bytes()
-        assert raw == (Path(os.environ["AGENTDESK_CENSUS_EVIDENCE_DIR"]) / name).read_bytes()
+        if case == "matching-evidence":
+            assert raw == (Path(os.environ["AGENTDESK_CENSUS_EVIDENCE_DIR"]) / name).read_bytes()
         assert attestation[f"{kind}_sha256"] == hashlib.sha256(raw).hexdigest()
 else:
     assert "legacy_body_census" not in payload
@@ -132,7 +167,7 @@ PY
 )
 
 echo "== source releases attest matching CI evidence and deploy without unavailable evidence =="
-for census_case in matching-evidence no-evidence attempt-2 dirty sha-mismatch; do
+for census_case in matching-evidence no-evidence attempt-2 dirty sha-mismatch binary-sha-mismatch unverified-binary; do
     if source_manifest_census "$census_case"; then
         pass "source census: $census_case"
     else
@@ -190,6 +225,12 @@ _rollback_would_revert_o_spool() { return 1; }
 start_release_tmux_fallback() { return 0; }
 wait_for_http_service_health() { return 0; }
 export PLIST_REL=com.agentdesk.release REL_PORT=1 DEPLOY_HEALTH_RETRIES=1 DEPLOY_HEALTH_DELAY_SECS=0
+
+if source_manifest_census rollback-census; then
+    pass "rollback restores the previous manifest and census evidence"
+else
+    fail "rollback restores the previous manifest and census evidence"
+fi
 
 setup_root rollback-restore
 HOME="$ADK_REL/home"

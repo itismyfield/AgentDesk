@@ -669,7 +669,8 @@ _write_release_source_manifest() {
     AGENTDESK_MANIFEST_O_LEDGER_OPERATOR_RESUME="$(_binary_build_flag "${REL_BINARY:-}" o_ledger_operator_resume)" \
     AGENTDESK_MANIFEST_O_LEDGER_INPUT_NOTICE="$(_binary_build_flag "${REL_BINARY:-}" o_ledger_input_notice)" \
     AGENTDESK_MANIFEST_O_LEDGER_SCHEDULED_INPUT_NOTICE="$(_binary_build_flag "${REL_BINARY:-}" o_ledger_scheduled_input_notice)" \
-    python3 -B - "$manifest_tmp" "$REL_BINARY" "$SCRIPT_DIR" <<'PY'
+    python3 -B - "$manifest_tmp" "$REL_BINARY" "$SCRIPT_DIR" "${STAGED_SOURCE_ID:-}" \
+        "${RELEASE_SOURCE_ROLLBACK_RECORD:-}" <<'PY'
 import json
 import os
 from pathlib import Path
@@ -700,13 +701,20 @@ payload = {
     "o_ledger_scheduled_input_notice": os.environ.get("AGENTDESK_MANIFEST_O_LEDGER_SCHEDULED_INPUT_NOTICE") == "true",
 }
 if os.environ.get("AGENTDESK_CENSUS_EVIDENCE_DIR"):
-    sys.path.insert(0, sys.argv[3])
-    from package_release import census_bundle
+    source_sha = sys.argv[4].partition(" ")[0]
+    rollback_record = sys.argv[5]
+    if not source_sha or source_sha != payload["repo_head"]:
+        print("▸ Census attestation skipped: installed binary source is unknown or differs from checkout HEAD",
+              file=sys.stderr)
+    else:
+        sys.path.insert(0, sys.argv[3])
+        from package_release import census_bundle
 
-    bundle = census_bundle(Path(payload["repo_path"]), Path(path).parent.parent, payload["repo_head"],
-                           payload["repo_dirty"] != "false", Path(sys.argv[2]), log_unavailable=True)
-    if bundle["available"]:
-        payload["legacy_body_census"] = bundle
+        bundle = census_bundle(Path(payload["repo_path"]), Path(path).parent.parent, source_sha,
+                               payload["repo_dirty"] != "false", Path(sys.argv[2]), log_unavailable=True,
+                               rollback_manifest=Path(rollback_record) if rollback_record else None)
+        if bundle["available"]:
+            payload["legacy_body_census"] = bundle
 with open(path, "w", encoding="utf-8") as handle:
     json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True)
     handle.write("\n")
@@ -1343,6 +1351,11 @@ _rollback_release_binary() {
         fi
         # The release-source record follows the binary back; with no paired copy the new record would lie.
         if [ -f "${RELEASE_SOURCE_ROLLBACK_RECORD:-}" ]; then
+            local evidence_backup
+            for evidence_backup in "$ADK_REL"/runtime/legacy_body_census-test-{evidence,identity}.json.prev; do
+                [ ! -f "$evidence_backup" ] || mv -f "$evidence_backup" "${evidence_backup%.prev}" \
+                    || echo "⚠ Rollback could not restore census evidence ${evidence_backup##*/}" >&2
+            done
             mv -f "$RELEASE_SOURCE_ROLLBACK_RECORD" "$ADK_REL/runtime/release-source.json" || record_failed=1
         elif [ "${RELEASE_SOURCE_WRITTEN:-0}" = 1 ]; then
             rm -f "$ADK_REL/runtime/release-source.json" || record_failed=1
@@ -3515,7 +3528,8 @@ elif [ -f "$REL_BINARY" ]; then
     # .prev.tmp, which the `[ -f "$REL_BINARY_BACKUP" ]` guard never consumes.
     echo "▸ Backing up current release binary for rollback..."
     cp -p "$REL_BINARY" "$REL_BINARY_BACKUP.tmp"
-    rm -f "$REL_BINARY_BACKUP.source.json" "$ADK_REL/runtime/release-source.json.prev"
+    rm -f "$REL_BINARY_BACKUP.source.json" "$ADK_REL/runtime/release-source.json.prev" \
+        "$ADK_REL"/runtime/legacy_body_census-test-{evidence,identity}.json.prev
     mv -f "$REL_BINARY_BACKUP.tmp" "$REL_BINARY_BACKUP"
     REL_BINARY_BACKUP_FRESH=1
     if [ -f "$REL_BINARY.source.json" ] \
@@ -3839,7 +3853,8 @@ chflags uchg "$REL_BINARY" 2>/dev/null || true
 chflags nouchg "$REL_BINARY_BACKUP" 2>/dev/null || true
 rm -f "$REL_BINARY_BACKUP" 2>/dev/null || true
 if [ ! -e "$REL_BINARY_BACKUP" ]; then
-    rm -f "$REL_BINARY_BACKUP.source.json" "$RELEASE_SOURCE_ROLLBACK_RECORD" 2>/dev/null || true
+    rm -f "$REL_BINARY_BACKUP.source.json" "$RELEASE_SOURCE_ROLLBACK_RECORD" \
+        "$ADK_REL"/runtime/legacy_body_census-test-{evidence,identity}.json.prev 2>/dev/null || true
 fi
 # Also drop a stray atomic-backup temp, then the policy backup paired with .prev.
 rm -f "$REL_BINARY_BACKUP.tmp" 2>/dev/null || true
