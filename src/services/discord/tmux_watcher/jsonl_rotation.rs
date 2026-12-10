@@ -1,5 +1,7 @@
 use super::*;
-use crate::services::session_host::{session_temp_path, with_tmux_source_authority};
+#[cfg(test)]
+use crate::services::session_host::session_temp_path;
+use crate::services::session_host::with_tmux_source_authority;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};

@@ -1,7 +1,9 @@
 //! A Herdr Claude turn a delivered stop met before any reply: Claude Code puts the input back in
 //! the composer and records no interrupt marker, so the turn's own records never end it.
 
-use crate::services::session_host::{agentdesk_temp_dir, session_temp_path};
+use crate::services::session_host::agentdesk_temp_dir;
+#[cfg(test)]
+use crate::services::session_host::session_temp_path;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::time::Duration;
 

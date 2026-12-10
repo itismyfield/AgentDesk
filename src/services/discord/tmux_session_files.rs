@@ -1,8 +1,11 @@
+#[cfg(test)]
 use crate::services::session_host::{
-    CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, agentdesk_temp_dir, invalidate_session_temp_source,
-    persistent_sessions_dir, resolve_session_temp_path, session_temp_path,
-    source_authority_contention_key_for_tests, with_session_temp_source_authority,
-    with_tmux_source_authority,
+    CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, agentdesk_temp_dir, session_temp_path,
+    source_authority_contention_key_for_tests,
+};
+use crate::services::session_host::{
+    invalidate_session_temp_source, persistent_sessions_dir, resolve_session_temp_path,
+    with_session_temp_source_authority, with_tmux_source_authority,
 };
 use poise::serenity_prelude::ChannelId;
 

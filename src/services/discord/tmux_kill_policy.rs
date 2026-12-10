@@ -1,5 +1,7 @@
 use super::*;
-use crate::services::session_host::{resolve_session_temp_path, session_temp_path};
+use crate::services::session_host::resolve_session_temp_path;
+#[cfg(test)]
+use crate::services::session_host::session_temp_path;
 
 const RECENT_TURN_STOP_CAPACITY: usize = 128;
 const RECENT_TURN_STOP_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);

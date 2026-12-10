@@ -2,7 +2,9 @@
 //! from it.
 
 use super::*;
-use crate::services::session_host::{resolve_session_temp_path, session_temp_path};
+use crate::services::session_host::resolve_session_temp_path;
+#[cfg(test)]
+use crate::services::session_host::session_temp_path;
 
 #[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
