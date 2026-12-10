@@ -1354,6 +1354,15 @@
     },
     {
       "root": "migrations/postgres",
+      "kind": "MIGRATION",
+      "path": "migrations/postgres/0226_drop_kakao_calendar_tables.sql",
+      "api": "migration.file",
+      "symbol": "file",
+      "classification": "STATIC_FILE",
+      "fingerprint": "sha256:a37ceeb6ad43e878f278d18ec4de7416171a25d06ee8dc5f71183d6a5baa575f"
+    },
+    {
+      "root": "migrations/postgres",
       "kind": "MIGRATION_METADATA",
       "path": "migrations/postgres/checksum-repair-allowlist.json",
       "api": "migration.non_sql_tracked",
@@ -28990,42 +28999,6 @@
       "symbol": "query_scalar",
       "classification": "STATIC",
       "fingerprint": "sha256:92a7865d678a28bac58f63322ee423b1134445bfe628b9d4fcff55c9d25d74db"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
-      "path": "src/services/automation_candidate_materializer/iteration_result_tests.rs",
-      "api": "sqlx::query",
-      "symbol": "query",
-      "classification": "STATIC",
-      "fingerprint": "sha256:29a79e5f992bfa38614c6febf172491968eae43f50d911871469adf6cbb0b67a"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
-      "path": "src/services/automation_candidate_materializer/iteration_result_tests.rs",
-      "api": "sqlx::query",
-      "symbol": "query",
-      "classification": "STATIC",
-      "fingerprint": "sha256:d0cac1abcc2296e3b3967c85d805fc112a373ae6fb68ce67d4f8636d5d86bcc5"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
-      "path": "src/services/automation_candidate_materializer/iteration_result_tests.rs",
-      "api": "sqlx::query",
-      "symbol": "query",
-      "classification": "STATIC",
-      "fingerprint": "sha256:dd28da45b3568f8731785f2860916ecbad6d4a73f17e166c1223681c49c86ba4"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
-      "path": "src/services/automation_candidate_materializer/iteration_result_tests.rs",
-      "api": "sqlx::query_scalar",
-      "symbol": "query_scalar",
-      "classification": "STATIC",
-      "fingerprint": "sha256:77e6ff9b69cf525af5fc60b25b5b001e4ed8ec8b5d886f4ac8fa15358f5ac8f0"
     },
     {
       "root": "src",

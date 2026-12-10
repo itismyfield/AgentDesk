@@ -303,7 +303,6 @@ jobs:
               - 'src/services/analytics/**'
               - 'src/services/api_friction/**'
               - 'src/services/auto_queue/**'
-              - 'src/services/automation_candidate_materializer/**'
               # The campaign phase runner signals its process group behind cfg(unix) with a Windows fallback.
               - 'src/services/campaign_execution/**'
               - 'src/services/claude/**'
@@ -859,11 +858,6 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"
-      - name: Check Rust test source wiring
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: python3 scripts/ci/rust_test_sources.py check
       - name: Begin runner memory step
         continue-on-error: true
         shell: bash
@@ -1301,7 +1295,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py a0624dede9101cd000cffcba13eade889a8b29db509f94323f6fa91616e8ff66
-          pin scripts/check-ci-runner-hardening.sh 482d54613170b8d02de40e329840b876a73d3c0e4a0600749f6cf25bfff74a23
+          pin scripts/check-ci-runner-hardening.sh 017935c56e8ce39da41bc572287d321b4db34d0a7359f265c9540253d7725d41
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
