@@ -14,6 +14,14 @@ use super::{SourceAnomalyKind as Kind, SourceId};
 const TAIL_GUARD_BYTES: u64 = 4096;
 /// A record still missing its newline past this size halts the source instead of growing memory.
 pub const MAX_PARTIAL_BYTES: usize = 16 * 1024 * 1024;
+/// Capacity a capture may keep after consuming a completed row.
+const RETAINED_PARTIAL_BYTES: usize = 64 * 1024;
+
+fn release_consumed_partial_capacity(partial: &mut Vec<u8>, consumed: usize) {
+    if consumed > 0 && partial.capacity() > RETAINED_PARTIAL_BYTES {
+        partial.shrink_to(RETAINED_PARTIAL_BYTES.max(partial.len()));
+    }
+}
 
 fn report_oversized_record(
     start_offset: u64,
@@ -449,6 +457,7 @@ impl SourceCapture {
             }
         }
         self.partial.drain(..consumed);
+        release_consumed_partial_capacity(&mut self.partial, consumed);
         self.captured_through += consumed as u64;
         let (source, captured_through) = (self.source.clone(), self.captured_through);
         Ok(CaptureBatch {
@@ -530,6 +539,62 @@ mod tests {
     fn line_ends() -> Vec<u64> {
         let newlines = FIXTURE.iter().enumerate().filter(|(_, b)| **b == b'\n');
         newlines.map(|(i, _)| i as u64 + 1).collect()
+    }
+
+    #[test]
+    fn writer_capture_releases_completed_large_partial_capacity() {
+        use std::io::Write;
+
+        let start = FIXTURE.len() as u64;
+        let (_dir, path, mut capture) = open_fixture(start);
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        let mut completed = vec![b'x'; (MAX + MAX / 2) as usize];
+        completed.push(b'\n');
+        file.write_all(&completed).unwrap();
+        file.write_all(b"tail").unwrap();
+
+        let take = |capture: &mut SourceCapture| match capture.poll_verified(MAX, false) {
+            CaptureOutcome::Batch(batch) => batch,
+            CaptureOutcome::Anomaly(anomaly) => panic!("unexpected anomaly: {anomaly:?}"),
+        };
+        assert!(take(&mut capture).records.is_empty());
+        assert_eq!(capture.read_through(), start + MAX);
+
+        let batch = take(&mut capture);
+        let end = start + completed.len() as u64;
+        let [record] = batch.records.as_slice() else {
+            panic!("expected one large record");
+        };
+        assert_eq!((record.start, record.end), (start, end));
+        assert_eq!(record.line, completed[..completed.len() - 1]);
+        assert_eq!(batch.captured_through, end);
+        assert_eq!(capture.tail(), b"tail");
+        let mut prefix = Sha256::new();
+        prefix.update(FIXTURE);
+        prefix.update(&completed);
+        let hash = capture.prefix_hash();
+        assert_eq!(hash, hex::encode(prefix.finalize()));
+        let retained = capture.partial.capacity();
+        println!("SourceCapture.partial after completed row: {retained} bytes");
+
+        let mut reopened = SourceCapture::reopen(batch.source, end, &hash).unwrap();
+        file.write_all(b"-end\n").unwrap();
+        let tail = take(&mut capture);
+        assert_eq!(
+            tail.records,
+            [CapturedRecord {
+                start: end,
+                end: end + 9,
+                line: b"tail-end".to_vec(),
+            }]
+        );
+        assert_eq!(tail.captured_through, end + 9);
+        assert_eq!(tail, take(&mut reopened));
+        assert_eq!(capture.prefix_hash(), reopened.prefix_hash());
+        assert!(
+            retained <= 64 * 1024,
+            "retained partial capacity {retained} bytes"
+        );
     }
 
     #[test]
