@@ -4,7 +4,7 @@ tokio::task_local! {
 }
 
 tokio::task_local! {
-    pub static HOLD_SETTLEMENT_CACHE: std::time::Duration;
+    pub static HOLD_SETTLEMENT_LOCK: std::fs::File;
 }
 
 pub(super) fn lock_registry() -> Option<std::fs::File> {

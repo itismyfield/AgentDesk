@@ -1,9 +1,6 @@
-//! Native control shares a short lock acquisition deadline across cache, history and publication.
+//! A release admission never waits for another registry owner or loses an unflushed candidate.
 use super::super::lock_observation::{Guard, Lock};
 use super::*;
-use std::time::{Duration, Instant};
-
-const LOCK_WAIT: Duration = Duration::from_millis(300);
 
 const CACHE_BUSY: &str = "native control cache busy";
 const HISTORY_BUSY: &str = "native control history busy";
@@ -76,6 +73,11 @@ impl Intent {
 }
 
 impl Registry {
+    /// A nonblocking control operation can be tried again when the contended lock is free.
+    pub fn is_native_control_busy(error: &str) -> bool {
+        matches!(error, CACHE_BUSY | HISTORY_BUSY | PUBLICATION_BUSY)
+    }
+
     /// A candidate can become durable at the same read revision.
     pub fn is_native_publication_unconfirmed(error: &str) -> bool {
         matches!(
@@ -239,11 +241,27 @@ impl Registry {
         )
     }
 
+    /// The no-key record outlasts a brief registry contention by awaiting between tries, so it
+    /// never parks a worker; past the bound the busy refusal stands.
     pub async fn native_not_sent(&self, namespace: &str, ticket: &Ticket) -> Result<(), String> {
-        let (history, namespace, ticket) = (self.clone(), namespace.to_owned(), ticket.clone());
-        tokio::task::spawn_blocking(move || history.try_native_not_sent(&namespace, &ticket))
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1500);
+        loop {
+            let (history, namespace, ticket) = (self.clone(), namespace.to_owned(), ticket.clone());
+            let result = tokio::task::spawn_blocking(move || {
+                history.try_native_not_sent(&namespace, &ticket)
+            })
             .await
-            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+            match result {
+                Err(error)
+                    if Self::is_native_control_busy(&error)
+                        && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+                done => return done,
+            }
+        }
     }
 
     #[track_caller]
@@ -422,8 +440,7 @@ impl Registry {
         apply: impl FnOnce(&mut read_stamp::Cache, &mut PendingPublication) -> Result<T, String>,
     ) -> Result<T, String> {
         let mut observation = self.locks.observe(Some(ticket));
-        let deadline = Instant::now() + LOCK_WAIT;
-        let mut cached = wait_mutex(&self.cached, &mut observation.cache, CACHE_BUSY, deadline)?;
+        let mut cached = try_mutex(&self.cached, &mut observation.cache, CACHE_BUSY)?;
         std::fs::create_dir_all(self.path.parent().ok_or("history parent missing")?)
             .map_err(|e| e.to_string())?;
         let lock = std::fs::OpenOptions::new()
@@ -433,18 +450,15 @@ impl Registry {
             .truncate(false)
             .open(self.path.with_extension("lock"))
             .map_err(|e| e.to_string())?;
-        wait_for_lock(deadline, || match lock.try_lock() {
-            Ok(()) => Ok(Some(())),
-            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-            Err(std::fs::TryLockError::Error(error)) => Err(error.to_string()),
-        })?
-        .ok_or_else(|| observation.history.busy(HISTORY_BUSY))?;
+        lock.try_lock().map_err(|error| match error {
+            std::fs::TryLockError::WouldBlock => observation.history.busy(HISTORY_BUSY),
+            std::fs::TryLockError::Error(error) => error.to_string(),
+        })?;
         let _lock = observation.history.hold(lock);
-        let mut pending = wait_mutex(
+        let mut pending = try_mutex(
             &self.pending,
             &mut observation.publication,
             PUBLICATION_BUSY,
-            deadline,
         )?;
         self.refresh_transaction_cache(&mut cached, &mut pending, CONTROL_CANDIDATE_UNCONFIRMED)?;
         apply(&mut cached, &mut pending)
@@ -522,33 +536,15 @@ fn settlement_mut<'a>(
         .ok_or_else(|| "native control registration missing".into())
 }
 
-fn wait_mutex<'a, 'b, T>(
+fn try_mutex<'a, 'b, T>(
     lock: &'a std::sync::Mutex<T>,
     observation: &'a mut Lock<'b>,
     busy: &'static str,
-    deadline: Instant,
 ) -> Result<Guard<'a, 'b, std::sync::MutexGuard<'a, T>>, String> {
-    let guard = wait_for_lock(deadline, || {
-        Ok(match lock.try_lock() {
-            Ok(guard) => Some(guard),
-            Err(std::sync::TryLockError::Poisoned(error)) => Some(error.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => None,
-        })
-    })?
-    .ok_or_else(|| observation.busy(busy))?;
+    let guard = match lock.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return Err(observation.busy(busy)),
+    };
     Ok(observation.hold(guard))
-}
-
-fn wait_for_lock<T>(
-    deadline: Instant,
-    mut try_lock: impl FnMut() -> Result<Option<T>, String>,
-) -> Result<Option<T>, String> {
-    while Instant::now() < deadline {
-        if let Some(guard) = try_lock()? {
-            return Ok(Some(guard));
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        std::thread::sleep(remaining.min(Duration::from_millis(2)));
-    }
-    Ok(None)
 }

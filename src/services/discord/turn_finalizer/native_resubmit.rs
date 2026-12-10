@@ -100,7 +100,7 @@ pub(super) struct Stamp {
     executed_live: Option<Option<LedgerKey>>,
 }
 
-/// One job's last try: what differed per job, and the backoff of a database failure.
+/// One job's last try: what differed per job, and the backoff of a transient failure.
 struct Tried {
     pool: Option<bool>,
     offer: Option<Offered>,
@@ -150,7 +150,7 @@ impl Seen {
     }
 
     /// Finish and unconfirmed publication clear the memo entry. Other held jobs wait for a stamp
-    /// change, with a backoff for database failure or deferred live cleanup.
+    /// change, with a backoff for database failure and registry contention.
     pub(super) fn record(
         &self,
         (id, channel): (String, u64),
@@ -173,6 +173,9 @@ impl Seen {
             return;
         }
         let database_failed = db_failures(channel) != failures;
+        let registry_busy = result
+            .as_ref()
+            .is_err_and(|e| Registry::is_native_control_busy(e));
         if let (Some((observed, _, index, _)), Err(error)) = (&stamp.offer, result)
             && let Some(owner) = &observed.evidence[*index].ticket.owning_episode
         {
@@ -184,10 +187,13 @@ impl Seen {
             .with_episode_nonce(Some(&owner.turn_nonce));
             note_hold(channel, Some(key.exact_key()), error);
         }
-        let backoff = if stamp.executed_live.is_some() && !database_failed && result == &Ok(false) {
+        let backoff = if stamp.executed_live.is_some()
+            && !database_failed
+            && (registry_busy || result == &Ok(false))
+        {
             Some((Instant::now(), LIVE_RETRY))
         } else {
-            database_failed.then(|| {
+            (database_failed || registry_busy).then(|| {
                 let wait = match memo.tried.get(&id) {
                     Some(tried) if tried.pool == stamp.pool && tried.offer == stamp.offer => {
                         tried.backoff.map_or(FIRST_WAIT, |(_, wait)| wait * 2)
