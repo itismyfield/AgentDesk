@@ -139,3 +139,104 @@ async fn inflight_report_truncates_session_id_at_utf8_boundary() {
         );
     }
 }
+
+/// A Herdr server whose session snapshot lists `pane-1`, or that cannot be reached.
+#[cfg(unix)]
+struct PaneSnapshot(bool);
+
+#[cfg(unix)]
+impl crate::services::session_host::herdr::contract::HerdrTransport for PaneSnapshot {
+    fn call(
+        &self,
+        call: &crate::services::session_host::herdr::model::HerdrCall,
+    ) -> (
+        crate::services::session_host::herdr::contract::HerdrOutcome,
+        crate::services::session_host::herdr::contract::Witnessed,
+    ) {
+        use crate::services::session_host::ServerWitness;
+        use crate::services::session_host::herdr::contract::HerdrTransportError;
+        use crate::services::session_host::herdr::model::{
+            HERDR_PROTOCOL, HerdrPane, HerdrReply, HerdrResult, HerdrSnapshot,
+        };
+        if !self.0 {
+            let lost = HerdrTransportError::NotSent("socket unreachable".into());
+            return (Err(lost), Ok(ServerWitness::for_test(8)));
+        }
+        let pane = HerdrPane {
+            pane_id: "pane-1".into(),
+            workspace_id: "w1".into(),
+            tab_id: "t1".into(),
+            revision: 1,
+            cwd: None,
+            foreground_cwd: None,
+            agent_status: None,
+        };
+        let snapshot = HerdrSnapshot {
+            protocol: HERDR_PROTOCOL,
+            version: "0.9.3".into(),
+            workspaces: None,
+            panes: vec![pane],
+        };
+        let reply = HerdrReply {
+            id: call.id.clone(),
+            body: Ok(HerdrResult::SessionSnapshot { snapshot }),
+        };
+        (Ok(reply), Ok(ServerWitness::for_test(8)))
+    }
+
+    fn call_with_witness(
+        &self,
+        _: &crate::services::session_host::herdr::model::HerdrCall,
+        _: &crate::services::session_host::ServerWitness,
+    ) -> crate::services::session_host::herdr::contract::HerdrOutcome {
+        panic!("a diagnostic report never mutates a pane")
+    }
+}
+
+// #8128: a channel whose stored execution is a bound Herdr pane reports that pane's state in
+// /status and /health instead of `unsupported-host`, and an unanswered probe never reads as
+// `missing`; no tmux command runs for it.
+#[cfg(unix)]
+#[tokio::test]
+async fn diagnostic_reports_show_herdr_presence_pg() {
+    use crate::services::discord::host_defer_gate::tests::{
+        Case, ScriptedTmux, map_channel, postgres,
+    };
+    use crate::services::discord::host_teardown_fixture_test_host::shared_on;
+    use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key};
+    use crate::services::session_host::{HerdrEndpoint, HerdrRegistry, herdr_registry};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let tmux = ScriptedTmux::install();
+    let (db, pool) = postgres().await;
+    let shared = shared_on(&pool).await;
+    let provider = ProviderKind::Claude;
+    for (n, (reachable, expected)) in [(true, "`alive`"), (false, "`probe-failed`")]
+        .into_iter()
+        .enumerate()
+    {
+        let channel = ChannelId::new(1_479_671_302_387_081_000 + n as u64);
+        let channel_name = format!("i8128-report-{n}");
+        let name = provider.build_tmux_session_name(&channel_name);
+        map_channel(&shared, channel, &channel_name).await;
+        Case::Stored(Stored::Hosted)
+            .seed(&pool, &channel_key(&shared, &name), &name, channel.get())
+            .await;
+        let socket = std::path::Path::new("/adk/herdr.sock");
+        let endpoint =
+            HerdrEndpoint::new_for_test("test-node", "herdr.default", socket, "agentdesk");
+        let transport = std::sync::Arc::new(PaneSnapshot(reachable));
+        let registry = HerdrRegistry::with_transport(endpoint.unwrap(), transport);
+        let _registry = herdr_registry::force_for_test(registry);
+        tmux.take_calls();
+        let status = build_status_report(&shared, &provider, channel).await;
+        let health = build_health_report(&shared, &provider, channel).await;
+        for report in [&status, &health] {
+            assert!(report.contains(expected), "{reachable}: {report}");
+            for wrong in ["`missing`", "`unsupported-host`"] {
+                assert!(!report.contains(wrong), "{reachable}: {report}");
+            }
+        }
+        assert_eq!(tmux.take_calls(), Vec::<String>::new(), "{reachable}");
+    }
+    db.drop().await;
+}
