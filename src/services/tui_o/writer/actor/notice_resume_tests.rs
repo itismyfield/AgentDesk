@@ -169,3 +169,91 @@ async fn notice_owner_same_source_resume_excludes_late_imessage_row_after_reopen
     assert_eq!(c.notices(), 1);
     assert_eq!(actor.notice_debt_extra_for_test(), 0);
 }
+
+/// One binding-history read: duplicate `Resolved`, interleaved `Bound` and many unresolved
+/// successors still yield the first valid successor's seq as receipt boundary, in linear work.
+#[test]
+fn notice_boundary_reads_binding_history_linearly_with_same_receipt_boundary() {
+    use crate::services::tui_o::store::ledger::input_notices::NoticeOrigin;
+    use crate::services::tui_o::writer::binding::{
+        BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget,
+    };
+    use std::path::PathBuf;
+    let (session, nonce) = ("notice-boundary-linear", OWNER_NONCE);
+    let src = |name: &str| crate::services::tui_o::shadow::SourceId {
+        session_id: name.into(),
+        path: PathBuf::from(format!("/t/{name}.jsonl")),
+        dev: 1,
+        ino: name.len() as u64,
+    };
+    let mut events: Vec<BindingEvent> = Vec::new();
+    let mut push = |record: BindingRecord| {
+        let seq = events.len() as u64 + 1;
+        events.push(BindingEvent {
+            seq,
+            channel_id: CHANNEL,
+            provider: crate::services::tui_o::shadow::ShadowProvider::Claude,
+            tmux_session: session.into(),
+            execution_nonce: nonce.into(),
+            record,
+            committed_at: chrono::Utc::now(),
+        });
+        seq
+    };
+    let bound = |old: Option<&str>, new: BindingTarget| BindingRecord::Bound {
+        old: old.map(src),
+        new,
+        cause: BindingCause::Clear,
+        parent_hint: None,
+        evidence: BindingEvidence {
+            hook_event: "SessionStart".into(),
+            received_at: chrono::Utc::now(),
+            reclaims: false,
+        },
+    };
+    let pending = |name: &str| BindingTarget::Pending {
+        payload_session_id: name.into(),
+        payload_transcript_path: PathBuf::from(format!("/t/{name}.jsonl")),
+    };
+    let resolved = |resolves_seq, name: &str| BindingRecord::Resolved {
+        resolves_seq,
+        source: src(name),
+    };
+    let original = push(bound(None, BindingTarget::Source(src("a"))));
+    // Duplicate Resolved for one Pending: refused.
+    let dup = push(bound(Some("a"), pending("dup")));
+    push(resolved(dup, "dup"));
+    push(resolved(dup, "dup"));
+    // A Bound between a Pending and its Resolved: refused.
+    let gap = push(bound(Some("a"), pending("gap")));
+    push(bound(Some("z"), BindingTarget::Source(src("zz"))));
+    push(resolved(gap, "gap"));
+    // Same-source rebind is not a succession.
+    push(bound(Some("a"), BindingTarget::Source(src("a"))));
+    // Many successors that never resolve.
+    for i in 0..300 {
+        push(bound(Some("a"), pending(&format!("never-{i}"))));
+    }
+    let first = push(bound(Some("a"), pending("next")));
+    let expected = push(resolved(first, "next"));
+    let later = push(bound(Some("a"), pending("later")));
+    push(resolved(later, "later"));
+    let origin = NoticeOrigin {
+        record: crate::services::tui_o::shadow::SourceRange {
+            source: src("a"),
+            start: 0,
+            end: 1,
+        },
+        logical_session: session.into(),
+        binding_seq: original,
+        execution_nonce: nonce.into(),
+    };
+    let (seq, visits) =
+        crate::services::tui_o::writer::actor::notice_boundary_for_test(&events, &origin);
+    assert_eq!(seq, Some(expected));
+    assert!(
+        visits <= 3 * events.len(),
+        "{visits} binding events visited for a {}-event history",
+        events.len()
+    );
+}

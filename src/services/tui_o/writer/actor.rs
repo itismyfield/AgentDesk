@@ -270,7 +270,7 @@ mod transition_snapshot;
 #[cfg(any(test, feature = "test-support"))]
 mod test_access;
 #[cfg(any(test, feature = "test-support"))]
-pub use test_access::WAIT_LIMIT_FOR_TEST;
+pub use test_access::{WAIT_LIMIT_FOR_TEST, notice_boundary_for_test};
 
 pub mod codex_submission;
 
