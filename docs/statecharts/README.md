@@ -55,6 +55,43 @@ If a config exceeds that budget or the suite approaches 30 minutes, reduce its P
 to a separate nightly-only root with its own `expected/` directory and explicit timeout/job budget.
 Wire that root into the scheduled workflow before moving it; do not omit a config from the current manifest to hide a timeout.
 
+## One-time expectation cutover
+
+Land the split by itself. Hold every outstanding statechart branch whose head
+still contains `docs/statecharts/expected.tsv` (removed) until its expectation
+changes have been carried into the model TSVs. Audit each original head before
+landing its updated candidate. Keep the original head SHA for this comparison.
+Include edited rows and deletions as well as added configs. Resolve divergent
+edits to the same cfg with the model author before landing.
+
+Use Bash in the repository root. Set `legacy` to the removed path above,
+`base` to the original lane's merge-base with pre-split main, `lane` to the
+original head, and `candidate` to the commit prepared on post-split main.
+
+```bash
+set -euo pipefail
+export LC_ALL=C
+audit=$(mktemp -d)
+rows() { awk -F '\t' 'NF >= 3 && $0 !~ /^#/' | sort; }
+git show "$base:$legacy" | rows > "$audit/base"
+git show "$lane:$legacy" | rows > "$audit/lane"
+git grep -h -e $'\t' "$candidate" -- docs/statecharts/expected/ | rows > "$audit/candidate"
+comm -13 "$audit/base" "$audit/lane" > "$audit/added"
+comm -23 "$audit/base" "$audit/lane" > "$audit/removed"
+comm -23 "$audit/added" "$audit/candidate" > "$audit/missing"
+comm -12 "$audit/removed" "$audit/candidate" > "$audit/retained"
+if [[ -s "$audit/missing" || -s "$audit/retained" || -n $(git ls-tree "$candidate" -- "$legacy") ]]; then
+    printf 'Expectation cutover failed. Missing new rows, then retained old rows:\n' >&2
+    cat "$audit/missing" "$audit/retained" >&2
+    exit 1
+fi
+printf 'Expectation cutover passed for %s against %s (%s)\n' "$lane" "$candidate" "$audit"
+```
+
+Keep the audit output with the landing evidence and run the normal list merge
+guard on the candidate. Release the hold after all pre-split statechart lanes
+have been audited or withdrawn.
+
 ## Index
 
 Browse the [index fragments](index.d/) for model areas, code revisions, results, and reports.
