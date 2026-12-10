@@ -402,8 +402,19 @@ impl<E: Effects> Supervisor<E> {
         }
     }
 
+    /// A worker ends once its channel leaves the supervised set, taking typing and heartbeats along.
+    fn still_supervised(&self) -> bool {
+        let supervised = self.effects.channels();
+        self.channels
+            .keys()
+            .all(|channel| supervised.contains(channel))
+    }
+
     async fn observe(&self) {
         loop {
+            if !self.still_supervised() {
+                return;
+            }
             let now = Instant::now();
             self.tick(now).await;
             tokio::time::sleep_until(now + TICK).await;
@@ -412,6 +423,9 @@ impl<E: Effects> Supervisor<E> {
 
     async fn refresh_typing(&self) {
         loop {
+            if !self.still_supervised() {
+                return;
+            }
             for presence in self.channels.values() {
                 if let Some(notice) = &lock(presence).notice {
                     notice.heartbeat(Instant::now());

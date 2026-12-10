@@ -109,4 +109,20 @@ fn retirement_follows_the_binding_provider_not_its_slot_key() {
         crate::config::retired_providers::retired_provider_refs(&config),
         ["agents.slot-agent.channels.claude"]
     );
+    let runs = |key: &str, channel: serde_json::Value| {
+        let channel = serde_json::from_value(channel).unwrap();
+        crate::config::retired_providers::binding_runs(key, &channel)
+    };
+    assert!(runs(
+        "qwen",
+        serde_json::json!({"id": "1", "provider": "claude"})
+    ));
+    assert!(!runs(
+        "claude",
+        serde_json::json!({"id": "1", "provider": "qwen"})
+    ));
+    assert!(
+        !runs("zz-future", serde_json::json!({"id": "1"})),
+        "a slot naming no known provider does not run as the agent default"
+    );
 }

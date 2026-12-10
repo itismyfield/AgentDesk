@@ -7,10 +7,18 @@ fn names_retired(raw: Option<&str>) -> bool {
     raw.and_then(retired_provider_id).is_some()
 }
 
-/// A binding runs as its own `provider`, else as its slot key; only a retired provider stops it.
+fn named_provider(key: &str, channel: &AgentChannel) -> String {
+    let provider = channel.provider().unwrap_or_else(|| key.to_owned());
+    provider.trim().to_ascii_lowercase()
+}
+
+/// A binding runs as its own `provider`, else as its slot key, when that names a catalog provider.
 pub fn binding_runs(key: &str, channel: &AgentChannel) -> bool {
-    let provider = channel.provider();
-    !names_retired(Some(provider.as_deref().unwrap_or(key)))
+    let provider = named_provider(key, channel);
+    let catalog = crate::domain::provider::provider_catalog();
+    catalog
+        .iter()
+        .any(|entry| entry.matches_id_or_alias(&provider))
 }
 
 /// Whether config binds `channel` only through bindings that do not run.
@@ -35,7 +43,7 @@ pub fn retired_provider_refs(config: &Config) -> Vec<String> {
             refs.push(format!("agents.{}.provider", agent.id));
         }
         for (key, channel) in agent.channels.iter() {
-            if !binding_runs(key, channel) {
+            if names_retired(Some(&named_provider(key, channel))) {
                 refs.push(format!("agents.{}.channels.{key}", agent.id));
             }
         }

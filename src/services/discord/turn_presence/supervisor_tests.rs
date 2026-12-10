@@ -613,3 +613,19 @@ async fn a_channel_whose_binding_does_not_run_is_neither_supervised_nor_reported
     assert!(!reported(), "a stopped binding leaves no health reason");
     lock(&REGISTERED).remove(provider.as_str());
 }
+
+/// A worker ends with its channel's supervision, so a Busy spell left behind refreshes no typing.
+#[tokio::test(start_paused = true)]
+async fn a_channel_leaving_supervision_ends_its_worker_and_its_typing() {
+    let channel = 6_200_042;
+    let _confirmed = TestConfirmation::new(channel);
+    let fake = Fake::new(&[channel], BUSY);
+    let run = supervise(&fake);
+    wait(TYPING_EVERY.as_secs() + 1).await;
+    let typed = fake.typed_secs(channel);
+    assert_eq!(typed, [0, TYPING_EVERY.as_secs()]);
+    lock(&fake.channels).clear();
+    wait(TYPING_EVERY.as_secs() * 3).await;
+    run.abort();
+    assert_eq!(fake.typed_secs(channel), typed);
+}
