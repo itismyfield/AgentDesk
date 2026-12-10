@@ -13,6 +13,8 @@ use serde_json::Value;
 #[cfg(unix)]
 mod receipt;
 #[cfg(unix)]
+pub(crate) mod receipt_note;
+#[cfg(unix)]
 pub mod terminal;
 #[cfg(unix)]
 pub(crate) use receipt::MembershipReceipt;
@@ -374,7 +376,7 @@ mod projection {
             .into_iter()
             .filter(|receipt| {
                 let (namespace, ticket) = receipt.identity();
-                let (_, row, range, _) = receipt.record();
+                let (kind, row, range, _) = receipt.record();
                 let mut scoped = registrations.to_vec();
                 for registration in &mut scoped {
                     registration.candidate =
@@ -386,7 +388,7 @@ mod projection {
                     }
                 }
                 let mut matched = false;
-                reduce(
+                let confirmed = reduce(
                     &self.binding,
                     (&self.facts, None),
                     &scoped,
@@ -400,7 +402,12 @@ mod projection {
                     None,
                 )
                 .is_ok()
-                    && matched
+                    && matched;
+                if !confirmed {
+                    let note = format!("{kind} row {row} at {}", range.0);
+                    receipt_note::held(ticket.channel_id, (Some(ticket), 0), "unconfirmed", &note);
+                }
+                confirmed
             })
             .collect()
         }
