@@ -764,16 +764,14 @@ pub(super) fn committed_foreign_complete_finalize_context() -> turn_finalizer::F
     }
 }
 
-pub(super) fn committed_foreign_inflight_is_finalize_clearable(
+pub(super) fn foreign_inflight_matches_session(
     state: &inflight::InflightTurnState,
     record: &TuiDirectPendingStart,
 ) -> bool {
     let is_own_anchor = state.turn_source == inflight::TurnSource::ExternalInput
         && state.tmux_session_name.as_deref() == Some(record.tmux_session_name.as_str())
         && state.user_msg_id == record.anchor_message_id;
-    !is_own_anchor
-        && state.tmux_session_name.as_deref() == Some(record.tmux_session_name.as_str())
-        && state.terminal_delivery_committed
+    !is_own_anchor && state.tmux_session_name.as_deref() == Some(record.tmux_session_name.as_str())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -312,6 +312,7 @@ fn begin_era(source: &SourceId, build: &str) -> (OStore, crate::services::tui_o:
     };
     let init = |channel| {
         Ok(Initialized {
+            initial_binding_seq: None,
             policy_parent: None,
             channel,
             sources: vec![source.clone()],

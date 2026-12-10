@@ -1,12 +1,18 @@
 //! A registered Herdr channel whose execution was retired starts its queued input once
 //! through the real kickoff.
 
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use super::{CHANNEL_ID, RelayE2eHarness, wait_until};
 use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
+};
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
+use crate::services::herdr_launch::clear_epoch::test_support::{Point, watch};
 use crate::services::provider::ProviderKind;
+use crate::test_support::wait::{WAIT_CAP, await_within, recv_within};
 
 const ORIGINAL: &str = "input arriving inside the settlement window [5340-m2a]";
 
@@ -56,6 +62,17 @@ fn m2q_registered_herdr_channel_without_channel_name_starts_its_input_once_pg() 
         .build()
         .unwrap()
         .block_on(registered_retired(rig));
+}
+
+async fn launch_projected(pool: &sqlx::PgPool, session_key: &str) -> bool {
+    matches!(
+        load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(session_key)).await,
+        HostedLookup::Found(row) if matches!(
+            &row.record,
+            HostedRecord::Known(record) if record.execution_nonce != herdr::EXECUTION
+                && record.location.as_ref().is_some_and(|location| location.pane_id == herdr::LAUNCHED_PANE)
+        )
+    )
 }
 
 async fn registered_retired(rig: herdr::P11TerminationRig) {
@@ -114,6 +131,17 @@ async fn registered_retired(rig: herdr::P11TerminationRig) {
         .map(|i| i.message_id.get())
         .collect();
     assert_eq!(queued, vec![id], "catch-up queued the input");
+    let owner = rig
+        .record_as((&shared.token_hash, &session_key), retired, "claude")
+        .owner;
+    let projecting = Arc::new(tokio::sync::Notify::new());
+    let (release_projection, released) = mpsc::channel();
+    let released = Mutex::new(released);
+    let arrived = projecting.clone();
+    let _hold_projection = watch(&owner, Point::Projecting, move || {
+        arrived.notify_one();
+        recv_within(&released.lock().unwrap(), WAIT_CAP);
+    });
     assert!(
         kick_off(&harness).await,
         "the retired row lets the kickoff start the input"
@@ -129,7 +157,31 @@ async fn registered_retired(rig: herdr::P11TerminationRig) {
     })
     .await;
     assert!(started, "no Herdr start: {:?}", rig.writes());
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    await_within(projecting.notified(), WAIT_CAP).await;
+    assert!(
+        !launch_projected(&pool, &session_key).await,
+        "the pane input arrives before its execution is projected"
+    );
+    release_projection.send(()).unwrap();
+    let settled = wait_until(WAIT_CAP, || {
+        let anchored = harness
+            .messages()
+            .iter()
+            .any(|(reply_to, _)| *reply_to == Some(id));
+        let durable_empty = harness.durable_queue().is_empty();
+        let (shared, pool, session_key) = (shared.clone(), pool.clone(), session_key.clone());
+        Box::pin(async move {
+            anchored
+                && durable_empty
+                && super::mailbox_snapshot(&shared, channel)
+                    .await
+                    .intervention_queue
+                    .is_empty()
+                && launch_projected(&pool, &session_key).await
+        })
+    })
+    .await;
+    assert!(settled, "input {id} did not settle after Herdr accepted it");
     let writes = rig.writes();
     let methods: Vec<&str> = writes.iter().map(|(method, _)| method.as_str()).collect();
     assert_eq!(

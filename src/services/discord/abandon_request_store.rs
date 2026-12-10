@@ -38,7 +38,7 @@
 //! message (a cross-bot edit would 403 forever and leak the record).
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use poise::serenity_prelude as serenity;
@@ -49,6 +49,9 @@ use super::formatting::{
 };
 use super::placeholder_sweeper::{PlaceholderProbe, probe_placeholder_state};
 use crate::services::discord::runtime_store;
+use crate::services::discord::runtime_store::channel_store_path::{
+    channel_file_path_in_root, provider_dir_in_root,
+};
 use crate::services::provider::ProviderKind;
 
 /// Terminal state requested for a stranded live card. Legacy records predate
@@ -120,19 +123,6 @@ impl AbandonRecord {
 /// concurrent RMW cycles from clobbering each other. (Mirrors
 /// `status_panel_orphan_store::STORE_WRITE_LOCK`.)
 static STORE_WRITE_LOCK: Mutex<()> = Mutex::new(());
-
-fn provider_dir_in_root(root: &Path, provider: &ProviderKind, token_hash: &str) -> PathBuf {
-    root.join(provider.as_str()).join(token_hash)
-}
-
-fn channel_file_path_in_root(
-    root: &Path,
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-) -> PathBuf {
-    provider_dir_in_root(root, provider, token_hash).join(format!("{channel_id}.json"))
-}
 
 fn load_channel_in_root(
     root: &Path,

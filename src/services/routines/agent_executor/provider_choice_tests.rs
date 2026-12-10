@@ -266,7 +266,7 @@ async fn a_late_old_run_thread_stays_with_its_claim_after_provider_patch_pg() {
         .unwrap();
     assert!(
         store
-            .update_run_discord_thread_id(&claimed.run_id, "7279")
+            .update_run_discord_thread_id(&claimed.run_id, "7279", "pc")
             .await
             .unwrap()
     );

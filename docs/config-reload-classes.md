@@ -22,6 +22,8 @@ seconds with content comparison, independently of native filesystem notification
 | Field | Class | Read or captured by |
 |---|---|---|
 | `decision_gate.enabled` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
+| `decision_gate.features.api.enabled` | live | `src/services/decision_gate/policy.rs` resolve (validated snapshot per decision) |
+| `decision_gate.features.api.deadline_ms` | live | `src/services/decision_gate/policy.rs` resolve (validated snapshot per decision) |
 | `decision_gate.features.issue_duplicate.enabled` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
 | `decision_gate.features.issue_duplicate.deadline_ms` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
 | `decision_gate.features.host_assignment.enabled` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |

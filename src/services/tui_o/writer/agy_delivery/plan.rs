@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::domain::message_split::split_with_source_ranges;
+use crate::services::cluster::intake_router_hook::owner_record::output::{Artifact, Origin};
 use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, TurnKey};
 
 /// Terminal output after the spool reader verifies custody and the committed prefix.
@@ -39,6 +40,7 @@ pub struct Piece {
     pub payload: String,
     pub correlation: String,
     pub payload_hash: Hash,
+    pub output_origin: Option<Artifact>,
 }
 
 impl Plan {
@@ -51,7 +53,8 @@ impl Plan {
         }
     }
 
-    pub(crate) fn derive(seal: Seal) -> Result<Self, &'static str> {
+    /// `output_origin` comes from the turn's original admission, including on replay.
+    pub(crate) fn derive(seal: Seal, output_origin: Option<&Origin>) -> Result<Self, &'static str> {
         if seal.key.nonce.is_nil() || seal.last_seq == 0 {
             return Err("invalid agy seal identity");
         }
@@ -86,11 +89,11 @@ impl Plan {
             .map(|(index, (payload, range))| {
                 let mut key = identity.clone();
                 key.update((index as u64).to_be_bytes());
-                Piece::new(key, range, payload)
+                Piece::new(key, range, payload, output_origin)
             })
             .collect();
         identity.update(b"footer");
-        let footer = Piece::new(identity, 0..0, footer.into());
+        let footer = Piece::new(identity, 0..0, footer.into(), output_origin);
 
         let mut fingerprint = Sha256::new();
         fingerprint.update(terminal);
@@ -109,11 +112,12 @@ impl Plan {
 }
 
 impl Piece {
-    fn new(key: Sha256, source: Range<usize>, payload: String) -> Self {
+    fn new(key: Sha256, source: Range<usize>, payload: String, origin: Option<&Origin>) -> Self {
         let key = format!("{:x}", key.finalize());
         Self {
             source,
             payload_hash: hash(&payload),
+            output_origin: origin.map(|origin| origin.seal(&payload)),
             payload,
             correlation: format!("agy:{}", &key[..32]),
         }

@@ -57,24 +57,40 @@ pub(crate) enum StartupDialogPlan {
     },
 }
 
+fn contains_ascii_icase(haystack: &str, needle: &str) -> bool {
+    rsplit_once_ascii_icase(haystack, needle).is_some()
+}
+
+fn rsplit_once_ascii_icase<'a>(haystack: &'a str, needle: &str) -> Option<(&'a str, &'a str)> {
+    let start = haystack
+        .to_ascii_lowercase()
+        .rfind(&needle.to_ascii_lowercase())?;
+    // Lowercasing only ASCII preserves the original UTF-8 byte offsets.
+    Some((&haystack[..start], &haystack[start + needle.len()..]))
+}
+
 pub(crate) fn detect_claude_startup_dialog(pane_tail: &str) -> Option<ClaudeStartupDialog> {
-    if !pane_tail.contains(DIALOG_FOOTER_MARKER) {
+    if !contains_ascii_icase(pane_tail, DIALOG_FOOTER_MARKER) {
         return None;
     }
-    if pane_tail.contains(RESUME_FROM_SUMMARY_MARKER) {
+    if contains_ascii_icase(pane_tail, RESUME_FROM_SUMMARY_MARKER) {
         return Some(ClaudeStartupDialog::ResumeFromSummary);
     }
-    if pane_tail.contains(RATE_LIMIT_FALLBACK_LIMIT_MARKER)
-        && pane_tail.contains(RATE_LIMIT_FALLBACK_OPTION_MARKER)
+    if contains_ascii_icase(pane_tail, RATE_LIMIT_FALLBACK_LIMIT_MARKER)
+        && contains_ascii_icase(pane_tail, RATE_LIMIT_FALLBACK_OPTION_MARKER)
         && pane_tail.lines().any(|line| {
             line.trim_start()
                 .strip_prefix("❯ 1.")
-                .is_some_and(|option| option.trim() == RATE_LIMIT_FALLBACK_OPTION_MARKER)
+                .is_some_and(|option| {
+                    option
+                        .trim()
+                        .eq_ignore_ascii_case(RATE_LIMIT_FALLBACK_OPTION_MARKER)
+                })
         })
     {
         return Some(ClaudeStartupDialog::RateLimitFallback);
     }
-    if pane_tail.contains(WORKSPACE_TRUST_MARKER) {
+    if contains_ascii_icase(pane_tail, WORKSPACE_TRUST_MARKER) {
         let workspace = workspace_trust_dialog_path(pane_tail).unwrap_or_default();
         return Some(ClaudeStartupDialog::WorkspaceTrust { workspace });
     }
@@ -114,7 +130,7 @@ pub(super) struct TrustMenu<'a> {
 
 impl<'a> TrustMenu<'a> {
     pub(super) fn read(capture: &'a str) -> Option<Self> {
-        let (body, footer) = capture.rsplit_once(DIALOG_FOOTER_MARKER)?;
+        let (body, footer) = rsplit_once_ascii_icase(capture, DIALOG_FOOTER_MARKER)?;
         if footer.lines().skip(1).any(|line| !line.trim().is_empty()) {
             return None;
         }
@@ -132,11 +148,12 @@ impl<'a> TrustMenu<'a> {
                 })
                 .map_or(choice, |(_, label)| label)
         });
-        let yes = match labels {
-            ["Yes, I trust this folder", "No, exit"] => 0,
-            ["No, exit", "Yes, I trust this folder"] => 1,
-            _ => return None,
-        };
+        let yes = labels
+            .iter()
+            .position(|label| label.eq_ignore_ascii_case("Yes, I trust this folder"))?;
+        if !labels[1 - yes].eq_ignore_ascii_case("No, exit") {
+            return None;
+        }
         let selected = match (first.starts_with('❯'), second.starts_with('❯')) {
             (true, false) => 0,
             (false, true) => 1,
@@ -187,7 +204,7 @@ fn workspace_trust_dialog_path(pane_tail: &str) -> Option<String> {
         if after_header && !trimmed.is_empty() {
             return Some(trimmed.to_string());
         }
-        if trimmed.contains(WORKSPACE_TRUST_PATH_HEADER) {
+        if contains_ascii_icase(trimmed, WORKSPACE_TRUST_PATH_HEADER) {
             after_header = true;
         }
     }
@@ -197,6 +214,9 @@ fn workspace_trust_dialog_path(pane_tail: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CAPITALIZED_FOOTER: &str = "Enter to confirm · Esc to cancel";
+    const LOWERCASE_FOOTER: &str = "enter to confirm · esc to cancel";
 
     // Captured verbatim from ~/.adk/release/debug/claude_tui.log on
     // 2026-06-11 (AgentDesk-claude----agentdesk-claude, readiness=fresh).
@@ -249,6 +269,48 @@ mod tests {
 
     fn trust_dialog_pane_for(path: &str) -> String {
         TRUST_DIALOG_ROOT_PANE.replace("\n /\n", &format!("\n {path}\n"))
+    }
+
+    #[test]
+    fn startup_dialog_case_variants_detect_all_dialogs() {
+        let workspace = "/work/프로젝트";
+        let trust_pane = trust_dialog_pane_for(workspace);
+        for (pane, dialog) in [
+            (RESUME_DIALOG_PANE, ClaudeStartupDialog::ResumeFromSummary),
+            (
+                trust_pane.as_str(),
+                ClaudeStartupDialog::WorkspaceTrust {
+                    workspace: workspace.to_string(),
+                },
+            ),
+            (
+                RATE_LIMIT_FALLBACK_DIALOG_PANE,
+                ClaudeStartupDialog::RateLimitFallback,
+            ),
+        ] {
+            let expected = Some(dialog);
+            let lowercase_pane = pane.to_ascii_lowercase();
+            for capture in [pane, &lowercase_pane] {
+                assert_eq!(detect_claude_startup_dialog(capture), expected, "{capture}");
+            }
+        }
+    }
+
+    #[test]
+    fn startup_dialog_case_variants_read_trust_menu() {
+        let lowercase_footer_pane = TRUST_DIALOG_ROOT_PANE
+            .replace(CAPITALIZED_FOOTER, LOWERCASE_FOOTER)
+            .replace("Yes, I trust this folder", "YES, I trust this folder")
+            .replace("No, exit", "no, exit");
+        for (pane, first_choice) in [
+            (TRUST_DIALOG_ROOT_PANE, "1. Yes, I trust this folder"),
+            (&lowercase_footer_pane, "1. YES, I trust this folder"),
+        ] {
+            let capture = format!("{CAPITALIZED_FOOTER}\n{pane}");
+            let menu = TrustMenu::read(&capture).unwrap_or_else(|| panic!("{capture}"));
+            assert_eq!(menu.choices[0], first_choice);
+            assert_eq!(menu.selection_order(), std::cmp::Ordering::Equal);
+        }
     }
 
     #[test]

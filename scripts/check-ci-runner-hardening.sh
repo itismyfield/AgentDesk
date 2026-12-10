@@ -40,12 +40,13 @@ verify_helper_hash() {
 }
 
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb 0f4173287df8b77aa275e5f2ef45edd172e04cd5e22bf70c10927fffe08677b9 || exit 1
-verify_helper_hash scripts/ci/reuse_pr_sweep.py a241c8ad8afbdf2bca17ff3a7dc893355d9421dc367a04326a57e6251e9f2049 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 4f782c3dc2e972bc2fff795aa8b5c57943bbf56148dd0859fc29934f91b44b99 || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb ff00543f2ba116586e3de9ad3e8493b63134e00ff2eef6f3e4f5a18f8b642b49 || exit 1
+verify_helper_hash scripts/ci/reuse_pr_sweep.py a79ba7309ebabce3c90b1dedc24ad223d979c1a4395179a5e05db6f86ab45f89 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 57d4c25b28893d20cbf8a4103cff893ad9ebe3d6a0bc3f843b8768c0a821bbc7 || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
-verify_helper_hash scripts/ci/nextest_archives.py e349ab92e7d29e9a5498b7526d6b5e5df72d9f2e988760ee6f1bd4d0ddc66111 || exit 1
+verify_helper_hash scripts/ci/nextest_archives.py 5606336ed9dcc318995266195fc9ee1d797460dd0d0d71074a7e4ba3ce36abc4 || exit 1
+verify_helper_hash scripts/ci/runner-memory.sh a7ff404bcdfd4c9d035f9ac6eae780d30437ee838646b45d4ed53cf43e9d471c || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
 
 if ! command -v ruby >/dev/null 2>&1; then
@@ -416,6 +417,7 @@ script_check_shard_jobs = {
   "scripts_census" => "census",
   "scripts_contracts" => "contracts",
   "scripts_contracts2" => "contracts2",
+  "scripts_contracts3" => "contracts3",
 }
 script_checks_job = jobs["scripts"]
 unless script_checks_job.is_a?(Hash)
@@ -445,12 +447,13 @@ expected_closure_if = {
   "lint" => "${{ !github.event.pull_request.draft && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}",
   "scripts" => "${{ !github.event.pull_request.draft && !cancelled() }}", "scripts_guards" => "${{ !github.event.pull_request.draft && !cancelled() }}", "scripts_census" => "${{ !github.event.pull_request.draft && !cancelled() }}", "scripts_contracts" => "${{ !github.event.pull_request.draft && !cancelled() }}",
   "scripts_contracts2" => "${{ !github.event.pull_request.draft && !cancelled() }}",
+  "scripts_contracts3" => "${{ !github.event.pull_request.draft && !cancelled() }}",
   "dashboard" => "${{ !github.event.pull_request.draft && needs.changes.outputs.dashboard == 'true' }}", "pg15_owner_proof" => built_gate,
   "relay_authority_mutations" => relay_gate,
   "check_fast_cross_os" => cross_os_gate, "check_fast_cross_os_targets" => cross_os_gate,
   "required_contexts" => "${{ always() }}", "rust_scope" => PrNextestWiring::SCOPE_GATE,
 }
-%w[lint scripts scripts_guards scripts_census scripts_contracts scripts_contracts2 dashboard relay_authority_mutations check_fast_cross_os check_fast_cross_os_targets].each do |job_id|
+%w[lint scripts scripts_guards scripts_census scripts_contracts scripts_contracts2 scripts_contracts3 dashboard relay_authority_mutations check_fast_cross_os check_fast_cross_os_targets].each do |job_id|
   expected_closure_if[job_id] = PrNextestWiring.cache_gate(expected_closure_if.fetch(job_id))
 end
 changes_job = jobs.fetch("changes")
@@ -524,7 +527,7 @@ end
 required_key_node = jobs_node.children.each_slice(2).find { |key_node, _| key_node.is_a?(Psych::Nodes::Scalar) && key_node.value == "required_contexts" }&.first
 required_source = required_key_node && raw_job_source(path, required_key_node).gsub(/\b[0-9a-f]{64}\b/, "<sha256>")
 required_source_sha256 = required_source && Digest::SHA256.hexdigest(required_source)
-unless required_source_sha256 == "db62a184b0a20bb263ebf95e54cc8b2c314be639e3465ae0f20de9c53e437e86"
+unless required_source_sha256 == "0acbd9f234daa9e6d87ca91731dae21141d683f803f558fa9dafb2794bc40d7a"
   warn "#{path}: required_contexts source bytes changed (scalar tags/styles and exact step surface are pinned); found #{required_source_sha256 || '<missing>'}"
   exit 1
 end
@@ -558,7 +561,7 @@ unless script_check_commands == ["./scripts/ci-script-checks.sh"]
   exit 1
 end
 
-# #5308: the external step runs the writer-wiring checker, its unittest, and
+# #5308: the external step runs the writer-wiring checker and its unittest.
 writer_wiring_steps = Array(script_checks_job["steps"]).select do |step|
   step.is_a?(Hash) && step["name"] == "Protect writer gate aggregate wiring (#5308)"
 end
@@ -583,7 +586,6 @@ end
 expected_writer_wiring_commands = [
   "python3 scripts/check_writer_gate_ci_wiring.py",
   "python3 -m unittest tests.test_writer_gate_ci_wiring",
-  "scripts/check-ci-runner-hardening.sh",
 ]
 unless writer_wiring_commands == expected_writer_wiring_commands
   warn "#{path}: writer gate aggregate wiring step must retain the exact external protection command list"
@@ -680,7 +682,7 @@ unless cap_steps == [expected_cap] && Array(script_checks_job["steps"]).index(ex
   exit 1
 end
 evidence_steps = Array(script_checks_job["steps"]).select { |step| step.is_a?(Hash) && step["name"] == "Upload giant-file progress evidence" }
-unless evidence_steps == [{"name" => "Upload giant-file progress evidence", "if" => "always()", "timeout-minutes" => 10, "uses" => "actions/upload-artifact@v4", "with" => {"path" => "target/giant-file-progress/evidence.json"}}]
+unless evidence_steps == [{"name" => "Upload giant-file progress evidence", "if" => "always()", "continue-on-error" => true, "timeout-minutes" => 10, "uses" => "actions/upload-artifact@v4", "with" => {"path" => "target/giant-file-progress/evidence.json"}}]
   warn "#{path}: giant-file progress evidence upload must remain exact and unconditional"
   exit 1
 end
@@ -689,7 +691,7 @@ script_check_shard_jobs.each do |job_id, shard|
   next if job_id == "scripts"
 
   expected_shard_step_env = expected_script_check_execution["step_env"].reject { |key, _| %w[ADK_LIB_TEST_ARTIFACT CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG].include?(key) }.merge("SCRIPT_CHECK_SHARD" => shard).merge(GeneratedArtifactSteps.env(shard))
-  shard_timeout = %w[contracts contracts2].include?(shard) ? "60" : "45"
+  shard_timeout = %w[contracts contracts2 contracts3].include?(shard) ? "60" : "45"
   expected_raw_shard_job = {
     "name" => "Script checks runner (#{shard})",
     "needs" => "changes",
@@ -700,7 +702,7 @@ script_check_shard_jobs.each do |job_id, shard|
       {"uses" => "actions/checkout@v4", "with" => {"fetch-depth" => "0"}},
       {"name" => "Setup Python for script checks", "uses" => "actions/setup-python@v5", "with" => {"python-version" => "3.11"}},
       {"name" => "Install script-test Python deps", "run" => "python3 -m pip install --disable-pip-version-check pyyaml"},
-      {"name" => "Install shellcheck", "run" => "if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then sudo apt-get install -y shellcheck zsh; fi"},
+      {"name" => "Install shellcheck", "run" => "if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then (sudo apt-get update || sudo apt-get update) && sudo apt-get install -y shellcheck zsh; fi"},
       {"name" => "Run script checks", "shell" => "bash", "run" => "./scripts/ci-script-checks.sh", "env" => expected_shard_step_env},
     ] + GeneratedArtifactSteps.tail(shard, "pr", raw: true),
   }
@@ -821,7 +823,7 @@ expected_uploads = {
   "test_evidence" => [{"name" => "Upload PR scope observation", "if" => "${{ !cancelled() }}", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-pr-scope-attempt-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/scope-observation.json", "if-no-files-found" => "error", "retention-days" => 14}},
     {"name" => "Upload census execution evidence", "if" => "${{ steps.audit.outputs.census_evidence_dir != '' }}", "continue-on-error" => true, "uses" => "actions/upload-artifact@v4", "with" => {"name" => "legacy-body-census-test-evidence-${{ github.run_attempt }}", "path" => "${{ steps.audit.outputs.census_evidence_dir }}", "if-no-files-found" => "warn", "retention-days" => 7}},
     PrNextestWiring.proof_upload],
-  "rust_build" => [{"name" => "Upload nextest plan", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-plan", "path" => "${{ runner.temp }}/nextest", "if-no-files-found" => "error", "retention-days" => 1}}],
+  "rust_build" => [{"name" => "Upload nextest plan", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-plan", "path" => "${{ runner.temp }}/nextest", "if-no-files-found" => "error", "retention-days" => 1, "compression-level" => 0}}],
   "rust_tests" => [{"name" => "Upload worker results", "if" => "always()", "timeout-minutes" => 10, "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-worker-${{ matrix.worker }}-attempt-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/nextest-result", "if-no-files-found" => "warn", "retention-days" => 7}}],
   "rust_scope" => [{"name" => "Upload worker results", "if" => "always()", "timeout-minutes" => 10, "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-worker-${{ matrix.worker }}-attempt-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/nextest-result", "if-no-files-found" => "warn", "retention-days" => 7}}],
 }

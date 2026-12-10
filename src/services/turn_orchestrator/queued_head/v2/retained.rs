@@ -385,6 +385,16 @@ impl RetainedInput {
                 && matches!(self.reason, RetainedReason::Unconfirmed))))
     }
 
+    /// Whether this retention still holds `message`'s intake custody: the owner owes it and no
+    /// clear has answered it, so a later delivery or retry may still follow.
+    pub fn holds_custody(&self, message: u64) -> bool {
+        self.owed_to_owner()
+            && self.notice.kind != CLEARED_NOTICE
+            && self.input.members().any(|item| {
+                item.message_id == message || item.source_message_ids.contains(&message)
+            })
+    }
+
     /// Whether this unowed retention closes an attempt bind: one of its attempt naming the input or
     /// any member it carried, matched member by member as a delivered settle would settle it.
     pub(crate) fn closes_bind(&self, identity: &QueueIdentity, attempt: &AttemptIdentity) -> bool {

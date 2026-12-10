@@ -11,7 +11,8 @@ use tokio::time::Instant;
 struct ChannelRetry {
     db_failures: u64,
     epoch: u64,
-    last_hold: Option<(Option<LedgerKey>, String)>,
+    primary_hold: Option<(LedgerKey, String)>,
+    follower_hold: Option<String>,
 }
 
 static RETRIES: std::sync::LazyLock<dashmap::DashMap<u64, ChannelRetry>> =
@@ -43,8 +44,8 @@ impl TurnFinalizer {
         let retry = RETRIES.get(&key.channel_id.get());
         retry
             .as_ref()
-            .and_then(|retry| retry.last_hold.as_ref())
-            .filter(|(owner, _)| *owner == Some(key))
+            .and_then(|retry| retry.primary_hold.as_ref())
+            .filter(|(owner, _)| *owner == key)
             .map_or_else(
                 || "waiting for native offer or cleanup".into(),
                 |(_, reason)| reason.clone(),
@@ -53,10 +54,13 @@ impl TurnFinalizer {
 }
 
 fn note_hold(channel: u64, key: Option<LedgerKey>, reason: &str) {
-    let change = record(
-        &mut RETRIES.entry(channel).or_default().last_hold,
-        (key, reason.into()),
-    );
+    let change = {
+        let mut retry = RETRIES.entry(channel).or_default();
+        match key {
+            Some(key) => record(&mut retry.primary_hold, (key, reason.into())),
+            None => record(&mut retry.follower_hold, reason.into()),
+        }
+    };
     if change != Change::Repeated {
         tracing::info!(
             channel_id = channel,

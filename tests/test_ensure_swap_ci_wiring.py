@@ -149,7 +149,10 @@ class SwapStepWiring(unittest.TestCase):
             jobs = document["jobs"]
             is_main = workflow.endswith("ci-main.yml")
             expected_events = (
-                {"push": {"branches": ["main"]}, "workflow_dispatch": None}
+                # The only dispatch input is the opt-in cold lib-test build measurement (#8588).
+                {"push": {"branches": ["main"]}, "workflow_dispatch": {"inputs": {"cold_build": {
+                    "description": "Measure the lib-test build peak from an empty target dir with compiler caches bypassed (#8588)",
+                    "type": "boolean", "default": False}}}}
                 if is_main
                 else {"pull_request": {"types": ["opened", "synchronize", "reopened", "ready_for_review"]}}
             )

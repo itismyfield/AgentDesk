@@ -369,6 +369,7 @@ async fn operator_release_cas_then_successor_keeps_new_turn_and_row() {
             observed_before: Instant::now(),
             hold_bound_receipt: None,
             clear_outcome: Default::default(),
+            native_stall: None,
         };
         let finish = operator.claim(&shared, &PROVIDER, key).await.unwrap();
         let successor = seed(&shared, channel).await;
@@ -649,6 +650,7 @@ async fn restart_mode_row_still_refuses_operator_inspect_and_release() {
             observed_before: Instant::now(),
             hold_bound_receipt: None,
             clear_outcome: Default::default(),
+            native_stall: None,
         };
         assert!(operator.claim(&shared, &PROVIDER, key).await.is_none());
         assert!(mailbox.snapshot().await.cancel_token.is_some());
@@ -710,6 +712,7 @@ async fn rebind_origin_row_still_refuses_operator_inspect_and_release() {
             observed_before: Instant::now(),
             hold_bound_receipt: None,
             clear_outcome: Default::default(),
+            native_stall: None,
         };
         assert!(operator.claim(&shared, &PROVIDER, key).await.is_none());
         assert!(mailbox.snapshot().await.cancel_token.is_some());
@@ -778,6 +781,7 @@ async fn restart_mode_pinned_token_still_refuses_release_without_any_row() {
             observed_before: Instant::now(),
             hold_bound_receipt: None,
             clear_outcome: Default::default(),
+            native_stall: None,
         };
         assert!(operator.claim(&shared, &PROVIDER, key).await.is_none());
         assert!(mailbox.snapshot().await.cancel_token.is_some());
@@ -910,6 +914,7 @@ async fn claim_refuses_unbound_message_id_without_panic() {
             observed_before: Instant::now(),
             hold_bound_receipt: None,
             clear_outcome: Default::default(),
+            native_stall: None,
         };
         assert!(operator.claim(&shared, &PROVIDER, key).await.is_none());
         assert!(mailbox.snapshot().await.cancel_token.is_some());
@@ -988,6 +993,7 @@ async fn operator_release_follow_up_never_latches_a_successor_recovery() {
             observed_before: Instant::now(),
             hold_bound_receipt: None,
             clear_outcome: Default::default(),
+            native_stall: None,
         };
         let claim = operator.claim(&shared, &PROVIDER, key);
         tokio::pin!(claim);

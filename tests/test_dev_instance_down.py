@@ -201,6 +201,14 @@ class InstanceDownTests(unittest.TestCase):
         self.assertEqual(outside.read_text(), 'retained')
         self.assertTrue((self.root/'manifest.json').exists())
 
+    def test_rejection_reason_names_the_refused_symlink(self):
+        log = self.root/'home/.gemini/antigravity-cli/cli.log'
+        log.parent.mkdir(parents=True)
+        log.symlink_to(self.fixture.home/'outside.log')
+        code, result = self.down()
+        self.assertEqual((code, result['status']), (2, 'REJECTED'))
+        self.assertEqual(result['reason'], 'instance tree contains a symlink')
+
     def test_links_and_external_targets_are_refused_without_deletion(self):
         external = self.fixture.home/'outside'
         external.write_text('retain')

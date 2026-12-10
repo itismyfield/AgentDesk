@@ -5,6 +5,7 @@ use std::process::Command;
 use serde_json::Value;
 
 use super::agy_cell::{self, AgyLogin};
+use super::claude_slot;
 use super::{checked_path, current, rejected, requested};
 
 #[derive(Debug)]
@@ -497,6 +498,7 @@ struct ClaudeLogin {
     config_dir: PathBuf,
     cli: PathBuf,
     account_slot: u64,
+    test_slot: bool,
     user: String,
 }
 
@@ -509,7 +511,10 @@ impl ClaudeLogin {
         if value
             .as_object()
             .is_none_or(|v| v.len() != keys.len() || keys.iter().any(|k| !v.contains_key(*k)))
-            || value["mode"] != "default_active"
+            || !matches!(
+                value["mode"].as_str(),
+                Some("default_active" | claude_slot::MODE)
+            )
             || !matches!(value["account_slot"].as_u64(), Some(2 | 3))
         {
             return Err(rejected());
@@ -518,8 +523,15 @@ impl ClaudeLogin {
         let home = path("login_home")?;
         let config_dir = path("config_dir")?;
         let cli = path("cli")?;
+        let account_slot = value["account_slot"].as_u64().ok_or_else(rejected)?;
+        let test_slot = value["mode"] == claude_slot::MODE;
+        let declared = if test_slot {
+            claude_slot::directory(&home, account_slot)
+        } else {
+            home_at(root, "claude")?
+        };
         if root.parent() != Some(home.join(".adk/dev/instances").as_path())
-            || config_dir != home_at(root, "claude")?
+            || config_dir != declared
             || !cli.starts_with(home.join(".local"))
         {
             return Err(rejected());
@@ -540,7 +552,8 @@ impl ClaudeLogin {
             home,
             config_dir,
             cli,
-            account_slot: value["account_slot"].as_u64().ok_or_else(rejected)?,
+            account_slot,
+            test_slot,
             user: user.trim().to_owned(),
         }))
     }
@@ -713,6 +726,14 @@ pub fn claude_login_presence() -> Option<bool> {
     if !claude_login_enabled() {
         return None;
     }
+    if let Ok(Some(snapshot)) = scope()
+        && let Some(login) = snapshot
+            .claude_login
+            .as_ref()
+            .filter(|login| login.test_slot)
+    {
+        return Some(claude_slot::logged_in(&login.config_dir));
+    }
     Some(metadata_command_present(
         &mut claude_login_metadata_command(),
     ))
@@ -840,10 +861,14 @@ fn admission_command(login: &ClaudeLogin) -> Command {
 
 pub fn claude_launch_admission() -> Result<(), String> {
     if let Some(login) = scope()?.and_then(|snapshot| snapshot.claude_login.as_ref())
-        && !bounded_success(
-            &mut admission_command(login),
-            std::time::Duration::from_secs(35),
-        )
+        && !(if login.test_slot {
+            claude_slot::logged_in(&login.config_dir)
+        } else {
+            bounded_success(
+                &mut admission_command(login),
+                std::time::Duration::from_secs(35),
+            )
+        })
     {
         return Err("test instance Claude login admission refused".into());
     }
@@ -870,6 +895,11 @@ pub(crate) fn claude_pre_exec_admission() -> Result<String, String> {
     let Some(login) = scope()?.and_then(|snapshot| snapshot.claude_login.as_ref()) else {
         return Ok(String::new());
     };
+    if login.test_slot {
+        let credentials = login.config_dir.join(".credentials.json");
+        let credentials = crate::services::process::shell_escape(&credentials.to_string_lossy());
+        return Ok(format!("test -s {credentials} || exit 1\n"));
+    }
     let command = admission_command(login);
     let line = std::iter::once(command.get_program())
         .chain(command.get_args())

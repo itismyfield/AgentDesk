@@ -574,6 +574,8 @@ pub async fn list_agent_turn_history_pg_json(
                     .unwrap_or_default(),
                 input_tokens: counts.input_tokens,
                 output_tokens: counts.output_tokens,
+                cache_create_tokens: counts.cache_create_tokens,
+                cache_read_tokens: counts.cache_read_tokens,
                 events,
                 duration_ms: row.try_get::<Option<i64>, _>("duration_ms").ok().flatten(),
                 created_at: row.try_get::<String, _>("created_at").unwrap_or_default(),

@@ -5,19 +5,8 @@ pub(super) fn dispatch_uses_alt_channel(dispatch_type: &str) -> bool {
     matches!(dispatch_type, "review" | "e2e-test" | "consultation")
 }
 
-/// #3605 (T2): canonical set of "inert side-path" dispatch types — dispatches
-/// that record information about a card without ever advancing, completing, or
-/// failing it. They attach to the card (becoming `latest_dispatch_id`) but stay
-/// pinned in `requested`: they must never kick off the implementation lifecycle
-/// (see [`dispatch_type_skips_kickoff`]) and, crucially, their terminal
-/// completion must NOT finalize the bound auto_queue entry as `done` (otherwise
-/// a card would close with no implementation dispatch — see
-/// `dispatch_status::should_skip_auto_queue_terminal_sync`).
-///
-/// `consultation` (#256) was the first such type; `scope-assessment` (#3605) is
-/// the second. Centralizing the set here means every side-path guard mirrors the
-/// two consistently and future side-path types are added in exactly one place.
-pub const SIDE_PATH_DISPATCH_TYPES: &[&str] = &["consultation", "scope-assessment"];
+/// Consultation stays in the requested state and cannot complete the auto-queue entry.
+pub const SIDE_PATH_DISPATCH_TYPES: &[&str] = &["consultation"];
 
 /// Whether `dispatch_type` is an inert side-path (see
 /// [`SIDE_PATH_DISPATCH_TYPES`]). Side-paths are owned by the policy layer
@@ -90,17 +79,9 @@ mod side_path_predicate_tests {
     use super::*;
 
     #[test]
-    fn side_path_set_is_exactly_consultation_and_scope_assessment() {
-        // #3605 (T2): lock the canonical side-path set. consultation (#256) and
-        // scope-assessment (#3605) are the two inert side-paths. If a new
-        // side-path type is added it should be added HERE (one place) and this
-        // test updated — every guard reads through dispatch_is_side_path.
-        assert_eq!(
-            SIDE_PATH_DISPATCH_TYPES,
-            ["consultation", "scope-assessment"]
-        );
+    fn side_path_set_is_exactly_consultation() {
+        assert_eq!(SIDE_PATH_DISPATCH_TYPES, ["consultation"]);
         assert!(dispatch_is_side_path(Some("consultation")));
-        assert!(dispatch_is_side_path(Some("scope-assessment")));
         assert!(!dispatch_is_side_path(Some("implementation")));
         assert!(!dispatch_is_side_path(Some("review")));
         assert!(!dispatch_is_side_path(Some("rework")));
@@ -112,13 +93,7 @@ mod side_path_predicate_tests {
         // Review-family dispatches and inert side-paths must not kick a card to
         // its in_progress state. This is the union used by transition.rs,
         // dispatch_create, and phase_gate.
-        for t in [
-            "review",
-            "review-decision",
-            "rework",
-            "consultation",
-            "scope-assessment",
-        ] {
+        for t in ["review", "review-decision", "rework", "consultation"] {
             assert!(dispatch_type_skips_kickoff(t), "{t} must skip kickoff");
         }
         for t in ["implementation", "e2e-test", "pm-decision"] {

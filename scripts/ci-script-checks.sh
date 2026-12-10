@@ -147,11 +147,11 @@ trap - EXIT
 
 CURRENT_CHECK=""
 # PR and main CI run one shard per job; an unset SCRIPT_CHECK_SHARD runs every check.
-SCRIPT_CHECK_SHARDS=(guards census contracts contracts2 cargo)
+SCRIPT_CHECK_SHARDS=(guards census contracts contracts2 contracts3 cargo)
 SCRIPT_CHECK_SHARD="${SCRIPT_CHECK_SHARD:-}"
 if [ "$#" -gt 0 ]; then
   if [ "$#" -ne 2 ] || [ "$1" != --shard ] || [ -z "$2" ]; then
-    echo "Usage: $0 [--shard <guards|census|contracts|contracts2|cargo>]" >&2
+    echo "Usage: $0 [--shard <guards|census|contracts|contracts2|contracts3|cargo>]" >&2
     exit 2
   fi
   SCRIPT_CHECK_SHARD="$2"
@@ -434,8 +434,8 @@ if run_check guards "Reachability judgment-authority source lint"; then
 "$PYTHON" -m unittest tests.test_reachability_canonical_equivalence
 fi
 
-if run_check guards "Idle-kill owner and timeout policy regressions (#5714)"; then
-node --test policies/__tests__/idle-kill-owners.test.js policies/__tests__/timeouts.test.js
+if run_check guards "Timeout policy regressions"; then
+node --test policies/__tests__/timeouts.test.js
 fi
 
 if run_check guards "Operator routine scripts must stay out of git (docs/source-of-truth.md)"; then
@@ -492,7 +492,6 @@ if run_check census "TUI O writer census: Legacy send sites and cutover gates"; 
 "$PYTHON" -m unittest tests.test_tui_o_body_probes_7651
 "$PYTHON" -m unittest tests.test_terminal_notice_census
 "$PYTHON" -m unittest tests.test_retired_panel_boot_wiring
-"$PYTHON" -m unittest tests.test_legacy_body_gate_check
 fi
 
 if run_check guards "Config snapshot disk-reader zero guard"; then
@@ -843,9 +842,8 @@ if run_check contracts "Legacy restart replay activation validator (#5925)"; the
 "$PYTHON" -m unittest tests.test_check_p5925_activation
 fi
 
-if run_check contracts "PG tunnel supervisor and retired relay cleanup tests"; then
+if run_check contracts "PG tunnel supervisor tests"; then
 "$PYTHON" -m unittest tests.test_pg_tunnel
-bash tests/test_deploy_retired_relay_watchdog_6597.sh
 fi
 
 if run_check contracts "Session anchor CLI tests"; then
@@ -926,7 +924,7 @@ bash tests/test_t5_post_terminal_user_boundary_5464.sh
 bash tests/test_prompt_api_routes.sh
 fi
 
-if run_check contracts "Shell test suites (tests/*.sh)"; then
+if run_check contracts3 "Shell test suites (tests/*.sh)"; then
 # #4255: these suites existed but NOTHING executed them — `tests/**` appears in
 # ci-pr.yml only as a path filter that triggers the Rust jobs. Their assertions
 # had therefore never run on CI, so a shell guard could regress (or ship broken)
@@ -941,6 +939,7 @@ required_shell_suites=(
   tests/test_deploy_e2e_readers_gate_6577.sh
   tests/test_deploy_migration_floor_fail_forward_6090.sh
   tests/test_deploy_o_writer_rollback_guard_6325.sh
+  tests/test_deploy_retired_relay_watchdog_6597.sh
   tests/test_deploy_rollback_policies_6355.sh
   tests/test_deploy_smoke_scope.sh
   tests/test_deploy_smoke_runner_profile.sh

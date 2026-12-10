@@ -666,4 +666,79 @@ RawAliasReachesRow == Naming!RawAliasReachesRow
 RawProviderFromRecord == Naming!RawProviderFromRecord
 GcKeepsLive == Naming!GcKeepsLive
 RawSettles == Naming!RawSettles
+
+\* Idle cleanup slice: row 1 is unsupported; rows 2 and 3 can be preclassified.
+\* The execution owner can lose proof after either native or HTTP admission.
+IdleCleanupInit ==
+    /\ LegacyInit
+    /\ effort = [phase |-> "waiting", after |-> 0, head |-> 0,
+                 checked |-> 0, kills |-> {}, row |-> 0, native |-> TRUE]
+
+IdleBeginTick ==
+    /\ effort.phase = "waiting" /\ effort.after < 3
+    /\ effort' = [effort EXCEPT !.phase = "classify", !.native = TRUE,
+                   !.row = effort.after + 1, !.checked = 0]
+
+IdleHttpCandidates ==
+    /\ effort.phase = "waiting"
+    /\ effort' = [effort EXCEPT !.phase = "reported"]
+
+IdleClassifyUnsupported ==
+    /\ effort.phase = "classify" /\ effort.row = 1
+    /\ effort' = [effort EXCEPT !.phase = "waiting", !.after = 1, !.head = 1]
+
+IdleClassifySupported ==
+    /\ effort.phase = "classify" /\ effort.row \in 2..3
+    /\ effort' = [effort EXCEPT !.phase = "supported"]
+
+IdleSubmit ==
+    /\ effort.phase = "supported"
+    /\ effort' = [effort EXCEPT !.phase = "executing", !.after = effort.row,
+                   !.head = effort.row, !.checked = @ + 1]
+
+IdleHttpExecution ==
+    /\ effort.phase = "waiting"
+    /\ \E i \in 1..3:
+        effort' = [effort EXCEPT !.phase = "executing", !.row = i, !.native = FALSE]
+
+IdleDeadlineBeforeSubmit ==
+    /\ effort.phase \in {"classify", "supported"}
+    /\ effort' = [effort EXCEPT !.phase = "waiting"]
+
+IdleDeadlineAfterSubmit ==
+    /\ effort.phase = "executing" /\ effort.native
+    /\ effort' = [effort EXCEPT !.phase = "draining"]
+
+IdleReproofFailed ==
+    /\ effort.phase \in {"executing", "draining"}
+    /\ effort' = [effort EXCEPT !.phase = "preserved"]
+
+IdleReproofSucceeded ==
+    /\ effort.phase \in {"executing", "draining"} /\ effort.row \in 2..3
+    /\ effort.row \notin effort.kills
+    /\ effort' = [effort EXCEPT !.phase = "closed", !.kills = @ \cup {effort.row}]
+
+IdleReturn ==
+    /\ effort.phase \in {"reported", "preserved", "closed"}
+    /\ effort' = [effort EXCEPT !.phase = "waiting"]
+
+IdleEndSweep ==
+    /\ effort.phase = "waiting" /\ effort.after = 3
+    /\ effort' = [effort EXCEPT !.after = 0, !.head = 0]
+
+IdleCleanupNext ==
+    /\ UNCHANGED vars
+    /\ IdleBeginTick \/ IdleHttpCandidates \/ IdleClassifyUnsupported \/ IdleClassifySupported
+       \/ IdleSubmit \/ IdleHttpExecution \/ IdleDeadlineBeforeSubmit \/ IdleDeadlineAfterSubmit
+       \/ IdleReproofFailed \/ IdleReproofSucceeded \/ IdleReturn \/ IdleEndSweep
+
+IdleCleanupSpec == IdleCleanupInit /\ [][IdleCleanupNext]_allVars
+IdleUnsupportedNeverClosed == effort.kills \subseteq {2, 3}
+IdleRefusalHasNoEffect == ~ENABLED (IdleReproofFailed /\ effort.kills' # effort.kills)
+IdleReadHasNoEffect ==
+    ~ENABLED (IdleHttpCandidates /\ ~(UNCHANGED <<effort.after, effort.kills>>))
+IdleCursorResumesAtNextRow == effort.after = effort.head
+    /\ ((effort.phase = "classify" \/ effort.phase = "supported") => effort.row = effort.after + 1)
+IdleDeadlineKeepsCursor ==
+    ~ENABLED ((IdleDeadlineBeforeSubmit \/ IdleDeadlineAfterSubmit) /\ effort.after' # effort.after)
 ====

@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::campaign::decision_item::ApprovalBinding;
+use axum::http::StatusCode;
 
 #[tokio::test]
 async fn dashboard_v3_gate_projection_is_bound_to_the_view_sequence_pg() {

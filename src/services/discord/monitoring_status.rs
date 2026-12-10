@@ -6,6 +6,7 @@ use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 use tokio::sync::Mutex;
 
+use super::http::classify_discord_post_error;
 use super::outbound::delivery::{deliver_outbound, first_raw_message_id};
 use super::outbound::message::{OutboundOperation, OutboundTarget};
 use super::outbound::{
@@ -45,7 +46,7 @@ impl DiscordOutboundClient for MonitoringOutboundClient {
         ))
         .await
         .map(|message| message.id.get().to_string())
-        .map_err(monitoring_post_error)
+        .map_err(classify_discord_post_error)
     }
 
     async fn edit_message(
@@ -73,7 +74,7 @@ impl DiscordOutboundClient for MonitoringOutboundClient {
             )
             .await
             .map(|message| message.id.get().to_string())
-            .map_err(monitoring_post_error)
+            .map_err(classify_discord_post_error)
     }
 }
 
@@ -84,20 +85,6 @@ fn parse_monitoring_channel_id(raw: &str) -> Result<ChannelId, DispatchMessagePo
             format!("invalid monitoring channel id {raw}: {error}"),
         )
     })
-}
-
-fn monitoring_post_error(error: serenity::Error) -> DispatchMessagePostError {
-    let detail = error.to_string();
-    let lowered = detail.to_ascii_lowercase();
-    let kind = if detail.contains("BASE_TYPE_MAX_LENGTH")
-        || lowered.contains("2000 or fewer in length")
-        || lowered.contains("length")
-    {
-        DispatchMessagePostErrorKind::MessageTooLong
-    } else {
-        DispatchMessagePostErrorKind::Other
-    };
-    DispatchMessagePostError::new(kind, detail)
 }
 
 async fn deliver_monitoring_status<C: DiscordOutboundClient>(

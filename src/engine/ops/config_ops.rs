@@ -16,19 +16,12 @@ pub(super) fn register_config_ops<'js>(
 ) -> JsResult<()> {
     let ad: Object<'js> = ctx.globals().get("agentdesk")?;
     let config_obj = Object::new(ctx.clone())?;
-    let idle_workspace_minutes = crate::config::session_hosts::idle_cleanup_threshold().minutes();
-    let idle_workspace_minutes =
-        serde_json::Value::String(idle_workspace_minutes.to_string()).to_string();
-
     // __config_get_raw(key) → serialized JSON consumed by the JS wrapper below.
     config_obj.set(
         "__get_raw",
         Function::new(
             ctx.clone(),
             rquickjs::function::MutFn::from(move |key: String| -> String {
-                if key == "idle_workspace_minutes" {
-                    return idle_workspace_minutes.clone();
-                }
                 if let Some(reads) = reads.as_ref() {
                     return config_get_raw_pg(reads, &key);
                 }

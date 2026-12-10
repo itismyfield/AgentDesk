@@ -240,6 +240,7 @@ pub fn switched_on(channel: u64) -> (tempfile::TempDir, OStore, SourceId) {
     let initialized = |channel| {
         let (sources, build_digest, at) = (vec![init.clone()], "b".to_string(), Utc::now());
         Ok(Initialized {
+            initial_binding_seq: None,
             policy_parent: None,
             channel,
             sources,

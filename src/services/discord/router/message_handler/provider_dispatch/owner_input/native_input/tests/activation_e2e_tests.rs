@@ -558,6 +558,7 @@ async fn isolated(kind: &str) {
     store
         .begin_fixture_era(&[channel.get()], chrono::Utc::now(), |c| {
             Ok(Initialized {
+                initial_binding_seq: None,
                 channel: c,
                 sources: vec![InitSource {
                     source_id: source.clone(),

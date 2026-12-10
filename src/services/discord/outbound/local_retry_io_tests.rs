@@ -69,6 +69,7 @@ async fn local_retry_http_uses_the_ledger_payload_and_spends_only_one_additional
         let era = store
             .begin_fixture_era(&[channel], Utc::now(), |channel| {
                 Ok(Initialized {
+                    initial_binding_seq: None,
                     policy_parent: None,
                     channel,
                     sources: vec![],

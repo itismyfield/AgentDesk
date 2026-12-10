@@ -822,9 +822,6 @@ impl<B: BindingEvents> Sources<B> {
         wall_now: SystemTime,
     ) -> HashMap<String, Fingerprint> {
         self.judge_replaced(writer);
-        if self.provider != ShadowProvider::Codex {
-            return HashMap::new();
-        }
         let now = Instant::now();
         self.readers
             .iter()

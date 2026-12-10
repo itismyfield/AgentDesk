@@ -353,6 +353,7 @@ impl Fixture {
             .unwrap();
         store
             .init_fixture_channel(&Initialized {
+                initial_binding_seq: None,
                 policy_parent: None,
                 channel,
                 sources: vec![InitSource {
@@ -368,6 +369,7 @@ impl Fixture {
         store
             .begin_fixture_era(&[channel], chrono::Utc::now(), |channel| {
                 Ok(Initialized {
+                    initial_binding_seq: None,
                     policy_parent: None,
                     channel,
                     sources: vec![InitSource {

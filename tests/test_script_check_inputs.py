@@ -188,7 +188,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 self.assertIn("script_check_files", select(filters, [path]))
         self.assertEqual(changes["outputs"]["script_check_files"],
                          "${{ steps.filter.outputs.script_check_files_files }}")
-        for job_id in ("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2"):
+        for job_id in ("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2", "scripts_contracts3"):
             job = jobs[job_id]
             self.assertEqual(job["needs"], "changes")
             self.assertEqual(job["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}")
@@ -292,6 +292,18 @@ class ScriptCheckInputSelection(unittest.TestCase):
             return subprocess.run(["/bin/bash", str(runner)], cwd=root,
                                   env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_SHARD="guards", **extra),
                                   capture_output=True, text=True, timeout=30)
+
+    def test_tui_o_writer_census_block_keeps_census_without_retired_delete_gate(self) -> None:
+        aggregate = (ROOT / "scripts/ci-script-checks.sh").read_text()
+        sections = re.split(r"(?=^if run_check )", aggregate, flags=re.MULTILINE)
+        blocks = [block for block in sections[1:]
+                  if '"TUI O writer census: ' in block.splitlines()[0]]
+        self.assertEqual(len(blocks), 1)
+        self.assertIn("run_check census ", blocks[0].splitlines()[0])
+        calls = [line.strip() for line in blocks[0].split("\nfi", 1)[0].splitlines()[1:]
+                 if line.startswith('"$PYTHON"')]
+        self.assertEqual(calls.count('"$PYTHON" scripts/check_tui_o_writer_census.py'), 1)
+        self.assertEqual([call for call in calls if "legacy_body_gate" in call], [])
 
     def test_isolated_guards_execute_real_declarations_without_rust_tools(self) -> None:
         aggregate = (ROOT / "scripts/ci-script-checks.sh").read_text()

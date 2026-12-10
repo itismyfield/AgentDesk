@@ -17,7 +17,14 @@ use crate::services::dispatched_sessions::{
 };
 use crate::services::session_activity::SessionActivityResolver;
 
-// Frozen listing implementation from d419392; the service result is compared independently.
+const REMOVED_DEPARTMENT_FIELDS: [&str; 4] = [
+    "department_id",
+    "department_name",
+    "department_name_ko",
+    "department_color",
+];
+
+// Frozen listing implementation from d419392, with the removed fields omitted from comparison.
 fn dispatch_type_label_for_session_info(dispatch_type: Option<&str>) -> String {
     let kind = match dispatch_type {
         Some("implementation") => "구현",
@@ -350,7 +357,7 @@ async fn legacy_list_dispatched_sessions_pg(
         let dispatch_created_at_iso = dispatch_created_at.map(|value| value.to_rfc3339());
         let dispatch_sent_at_iso = dispatch_sent_at.map(|value| value.to_rfc3339());
 
-        sessions.push(json!({
+        let mut session = json!({
             "id": id.to_string(),
             "session_key": session_key,
             "instance_id": instance_id,
@@ -397,7 +404,12 @@ async fn legacy_list_dispatched_sessions_pg(
                 "auto_queue_slot_index": auto_queue_slot_index,
                 "auto_queue_thread_group": auto_queue_thread_group,
             },
-        }));
+        });
+        let fields = session.as_object_mut().unwrap();
+        for key in REMOVED_DEPARTMENT_FIELDS {
+            fields.remove(key);
+        }
+        sessions.push(session);
     }
 
     Ok(sessions)
@@ -503,6 +515,18 @@ fn assert_same_bytes(actual: &[Value], expected: &[Value]) {
     );
 }
 
+fn assert_no_department_fields(sessions: &[Value]) {
+    for session in sessions {
+        for key in REMOVED_DEPARTMENT_FIELDS {
+            assert!(
+                session.get(key).is_none(),
+                "session {} contains removed field {key}",
+                session["id"]
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn listing_json_matches_frozen_oracle_and_leaves_rows_unchanged_pg() {
     let runtime_root = crate::config::TestRuntimeRootGuard::new();
@@ -558,6 +582,7 @@ async fn listing_json_matches_frozen_oracle_and_leaves_rows_unchanged_pg() {
         let actual = list_dispatched_sessions_pg(&pool, include_all)
             .await
             .unwrap();
+        assert_no_department_fields(&actual);
         assert_same_bytes(&actual, &expected);
         assert_eq!(actual.len(), if include_all { 8 } else { 3 });
         let recent = actual
@@ -582,6 +607,30 @@ async fn listing_json_matches_frozen_oracle_and_leaves_rows_unchanged_pg() {
     database.drop().await;
     drop(tmux);
     drop(runtime_root);
+}
+
+/// `dispatched_session_new`/`dispatched_session_update` WebSocket payloads
+/// no longer project the agent's department, but keep session and avatar fields.
+#[tokio::test]
+async fn session_event_payload_omits_departments_pg() {
+    let database = TestPostgresDb::create().await;
+    let pool = database.connect_and_migrate().await;
+    seed_joined_rows(&pool).await;
+    let key = "s410-remote:AgentDesk-claude-event";
+    seed_session(&pool, key, "turn_active", Some(RECENT), true).await;
+    let payload = crate::db::dispatched_sessions::load_session_event_payload_pg(&pool, key)
+        .await
+        .unwrap()
+        .expect("payload for seeded session");
+    assert_no_department_fields(std::slice::from_ref(&payload));
+    assert_eq!(payload["session_key"], key);
+    assert_eq!(payload["linked_agent_id"], "listing-agent");
+    assert_eq!(payload["status"], "turn_active");
+    assert_eq!(payload["active_dispatch_id"], "listing-dispatch");
+    assert_eq!(payload["sprite_number"], 17);
+    assert_eq!(payload["avatar_emoji"], "🦊");
+    pool.close().await;
+    database.drop().await;
 }
 
 #[tokio::test]
@@ -785,6 +834,7 @@ async fn listing_live_view_includes_idle_and_direct_input_pg() {
         let calls = tmux.take_calls();
         assert!(calls.is_empty(), "{path} called tmux: {calls:?}");
         let sessions = body.0["sessions"].as_array().unwrap();
+        assert_no_department_fields(sessions);
         for (status, _) in direct_sessions {
             let name = format!("AgentDesk-claude-listing-{status}");
             let key = format!("{host}:{name}");

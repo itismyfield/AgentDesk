@@ -105,6 +105,40 @@ async fn run_backstop_finalize(
     }
 }
 
+/// A proven-terminal turn whose native settlement stalled releases only its custody actor's lease.
+#[cfg(unix)]
+fn release_stalled(
+    shared: &Arc<SharedData>,
+    entry: &LedgerEntry,
+    turn_key: TurnKey,
+    provider: &ProviderKind,
+) {
+    let mut actors = entry
+        .native_inputs
+        .values()
+        .map(|input| input.actor.clone());
+    let Some(Some(actor)) = actors.next() else {
+        return;
+    };
+    if actors.any(|other| !other.is_some_and(|other| Arc::ptr_eq(&other, &actor)))
+        || !watcher_backstop_turn_is_terminal(shared, turn_key, provider, false)
+    {
+        return;
+    }
+    let (shared, provider) = (shared.clone(), provider.clone());
+    tokio::spawn(async move {
+        let release = operator_release::release_stalled_native;
+        let result = release(&shared, &provider, turn_key, &actor).await;
+        tracing::info!(
+            channel_id = turn_key.channel_id.get(),
+            user_msg_id = turn_key.user_msg_id,
+            result = ?result.map(|response| response["status"].clone()),
+            event = "native_stall_release",
+            "stalled native turn lease release"
+        );
+    });
+}
+
 /// Consume identity-guarded finalize misses without ever converting a stale
 /// terminal into channel-scoped release authority.
 ///
@@ -370,10 +404,18 @@ pub async fn reconcile(
                 entry.watcher_backstop_deadline = Some(now + Duration::from_secs(1));
                 TurnFinalizer::reoffer_native(ledger_key.channel_id.get());
             } else {
-                entry.watcher_backstop_deadline = None;
-                tracing::warn!(channel_id = ledger_key.channel_id.get(), user_msg_id = ledger_key.user_msg_id,
-                    generation = ledger_key.generation, attempts, reason = %TurnFinalizer::native_hold_reason(ledger_key),
-                    event = "native_settlement_stalled", "native settlement stalled");
+                let retries = attempts - REOFFERS;
+                if retries == 0 {
+                    tracing::warn!(channel_id = ledger_key.channel_id.get(), user_msg_id = ledger_key.user_msg_id,
+                        generation = ledger_key.generation, attempts, reason = %TurnFinalizer::native_hold_reason(ledger_key),
+                        event = "native_settlement_stalled", "native settlement stalled");
+                }
+                // A refused or contended release retries; the cap stays under the probe horizon.
+                let backoff = Duration::from_secs(1 << retries.min(3)).min(GATE_BACKSTOP);
+                entry.watcher_backstop_terminal_streak =
+                    entry.watcher_backstop_terminal_streak.saturating_add(1);
+                entry.watcher_backstop_deadline = Some(now + backoff);
+                release_stalled(shared, entry, turn_key, &provider);
             }
             continue;
         }

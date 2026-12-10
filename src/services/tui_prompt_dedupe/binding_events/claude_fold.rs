@@ -493,21 +493,38 @@ pub struct ThreadResume {
     pub(crate) sha256: String,
 }
 
-fn thread_resume_path(channel: u64) -> io::Result<PathBuf> {
+fn thread_resume_dir() -> io::Result<PathBuf> {
     crate::config::runtime_root()
-        .map(|root| {
-            root.join("runtime/claude_thread_resumes")
-                .join(format!("{channel}.json"))
-        })
+        .map(|root| root.join("runtime/claude_thread_resumes"))
         .ok_or_else(|| io::Error::other("runtime root unavailable"))
 }
 
+fn thread_resume_path(channel: u64) -> io::Result<PathBuf> {
+    Ok(thread_resume_dir()?.join(format!("{channel}.json")))
+}
+
 pub fn read_thread_resumes(channel: u64) -> io::Result<Vec<ThreadResume>> {
-    match std::fs::read(thread_resume_path(channel)?) {
+    read_thread_resume_file(&thread_resume_path(channel)?)
+}
+
+fn read_thread_resume_file(path: &Path) -> io::Result<Vec<ThreadResume>> {
+    match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(error),
     }
+}
+
+pub(super) fn thread_resume_transcript_paths() -> io::Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for file in super::channel_files(&thread_resume_dir()?, "json")? {
+        paths.extend(
+            read_thread_resume_file(&file)?
+                .into_iter()
+                .map(|resume| resume.source.path),
+        );
+    }
+    Ok(paths)
 }
 
 #[cfg(unix)]

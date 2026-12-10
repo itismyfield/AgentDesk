@@ -11,6 +11,7 @@ from pathlib import Path
 import queue
 import resource
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -318,6 +319,22 @@ sys.exit({exit_code})
         self.assertNotIn("TMUX_PANE", capture["environment"])
         with lease.acquire(self.root, self.fixture.instance_id):
             pass
+
+    def test_umask_0002_build_runs_from_an_owned_0755_copy_with_a_payload_accepted_image(self):
+        digest = self.binary_fixture()
+        self.binary.chmod(0o775)
+        launched = []
+        def spawn(argv, **kwargs):
+            image = Path(argv[0])
+            with image.open('rb') as source:
+                launched.append((image, stat.S_IMODE(image.stat().st_mode),
+                                 lifecycle.identity.run_payload(self.manifest, source, digest, [])))
+            return subprocess.Popen(argv, **kwargs)
+        self.assertEqual(self.supervise(digest, spawn=spawn)["status"], "STOPPED")
+        [(image, mode, payload)] = launched
+        self.assertEqual((image, mode), (self.root / "runtime/agentdesk", 0o755))
+        self.assertEqual(payload["binary"]["sha256"], digest)
+        self.assertEqual(stat.S_IMODE(self.binary.stat().st_mode), 0o775)
 
     def test_bounds_and_source_mismatch_refuse_before_spawn_or_lease(self):
         digest = self.binary_fixture()

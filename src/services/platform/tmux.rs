@@ -85,7 +85,6 @@ mod availability;
 mod instance_scope;
 mod session_list;
 pub use instance_scope::{input_command, validate_target};
-pub mod health_probe;
 pub(crate) mod session_identity;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod session_identity_tests;
@@ -478,25 +477,6 @@ pub fn kill_session_output_timeout(
     kill_session_output_internal_with_timeout(session_name, reason, timeout)
 }
 
-/// Kill a tmux session, returning an error on failure (for anyhow contexts).
-#[allow(dead_code)]
-pub fn kill_session_checked(session_name: &str, reason: &str) -> Result<(), String> {
-    let output = kill_session_output_internal(session_name, reason)
-        .map_err(|e| format!("tmux kill-session spawn failed: {e}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        if stderr.is_empty() {
-            Err(format!("tmux kill-session failed for {session_name}"))
-        } else {
-            Err(format!(
-                "tmux kill-session failed for {session_name}: {stderr}"
-            ))
-        }
-    }
-}
-
 /// Send keys to a tmux session.
 ///
 /// `keys` are passed as separate arguments — typically `["some-text", "Enter"]`.
@@ -567,18 +547,6 @@ fn paste_buffer_args<'a>(buffer_name: &'a str, target: &'a str, delete: bool) ->
     // `-p` requests bracketed paste and `-r` keeps LF as LF instead of tmux's
     // default LF -> CR replacement, which can look like Enter in TUIs.
     let mut args = vec!["paste-buffer", "-p", "-r"];
-    if delete {
-        args.push("-d");
-    }
-    args.extend(["-b", buffer_name, "-t", target]);
-    args
-}
-
-// #3034: raw (non-bracketed) paste arg builder; exercised only by the tmux
-// arg-builder unit tests below now that the raw-paste entrypoint is unused.
-#[allow(dead_code)]
-fn paste_buffer_raw_args<'a>(buffer_name: &'a str, target: &'a str, delete: bool) -> Vec<&'a str> {
-    let mut args = vec!["paste-buffer", "-r"];
     if delete {
         args.push("-d");
     }
@@ -725,16 +693,6 @@ pub struct EnumeratedSession {
     pub pane_pid: u32,
 }
 
-/// A tmux session and the PID of the tmux server that owns it.
-#[cfg(any(target_os = "macos", test))]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionServer {
-    pub session_name: String,
-    /// `#{pid}` is the tmux server PID. It is shared by every session on the
-    /// same socket and may be 0 if tmux cannot resolve it.
-    pub server_pid: u32,
-}
-
 /// List every tmux session along with its active pane's `pane_current_command`.
 /// Used by `SessionDiscovery` (Epic #2285 / E2) to feed the `SessionMatcher`
 /// with both the session name *and* the live provider fingerprint in a single
@@ -780,49 +738,6 @@ pub fn list_sessions_with_pane_command() -> Result<Vec<EnumeratedSession>, Strin
         });
     }
     Ok(sessions)
-}
-
-/// List every tmux session along with its owning tmux server PID.
-#[cfg(target_os = "macos")]
-pub fn list_sessions_with_server_pid() -> Result<Vec<SessionServer>, String> {
-    let mut command = tmux_command().map_err(|e| format!("tmux list-sessions failed: {e}"))?;
-    command.env_remove("TMUX");
-    let out = command
-        .args(["list-sessions", "-F", "#{session_name}|#{pid}"])
-        .output()
-        .map_err(|e| format!("tmux list-sessions failed: {e}"))?;
-    if !out.status.success() {
-        return Err("tmux list-sessions returned non-zero".to_string());
-    }
-    Ok(parse_sessions_with_server_pid(&String::from_utf8_lossy(
-        &out.stdout,
-    )))
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn parse_sessions_with_server_pid(text: &str) -> Vec<SessionServer> {
-    let mut sessions = Vec::new();
-    for line in text.lines() {
-        if line.is_empty() {
-            continue;
-        }
-        let mut parts = line.splitn(2, '|');
-        let session_name = parts.next().unwrap_or("").trim().to_string();
-        if session_name.is_empty() || validate_target(&session_name).is_err() {
-            continue;
-        }
-        let server_pid = parts
-            .next()
-            .unwrap_or("")
-            .trim()
-            .parse::<u32>()
-            .unwrap_or(0);
-        sessions.push(SessionServer {
-            session_name,
-            server_pid,
-        });
-    }
-    sessions
 }
 
 /// Read the command line of a live process by PID, used as a fallback
@@ -1121,25 +1036,6 @@ mod paste_tests {
             ]
         );
     }
-
-    #[test]
-    fn paste_buffer_raw_args_do_not_request_bracketed_paste() {
-        let args = paste_buffer_raw_args("agentdesk-buffer", "=AgentDesk-codex-adk-cdx:", true);
-
-        assert_eq!(
-            args,
-            vec![
-                "paste-buffer",
-                "-r",
-                "-d",
-                "-b",
-                "agentdesk-buffer",
-                "-t",
-                "=AgentDesk-codex-adk-cdx:"
-            ]
-        );
-        assert!(!args.contains(&"-p"));
-    }
 }
 
 #[cfg(test)]
@@ -1277,31 +1173,6 @@ mod live_pane_tests {
                 "skipping dead marker hook assertion: tmux hook did not create marker at {marker_path}"
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod session_server_tests {
-    use super::*;
-
-    #[test]
-    fn parse_sessions_with_server_pid_skips_empty_names_and_defaults_bad_pids() {
-        let sessions =
-            parse_sessions_with_server_pid("AgentDesk-a|123\n|456\noperator|not-a-pid\n");
-
-        assert_eq!(
-            sessions,
-            vec![
-                SessionServer {
-                    session_name: "AgentDesk-a".to_string(),
-                    server_pid: 123,
-                },
-                SessionServer {
-                    session_name: "operator".to_string(),
-                    server_pid: 0,
-                },
-            ]
-        );
     }
 }
 

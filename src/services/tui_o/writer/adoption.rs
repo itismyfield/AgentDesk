@@ -499,6 +499,8 @@ pub enum At {
     Cursor,
     /// At the source's end, with Legacy's cursor bound on it at or before that end.
     End,
+    /// As `End` for a session that ended with no inflight turn, whose last turn may never close.
+    Cleared,
 }
 
 /// Pins every source the channel's `events` bind; the current one starts at Legacy's cursor, after
@@ -579,7 +581,7 @@ fn pin_at_mode(
     let start = match (at, cursor) {
         (At::Cursor, Some(offset)) => offset,
         (At::Cursor, None) => len_of(&current.path).map_err(Refused::retry)?,
-        (At::End, cursor) => {
+        (At::End | At::Cleared, cursor) => {
             let end = len_of(&current.path).map_err(Refused::retry)?;
             if cursor.is_some_and(|offset| offset > end) {
                 return Err(waiting(format!("Legacy's cursor is past {end}")));
@@ -587,40 +589,47 @@ fn pin_at_mode(
             end
         }
     };
-    let frontier = legacy.frontier(channel, &tmux, start);
-    if late && frontier != Some(start) {
-        return Err(Refused::retry(format!(
-            "Legacy frontier {frontier:?} does not cover EOF {start}"
-        )));
-    }
-    let not_authority = || Refused::new(Hold::Final, "the delivery record is not authoritative");
-    let frontier = frontier.ok_or_else(not_authority)?;
-    let mut turns = Turns::new(frontier);
-    let head = match read(current, start, Some(&mut turns)) {
-        Ok(head) => head,
-        Err(Unread::Short(detail)) => return Err(waiting(detail)),
-        Err(Unread::Other(detail)) => return Err(Refused::retry(detail)),
+    let unread = |error| match error {
+        Unread::Short(detail) => waiting(detail),
+        Unread::Other(detail) => Refused::retry(detail),
     };
-    let open = || {
-        let detail = format!("a turn after {} is still open", turns.closed_at);
-        Refused::new(Hold::OpenTurn(head.version()), detail)
-    };
-    if !turns.frontier_on_line || frontier > start {
-        let (read, tmux) = (head.version(), tmux.clone());
-        let detail = format!("frontier {frontier} ends no record within ..={start}");
-        let hold = Hold::Delivery {
-            read,
-            tmux,
-            frontier,
+    // An ended session's delivery record may name an earlier transcript of it: it starts at its end.
+    let (head, undelivered, frontier) = if at == At::Cleared {
+        (read(current, start, None).map_err(unread)?, None, start)
+    } else {
+        let frontier = legacy.frontier(channel, &tmux, start);
+        if late && frontier != Some(start) {
+            return Err(Refused::retry(format!(
+                "Legacy frontier {frontier:?} does not cover EOF {start}"
+            )));
+        }
+        let not_authority =
+            || Refused::new(Hold::Final, "the delivery record is not authoritative");
+        let frontier = frontier.ok_or_else(not_authority)?;
+        let mut turns = Turns::new(frontier);
+        let head = read(current, start, Some(&mut turns)).map_err(unread)?;
+        let open = || {
+            let detail = format!("a turn after {} is still open", turns.closed_at);
+            Refused::new(Hold::OpenTurn(head.version()), detail)
         };
-        return Err(Refused::new(hold, detail));
-    }
-    if turns.open {
-        return Err(open());
-    }
-    if late && turns.undelivered.is_some() {
-        return Err(Refused::retry("Legacy still owes records before O's start"));
-    }
+        if !turns.frontier_on_line || frontier > start {
+            let (read, tmux) = (head.version(), tmux.clone());
+            let detail = format!("frontier {frontier} ends no record within ..={start}");
+            let hold = Hold::Delivery {
+                read,
+                tmux,
+                frontier,
+            };
+            return Err(Refused::new(hold, detail));
+        }
+        if turns.open {
+            return Err(open());
+        }
+        if late && turns.undelivered.is_some() {
+            return Err(Refused::retry("Legacy still owes records before O's start"));
+        }
+        (head, turns.undelivered, frontier)
+    };
     let mut pinned = vec![head];
     // Only the newest past sources within budget that still exist are pinned; a later bind of any
     // other has no cursor, so O's rotation holds it as a pending boundary instead of posting it.
@@ -656,7 +665,7 @@ fn pin_at_mode(
         cursor,
         pinned,
         named: named.into_iter().cloned().collect(),
-        undelivered: turns.undelivered,
+        undelivered,
         frontier,
         late: origin,
     })

@@ -61,8 +61,8 @@ _ENTRY_RE = re.compile(r'^"([^"]+)"\s*=\s*(\d+)$')
 def load_residue_baseline(path: Path | None = None) -> dict[str, int]:
     """Load the ``[parent_test_residue]`` path -> frozen test-LoC ceiling table.
 
-    Uses the same tiny TOML subset as ``namespace_size_caps`` and
-    ``giant_file_ratchet``: a single table of quoted repo-relative paths mapped
+    Uses the same tiny TOML subset as ``namespace_size_caps``:
+    a single table of quoted repo-relative paths mapped
     to positive integer ceilings. Other sections in the shared config file
     (e.g. ``[namespace_size_caps]``) are ignored.
     """

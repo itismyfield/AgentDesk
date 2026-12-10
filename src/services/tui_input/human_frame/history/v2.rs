@@ -1,12 +1,16 @@
 //! Queue-owned frame registrations; passive evidence never consumes a live slot.
 use super::*;
+use crate::services::process_boot::{Gauge, cache};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
 #[cfg(unix)]
 pub mod carried;
+#[cfg(unix)]
+mod channel_views;
 mod collision;
 pub(super) mod keyless;
+mod lock_observation;
 mod migration;
 pub mod native;
 #[cfg(unix)]
@@ -17,6 +21,15 @@ pub mod native_support;
 #[cfg(all(test, unix))]
 pub(crate) mod native_tests;
 mod read_stamp;
+mod retention;
+
+/// A 64-bit content digest; equal digests stand for equal bytes.
+fn digest(bytes: &[u8]) -> u64 {
+    let hash = blake3::hash(bytes);
+    let mut head = [0; 8];
+    head.copy_from_slice(&hash.as_bytes()[..8]);
+    u64::from_le_bytes(head)
+}
 
 pub use crate::domain::human_input::native_source::Source;
 
@@ -89,10 +102,25 @@ struct Passive {
     registration: Option<Registration>,
     entry: Option<Entry>,
     state: String,
+    /// When a prune pass first saw the entry retired, in seconds since the epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retired_at: Option<u64>,
+    /// The entry's JSON and its digest, dropped whenever the entry changes.
     #[serde(skip)]
-    encoded: Option<String>,
+    encoded: Option<(String, u64)>,
 }
 impl Passive {
+    /// The entry's JSON and digest, encoding it only after a change.
+    fn encoding(&mut self) -> Result<&(String, u64), String> {
+        if self.encoded.is_none() {
+            let raw = serde_json::to_string(&*self).map_err(|e| e.to_string())?;
+            let digest = digest(raw.as_bytes());
+            self.encoded = Some((raw, digest));
+        }
+        self.encoded
+            .as_ref()
+            .ok_or_else(|| "missing passive encoding".into())
+    }
     /// Settled or abandoned queue evidence keeps every key and matched field; only display text no
     /// reader of it reads is emptied. Migrated V1 and retained entries keep everything.
     fn compact(&mut self) {
@@ -118,9 +146,10 @@ impl Passive {
             ]);
         }
         if texts.iter().any(|text| !text.is_empty()) {
-            texts.into_iter().for_each(String::clear);
             self.encoded = None;
         }
+        // Drop the allocation too: `clear` would keep every compacted frame's bytes resident.
+        texts.into_iter().for_each(|text| *text = String::new());
     }
 }
 #[derive(Default, Serialize, Deserialize)]
@@ -140,18 +169,11 @@ impl Snapshot {
             serde_json::to_string(&self.planned).map_err(|e| e.to_string())?
         );
         for (index, passive) in self.passive.iter_mut().enumerate() {
-            if passive.encoded.is_none() {
-                passive.encoded = Some(serde_json::to_string(&passive).map_err(|e| e.to_string())?);
-            }
+            let (encoded, _) = passive.encoding()?;
             if index > 0 {
                 raw.push(',');
             }
-            raw.push_str(
-                passive
-                    .encoded
-                    .as_deref()
-                    .ok_or("missing passive encoding")?,
-            );
+            raw.push_str(encoded);
         }
         raw.push_str("]}");
         Ok(raw)
@@ -206,17 +228,27 @@ pub struct Registry {
     cached: Arc<Mutex<read_stamp::Cache>>,
     /// (old, candidate) of a publication whose durability is unconfirmed.
     pending: Arc<Mutex<PendingPublication>>,
+    locks: Arc<lock_observation::Locks>,
     encode_fault: Arc<std::sync::atomic::AtomicBool>,
+    /// The file stamp whose directory entry this process last confirmed durable.
+    #[cfg(unix)]
+    confirmed: Arc<Mutex<Option<crate::services::tui_o::shadow::capture::Fingerprint>>>,
+    /// When a blocking transaction last pruned retired evidence.
+    pruned: Arc<Mutex<Option<std::time::Instant>>>,
     /// Active slot limit for this handle; only tests lower it below `CAPACITY`.
     capacity: usize,
 }
 impl Registry {
     pub fn at(path: PathBuf) -> Self {
         Self {
+            locks: Arc::new(lock_observation::Locks::new(&path)),
             path,
             cached: Arc::default(),
             pending: Arc::new(Mutex::new(None)),
             encode_fault: Arc::default(),
+            #[cfg(unix)]
+            confirmed: Arc::default(),
+            pruned: Arc::default(),
             capacity: CAPACITY,
         }
     }
@@ -231,18 +263,27 @@ impl Registry {
     fn shared(path: PathBuf) -> Self {
         static SHARED: std::sync::LazyLock<Mutex<std::collections::HashMap<PathBuf, Registry>>> =
             std::sync::LazyLock::new(Default::default);
+        static GAUGE: Gauge<{ cache::REGISTRY }> = Gauge::new();
         let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-        shared
+        let registry = shared
             .entry(path.clone())
             .or_insert_with(|| Self::at(path))
-            .clone()
+            .clone();
+        let paths: usize = shared.keys().map(|path| path.as_os_str().len()).sum();
+        GAUGE.set(
+            shared.len(),
+            shared.len() * size_of::<(PathBuf, Registry)>() + paths,
+        );
+        registry
     }
+    #[track_caller]
     fn transaction<T>(
         &self,
         apply: impl FnOnce(&mut Snapshot) -> Result<T, String>,
     ) -> Result<T, String> {
         self.transaction_checked(|_| Ok(()), apply)
     }
+    #[track_caller]
     fn transaction_checked<T>(
         &self,
         check: impl FnOnce(&Snapshot) -> Result<(), String>,
@@ -255,6 +296,7 @@ impl Registry {
     }
     /// One transaction under the `cached` mutex and the `.lock` flock. A `keyless` writer gets a V1
     /// file as [`Ledger::V1`] instead of migrating, and V1's success without a directory fsync.
+    #[track_caller]
     fn locked<T>(
         &self,
         keyless: bool,
@@ -264,7 +306,10 @@ impl Registry {
         use crate::services::discord::runtime_store::{
             AtomicWriteContext, durable_publish::FlushStatus, durable_publish::*,
         };
-        let mut cached = self.cached.lock().unwrap_or_else(|e| e.into_inner());
+        let mut observation = self.locks.observe(None);
+        let mut cached = observation
+            .cache
+            .hold(self.cached.lock().unwrap_or_else(|e| e.into_inner()));
         std::fs::create_dir_all(self.path.parent().ok_or("history parent missing")?)
             .map_err(|e| e.to_string())?;
         let lock = std::fs::OpenOptions::new()
@@ -275,8 +320,11 @@ impl Registry {
             .open(self.path.with_extension("lock"))
             .map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
+        let _lock = observation.history.hold(lock);
         let context = || AtomicWriteContext::new("injected_frames_v2");
-        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = observation
+            .publication
+            .hold(self.pending.lock().unwrap_or_else(|e| e.into_inner()));
         let present =
             self.refresh_transaction_cache(&mut cached, &mut pending, CANDIDATE_UNCONFIRMED)?;
         if keyless && present && cached.legacy() {
@@ -286,6 +334,7 @@ impl Registry {
         check(cached.state().ok_or("history cache unavailable")?)?;
         let state = cached.state_mut().ok_or("history cache unavailable")?;
         let encoded = apply(Ledger::V2(state)).and_then(|result| {
+            self.prune_due(state);
             if self.encode_fault.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("history encoding failed".to_string());
             }
@@ -299,13 +348,16 @@ impl Registry {
             }
         };
         if cached.raw() == Some(candidate.as_str()) {
+            cached.measure();
             return Ok(result);
         }
         let published = critical_publish_status(&self.path, &candidate, context());
-        super::stamped::published();
+        super::stamped::published(&self.path);
         match published {
             Ok(FlushStatus::Flushed) => {
                 cached.published(candidate)?;
+                #[cfg(unix)]
+                self.note_confirmed();
                 Ok(result)
             }
             // The V1 writer it replaces confirms a rename alone on Windows (no directory fsync).
@@ -492,6 +544,7 @@ impl Registry {
                         entry: Some(bound.entry),
                         state: status.into(),
                         encoded: None,
+                        retired_at: None,
                     };
                     passive.compact();
                     state.passive.push(passive);
@@ -508,6 +561,7 @@ impl Registry {
                         entry: None,
                         state: status.into(),
                         encoded: None,
+                        retired_at: None,
                     };
                     passive.compact();
                     state.passive.push(passive);
@@ -535,15 +589,20 @@ impl Registry {
             Ok(())
         })
     }
+    #[track_caller]
     fn inspect<T>(&self, apply: impl FnOnce(&Snapshot) -> Result<T, String>) -> Result<T, String> {
         self.inspect_cache(|cache| apply(cache.state().ok_or("history cache missing")?))
     }
     /// `apply` over the cache once it holds the file's current history, under the history lock.
+    #[track_caller]
     fn inspect_cache<T>(
         &self,
         apply: impl FnOnce(&mut read_stamp::Cache) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut cache = self.cached.lock().unwrap_or_else(|e| e.into_inner());
+        let mut observation = self.locks.observe(None);
+        let mut cache = observation
+            .cache
+            .hold(self.cached.lock().unwrap_or_else(|e| e.into_inner()));
         let lock = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -552,6 +611,7 @@ impl Registry {
             .open(self.path.with_extension("lock"))
             .map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
+        let _lock = observation.history.hold(lock);
         cache.refresh(&self.path, std::time::SystemTime::now(), read_stamp::fstat)?;
         apply(&mut cache)
     }

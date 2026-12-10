@@ -41,25 +41,22 @@ fn held_error(session: &str, readiness: PromptReadinessKind, reason: &'static st
 /// person's draft also protects the pane until a later capture sees it gone.
 pub(crate) fn composer_refusal(session_name: &str, capture: Option<&str>) -> Option<&'static str> {
     match capture.map(|capture| composer_owner_in_session(session_name, capture)) {
-        Some(ComposerOwner::Empty) => None,
+        Some(ComposerOwner::Empty | ComposerOwner::Unread) | None => None,
         Some(ComposerOwner::Person) => {
             guard_draft(session_name, DraftGuard::DraftRestored);
             Some("draft_recovery_hold")
         }
         Some(ComposerOwner::AgentDesk) => Some("agentdesk_prompt_in_composer"),
-        Some(ComposerOwner::Unread) | None => Some("composer_unread"),
     }
 }
 
 /// The requeued refusal for the composer `capture` shows, logged.
-fn held(session_name: &str, readiness: PromptReadinessKind, capture: Option<&str>) -> String {
-    let reason = composer_refusal(session_name, capture).unwrap_or("composer_unread");
+fn held(session_name: &str, readiness: PromptReadinessKind, reason: &'static str) -> String {
     tracing::info!(
         tmux_session_name = session_name,
         readiness = readiness.label(),
         reason,
-        capture_available = capture.is_some(),
-        "claude_tui follow-up held: the composer is not empty or could not be read"
+        "claude_tui follow-up held: the composer contains a draft"
     );
     held_error(session_name, readiness, reason)
 }
@@ -75,30 +72,37 @@ pub(crate) fn stranded_draft_is_ours(
         .as_deref()
         .map(|capture| super::super::busy_inject::composer_owner_in_session(session_name, capture))
     {
-        Some(ComposerOwner::Empty) => Ok(false),
+        Some(ComposerOwner::Empty | ComposerOwner::Unread) | None => Ok(false),
         Some(ComposerOwner::AgentDesk) => Ok(true),
-        _ => Err(held(session_name, readiness, capture.as_deref())),
+        Some(ComposerOwner::Person) => {
+            guard_draft(session_name, DraftGuard::DraftRestored);
+            Err(held(session_name, readiness, "draft_recovery_hold"))
+        }
     }
 }
 
-/// Clears a stranded draft only while the composer still shows the prompt AgentDesk typed.
+/// Clears a stranded draft only while the composer still shows the prompt AgentDesk typed. A
+/// person's text holds the input; an unread or empty composer is left untouched without a hold.
 pub(super) fn clear_prompt_draft(session_name: &str) {
     let capture = host_input::observe_draft(session_name);
     let snapshot = prompt_readiness_snapshot_from_capture(
         capture.as_deref(),
         host_input::legacy_pane_alive(session_name),
     );
-    if capture
+    match capture
         .as_deref()
         .map(|capture| composer_owner_in_session(session_name, capture))
-        != Some(ComposerOwner::AgentDesk)
     {
-        super::guarded_outcome::preparation_held(&PreparationHold::before(
-            session_name,
-            "cleanup_not_owned",
-            "claude tui cleanup held: composer ownership changed".into(),
-        ));
-        return;
+        Some(ComposerOwner::AgentDesk) => {}
+        Some(ComposerOwner::Person) => {
+            super::guarded_outcome::preparation_held(&PreparationHold::before(
+                session_name,
+                "cleanup_not_owned",
+                "claude tui cleanup held: composer ownership changed".into(),
+            ));
+            return;
+        }
+        Some(ComposerOwner::Empty | ComposerOwner::Unread) | None => return,
     }
     let actions = prompt_draft_cleanup_actions(&snapshot);
     if let Err(error) = run_actions(session_name, &actions, PROMPT_DRAFT_CLEANUP_CANCEL_TOKEN) {

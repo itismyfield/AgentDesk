@@ -2,8 +2,8 @@
 //! Configuration and orchestration administration is composed separately.
 use super::super::{
     ApiRouter, AppState, agents, agents_crud, agents_input_result, agents_turn_deliver, cluster,
-    decisions, dispatched_sessions, dispatches, dm_reply, health_api, hooks, monitoring,
-    prompt_audit, protected_api_domain, provider_cli_api, queue_api, queued_inputs_api,
+    decision_api, decisions, dispatched_sessions, dispatches, dm_reply, health_api, hooks,
+    monitoring, prompt_audit, protected_api_domain, provider_cli_api, queue_api, queued_inputs_api,
     termination_events, transcript_rotation, turn_lease,
 };
 use axum::{
@@ -155,6 +155,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 get(agents_input_result::input_result),
             )
             .route("/agents/{id}/timeline", get(agents::agent_timeline))
+            .route("/decision", post(decision_api::decide))
             .route("/decisions", post(decisions::ask))
             .route("/decisions/{id}", get(decisions::show))
             .route("/agents/{id}/prompt-audit", get(prompt_audit::prompt))

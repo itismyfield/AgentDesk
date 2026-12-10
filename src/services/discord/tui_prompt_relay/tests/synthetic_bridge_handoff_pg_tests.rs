@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(unix)]
+use crate::services::discord::inflight;
 
 pub(super) struct HandoffReader {
     thread: Option<std::thread::JoinHandle<()>>,
@@ -274,7 +276,7 @@ fn synthetic_bridge_handoff_fixture(
             }
             let mut claim = Some(async {
                 if failed_save {
-                    use crate::services::discord::{inflight, tui_direct_pending_start as pending};
+                    use crate::services::discord::tui_direct_pending_start as pending;
                     let inflight_path = inflight::inflight_state_path(
                         &inflight::inflight_runtime_root().unwrap(), &provider, channel.get());
                     // An existing directory makes the actual guarded atomic save fail.
@@ -561,27 +563,28 @@ fn synthetic_bridge_handoff_fixture(
             delivered
             };
             let observe = async {
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while !gateway
-                    .bodies
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|sent| sent.contains("첫 프레임"))
-                {
+            let buffered = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Some(row) = inflight::load_inflight_state_read_only(&provider, channel.get())
+                        .filter(|row| row.full_response == body)
+                    {
+                        break row;
+                    }
                     tokio::time::sleep(Duration::from_millis(25)).await;
                 }
             })
             .await
-            .expect("gateway must receive first frame before Done");
+            .expect("TUI bridge must persist the opening frame before Done");
             let active = crate::services::discord::mailbox_snapshot(&shared, channel).await;
             assert!(Arc::ptr_eq(
                 active.cancel_token.as_ref().unwrap(),
                 &original_actor
             ));
+            assert_eq!(buffered.turn_start_offset, Some(original_start));
+            assert!(!buffered.terminal_delivery_committed);
             assert!(
-                crate::services::discord::inflight::load_inflight_state_read_only(&provider, channel.get())
-                    .is_some()
+                gateway.bodies.lock().unwrap().iter().all(|sent| !sent.contains("첫 프레임")),
+                "the TUI bridge buffers the opening frame until terminal"
             );
             if native_codex {
                 let incomplete_end = std::fs::metadata(&output).unwrap().len();
@@ -589,7 +592,7 @@ fn synthetic_bridge_handoff_fixture(
                     &shared, &provider, channel.get(), tmux,
                     Some((original_start, incomplete_end)),
                     Some(crate::services::discord::turn_bridge::tmux_generation_file_mtime_ns(tmux)),
-                ), "streaming an incomplete native response is not a delivery receipt");
+                ), "the buffered native response has no delivery receipt yet");
             }
             if prefix_read_error {
                 use std::io::Write;
@@ -615,10 +618,12 @@ fn synthetic_bridge_handoff_fixture(
                     .write_all(format!("{boundary}\n{summary}\n{continuation}\n").as_bytes()).unwrap();
                 let edit_bound = crate::services::discord::status_update_interval() + Duration::from_secs(2);
                 tokio::time::timeout(edit_bound, async {
-                    while !gateway.bodies.lock().unwrap().iter().any(|sent| sent.contains("NATIVE_COMPACT_CONTINUATION")) {
+                    while !inflight::load_inflight_state_read_only(&provider, channel.get())
+                        .is_some_and(|row| row.full_response.contains("NATIVE_COMPACT_CONTINUATION"))
+                    {
                         tokio::time::sleep(Duration::from_millis(25)).await;
                     }
-                }).await.expect("continuation is delivered before the adapter terminal");
+                }).await.expect("continuation is buffered before the adapter terminal");
                 assert!(Arc::ptr_eq(
                     &crate::services::discord::mailbox_snapshot(&shared, channel).await.cancel_token.unwrap(),
                     &original_actor,
@@ -702,6 +707,14 @@ fn synthetic_bridge_handoff_fixture(
                 assert!(bodies.iter().all(|sent| !sent.contains("DEFERRED_READER_FAILURE")), "reader error is never published: {sites:?} {bodies:?}");
             } else {
                 delivered.expect("actual idle adapter terminal publication completes");
+                if !native_compaction {
+                    let bodies = gateway.bodies.lock().unwrap();
+                    assert_eq!(
+                        bodies.iter().filter(|sent| sent.contains(body.trim_end())).count(),
+                        1,
+                        "one terminal publication carries the buffered body: {bodies:?}"
+                    );
+                }
             }
             if native_compaction {
                 let bodies = gateway.bodies.lock().unwrap();

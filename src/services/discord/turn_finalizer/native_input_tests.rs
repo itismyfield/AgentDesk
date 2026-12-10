@@ -2674,6 +2674,7 @@ impl SupplyCapture {
         let era = store
             .begin_fixture_era(&[channel], chrono::Utc::now(), |channel| {
                 Ok(Initialized {
+                    initial_binding_seq: None,
                     channel,
                     sources: vec![InitSource {
                         source_id: source.clone(),

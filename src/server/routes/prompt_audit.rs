@@ -15,6 +15,7 @@ use crate::services::{
     discord::prompt_builder::audit, memory::backend_state, provider::ProviderKind,
 };
 
+use super::respond::pool_unavailable_error;
 use super::{AppState, agents_turn_target::resolve_agent_turn_target};
 
 mod anchors;
@@ -86,13 +87,7 @@ async fn binding(
 }
 
 fn pool(state: &AppState) -> AppResult<&sqlx::PgPool> {
-    state.pg_pool_ref().ok_or_else(|| {
-        AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Config,
-            "postgres pool unavailable",
-        )
-    })
+    state.pg_pool_ref().ok_or_else(pool_unavailable_error)
 }
 
 fn database_error() -> AppError {

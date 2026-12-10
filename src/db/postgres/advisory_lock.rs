@@ -50,7 +50,7 @@ impl Drop for PooledAdvisoryLock {
 }
 
 /// The PostgreSQL session that took the lock, read in the same statement that took it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LeaseSession {
     pub pid: i32,
     pub client_addr: Option<String>,
@@ -213,11 +213,17 @@ impl AdvisoryLockLease {
     }
 
     pub async fn keepalive(&mut self) -> Result<(), String> {
+        self.ping()
+            .await
+            .map_err(|error| format!("{} advisory lock keepalive: {error}", self.label))
+    }
+
+    /// Sends the keepalive on the lease session and preserves PostgreSQL's error code.
+    pub async fn ping(&mut self) -> Result<(), sqlx::Error> {
         sqlx::query("SELECT 1")
             .execute(&mut self.conn)
             .await
             .map(|_| ())
-            .map_err(|error| format!("{} advisory lock keepalive: {error}", self.label))
     }
 
     pub async fn unlock(mut self) -> Result<(), String> {

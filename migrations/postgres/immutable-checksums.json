@@ -1070,6 +1070,21 @@
       "path": "migrations/postgres/0222_audit_logs_detail.sql",
       "sha256": "7e5371cdfa442dae49c799220ec6bf6cd7bd67a93eaaeec4ed3a535b479c4fee",
       "version": 222
+    },
+    {
+      "path": "migrations/postgres/0223_intake_outbox_execution_authority_index.sql",
+      "sha256": "6397ac9cb8cb6b710b24bdc60bea4d519934b0d7285d9d5860d89f2e934c569e",
+      "version": 223
+    },
+    {
+      "path": "migrations/postgres/0224_sessions_legacy_identity_index.sql",
+      "sha256": "5ab135f15de905a9061c4cabaf9ffce7ba8ce55334d2777672f6cf17d54ec661",
+      "version": 224
+    },
+    {
+      "path": "migrations/postgres/0225_core_status_checks_validate.sql",
+      "sha256": "9077773f28c0972bd81bc9e8927c99b6b953ab3d33db1afb1cd28a3441c9e791",
+      "version": 225
     }
   ],
   "version": 1

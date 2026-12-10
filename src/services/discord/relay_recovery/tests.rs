@@ -3004,6 +3004,11 @@ fn frozen_busy_jsonl_never_becomes_idle_merely_from_elapsed_time() {
     );
 }
 
+#[tokio::test]
+async fn rowless_claude_idle_repair() {
+    orphan_token_finish::check_rowless_claude_idle_repair().await;
+}
+
 #[test]
 fn frozen_busy_jsonl_keeps_deny_when_pane_still_busy() {
     let _guard = auto_heal_test_lock().blocking_lock();

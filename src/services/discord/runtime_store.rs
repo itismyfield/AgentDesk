@@ -9,6 +9,7 @@ use crate::services::channel_roles::{
     channels_owned_by_other_providers, list_registered_channel_bindings,
 };
 
+pub mod channel_store_path;
 pub mod checkpoint_lock;
 pub mod completed_turn_ledger_model;
 mod durable_ancestors;

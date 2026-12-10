@@ -707,6 +707,10 @@ pub async fn tmux_output_watcher_with_restore(
                 host: &host,
             };
             let terminal_preflight_locals = TerminalPreflightLocals {
+                source_authority: authority_for_decoded_text(
+                    source_authority,
+                    mixed_read_provenance,
+                ),
                 current_offset,
                 single_message_panel_footer_mode,
                 all_data: &all_data,
@@ -1347,6 +1351,7 @@ pub async fn tmux_output_watcher_with_restore(
                     finish_mailbox_on_completion,
                     restored_injected_prompt_message_id,
                     &watcher_streaming_rollover_frozen_msg_ids,
+                    inflight_before_relay.as_ref(),
                 );
                 // #3041 P1-1 / #4169: a non-committing terminal delivery path
                 // (partial send failure or WaitInFlight defer) must retry the SAME range

@@ -30,7 +30,6 @@
 시간 근거는 `scripts/deploy-release.sh:4007–4022`, 위 E-50/51 YAML의 대기 단계, `scripts/e2e/run_tui_relay.py:357–362`, `scripts/e2e/run_tui_relay.py:5464–5471`, `docs/e2e-continuous/release-host.md:24–53`이다.
 
 
-<!-- doc-path-refs: proposed scripts/e2e/agy_cell/driver.py -->
 
 ## 격리 경계 (리뷰 P1-1)
 
@@ -192,7 +191,7 @@ HEAD=$(git -C "$WT" rev-parse HEAD); SHA=$(shasum -a 256 "$WT/target/debug/agent
 
 `resources.json`은 `docs/dev-instance.md:123–126`의 형식 그대로다. 그 뒤 단계는 다음 순서다.
 
-1. legacy: S2 착지 뒤 `python3 -E -s -m scripts.e2e.agy_cell run --scenario E-65 --instance "$UUID"`로 첫 실기를 돌려 시간을 잰다. 통과하면 `~/.adk/e2e-continuous-agy/config.json`(0600, `enabled=true`, 채널·봇 ID·경로만)과 launchd 작업 `com.agentdesk.e2e-continuous-agy`를 올린다. 올리기는 S3가 넣는 `after_deploy.sh`의 agy 분기가 다음 배포에서 하고, 그 전에 켜려면 같은 렌더링을 손으로 한다. 끄기는 config의 `enabled=false` 한 곳이다.
+1. legacy: S2 착지 뒤 `python3 -E -s -m scripts.e2e.agy_cell run --scenario E-65 --config ~/.adk/e2e-continuous-agy/config.json --instance "$UUID"`(수동 실행도 config의 배포 락·입력 락을 거친다)로 첫 실기를 돌려 시간을 잰다. 통과하면 `~/.adk/e2e-continuous-agy/config.json`(0600, `enabled=true`, 채널·봇 ID·경로만)과 launchd 작업 `com.agentdesk.e2e-continuous-agy`를 올린다. 올리기는 S3가 넣는 `after_deploy.sh`의 agy 분기가 다음 배포에서 하고, 그 전에 켜려면 같은 렌더링을 손으로 한다. 끄기는 config의 `enabled=false` 한 곳이다.
 2. 1b 뒤: 같은 instance에서 `--scenario E-67`을 별도 수용 실행으로 연다.
 3. #8274 조각 4: 프로필의 `tui_writer`를 `true`로 바꾼 새 프로필로 그 head의 instance를 준비한다(O3 반복). E-65·E-66이 같은 채널·같은 시나리오로 다시 돈다.
 

@@ -265,6 +265,7 @@ impl HostIo for TestIo {
                         &pool,
                         &channel.to_string(),
                         "first-fixture",
+                        false,
                     )
                     .await
                     .map_err(|error| error.to_string())?

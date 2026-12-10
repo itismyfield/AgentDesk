@@ -149,30 +149,35 @@ fn read_launch(files: &ClaudeTuiSessionFiles) -> (serde_json::Value, String) {
 #[test]
 fn ultra_persists_and_normal_effort_turns_ultracode_off() {
     with_launch(|config| {
-        for requested in ["ultra", "ultra", "low", "medium", "high", "xhigh", "max"] {
-            let files =
-                prepare_claude_tui_launch_with_settings(config, None, Some(requested)).unwrap();
+        for requested in [
+            None,
+            Some("ultra"),
+            Some("low"),
+            Some("medium"),
+            Some("high"),
+            Some("xhigh"),
+            Some("max"),
+        ] {
+            let files = prepare_claude_tui_launch_with_settings(config, None, requested).unwrap();
             let (settings, script) = read_launch(&files);
             assert_eq!(
-                settings["ultracode"],
-                requested == "ultra",
-                "{requested}: {settings}"
+                settings["ultracode"].as_bool(),
+                requested.map(|level| level == "ultra"),
+                "{requested:?}: {settings}"
             );
             assert!(script.contains(&format!("'--resume' '{}'", config.session_id)));
             assert_eq!(script.matches("'--settings'").count(), 1);
-            if requested == "ultra" {
+            if let Some(level) = requested.filter(|level| *level != "ultra") {
                 assert!(
-                    !script.contains("'--effort'"),
-                    "ultra uses settings: {script}"
-                );
-            } else {
-                assert!(
-                    script.contains(&format!("'--effort' '{requested}'")),
+                    script.contains(&format!("'--effort' '{level}'")),
                     "{script}"
                 );
+            } else {
+                assert!(!script.contains("'--effort'"), "{script}");
             }
-            assert!(
+            assert_eq!(
                 script.contains("unset CLAUDE_CODE_EFFORT_LEVEL\n"),
+                requested.is_some(),
                 "{script}"
             );
             files.cleanup_best_effort();

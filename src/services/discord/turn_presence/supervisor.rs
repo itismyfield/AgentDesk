@@ -218,6 +218,8 @@ pub struct Presence {
     last_kick_at: Option<Instant>,
     /// The queue head the latest wakes were for and how many there were.
     woken_head: Option<(u64, u32)>,
+    /// The owned front this busy spell already handed to its owner for a mid-turn inject.
+    busy_woken: Option<u64>,
     queue_held: Option<(&'static str, DateTime<Utc>, Instant)>,
     held_noticed: bool,
     mismatch: Option<(String, String)>,
@@ -244,6 +246,7 @@ impl Presence {
             kickoffs_total: 0,
             last_kick_at: None,
             woken_head: None,
+            busy_woken: None,
             queue_held: None,
             held_noticed: false,
             mismatch: None,
@@ -287,7 +290,7 @@ impl Presence {
 pub enum Action {
     Typing(u64),
     Kickoff,
-    /// The idle transition of a channel whose input owner holds the queue wakes that owner.
+    /// The idle transition or busy spell of a channel whose input owner holds the queue wakes it.
     WakeOwner,
     CheckHeld(u64),
     Notice(String),
@@ -455,13 +458,25 @@ impl<E: Effects> Supervisor<E> {
             {
                 let previous = lock(&self.quiet_unbound).get(&channel).cloned();
                 if let Some((read_at, stamp)) = previous
-                    && now.saturating_duration_since(read_at) < UNBOUND_REFRESH
                     && matches!(self.effects.mailbox(channel).await, (false, None, _))
-                    && tokio::task::spawn_blocking(move || stamp.local_poll_unchanged())
-                        .await
-                        .unwrap_or(false)
                 {
-                    continue;
+                    let local_stamp = stamp.clone();
+                    let local_same =
+                        tokio::task::spawn_blocking(move || local_stamp.local_poll_unchanged())
+                            .await
+                            .unwrap_or(false);
+                    if local_same {
+                        if now.saturating_duration_since(read_at) < UNBOUND_REFRESH {
+                            continue;
+                        }
+                        if let Some(checked_at) = stamp
+                            .remote_db_unchanged(now, read_at, UNBOUND_REFRESH)
+                            .await
+                        {
+                            lock(&self.quiet_unbound).insert(channel, (checked_at, stamp));
+                            continue;
+                        }
+                    }
                 }
                 lock(&self.quiet_unbound).remove(&channel);
             }
@@ -498,9 +513,14 @@ impl<E: Effects> Supervisor<E> {
             for action in actions {
                 self.act(channel, &presence, action).await;
             }
+            // An unchanged Idle or unbound hold reads PG again only at the refresh.
             #[cfg(unix)]
             if matches!(waiting, (false, None, _))
-                && reading.observed.activity == Activity::Idle
+                && (reading.observed.activity == Activity::Idle
+                    || matches!(
+                        reading.observed.reason,
+                        "watcher_unbound" | "session_identity_unresolved"
+                    ))
                 && let Some(stamp) = reading.unbound
             {
                 lock(&self.quiet_unbound).insert(channel, (now, Arc::new(stamp)));
@@ -669,6 +689,7 @@ pub fn apply(
         presence.activity = observed.activity;
         presence.activity_since = Utc::now();
         presence.woken_head = None;
+        presence.busy_woken = None;
         presence.queue_held = None;
         presence.held_noticed = false;
         match observed.activity {
@@ -686,6 +707,13 @@ pub fn apply(
     if observed.activity == Activity::Idle {
         let at = (now, moved || first);
         wake(presence, at, (token, head, owned), &mut actions);
+    }
+    // A busy pane takes its owned front mid-turn, even behind a token an older turn still holds.
+    if observed.activity == Activity::Busy
+        && let Some(head) = head.filter(|_| owned)
+        && presence.busy_woken.replace(head) != Some(head)
+    {
+        actions.push(Action::WakeOwner);
     }
     actions
 }

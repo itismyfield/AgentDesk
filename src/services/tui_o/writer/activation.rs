@@ -73,16 +73,38 @@ pub fn activate_with(
     sources: impl FnOnce() -> Result<Vec<InitSource>, String>,
 ) -> Result<(), String> {
     let origin = InitOrigin::Fresh;
+    let plan = || Ok((sources()?, None));
     activate_as(
         store,
         channel,
         facts,
         local_custody,
         candidate,
-        sources,
+        plan,
         (origin, None),
     )
 }
+
+/// A Herdr Claude root's first init before its first launch: Legacy's settled sources and binding
+/// prefix as `settled` reads them under the adoption lock. Queued bodies refuse.
+pub(crate) fn activate_prelaunch(
+    store: &OStore,
+    channel: u64,
+    (facts, queued_bodies): (ActivationFacts, i64),
+    local: impl FnOnce() -> Result<bool, String>,
+    candidate: &Candidate,
+    settled: impl FnOnce() -> Result<(Vec<InitSource>, u64), String>,
+) -> Result<(), String> {
+    let plan = || match queued_bodies {
+        0 => settled().map(|(sources, floor)| (sources, Some(floor))),
+        queued => Err(format!("{queued} queued Legacy bodies")),
+    };
+    let origin = (InitOrigin::Fresh, None);
+    activate_as(store, channel, Ok(facts), local, candidate, plan, origin)
+}
+
+/// The init's sources and, for a prelaunch init only, the binding prefix it starts above.
+type Plan = (Vec<InitSource>, Option<u64>);
 
 fn activate_as(
     store: &OStore,
@@ -90,7 +112,7 @@ fn activate_as(
     facts: Result<ActivationFacts, String>,
     local_custody: impl FnOnce() -> Result<bool, String>,
     candidate: &Candidate,
-    sources: impl FnOnce() -> Result<Vec<InitSource>, String>,
+    plan: impl FnOnce() -> Result<Plan, String>,
     (origin, proof): (InitOrigin, Option<&FirstProof>),
 ) -> Result<(), String> {
     #[cfg(any(test, feature = "test-support"))]
@@ -107,7 +129,7 @@ fn activate_as(
             store,
             (channel, facts),
             local_custody,
-            sources,
+            plan,
             (origin, &mut spent),
         )
     };
@@ -190,8 +212,8 @@ pub(crate) fn activate_takeover_proved(
         open_intake: 0,
         ..facts
     };
-    let sources = || match queued_bodies {
-        0 => sources(),
+    let plan = || match queued_bodies {
+        0 => Ok((sources()?, None)),
         queued => Err(format!("{queued} queued Legacy bodies")),
     };
     activate_as(
@@ -200,7 +222,7 @@ pub(crate) fn activate_takeover_proved(
         Ok(facts),
         local_custody,
         candidate,
-        sources,
+        plan,
         (origin, proof),
     )
 }
@@ -228,7 +250,7 @@ fn adopt(
     store: &OStore,
     (channel, facts): (u64, Result<ActivationFacts, String>),
     local_custody: impl FnOnce() -> Result<bool, String>,
-    sources: impl FnOnce() -> Result<Vec<InitSource>, String>,
+    plan: impl FnOnce() -> Result<Plan, String>,
     (origin, spent): (InitOrigin, &mut Spent),
 ) -> Result<(), String> {
     if !matches!(*adoption, Adoption::Pending | Adoption::Deferred) {
@@ -244,10 +266,10 @@ fn adopt(
             true => Err("Legacy retains delivery custody".into()),
             false => Ok(()),
         })
-        .and_then(|()| sources());
+        .and_then(|()| plan());
     spent.check = since(at);
-    let sources = match checked {
-        Ok(sources) => sources,
+    let plan = match checked {
+        Ok(plan) => plan,
         Err(detail) => {
             // A deferred channel stays deferred: its host decides whether the refusal is final.
             if *adoption == Adoption::Pending {
@@ -262,7 +284,7 @@ fn adopt(
     let at = Instant::now();
     let created = candidate.init_scope(channel).and_then(|scope| {
         let child = candidate.child_surface();
-        create(store, (channel, child), sources, origin, &scope)
+        create(store, (channel, child), plan, origin, &scope)
     });
     #[cfg(any(test, feature = "test-support"))]
     let created = created.and_then(|()| test_hook::run(channel, test_hook::Step::AfterWrite));
@@ -313,7 +335,7 @@ pub(crate) fn settled(store: &OStore, channel: u64) -> Adoption {
 fn create(
     store: &OStore,
     (channel, child): (u64, Option<VerifiedSurface>),
-    sources: Vec<InitSource>,
+    (sources, initial_binding_seq): Plan,
     origin: InitOrigin,
     scope: &crate::services::session_host::surface_policy::InitScope,
 ) -> Result<(), String> {
@@ -327,6 +349,7 @@ fn create(
         initial_anchor: 0,
         build_digest: env!("CARGO_PKG_VERSION").into(),
         at: Utc::now(),
+        initial_binding_seq,
     };
     let created = store.begin_era_as(&init, origin, scope, child.as_ref());
     created.map_err(|error| format!("init: {error:?}"))?;
@@ -334,6 +357,7 @@ fn create(
     tracing::info!(
         channel,
         sources = count,
+        floor = ?init.initial_binding_seq,
         "[tui_o] writer host created the channel's init"
     );
     Ok(())

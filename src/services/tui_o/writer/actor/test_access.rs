@@ -7,6 +7,17 @@ use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 
 pub const WAIT_LIMIT_FOR_TEST: Duration = WAIT_LIMIT;
 
+/// The receipt boundary settlement derives from `events`, with the binding events it visited.
+pub fn notice_boundary_for_test(
+    events: &[super::super::binding::BindingEvent],
+    origin: &NoticeOrigin,
+) -> (Option<u64>, usize) {
+    use super::notice_settlement::{HISTORY_VISITS, boundary};
+    HISTORY_VISITS.with(|v| v.set(0));
+    let seq = boundary(events, origin);
+    (seq, HISTORY_VISITS.with(|v| v.get()))
+}
+
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
     /// An actor over `writer` with nothing owed, no transition receiver and no verified log.
     pub fn new_for_test(
@@ -38,6 +49,22 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
 
     pub fn writer_mut_for_test(&mut self) -> &mut ChannelWriter<P, L, A> {
         &mut self.writer
+    }
+
+    /// Shares a native anchor view of `source` analysed through `through`; the returned call settles
+    /// it `by` bytes further, under the same key when `by` repeats as a stopped native reader does.
+    pub fn stalled_native_anchors_for_test(
+        &mut self,
+        source: &SourceId,
+        through: u64,
+    ) -> Box<dyn Fn(u64)> {
+        let anchors = super::super::reply_anchor::Anchors::default();
+        anchors.track(source);
+        let key = move |by: u64| (through + by, "stalled".to_owned());
+        assert!(anchors.settle(source, key(0), || Ok(Vec::new())));
+        self.writer.attach_reply_anchors(anchors.clone());
+        let source = source.clone();
+        Box::new(move |by| assert!(anchors.settle(&source, key(by), || Ok(Vec::new()))))
     }
 
     pub fn deriver_mut_for_test(&mut self) -> &mut UnitDeriver {
@@ -107,6 +134,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
 
     pub fn progress_for_test(&mut self) -> super::super::progress::ChannelProgress {
         self.progress()
+    }
+
+    /// The debt term of the idle poll's skip decision.
+    pub fn debt_waits_for_test(&mut self) -> bool {
+        self.debt_waits()
     }
 
     pub fn undelivered_for_test(&mut self, asked: u64) -> Option<Undelivered> {

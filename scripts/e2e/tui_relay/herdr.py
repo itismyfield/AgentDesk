@@ -130,9 +130,11 @@ def detail_ready(driver, http_status, payload, *, allowed, channel, foreign_only
         raise assertions.AssertionError("Herdr detail health readiness failed or incomplete")
     if foreign_only:
         patterns = tuple(allowed)
+        # Cell alarms carry a channel directly, outside the node's degraded reason strings.
         blocked = sorted({
             (code, scope) for reason, code, scope in health_readiness.classify_degraded_reasons(payload, channel)
-            if scope != "foreign" or reason is None or not driver._health_reason_allowed(reason, patterns)
+            if scope != "foreign" or (code != "e2e_cell_alarm"
+                                      and (reason is None or not driver._health_reason_allowed(reason, patterns)))
         })
         if blocked:
             raise assertions.AssertionError(f"Herdr detail degraded_reasons not waived: {blocked}")
@@ -272,6 +274,18 @@ def observe(driver, args, *, reconnected=False, cold=False, waivable=True):
                                          ignored_degraded_reasons_unattributed=[] if foreign_only else unattributed(ignored))
             if any(health_readiness.unknown_family(r) for r in ignored):
                 evidence["readiness"]["presence_unknown_waiver"] = "verified_foreign"
+        if cold and foreign_only and allowed:
+            stage = "busy"
+            mailboxes = payload.get("mailboxes")
+            target = health_readiness.channel_id(args.channel_id)
+            if target is None or not isinstance(mailboxes, list):
+                raise assertions.AssertionError("Herdr target mailbox state unavailable")
+            for box in mailboxes:
+                channel = health_readiness.channel_id(box.get("channel_id")) if isinstance(box, dict) else None
+                if channel is None:
+                    raise assertions.AssertionError("Herdr mailbox channel unavailable")
+                if channel == target and driver._mailbox_busy_reasons(box):
+                    raise assertions.AssertionError("Herdr target mailbox is busy")
         stage = "herdr_readiness"
         block = ready(payload, endpoint=getattr(args, "herdr_endpoint", None), channel=args.channel_id)
         evidence["herdr"] = {k: block[k] for k in

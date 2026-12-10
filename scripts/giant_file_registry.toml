@@ -72,7 +72,6 @@ grandfathered_baseline_paths = [
   "src/server/mod.rs",
   "src/server/routes/agents.rs",
   "src/server/routes/agents_crud.rs",
-  "src/server/routes/agents_setup.rs",
   "src/server/routes/dispatches/thread_reuse.rs",
   "src/server/routes/escalation.rs",
   "src/server/routes/health_api.rs",
@@ -351,13 +350,6 @@ decompose_issue = "#4710"
 
 [[entry]]
 file = "src/server/routes/agents_crud.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
-
-[[entry]]
-file = "src/server/routes/agents_setup.rs"
 decision = "shrink"
 owner = "server-runtime"
 deadline = "2027-01-31"

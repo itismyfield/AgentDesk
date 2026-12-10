@@ -65,7 +65,10 @@ fn fixture() -> String {
 fn gate(endpoint: String, source: PolicySource) -> DecisionGate {
     let mut gate = DecisionGate::new(
         source,
-        SecretString::new("fixture-only-memory-credential".into()),
+        [
+            SecretString::new("fixture-only-memory-credential".into()),
+            None,
+        ],
     );
     gate.endpoint = endpoint;
     gate
@@ -145,7 +148,10 @@ async fn stop(server: tokio::task::JoinHandle<()>) {
 #[tokio::test]
 async fn missing_key_ten_attempts_send_zero_http_and_emit_zero_logs() {
     let (endpoint, calls, server) = server(200, fixture()).await;
-    let mut gate = DecisionGate::new(Arc::new(|| Some(DecisionGateConfig::default())), None);
+    let mut gate = DecisionGate::new(
+        Arc::new(|| Some(DecisionGateConfig::default())),
+        [None, None],
+    );
     gate.endpoint = endpoint;
     let logs = Logs::default();
     let _capture = tracing::subscriber::set_default(capture(&logs));
@@ -326,11 +332,12 @@ async fn captured_memory_key_is_redacted_and_install_logs_once() {
     let (key, outcome) = key::load(
         Some(key),
         &mut command,
+        "op://AgentDesk/Gemini API/credential",
         &tokio_util::sync::CancellationToken::new(),
     )
     .await;
     assert_eq!(outcome, KeyLookupOutcome::On);
-    let gate = Arc::new(DecisionGate::new(Arc::new(|| None), key));
+    let gate = Arc::new(DecisionGate::new(Arc::new(|| None), [key, None]));
     assert!(!format!("{gate:?}").contains("fixture-only-memory-credential"));
     let logs = Logs::default();
     let _capture = tracing::subscriber::set_default(capture(&logs));
@@ -426,7 +433,7 @@ async fn client_unavailable_transport_and_invalid_header_are_safe_classes() {
         "http://127.0.0.1:1".into(),
         Arc::new(|| Some(DecisionGateConfig::default())),
     );
-    invalid.key = SecretString::new("fixture-secret\ninvalid-header".into());
+    invalid.keys[0] = SecretString::new("fixture-secret\ninvalid-header".into());
     assert_eq!(
         invalid.decide(&request()).await.result,
         DecisionResult::NoAnswer(NoAnswerReason::ClientUnavailable)

@@ -578,6 +578,22 @@ pub fn transition(
     Ok(())
 }
 
+/// Advance a migration unless it has already reached or passed the requested step.
+pub fn advance_to(
+    state: &mut ProviderCliMigrationState,
+    next: MigrationState,
+    evidence: Option<String>,
+) -> Result<(), String> {
+    if state.state == next
+        || migration_state_rank(&state.state)
+            .zip(migration_state_rank(&next))
+            .is_some_and(|(current_rank, next_rank)| current_rank >= next_rank)
+    {
+        return Ok(());
+    }
+    transition(state, next, evidence)
+}
+
 pub fn migration_state_rank(state: &MigrationState) -> Option<u8> {
     use MigrationState::*;
     Some(match state {

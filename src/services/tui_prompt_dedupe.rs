@@ -345,10 +345,12 @@ pub mod terminal_custody;
 
 pub use session_rotation::*;
 pub use shadow_peek::peek_tmux_runtime_binding;
+pub(crate) use shadow_peek::try_peek_transcript_paths;
 
 pub(crate) use extract::is_discord_relayed_user_prompt;
 #[cfg(test)]
 use extract::native_turn_is_open;
+pub(in crate::services) use extract::starts_with_xmlish_tag;
 pub use extract::*;
 use extract::{
     is_user_prefixed_subagent_notification_machine_event, normalize_line_endings,

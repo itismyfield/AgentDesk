@@ -6,6 +6,7 @@ use crate::services::discord::host_teardown_gate::test_support::{busy_turn, chan
 use crate::services::discord::inflight::{
     InflightTurnState, inflight_runtime_root, inflight_state_path,
 };
+use crate::services::discord::recovery_engine::completion_delivery::RECOVERY_NEUTRAL_NOTICE;
 use crate::services::discord::recovery_engine::herdr_admitted_restart::ADMITTED_ABORT_NOTICE;
 use crate::services::discord::recovery_engine::herdr_admitted_restart::test_hooks::STOP_AFTER_ACK;
 use crate::services::discord::recovery_engine::o_cut_recorder::DiscordRecorder;
@@ -307,7 +308,6 @@ const REFERENCE_CASES: usize = 9;
 #[cfg(test)]
 async fn restart_cases(phase: &Phase) -> usize {
     use NativeTerminalKind::{Aborted, Completed};
-    let stored_body = |n| -> &'static str { Box::leak(stored(n).into_boxed_str()) };
     // (kind, expectation): 3/10 Aborted (10 un-anchored), 4 a stored body, 7 a recorded delivery,
     // 8 no stored body, 9 a drain restart's body, 15 a hot swap's handoff (row kept, no receipt).
     let cases = [
@@ -315,12 +315,13 @@ async fn restart_cases(phase: &Phase) -> usize {
         (None, Expect::Legacy),
         (None, Expect::Legacy),
         (Some(Aborted), Expect::Settled(ADMITTED_ABORT_NOTICE)),
-        (Some(Completed), Expect::Settled(stored_body(4))),
+        // Unpinned answers on a TUI channel O has not adopted end with the neutral notice.
+        (Some(Completed), Expect::Settled(RECOVERY_NEUTRAL_NOTICE)),
         (None, Expect::Legacy),
         (None, Expect::Legacy),
         (Some(Completed), Expect::CleanupOnly),
         (Some(Completed), Expect::Kept),
-        (Some(Completed), Expect::Settled(stored_body(9))),
+        (Some(Completed), Expect::Settled(RECOVERY_NEUTRAL_NOTICE)),
         (Some(Aborted), Expect::Settled(ADMITTED_ABORT_NOTICE)),
         (None, Expect::Legacy), // Cold intent before any input or own-start.
         (None, Expect::Legacy), // Source inode replaced after persistence.
@@ -524,6 +525,7 @@ async fn restart_cases(phase: &Phase) -> usize {
             let ended = match (expect, kind) {
                 (Expect::Kept, _) => None,
                 (_, Some(Aborted)) => Some("cancelled".to_string()),
+                (Expect::Settled(RECOVERY_NEUTRAL_NOTICE), _) => Some("failed".to_string()),
                 _ => Some("completed".to_string()),
             };
             let receipt: Option<(Vec<String>, String)> = sqlx::query_as(

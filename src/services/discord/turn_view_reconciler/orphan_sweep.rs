@@ -800,6 +800,74 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn archive_expiry_moves_old_intake_held_by_native_input() {
+        use crate::services::discord::test_fixtures::age_file;
+        use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let history = root.path().join("runtime/injected_frames.json");
+        let channel = 1_200_000_000_300_000_000;
+        let [old, recent] = [channel, channel + 1].map(|channel| {
+            let _fixture = Fixture::at(history.clone(), channel, true);
+            let target = TurnViewTarget::intake_user_message(
+                ChannelId::new(channel),
+                MessageId::new(channel + 1),
+            );
+            write_pending_target(&shared, target)
+        });
+        age_file(&old, 8 * 24 * 60 * 60);
+        let before = fs::read(&old).unwrap();
+        let log = tempfile::NamedTempFile::new().unwrap();
+        crate::logging::test_capture::pin_callsite_interest();
+        let capture = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_writer(log.reopen().unwrap())
+                .finish(),
+        );
+        let swept = sweep_orphan_tui_anchor_reactions(&shared, &shared.provider).await;
+        drop(capture);
+        let logs = fs::read_to_string(log.path()).unwrap();
+        assert_eq!(swept, 1, "{logs}");
+        assert!(
+            logs.lines().any(|line| {
+                line.contains("expired runtime record archived")
+                    && line.contains("native_input_owned")
+                    && line.contains("path=")
+                    && line.contains("age_seconds=")
+            }),
+            "{logs}"
+        );
+        assert!(!old.exists());
+        assert!(recent.is_file());
+        assert!(!hourglass_removed(
+            &shared.turn_view_reconciler,
+            channel + 1
+        ));
+        let archive = old
+            .parent()
+            .unwrap()
+            .with_file_name("archive")
+            .join("intake_user_message");
+        let archived: Vec<_> = fs::read_dir(archive)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(archived.len(), 1);
+        assert_eq!(
+            fs::read(archived[0].path().join(old.file_name().unwrap())).unwrap(),
+            before
+        );
+        assert_eq!(
+            sweep_orphan_tui_anchor_reactions(&shared, &shared.provider).await,
+            0
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn intake_sweep_cleans_other_views_when_a_native_transcript_is_missing() {
         use crate::services::discord::{inflight, test_fixtures::age_file};
         use crate::services::tui_input::human_frame::history::v2::{
@@ -913,7 +981,6 @@ mod tests {
             views.push((message.get(), path));
         }
         fs::rename(transcript, root.path().join("expired-transcript.jsonl")).unwrap();
-        let missing_transcript = fs::metadata(transcript).unwrap_err().to_string();
         let log = tempfile::NamedTempFile::new().unwrap();
         crate::logging::test_capture::pin_callsite_interest();
         let capture = tracing::subscriber::set_default(
@@ -933,8 +1000,8 @@ mod tests {
             !views[3].1.exists(),
             "the next sweep must delete unrelated expired intake"
         );
-        assert_eq!(cleared, 3);
-        assert!(views[0].1.exists());
+        assert_eq!(cleared, 4);
+        assert!(!views[0].1.exists());
         assert!(!hourglass_removed(reconciler, views[0].0));
         for (message, path) in &views[1..] {
             assert!(!path.exists());
@@ -950,17 +1017,15 @@ mod tests {
         );
         drop(capture);
         let logs = fs::read_to_string(log.path()).unwrap();
-        let mut deferrals = logs
+        let audits: Vec<_> = logs
             .lines()
-            .filter(|line| line.contains("intake reaction cleanup deferred"));
-        let deferral = deferrals.next().unwrap_or_else(|| panic!("{logs}"));
+            .filter(|line| line.contains("expired runtime record archived"))
+            .collect();
+        assert_eq!(audits.len(), 1, "{logs}");
         assert!(
-            deferral.contains("native_custody_channel_refused"),
+            audits[0].contains("native_custody_channel_refused"),
             "{logs}"
         );
-        assert!(deferral.contains(INTAKE_RETENTION_SOURCE), "{logs}");
-        assert!(deferral.contains(&missing_transcript), "{logs}");
-        assert!(deferrals.next().is_none(), "{logs}");
     }
 
     /// A not-sent copy of a first input settled in the same generation never

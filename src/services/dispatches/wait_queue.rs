@@ -204,7 +204,7 @@ pub(crate) async fn wake_waiting_dispatch_outbox_pg(
             .execute(&mut *tx)
             .await
             .map_err(|error| format!("reassign dispatch outbox wait row {outbox_id}: {error}"))?;
-            increment_active_dispatch_count(&mut worker_nodes, selected);
+            super::increment_active_dispatch_count(&mut worker_nodes, selected);
             summary.reassigned += 1;
             continue;
         }
@@ -359,23 +359,6 @@ fn wait_timed_out(
     now.signed_duration_since(wait_started_at).num_seconds() >= timeout_secs as i64
 }
 
-fn increment_active_dispatch_count(worker_nodes: &mut [Value], instance_id: &str) {
-    let Some(node) = worker_nodes
-        .iter_mut()
-        .find(|node| node.get("instance_id").and_then(Value::as_str) == Some(instance_id))
-    else {
-        return;
-    };
-    let active = node
-        .get("active_dispatch_count")
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        .saturating_add(1);
-    if let Some(object) = node.as_object_mut() {
-        object.insert("active_dispatch_count".to_string(), json!(active));
-    }
-}
-
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
 #[cfg(any(test, feature = "test-support"))]
@@ -439,6 +422,31 @@ mod tests {
             )
             .await;
         }
+    }
+
+    #[test]
+    fn dispatch_active_count_has_one_implementation() {
+        let count =
+            |id: &str, value: Value| json!({"instance_id": id, "active_dispatch_count": value});
+        let mut nodes = vec![
+            json!({"instance_id": "a"}),
+            count("b", json!(u64::MAX)),
+            count("a", json!(7)),
+            count("c", json!("x")),
+        ];
+        let before = nodes.clone();
+        crate::services::dispatches::increment_active_dispatch_count(&mut nodes, "missing");
+        assert_eq!(nodes, before);
+        for id in ["a", "b", "c"] {
+            crate::services::dispatches::increment_active_dispatch_count(&mut nodes, id);
+        }
+        let expected = [
+            count("a", json!(1)),
+            count("b", json!(u64::MAX)),
+            count("a", json!(7)),
+            count("c", json!(1)),
+        ];
+        assert_eq!(nodes, expected);
     }
 
     #[tokio::test]

@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::AppState;
+use super::agents_turn_target::target_error as failure;
 use super::agents_turn_target::{AgentTurnTarget, resolve_agent_turn_target};
 use super::auth::HumanInputCaller;
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
@@ -98,10 +99,6 @@ async fn observed_execution(
     #[cfg(all(test, unix))]
     super::imessage_input_notice_tests::record_delivery_for_test(&result);
     result
-}
-
-fn failure(status: StatusCode, error: &str) -> RouteResponse {
-    (status, Json(json!({"ok": false, "error": error})))
 }
 
 fn bad_request(error: &str) -> RouteResponse {

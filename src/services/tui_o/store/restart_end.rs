@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
-use super::{ChannelStore, STORE_DIR_NAME};
+use super::ChannelStore;
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 
@@ -270,20 +270,8 @@ pub fn append(root: &Path, witness: &RestartEnd) -> Result<Appended, String> {
 }
 
 impl ChannelStore {
-    fn restart_end_root(&self) -> Result<&Path, String> {
-        self.dir
-            .parent()
-            .filter(|parent| {
-                parent
-                    .file_name()
-                    .is_some_and(|name| name == STORE_DIR_NAME)
-            })
-            .and_then(Path::parent)
-            .ok_or_else(|| "the store has no runtime root".into())
-    }
-
     pub(crate) fn durable_restart_ends(&self) -> Result<Vec<RestartEnd>, String> {
-        read_durable(self.restart_end_root()?, self.init.channel)
+        read_durable(self.runtime_root()?, self.init.channel)
     }
 }
 

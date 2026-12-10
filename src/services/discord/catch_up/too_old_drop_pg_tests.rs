@@ -41,6 +41,7 @@ async fn production_sweep_too_old_drops_leave_no_outbox_notice_pg() {
     let shared = super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(4_453_004);
+    let started = std::time::Instant::now();
     let first_id = message_id_with_age(1, Duration::from_secs(410));
     let second_id = message_id_with_age(2, Duration::from_secs(400));
     write_checkpoint(root.path(), &provider, channel_id, first_id.get() - 1);
@@ -106,7 +107,23 @@ async fn production_sweep_too_old_drops_leave_no_outbox_notice_pg() {
             "too-old drops must enqueue no notice, including repeat and new batches"
         );
     }
-    let records = stored_dead_letters(&pool).await;
+    let mut records = stored_dead_letters(&pool).await;
+    // Ages grow with wall time spent in the sweep; bound them by measured elapsed time.
+    let slack = started.elapsed().as_secs() + 1;
+    for (row, expected) in records.iter_mut().zip([410_u64, 400]) {
+        let age: u64 = row
+            .5
+            .strip_prefix("age_secs=")
+            .and_then(|rest| rest.strip_suffix(" > max_age_secs=300"))
+            .and_then(|age| age.parse().ok())
+            .unwrap_or_else(|| panic!("unexpected too-old reason: {}", row.5));
+        assert!(
+            (expected..=expected + slack).contains(&age),
+            "age_secs={age} outside {expected}..={}",
+            expected + slack
+        );
+        row.5 = format!("age_secs={expected} > max_age_secs=300");
+    }
     assert_eq!(
         records,
         [

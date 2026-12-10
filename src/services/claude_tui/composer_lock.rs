@@ -180,9 +180,21 @@ pub fn composer_admission(
     if !draft_guards().contains_key(&key) {
         return ComposerAdmission::Any;
     }
-    let sighting = capture().map_or(DraftSighting::Unsettled, |capture| {
-        super::busy_inject::draft_sighting_in_session(tmux_session_name, &capture)
-    });
+    let Some(capture) = capture() else {
+        return ComposerAdmission::Any;
+    };
+    let sighting = super::busy_inject::draft_sighting_in_session(tmux_session_name, &capture);
+    // An unrecognized footer leaves the sighting unsettled; an empty, unstashed box still ends it.
+    if sighting == DraftSighting::Unsettled && super::busy_inject::empty_without_stash(&capture) {
+        draft_guards().remove(&key);
+        return ComposerAdmission::Any;
+    }
+    if sighting == DraftSighting::Unsettled
+        && super::busy_inject::composer_owner_in_session(tmux_session_name, &capture)
+            == super::busy_inject::ComposerOwner::Unread
+    {
+        return ComposerAdmission::Any;
+    }
     match sighting {
         DraftSighting::Settled => {
             draft_guards().remove(&key);
@@ -251,5 +263,67 @@ mod claude_tui_composer_lock_tests {
         });
         assert_eq!(try_with_composer_mutation_lock(&session, || 7), None);
         assert_eq!(with_composer_mutation_lock(&session, || 7), 7);
+    }
+
+    /// A guarded pane whose footer reads unrecognized is released by an empty, unstashed box.
+    #[test]
+    fn empty_box_under_an_unread_footer_releases_the_draft_guard() {
+        let session = format!("composer-footer-{}", uuid::Uuid::new_v4());
+        let border = "─".repeat(52);
+        let empty = format!("{border}\n❯ \n{border}\n  🤖 Opus(H) │ 7% │ update available");
+        guard_draft(&session, DraftGuard::DraftRestored);
+        assert_eq!(
+            composer_admission(&session, || Some(empty)),
+            ComposerAdmission::Any
+        );
+        assert!(!draft_guarded(&session));
+        // Rows the layout reader does not know above the box, or a placeholder it never measured,
+        // leave an empty box empty, also right after the shown text is deleted.
+        for above in [
+            format!("{:>50}", "● high · /effort"),
+            format!("{:>44}", "● high · /effort"),
+            format!("{:>50}", "✔ Update installed · Restart"),
+        ] {
+            let pane = |composer: &str| {
+                format!(
+                    "{above}\n{border}\n{composer}\n{border}\n  🤖 Opus(H) │ 7%\n  ⏵⏵ bypass permissions on"
+                )
+            };
+            guard_draft(&session, DraftGuard::DraftRestored);
+            let typed = pane("❯ typed then deleted");
+            assert_eq!(
+                super::super::busy_inject::composer_owner(&typed),
+                super::super::busy_inject::ComposerOwner::Person
+            );
+            assert!(matches!(
+                composer_admission(&session, || Some(typed)),
+                ComposerAdmission::Held | ComposerAdmission::StashOnly
+            ));
+            guard_draft(&session, DraftGuard::DraftRestored);
+            assert_eq!(
+                composer_admission(&session, || Some(pane("❯ "))),
+                ComposerAdmission::Any,
+                "{above}"
+            );
+            assert!(!draft_guarded(&session), "{above}");
+        }
+        let faint = format!("{border}\n❯ \x1b[2mTry \"fix\"\x1b[22m\n{border}\n  🤖 Opus(H) │ 7%");
+        guard_draft(&session, DraftGuard::DraftRestored);
+        assert_eq!(
+            composer_admission(&session, || Some(faint)),
+            ComposerAdmission::Any
+        );
+        for stashed in [
+            format!("› stashed\n{border}\n❯ \n{border}"),
+            format!("  › stashed (ctrl+s to restore)\n{border}\n❯ \n{border}"),
+            format!("{border}\n❯ \n{border}\n  › stashed (ctrl+s to restore)"),
+        ] {
+            guard_draft(&session, DraftGuard::DraftRestored);
+            assert_eq!(
+                composer_admission(&session, || Some(stashed)),
+                ComposerAdmission::Held
+            );
+            assert!(draft_guarded(&session));
+        }
     }
 }
