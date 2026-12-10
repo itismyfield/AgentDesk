@@ -4,7 +4,7 @@ The **Rust tests build and plan** job uses the self-hosted `adk-wsl-rust` label
 for pushes to main, manual dispatches, and pull requests from branches in this
 repository. The workflow routes fork pull requests to `ubuntu-latest`.
 For same-repository PRs, the nextest scope and sweep workers, **Script checks runner**,
-and its guards, census, contracts, and contracts2 shards use the `adk-test` label on gcp3.
+and its guards, census, contracts, contracts2, and contracts3 shards use the `adk-test` label on gcp3.
 Those jobs use `ubuntu-latest` for fork PRs. Main uses `ubuntu-latest` for nextest
 workers and script checks. **Lint runner** in PRs and **Main lint and non-lib tests**
 on main also use `ubuntu-latest`.
