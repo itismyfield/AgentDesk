@@ -1,10 +1,4 @@
-//! #4229 S8: watcher direct-terminal fallback send arm, extracted verbatim from
-//! the `watcher_direct_fallback_after_session_bound_ack` branch of the emission
-//! match in `tmux_watcher.rs` (behavior-preserving decompose). Covers the
-//! long-chunks controller/legacy, short-replace controller/legacy edit+fallback+
-//! partial, placeholderless fresh-send, empty-cleanup, and the relay-success
-//! watermark/idle-commit epilogue. The `relay_ok` value is returned to the parent
-//! arm unchanged.
+//! Watcher direct-terminal fallback and its delivery watermark and idle commit.
 
 use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::tui_o::cutover::BodySite;
@@ -13,7 +7,7 @@ use std::sync::Arc;
 
 use super::*;
 
-use crate::services::agent_protocol::TaskNotificationKind;
+use crate::services::agent_protocol::{RuntimeHandoffKind, TaskNotificationKind};
 use crate::services::discord::inflight::{InflightTurnIdentity, InflightTurnState};
 use crate::services::discord::task_notification_delivery as task_delivery;
 use crate::services::discord::turn_finalizer::TurnKey;
@@ -119,17 +113,32 @@ pub(in crate::services::discord) async fn apply_watcher_direct_fallback_send(
         response_sent_offset == 0 || session_bound_fallback_uses_full_body,
         relay_text.clone(),
     );
-    let prefixed_full_body_will_replace_frozen_prefixes =
-        watcher_should_send_ordered_new_chunks_for_terminal_fallback(
-            session_bound_fallback_uses_full_body,
-            &prefixed_relay_text,
-        );
-    let relay_text = if response_sent_offset == 0 || prefixed_full_body_will_replace_frozen_prefixes
-    {
+    let ordered_long_fallback = watcher_should_send_ordered_new_chunks_for_terminal_fallback(
+        session_bound_fallback_uses_full_body,
+        &prefixed_relay_text,
+    );
+    let relay_text = if response_sent_offset == 0 || ordered_long_fallback {
         prefixed_relay_text
     } else {
         relay_text
     };
+    if ordered_long_fallback
+        && has_direct_terminal_response
+        && task_notification_kind.is_none()
+        && matches!(
+            inflight_before_relay
+                .as_ref()
+                .filter(|row| row.tmux_session_name.as_deref() == Some(tmux_session_name))
+                .and_then(|row| row.runtime_kind)
+                .or_else(
+                    || BodyClaim::tmux(channel_id.get(), Some(tmux_session_name)).runtime_kind()
+                ),
+            Some(RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::CodexTui)
+        )
+    {
+        // The caller already handles proved delivery. Leave an unproved range to its owner.
+        return false;
+    }
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::info!(
         "  [{ts}] 👁 Relaying terminal response to Discord ({} chars, offset {}, task_notification_kind={})",
@@ -161,6 +170,7 @@ pub(in crate::services::discord) async fn apply_watcher_direct_fallback_send(
                 &relay_text,
                 external_input_lease_before_relay,
                 super::task_response_authority::WatcherTaskResponseLocals {
+                    inflight: inflight_before_relay.as_ref(),
                     census_source: watcher_body_source(
                         inflight_before_relay.as_ref(),
                         source_authority,
@@ -183,10 +193,21 @@ pub(in crate::services::discord) async fn apply_watcher_direct_fallback_send(
         }
         (false, Some(msg_id)) => {
             if has_direct_terminal_response {
-                if watcher_should_send_ordered_new_chunks_for_terminal_fallback(
-                    session_bound_fallback_uses_full_body,
-                    &relay_text,
-                ) {
+                if ordered_long_fallback {
+                    let long = terminal_long_chunks::WatcherLongChunksLocals {
+                        relay_ok: &mut relay_ok,
+                        direct_send_delivered: &mut direct_send_delivered,
+                        tui_direct_anchor_terminal_body_visible:
+                            &mut *tui_direct_anchor_terminal_body_visible,
+                        external_input_lease_consumed_by_relay:
+                            &mut external_input_lease_consumed_by_relay,
+                        placeholder_msg_id: &mut *placeholder_msg_id,
+                        placeholder_from_restored_inflight:
+                            &mut *placeholder_from_restored_inflight,
+                        last_edit_text: &mut *last_edit_text,
+                        single_message_panel_footer_mode,
+                        completion_footer_terminal_target: &mut *completion_footer_terminal_target,
+                    };
                     if cutover_short_replace {
                         terminal_long_chunks::apply_watcher_long_chunks_controller(
                             &http,
@@ -207,25 +228,10 @@ pub(in crate::services::discord) async fn apply_watcher_direct_fallback_send(
                             &mut *watcher_streaming_rollover_frozen_msg_ids,
                             inflight_before_relay.as_ref(),
                             body_claim,
-                            terminal_long_chunks::WatcherLongChunksLocals {
-                                relay_ok: &mut relay_ok,
-                                direct_send_delivered: &mut direct_send_delivered,
-                                tui_direct_anchor_terminal_body_visible:
-                                    &mut *tui_direct_anchor_terminal_body_visible,
-                                external_input_lease_consumed_by_relay:
-                                    &mut external_input_lease_consumed_by_relay,
-                                placeholder_msg_id: &mut *placeholder_msg_id,
-                                placeholder_from_restored_inflight:
-                                    &mut *placeholder_from_restored_inflight,
-                                last_edit_text: &mut *last_edit_text,
-                                single_message_panel_footer_mode,
-                                completion_footer_terminal_target:
-                                    &mut *completion_footer_terminal_target,
-                            },
+                            long,
                         )
                         .await;
                     } else {
-                        let delivered_long_chunk_body = direct_terminal_response.to_string();
                         let mut long_chunk_anchor_msg_id = None;
                         watcher_body_source(inflight_before_relay.as_ref(), source_authority)
                             .scope(terminal_long_chunks::apply_watcher_long_chunks_legacy(
@@ -241,28 +247,14 @@ pub(in crate::services::discord) async fn apply_watcher_direct_fallback_send(
                                 inflight_before_relay.as_ref(),
                                 &mut long_chunk_anchor_msg_id,
                                 body_claim,
-                                terminal_long_chunks::WatcherLongChunksLocals {
-                                    relay_ok: &mut relay_ok,
-                                    direct_send_delivered: &mut direct_send_delivered,
-                                    tui_direct_anchor_terminal_body_visible:
-                                        &mut *tui_direct_anchor_terminal_body_visible,
-                                    external_input_lease_consumed_by_relay:
-                                        &mut external_input_lease_consumed_by_relay,
-                                    placeholder_msg_id: &mut *placeholder_msg_id,
-                                    placeholder_from_restored_inflight:
-                                        &mut *placeholder_from_restored_inflight,
-                                    last_edit_text: &mut *last_edit_text,
-                                    single_message_panel_footer_mode,
-                                    completion_footer_terminal_target:
-                                        &mut *completion_footer_terminal_target,
-                                },
+                                long,
                             ))
                             .await;
-                        if long_chunk_anchor_msg_id.is_some() {
+                        if let Some(anchor) = long_chunk_anchor_msg_id {
                             *watcher_terminal_delivery_proof =
                                 Some(terminal_long_chunks::WatcherTerminalDeliveryProof {
-                                    anchor_msg_id: long_chunk_anchor_msg_id,
-                                    raw_body: delivered_long_chunk_body,
+                                    anchor_msg_id: Some(anchor),
+                                    raw_body: direct_terminal_response.to_string(),
                                 });
                         }
                     }
@@ -315,6 +307,12 @@ pub(in crate::services::discord) async fn apply_watcher_direct_fallback_send(
                         },
                     )
                     .await;
+                } else if matches!(
+                    body_claim.and_then(BodyClaim::runtime_kind),
+                    Some(RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::CodexTui)
+                ) {
+                    // Leave the range uncommitted until the O writer has delivery evidence.
+                    return false;
                 } else {
                     // Capture the tail continuation chunk (id and text) so the completion
                     // footer re-anchors onto it instead of the edited chunk 0.
@@ -464,47 +462,31 @@ pub(in crate::services::discord) async fn apply_watcher_direct_fallback_send(
                                     "watcher_terminal_relay_fallback_cleanup",
                                 )
                                 .await;
-                                match fallback_placeholder_cleanup_decision(&cleanup) {
-                                            FallbackPlaceholderCleanupDecision::RelayCommitted => {
-                                                *placeholder_msg_id = None;
-                                                *placeholder_from_restored_inflight = false;
-                                                last_edit_text.clear();
-                                                // #3351 r21 mirror: delete committed.
-                                                drop_placeholder_orphan_record(
-                                                    &watcher_provider,
-                                                    &shared,
-                                                    channel_id,
-                                                    msg_id,
-                                                );
-                                            }
-                                            FallbackPlaceholderCleanupDecision::PreserveInflightForCleanupRetry => {
-                                                relay_ok = false;
-                                                *tui_direct_anchor_terminal_body_visible = false;
-                                                let ts = chrono::Local::now().format("%H:%M:%S");
-                                                tracing::warn!(
-                                                    "  [{ts}] ⚠ watcher: terminal response was delivered via fallback send, but stale placeholder cleanup did not commit for channel {} msg {}",
-                                                    channel_id.get(),
-                                                    msg_id.get()
-                                                );
-                                            }
-                                        }
+                                if !cleanup.is_committed() {
+                                    relay_ok = false;
+                                    *tui_direct_anchor_terminal_body_visible = false;
+                                    tracing::warn!(
+                                        channel_id = channel_id.get(),
+                                        message_id = msg_id.get(),
+                                        "watcher: terminal fallback delivered but placeholder cleanup did not commit"
+                                    );
+                                }
                             } else {
+                                tracing::warn!(
+                                    channel_id = channel_id.get(),
+                                    message_id = msg_id.get(),
+                                    "watcher: terminal fallback delivered and original message preserved"
+                                );
+                            }
+                            if relay_ok {
                                 *placeholder_msg_id = None;
                                 *placeholder_from_restored_inflight = false;
                                 last_edit_text.clear();
-                                // #3351 (codex r2 #2): message intentionally preserved
-                                // (#2757) — a stale record must not let a drain delete it.
                                 drop_placeholder_orphan_record(
                                     &watcher_provider,
                                     &shared,
                                     channel_id,
                                     msg_id,
-                                );
-                                let ts = chrono::Local::now().format("%H:%M:%S");
-                                tracing::warn!(
-                                    "  [{ts}] ⚠ watcher: terminal response delivered via fallback send; preserving original msg {} in channel {} because it may contain streamed response content (#2757)",
-                                    msg_id.get(),
-                                    channel_id.get()
                                 );
                             }
                         }
@@ -677,18 +659,12 @@ pub(in crate::services::discord) async fn apply_watcher_direct_fallback_send(
                                 anchor_msg_id: message_ids.last().copied(),
                                 raw_body: direct_terminal_response.to_string(),
                             });
-                        if let Some(msg_id) = message_ids.last().copied() {
-                            let tail =
-                                crate::services::discord::formatting::split_message(&relay_text)
-                                    .pop()
-                                    .unwrap_or_else(|| relay_text.clone());
-                            remember_watcher_completion_footer_terminal_target(
-                                single_message_panel_footer_mode,
-                                &mut *completion_footer_terminal_target,
-                                msg_id,
-                                &tail,
-                            );
-                        }
+                        terminal_long_chunks::remember_ordered_long_chunks_footer_target(
+                            single_message_panel_footer_mode,
+                            completion_footer_terminal_target,
+                            message_ids.last().copied(),
+                            &relay_text,
+                        );
                         *tui_direct_anchor_terminal_body_visible = true;
                         let ts = chrono::Local::now().format("%H:%M:%S");
                         tracing::info!(

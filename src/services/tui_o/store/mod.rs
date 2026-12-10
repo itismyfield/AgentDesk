@@ -77,6 +77,16 @@ pub struct Initialized {
     pub at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_parent: Option<u64>,
+    /// A prelaunch init's settled binding prefix: O applies only binds past this seq.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_binding_seq: Option<u64>,
+}
+
+impl Initialized {
+    /// Where binding replay starts: the checkpoint, else a prelaunch init's settled prefix.
+    pub fn binding_floor(&self, checkpoint: Option<u64>) -> Option<u64> {
+        checkpoint.or(self.initial_binding_seq)
+    }
 }
 
 /// How a channel's `init` came to be, kept beside its fields; one written without it is `Fresh`.
@@ -228,8 +238,8 @@ impl OStore {
         Ok(Some(store))
     }
 
-    /// Seals the era a late takeover's `begin_era_as` left unsealed: only when its `init` is the
-    /// store's sole one and the channel recovers under that era. Anything else is left to hold.
+    /// Seals the era a late takeover's or a prelaunch's `begin_era_as` left unsealed: only when its
+    /// `init` is the store's sole one and the channel recovers under that era. Else it holds.
     fn seal_interrupted_takeover(&self, can_seal: impl FnOnce(u64) -> bool) {
         let _sealing = SEALING.lock().unwrap_or_else(PoisonError::into_inner);
         let Ok(None) = self.read_era() else { return };
@@ -243,12 +253,18 @@ impl OStore {
             return;
         }
         let origin = self.read_init_origin(channel);
-        let Ok(InitOrigin::LateCodexTakeover | InitOrigin::LateClaudeTakeover) = origin else {
-            return;
-        };
         let Ok(Some(init)) = self.read_init(channel) else {
             return;
         };
+        // Only a prelaunch init with a floor and no output yet, every source from byte 0, seals as
+        // Fresh; any other Fresh init holds.
+        let empty = init.sources.iter().all(|source| source.delivery_start == 0);
+        let prelaunch = init.initial_binding_seq.is_some() && empty;
+        match origin {
+            Ok(InitOrigin::LateCodexTakeover | InitOrigin::LateClaudeTakeover) => {}
+            Ok(InitOrigin::Fresh) if prelaunch => {}
+            _ => return,
+        }
         let era = OEra {
             switch_at: init.at,
             initial_channels: vec![channel],
@@ -526,6 +542,18 @@ impl ChannelStore {
         self.ledger_revision
     }
 
+    /// The runtime root of `<root>/o_store/<channel>`, beside which End records live.
+    fn runtime_root(&self) -> Result<&Path, String> {
+        (self.dir.parent())
+            .filter(|parent| {
+                parent
+                    .file_name()
+                    .is_some_and(|name| name == STORE_DIR_NAME)
+            })
+            .and_then(Path::parent)
+            .ok_or_else(|| "the store has no runtime root".into())
+    }
+
     #[cfg(not(unix))]
     pub(crate) fn codex_end_path(&self) -> Option<PathBuf> {
         None
@@ -634,6 +662,7 @@ mod tests {
     pub(super) fn initialized(channel: u64, sources: Vec<InitSource>) -> Initialized {
         let (initial_anchor, build_digest, at) = (100, "build-a".to_string(), Utc::now());
         Initialized {
+            initial_binding_seq: None,
             policy_parent: None,
             channel,
             sources,
@@ -793,6 +822,82 @@ mod tests {
         let era = enabled(runtime.path()).read_era().unwrap().unwrap();
         assert_eq!((era.switch_at, era.initial_channels), (init.at, vec![1]));
         assert_eq!(store.read_init(1).unwrap(), Some(init));
+    }
+
+    /// A prelaunch init with no output a crash left without era is sealed on the next open and
+    /// keeps its floor; a floorless or output-holding Fresh init stays unsealed.
+    #[test]
+    fn opening_seals_a_prelaunch_init_cut_off_before_its_era_but_not_a_floorless_or_sourced_one() {
+        let floorless = initialized(1, Vec::new());
+        assert!(
+            !serde_json::to_string(&floorless)
+                .unwrap()
+                .contains("initial_binding_seq")
+        );
+        let runtime = tempfile::tempdir().unwrap();
+        let store = enabled(runtime.path());
+        store
+            .init_fixture_channel_as(&floorless, InitOrigin::Fresh)
+            .unwrap();
+        assert_eq!(enabled(runtime.path()).read_era().unwrap(), None);
+
+        let runtime = tempfile::tempdir().unwrap();
+        let prelaunch = Initialized {
+            initial_binding_seq: Some(4),
+            ..initialized(1, Vec::new())
+        };
+        let store = enabled(runtime.path());
+        store
+            .init_fixture_channel_as(&prelaunch, InitOrigin::Fresh)
+            .unwrap();
+        let era = enabled(runtime.path()).read_era().unwrap().unwrap();
+        assert_eq!(era.initial_channels, vec![1]);
+        let opened = store.open_channel(&era, 1).unwrap().unwrap();
+        assert_eq!(opened.init().binding_floor(None), Some(4));
+        assert_eq!(opened.init().binding_floor(Some(6)), Some(6));
+
+        // A Fresh init with a source and a floor is no prelaunch init: it stays unsealed.
+        let runtime = tempfile::tempdir().unwrap();
+        let (path, body) = (runtime.path().join("legacy.jsonl"), b"{}\n");
+        std::fs::write(&path, body).unwrap();
+        use sha2::Digest;
+        let source = InitSource {
+            source_id: crate::services::tui_o::shadow::binding_reader::source_id_for("s", &path)
+                .unwrap(),
+            delivery_start: body.len() as u64,
+            prefix_hash: hex::encode(sha2::Sha256::digest(body)),
+        };
+        let sourced = Initialized {
+            initial_binding_seq: Some(4),
+            ..initialized(1, vec![source])
+        };
+        let store = enabled(runtime.path());
+        store
+            .init_fixture_channel_as(&sourced, InitOrigin::Fresh)
+            .unwrap();
+        assert_eq!(enabled(runtime.path()).read_era().unwrap(), None);
+
+        // A bound transcript still empty holds no output: its prelaunch init seals at byte 0.
+        let runtime = tempfile::tempdir().unwrap();
+        let path = runtime.path().join("empty.jsonl");
+        std::fs::write(&path, b"").unwrap();
+        let source = InitSource {
+            source_id: crate::services::tui_o::shadow::binding_reader::source_id_for("s", &path)
+                .unwrap(),
+            delivery_start: 0,
+            prefix_hash: hex::encode(sha2::Sha256::digest(b"")),
+        };
+        let empty = Initialized {
+            initial_binding_seq: Some(1),
+            ..initialized(1, vec![source])
+        };
+        let store = enabled(runtime.path());
+        store
+            .init_fixture_channel_as(&empty, InitOrigin::Fresh)
+            .unwrap();
+        let era = enabled(runtime.path()).read_era().unwrap().unwrap();
+        assert_eq!(era.initial_channels, vec![1]);
+        assert!(store.open_channel(&era, 1).unwrap().is_some());
     }
 
     #[test]

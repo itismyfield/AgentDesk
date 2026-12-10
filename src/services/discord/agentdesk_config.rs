@@ -141,15 +141,6 @@ pub struct ResolvedDmDefaultAgent {
     pub workspace: String,
 }
 
-fn resolve_bot_token(bot_name: &str, bot: &crate::config::BotConfig) -> Option<String> {
-    bot.token
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| crate::credential::read_bot_token(bot_name))
-}
-
 pub(super) fn shared_prompt_fallback_path() -> Option<String> {
     let root = crate::config::runtime_root()?;
     let canonical = crate::runtime_layout::shared_prompt_path(&root);
@@ -398,7 +389,7 @@ pub(super) fn resolve_discord_bot_configs(config: &Config) -> Vec<ResolvedDiscor
         .bots
         .iter()
         .filter_map(|(name, bot)| {
-            let token = resolve_bot_token(name, bot)?;
+            let token = adk_runtime::credential::resolve_bot_token(name, bot.token.as_deref())?;
             Some(ResolvedDiscordBotConfig {
                 name: name.clone(),
                 token,

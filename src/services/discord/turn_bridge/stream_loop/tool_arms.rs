@@ -222,7 +222,7 @@ pub(super) async fn handle_stream_tool_message(
                     }
                 }
             }
-            push_transcript_event(
+            SessionTranscriptEvent::append(
                 &mut transcript_events,
                 SessionTranscriptEvent {
                     tool_name: Some(name.clone()),
@@ -497,7 +497,7 @@ pub(super) async fn handle_stream_tool_message(
                 );
                 current_tool_line = Some(detail);
             }
-            push_transcript_event(
+            SessionTranscriptEvent::append(
                 &mut transcript_events,
                 SessionTranscriptEvent {
                     tool_name: last_tool_name.clone(),

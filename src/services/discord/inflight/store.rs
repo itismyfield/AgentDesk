@@ -855,19 +855,6 @@ pub(super) mod population_tests {
             super::super::save_store::save_inflight_state_in_root(&blocker, &state).unwrap_err(),
             mkdir_error.to_string()
         );
-        use super::super::ownership_ops::{
-            StatusPanelBindGuard, StatusPanelBindOutcome, bind_status_panel_in_root,
-        };
-        assert_eq!(
-            bind_status_panel_in_root(
-                &blocker,
-                &ProviderKind::Claude,
-                channel,
-                100,
-                &StatusPanelBindGuard::default()
-            ),
-            StatusPanelBindOutcome::IoError
-        );
         use super::super::watcher_state::{
             WatcherProgressOutcome, WatcherStreamProgressPatch,
             persist_watcher_stream_progress_locked_in_root,
@@ -895,16 +882,6 @@ pub(super) mod population_tests {
             WatcherProgressOutcome::IoError
         );
         let empty = root.path().join("empty");
-        assert_eq!(
-            bind_status_panel_in_root(
-                &empty,
-                &ProviderKind::Claude,
-                channel,
-                100,
-                &StatusPanelBindGuard::default()
-            ),
-            StatusPanelBindOutcome::Missing
-        );
         assert_eq!(
             persist_watcher_stream_progress_locked_in_root(
                 &empty,

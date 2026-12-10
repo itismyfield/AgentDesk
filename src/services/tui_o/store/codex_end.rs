@@ -8,7 +8,8 @@ use std::sync::{Mutex, PoisonError};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::{ChannelStore, STORE_DIR_NAME, durable};
+use super::codex_provenance::known_fields;
+use super::{ChannelStore, durable};
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
 
@@ -204,19 +205,6 @@ fn valid_seal(record: &CodexEnd, seal: &SuccessorSeal) -> bool {
             }
 }
 
-fn known_fields(read: &serde_json::Value, model: &serde_json::Value) -> bool {
-    use serde_json::Value::{Array, Object};
-    match (read, model) {
-        (Object(read), Object(model)) => read.iter().all(|(key, value)| {
-            model
-                .get(key)
-                .is_some_and(|expected| known_fields(value, expected))
-        }),
-        (Array(read), Array(model)) => read.iter().zip(model).all(|(a, b)| known_fields(a, b)),
-        _ => true,
-    }
-}
-
 /// Missing is empty; malformed, foreign or oversized files are unavailable and remain untouched.
 pub fn read(root: &Path, channel: u64) -> Result<Vec<CodexEnd>, String> {
     read_records(root, channel).map(|(records, _)| records)
@@ -374,32 +362,20 @@ fn publish(root: &Path, channel: u64, bytes: &[u8]) -> Result<Appended, String> 
 }
 
 impl ChannelStore {
-    fn codex_end_root(&self) -> Result<&Path, String> {
-        self.dir
-            .parent()
-            .filter(|parent| {
-                parent
-                    .file_name()
-                    .is_some_and(|name| name == STORE_DIR_NAME)
-            })
-            .and_then(Path::parent)
-            .ok_or_else(|| "the store has no runtime root".into())
-    }
-
     pub(crate) fn codex_end_path(&self) -> Option<PathBuf> {
-        self.codex_end_root()
+        self.runtime_root()
             .ok()
             .map(|root| path(root, self.init.channel))
     }
 
     /// Strictly reads this channel's existing End records beside its store.
     pub(crate) fn codex_ends(&self) -> Result<Vec<CodexEnd>, String> {
-        read(self.codex_end_root()?, self.init.channel)
+        read(self.runtime_root()?, self.init.channel)
     }
 
     /// Reads this channel's records only after existing sealed evidence is durable.
     pub(crate) fn durable_codex_ends(&self) -> Result<Vec<CodexEnd>, String> {
-        read_durable(self.codex_end_root()?, self.init.channel)
+        read_durable(self.runtime_root()?, self.init.channel)
     }
 }
 

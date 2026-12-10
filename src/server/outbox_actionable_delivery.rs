@@ -219,7 +219,9 @@ pub(super) fn failure_action(
     row: &PendingMessageOutboxRow,
     status: &str,
 ) -> super::MessageOutboxFailureAction {
-    if row.attachment.is_err()
+    // A permission rejection never heals on its own, so retrying only delays the operator alert.
+    if status.starts_with("403 ")
+        || row.attachment.is_err()
         || (row.attachment.as_ref().is_ok_and(Option::is_some) && status == "400 Bad Request")
         || RETIRED_SEND_SOURCES.contains(&row.source.as_str())
         || (row.source == crate::services::cluster::intake_router_hook::owner_record::event::SOURCE
@@ -284,6 +286,10 @@ mod tests {
         assert!(matches!(
             super::failure_action(&row, "503 Service Unavailable"),
             super::super::MessageOutboxFailureAction::Retry { .. }
+        ));
+        assert!(matches!(
+            super::failure_action(&row, "403 Forbidden"),
+            super::super::MessageOutboxFailureAction::Fail { retry_count: 0 }
         ));
         row.bot = "notify".into();
         assert!(super::delivery_options(&row).is_err());

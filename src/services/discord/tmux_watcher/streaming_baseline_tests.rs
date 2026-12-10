@@ -1,5 +1,4 @@
-//! What main does today, losses included, for streaming turns whose row is re-acquired
-//! mid-stream and the lifecycle paths a re-acquire binding would reach.
+//! Delivery after the watcher re-acquires a row mid-stream.
 
 use super::super::super::fixture_test_support::streaming_harness_tests::Observed;
 use super::*;
@@ -52,7 +51,7 @@ async fn next_turn(h: &Harness, body: &str) -> u64 {
     h.drained("next turn frame").await
 }
 
-/// R1b: a redrive-style resume enqueued mid-stream is consumed after the terminal.
+/// A redrive replays the terminal range and delivers the follow-up once.
 // The verified binding fixture is local to the runtime thread.
 #[tokio::test]
 async fn rowless_turn_with_a_mid_stream_resume_baseline() {

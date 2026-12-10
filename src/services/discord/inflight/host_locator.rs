@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::InflightTurnState;
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::provider::ProviderKind;
 use crate::services::session_host::{HostKind, HostedRuntimeLocator};
 use crate::services::tui_o::cutover::{self, BodyClaim, IdentityError, claude_thread};
 
@@ -88,6 +89,14 @@ impl<'de> Deserialize<'de> for PersistedHostLocator {
 }
 
 impl InflightTurnState {
+    pub fn has_confirmed_tui_runtime(&self) -> bool {
+        !self.runtime_kind_unknown_on_disk
+            && matches!(
+                self.runtime_kind,
+                Some(RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::CodexTui)
+            )
+    }
+
     pub fn pin_process_thread(&mut self, parent: u64) -> Result<(), IdentityError> {
         let turn_nonce = self
             .turn_nonce
@@ -140,6 +149,43 @@ impl InflightTurnState {
         Ok(())
     }
 
+    pub(in crate::services::discord) fn is_confirmed_claude_or_codex_tui(
+        &self,
+        destination: u64,
+    ) -> bool {
+        use {ProviderKind as P, RuntimeHandoffKind as K};
+        if self.process_thread_scope(destination).is_some() {
+            return false;
+        }
+        matches!(
+            (
+                self.provider_kind(),
+                self.body_runtime_kind_for(destination)
+            ),
+            (Some(P::Claude), Some(K::ClaudeTui)) | (Some(P::Codex), Some(K::CodexTui))
+        )
+    }
+
+    pub(in crate::services::discord) fn has_pane_body_runtime(&self, destination: u64) -> bool {
+        matches!(
+            self.body_runtime_kind_for(destination),
+            Some(RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::CodexTui)
+        )
+    }
+
+    fn body_runtime_kind_for(&self, destination: u64) -> Option<RuntimeHandoffKind> {
+        if self.channel_id != destination || self.runtime_kind_unknown_on_disk {
+            return None;
+        }
+        self.runtime_kind.or_else(|| {
+            claude_thread::restored_kind(
+                destination,
+                self.tmux_session_name.as_deref(),
+                self.session_id.as_deref(),
+            )
+        })
+    }
+
     #[track_caller]
     pub(in crate::services::discord) fn tui_body_claim(
         &self,
@@ -152,17 +198,25 @@ impl InflightTurnState {
             return BodyClaim::new(destination, None);
         }
         let session = self.tmux_session_name.as_deref();
-        let kind = if self.runtime_kind_unknown_on_disk {
-            None
-        } else {
-            self.runtime_kind.or_else(|| {
-                claude_thread::restored_kind(destination, session, self.session_id.as_deref())
-            })
-        };
-        BodyClaim::new(destination, kind)
+        BodyClaim::new(destination, self.body_runtime_kind_for(destination))
             .for_turn(self.turn_nonce.as_deref())
             .for_source(self.output_path.as_deref())
             .for_tmux_session(session)
+    }
+
+    /// The runtime kind recorded or restored for the row's own channel; `None` when unknown.
+    pub(in crate::services::discord) fn own_channel_kind(
+        &self,
+        destination: u64,
+    ) -> Option<RuntimeHandoffKind> {
+        if self.process_thread_scope(destination).is_some() {
+            return None;
+        }
+        self.body_runtime_kind_for(destination)
+    }
+
+    pub(in crate::services::discord) fn body_runtime_kind(&self) -> Option<RuntimeHandoffKind> {
+        self.body_runtime_kind_for(self.channel_id)
     }
 }
 

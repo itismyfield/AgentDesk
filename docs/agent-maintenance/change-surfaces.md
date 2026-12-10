@@ -1969,8 +1969,8 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     (`repo_card`/`repo_dispatch`/`worktree_stale`/`adapters`/`pending`/
     `accept`/`dispute`/`dismiss_finalize` plus review-state/tuning helpers).
     Conservatively still bugfix-only until the PG-backed characterization
-    harness (slice 3) lands; re-inflation is ratcheted in
-    `scripts/audit_maintainability_giant_baseline.toml`.
+    harness (slice 3) lands; `giant_file_ratchet` warns when the route crosses
+    the giant threshold or grows as a giant against the Git comparison base.
   - `src/server/routes/{agents,agents_crud,agents_setup,v1,resume}.rs` (all
     1000+ production lines). (`dispatches/thread_reuse.rs` dropped below the
     giant threshold in #3037 after its Postgres/Discord-API thread-map helpers
@@ -2463,7 +2463,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/server/mod.rs`
 - `src/server/routes/agents.rs`
 - `src/server/routes/agents_crud.rs`
-- `src/server/routes/agents_setup.rs`
 - `src/server/routes/health_api.rs`
 - `src/server/routes/kanban.rs`
 - `src/server/routes/resume.rs`
@@ -2484,7 +2483,8 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/router/message_handler/headless_turn.rs`
 - `src/services/discord/router/message_handler/intake_turn.rs`
 - `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs`
-- `src/services/discord/status_panel_orphan_store.rs`
+- `src/services/discord/runtime_bootstrap/gateway_lease.rs`
+- `src/services/discord/task_notification_delivery/store/response_fence.rs`
 - `src/services/discord/tmux_watcher.rs`
 - `src/services/discord/tui_prompt_relay/rehydration.rs`
 - `src/services/discord/turn_bridge/completion_postlude.rs`
@@ -2498,7 +2498,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`
-- `src/services/platform/tmux.rs`
 - `src/services/routines/agent_executor.rs`
 - `src/services/routines/discord_log.rs`
 - `src/services/session_host/herdr_gate.rs`

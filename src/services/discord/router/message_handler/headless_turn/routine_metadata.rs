@@ -205,17 +205,19 @@ pub(super) fn routine_tmux_session_name(
 pub(super) fn routine_metadata_role_binding(
     metadata: Option<&serde_json::Value>,
     provider: &ProviderKind,
+    channel_binding: Option<&settings::RoleBinding>,
 ) -> Option<settings::RoleBinding> {
     let metadata = valid_routine_metadata(metadata)?;
     let agent_id = routine_metadata_agent_id(Some(metadata))?;
-    // Resolve the agent's configured prompt path instead of hardcoding
-    // IDENTITY.md under config/agents: `default_prompt_path` reads the managed
-    // agents root and falls back to the legacy `<id>.prompt.md` layout, so
-    // agents on either layout still get their role prompt for routine turns
-    // (#3463). Falls back to the canonical IDENTITY.md path when unset.
-    let prompt_file =
-        crate::services::channel_roles::config_projection::default_prompt_path(agent_id)
-            .unwrap_or_default();
+    // The thread (or inherited parent) binding of the same agent carries its prompt_file;
+    // agents whose role prompt lives only there have no IDENTITY.md to fall back to.
+    let prompt_file = channel_binding
+        .filter(|binding| binding.role_id == agent_id && !binding.prompt_file.is_empty())
+        .map(|binding| binding.prompt_file.clone())
+        .or_else(|| {
+            crate::services::channel_roles::config_projection::default_prompt_path(agent_id)
+        })
+        .unwrap_or_default();
 
     Some(settings::RoleBinding {
         role_id: agent_id.to_string(),
@@ -247,4 +249,66 @@ where
         clear().await;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bind(root: &std::path::Path, parent: ChannelId, thread: Option<ChannelId>) {
+        let mut channels = serde_json::json!({
+            "claude": {"id": parent.to_string(), "prompt_file": root.join("family-agent.prompt.md")},
+        });
+        if let Some(thread) = thread {
+            channels["codex"] = serde_json::json!({
+                "id": thread.to_string(), "prompt_file": root.join("thread.prompt.md"),
+            });
+        }
+        crate::services::discord::agentdesk_config::write_bindings_for_test(
+            root,
+            serde_json::json!([{"id": "personal-obiseo", "name": "Obiseo", "provider": "claude",
+                "channels": channels}]),
+        );
+    }
+
+    fn routine_prompt(thread: ChannelId, parent: &(ChannelId, Option<String>)) -> String {
+        let metadata = serde_json::json!({"routine_id": "r1", "agent_id": "personal-obiseo"});
+        let resolved = resolve_thread_role_binding(thread, Some("routine"), Some(parent));
+        let binding = routine_metadata_role_binding(
+            Some(&metadata),
+            &ProviderKind::Claude,
+            resolved.role_binding.as_ref(),
+        )
+        .expect("routine binding");
+        assert_eq!(binding.role_id, "personal-obiseo");
+        binding.prompt_file
+    }
+
+    #[test]
+    fn routine_thread_uses_parent_prompt_file_and_thread_binding_wins() {
+        let root = tempfile::tempdir().unwrap();
+        let _env = crate::config::set_agentdesk_root_for_test(root.path());
+        let thread = ChannelId::new(43_892_701);
+        let parent = (
+            ChannelId::new(43_892_702),
+            Some("personal-obiseo".to_string()),
+        );
+
+        bind(root.path(), parent.0, None);
+        let inherited = routine_prompt(thread, &parent);
+        assert_eq!(
+            inherited,
+            root.path()
+                .join("family-agent.prompt.md")
+                .display()
+                .to_string()
+        );
+
+        bind(root.path(), parent.0, Some(thread));
+        let explicit = routine_prompt(thread, &parent);
+        assert_eq!(
+            explicit,
+            root.path().join("thread.prompt.md").display().to_string()
+        );
+    }
 }

@@ -429,6 +429,149 @@ async fn refresh_sequence_keeps_wip_warning(worktree: &Path) {
 // fails. Completion must still report success, edit the panel into its
 // completion footer, and leave nothing queued for deletion.
 #[tokio::test]
+async fn confirmed_tui_footer_refresh_leaves_existing_body_alone() {
+    use crate::services::agent_protocol::{RuntimeHandoffKind, StatusEvent};
+    use crate::services::discord::{
+        footer_view_reconciler as fvr, outbound::body_census::BodySource,
+    };
+
+    for (case, provider, runtime, body, replace, expected) in [
+        (
+            1,
+            ProviderKind::Claude,
+            RuntimeHandoffKind::ClaudeTui,
+            "Old answer",
+            false,
+            0,
+        ),
+        (
+            2,
+            ProviderKind::Codex,
+            RuntimeHandoffKind::CodexTui,
+            "Old answer",
+            true,
+            0,
+        ),
+        (
+            3,
+            ProviderKind::Codex,
+            RuntimeHandoffKind::CodexTui,
+            "",
+            false,
+            1,
+        ),
+        (
+            4,
+            ProviderKind::Claude,
+            RuntimeHandoffKind::ProcessBackend,
+            "Old answer",
+            true,
+            1,
+        ),
+    ] {
+        let channel = ChannelId::new(5_350_400 + case);
+        let message = MessageId::new(5_350_500 + case);
+        let owner =
+            fvr::CompletionFooterOwner::new(5_350_600 + case, chrono::Utc::now().timestamp());
+        let mut state = InflightTurnState::new(
+            provider.clone(),
+            channel.get(),
+            None,
+            1,
+            owner.user_msg_id,
+            message.get(),
+            "input".into(),
+            None,
+            None,
+            None,
+            None,
+            0,
+        );
+        state.runtime_kind = Some(runtime);
+        let shared = make_status_panel_v2_shared_for_tests();
+        shared.ui.placeholder_live_events.push_status_event(
+            channel,
+            StatusEvent::BackgroundTaskStart {
+                name: "Bash".into(),
+                summary: "work".into(),
+                tool_use_id: "job".into(),
+            },
+        );
+        let sink = fvr::FooterViewTestSink::default();
+        let writer = fvr::FooterViewWriter::test(shared.as_ref(), &sink);
+        assert!(
+            BodySource::from_state(&state)
+                .scope(fvr::note_turn_completed_footer(
+                    writer,
+                    channel,
+                    Some(message),
+                    owner,
+                    &provider,
+                    body,
+                    "⠋",
+                    false,
+                    false,
+                    "test",
+                ))
+                .await
+        );
+        assert_eq!(sink.edits().len(), 1, "initial edit for case {case}");
+
+        let refreshed =
+            fvr::note_background_refresh_due(writer, channel, Some(owner), "⠼", "test").await;
+        assert_eq!(
+            sink.edits().len() - 1,
+            expected,
+            "refresh PATCH count for case {case}"
+        );
+        assert_eq!(refreshed, expected != 0);
+        let before = sink.edits().len();
+        if replace {
+            let successor = MessageId::new(message.get() + 100);
+            let successor_owner =
+                fvr::CompletionFooterOwner::new(owner.user_msg_id + 100, owner.started_at_unix);
+            assert!(
+                fvr::note_turn_completed_footer(
+                    writer,
+                    channel,
+                    Some(successor),
+                    successor_owner,
+                    &ProviderKind::Antigravity,
+                    "New answer",
+                    "⠋",
+                    false,
+                    false,
+                    "test",
+                )
+                .await
+            );
+            assert_eq!(
+                sink.edits()[before..]
+                    .iter()
+                    .filter(|edit| edit.message_id == successor)
+                    .count(),
+                1
+            );
+            let _ = fvr::note_footer_superseded(writer, channel, successor_owner, "test").await;
+        } else {
+            let superseded = fvr::note_footer_superseded(writer, channel, owner, "test").await;
+            assert_eq!(superseded, expected != 0);
+        }
+        let edits = sink.edits();
+        let old_edits: Vec<_> = edits[1..]
+            .iter()
+            .filter(|edit| edit.message_id == message)
+            .collect();
+        assert_eq!(
+            old_edits.len(),
+            expected * 2,
+            "refresh and supersede PATCH count for case {case}"
+        );
+        assert!(old_edits.iter().all(|edit| edit.text.starts_with(body)));
+    }
+}
+
+#[tokio::test]
 async fn ledger_commit_failure_does_not_delete_a_completed_panel_4891() {
     let (_env_lock, _runtime_root) = isolate_agentdesk_runtime_root();
     let shared = make_two_message_status_panel_shared_for_tests();
@@ -450,7 +593,7 @@ async fn ledger_commit_failure_does_not_delete_a_completed_panel_4891() {
     ))
     .expect("persist the next turn's row");
     use crate::services::discord::status_panel_orphan_store as orphans;
-    orphans::enqueue_pending_bind(
+    orphans::tests::enqueue_pending_bind(
         &provider,
         &shared.token_hash,
         channel_id.get(),

@@ -22,7 +22,7 @@ use crate::services::dispatches::discord_delivery::{
 use crate::services::dispatches::result_header::{
     ResultHeaderMergeStatus, build_review_decision_completion_header,
     build_review_decision_dispatch_header, build_work_completion_result_header,
-    prepend_result_header,
+    prepend_result_header, truncate_chars,
 };
 use crate::services::engine_runtime::health_port::SlotRowGuard;
 use crate::services::git::GitCommand;
@@ -728,20 +728,6 @@ const DISPATCH_TITLE_PRIMARY_LIMIT: usize = 160;
 const DISPATCH_TITLE_COMPACT_LIMIT: usize = 96;
 const DISPATCH_TITLE_MINIMAL_LIMIT: usize = 72;
 
-fn truncate_chars(value: &str, limit: usize) -> String {
-    let total = value.chars().count();
-    if total <= limit {
-        return value.to_string();
-    }
-    if limit <= 1 {
-        return "…".chars().take(limit).collect();
-    }
-
-    let mut truncated: String = value.chars().take(limit - 1).collect();
-    truncated.push('…');
-    truncated
-}
-
 fn compact_dispatch_title(title: &str, limit: usize) -> String {
     let first_line = title
         .lines()
@@ -765,11 +751,6 @@ fn dispatch_type_label(dispatch_type: Option<&str>) -> &'static str {
         Some("pm-decision") => "🎯 PM 판단",
         Some("e2e-test") => "🧪 E2E 테스트",
         Some("consultation") => "💬 상담",
-        Some("scope-assessment") => "📐 범위 평가",
-        // #3594 (T3): plan = design/implementation-plan stage; plan-review =
-        // counter-model check of that plan before implementation.
-        Some("plan") => "🗺️ 계획",
-        Some("plan-review") => "🧭 계획 리뷰",
         Some("phase-gate") => "🚦 Phase Gate",
         _ => "dispatch",
     }
@@ -921,22 +902,6 @@ fn dispatch_instruction_line(
         }
         Some("consultation") => {
             "한 줄 지시: 필요한 조사/판단만 수행하고 상세 기준과 완료 규칙은 시스템 프롬프트의 [Current Task]를 따르세요."
-                .to_string()
-        }
-        Some("scope-assessment") => {
-            // #3605 (T2): scale evaluation only — no implementation. Detailed
-            // scope_depth contract lives in the [Dispatch Contract] section.
-            "한 줄 지시: 구현하지 말고 이 이슈의 스케일(scope_depth)만 평가하세요. 상세 기준과 완료 규칙은 시스템 프롬프트의 [Current Task]를 따르세요."
-                .to_string()
-        }
-        Some("plan") => {
-            // #3594 (T3): design + implementation plan only, no implementation.
-            "한 줄 지시: 구현하지 말고 설계와 구현계획(result.plan)만 작성하세요. 상세 기준과 완료 규칙은 시스템 프롬프트의 [Current Task]를 따르세요."
-                .to_string()
-        }
-        Some("plan-review") => {
-            // #3594 (T3): review the parent plan; verdict pass|rework in result.
-            "한 줄 지시: 부모 plan의 구현계획을 검토하고 result.verdict를 pass|rework로 판정하세요. 상세 기준과 완료 규칙은 시스템 프롬프트의 [Current Task]를 따르세요."
                 .to_string()
         }
         Some("phase-gate") => {

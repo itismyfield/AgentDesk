@@ -47,6 +47,15 @@ async fn marker_count(observer: &mut PgConnection) -> i64 {
         .unwrap()
 }
 
+async fn rollback_count(observer: &mut PgConnection) -> i64 {
+    sqlx::query_scalar(
+        "SELECT xact_rollback FROM pg_stat_database WHERE datname = current_database()",
+    )
+    .fetch_one(observer)
+    .await
+    .unwrap()
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn dead_letter_timeout_during_begin_does_not_poison_next_borrower_pg() {
     let db = TestPostgresDb::create().await;
@@ -206,6 +215,7 @@ async fn returned_connection_disposition_pg() {
         .finish();
     let _subscriber = tracing::subscriber::set_default(subscriber);
     for state in ["I", "T", "E", "stall"] {
+        let rollbacks_before = rollback_count(&mut observer).await;
         let proxy = PgWireProxy::start(&db.database_url, Duration::ZERO).await;
         let pool = super::pool_return::with_return_cleanup(
             PgPoolOptions::new()
@@ -238,7 +248,7 @@ async fn returned_connection_disposition_pg() {
                     connection.ping().await.unwrap();
                 }
             }
-            "stall" => proxy.stall("BEGIN; ROLLBACK;"),
+            "stall" => proxy.stall("pool return state"),
             _ => {}
         }
         writer.0.lock().unwrap().clear();
@@ -270,7 +280,17 @@ async fn returned_connection_disposition_pg() {
             assert_ne!(before, after, "{state}: unsafe connection is discarded");
         }
         match state {
-            "I" => assert!(!logs.contains("WARN"), "idle return must be quiet: {logs}"),
+            "I" => {
+                assert!(!logs.contains("WARN"), "idle return must be quiet: {logs}");
+                sqlx::raw_sql("SELECT pg_stat_force_next_flush()")
+                    .execute(&mut *connection)
+                    .await
+                    .unwrap();
+                connection.ping().await.unwrap();
+                let rollbacks = rollback_count(&mut observer).await - rollbacks_before;
+                eprintln!("idle_return_xact_rollback_delta={rollbacks}");
+                assert_eq!(rollbacks, 0, "idle return must not roll back a transaction");
+            }
             "T" => {
                 assert_eq!(
                     logs.matches("open transaction; rolled back").count(),

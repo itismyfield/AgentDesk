@@ -27,7 +27,7 @@ use crate::services::tui_o::store::ChannelStore;
 mod activation_io;
 pub mod agy_host;
 mod child_retirement;
-mod first_init;
+pub(super) mod first_init;
 mod fresh_input;
 mod managed_start;
 mod missing;
@@ -106,6 +106,14 @@ pub trait HostIo: Send + Sync + 'static {
         _provider: ShadowProvider,
     ) -> impl Future<Output = Result<FencedFacts, String>> + Send {
         std::future::ready(Err("this host has no intake fence".into()))
+    }
+    /// The fence for a prelaunch init, where an input row nobody claimed yet is held, not run.
+    fn prelaunch_fence(
+        &self,
+        channel: u64,
+        provider: ShadowProvider,
+    ) -> impl Future<Output = Result<FencedFacts, String>> + Send {
+        self.intake_fence(channel, provider)
     }
     /// Legacy custody under its adoption lock before first `init`; never judges TUI output.
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String>;
