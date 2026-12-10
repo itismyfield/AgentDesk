@@ -11,6 +11,9 @@ pub(super) fn eligible(line: &str, submitted_at: &chrono::DateTime<chrono::Utc>)
     let Ok(json) = serde_json::from_str::<serde_json::Value>(line) else {
         return false;
     };
+    if crate::services::tui_turn_state::claude_sidechain_record(&json) {
+        return false;
+    }
     let Some(stamp) = json.get("timestamp").and_then(serde_json::Value::as_str) else {
         return false;
     };

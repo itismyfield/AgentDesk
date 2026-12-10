@@ -13,6 +13,8 @@ use serde_json::Value;
 #[cfg(unix)]
 mod receipt;
 #[cfg(unix)]
+pub(crate) mod receipt_note;
+#[cfg(unix)]
 pub mod terminal;
 #[cfg(unix)]
 pub(crate) use receipt::MembershipReceipt;
@@ -302,14 +304,38 @@ mod projection {
         pub fn analyze(&self, registrations: &[Registration]) -> Result<Analysis, String> {
             self.analyze_closed(registrations, None)
         }
+        pub(crate) fn analyze_for_settlement(
+            &self,
+            registrations: &[Registration],
+            raw: Option<&terminal::RawWitness>,
+        ) -> Result<Analysis, String> {
+            let mut analysis = self.analyze_closed(registrations, raw)?;
+            // A bare remove at the prefix edge can still acquire its command row.
+            if self.raw_closer(raw).is_none()
+                && let Some(last) = self.facts.last()
+                && matches!(last.event, Some(Event::Withdraw(_)))
+                && last.receipt.is_some()
+            {
+                analysis.evidence.retain(|evidence| {
+                    evidence.disposition != Disposition::WithdrawnNotExecuted
+                        || evidence.range.1 != last.range.1
+                });
+            }
+            Ok(analysis)
+        }
+        fn raw_closer<'a>(
+            &self,
+            raw: Option<&'a terminal::RawWitness>,
+        ) -> Option<&'a terminal::RawWitness> {
+            raw.filter(|raw| !self.idle() && raw.tail.through == self.through)
+        }
         /// `raw` adds one closing edge after the last complete record; it is never a record.
         pub fn analyze_closed(
             &self,
             registrations: &[Registration],
             raw: Option<&terminal::RawWitness>,
         ) -> Result<Analysis, String> {
-            let open = self.state != super::super::TurnState::Idle;
-            let raw = raw.filter(|raw| open && raw.tail.through == self.through);
+            let raw = self.raw_closer(raw);
             let closer = raw.map(|raw| Fact {
                 range: raw.range(),
                 row: None,
@@ -350,7 +376,7 @@ mod projection {
             .into_iter()
             .filter(|receipt| {
                 let (namespace, ticket) = receipt.identity();
-                let (_, row, range, _) = receipt.record();
+                let (kind, row, range, _) = receipt.record();
                 let mut scoped = registrations.to_vec();
                 for registration in &mut scoped {
                     registration.candidate =
@@ -362,7 +388,7 @@ mod projection {
                     }
                 }
                 let mut matched = false;
-                reduce(
+                let confirmed = reduce(
                     &self.binding,
                     (&self.facts, None),
                     &scoped,
@@ -376,7 +402,12 @@ mod projection {
                     None,
                 )
                 .is_ok()
-                    && matched
+                    && matched;
+                if !confirmed {
+                    let note = format!("{kind} row {row} at {}", range.0);
+                    receipt_note::held(ticket.channel_id, (Some(ticket), 0), "unconfirmed", &note);
+                }
+                confirmed
             })
             .collect()
         }
@@ -407,7 +438,10 @@ mod projection {
                 return Ok(());
             }
             let value: Value = serde_json::from_slice(line).map_err(|e| e.to_string())?;
-            terminal::gate(&self.binding, &value)?;
+            // A child row advances the captured offset without opening or closing a root turn.
+            if !terminal::parent_row(&self.binding, &value)? {
+                return Ok(());
+            }
             let row = row_key(&value);
             let mut boundaries = Vec::new();
             let facts = classify(self.binding.provider, &value);
