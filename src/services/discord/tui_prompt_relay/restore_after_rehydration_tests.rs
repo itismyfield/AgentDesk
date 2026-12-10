@@ -34,29 +34,18 @@ fn delayed_codex_rehydration_restores_one_idle_watcher_pg() {
                 .assert_activity(Activity::Unknown, "watcher_unbound")
                 .await;
 
-            let mut next_rehydrate = tokio::time::Instant::now();
-            codex_source_phase(fixture.shared(), &mut next_rehydrate).await;
-            assert!(
-                dedupe::runtime_binding_for_tmux_session(&fixture.install.session).is_some(),
-                "the real source phase must finish rehydration"
-            );
-            assert_eq!(
-                submitted.submissions(),
-                1,
-                "completed discovery must retry the skipped boot watcher exactly once"
-            );
-            fixture.assert_activity(Activity::Idle, "closed").await;
-            let first = fixture.install.handle();
-            for _ in 0..2 {
-                next_rehydrate = tokio::time::Instant::now();
+            for _ in 0..3 {
+                let mut next_rehydrate = tokio::time::Instant::now();
                 codex_source_phase(fixture.shared(), &mut next_rehydrate).await;
+                assert!(
+                    dedupe::runtime_binding_for_tmux_session(&fixture.install.session).is_some(),
+                    "the real source phase must keep the transcript binding"
+                );
             }
             assert_eq!(
                 submitted.submissions(),
-                1,
-                "later ticks must reuse the watcher"
+                0,
+                "rehydration must not re-register the legacy watcher (#7651 D11)"
             );
-            assert!(Arc::ptr_eq(&first.cancel, &fixture.install.handle().cancel));
-            assert_eq!(submitted.cancel_and_join_all().await.len(), 1);
         });
 }
