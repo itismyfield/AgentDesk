@@ -16,7 +16,7 @@ use sha2::Digest;
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! { pub static EVALUATIONS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) }; }
-/// Membership probes and the last pending list handed to the migration (#8471).
+/// Membership probes and the last pending list handed to the migration.
 #[cfg(any(test, feature = "test-support"))]
 thread_local! { pub static PENDING_PROBES: std::cell::RefCell<(usize, Vec<UnitKey>)> = const { std::cell::RefCell::new((0, Vec::new())) }; }
 fn probed<T>(value: T) -> T {

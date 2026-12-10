@@ -136,7 +136,7 @@ async fn transient_notice_census_failure_recovers_with_identical_key_and_posts_o
     }
 }
 
-/// #8471: preparing notices probed `fresh` once per owed notice and the growing pending list once
+/// Preparing notices probed `fresh` once per owed notice and the growing pending list once
 /// per ledger key, so membership work grew with the square of the replayed notices.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
