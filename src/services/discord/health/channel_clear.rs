@@ -6,6 +6,8 @@ use crate::services::discord::commands::ClearCommand;
 pub(crate) struct ChannelClearOutcome {
     pub(crate) cleared: bool,
     pub(crate) refused: bool,
+    pub(crate) turn_stopped: bool,
+    pub(crate) discarded_count: Option<usize>,
     pub(crate) reason: Option<String>,
     pub(crate) provider: String,
     pub(crate) notice: String,
@@ -37,15 +39,19 @@ impl HealthRegistry {
         let result = ClearCommand::Http { reason }
             .run(&http, &shared, &provider, channel_id, actor)
             .await;
-        let (cleared, refused, notice, reason) = match result {
+        let (cleared, refused, turn_stopped, discarded_count, notice, reason) = match result {
             Ok(report) => {
                 let cleared = report.confirmed();
                 let reason = report
                     .warning()
                     .or_else(|| (!cleared).then(|| report.reply()));
-                (cleared, false, report.reply(), reason)
+                let (stopped, count) = (report.stopped_turn(), report.discarded_count());
+                (cleared, false, stopped, count, report.reply(), reason)
             }
-            Err(error) => (false, true, error.to_string(), Some(error.to_string())),
+            Err(error) => {
+                let error = error.to_string();
+                (false, true, false, None, error.clone(), Some(error))
+            }
         };
         let posted = channel_id.say(&http, &notice).await;
         if let Err(error) = &posted {
@@ -54,6 +60,8 @@ impl HealthRegistry {
         Ok(ChannelClearOutcome {
             cleared,
             refused,
+            turn_stopped,
+            discarded_count,
             reason,
             provider: provider.as_str().to_string(),
             notice,

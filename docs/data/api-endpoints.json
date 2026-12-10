@@ -8391,7 +8391,7 @@
   },
   {
     "category": "queue",
-    "description": "Clear (reset) a channel's AI session the way the `!clear` text command and `/clear` do, through the same function: discards waiting inputs, stops a running turn, forgets the provider session so the next turn starts a new one, records the reset audit (command `POST /api/channels/{id}/clear`, with the request reason), and posts the same cleared notice in the channel. Like `!clear`, a running turn is stopped and cleared rather than refused; `cleared` is true (HTTP 200) only when every cleanup step was confirmed, the same judgement that marks the reset audit `cleared`; otherwise `cleared` is false (HTTP 500) and `reason` carries the notice's warning line, for example a provider session selector that could not be forgotten. `refused` is true (HTTP 409) only when the clear itself failed, with the failure in `reason`. An explicit `provider` picks the runtime; without it the channel's configured provider binding does.",
+    "description": "Clear (reset) a channel's AI session the way the `!clear` text command and `/clear` do, through the same function: discards waiting inputs, stops a running turn, forgets the provider session so the next turn starts a new one, records the reset audit (command `POST /api/channels/{id}/clear`, with the request reason), and posts the same cleared notice in the channel. Like `!clear`, a running turn is stopped and cleared rather than refused; `cleared` is true (HTTP 200) only when every cleanup step was confirmed, the same judgement that marks the reset audit `cleared`; otherwise `cleared` is false (HTTP 500) and `reason` carries the notice's warning line, for example a provider session selector that could not be forgotten. `refused` is true (HTTP 409) only when the clear itself failed, with the failure in `reason`. `turn_stopped` is true when a running turn was stopped by this clear (false on an idle channel), and `discarded_count` is the number of waiting messages it discarded (null when the mailbox could not say). An explicit `provider` picks the runtime; without it the channel's configured provider binding does.",
     "example": {
       "request": {
         "body": {
@@ -8404,11 +8404,13 @@
       "response": {
         "channel_id": "1311000000000000002",
         "cleared": true,
+        "discarded_count": 0,
         "notice": "세션을 초기화했어요.\n대기 메시지 0건을 비웠어요.",
         "notice_message_id": "1311000000000000003",
         "provider": "claude",
         "reason": null,
-        "refused": false
+        "refused": false,
+        "turn_stopped": false
       },
       "scenario": "happy",
       "status": 200

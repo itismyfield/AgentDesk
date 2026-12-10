@@ -38,6 +38,7 @@ pub(in crate::services::discord) struct ClearReport {
     pub(super) failed: Vec<&'static str>,
     /// The session transition stayed held past its wait, so the clear went ahead without it.
     pub(super) transition_busy: bool,
+    pub(super) turn_removed: bool,
     pub(super) stop_unconfirmed: bool,
     pub(super) end_unconfirmed: bool,
     pub(super) previous_session_unconfirmed: bool,
@@ -46,6 +47,14 @@ pub(in crate::services::discord) struct ClearReport {
 }
 
 impl ClearReport {
+    pub(in crate::services::discord) fn stopped_turn(&self) -> bool {
+        self.turn_removed && !self.stop_unconfirmed
+    }
+
+    pub(in crate::services::discord) fn discarded_count(&self) -> Option<usize> {
+        self.discarded.as_ref().map(BTreeSet::len)
+    }
+
     pub(in crate::services::discord) fn confirmed(&self) -> bool {
         self.failed.is_empty()
             && self.discarded.is_some()
@@ -141,6 +150,7 @@ impl ClearReport {
     /// Takes the mailbox clear's write outcome and the queued and marker ids it discarded, each
     /// source id once, without the active or starting turn's.
     pub(super) fn absorb(&mut self, cleared: &ClearChannelResult) {
+        self.turn_removed = cleared.removed_token.is_some();
         self.retried.extend_from_slice(&cleared.persistence.retried);
         self.failed.extend_from_slice(&cleared.persistence.failed);
         self.discarded = (!cleared.persistence.count_unknown).then(|| {
