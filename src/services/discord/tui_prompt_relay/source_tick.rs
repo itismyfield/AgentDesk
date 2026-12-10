@@ -148,7 +148,7 @@ pub(super) fn rehydrate_codex_source_bindings(shared: &Arc<SharedData>) {
 
 /// A source bound after the boot scan wakes its channel's existing input owner once
 /// per exact source; it never re-attaches a legacy watcher.
-fn wake_exact_codex_owners(shared: &Arc<SharedData>) {
+async fn wake_exact_codex_owners(shared: &Arc<SharedData>) {
     static WOKEN: Mutex<std::collections::BTreeSet<(u64, String, String)>> =
         Mutex::new(std::collections::BTreeSet::new());
     let exact =
@@ -163,7 +163,7 @@ fn wake_exact_codex_owners(shared: &Arc<SharedData>) {
         };
         let channel_id = ChannelId::new(channel);
         if shared.tmux_watchers.channel_binding(&channel_id).is_some()
-            || exact(channel).as_deref() != Some(tmux.as_str())
+            || exact(channel).await.as_deref() != Some(tmux.as_str())
             || !WOKEN.lock().unwrap_or_else(|e| e.into_inner()).insert((
                 channel,
                 tmux,
@@ -202,7 +202,7 @@ pub(super) async fn codex_source_phase(
         })
         .await;
         if completed.load(Ordering::Acquire) {
-            wake_exact_codex_owners(shared);
+            wake_exact_codex_owners(shared).await;
         }
         *next_rehydrate = now + CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL;
     }
