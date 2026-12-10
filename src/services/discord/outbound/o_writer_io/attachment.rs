@@ -14,7 +14,7 @@ pub(super) async fn post(
     bytes: Vec<u8>,
     filename: String,
 ) -> PostOutcome {
-    let multipart = match multipart(channel, caption, bytes, filename) {
+    let multipart = match multipart(caption, bytes, filename) {
         Ok(multipart) => multipart,
         Err(error) => return PostOutcome::Withheld(format!("attachment payload: {error}")),
     };
@@ -31,13 +31,12 @@ pub(super) async fn post(
 }
 
 fn multipart(
-    channel: u64,
     caption: String,
     bytes: Vec<u8>,
     filename: String,
 ) -> Result<Multipart, serde_json::Error> {
     let metadata = serenity::CreateAttachment::bytes(Vec::new(), filename.clone());
-    let message = super::super::notification_policy::scoped_message(channel)
+    let message = serenity::CreateMessage::new()
         .content(caption)
         .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions())
         .add_file(metadata);
