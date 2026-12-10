@@ -1,4 +1,4 @@
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::intake_outbox::owner_fence_pg_tests::{move_owner, owners, seed, snapshot};
 use crate::services::cluster::intake_worker::*;
 use serde_json::Value;

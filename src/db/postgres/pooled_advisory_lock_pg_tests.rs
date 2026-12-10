@@ -1,5 +1,5 @@
 use super::PooledAdvisoryLock;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::postgres;
 use crate::test_support::wait::{WAIT_CAP, await_within, join_within};
 use sqlx::{Connection, PgConnection, PgPool};

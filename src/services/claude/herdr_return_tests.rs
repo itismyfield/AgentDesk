@@ -125,7 +125,7 @@ impl ReturnPorts for Ports {
 #[cfg(test)]
 struct Fixture {
     rt: tokio::runtime::Runtime,
-    db: Option<crate::db::auto_queue::test_support::TestPostgresDb>,
+    db: Option<crate::db::test_postgres_db::TestPostgresDb>,
     pool: PgPool,
     cwd: tempfile::TempDir,
     session: String,
@@ -143,7 +143,7 @@ impl Fixture {
         let env =
             TestEnvVarGuard::set_path_after_shared_test_env_lock("CLAUDE_CONFIG_DIR", home.path());
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let db = rt.block_on(crate::db::auto_queue::test_support::TestPostgresDb::create());
+        let db = rt.block_on(crate::db::test_postgres_db::TestPostgresDb::create());
         let pool = rt.block_on(db.connect_and_migrate());
         let session = uuid::Uuid::new_v4().to_string();
         let prepared = PreparedIncarnation::prepare_at(

@@ -1,5 +1,5 @@
 use super::permit::{EffectTarget, PermitRefusal, PreparedRetryStart, RetryPermit, StartPermit};
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::replay_disposition::write::{
     self, BeginAck, BeginFrom, CanonicalInput, EffectProjection, NoEffectAck,
 };

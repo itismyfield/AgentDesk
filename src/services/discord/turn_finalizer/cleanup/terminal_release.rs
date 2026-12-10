@@ -251,7 +251,7 @@ mod tests {
             HELD, OWN, mark_herdr,
         };
         with_isolated_runtime_root(|| async move {
-            let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let mut shared = make_shared_data_for_tests();
             Arc::get_mut(&mut shared).unwrap().pg_pool = Some(db.connect_and_migrate().await);
             let (pool, provider) = (shared.pg_pool.clone().unwrap(), ProviderKind::Claude);

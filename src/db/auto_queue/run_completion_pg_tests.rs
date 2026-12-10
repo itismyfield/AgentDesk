@@ -3,7 +3,7 @@
 
 use crate::db::auto_queue::run_completion_barrier_tests::{COMPLETION_BARRIER, CompletionBarrier};
 use crate::db::auto_queue::runs::{RunCompletionBlockedReason, RunCompletionOutcome};
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::auto_queue::{ENTRY_STATUS_SKIPPED, EntryStatusUpdateOptions};
 use crate::services::auto_queue::transactions::{
     finalize_run_if_ready_pg, update_entry_status_on_pg,

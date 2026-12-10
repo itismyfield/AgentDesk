@@ -52,10 +52,10 @@ fn admitted(stored: Stored) -> bool {
 }
 
 async fn postgres() -> (
-    crate::db::auto_queue::test_support::TestPostgresDb,
+    crate::db::test_postgres_db::TestPostgresDb,
     sqlx::PgPool,
 ) {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     (db, pool)
 }

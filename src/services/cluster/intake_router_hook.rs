@@ -826,7 +826,7 @@ async fn agent_preferred_labels_for_channel(
 pub mod pg_tests {
     use super::*;
     #[cfg(test)]
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
 
     pub fn ctx_for_channel<'a>(
         mode: IntakeRoutingMode,

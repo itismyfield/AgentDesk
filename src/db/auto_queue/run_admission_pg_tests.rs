@@ -8,7 +8,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::db::auto_queue::phase_gates::{PhaseGateStateWrite, save_phase_gate_state_on_pg};
 use crate::db::auto_queue::runs::{RunCompletionBlockedReason, RunCompletionOutcome};
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::auto_queue::{ENTRY_STATUS_PENDING, EntryStatusUpdateOptions};
 use crate::services::auto_queue::transactions::update_entry_status_on_pg;
 use crate::services::auto_queue::transactions::{

@@ -2,7 +2,7 @@
 //! completing writes and every notice, census metadata failures and racing callers.
 
 use super::{finalize_run_if_ready_on_pg_tx, finalize_run_if_ready_pg};
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::auto_queue::{ENTRY_STATUS_SKIPPED, EntryStatusUpdateOptions, RunCompletionOutcome};
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 use serde_json::{Value, json};

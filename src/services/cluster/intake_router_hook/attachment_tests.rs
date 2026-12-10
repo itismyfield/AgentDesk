@@ -2,7 +2,7 @@ use super::pg_tests::{
     ctx_for_channel, seed_agent_with_preference, seed_worker_node_with_capabilities,
 };
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::intake_outbox::*;
 use crate::services::cluster::attachment_transfer::*;
 use serde_json::json;

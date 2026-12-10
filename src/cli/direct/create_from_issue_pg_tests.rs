@@ -1,5 +1,5 @@
 use super::upsert_backlog_card_from_issue_pg;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::kanban::{IssueCardUpsert, upsert_card_from_issue_pg};
 use serde_json::{Value, json};
 

@@ -15,7 +15,7 @@ mod restored_session_cwd_channel_isolation_pg_tests {
         consume_dispatched_origin_ghost_if_current, load_restored_session_cwd,
         rebind_restored_dispatch_if_missing,
     };
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::db::dispatched_sessions::{HookSessionUpsert, upsert_hook_session_pg};
     use crate::services::discord::adk_session::build_namespaced_session_key;
     use crate::services::provider::ProviderKind;

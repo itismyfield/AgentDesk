@@ -1,5 +1,5 @@
 use super::{ActivationRows, activation_rows, fenced_activation_rows};
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::intake_outbox::{
     FailedPreAcceptSweepOutcome, claim_pending_for_target_except, sweep_failed_pre_accept_once,
 };

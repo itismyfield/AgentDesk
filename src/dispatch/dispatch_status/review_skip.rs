@@ -112,7 +112,7 @@ pub(super) async fn restore_auto_queue_mainline_after_review_skip_on_pg(
 mod semaphore_pg_tests {
     use super::restore_auto_queue_mainline_after_review_skip_on_pg;
     use crate::config::ClusterSemaphoreConfig;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::db::dispatch_semaphores::try_acquire_dispatch_semaphores_on_pg_tx;
     use serde_json::json;
     use sqlx::PgPool;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::intake_outbox_delivery_proof::{list_stale_dispatched, settle_dispatched_unknown};
 use chrono::{DateTime, Duration, Utc};
 

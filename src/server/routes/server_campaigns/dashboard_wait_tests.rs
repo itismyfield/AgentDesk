@@ -167,7 +167,7 @@ mod human_waits {
 
     use crate::{
         db::server_campaigns as store,
-        dispatch::test_support::DispatchPostgresTestDb,
+        db::dispatch_test_db::DispatchPostgresTestDb,
         domain::campaign::{
             decision_item::{ApprovalBinding, ForumApproval},
             model::{CampaignControl, Command, CommandEnvelope},

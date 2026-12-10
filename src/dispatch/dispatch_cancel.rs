@@ -617,8 +617,8 @@ mod pg_observability_tests {
 
     async fn create_test_pg_db(
         prefix: &str,
-    ) -> crate::dispatch::test_support::DispatchPostgresTestDb {
-        crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    ) -> crate::db::dispatch_test_db::DispatchPostgresTestDb {
+        crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             prefix,
             "dispatch cancel observability tests",
         )
@@ -637,7 +637,7 @@ mod pg_observability_tests {
         let pool = pg_db.connect_and_migrate().await;
 
         let dispatch_id = "dispatch-cancel-obs-3039";
-        crate::dispatch::test_support::seed_pg_dispatch(&pool, dispatch_id, "Cancel obs test")
+        crate::db::dispatch_test_db::seed_pg_dispatch(&pool, dispatch_id, "Cancel obs test")
             .await;
 
         let changed = cancel_dispatch_and_reset_auto_queue_on_pg(
@@ -674,7 +674,7 @@ mod pg_observability_tests {
         let mut dispatch_ids = Vec::new();
         for (index, context) in contexts.iter().enumerate() {
             let dispatch_id = format!("dispatch-cancel-malformed-context-{index}");
-            crate::dispatch::test_support::seed_pg_dispatch(
+            crate::db::dispatch_test_db::seed_pg_dispatch(
                 &pool,
                 &dispatch_id,
                 "Malformed context cancel test",

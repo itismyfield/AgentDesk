@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::pg_wire_proxy::PgWireProxy;
 use crate::engine::ops::register_globals_with_supervisor_and_pg;
 
@@ -213,11 +213,11 @@ mod config_ops_tests {
 
     impl TestDatabase {
         async fn create() -> Self {
-            let admin_url = crate::dispatch::test_support::postgres_admin_database_url();
+            let admin_url = crate::db::dispatch_test_db::postgres_admin_database_url();
             let database_name = format!("agentdesk_config_ops_{}", uuid::Uuid::new_v4().simple());
             let database_url = format!(
                 "{}/{}",
-                crate::dispatch::test_support::postgres_base_database_url(),
+                crate::db::dispatch_test_db::postgres_base_database_url(),
                 database_name
             );
             crate::db::postgres::create_test_database(

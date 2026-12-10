@@ -115,7 +115,7 @@ fn pg_required_response() -> (StatusCode, Json<serde_json::Value>) {
 }
 
 fn resolve_channel_identifier(value: &str) -> Option<u64> {
-    super::dispatches::resolve_channel_alias_pub(value).or_else(|| value.trim().parse::<u64>().ok())
+    crate::config::resolve_channel_alias(value).or_else(|| value.trim().parse::<u64>().ok())
 }
 
 pub(super) fn channel_identifier_matches(left: &str, right: &str) -> bool {

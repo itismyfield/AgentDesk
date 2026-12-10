@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::intake_outbox_force_fail::{ForceFailError, force_fail_and_retry_as_new};
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
 use serde_json::json;

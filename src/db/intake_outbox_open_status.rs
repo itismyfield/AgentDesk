@@ -13,7 +13,7 @@ pub const INTAKE_OUTBOX_OPEN_STATUSES_SQL: &str =
 #[cfg(test)]
 mod tests {
     use super::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::db::intake_outbox_status::IntakeOutboxStatus;
     use std::collections::BTreeSet;
 

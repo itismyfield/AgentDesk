@@ -12,10 +12,10 @@ type LegacyTextRow = (
 );
 
 async fn image_pool() -> (
-    crate::dispatch::test_support::DispatchPostgresTestDb,
+    crate::db::dispatch_test_db::DispatchPostgresTestDb,
     PgPool,
 ) {
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "agentdesk_outbox_image",
         "outbox image transport",
     )

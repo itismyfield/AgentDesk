@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::pg_wire_proxy::PgWireProxy;
 use crate::db::relay_dead_letter::{self as dlq, RelayDeadLetterRecord};
 use sqlx::{Connection, PgConnection};

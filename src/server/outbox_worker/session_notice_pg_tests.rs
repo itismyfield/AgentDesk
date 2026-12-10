@@ -1,5 +1,5 @@
 use super::drain_message_outbox_once;
-use crate::dispatch::test_support::DispatchPostgresTestDb;
+use crate::db::dispatch_test_db::DispatchPostgresTestDb;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::message_outbox::{self, OutboxMessage};

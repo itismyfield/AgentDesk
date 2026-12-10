@@ -2,7 +2,7 @@
 #![cfg(unix)]
 
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind, upsert_hook_session_with_identity_pg,
 };

@@ -1,7 +1,7 @@
 //! Admission policy reads go through the production router, including its owner and O fences.
 use super::pg_tests::{ctx_for_channel, seed_agent_with_preference, seed_session_owner};
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::pg_wire_proxy::PgWireProxy;
 use serde_json::json;
 use std::time::Duration;

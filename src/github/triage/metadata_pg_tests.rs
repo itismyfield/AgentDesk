@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::kanban::upsert_card_from_issue_pg;
 use crate::github::test_support::issue;
 use serde_json::{Value, json};

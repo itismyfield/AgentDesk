@@ -22,10 +22,10 @@ fn logs(reader: &mut std::fs::File) -> String {
 }
 
 async fn database() -> (
-    crate::db::auto_queue::test_support::TestPostgresDb,
+    crate::db::test_postgres_db::TestPostgresDb,
     sqlx::PgPool,
 ) {
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     (fixture, pool)
 }

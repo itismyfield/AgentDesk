@@ -11,7 +11,7 @@ use crate::services::turn_orchestrator::{ChannelMailboxHandle, ChannelMailboxReg
 use sqlx::PgPool;
 use std::sync::atomic::Ordering;
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::decisions::EventKind;
 use crate::db::decisions::test_support::{insert_event, row as pg_row};
 use poise::serenity_prelude::ChannelId;

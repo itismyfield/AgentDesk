@@ -154,7 +154,7 @@ async fn clear_consent_settles_only_exact_durable_waiting_refs_and_keeps_unknown
 }
 
 async fn actual_user_default_clear_settlement(retired: bool) {
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedExecution, HostedOwner, HostedState, SourceRef,
     };

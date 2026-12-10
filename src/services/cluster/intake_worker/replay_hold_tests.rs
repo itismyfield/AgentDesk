@@ -1,5 +1,5 @@
 //! Replay authority remains in PostgreSQL when a worker or its in-memory runtime is replaced.
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::intake_outbox::{InsertPendingPayload, insert_pending};
 use crate::services::cluster::intake_worker::*;
 use crate::services::discord::health::owner_runtime_for_tests;

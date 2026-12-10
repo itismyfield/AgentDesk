@@ -1,4 +1,4 @@
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::dispatched_sessions::{
     RetryDispatchMeta, disconnect_session_and_prepare_retry_pg,
     fail_force_killed_dispatch_without_retry_pg,

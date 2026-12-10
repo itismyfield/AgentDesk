@@ -1,6 +1,6 @@
 //! Restored binding-only state reads durable identity without starting or clearing a session.
 use crate::config::Config;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };

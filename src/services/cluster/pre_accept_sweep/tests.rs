@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::intake_outbox::FailedPreAcceptSweepOutcome;
 use crate::services::cluster::execution_requirements::tests::ready_node;
 use crate::services::session_forwarding::probe::fixture_tests::ScopedReadinessProbe;

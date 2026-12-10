@@ -56,10 +56,10 @@ async fn create_test_pool(
     prefix: &str,
     label: &str,
 ) -> (
-    crate::dispatch::test_support::DispatchPostgresTestDb,
+    crate::db::dispatch_test_db::DispatchPostgresTestDb,
     PgPool,
 ) {
-    let pg_db = crate::dispatch::test_support::DispatchPostgresTestDb::create(prefix, label).await;
+    let pg_db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(prefix, label).await;
     let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
     (pg_db, pool)
 }
@@ -234,7 +234,7 @@ async fn claim_after_exhausting_rearms(pool: &PgPool) -> ClaimedFire {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_scheduled_message_default_notify_reaches_push_outbox() {
-    let pg_db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let pg_db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "agentdesk_smsg_notify_default",
         "scheduled message default notify bot regression",
     )

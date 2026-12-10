@@ -43,7 +43,7 @@ async fn m9_the_worker_reobserves_every_host_after_an_indeterminate_restart_pg()
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::db::server_campaigns::{
         CommandOutcome, ReceiptResponse,
         command_transaction::{self, Preparation, StoreRequest},

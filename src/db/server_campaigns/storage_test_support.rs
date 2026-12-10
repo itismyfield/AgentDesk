@@ -1,4 +1,4 @@
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::server_campaigns::*;
 use crate::domain::campaign::model::*;
 use crate::services::campaign_execution::{commands, control::test_support as domain};

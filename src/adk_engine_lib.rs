@@ -286,7 +286,7 @@ mod ke_engine_test_host {
     mod exec_allowlist_tests;
     /// A routine thread admitted only on its verified provider's mailbox.
     mod routine_provider_choice {
-        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::db::test_postgres_db::TestPostgresDb;
         use crate::services::routines::agent_executor::*;
         use crate::services::routines::provider_choice::ProviderChoice;
         use crate::services::routines::runtime::RoutineRunOutcome;

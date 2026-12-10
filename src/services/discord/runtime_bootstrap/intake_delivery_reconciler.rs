@@ -90,7 +90,7 @@ async fn reconcile_in_tx(
 #[cfg(test)]
 mod postgres_tests {
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::db::intake_outbox_delivery_proof::list_stale_dispatched;
     use chrono::Duration;
     use sqlx::AssertSqlSafe;

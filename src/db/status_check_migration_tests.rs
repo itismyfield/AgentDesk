@@ -1,5 +1,5 @@
 use crate::db::auto_queue::run_status::ACTIVATE_ELIGIBLE_RUN_STATUSES;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::auto_queue::{
     ENTRY_STATUS_DISPATCHED, ENTRY_STATUS_DONE, ENTRY_STATUS_FAILED, ENTRY_STATUS_PENDING,
     ENTRY_STATUS_SKIPPED, ENTRY_STATUS_USER_CANCELLED,

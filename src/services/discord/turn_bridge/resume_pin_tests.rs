@@ -98,7 +98,7 @@ fn actual_postlude_runtime_proof(response: Option<&str>, case: &str) {
         use crate::db::session_transcripts::record_channel_clear_boundary;
         use crate::services::discord::health::routine_ports::build_routine_agent_executor;
         use crate::services::routines::{NewRoutine, RoutineStore};
-        let db = if response.is_some() { Some(crate::dispatch::test_support::DispatchPostgresTestDb::create("sa2_postlude", "SA2 actual caller").await) } else { None };
+        let db = if response.is_some() { Some(crate::db::dispatch_test_db::DispatchPostgresTestDb::create("sa2_postlude", "SA2 actual caller").await) } else { None };
         let pool = if let Some(db) = &db { Some(db.connect_and_migrate_with_max_connections(4).await) } else { None };
         let shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool.clone());
         let owner = ChannelId::new(580899);

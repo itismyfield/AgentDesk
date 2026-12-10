@@ -637,7 +637,7 @@ mod tests {
         assert!(started.elapsed() >= WAIT_CAP);
         tokio::time::resume();
 
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_db_retention_pressure",
             "db_retention pressure and step commits",
         )
@@ -730,7 +730,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn db_retention_preserves_permanent_outbox_dedupe_sentinels() {
-        let Some(db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_db_retention_outbox_persistent_dedupe",
             "db_retention persistent outbox dedupe contract",
         )
@@ -885,7 +885,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn db_retention_prunes_old_rows_archives_turns_and_is_idempotent() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_db_retention_3865",
             "db_retention #3865 lifecycle/skill_usage/turns coverage",
         )
@@ -1061,7 +1061,7 @@ mod tests {
     /// once none does; an unreferenced aged snapshot goes on the first pass.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn db_retention_context_snapshot_pg_reference_gate() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_db_retention_4658_snapshots",
             "db_retention #4658 context snapshot referenced/aged policy",
         )
@@ -1140,7 +1140,7 @@ mod tests {
     /// `smcs_active` surviving catches that condition being dropped from the predicate.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn db_retention_context_snapshot_terminal_reclaim() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_db_retention_4723_reclaim",
             "db_retention #4723 terminal-definition snapshot reclaim",
         )
@@ -1249,7 +1249,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn db_retention_keeps_skill_usage_rows_with_null_used_at() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_db_retention_3865_nullusedat",
             "db_retention #3865 NULL used_at survival",
         )
@@ -1351,7 +1351,7 @@ mod tests {
     /// naming it as parent, is non-terminal or still inside its window.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn intake_outbox_candidates_exclude_rows_with_live_family_or_children() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_db_retention_intake_outbox_family",
             "db_retention intake_outbox parent/child preservation",
         )
@@ -1406,7 +1406,7 @@ mod tests {
     /// so neither counts even when aged `unknown`; a closed row counts only past its window.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn intake_outbox_candidates_skip_held_custody_and_replay_receipts() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_db_retention_intake_outbox_kinds",
             "db_retention intake_outbox held/receipt rows",
         )
@@ -1469,7 +1469,7 @@ mod tests {
     /// and leaves every row in place.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn db_retention_job_reports_intake_outbox_candidates_without_deleting() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_db_retention_intake_outbox_count_only",
             "db_retention intake_outbox count-only wiring",
         )
@@ -1508,7 +1508,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn db_retention_deletes_aged_terminal_entries_of_finished_runs_only() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_db_retention_terminal_entries",
             "db_retention terminal auto-queue entries",
         )
@@ -1549,7 +1549,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn db_retention_dispatch_rollup_accumulates_a_month_across_passes() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_db_retention_dispatch_rollup",
             "db_retention cumulative dispatch rollup",
         )
@@ -1598,7 +1598,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn quality_event_retention_rolls_turn_events_into_the_monthly_aggregate() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_db_retention_turn_rollup",
             "observability quality retention turn rollup",
         )
@@ -1698,7 +1698,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_production_quality_sweep_rolls_turn_events_up() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_db_retention_quality_sweep",
             "observability quality sweep production path",
         )
@@ -1721,7 +1721,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_failed_quality_delete_rolls_nothing_up() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_db_retention_quality_fault",
             "observability quality rollup delete fault",
         )
@@ -1754,7 +1754,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn two_quality_sweeps_racing_on_one_event_count_it_once() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_db_retention_quality_race",
             "observability quality rollup concurrent sweeps",
         )
@@ -1814,7 +1814,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_failed_dispatch_delete_rolls_nothing_up() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_db_retention_dispatch_fault",
             "db_retention dispatch rollup delete fault",
         )

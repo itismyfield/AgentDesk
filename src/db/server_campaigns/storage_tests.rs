@@ -1,4 +1,4 @@
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::server_campaigns::command_transaction::StoreRequest;
 use crate::db::server_campaigns::*;
 use crate::domain::campaign::definition;

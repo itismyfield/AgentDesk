@@ -7,7 +7,7 @@ use axum::{
 };
 
 use super::{AppState, reconcile_stale_turn};
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::server::routes::api_transport_tests::pg_route_state;
 use crate::services::discord::host_teardown_fixture_test_host as host_runtime;
 use crate::services::discord::host_teardown_gate::test_support as host;

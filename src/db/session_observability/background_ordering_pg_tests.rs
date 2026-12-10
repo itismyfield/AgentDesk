@@ -1,4 +1,4 @@
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::dispatched_session_canonical_identity::upsert_hook_session_with_identity_pg;
 use crate::db::dispatched_sessions::HookSessionUpsert;
 use crate::db::session_observability::{

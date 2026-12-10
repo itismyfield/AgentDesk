@@ -5,10 +5,10 @@ use sqlx::{PgPool, Row};
 async fn setup(
     name: &str,
 ) -> Option<(
-    crate::dispatch::test_support::DispatchPostgresTestDb,
+    crate::db::dispatch_test_db::DispatchPostgresTestDb,
     PgPool,
 )> {
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(name, name).await?;
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(name, name).await?;
     let pool = db.connect_and_migrate().await;
     Some((db, pool))
 }
