@@ -42,21 +42,27 @@ fn delayed_codex_rehydration_restores_one_idle_watcher_pg() {
             );
             assert_eq!(
                 submitted.submissions(),
-                1,
-                "completed discovery must retry the skipped boot watcher exactly once"
+                0,
+                "#7651 D11: a late exact source must not re-attach a legacy watcher"
             );
-            fixture.assert_activity(Activity::Idle, "closed").await;
-            let first = fixture.install.handle();
+            assert!(
+                fixture
+                    .shared()
+                    .tmux_watchers
+                    .channel_binding(&fixture.channel())
+                    .is_none()
+            );
+            fixture.assert_settled();
+            fixture.admit_once().await;
             for _ in 0..2 {
                 next_rehydrate = tokio::time::Instant::now();
                 codex_source_phase(fixture.shared(), &mut next_rehydrate).await;
             }
             assert_eq!(
                 submitted.submissions(),
-                1,
-                "later ticks must reuse the watcher"
+                0,
+                "later ticks must not attach a watcher either"
             );
-            assert!(Arc::ptr_eq(&first.cancel, &fixture.install.handle().cancel));
-            assert_eq!(submitted.cancel_and_join_all().await.len(), 1);
+            assert!(submitted.cancel_and_join_all().await.is_empty());
         });
 }
