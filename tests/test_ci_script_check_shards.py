@@ -27,7 +27,7 @@ MAIN_WORKFLOW = REPO_ROOT / ".github/workflows/ci-main.yml"
 JUDGE_JOB = "required_contexts"
 SHARD_JOBS = {"scripts": "cargo", "scripts_guards": "guards",
               "scripts_census": "census", "scripts_contracts": "contracts",
-              "scripts_contracts2": "contracts2"}
+              "scripts_contracts2": "contracts2", "scripts_contracts3": "contracts3"}
 CENSUS_CHECKS = {
     "Dependency crate test-only cfg ratchet",
     "Destructive call-site per-file ratchet (#5071 T3-A4)",
@@ -260,7 +260,7 @@ SHELL_SUITES_CHECK = "Shell test suites (tests/*.sh)"
 
 
 def contracts_blocks(script: Path) -> dict[str, str]:
-    """Every contracts block body, keyed by title; nested `fi` lines stay in the body."""
+    """Every contracts-family block body, keyed by title; nested `fi` lines stay in the body."""
     blocks, title, body = {}, None, []
     for line in script.read_text(encoding="utf-8").splitlines() + ["if run_check end"]:
         if line.startswith("if run_check "):
@@ -269,7 +269,7 @@ def contracts_blocks(script: Path) -> dict[str, str]:
                     if body.pop().strip() == "fi":
                         break
                 blocks[title] = "\n".join(body)
-            match = re.fullmatch(r'if run_check contracts "(.+)"; then', line)
+            match = re.fullmatch(r'if run_check contracts\d* "(.+)"; then', line)
             title, body = (match.group(1) if match else None), []
         elif title is not None:
             body.append(line)
@@ -277,7 +277,7 @@ def contracts_blocks(script: Path) -> dict[str, str]:
 
 
 class RetiredRelayWatchdogRunsOnce(unittest.TestCase):
-    """#8464: the contracts shard must execute the retired watchdog suite exactly once."""
+    """#8464: the contracts shards must execute the retired watchdog suite exactly once."""
 
     def test_contracts_blocks_execute_retired_watchdog_suite_once(self) -> None:
         blocks = contracts_blocks(SCRIPT)

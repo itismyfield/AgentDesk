@@ -282,6 +282,17 @@ async fn executed_native_cleanup_retries_without_a_new_stamp() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::at(runtime.path().join("runtime/retry.json"), 83850033, true);
     supply_rows(&fixture, false, true);
+    {
+        use std::io::Write;
+        let source = fixture.ticket.source.as_ref().unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&source.transcript)
+            .unwrap();
+        let child = serde_json::json!({"type":"progress","isSidechain":true,
+            "sessionId":source.session_id,"agentId":"child","data":{"type":"agent_progress"}});
+        writeln!(file, "{child}").unwrap();
+    }
     let shared = b2b_shared(None);
     let (key, actor) = b2b_active(&fixture, &shared).await;
     b2b_row(&fixture);
@@ -576,6 +587,61 @@ async fn a_stalled_native_settlement_releases_its_own_actor_lease_pg() {
         WAIT_CAP,
     )
     .await;
+    rig.close().await;
+}
+
+/// A stalled native release clears the input's pending hourglass to a single checkmark.
+#[tokio::test]
+async fn a_stalled_native_release_completes_the_input_reaction_once_pg() {
+    use crate::services::discord::turn_view_reconciler as tv;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use poise::serenity_prelude::{Http, MessageId};
+
+    let rig = proven_terminal_watcher_turn(1_430_000_000_000_008_691).await;
+    let (key, http) = (rig.turn.0, Arc::new(Http::new("test-token")));
+    let msg = MessageId::new(key.user_msg_id);
+    let target = tv::TurnViewTarget::intake_user_message(key.channel_id, msg);
+    let started = tv::note_intake_turn_started_current(
+        &rig.shared,
+        &http,
+        key.channel_id,
+        msg,
+        "queued_replay_input_started",
+    );
+    assert!(started.await);
+    let (logs, _logs) = Captured::subscribe(tracing::Level::INFO);
+    tokio::time::pause();
+    for s in [2, 15, 1, 1, 1, 2] {
+        tokio::time::advance(Duration::from_secs(s)).await;
+        tokio::task::yield_now().await;
+    }
+    tokio::time::resume();
+    let done = async {
+        while !logs.text().contains("operator_released") {
+            tokio::task::yield_now().await;
+        }
+    };
+    await_within(done, WAIT_CAP).await;
+    let ops = || {
+        rig.shared
+            .turn_view_reconciler
+            .ops()
+            .into_iter()
+            .filter(|op| op.target == target)
+            .map(|op| (op.emoji, op.add))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ops(), [('⏳', true), ('⏳', false), ('✅', true)]);
+    let late = tv::note_intake_turn_completed(
+        &rig.shared,
+        &http,
+        key.channel_id,
+        msg,
+        key.generation,
+        "late_completion",
+    );
+    assert!(late.await);
+    assert_eq!(ops(), [('⏳', true), ('⏳', false), ('✅', true)]);
     rig.close().await;
 }
 

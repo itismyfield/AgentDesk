@@ -121,7 +121,7 @@ impl Seed {
     ) -> Analyzed {
         let projection = self.projection()?;
         let reduce = || -> Analyzed {
-            let analysis = projection.analyze_closed(registrations, raw)?;
+            let analysis = projection.analyze_for_settlement(registrations, raw)?;
             let receipts = projection.receipts(registrations);
             Ok((analysis.evidence, analysis.barriers, receipts))
         };

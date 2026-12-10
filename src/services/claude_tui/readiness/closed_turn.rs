@@ -94,7 +94,10 @@ fn tail(path: &Path, stamp: &Stamp) -> Option<Vec<Value>> {
         if !line.ends_with(b"\n") {
             return None;
         }
-        records.push(serde_json::from_slice(&line).ok()?);
+        let record = serde_json::from_slice(&line).ok()?;
+        if !crate::services::tui_turn_state::claude_sidechain_record(&record) {
+            records.push(record);
+        }
         line.clear();
     }
     (Stamp::read(path).as_ref() == Some(stamp)).then_some(records)

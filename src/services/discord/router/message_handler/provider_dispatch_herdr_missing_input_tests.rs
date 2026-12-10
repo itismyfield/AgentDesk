@@ -408,7 +408,7 @@ fn an_old_readiness_due_cannot_discard_a_front_reobserving_a_live_pane_pg() {
         )
         .await;
         assert!(
-            result.is_err_and(|error| error.contains("busy_source_unavailable")),
+            result.is_err_and(|error| error.contains("busy_target_identity_unavailable")),
             "the active handoff holds for its unreadable source"
         );
         let (started_at, due) = intake
@@ -452,7 +452,7 @@ fn an_old_readiness_due_cannot_discard_a_front_reobserving_a_live_pane_pg() {
         assert!(
             result
                 .as_ref()
-                .is_err_and(|error| error.contains("retire: Unproven")),
+                .is_err_and(|error| error.contains("retire: ProviderRunning")),
             "the live pane needs reobservation: {result:?}"
         );
         assert!(held_watch::has_watch(CHANNEL));

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use super::durable;
-use super::{ChannelStore, OStore, STORE_DIR_NAME};
+use super::{ChannelStore, OStore};
 use crate::services::tui_o::shadow::SourceId;
 
 pub(crate) const DIR_NAME: &str = "o_clear_ends";
@@ -164,14 +164,6 @@ mod tests;
 impl ChannelStore {
     /// The clear ends of this channel, read beside the store under the same runtime root.
     pub(crate) fn clear_ends(&self) -> Result<Vec<ClearEnd>, String> {
-        let root = (self.dir.parent())
-            .filter(|parent| {
-                parent
-                    .file_name()
-                    .is_some_and(|name| name == STORE_DIR_NAME)
-            })
-            .and_then(Path::parent)
-            .ok_or("the store has no runtime root")?;
-        read(root, self.init.channel)
+        read(self.runtime_root()?, self.init.channel)
     }
 }

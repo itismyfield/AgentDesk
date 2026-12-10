@@ -14,6 +14,14 @@ use super::{SourceAnomalyKind as Kind, SourceId};
 const TAIL_GUARD_BYTES: u64 = 4096;
 /// A record still missing its newline past this size halts the source instead of growing memory.
 pub const MAX_PARTIAL_BYTES: usize = 16 * 1024 * 1024;
+/// Capacity a capture may keep after consuming a completed row.
+const RETAINED_PARTIAL_BYTES: usize = 64 * 1024;
+
+fn release_consumed_partial_capacity(partial: &mut Vec<u8>, consumed: usize) {
+    if consumed > 0 && partial.capacity() > RETAINED_PARTIAL_BYTES {
+        partial.shrink_to(RETAINED_PARTIAL_BYTES.max(partial.len()));
+    }
+}
 
 fn report_oversized_record(
     start_offset: u64,
@@ -449,6 +457,7 @@ impl SourceCapture {
             }
         }
         self.partial.drain(..consumed);
+        release_consumed_partial_capacity(&mut self.partial, consumed);
         self.captured_through += consumed as u64;
         let (source, captured_through) = (self.source.clone(), self.captured_through);
         Ok(CaptureBatch {
@@ -530,6 +539,62 @@ mod tests {
     fn line_ends() -> Vec<u64> {
         let newlines = FIXTURE.iter().enumerate().filter(|(_, b)| **b == b'\n');
         newlines.map(|(i, _)| i as u64 + 1).collect()
+    }
+
+    #[test]
+    fn writer_capture_releases_completed_large_partial_capacity() {
+        use std::io::Write;
+
+        let start = FIXTURE.len() as u64;
+        let (_dir, path, mut capture) = open_fixture(start);
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        let mut completed = vec![b'x'; (MAX + MAX / 2) as usize];
+        completed.push(b'\n');
+        file.write_all(&completed).unwrap();
+        file.write_all(b"tail").unwrap();
+
+        let take = |capture: &mut SourceCapture| match capture.poll_verified(MAX, false) {
+            CaptureOutcome::Batch(batch) => batch,
+            CaptureOutcome::Anomaly(anomaly) => panic!("unexpected anomaly: {anomaly:?}"),
+        };
+        assert!(take(&mut capture).records.is_empty());
+        assert_eq!(capture.read_through(), start + MAX);
+
+        let batch = take(&mut capture);
+        let end = start + completed.len() as u64;
+        let [record] = batch.records.as_slice() else {
+            panic!("expected one large record");
+        };
+        assert_eq!((record.start, record.end), (start, end));
+        assert_eq!(record.line, completed[..completed.len() - 1]);
+        assert_eq!(batch.captured_through, end);
+        assert_eq!(capture.tail(), b"tail");
+        let mut prefix = Sha256::new();
+        prefix.update(FIXTURE);
+        prefix.update(&completed);
+        let hash = capture.prefix_hash();
+        assert_eq!(hash, hex::encode(prefix.finalize()));
+        let retained = capture.partial.capacity();
+        println!("SourceCapture.partial after completed row: {retained} bytes");
+
+        let mut reopened = SourceCapture::reopen(batch.source, end, &hash).unwrap();
+        file.write_all(b"-end\n").unwrap();
+        let tail = take(&mut capture);
+        assert_eq!(
+            tail.records,
+            [CapturedRecord {
+                start: end,
+                end: end + 9,
+                line: b"tail-end".to_vec(),
+            }]
+        );
+        assert_eq!(tail.captured_through, end + 9);
+        assert_eq!(tail, take(&mut reopened));
+        assert_eq!(capture.prefix_hash(), reopened.prefix_hash());
+        assert!(
+            retained <= 64 * 1024,
+            "retained partial capacity {retained} bytes"
+        );
     }
 
     #[test]
@@ -615,6 +680,46 @@ mod tests {
             *reports.0.lock().unwrap(),
             [event(true, "captured"), event(false, "halted")],
         );
+    }
+
+    /// An observer that completed a large row across polls keeps only a small tail buffer,
+    /// and the next poll still returns that tail's exact bytes and offsets.
+    #[test]
+    fn observation_releases_large_completed_line_buffer() {
+        use super::observation::ObservationCapture;
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("o.jsonl");
+        let mut file = File::create(&path).unwrap();
+        let big = MAX as usize + MAX as usize / 2;
+        file.write_all(&vec![b'x'; big]).unwrap();
+        file.write_all(b"\ntail").unwrap();
+        let mut capture = ObservationCapture::open(source_id_for("o", &path).unwrap(), 0).unwrap();
+        let take = |capture: &mut ObservationCapture| match capture.poll(MAX) {
+            CaptureOutcome::Batch(batch) => batch.records,
+            CaptureOutcome::Anomaly(anomaly) => panic!("anomaly {:?}", anomaly.kind),
+        };
+        assert!(take(&mut capture).is_empty());
+        let records = take(&mut capture);
+        assert_eq!(records.len(), 1);
+        assert_eq!((records[0].start, records[0].end), (0, big as u64 + 1));
+        assert_eq!(records[0].line.len(), big);
+        let retained = capture.partial.capacity();
+        assert!(
+            retained <= 64 * 1024,
+            "retained partial capacity {retained}"
+        );
+        file.write_all(b"-end\n").unwrap();
+        let records = take(&mut capture);
+        assert_eq!(records.len(), 1);
+        let tail_start = big as u64 + 1;
+        assert_eq!(
+            (records[0].start, records[0].end),
+            (tail_start, tail_start + 9)
+        );
+        assert_eq!(records[0].line, b"tail-end");
+        assert_eq!(capture.captured_through(), tail_start + 9);
     }
 
     /// Open names the stored source by path and inode: a new inode at the path is refused at once,
