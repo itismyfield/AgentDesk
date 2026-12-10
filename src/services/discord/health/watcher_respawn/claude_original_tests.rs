@@ -352,7 +352,7 @@ async fn a_respawn_admitted_first_holds_the_original_start_until_it_ends() {
     }
 }
 
-/// #7651 D6: a failed watchdog reattach leaves the unsettled original's relay owner and
+/// A failed watchdog reattach leaves the unsettled original's relay owner and
 /// execution identity as it found them, so no ownerless legacy post can consume its queue.
 #[tokio::test]
 async fn a_failed_reattach_keeps_the_unsettled_original_relay_owner() {
