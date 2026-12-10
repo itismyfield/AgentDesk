@@ -163,6 +163,44 @@ Coordinates at this slice's head. "Not in slice 1" marks a design step that a la
 
 `launch_herdr_session_as` in `src/services/herdr_launch.rs` checks the canonical owner, identity kind and endpoint before launch and holds a Pending pane owned by a different execution nonce. `admit_recorded` in `src/services/session_host/create.rs` checks the planned server and command before calling the host. The pane starts AgentDesk's relay entry in `src/lib.rs`, and `RelayLaunch::attach` in `src/services/agy_acp/relay/launch.rs` uses the relay's execution header.
 
+## Boot keeps the recorded execution (S3a)
+
+[`AgyAcpRelay.cfg`](AgyAcpRelay.cfg) also checks `NoOwnRowLost`, `NoOtherRowKept`, `NoFailedReceiptOnOwn` and `NoBootRerun` (376 distinct states).
+
+Boot discovery runs for Antigravity only, before any boot retirement. It reads each Bound record that this node and runtime root own, then the relay journal header named by the record's `initial_source`. A row is kept only when its channel and execution nonce name a record whose header has the same log ID, nonce, destination and owner node.
+
+A row is held, neither marked nor removed, in two cases:
+- the journal cannot be read for a transient reason;
+- discovery failed or has not run, in which case every Antigravity row with a hosted nonce is held.
+
+These keep the existing verdict: a journal that belongs to another execution, a row of another execution on the same channel, and a row with no recorded nonce (the older `--print` rows).
+
+The kept check runs before the owed-origin failed receipt at both removal boundaries. The general restore's `settle_boot` is never handed a kept row, so it neither settles it nor runs it again. Reattach and replay come in a later slice.
+
+| Mutant | Change | Breaks |
+|---|---|---|
+| [`AgyAcpBootReapFirst.cfg`](AgyAcpBootReapFirst.cfg) | the reaper runs before discovery | `NoOwnRowLost` |
+| [`AgyAcpReceiptBeforeKeep.cfg`](AgyAcpReceiptBeforeKeep.cfg) | the owed-origin failed receipt is written before the kept check | `NoFailedReceiptOnOwn` |
+| [`AgyAcpRestoreKept.cfg`](AgyAcpRestoreKept.cfg) | the general restore is handed the kept row | `NoBootRerun` |
+
+| Transition | Code |
+|---|---|
+| `Find` | `src/services/discord/inflight/removal/boot_reaper.rs:90` → `boot_reaper/recorded_recovery.rs:102` `discover_before_reap`; failure published as held `:124`; header `:212` → `src/services/agy_acp/relay/journal.rs:309` `Prefix::header`; host read `recorded_recovery.rs:240` `InteractiveSessionHost::recover`; kept `:221`, held `:227` |
+| `Reap` (loader verdict) | `src/services/discord/inflight/removal.rs:637` → `recorded_recovery.rs:77` `mark_owed`: kept check before `keep_owed_row_marked` |
+| `Reap` (boot reaper) | `boot_reaper.rs:279`/`:283` under the row lock, before unlink `:313` |
+| `Reap` (generation invalidation) | `removal.rs:351` `recorded_recovery::keeps` under the row lock, before the failed receipt `:352` and unlink `:363` |
+| `Restore` | `src/services/discord/receipt_settle.rs:362` → `recorded_recovery.rs:89` `without_recorded` |
+| `Boot` | `src/services/discord/runtime_bootstrap/native_input.rs:51,75` → `reap_inflight_rows_at_boot_blocking` |
+| `Crash` | Process exit (no code) |
+
+Every boot entry point that removes or restores a row:
+
+| Entry point | Caller | S3a |
+|---|---|---|
+| Boot reaper | `runtime_bootstrap/native_input.rs:51` (native boot), `:75` (other boots) | discovery first, then the kept verdict under the lock |
+| Generation invalidation | `runtime_bootstrap/queued_recovery.rs:214` → `inflight/removal.rs:257` | the kept verdict under the lock, before the failed receipt |
+| General restore | `runtime_bootstrap/queued_recovery.rs:227` → `recovery_engine/restore_inflight.rs:94` → `receipt_settle.rs:362` | kept rows filtered out |
+
 ## Model selection (S3)
 
 Written against the S3 lane code on `a9e0f00ed8`. `ModelSpec` checks a turn's explicit model write (`session/set_config_option`) before its first prompt, with two inputs on one channel. Each child numbers its requests from 1, so a write's id alone repeats across children. A reply carries the id and the incarnation of the child that wrote it. agy answers each write once, with one of three replies, and the actor reads each reply line once:
