@@ -4872,7 +4872,7 @@
   {
     "category": "integrations",
     "curl_example": "curl -X POST http://localhost:8787/api/github/issues/create -H 'Content-Type: application/json' -d '{\"repo\":\"ADK\",\"title\":\"Example\",\"background\":\"bg\",\"content\":[\"do thing\"],\"dod\":[\"it works\"]}'",
-    "description": "Create a GitHub issue with server-enforced issue markdown format. Successful creation returns HTTP 201 Created (not 200) with the issue payload. block_on records positive GitHub issue-number dependencies for auto-queue via the rendered `## 의존성` section and kanban metadata. dry_run returns 200 OK with rendered_body, no side effects, and capabilities that show auto_dispatch is not supported by this public contract. Before creation, the latest 254 open issues may be checked for duplicate scope using title and background only. HTTP 409 duplicate_candidate creates no issue, kanban card, or announcement; inspect candidate and retry with allow_duplicate=true when needed. Off or NoAnswer continues creation with a safe duplicate_check reason; it does not establish that the issue is new. Validation errors return HTTP 422.",
+    "description": "Create a GitHub issue with server-enforced issue markdown format. Successful creation returns HTTP 201 Created (not 200) with the issue payload. block_on records positive GitHub issue-number dependencies for auto-queue via the rendered `## 의존성` section and kanban metadata. dry_run returns 200 OK with rendered_body, no side effects, and capabilities that show auto_dispatch is not supported by this public contract. Validation errors return HTTP 422.",
     "dry_run_example": {
       "request": {
         "agent_id": "project-agentdesk",
@@ -4901,19 +4901,13 @@
           3718
         ],
         "capabilities": {
-          "allow_duplicate": true,
           "auto_dispatch": false,
           "block_on": true,
-          "duplicate_candidate_status": 409,
           "unsupported_features": [
             "auto_dispatch"
           ]
         },
         "dry_run": true,
-        "duplicate_check": {
-          "outcome": "not_run",
-          "reason": "dry_run"
-        },
         "issue": {
           "number": null,
           "repo": "itismyfield/AgentDesk",
@@ -4929,33 +4923,6 @@
       },
       "scenario": "dry_run",
       "status": 200
-    },
-    "error_example": {
-      "request": {
-        "background": "Messages arrive out of order",
-        "content": [
-          "preserve order"
-        ],
-        "dod": [
-          "messages stay ordered"
-        ],
-        "repo": "ADK",
-        "title": "Fix relay ordering"
-      },
-      "response": {
-        "candidate": {
-          "number": 819,
-          "probability": 0.8,
-          "title": "Preserve relay order"
-        },
-        "code": "duplicate_candidate",
-        "created": false,
-        "retry": {
-          "allow_duplicate": true
-        }
-      },
-      "scenario": "error",
-      "status": 409
     },
     "example": {
       "request": {
@@ -4976,10 +4943,6 @@
         "applied_labels": [
           "agent:adk-backend"
         ],
-        "duplicate_check": {
-          "outcome": "clear",
-          "reason": "no_open_issues"
-        },
         "issue": {
           "number": 819,
           "repo": "itismyfield/AgentDesk",
@@ -4998,13 +4961,6 @@
         "location": "body",
         "required": false,
         "type": "string"
-      },
-      "allow_duplicate": {
-        "default": false,
-        "description": "Skip duplicate candidate lookup and decision after normal input validation; use after inspecting HTTP 409 duplicate_candidate",
-        "location": "body",
-        "required": false,
-        "type": "boolean"
       },
       "background": {
         "description": "Required `## 배경` body text",

@@ -6,7 +6,7 @@ pub mod harness;
 #[cfg(unix)]
 pub use harness::services;
 #[cfg(unix)]
-pub(crate) use harness::{config, github, issue_duplicate, transport, utils};
+pub(crate) use harness::utils;
 
 fn main() {
     #[cfg(unix)]
