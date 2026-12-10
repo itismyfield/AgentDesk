@@ -13,7 +13,7 @@ use super::herdr::launch_host::SocketHerdrLaunchHost;
 use super::herdr::model::{HerdrCall, HerdrEndpoint};
 use super::herdr::observe::RestoreUnverified;
 use super::herdr::policy::permit::ExistingMutationEvidence;
-use super::herdr_gate::{HerdrPaneView, HerdrTarget};
+use super::herdr_gate::{HerdrPaneView, HerdrTarget, PaneProvider, PaneReading};
 use super::herdr_host::{HerdrHost, UnconfiguredHerdrHost};
 use super::model::{
     HostCapabilities, HostError, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
@@ -21,28 +21,50 @@ use super::model::{
 };
 use super::traits::InteractiveSessionHost;
 use crate::config::session_hosts::BootSessionHosts;
-use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
+use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedState};
 
 /// One socket transport shared by an endpoint's host and its input targets, so their
 /// mutations stay one at a time.
 #[derive(Clone)]
-struct Shared(Arc<dyn HerdrTransport>);
+struct Shared {
+    transport: Arc<dyn HerdrTransport>,
+    witness: Option<ServerWitness>,
+}
+
+impl Shared {
+    fn new(transport: Arc<dyn HerdrTransport>) -> Self {
+        Self {
+            transport,
+            witness: None,
+        }
+    }
+}
 
 impl HerdrTransport for Shared {
     fn call(&self, call: &HerdrCall) -> (HerdrOutcome, Witnessed) {
-        self.0.call(call)
+        if let Some(witness) = &self.witness {
+            let outcome = self.transport.call_with_witness(call, witness);
+            let answered = outcome
+                .as_ref()
+                .map(|_| witness.clone())
+                .map_err(|_| RestoreUnverified::NoPeer);
+            return (outcome, answered);
+        }
+        self.transport.call(call)
     }
 
     fn call_with_witness(&self, call: &HerdrCall, expected: &ServerWitness) -> HerdrOutcome {
-        self.0.call_with_witness(call, expected)
+        self.transport.call_with_witness(call, expected)
     }
 
     fn hello(&self) -> Result<ServerHello, RestoreUnverified> {
-        self.0.hello()
+        self.transport.hello()
     }
 
     fn server_witness(&self) -> Witnessed {
-        self.0.server_witness()
+        self.witness
+            .clone()
+            .map_or_else(|| self.transport.server_witness(), Ok)
     }
 }
 
@@ -190,7 +212,7 @@ impl HerdrRegistry {
             .into_iter()
             .map(|endpoint| {
                 let socket = HerdrSocketTransport::new(&endpoint, config, LineJsonFraming);
-                let transport = Shared(Arc::new(socket));
+                let transport = Shared::new(Arc::new(socket));
                 Registered::new(endpoint, transport)
             })
             .collect();
@@ -211,7 +233,7 @@ impl HerdrRegistry {
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_transport(endpoint: HerdrEndpoint, transport: Arc<dyn HerdrTransport>) -> Self {
         Self {
-            endpoints: vec![Registered::new(endpoint, Shared(transport))],
+            endpoints: vec![Registered::new(endpoint, Shared::new(transport))],
             ..Self::EMPTY
         }
     }
@@ -365,10 +387,14 @@ impl HerdrRegistry {
     }
 
     fn host_for_execution(&self, stored: &HostedExecution) -> Option<&ReadOnlyHerdrHost> {
+        self.endpoint_for_execution(stored).map(|entry| &entry.host)
+    }
+
+    fn endpoint_for_execution(&self, stored: &HostedExecution) -> Option<&Registered> {
         let location = stored.location.as_ref()?;
-        self.endpoints.iter().find_map(|entry| {
-            super::herdr_gate::on_endpoint(location, &entry.endpoint).then_some(&entry.host)
-        })
+        self.endpoints
+            .iter()
+            .find(|entry| super::herdr_gate::on_endpoint(location, &entry.endpoint))
     }
 
     #[cfg(unix)]
@@ -412,6 +438,37 @@ impl HerdrRegistry {
         let location = stored.location.as_ref()?;
         let host = self.host_for_execution(stored)?;
         Some(host.presence(HostSessionRef::herdr_pane(&location.pane_id)))
+    }
+
+    /// Capture only while the registered server and the original pane processes still agree.
+    pub fn capture_execution(
+        &self,
+        stored: &HostedExecution,
+        scroll_back: i32,
+    ) -> Option<(&'static str, Result<String, HostError>)> {
+        if stored.state != HostedState::Bound {
+            return None;
+        }
+        let expected = stored.expected.as_ref()?;
+        let entry = self.endpoint_for_execution(stored)?;
+        let mut transport = entry.transport.clone();
+        transport.witness = Some(transport.server_witness().ok()?);
+        let view = self.view_on(stored, &entry.endpoint, transport.clone())?;
+        let matches_execution = || {
+            matches!(view.read_execution(), PaneReading::Present {
+            root, provider: PaneProvider::Execution(provider),
+        } if root == expected.root && provider == expected.provider_process)
+        };
+        if !matches_execution() {
+            return None;
+        }
+
+        let host = ReadOnlyHerdrHost(HerdrHost::new(entry.endpoint.clone(), transport));
+        let screen = host.capture_screen(HostSessionRef::herdr_pane(view.pane_id()), scroll_back);
+        if screen.is_ok() && !matches_execution() {
+            return None;
+        }
+        Some((host.kind().as_str(), screen))
     }
 
     #[cfg(unix)]
@@ -519,10 +576,17 @@ impl HerdrRegistry {
     /// A read-only view of a stored execution located on a registered endpoint; unlike a target
     /// it needs no launch evidence.
     pub fn view(&self, stored: &HostedExecution) -> Option<HerdrPaneView> {
-        let view = self.endpoints.iter().find_map(|registered| {
-            let transport: Arc<dyn HerdrTransport> = Arc::new(registered.transport.clone());
-            HerdrPaneView::new(&registered.endpoint, transport, stored)
-        });
+        let entry = self.endpoint_for_execution(stored)?;
+        self.view_on(stored, &entry.endpoint, entry.transport.clone())
+    }
+
+    fn view_on(
+        &self,
+        stored: &HostedExecution,
+        endpoint: &HerdrEndpoint,
+        transport: Shared,
+    ) -> Option<HerdrPaneView> {
+        let view = HerdrPaneView::new(endpoint, Arc::new(transport), stored);
         #[cfg(any(test, feature = "test-support"))]
         let view = match &self.reads {
             Some((_, os)) => view.map(|view| view.with_os(os.clone())),
