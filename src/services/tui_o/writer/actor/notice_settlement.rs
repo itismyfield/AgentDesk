@@ -22,42 +22,49 @@ fn visit(events: &[BindingEvent]) -> impl Iterator<Item = &BindingEvent> {
     })
 }
 
-fn bound<'a>(events: &'a [BindingEvent], event: &'a BindingEvent) -> Option<(&'a SourceId, u64)> {
-    let BindingRecord::Bound { new, .. } = &event.record else {
-        return None;
-    };
-    match new {
-        BindingTarget::Source(source) => Some((source, event.seq)),
-        BindingTarget::Pending {
-            payload_session_id,
-            payload_transcript_path,
-        } => {
-            let mut matching = visit(events).filter_map(|e| match &e.record {
-                BindingRecord::Resolved {
-                    resolves_seq,
-                    source,
-                } if *resolves_seq == event.seq => Some((e, source)),
-                _ => None,
-            });
-            let (resolved, source) = matching.next()?;
-            if matching.next().is_some()
-                || resolved.seq <= event.seq
-                || resolved.channel_id != event.channel_id
-                || resolved.provider != event.provider
-                || resolved.tmux_session != event.tmux_session
-                || resolved.execution_nonce != event.execution_nonce
-                || source.session_id != *payload_session_id
-                || source.path != *payload_transcript_path
-                || visit(events).any(|e| {
-                    e.seq > event.seq
-                        && e.seq < resolved.seq
-                        && e.tmux_session == event.tmux_session
-                        && matches!(e.record, BindingRecord::Bound { .. })
-                })
-            {
-                return None;
+/// The channel's binding history read once: each Pending's sole `Resolved` and the logical
+/// session's `Bound` seqs, so a candidate's succession is decided without rescanning the log.
+struct History<'a> {
+    /// `None` marks a Pending named by more than one `Resolved`.
+    resolved: HashMap<u64, Option<&'a BindingEvent>>,
+    /// Seqs of the logical session's `Bound` events, ascending.
+    session_bounds: Vec<u64>,
+}
+
+impl<'a> History<'a> {
+    fn bound(&self, event: &'a BindingEvent) -> Option<(&'a SourceId, u64)> {
+        let BindingRecord::Bound { new, .. } = &event.record else {
+            return None;
+        };
+        match new {
+            BindingTarget::Source(source) => Some((source, event.seq)),
+            BindingTarget::Pending {
+                payload_session_id,
+                payload_transcript_path,
+            } => {
+                let resolved = (*self.resolved.get(&event.seq)?)?;
+                let BindingRecord::Resolved { source, .. } = &resolved.record else {
+                    return None;
+                };
+                // Every event passed here is in the logical session, so the next session Bound
+                // after the Pending is the only one that could fall before its Resolved.
+                let later = self.session_bounds.partition_point(|seq| *seq <= event.seq);
+                if resolved.seq <= event.seq
+                    || resolved.channel_id != event.channel_id
+                    || resolved.provider != event.provider
+                    || resolved.tmux_session != event.tmux_session
+                    || resolved.execution_nonce != event.execution_nonce
+                    || source.session_id != *payload_session_id
+                    || source.path != *payload_transcript_path
+                    || self
+                        .session_bounds
+                        .get(later)
+                        .is_some_and(|seq| *seq < resolved.seq)
+                {
+                    return None;
+                }
+                Some((source, resolved.seq))
             }
-            Some((source, resolved.seq))
         }
     }
 }
@@ -66,13 +73,42 @@ pub(super) fn boundary(
     events: &[BindingEvent],
     origin: &super::super::input_notices::NoticeOrigin,
 ) -> Option<u64> {
-    let original = visit(events).find(|e| e.seq == origin.binding_seq)?;
+    let mut original = None;
+    let mut history = History {
+        resolved: HashMap::new(),
+        session_bounds: Vec::new(),
+    };
+    let mut mixed = false;
+    for event in visit(events) {
+        if original.is_none() && event.seq == origin.binding_seq {
+            original = Some(event);
+        }
+        match &event.record {
+            BindingRecord::Resolved { resolves_seq, .. } => {
+                history
+                    .resolved
+                    .entry(*resolves_seq)
+                    .and_modify(|sole| *sole = None)
+                    .or_insert(Some(event));
+            }
+            BindingRecord::Bound { .. } if event.tmux_session == origin.logical_session => {
+                history.session_bounds.push(event.seq);
+            }
+            _ => {}
+        }
+        // Every event matches the original's channel and provider iff every event matches
+        // the first one's, since the original is one of them.
+        mixed |= events
+            .first()
+            .is_some_and(|f| event.channel_id != f.channel_id || event.provider != f.provider);
+    }
+    let original = original?;
+    history.session_bounds.sort_unstable();
     if original.tmux_session != origin.logical_session
         || original.provider != ShadowProvider::Claude
         || original.execution_nonce != origin.execution_nonce
-        || visit(events)
-            .any(|e| e.channel_id != original.channel_id || e.provider != original.provider)
-        || bound(events, original)?.0 != &origin.record.source
+        || mixed
+        || history.bound(original)?.0 != &origin.record.source
     {
         return None;
     }
@@ -81,7 +117,7 @@ pub(super) fn boundary(
     {
         if let BindingRecord::Bound { old: Some(old), .. } = &event.record
             && old == &origin.record.source
-            && let Some((source, seq)) = bound(events, event)
+            && let Some((source, seq)) = history.bound(event)
             && source != old
         {
             return Some(seq);
