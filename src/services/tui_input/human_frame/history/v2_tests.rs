@@ -576,6 +576,16 @@ fn history_v2_snapshot_decode_peak_is_capped_and_reads_the_same_snapshot() {
         panic!("V1 store")
     };
     assert!(store.entries.is_empty());
+    let duplicate_version = r#"{"version":2,"version":3,"live":[],"passive":[]}"#;
+    let migration::Decoded::V2(snapshot) = migration::decode(duplicate_version).unwrap() else {
+        panic!("V3 snapshot with a repeated version")
+    };
+    assert_eq!(snapshot.version, 3);
+    let duplicate_entries = r#"{"entries":[],"entries":[]}"#;
+    let migration::Decoded::Legacy(store) = migration::decode(duplicate_entries).unwrap() else {
+        panic!("V1 store with repeated entries")
+    };
+    assert!(store.entries.is_empty());
     // Refused envelopes leave the file exactly as found.
     std::fs::create_dir_all(history.path.parent().unwrap()).unwrap();
     for refused in [

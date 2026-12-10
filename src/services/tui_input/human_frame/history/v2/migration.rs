@@ -39,21 +39,29 @@ pub(super) enum Decoded {
     V2(Snapshot),
 }
 
-/// Applies the rollback reader's `compat::envelope` check and decodes the typed snapshot directly.
-/// Decoding holds the raw text and snapshot without building a document-wide value tree.
+/// Decodes the typed snapshot directly for the common case.
+/// Typed decode errors fall back to the rollback reader's last-value-wins semantics.
 pub(super) fn decode(raw: &str) -> Result<Decoded, String> {
     let head: Envelope = serde_json::from_str(raw).map_err(|e| e.to_string())?;
-    let Some(version) = head.version else {
-        return serde_json::from_str(raw)
-            .map(Decoded::Legacy)
-            .map_err(|e| e.to_string());
+    let decoded = if let Some(version) = head.version {
+        if !matches!(version.as_u64(), Some(2 | 3)) || head.entries {
+            return Err("unsupported frame history envelope".into());
+        }
+        serde_json::from_str(raw).map(Decoded::V2)
+    } else {
+        serde_json::from_str(raw).map(Decoded::Legacy)
     };
-    if !matches!(version.as_u64(), Some(2 | 3)) || head.entries {
-        return Err("unsupported frame history envelope".into());
+    decoded.or_else(|_| decode_compat(raw))
+}
+
+fn decode_compat(raw: &str) -> Result<Decoded, String> {
+    let value = compat::parse(raw.as_bytes())?;
+    if compat::envelope(&value)? {
+        serde_json::from_value(value).map(Decoded::V2)
+    } else {
+        serde_json::from_value(value).map(Decoded::Legacy)
     }
-    serde_json::from_str(raw)
-        .map(Decoded::V2)
-        .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())
 }
 
 /// Checks the two top-level keys used by `compat::envelope` and skips other values.
