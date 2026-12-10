@@ -135,26 +135,6 @@ pub(crate) struct EvidenceState {
     pub(crate) no_evidence_since_ms: Option<i64>,
 }
 
-/// One observation fed to settlement. A single not-live or idle frame only starts the
-/// no-evidence clock; it never settles on its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ObservationEvent {
-    /// Busy together with progress inside the provider's progress window.
-    PositiveLive,
-    NoEvidenceStart {
-        at_ms: i64,
-    },
-    /// Capture failure, unknown mtime or expired tracker: neither live nor idle.
-    ProbeFailed,
-    /// Positive idle held for the whole progress window with no transcript progress.
-    StableIdle,
-    ConsumedInA,
-    AEpisodeEnded,
-    FirstReacquireFinalized,
-    DeliveryFailed,
-    Revoked,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ManualSteerOperation {
