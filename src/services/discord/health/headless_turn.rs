@@ -140,56 +140,6 @@ pub async fn start_reserved_headless_agent_turn_with_owner_channel(
     .await
 }
 
-pub async fn start_headless_agent_turn_in_dm(
-    registry: &HealthRegistry,
-    owner_channel_id: ChannelId,
-    dm_user_id: u64,
-    owner_provider: ProviderKind,
-    prompt: String,
-    source: Option<String>,
-    metadata: Option<serde_json::Value>,
-) -> Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartError> {
-    let (_, shared) = resolve_direct_channel_runtime(registry, owner_channel_id, &owner_provider)
-        .await
-        .map_err(router::HeadlessTurnStartError::Internal)?;
-    let ctx = shared
-        .http
-        .cached_serenity_ctx
-        .get()
-        .cloned()
-        .ok_or_else(|| {
-            router::HeadlessTurnStartError::Internal(format!(
-                "provider runtime is not ready for channel {}",
-                owner_channel_id.get()
-            ))
-        })?;
-    let dm_channel = serenity::UserId::new(dm_user_id)
-        .create_dm_channel(&ctx.http)
-        .await
-        .map_err(|error| {
-            router::HeadlessTurnStartError::Internal(format!(
-                "DM channel creation failed for user {dm_user_id}: {error}"
-            ))
-        })?;
-    let dm_channel_id = dm_channel.id;
-    let reservation = reserve_headless_agent_turn(dm_channel_id);
-    let channel_name_hint = Some(format!("dm-{dm_user_id}"));
-
-    start_reserved_headless_agent_turn_with_shared(
-        shared,
-        dm_channel_id,
-        owner_provider,
-        prompt,
-        source,
-        metadata,
-        channel_name_hint,
-        None,
-        Some(true),
-        reservation,
-    )
-    .await
-}
-
 pub async fn reserve_headless_agent_turn_in_dm(
     registry: &HealthRegistry,
     owner_channel_id: ChannelId,
