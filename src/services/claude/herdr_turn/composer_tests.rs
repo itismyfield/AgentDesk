@@ -875,11 +875,12 @@ Sonnet 5.5's safeguards flagged this session.
             readiness::observe_restored(&logical, Some(&path)).is_some(),
             "{name}"
         );
-        let reply = |source| {
+        let read = |source, text: &str| {
             json!({"type":"pane_read", "read":{
-                "pane_id":PANE, "source":source, "text":screen, "revision":1, "truncated":false
+                "pane_id":PANE, "source":source, "text":text, "revision":1, "truncated":false
             }})
         };
+        let reply = |source| read(source, &screen);
         rig.answer("pane.read", reply("recent_unwrapped"));
         let captures = || {
             std::fs::read_dir(root.path().join("captures").join("session-paused"))
@@ -934,6 +935,24 @@ Sonnet 5.5's safeguards flagged this session.
             kind,
             "{name}"
         );
+        if kind == Some(DialogKind::SessionPaused) {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::metadata(&path).unwrap();
+            let file = (meta.dev(), meta.ino());
+            crate::services::claude::herdr_unanswered_stop::record_settled(
+                &path,
+                file,
+                meta.len(),
+                None,
+            );
+            for (screen, count) in [("✻ Baked for 2s", 1), (paused, 2)] {
+                rig.answer("pane.read", read("recent_unwrapped", screen));
+                super::super::first_input::held_input_screen(
+                    &logical, &target, false, NONCE, &path, &path,
+                );
+                assert_eq!(captures().len(), count, "{name}: re-entry after {screen:?}");
+            }
+        }
         tui_prompt_dedupe::clear_tmux_runtime_binding(&logical);
     }
 }
