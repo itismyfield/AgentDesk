@@ -124,7 +124,7 @@ fn actor_for(destination: u64) -> actor::Handle {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .entry(destination)
-        .or_insert_with(|| actor::spawn(state_dir(destination), actor::DEADLINES))
+        .or_insert_with(|| actor::spawn(state_dir(destination), actor::CANCEL_GRACE))
         .clone()
 }
 
@@ -220,6 +220,7 @@ while IFS= read -r line; do
     ) & ;;
   *'"method":"session/prompt"'*) case "$mode" in
     eof) exit 0 ;;
+    delayed) sleep 3; chunk hello; stop "$id" end_turn ;;
     hang|cancel) held=$id ;;
     deaf) exec sleep 1000 ;;
     group|gcancel) sleep 1000 & echo $! > "$log.grandchild"; held=$id ;;

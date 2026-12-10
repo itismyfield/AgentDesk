@@ -943,7 +943,13 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
 
         let http = ctx.serenity_context().http.clone();
         let report = match clear_audit::ClearCommand::Slash
-            .run(&http, ctx.data(), ctx.channel_id(), user_id)
+            .run(
+                &http,
+                &ctx.data().shared,
+                &ctx.data().provider,
+                ctx.channel_id(),
+                user_id,
+            )
             .await
         {
             Ok(report) => report,

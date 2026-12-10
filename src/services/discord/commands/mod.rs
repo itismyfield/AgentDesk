@@ -68,6 +68,7 @@ pub(in crate::services::discord) use config::{
     channel_codex_goals_setting, channel_effort_level, channel_fast_mode_setting,
     current_working_dir, resolve_model_for_turn,
 };
+pub(in crate::services::discord) use control::clear_audit::ClearCommand;
 #[cfg(test)]
 pub(in crate::services::discord) use control::clear_channel_session_state;
 pub(super) use control::{cmd_cancel_queued, cmd_clear, cmd_stop};
