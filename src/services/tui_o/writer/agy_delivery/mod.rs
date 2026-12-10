@@ -278,24 +278,25 @@ impl<'a> Replay<'a> {
     ) -> Result<NonZeroU64, Error> {
         let channel = self.plan.key.destination.get();
         let state = self.journal.state();
-        let (after, anchored) = match state.attempt {
+        let (from, anchored) = match state.attempt {
             Some(Attempt::HandedOffWithHistory { floor, bot: saved }) => {
                 if saved != bot {
                     return Err(Error::Unconfirmed(
                         "agy delivery bot differs from saved attempt".into(),
                     ));
                 }
-                let after = match floor {
+                let from = match floor {
                     HistoryFloor::Empty => 0,
-                    HistoryFloor::After(id) => id.get(),
+                    HistoryFloor::After(id) => snowflake_millisecond_start(id.get()),
                 };
-                (after, true)
+                (from, true)
             }
             _ => (
                 state
                     .receipts
                     .last()
-                    .map_or(self.plan.key.id.get(), |receipt| receipt.message.get()),
+                    .map_or(self.plan.key.id.get(), |receipt| receipt.message.get())
+                    .saturating_add(1),
                 false,
             ),
         };
@@ -315,7 +316,7 @@ impl<'a> Replay<'a> {
             {
                 return Err(Error::Unconfirmed("agy history did not advance".into()));
             }
-            for evidence in page.iter().filter(|evidence| evidence.id.get() > after) {
+            for evidence in page.iter().filter(|evidence| evidence.id.get() >= from) {
                 if evidence.channel != channel
                     || evidence.bot != bot.get()
                     || evidence.correlation.as_deref() != Some(piece.correlation.as_str())
@@ -332,8 +333,7 @@ impl<'a> Replay<'a> {
                 candidate = Some(evidence.id);
             }
             let oldest = page.iter().map(|evidence| evidence.id).min();
-            if page.len() < super::confirm::HISTORY_PAGE
-                || oldest.is_some_and(|id| id.get() <= after)
+            if page.len() < super::confirm::HISTORY_PAGE || oldest.is_some_and(|id| id.get() < from)
             {
                 if anchored && page.is_empty() && candidate.is_some() {
                     guarded(
@@ -378,6 +378,10 @@ impl<'a> Replay<'a> {
             .ok_or(Error::Authority)??;
         Ok(Progress::More)
     }
+}
+
+fn snowflake_millisecond_start(id: u64) -> u64 {
+    id >> 22 << 22
 }
 
 async fn history_floor(port: &impl Transport, channel: u64) -> Result<HistoryFloor, String> {
