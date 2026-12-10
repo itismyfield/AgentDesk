@@ -1828,6 +1828,33 @@ if sys.argv[1:2] == ["archive"]:
         self.assertEqual([archive["file"] for archive in plan["identity"]["archives"]],
                          ["lib-tests.tar.zst", f"lib-tests-{self.UPPER}.tar.zst"])
 
+    def test_warm_prepare_hashes_each_archive_once_for_the_plan(self):
+        reads = self.dir / "archive-reads.log"
+        sitecustomize = self.write("count-reads/sitecustomize.py", f"""
+import builtins
+import sys
+
+real_open = builtins.open
+
+def counting_open(file, mode="r", *args, **kwargs):
+    if sys.argv[1:2] in (["archive"], ["plan"]) and mode == "rb" and str(file).endswith(".tar.zst"):
+        with real_open({str(reads)!r}, "a") as log:
+            log.write(str(file).rsplit("/", 1)[-1] + "\\n")
+    return real_open(file, mode, *args, **kwargs)
+
+builtins.open = counting_open
+""")
+        with mock.patch.dict(os.environ, PYTHONPATH=str(sitecustomize.parent)):
+            rc, out, _ = self.native([], phase="prepare")
+        self.assertEqual(rc, 0, out)
+        upper_archive = f"lib-tests-{self.UPPER}.tar.zst"
+        self.assertEqual(sorted(reads.read_text().splitlines()), sorted(["lib-tests.tar.zst", upper_archive]))
+        directory = (self.dir / "runner/nextest").resolve()
+        plan = json.loads((directory / "plan/plan.json").read_text())
+        self.assertEqual(plan["identity"]["archives"],
+                         [{"file": name, "sha256": hashlib.sha256(name.encode() + b"\n").hexdigest()}
+                          for name in ("lib-tests.tar.zst", upper_archive)])
+
     def check_both_archives(self, runner):
         self.upper_ran(["moved::up"])
         root_tests = ["m::a", "m::health_b", "m::health_pg_c"]
