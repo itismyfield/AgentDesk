@@ -1,6 +1,6 @@
 # Codex 늦은 소스 발견 — 레거시 watcher 재부착 제거 (#7651 D11)
 
-모델: `CodexLateBootSource.tla` (설정 `CodexLateBootSource*.cfg.example`, CI 미등록 예시 설정).
+모델: `CodexLateBootSource.tla` (CI 설정 `CodexLateBootSource*.cfg`, 기대 결과는 `expected.tsv`에 등록).
 범위: 첫 부팅 스캔 뒤 native Codex transcript를 발견했을 때의 두 번째 legacy watcher 등록만.
 범위 밖: 첫 부팅 공용 세션 등록·정리, `recovery_flush.rs`, D15 수동 복구, D22 자동 복구, agy.
 
@@ -28,11 +28,11 @@
 
 | 설정 | 기대 | 결과 |
 |---|---|---|
-| `CodexLateBootSourceBefore.cfg.example` (수정 전) | RED | `NoLegacyWatcher` 위반 (4 states) |
-| `CodexLateBootSourceAfter.cfg.example` (수정 후, 검증 source) | GREEN | No error (13 generated / 7 distinct) — 원본 보존·중복 0·`ConfirmedProgress` 성립 |
-| `CodexLateBootSourceAfterUnverified.cfg.example` | GREEN | No error — 미검증 source는 Ready 없음, 입력은 보존된 채 보류 |
-| `CodexLateBootSourceNoWake.cfg.example` (mutant: wake 미연결) | RED | `ConfirmedProgress` 위반 (영구 정지) |
-| `CodexLateBootSourceWakeUnverified.cfg.example` (mutant: 미검증 source admit) | RED | `NoUnverifiedReady` 위반 |
+| `CodexLateBootSourceBefore.cfg` (수정 전) | RED | `NoLegacyWatcher` 위반 (4 states) |
+| `CodexLateBootSourceAfter.cfg` (수정 후, 검증 source) | GREEN | No error (13 generated / 7 distinct) — 원본 보존·중복 0·`ConfirmedProgress` 성립 |
+| `CodexLateBootSourceAfterUnverified.cfg` | GREEN | No error — 미검증 source는 Ready 없음, 입력은 보존된 채 보류 |
+| `CodexLateBootSourceNoWake.cfg` (mutant: wake 미연결) | RED | `ConfirmedProgress` 위반 (영구 정지) |
+| `CodexLateBootSourceWakeUnverified.cfg` (mutant: 미검증 source admit) | RED | `NoUnverifiedReady` 위반 |
 
 불변식: `OriginalPreserved`(queue+admitted=1), `NoDuplicateAdmission`(≤1), `NoUnverifiedReady`, `NoLegacyWatcher`; 활성: `ConfirmedProgress`(검증 source ⇒ 원래 입력이 결국 1회 처리).
 코드 시험: `services::discord::tui_prompt_relay::source_tick::restore_after_rehydration_tests::delayed_codex_rehydration_restores_one_idle_watcher_pg` (ID 유지).

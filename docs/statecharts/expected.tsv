@@ -405,6 +405,11 @@ input-single-path/CodexHerdrBusySourceFixHerdrUnverified.cfg	CodexHerdrBusySourc
 input-single-path/CodexHerdrBusySourceMutNoBoundGate.cfg	CodexHerdrBusySource	NoForeignSourceKey	-
 input-single-path/CodexHerdrBusySourceMutUnknownBusy.cfg	CodexHerdrBusySource	NoKeyWithoutKnownBusy	UnverifiedRefused
 input-single-path/CodexHerdrBusySourceNowHerdr.cfg	CodexHerdrBusySource	-	HerdrProvenInjected
+input-single-path/CodexLateBootSourceAfter.cfg	CodexLateBootSource	-	-
+input-single-path/CodexLateBootSourceAfterUnverified.cfg	CodexLateBootSource	-	-
+input-single-path/CodexLateBootSourceBefore.cfg	CodexLateBootSource	NoLegacyWatcher	-
+input-single-path/CodexLateBootSourceNoWake.cfg	CodexLateBootSource	-	ConfirmedProgress
+input-single-path/CodexLateBootSourceWakeUnverified.cfg	CodexLateBootSource	NoUnverifiedReady	-
 input-single-path/CodexReadyAfterArchivedSilentTurn.cfg	CodexReadiness	CodexNoRunningKill	-
 input-single-path/CodexReadyAfterArchivedSilentTurnRecordFirst.cfg	CodexReadiness	CodexNoRunningKill	-
 input-single-path/CodexReadyAfterBlockedPrompt.cfg	CodexReadiness	-	-
