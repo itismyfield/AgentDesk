@@ -396,7 +396,7 @@ mod retired_selector {
             };
             let http = Arc::new(poise::serenity_prelude::Http::new(""));
             let command = super::super::super::clear_audit::ClearCommand::Text;
-            let reply = command.run(&http, &data, seeded.channel, actor).await.unwrap().reply();
+            let reply = command.run(&http, &data.shared, &data.provider, seeded.channel, actor).await.unwrap().reply();
 
             assert_eq!(
                 reply,

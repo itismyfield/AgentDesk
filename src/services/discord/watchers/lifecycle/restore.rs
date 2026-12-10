@@ -9,12 +9,12 @@ use crate::services::session_host::{self, HostLiveness};
 mod restore_core;
 
 #[path = "restore_retry.rs"]
-pub mod retry;
+mod retry;
 use retry::DeadSessionCleanup;
 
 /// On startup, scan for surviving tmux sessions (AgentDesk-*) and restore watchers.
 /// This handles the case where AgentDesk was restarted but tmux sessions are still alive.
-async fn restore_selected_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<SharedData>) {
+pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<SharedData>) {
     let settings_snapshot = { shared.settings.read().await.clone() };
     let provider = settings_snapshot.provider.clone();
 

@@ -19,13 +19,15 @@ fn advance_codex_tui_runtime_binding_and_marker_offset(
 
 /// Runs one discovery pass off the async runtime; a panicked or cancelled pass is only logged.
 #[cfg(unix)]
-pub(super) async fn codex_discovery_pass(pass: impl FnOnce() + Send + 'static) {
+pub(super) async fn codex_discovery_pass(pass: impl FnOnce() + Send + 'static) -> bool {
     if let Err(error) = tokio::task::spawn_blocking(pass).await {
         tracing::warn!(
             error = %error,
             "Codex TUI binding rehydrate task panicked or was cancelled"
         );
+        return false;
     }
+    true
 }
 
 /// The runtime the one Codex relay serves: the latest to start it, held weakly so a replaced
