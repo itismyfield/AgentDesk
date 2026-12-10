@@ -796,11 +796,90 @@ async fn o_delegated_idle_range_is_consumed_once_without_transport_or_evidence()
     crate::services::discord::inflight::clear_inflight_state(&ProviderKind::Claude, channel_id);
 }
 
+#[tokio::test]
+async fn w20_tui_placeholder_waits_for_o() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::tui_o::channel_policy::{Adoption, BodyCheck};
+    use crate::services::tui_o::cutover::test_override;
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::w20_tui_placeholder_waits_for_o"
+    )) {
+        return;
+    }
+
+    let temp = tempfile::tempdir().expect("temp runtime root");
+    let _root = crate::config::set_agentdesk_root_for_test(temp.path());
+    let channel_id = 44_012;
+    let channel = ChannelId::new(channel_id);
+    let binding = matched(&channel_id.to_string());
+    let session = &binding.expected_session_name;
+    let generation_path = crate::services::tmux_common::session_temp_path(session, "generation");
+    std::fs::create_dir_all(std::path::Path::new(&generation_path).parent().unwrap()).unwrap();
+    std::fs::write(&generation_path, b"w20-placeholder").expect("generation marker");
+    let generation = dr::current_generation_mtime_ns(session);
+    let started_at = "2026-12-10T00:00:10Z";
+    let mut inflight = inflight_with_identity_offset(channel_id, session, 712, started_at, Some(0));
+    inflight.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
+    inflight.current_msg_id = 88_012;
+    crate::services::discord::inflight::save_inflight_state(&inflight).expect("persist inflight");
+    let registry = Arc::new(HealthRegistry::new());
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    registry
+        .register(ProviderKind::Claude.as_str().to_string(), shared.clone())
+        .await;
+    let gateway = Arc::new(RelayContractFakeGateway::edited());
+    let mut sink = SessionBoundDiscordRelaySink::new(registry);
+    sink.test_gateway = Some(gateway.clone());
+    let answer = "long answer ".repeat(300);
+    let payload = format!(
+        "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"{answer}\"}}]}}}}\n{{\"type\":\"result\",\"result\":\"{answer}\"}}\n"
+    );
+    let end = payload.len() as u64 + 64;
+    let rollout = std::path::Path::new(&binding.expected_rollout_path);
+    std::fs::create_dir_all(rollout.parent().unwrap()).unwrap();
+    std::fs::write(rollout, format!("{payload: <width$}", width = end as usize)).unwrap();
+    let mut idle = terminal_frame_offset(&binding, &payload, 1, end, 712, started_at, Some(0));
+    idle.relay_generation_mtime_ns = Some(generation);
+    idle.relay_range = Some((0, end));
+    let _tui = test_override::bind_claude_tui_session(session, &binding.expected_rollout_path);
+    let committed = || {
+        dr::effective_committed_offset(&shared, &ProviderKind::Claude, channel, session, Some(end))
+    };
+    let transport = || {
+        (
+            gateway.send_calls.load(Ordering::Acquire),
+            gateway.replace_calls.load(Ordering::Acquire),
+            gateway.delete_calls.load(Ordering::Acquire),
+        )
+    };
+
+    let pending = test_override::force_candidates(&[(channel_id, ClaudeTui)]);
+    let check = BodyCheck::watch(channel_id, &answer);
+    let outcome = sink.deliver(&idle).await.expect("pending placeholder");
+    assert_eq!(outcome, RelaySinkOutcome::TerminalNotDelivered);
+    assert_eq!(transport(), (0, 0, 0), "a TUI placeholder answer is O's");
+    assert!(committed() < end, "an answer O still owes is not committed");
+    assert_eq!(check.adoption(), Adoption::Pending);
+    check.assert_settled();
+    drop(pending);
+
+    let _o = test_override::force_channels(&[(channel_id, ClaudeTui)]);
+    for attempt in ["adopted", "replay"] {
+        let outcome = sink.deliver(&idle).await.expect("adopted placeholder");
+        assert_eq!(outcome, RelaySinkOutcome::TerminalDelivered, "{attempt}");
+        assert_eq!(transport(), (0, 0, 0), "{attempt}: O posts this body");
+        assert_eq!(committed(), end, "{attempt}");
+    }
+    crate::services::discord::inflight::clear_inflight_state(&ProviderKind::Claude, channel_id);
+}
+
 struct RelayContractFakeGateway {
     transport_error: Option<String>,
     sent_message_id: MessageId,
     replace_calls: AtomicU64,
     send_calls: AtomicU64,
+    delete_calls: AtomicU64,
     sent_contents: Mutex<Vec<String>>,
     /// When set, each send or replace is checked against the watched adoption on entry.
     check: std::sync::OnceLock<crate::services::tui_o::channel_policy::BodyCheck>,
@@ -813,6 +892,7 @@ impl RelayContractFakeGateway {
             sent_message_id: MessageId::new(91_001),
             replace_calls: AtomicU64::new(0),
             send_calls: AtomicU64::new(0),
+            delete_calls: AtomicU64::new(0),
             sent_contents: Mutex::new(Vec::new()),
             check: std::sync::OnceLock::new(),
         }
@@ -851,6 +931,15 @@ impl crate::services::discord::gateway::TurnGateway for RelayContractFakeGateway
         _content: &'a str,
     ) -> crate::services::discord::gateway::GatewayFuture<'a, Result<(), String>> {
         panic!("relay contract fake does not use edit_message")
+    }
+
+    fn delete_message<'a>(
+        &'a self,
+        _channel_id: ChannelId,
+        _message_id: MessageId,
+    ) -> crate::services::discord::gateway::GatewayFuture<'a, Result<(), String>> {
+        self.delete_calls.fetch_add(1, Ordering::AcqRel);
+        Box::pin(async { Ok(()) })
     }
 
     fn replace_message_with_outcome<'a>(
