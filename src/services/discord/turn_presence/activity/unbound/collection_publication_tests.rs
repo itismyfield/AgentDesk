@@ -224,7 +224,7 @@ async fn idle_unbound_skips_recollection_and_transient_superseded_never_publishe
     resume.notify_one();
     let (answer, stamp) = task.await.unwrap();
     let _ = drop_tx.send(());
-    holder.join().unwrap();
+    crate::test_support::wait::join_within(holder, crate::test_support::wait::WAIT_CAP);
     assert_eq!(answer, observed(Activity::Unknown, "superseded"));
     let published_superseded = stamp.publish(&watch, || ()).await.is_some();
     assert_eq!(
