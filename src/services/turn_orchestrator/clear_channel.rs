@@ -605,7 +605,9 @@ mod merge_tests {
             let mailbox = registry.handle(channel);
             let actor = Arc::new(CancelToken::new());
             let f = Fixture::at(
-                root.path().join(format!("frames-{index}.json")),
+                root.path()
+                    .join("runtime")
+                    .join(format!("frames-{index}.json")),
                 channel.get(),
                 true,
             );
