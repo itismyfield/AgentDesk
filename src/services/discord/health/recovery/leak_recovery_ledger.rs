@@ -42,10 +42,7 @@ pub(super) fn leak_recovery_tui_resend_cut(
     state: &discord::inflight::InflightTurnState,
     unconfirmed: bool,
 ) -> bool {
-    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
-    unconfirmed
-        && !state.runtime_kind_unknown_on_disk
-        && matches!(state.runtime_kind, Some(ClaudeTui | CodexTui))
+    unconfirmed && state.has_confirmed_tui_runtime()
 }
 
 /// #2860 - pure render: format the unrelayed tail exactly as the bridge's

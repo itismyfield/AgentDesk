@@ -250,6 +250,22 @@ AdoptionSettles == [](adopt = "Deferred" /\ Adoptable /\ turn # "none"
                       => <>(adopt = "Committed" \/ rejected))
 RowEventuallySettled == [](op = 1 => <>rowCleared)
 
+\* W01g projection. The confirmed TUI runtime is fixed; the fresh writer can still
+\* be waiting at the Legacy frontier. W01g before the cut can release it and post.
+\* After the cut the watcher can only promote a card or observe an existing send.
+\* The other terminal observer can still expose held custody to the writer.
+W01gInit == Init /\ Adoptable /\ root /\ exec = "none"
+                 /\ store = "none" /\ bound = "fresh" /\ ~otherCustody
+W01gPost == /\ Fix = "main" /\ Answer = "legacy" /\ TerminalBody
+W01gHold == /\ Answer = "held" /\ TerminalBody
+W01gObserve == /\ op = 1 /\ Answer = "owned" /\ TerminalBody
+W01gNext == /\ (Input \/ W01gPost \/ W01gHold \/ W01gObserve \/ FreshAdopt \/ OPost \/ ReEval
+                \/ WatcherDispatch \/ HeadlessInput \/ HeadlessTerminal)
+            /\ UNCHANGED <<lateVars, agy>>
+W01gSpec == W01gInit /\ [][W01gNext]_<<vars, lateVars, agy>>
+             /\ WF_vars(W01gHold) /\ WF_vars(FreshAdopt) /\ WF_vars(OPost)
+             /\ WF_vars(W01gObserve) /\ WF_vars(ReEval) /\ WF_vars(HeadlessTerminal)
+
 \* Cold-launch domain: codex-late-launch.report.md entry census. Native records and Discord
 \* sends are distinct. lateBuffered changes prefix acceptance, not the argv/input protocol.
 LegacyIdle ==

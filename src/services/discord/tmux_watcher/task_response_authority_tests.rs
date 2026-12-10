@@ -71,9 +71,26 @@ async fn a_watcher_task_response_that_sends_no_body_leaves_a_pending_adoption() 
         });
         let check = BodyCheck::watch(channel, BODY);
         let recorder = start_watching(channel, check.clone(), false).await;
-        let (mut placeholder, mut restored, mut last_edit) = (None, false, String::new());
+        let previously_sent = matches!(case, "delivered" | "sent");
+        let mut inflight = InflightTurnState::new(
+            ProviderKind::Claude,
+            channel,
+            None,
+            1,
+            channel + 2,
+            0,
+            "prompt".into(),
+            None,
+            Some(session.clone()),
+            None,
+            None,
+            0,
+        );
+        inflight.runtime_kind = Some(ClaudeTui);
+        let mut placeholder = previously_sent.then(|| MessageId::new(channel + 1));
+        let (mut restored, mut last_edit) = (previously_sent, String::from("preview"));
         let (mut retry, mut visible, mut present, mut response_claim) = (false, false, false, None);
-        apply_watcher_task_response(
+        let outcome = apply_watcher_task_response(
             &recorder.http,
             &shared,
             &ProviderKind::Claude,
@@ -86,8 +103,9 @@ async fn a_watcher_task_response_that_sends_no_body_leaves_a_pending_adoption() 
             None,
             4_300,
             BODY,
-            false,
+            true,
             WatcherTaskResponseLocals {
+                inflight: (case != "identity").then_some(&inflight),
                 census_source:
                     crate::services::discord::outbound::body_census::BodySource::inherited(),
                 placeholder_msg_id: &mut placeholder,
@@ -100,6 +118,18 @@ async fn a_watcher_task_response_that_sends_no_body_leaves_a_pending_adoption() 
             },
         )
         .await;
+        assert_eq!(outcome.relay_ok, previously_sent, "{case}");
+        assert_eq!(outcome.direct_send_delivered, previously_sent, "{case}");
+        assert_eq!(
+            outcome.external_input_lease_consumed_by_relay, previously_sent,
+            "{case}"
+        );
+        assert_eq!(visible, previously_sent, "{case}");
+        assert_eq!(present, previously_sent, "{case}");
+        assert!(
+            !restored && placeholder.is_none() && response_claim.is_none(),
+            "{case}"
+        );
         if case == "identity" {
             let row = task_delivery::claim_existing_task_response_delivery(
                 None,
@@ -234,6 +264,7 @@ async fn watcher_task_response_posts_only_without_confirmed_tui_runtime() {
                     &body,
                     true,
                     WatcherTaskResponseLocals {
+                        inflight: Some(&row),
                         census_source:
                             crate::services::discord::outbound::body_census::BodySource::from_state(
                                 &row,
