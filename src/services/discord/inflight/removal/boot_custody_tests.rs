@@ -386,6 +386,7 @@ fn boot_custody_skips_a_refused_attempt_whose_message_was_delivered() {
     }
     fs::write(root.join("injected_frames.json"), merged.to_string()).unwrap();
 
+    fs::remove_file(root.join("history-ran-1.jsonl")).unwrap();
     super::boot_custody::preserve_native_before_boot_reap(&root, &CLAUDE).unwrap();
     let custody = root.join("discord_custody/claude");
     let mut warned: Vec<_> = super::custody_notice::notices(&custody, &CLAUDE)

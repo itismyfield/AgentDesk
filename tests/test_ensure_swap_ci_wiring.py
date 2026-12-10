@@ -127,7 +127,7 @@ class SwapStepWiring(unittest.TestCase):
         self.assertEqual(["prompts/agentdesk-runtime-guide.md"], ignored_paths)
 
     def test_rust_jobs_route_only_trusted_events_to_self_hosted_runners(self):
-        hosted = ["ubuntu-latest"]
+        hosted = ["ubuntu-24.04"]
         repo = "owner/project"
 
         def build_routes(label):
@@ -163,7 +163,7 @@ class SwapStepWiring(unittest.TestCase):
             self.assertEqual(events, expected_events, workflow)
             runners = {"rust_build": build_routes("adk-wsl-rust")}
             if is_main:
-                self.assertEqual(jobs["rust_tests"]["runs-on"], "ubuntu-latest")
+                self.assertEqual(jobs["rust_tests"]["runs-on"], "ubuntu-24.04")
                 runners["test_non_lib"] = build_routes("adk-wsl-lint")
             else:
                 worker_routes = {
@@ -216,7 +216,7 @@ class SwapStepWiring(unittest.TestCase):
         for workflow in DUAL_RUNNER_WORKFLOWS:
             with self.subTest(workflow=workflow):
                 job = yaml.safe_load((REPO_ROOT / workflow).read_text("utf-8"))["jobs"]["lint"]
-                self.assertEqual(job["runs-on"], "ubuntu-latest")
+                self.assertEqual(job["runs-on"], "ubuntu-24.04")
                 actions = {SWAP_ACTION, "Swatinem/rust-cache@v2", SCCACHE_ACTION, "taiki-e/install-action@v2"}
                 known_actions = actions | {MOZILLA_SCCACHE_ACTION}
                 hosted_steps = [step for step in job["steps"] if step.get("uses") in known_actions]

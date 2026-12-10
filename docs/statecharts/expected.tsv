@@ -14,6 +14,7 @@ agy-acp/AgyAcpDesignLoad.cfg	AgyAcpSession	-	-
 agy-acp/AgyAcpForceCancelFirst.cfg	AgyAcpSession	-	ForceEndsChild
 agy-acp/AgyAcpForceFirstOnly.cfg	AgyAcpSession	-	ForceEndsTurn
 agy-acp/AgyAcpForceNoWatchdog.cfg	AgyAcpSession	-	-
+agy-acp/AgyAcpHttpCancel.cfg	AgyAcpSession	-	-
 agy-acp/AgyAcpLoadLeak.cfg	AgyAcpSession	AtMostOnePost	-
 agy-acp/AgyAcpModelNoFence.cfg	AgyAcpSession	ModelConfirmedBeforePrompt	-
 agy-acp/AgyAcpModelSelection.cfg	AgyAcpSession	-	-
@@ -405,6 +406,11 @@ input-single-path/CodexHerdrBusySourceFixHerdrUnverified.cfg	CodexHerdrBusySourc
 input-single-path/CodexHerdrBusySourceMutNoBoundGate.cfg	CodexHerdrBusySource	NoForeignSourceKey	-
 input-single-path/CodexHerdrBusySourceMutUnknownBusy.cfg	CodexHerdrBusySource	NoKeyWithoutKnownBusy	UnverifiedRefused
 input-single-path/CodexHerdrBusySourceNowHerdr.cfg	CodexHerdrBusySource	-	HerdrProvenInjected
+input-single-path/CodexLateBootSourceAfter.cfg	CodexLateBootSource	-	-
+input-single-path/CodexLateBootSourceAfterUnverified.cfg	CodexLateBootSource	-	-
+input-single-path/CodexLateBootSourceBefore.cfg	CodexLateBootSource	NoLegacyWatcher	-
+input-single-path/CodexLateBootSourceNoWake.cfg	CodexLateBootSource	-	ConfirmedProgress
+input-single-path/CodexLateBootSourceWakeUnverified.cfg	CodexLateBootSource	NoUnverifiedReady	-
 input-single-path/CodexReadyAfterArchivedSilentTurn.cfg	CodexReadiness	CodexNoRunningKill	-
 input-single-path/CodexReadyAfterArchivedSilentTurnRecordFirst.cfg	CodexReadiness	CodexNoRunningKill	-
 input-single-path/CodexReadyAfterBlockedPrompt.cfg	CodexReadiness	-	-
@@ -523,6 +529,8 @@ input-single-path/HerdrBusyInputRestartSentBefore.cfg	HerdrBusyInput	-	ScenarioR
 input-single-path/HerdrBusyInputSilentHold.cfg	HerdrBusyInput	-	BusyResolvedWithoutTurnEnd
 input-single-path/HerdrBusyInputTmux.cfg	HerdrBusyInput	-	-
 input-single-path/HerdrBusyInputTmuxBefore.cfg	HerdrBusyInput	-	-
+input-single-path/HerdrBusyInputWrappedChromeBefore.cfg	HerdrBusyInput	-	HealthyBusyEventuallyInjected
+input-single-path/HerdrBusyInputWrappedChromeFixed.cfg	HerdrBusyInput	-	-
 input-single-path/HerdrBusyInputWriterHeld.cfg	HerdrBusyInput	-	-
 input-single-path/HerdrBusyInputWriterHeldBefore.cfg	HerdrBusyInput	-	-
 input-single-path/HerdrBusyMarkerWindowAllMarkersBusy.cfg	HerdrBusyMarkerWindow	NoBusyKeyWithoutRunningTurn	-
@@ -722,6 +730,10 @@ input-single-path/HerdrIdleMetaManualPrompt.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaManualStderr.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaManualUnlisted.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaManualUnlistedBefore.cfg	HerdrIdleMeta	NoBusyFrameOnClosedCompact	IdleInputEventuallyResolves
+input-single-path/HerdrIdleMetaMonitorBefore.cfg	HerdrIdleMeta	-	IdleInputEventuallyResolves
+input-single-path/HerdrIdleMetaMonitorFixed.cfg	HerdrIdleMeta	-	-
+input-single-path/HerdrIdleMetaMonitorForeign.cfg	HerdrIdleMeta	-	-
+input-single-path/HerdrIdleMetaMonitorNarrow.cfg	HerdrIdleMeta	-	IdleInputEventuallyResolves
 input-single-path/HerdrIdleMetaNewPrompt.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaQuietStop.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaStopBefore.cfg	HerdrIdleMeta	IdleNeedsClosedReply,NoIdlePasteDuringStopContinuation,NoProofBeforeStopContinuationOpener	-
@@ -1066,6 +1078,10 @@ input-single-path/InputPathReadyCompactNoCompletion.cfg	InputPath	ReadySelfCompa
 input-single-path/InputPathReadyDraft.cfg	InputPath	-	-
 input-single-path/InputPathReadyDraftBypass.cfg	InputPath	ReadyNoHumanDraftExecution	-
 input-single-path/InputPathReadyFresh.cfg	InputPath	-	-
+input-single-path/InputPathReadyHerdrFooterAfter.cfg	InputPath	-	-
+input-single-path/InputPathReadyHerdrFooterBefore.cfg	InputPath	-	ReadyPendingEventuallySettles
+input-single-path/InputPathReadyHerdrFooterModalBypass.cfg	InputPath	ReadyNoModalKey	-
+input-single-path/InputPathReadyHerdrFooterStaleReservation.cfg	InputPath	ReadyNoStaleReservationKey	-
 input-single-path/InputPathReadyIdleRestartAfter.cfg	InputPath	-	-
 input-single-path/InputPathReadyIdleRestartBefore.cfg	InputPath	-	ReadyPendingEventuallyExecutes,ReadyRestartedIdleEventuallyReceives
 input-single-path/InputPathReadyIdleRestartContinuing.cfg	InputPath	-	ReadyPendingEventuallyExecutes,ReadyRestartedIdleEventuallyReceives
@@ -1975,6 +1991,8 @@ session-lifecycle/HerdrHandoffNonceIdFixedRenumbered.cfg	HerdrHandoffNonce	-	-
 session-lifecycle/HerdrHandoffNonceIdFixedRenumberedAlive.cfg	HerdrHandoffNonce	-	-
 session-lifecycle/HerdrHandoffNonceIdFixedRenumberedDirect.cfg	HerdrHandoffNonce	-	-
 session-lifecycle/HerdrHandoffNonceIdFixedRewritten.cfg	HerdrHandoffNonce	-	-
+session-lifecycle/HerdrHandoffNonceIdLegacyRebootBefore.cfg	HerdrHandoffNonce	-	ResumeSameTranscript
+session-lifecycle/HerdrHandoffNonceIdLegacyRebootFixed.cfg	HerdrHandoffNonce	-	-
 session-lifecycle/HerdrHandoffNonceIdNoEnd.cfg	HerdrHandoffNonce	NoCapture	-
 session-lifecycle/HerdrHandoffNonceIdNoInode.cfg	HerdrHandoffNonce	OwnTranscript	-
 session-lifecycle/HerdrHandoffNonceIdNoNonce.cfg	HerdrHandoffNonce	NoCapture	-
@@ -2456,6 +2474,8 @@ tui-o-writer/WriterAdoptionFooterAfter.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionFooterBefore.cfg	WriterAdoption	NoLegacyBodyOnTui	-
 tui-o-writer/WriterAdoptionGateOnly.cfg	WriterAdoption	HeldBodyNotSkipped,RowClearedHasEvidence	HeldTurnAnswered,AdoptionSettles
 tui-o-writer/WriterAdoptionHeadlessMut.cfg	WriterAdoption	HeadlessKept	-
+tui-o-writer/WriterAdoptionLateFrontierAfter.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAdoptionLateFrontierBefore.cfg	WriterAdoption	-	LateFrontierAdopts
 tui-o-writer/WriterAdoptionMain.cfg	WriterAdoption	NoLegacyBodyOnTui,UnadoptedNotOwned,RowClearedHasEvidence,NoEarlyDispatch	AdoptionSettles
 tui-o-writer/WriterAdoptionOwnedMut.cfg	WriterAdoption	UnadoptedNotOwned,RowClearedHasEvidence	-
 tui-o-writer/WriterAdoptionProviderSwitch.cfg	WriterAdoption	-	-
@@ -2463,6 +2483,8 @@ tui-o-writer/WriterAdoptionStage1.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionUnadoptedOwned.cfg	WriterAdoption	UnadoptedNotOwned,RowClearedHasEvidence	-
 tui-o-writer/WriterAdoptionW21After.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionW21Before.cfg	WriterAdoption	NoLegacyBodyOnTui	AdoptionSettles
+tui-o-writer/WriterAdoptionW30After.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAdoptionW30Before.cfg	WriterAdoption	NoLegacyBodyOnTui	W30NextInputRuns
 tui-o-writer/WriterAdoptionWatcherNoGuard.cfg	WriterAdoption	NoEarlyDispatch	-
 tui-o-writer/WriterAgyAbandon.cfg	WriterAdoption	-	AgyAcceptedEnds
 tui-o-writer/WriterAgyBorrowOld.cfg	WriterAdoption	AgyNoSilentLoss	-
@@ -2691,6 +2713,9 @@ turn-presence/TurnPresenceRetiredSweep.cfg	TurnPresence	RetiredOnlyQuietNotUnkno
 turn-presence/TurnPresenceRetiredUnsafe.cfg	TurnPresence	NoForeignMarkerRemoval,NoLiveMarkerRemoval	-
 turn-presence/TurnPresenceTypingBefore.cfg	TurnPresenceTyping	NoTypingAfterIdle	-
 turn-presence/TurnPresenceTypingFixed.cfg	TurnPresenceTyping	-	-
+turn-presence/TurnPresenceWatchdogRebindBefore.cfg	TurnPresence	WatchdogNoNativeLegacyRebind	-
+turn-presence/TurnPresenceWatchdogRebindBeforeLiveness.cfg	TurnPresence	-	WatchdogNextInputStarts
+turn-presence/TurnPresenceWatchdogRebindFixed.cfg	TurnPresence	-	-
 turn-view/BusyActiveBefore.cfg	TurnView	OneBusyResult	-
 turn-view/BusyActiveFixed.cfg	TurnView	-	-
 turn-view/BusyActiveNoFallback.cfg	TurnView	OneBusyResult,NoInvisibleSettled	AcceptedEventuallyVisible

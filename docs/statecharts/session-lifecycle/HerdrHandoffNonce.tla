@@ -32,11 +32,16 @@ HerdrStart == Start \in {"herdrretired", "herdrother", "herdrlive"}
 Init == /\ tmux = IF Start = "alive" THEN "alive" ELSE "ended"
         /\ herdrPane = IF Start \in {"failedcreate", "herdrother", "herdrlive"} THEN "alive" ELSE "none"
         /\ marker = IF Start = "failedcreate" \/ HerdrStart THEN "h1" ELSE "t1"
-        /\ hostKind = IF Start = "failedcreate" \/ HerdrStart THEN "herdr" ELSE "tmux"
+        /\ hostKind = CASE Start = "legacyunmarked" -> "absent"
+                        [] Start = "failedcreate" \/ HerdrStart -> "herdr"
+                        [] OTHER -> "tmux"
         /\ recorded = IF HerdrStart THEN "h1" ELSE IF ResumeLogged THEN "t1" ELSE "t0"
         /\ journal = "none" /\ msg = "queued" /\ captured = FALSE /\ rebooted = FALSE
         /\ taken = "none"
-        /\ rowState = IF Start = "herdrlive" THEN "live" ELSE IF HerdrStart THEN "retired" ELSE "none"
+        /\ rowState = CASE Start = "legacyunmarked" -> "legacy"
+                        [] Start = "herdrlive" -> "live"
+                        [] HerdrStart -> "retired"
+                        [] OTHER -> "none"
         /\ rowNonce = IF Start \in {"herdrretired", "herdrlive"} THEN "h1" ELSE "h0"
         /\ rounds = 1
         /\ verified = (HerdrStart /\ Verified)
@@ -52,7 +57,10 @@ Refused ==
 \* A Retired row is written only for the confirmed-ended execution of its owner and nonce.
 HerdrRetired == /\ (rowState = "retired" \/ Mutant = "IdNoRetired")
                 /\ (rowNonce = recorded \/ Mutant = "IdNoNonce")
-EndProof == TmuxEnded \/ (IdPolicy = "fixed" /\ HerdrRetired)
+LegacyEnded == rowState = "legacy" /\ hostKind = "absent" /\ tmux = "ended"
+EndProof == \/ TmuxEnded
+            \/ IdPolicy \in {"fixed", "rebootlegacy"} /\ HerdrRetired
+            \/ IdPolicy = "rebootlegacy" /\ LegacyEnded
 \* A tmux record has no hook event, so the legacy branch takes it unverified. A Herdr record needs a
 \* verified pin, or the recovery pin of its Retired execution's own file (first record proves it).
 PinOk == \/ verified \/ recorded \in {"t0", "t1"}
@@ -64,7 +72,7 @@ PinOk == \/ verified \/ recorded \in {"t0", "t1"}
 \* device number once the execution that logged the binding is proven ended.
 IdentityOk ==
     \/ Transcript = "same"
-    \/ /\ IdPolicy \in {"tmuxonly", "fixed"}
+    \/ /\ IdPolicy \in {"tmuxonly", "fixed", "rebootlegacy"}
        /\ (Transcript = "renumbered" \/ (Mutant = "IdNoOwn" /\ Transcript = "foreign")
            \/ (Mutant = "IdNoInode" /\ Transcript = "rewritten"))
        /\ (EndProof \/ Mutant = "IdNoEnd")
@@ -119,11 +127,11 @@ Next == Begin \/ Close \/ KillTmux \/ Launch \/ Resend \/ Boot \/ Reboot
 Spec == Init /\ [][Next]_vars /\ WF_vars(Begin) /\ WF_vars(Close) /\ WF_vars(Launch)
         /\ WF_vars(Reboot)
 TypeOK == /\ tmux \in {"alive", "ended"} /\ herdrPane \in {"none", "alive"}
-          /\ marker \in {"t1", "h1", "h2"} /\ hostKind \in {"tmux", "herdr"}
+          /\ marker \in {"t1", "h1", "h2"} /\ hostKind \in {"tmux", "herdr", "absent"}
           /\ recorded \in {"t0", "t1", "h1", "h2"} /\ journal \in {"none", "begun", "ended"}
           /\ msg \in {"queued", "rejected", "delivered"}
           /\ taken \in {"none", "same", "renumbered", "rewritten", "foreign"}
-          /\ rowState \in {"none", "retired", "bound", "live"} /\ rowNonce \in {"h0", "h1", "h2"}
+          /\ rowState \in {"none", "legacy", "retired", "bound", "live"} /\ rowNonce \in {"h0", "h1", "h2"}
           /\ rounds \in 1..2 /\ verified \in BOOLEAN
 \* Safety: no launch takes the binding while another execution still runs.
 NoCapture == ~captured
@@ -133,4 +141,7 @@ OwnTranscript == taken \in {"none", "same", "renumbered"}
 Delivered == <> (msg = "delivered")
 \* Liveness: after the second reboot the next message reaches a new herdr session as well.
 DeliveredAgain == <> (rounds = 2 /\ msg = "delivered")
+ResumeSameTranscript ==
+    (LegacyEnded /\ Transcript \in {"same", "renumbered"} /\ msg = "queued")
+        ~> (msg = "delivered" /\ taken = Transcript)
 ====

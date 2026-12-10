@@ -329,8 +329,6 @@ async fn activate_owner<I: HostIo>(
     }
 }
 
-/// A reserved Herdr Claude root's first init, before the launch that waits for its readiness: the
-/// log so far is Legacy's settled prefix, so O starts above it. `false` once no longer deferred.
 pub(in crate::services::tui_o::writer) async fn prelaunch<I: HostIo>(
     io: &I,
     (channel, provider): (u64, ShadowProvider),
@@ -364,8 +362,6 @@ pub(in crate::services::tui_o::writer) async fn prelaunch<I: HostIo>(
     false
 }
 
-/// One fenced try: `Ok(false)` once a final blocker released the channel to Legacy. A log that
-/// already holds output starts O at Legacy's delivered end of it, and waits while Legacy owes any.
 async fn prelaunch_once<I: HostIo>(
     io: &I,
     (channel, provider): (u64, ShadowProvider),
@@ -381,7 +377,7 @@ async fn prelaunch_once<I: HostIo>(
     // A pending bind may still name output: only a log binding no source starts O with none.
     let dead = || only_dead_pending(&*legacy, &events, channel);
     let pinned = match logged(&events) {
-        Ok(_) => Some(pin_settled(Arc::clone(&legacy), events, channel).await?),
+        Ok(_) => Some(pin_prelaunch(Arc::clone(&legacy), events, channel).await?),
         Err(r) if r.hold == adoption::Hold::Binding && !dead() => return Err(r.to_string()),
         Err(_) => None,
     };
@@ -412,12 +408,14 @@ async fn prelaunch_once<I: HostIo>(
         return Ok(false);
     }
     let changed = || Err("gateway ownership changed".into());
-    created.flatten().unwrap_or_else(changed).map(|()| true)
+    created.flatten().unwrap_or_else(changed)?;
+    if let Some(pinned) = pinned {
+        pinned.log_skipped(channel);
+    }
+    Ok(true)
 }
 
-/// The log's sources pinned off the runtime's threads where Legacy delivered them, refused while a
-/// turn is open or its frontier stops short of its cursor; a cleared session's at its end.
-async fn pin_settled(
+async fn pin_prelaunch(
     legacy: Arc<dyn adoption::LegacyView>,
     events: Vec<BindingEvent>,
     channel: u64,
@@ -427,7 +425,7 @@ async fn pin_settled(
     let cleared = current.is_some_and(|(_, tmux)| cleared(&*legacy, &tmux, channel));
     let pinned = tokio::task::spawn_blocking(move || match cleared {
         true => adoption::pin_at(&*legacy, &events, channel, adoption::At::Cleared),
-        false => adoption::pin_late(&*legacy, &events, channel),
+        false => adoption::pin_late_clearing(&*legacy, &events, channel),
     });
     let pinned = pinned.await.map_err(|error| format!("pin task: {error}"))?;
     pinned.map_err(|refused| format!("Legacy may still owe output: {refused}"))

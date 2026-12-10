@@ -135,7 +135,7 @@ async fn existing_agent_ids_reach_lookup_and_new_duplicate_ids_stay_validated() 
 
 #[cfg(unix)]
 struct ManagedPromptFixture {
-    _parent: tempfile::TempDir,
+    parent: tempfile::TempDir,
     _env: crate::config::TestEnvVarGuard,
     db: crate::dispatch::test_support::DispatchPostgresTestDb,
     state: AppState,
@@ -145,7 +145,7 @@ struct ManagedPromptFixture {
 
 #[cfg(unix)]
 impl ManagedPromptFixture {
-    async fn new() -> Self {
+    async fn new(department: Option<&str>) -> Self {
         let parent = tempfile::tempdir().unwrap();
         let runtime = parent.path().join("runtime");
         let vault = parent.path().join("vault/x.prompt.md");
@@ -165,20 +165,23 @@ impl ManagedPromptFixture {
         let config = Arc::make_mut(&mut state.config);
         config.agents.push(
             serde_json::from_value(serde_json::json!({
-                "id": "x", "name": "Source", "provider": "claude",
+                "id": "x", "name": "Source", "provider": "claude", "department": department,
                 "channels": {"claude": {"id": "101", "prompt_file": prompt.display().to_string()}}
             }))
             .unwrap(),
         );
         crate::config::save_to_path(&crate::runtime_layout::config_file_path(&runtime), config)
             .unwrap();
-        sqlx::query("INSERT INTO agents (id, name, provider) VALUES ('x', 'Source', 'claude')")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO agents (id, name, provider, department) VALUES ('x', 'Source', 'claude', $1)",
+        )
+        .bind(department)
+        .execute(&pool)
+        .await
+        .unwrap();
         state.pg_pool = Some(pool);
         Self {
-            _parent: parent,
+            parent,
             _env: env,
             db,
             state,
@@ -196,7 +199,7 @@ impl ManagedPromptFixture {
 #[cfg(unix)]
 #[tokio::test]
 async fn duplicate_copies_managed_vault_prompt_symlink_pg() {
-    let fixture = ManagedPromptFixture::new().await;
+    let fixture = ManagedPromptFixture::new(None).await;
     let body = serde_json::from_value(serde_json::json!({
         "new_agent_id": "copy-agent", "channel_id": "303"
     }))
@@ -216,6 +219,120 @@ async fn duplicate_copies_managed_vault_prompt_symlink_pg() {
         std::fs::read(copied).unwrap(),
         std::fs::read(&fixture.vault).unwrap()
     );
+    fixture.finish().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn agent_crud_ignores_retired_department_writes_pg() {
+    let fixture = ManagedPromptFixture::new(Some("legacy-department")).await;
+    let state = &fixture.state;
+    let create = serde_json::from_value(json!({
+        "id": "new-agent", "name": "New Agent", "name_ko": "신규", "provider": "codex",
+        "department": "create-department", "avatar_emoji": "🌱",
+        "discord_channel_id": "201", "discord_channel_cdx": "202"
+    }))
+    .unwrap();
+    let (status, Json(created)) = agents_crud::create_agent(State(state.clone()), Json(create))
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::CREATED);
+    let created = &created["agent"];
+    assert_eq!(created["name"], "New Agent");
+    assert_eq!(created["name_ko"], "신규");
+    assert_eq!(created["provider"], "codex");
+    assert_eq!(created["avatar_emoji"], "🌱");
+    assert_eq!(created["discord_channel_cc"], "201");
+    assert_eq!(created["discord_channel_alt"], "202");
+
+    let update = serde_json::from_value(json!({
+        "name": "Updated Source", "name_ko": "원본", "department_id": "update-department",
+        "avatar_emoji": "🦊", "discord_channel_cc": "101", "promptContent": "Updated prompt 한글"
+    }))
+    .unwrap();
+    let (status, Json(updated)) =
+        agents_crud::update_agent(State(state.clone()), Path("x".into()), Json(update))
+            .await
+            .unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["agent"]["name"], "Updated Source");
+    assert_eq!(updated["agent"]["discord_channel_id"], "101");
+    assert_eq!(updated["prompt"]["changed"], true);
+
+    for (id, channel, department) in [
+        ("copy-alias", "303", Some("duplicate-department")),
+        ("copy-inherited", "304", None),
+    ] {
+        let mut request = json!({ "new_agent_id": id, "channel_id": channel });
+        if let Some(department) = department {
+            request["departmentId"] = json!(department);
+        }
+        let request = serde_json::from_value(request).unwrap();
+        let (status, Json(duplicated)) =
+            agents_crud::duplicate_agent(State(state.clone()), Path("x".into()), Json(request))
+                .await
+                .unwrap();
+        assert_eq!(status, StatusCode::CREATED, "{duplicated}");
+        let agent = &duplicated["agent"];
+        assert_eq!(agent["name"], "Updated Source");
+        assert_eq!(agent["name_ko"], "원본");
+        assert_eq!(agent["provider"], "claude");
+        assert_eq!(agent["avatar_emoji"], "🦊");
+        assert_eq!(agent["discord_channel_cc"], channel);
+    }
+
+    let departments = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT id, department FROM agents ORDER BY id",
+    )
+    .fetch_all(state.pg_pool_ref().unwrap())
+    .await
+    .unwrap();
+    assert_eq!(
+        departments,
+        [
+            ("copy-alias".to_string(), None),
+            ("copy-inherited".to_string(), None),
+            ("new-agent".to_string(), None),
+            ("x".to_string(), Some("legacy-department".to_string())),
+        ],
+        "persisted agent departments",
+    );
+
+    let runtime = fixture.parent.path().join("runtime");
+    let yaml = std::fs::read(crate::runtime_layout::config_file_path(&runtime)).unwrap();
+    let config: Config = serde_yaml::from_slice(&yaml).unwrap();
+    let document: serde_yaml::Value = serde_yaml::from_slice(&yaml).unwrap();
+    let agents = document["agents"].as_sequence().unwrap();
+    for (id, channel) in [("copy-alias", "303"), ("copy-inherited", "304")] {
+        let copy_yaml = agents
+            .iter()
+            .find(|agent| agent["id"].as_str() == Some(id))
+            .unwrap();
+        assert!(
+            copy_yaml.get("department").is_none(),
+            "{id} YAML contains a department key"
+        );
+        let copy = config.agents.iter().find(|agent| agent.id == id).unwrap();
+        assert_eq!(copy.name, "Updated Source");
+        assert_eq!(copy.name_ko.as_deref(), Some("원본"));
+        assert_eq!(copy.provider, "claude");
+        assert_eq!(copy.avatar_emoji.as_deref(), Some("🦊"));
+        let binding = copy.channels.get("claude").unwrap();
+        assert_eq!(binding.channel_id().as_deref(), Some(channel));
+        let prompt = fixture
+            .prompt
+            .parent()
+            .unwrap()
+            .join(id)
+            .join("IDENTITY.md");
+        assert_eq!(binding.prompt_file().as_deref(), prompt.to_str());
+        assert_eq!(
+            std::fs::read_to_string(prompt).unwrap(),
+            "Updated prompt 한글"
+        );
+    }
+    let source = config.agents.iter().find(|agent| agent.id == "x").unwrap();
+    assert_eq!(source.department.as_deref(), Some("legacy-department"));
     fixture.finish().await;
 }
 

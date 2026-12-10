@@ -16,6 +16,7 @@ use crate::services::tui_o::shadow::capture::Fingerprint;
 
 pub(crate) const DIR_NAME: &str = "o_restart_notices";
 static WRITE: Mutex<()> = Mutex::new(());
+const DIRECT_RESERVATION: &[u8] = b"direct-attempt";
 
 /// The exact episode a restart cut: the row's channel, provider, turn nonce and born generation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,25 +80,37 @@ pub fn record(root: &Path, intent: &Intent) -> Result<(), String> {
         return Err("restart notice has no exact episode".into());
     }
     let bytes = serde_json::to_vec(intent).map_err(|error| error.to_string())?;
+    record_once(root, intent, &bytes).map(|_| ())
+}
+
+/// The same immutable episode slot is shared by the writer and the direct attempt.
+pub fn reserve_direct(root: &Path, intent: &Intent) -> Result<bool, String> {
+    record_once(root, intent, DIRECT_RESERVATION)
+}
+
+fn record_once(root: &Path, intent: &Intent, bytes: &[u8]) -> Result<bool, String> {
     let write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
     let target = path(root, intent);
-    let same = |target: &Path| fs::read(target).is_ok_and(|now| now == bytes);
+    let direct = bytes == DIRECT_RESERVATION;
+    let same =
+        || fs::read(&target).is_ok_and(|now| direct || now == bytes || now == DIRECT_RESERVATION);
+    let already_recorded = || fsync_parent_dir(&target).map(|()| false);
     if fs::symlink_metadata(&target).is_ok() {
-        return if same(&target) {
-            fsync_parent_dir(&target).map_err(|error| error.to_string())
+        return if same() {
+            already_recorded().map_err(|error| error.to_string())
         } else {
             Err("restart notice key already names another episode".into())
         };
     }
     super::durable::ensure_dir(&root.join(DIR_NAME)).map_err(|error| error.to_string())?;
     super::durable::ensure_dir(&dir(root, intent.channel)).map_err(|error| error.to_string())?;
-    let written = match super::durable::create_once(&target, &bytes) {
-        Ok(()) => Ok(()),
-        Err(_) if same(&target) => fsync_parent_dir(&target).map_err(|error| error.to_string()),
+    let written = match super::durable::create_once(&target, bytes) {
+        Ok(()) => Ok(true),
+        Err(_) if same() => already_recorded().map_err(|error| error.to_string()),
         Err(error) => Err(error.to_string()),
     };
     drop(write);
-    if written.is_ok() {
+    if written == Ok(true) && !direct {
         super::wake::wake(intent.channel);
     }
     written

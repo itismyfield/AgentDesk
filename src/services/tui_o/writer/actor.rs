@@ -406,6 +406,19 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             Some((serial, _, _, at)) => format!("prepared:{serial}:{}", at.to_rfc3339()),
             None => format!("ready:{}", uuid::Uuid::new_v4()),
         };
+        if let Some(piece) = self
+            .owed
+            .iter()
+            .filter_map(super::diagnostics::piece)
+            .find(|piece| {
+                self.waiting
+                    .ready
+                    .get(&(piece.unit_key.clone(), piece.index))
+                    .is_some_and(|first| now - *first > WAIT_LIMIT)
+            })
+        {
+            super::diagnostics::ready(piece, &incident, ready, prepared.map(|piece| piece.0));
+        }
         self.waiting.incident = Some(incident.clone());
         self.writer.alarm(WriterAlarm::WaitingTooLong {
             incident,
@@ -456,8 +469,15 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
 
     /// Delivers in order and publishes the position after each piece, so a long drain shows its
     /// progress to health while it runs.
-    async fn deliver_owed(&mut self, progress: &super::progress::Publisher) {
+    async fn deliver_owed(&mut self, progress: &super::progress::Publisher, first_drain: bool) {
+        use super::diagnostics;
+        use tracing::Instrument as _;
         if let Some(log) = &mut self.verified {
+            if first_drain {
+                for piece in self.owed.iter().filter_map(diagnostics::piece) {
+                    diagnostics::drain_piece(piece, "verified_queue", None);
+                }
+            }
             let (legacy, unsealed) = (self.owed.len(), self.deriver.has_unsealed());
             let delivered = |writer: &mut ChannelWriter<P, L, A>, log: &super::owed::OwedLog| {
                 let (retry, owed) = (writer.has_local_retry(), legacy + log.work.len());
@@ -477,18 +497,45 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         let mut budget = super::replay::Budget::new();
         let visits = self.owed.len();
         for _ in 0..visits {
-            if self.writer.stopping() || !self.delivery_allowed() {
+            let refusal = if self.writer.stopping() {
+                Some("writer_stopping")
+            } else if !self.delivery_allowed() {
+                Some("source_delivery_denied")
+            } else {
+                None
+            };
+            if let Some(branch) = refusal {
+                if first_drain {
+                    for piece in self.owed.iter().filter_map(diagnostics::piece) {
+                        diagnostics::drain_piece(piece, branch, None);
+                    }
+                }
                 return;
             }
             let Some(item) = self.owed.front() else {
                 return;
             };
             if !self.writer.notice_delivery_ready(item) {
+                if first_drain {
+                    diagnostics::drain(item, "notice_delivery_not_ready", None);
+                }
                 self.owed.rotate_left(1);
                 continue;
             }
             let input = matches!(item, Derived::Piece(piece) if piece.unit_key.kind == crate::services::tui_o::shadow::UnitKind::InputNotice);
-            let step = self.writer.deliver(item).await;
+            let step = if first_drain {
+                let step = self
+                    .writer
+                    .deliver(item)
+                    .instrument(tracing::info_span!("tui_o_first_drain"))
+                    .await;
+                if step != Step::Done {
+                    diagnostics::drain(item, "deliver", Some(step));
+                }
+                step
+            } else {
+                self.writer.deliver(item).await
+            };
             if step != Step::Done && !(input && step == Step::Withheld) {
                 return;
             }

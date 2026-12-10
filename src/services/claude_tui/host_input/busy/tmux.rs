@@ -50,7 +50,7 @@ impl Adapter {
     fn probe(&self, veto: Veto, request: &Request<'_>) -> Option<BusyProbe> {
         let pane = self.pane.clone();
         match veto {
-            Veto::Modal | Veto::ScreenUnread | Veto::CopyMode => {
+            Veto::Modal | Veto::CopyMode => {
                 Some(Box::new(move || busy_inject::screen_submits(&pane)))
             }
             Veto::LoadFailed if owner_input::buffer_failed() => {
