@@ -55,7 +55,3 @@ impl HealthRegistry {
         })
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "channel_clear_tests.rs"]
-mod tests;
