@@ -124,7 +124,7 @@ fn session_output_reads_bound_herdr_execution_pg() {
         state.cluster_instance_id = Some(NODE.into());
         let app = axum::Router::new().nest(
             "/api",
-            super::compose_api_router(state.clone()).with_state(state),
+            crate::server::routes::compose_api_router(state.clone()).with_state(state),
         );
         let request = |route: &str, auth: Option<&str>, forwarded_owner: Option<&str>| {
             let mut req = Request::builder().uri(format!("/api/sessions/{id}/{route}?lines=0"));
