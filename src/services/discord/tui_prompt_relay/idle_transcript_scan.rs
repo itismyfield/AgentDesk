@@ -11,19 +11,6 @@ use std::io::Read;
 
 use super::*;
 
-pub(super) fn codex_idle_prompt_observation_should_tail_response(
-    observation: crate::services::tui_prompt_dedupe::PromptObservation,
-) -> bool {
-    // The turn bridge owns Discord-originated Codex prompts. The idle rollout
-    // relay is only for text typed directly into the Codex TUI; tailing
-    // suppressed Discord/recent duplicates can replay stale prior-turn output
-    // after a newer Discord message has already started.
-    matches!(
-        observation,
-        crate::services::tui_prompt_dedupe::PromptObservation::PublishedSshDirect
-    )
-}
-
 pub(super) fn claude_idle_prompt_observation_should_tail_response(
     observation: crate::services::tui_prompt_dedupe::PromptObservation,
 ) -> bool {

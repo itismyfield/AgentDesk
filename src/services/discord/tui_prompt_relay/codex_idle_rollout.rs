@@ -480,7 +480,7 @@ async fn replay_and_relay_codex_sources(
                         (&rollout_path, prompt_start, &evidence),
                         (&prompt, entry_id.as_deref(), own_turn.as_deref()),
                         observed_at,
-                        pin.clone(),
+                        pin,
                     );
                 tracing::info!(
                     tmux_session_name = %tmux_session_name,
@@ -489,117 +489,12 @@ async fn replay_and_relay_codex_sources(
                     entry_id = entry_id.as_deref().unwrap_or(""),
                     "codex idle rollout relay observed prompt"
                 );
-                if !codex_idle_prompt_observation_should_tail_response(observation) {
-                    advance_codex_tui_runtime_binding_and_marker_offset(
-                        &tmux_session_name,
-                        &rollout_path,
-                        line_end_offset,
-                    );
-                    continue;
-                }
-                let lease = super::relay_ownership::record_source_external_turn_lease_for_output(
-                    &shared,
-                    &ProviderKind::Codex,
-                    channel_id,
-                    &tmux_session_name,
-                    binding.runtime_kind,
-                    (&rollout_path, observed_at, pin),
-                );
-                #[cfg(test)]
-                super::synthetic_start::bridge_handoff::pause_for_test(
-                    &SCAN_LEASE_PAUSE,
-                    channel_id,
-                )
-                .await;
-                tracing::info!(
-                    tmux_session_name = %tmux_session_name,
-                    channel_id = channel_id.get(),
-                    turn_id = lease.turn_id.as_deref().unwrap_or(""),
-                    session_key = lease.session_key.as_deref().unwrap_or(""),
-                    relay_owner = lease.relay_owner.as_str(),
-                    runtime_kind = lease.runtime_kind.map(RuntimeHandoffKind::as_str).unwrap_or("unknown"),
-                    "codex idle rollout relay selected external turn owner"
-                );
-                if wait_for_tui_direct_synthetic_non_bridge_claim(
-                    &shared.tmux_watchers,
-                    &ProviderKind::Codex,
-                    channel_id,
-                    &tmux_session_name,
-                )
-                .await
-                {
-                    advance_codex_tui_runtime_binding_and_marker_offset(
-                        &tmux_session_name,
-                        &rollout_path,
-                        line_end_offset,
-                    );
-                    tracing::info!(
-                        tmux_session_name = %tmux_session_name,
-                        channel_id = channel_id.get(),
-                        turn_id = lease.turn_id.as_deref().unwrap_or(""),
-                        session_key = lease.session_key.as_deref().unwrap_or(""),
-                        "codex idle rollout relay yielded to resolved TUI-direct synthetic non-bridge owner"
-                    );
-                    continue;
-                }
-                if !bridge_adapter_owns_external_turn(lease.relay_owner) {
-                    advance_codex_tui_runtime_binding_and_marker_offset(
-                        &tmux_session_name,
-                        &rollout_path,
-                        line_end_offset,
-                    );
-                    tracing::debug!(
-                        tmux_session_name = %tmux_session_name,
-                        channel_id = channel_id.get(),
-                        turn_id = lease.turn_id.as_deref().unwrap_or(""),
-                        session_key = lease.session_key.as_deref().unwrap_or(""),
-                        relay_owner = lease.relay_owner.as_str(),
-                        runtime_kind = lease.runtime_kind.map(RuntimeHandoffKind::as_str).unwrap_or("unknown"),
-                        "codex idle rollout relay yielded response tail to selected owner"
-                    );
-                    continue;
-                }
-
+                // This is the reader's prompt boundary. Delivery evidence comes from the
+                // owning writer or the separate inflight recovery paths.
                 advance_codex_tui_runtime_binding_and_marker_offset(
                     &tmux_session_name,
                     &rollout_path,
                     line_end_offset,
-                );
-                active_tails.insert(tmux_session_name.clone());
-                let shared_for_tail = shared.clone();
-                let done_tx_for_tail = done_tx.clone();
-                let tail_tmux_session_name = tmux_session_name.clone();
-                let tail_rollout_path = rollout_path.clone();
-                let tail_lease = lease.clone();
-                let tail_span = tracing::info_span!(
-                    "codex_idle_response_tail",
-                    provider = ProviderKind::Codex.as_str(),
-                    channel_id = channel_id.get(),
-                    tmux_session_name = %tmux_session_name,
-                    turn_id = lease.turn_id.as_deref().unwrap_or(""),
-                    session_key = lease.session_key.as_deref().unwrap_or(""),
-                    relay_owner = lease.relay_owner.as_str(),
-                    runtime_kind = lease.runtime_kind.map(RuntimeHandoffKind::as_str).unwrap_or("unknown"),
-                );
-                task_supervisor::spawn_observed(
-                    "codex_idle_response_tail",
-                    async move {
-                        let _done_guard = CodexIdleTailDoneGuard {
-                            tmux_session_name: Some(tail_tmux_session_name.clone()),
-                            done_tx: done_tx_for_tail,
-                        };
-                        run_codex_idle_response_tail(
-                            shared_for_tail,
-                            tail_tmux_session_name,
-                            channel_id,
-                            tail_rollout_path,
-                            line_end_offset,
-                            (prompt, own_turn),
-                            tail_lease,
-                        )
-                        .await;
-                    }
-                    .instrument(tail_span),
                 );
             }
         }
@@ -633,8 +528,6 @@ pub(super) static TAIL_STARTS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 type TestPause = Option<(u64, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>;
 #[cfg(test)]
 pub(super) static CAPTURE_PAUSE: Mutex<TestPause> = Mutex::new(None);
-#[cfg(all(test, unix))]
-pub(super) static SCAN_LEASE_PAUSE: Mutex<TestPause> = Mutex::new(None);
 /// Test hook: per tmux session, how often a poll reached each checkpoint.
 #[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

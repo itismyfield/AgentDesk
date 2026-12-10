@@ -1,5 +1,9 @@
 {
   "schema_version": 1,
+  "codex_idle_producers": {
+    "recover_idle_partial_response": "pinned_terminal_recovery",
+    "run_codex_idle_response_tail": "ownerless_inflight_recovery"
+  },
   "probes": [
     {"id":"footer_view_reconciler/mod.rs:edit_body_message:edit_channel_message*:1","path":"src/services/discord/footer_view_reconciler/mod.rs","function":"edit_body_message","primitive":"edit_channel_message*","line":99,"op":"EDIT","classification":"BODY_CAPABLE","status":"VERIFIED","guard":"BODY_FUTURE_SCOPE","site":"FOOTER-INITIAL","site_variant":"FooterInitial","offer":"body(carries_body)","recording_test":"unfinished_background_refresh_schedules_registered_footer_edit","verified_by":["services::discord::footer_view_reconciler::tests::unfinished_background_refresh_schedules_registered_footer_edit"]},
     {"id":"footer_view_reconciler/mod.rs:edit_channel_message:edit_channel_message*:1","path":"src/services/discord/footer_view_reconciler/mod.rs","function":"edit_channel_message","primitive":"edit_channel_message*","line":146,"op":"EDIT","classification":"BODY_CAPABLE","status":"VERIFIED","guard":"INHERITED_FUTURE","site":"INHERITED","recording_test":"unfinished_background_refresh_schedules_registered_footer_edit","verified_by":["services::discord::footer_view_reconciler::tests::unfinished_background_refresh_schedules_registered_footer_edit"]},

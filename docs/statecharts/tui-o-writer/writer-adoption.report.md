@@ -64,6 +64,27 @@ Main's violations are code paths on the baseline. Legacy posts the Deferred turn
 | Watchdog, wake | `runtime_bootstrap/framework_setup.rs:166` → `recovery/stall_watchdog_task.rs:12` → `recovery/watchdog_pass.rs:674`; woken by `stream_loop/provider_recovery.rs:85`, `message_handler/foreign_row.rs:93` |
 | Boot, manual | restart-mode and rebind-origin rows return at `health/recovery.rs:396`; W33 has no manual caller |
 
+## D02 ordinary Codex idle scan
+
+`WriterAdoptionD02Before.cfg` reaches Legacy publication and two publishers for the same input, breaking `NoLegacyBodyOnTui` and `AnswerAtMostOnce`. `WriterAdoptionD02After.cfg` disables that one action and passes both invariants. In both configurations TLC checks `D02OBodyOnce` and `D02FollowupProgress` with two successive prompts and an independently available O writer.
+
+Paths below are relative to `src/services/` unless prefixed with `scripts/`. Both retained recoveries enter from the same periodic loop and require an inflight row, so their body effects are outside the ordinary-scan assertion.
+
+| Transition / entry | Code and authority |
+|---|---|
+| `D02Init`, idle loop entry | `discord/tui_prompt_relay.rs:253` starts the Codex loop. `discord/tui_prompt_relay/codex_idle_rollout.rs:76` resolves sources, `:110` takes the recovery registration, and `:115` checks inflight. The recovery registration is distinct from the I9 delivery lease and the I21 mailbox active-turn lease. |
+| `D02Observe` | `discord/tui_prompt_relay/codex_idle_rollout.rs:333` captures source authority and `:450` rechecks it before `:478` observes the native prompt. `tui_prompt_dedupe/hosted_source/observation.rs:63` applies record admission and publishes the existing observation. |
+| `D02LegacyBody`, baseline only | At `68695a5794`, `discord/tui_prompt_relay/codex_idle_rollout.rs:500` selected a tail owner, `:584` started the ordinary tail, and `:763` entered the shared bridge. |
+| `D02Followup` | `discord/tui_prompt_relay/codex_idle_rollout.rs:494` advances past the prompt. `:375` and `:417` advance the read checkpoint over intervening records. `discord/tui_prompt_relay/rehydration/codex_marker.rs:347` labels an exact already-confirmed span from receipt evidence. Read checkpoints and unknown spans do not move the committed delivery frontier (I12). |
+| `D02OPost` | `tui_o/writer/actor.rs:459` drives owed work. `tui_o/writer/deliver.rs:523` acquires a lease before posting through `discord/outbound/o_writer_io.rs:158`. The production lease adapter uses the shared cell at `discord/outbound/o_writer_io.rs:393`. |
+| Pinned terminal recovery | `discord/tui_prompt_relay/codex_idle_rollout.rs:118` → `discord/recovery_engine/idle_captured_response.rs:122` captures the dormant row through the mailbox admission path. `discord/recovery_engine/completion_delivery.rs:191` enters `discord/turn_bridge/stream_loop/types.rs:160`, which takes the pinned delivery lease and requires the exact receipt. The transport commits after confirmation at `:134`. The recovered episode settles at `discord/recovery_engine/idle_captured_response.rs:351`. |
+| Ownerless inflight recovery | `discord/tui_prompt_relay/codex_idle_rollout.rs:130` identifies the row, `:223` restamps it under the identity guard, and `:273` starts the shared reader. Its bridge at `:656` adopts mailbox custody through `discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs:196`. Terminal delivery uses `discord/turn_bridge/terminal_outcome_delivery.rs:774` and `:848` for the lease and commit. The reader advances its final offset at `:675` after the commit check in `discord/tui_prompt_relay/claude_idle_bridge.rs:462`. |
+| Source and watcher discovery, handoff | `discord/tui_prompt_relay/source_tick.rs:149` runs row-end and `:165` / `:170` rediscover bindings and retry watcher reattachment. `discord/tui_prompt_relay/codex_idle_rollout.rs:320` replays restored handoff inputs. The observer has its own entry at `discord/tui_prompt_relay.rs:278`. |
+
+The census now pins two indirect idle recovery calls in `scripts/check_tui_o_writer_census.py` and `scripts/tui_o_body_probes.json`. The shared W23/W10 bridge and W30/W31 recovery transport counts stay the same. `scripts/crate_split/partition.json` and `scripts/crate_split/tests/test_vistool.py` agree on KRX 85, KE 82, DL 108 and ROOT 59. No module group moved.
+
+The rollout-first subcase of `codex_direct_answer_reaches_discord_once_beside_a_relay_jsonl_watcher` expected the retired scan to select an owner and wait for a claim. `codex_idle_scan_does_not_start_a_legacy_body_tail` now covers the ordinary scan with no inflight row, records the HTTP boundary and drives the O writer separately on the same capture. The original test still exercises the existing ownerless recovery orders, mailbox release and watcher rebind.
+
 ## Left out, and how it relates
 
 - Codex turn-mode confirmation (`cutover.rs:81-91`) waits for input after a commit; it does not change adoption.

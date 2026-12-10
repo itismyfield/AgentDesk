@@ -2411,6 +2411,8 @@ tui-o-writer/WriterAbsorbedNoticeW4AliasInterleaves.cfg	WriterAbsorbedNotice	Ali
 tui-o-writer/WriterAbsorbedNoticeW4DropNativeEnd.cfg	WriterAbsorbedNotice	NoEarlyAbsorptionSettlement	-
 tui-o-writer/WriterAbsorbedNoticeW4OwnedRemove.cfg	WriterAbsorbedNotice	-	-
 tui-o-writer/WriterAdoptionBudgetMut.cfg	WriterAdoption	RowClearedHasEvidence	-
+tui-o-writer/WriterAdoptionD02After.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAdoptionD02Before.cfg	WriterAdoption	NoLegacyBodyOnTui,AnswerAtMostOnce	-
 tui-o-writer/WriterAdoptionExemptAll.cfg	WriterAdoption	OtherCustodyBlocks	-
 tui-o-writer/WriterAdoptionGateOnly.cfg	WriterAdoption	HeldBodyNotSkipped,RowClearedHasEvidence	HeldTurnAnswered,AdoptionSettles
 tui-o-writer/WriterAdoptionHeadlessMut.cfg	WriterAdoption	HeadlessKept	-

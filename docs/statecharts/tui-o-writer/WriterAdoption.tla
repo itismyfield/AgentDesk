@@ -846,4 +846,23 @@ SwitchPreserve ==
 SwitchStoresPreservedAndBootCompletes ==
     /\ [][SwitchPreserve]_agy
     /\ (agy.boot = "starting") ~> (agy.boot = "running")
+
+\* D02: an ordinary Codex idle scan and the O writer read the same source independently.
+\* turn = 0 before observation, 1 after the first prompt, 2 after the follow-up prompt.
+D02Init == LegacyIdle /\ QuietLate /\ agy = 0
+D02Observe == /\ turn = 0 /\ turn' = 1 /\ UNCHANGED <<lp, op>>
+D02LegacyBody == /\ Fix = "d02Before" /\ turn >= 1 /\ lp = 0
+                 /\ lp' = 1 /\ UNCHANGED <<turn, op>>
+D02OPost == /\ turn >= 1 /\ op = 0 /\ op' = 1 /\ UNCHANGED <<turn, lp>>
+D02Followup == /\ turn = 1 /\ turn' = 2 /\ UNCHANGED <<lp, op>>
+D02Next ==
+    /\ (D02Observe \/ D02LegacyBody \/ D02OPost \/ D02Followup)
+    /\ UNCHANGED <<sel, site, root, exec, bound, store, adopt, oStart, waitMark,
+                   otherCustody, rowCleared, dispatchSettled, attempts, restarts,
+                   recovered, rejected, commitWithOther, hturn, hp, lateVars, agy>>
+D02Spec == D02Init /\ [][D02Next]_<<vars, lateVars, agy>>
+           /\ WF_<<turn, lp, op>>(D02Observe) /\ WF_<<turn, lp, op>>(D02OPost)
+           /\ WF_<<turn, lp, op>>(D02Followup)
+D02OBodyOnce == [](op <= 1) /\ [](turn >= 1 => <>(op = 1))
+D02FollowupProgress == <>(turn = 2)
 ====
