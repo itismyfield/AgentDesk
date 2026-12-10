@@ -477,6 +477,7 @@ impl Fixture {
         let nonce = launcher.nonces.lock().unwrap()[0].clone();
         let context = context_of(&nonce);
         self.rig.run_provider(&context, false);
+        self.rig.show_panes(&[PANE]);
         let launched = crate::services::tui_prompt_dedupe::binding_context::execution_context(
             "claude", &nonce,
         )

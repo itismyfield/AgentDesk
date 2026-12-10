@@ -1147,13 +1147,31 @@ fn idle_turn(
     (front, settled): (Front, Settled),
     driver: impl FnOnce(&Sender<StreamMessage>) -> Option<ClaudeLegacyProbe>,
 ) -> (Result<(), String>, Vec<StreamMessage>) {
+    start_tmux_turn(
+        rig,
+        (session, dir),
+        cancel,
+        (front, settled),
+        InputOrigin::Discord,
+        driver,
+    )
+}
+
+fn start_tmux_turn(
+    rig: &Rig,
+    (session, dir): (&str, &Path),
+    cancel: Arc<CancelToken>,
+    (front, settled): (Front, Settled),
+    origin: InputOrigin,
+    driver: impl FnOnce(&Sender<StreamMessage>) -> Option<ClaudeLegacyProbe>,
+) -> (Result<(), String>, Vec<StreamMessage>) {
     let claim = rig.claim(&front).expect("granted front");
     let owner = OwnerTurn {
         mailbox: rig.mailbox.clone(),
         runtime: None,
         claim,
         settled,
-        origin: InputOrigin::Discord,
+        origin,
         late: Default::default(),
         recovery: Default::default(),
         refusal: Default::default(),
@@ -1264,6 +1282,84 @@ fn idle_observer_with_mismatched_restored_binding(stale_exists: bool) {
         fs::read_to_string(&stale_path).ok().as_deref(),
         stale_exists.then_some(IDLE)
     );
+    assert!(sent.iter().any(|message| matches!(message,
+        StreamMessage::Text { content } if content.contains("answer 1"))));
+    assert!(matches!(rig.bind(), TurnBind::Settled(_)));
+}
+
+#[test]
+fn tmux_owned_start_delivers_after_permission_mode() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let home = root.path().join("claude-home");
+    let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "CLAUDE_CONFIG_DIR",
+        &home,
+    );
+    let session = uuid::Uuid::new_v4().to_string();
+    let transcript = format!(
+        "{IDLE}{}\n{}\n",
+        json!({"type":"mode","mode":"default","sessionId":session}),
+        json!({"type":"permission-mode","permissionMode":"default","sessionId":session})
+    );
+    let rig = rig(
+        "oi-idle-permission",
+        7_272_693,
+        "normal",
+        view("", false),
+        &transcript,
+    );
+    let workspace = tempfile::tempdir().unwrap();
+    let path = crate::services::claude_tui::transcript_tail::claude_transcript_path(
+        workspace.path(),
+        &session,
+        Some(&home),
+    )
+    .unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, &transcript).unwrap();
+    fs::remove_file(rig.transcript()).unwrap();
+    std::os::unix::fs::symlink(&path, rig.transcript()).unwrap();
+    rehydrate(&rig, &session);
+    let mut binding =
+        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&rig.name).unwrap();
+    binding.output_path = path.display().to_string();
+    register_tmux_runtime_binding(&rig.name, binding);
+    crate::services::claude_tui::readiness::test_support::forget_session(&rig.name);
+    let target = NativeTarget {
+        tmux: rig.name.clone(),
+        dir: Some(workspace.path().display().to_string()),
+        session_id: Some(session.clone()),
+        own_pane: true,
+    };
+    assert!(crate::services::claude_tui::readiness::observe(&rig.name, Some(&path)).is_none());
+    assert_eq!(native_read(&ProviderKind::Claude, &target), Screen::Ready);
+    crate::services::claude_tui::readiness::test_support::forget_session(&rig.name);
+    crate::services::claude_tui::readiness::test_support::pre_source(&rig.name, &path);
+    use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
+    assert_eq!(
+        observe_claude_jsonl_turn_state(&path),
+        TuiTurnState::Unknown
+    );
+    assert!(crate::services::claude_tui::readiness::observe(&rig.name, Some(&path)).is_some());
+
+    let (drive, inbox) = rig.drive();
+    rig.wake(&drive);
+    let front = crate::test_support::wait::recv_within(&inbox, WAIT_CAP);
+    let mut answering = answers(&rig);
+    let at = (session.as_str(), workspace.path());
+    let (result, sent) = start_tmux_turn(
+        &rig,
+        at,
+        answering.token(),
+        front,
+        InputOrigin::HttpStart,
+        |_| None,
+    );
+    answering.finish();
+    crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&rig.name);
+
+    assert_eq!(result, Ok(()), "{:?}", rig.events());
+    assert_eq!(enters(&rig.renderer), 1);
     assert!(sent.iter().any(|message| matches!(message,
         StreamMessage::Text { content } if content.contains("answer 1"))));
     assert!(matches!(rig.bind(), TurnBind::Settled(_)));
