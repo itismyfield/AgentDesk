@@ -1,4 +1,4 @@
-//! The receipt check after a sent paste: when one more Enter may finish it, and when it must not.
+//! Transcript receipt checks after a sent paste.
 
 use super::*;
 
@@ -34,7 +34,7 @@ fn submit(tui: &Tui, park: bool, between: impl FnOnce()) -> (Outcome, Option<Rec
     };
     let report = super::super::submit::inject_gated(&pane, &request, &CONFIRM, park);
     between();
-    (report.outcome, confirm(&pane, &request, &report, &CONFIRM))
+    (report.outcome, confirm(&request, &report, &CONFIRM))
 }
 
 fn folded(draft: &str) -> Tui {
@@ -43,20 +43,18 @@ fn folded(draft: &str) -> Tui {
     tui
 }
 
-const MISSING: (Outcome, Option<Receipt>) =
-    (Outcome::Injected, Some(Receipt::Missing { resent: false }));
+const MISSING: (Outcome, Option<Receipt>) = (Outcome::Injected, Some(Receipt::Missing));
 
-/// Folded or flat, the paste still shown after an ignored Enter takes exactly one more.
+/// An ignored Enter produces no receipt and sends no further key.
 #[test]
-fn an_ignored_enter_is_finished_once_on_its_own_paste() {
+fn an_ignored_enter_expires_without_another_key() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();
     for fold in [true, false] {
         let tui = if fold { folded("") } else { Tui::new("") };
         tui.put("drop.Enter", "1");
-        let observed = (Outcome::Injected, Some(Receipt::Observed));
-        assert_eq!(submit(&tui, false, || {}), observed, "fold={fold}");
-        assert_eq!(tui.applied(), ["paste", "Enter", "Enter"], "fold={fold}");
-        assert_eq!(tui.records(), [tui.get("buffer").unwrap()], "fold={fold}");
+        assert_eq!(submit(&tui, false, || {}), MISSING, "fold={fold}");
+        assert_eq!(tui.applied(), ["paste", "Enter"], "fold={fold}");
+        assert!(tui.records().is_empty(), "fold={fold}");
     }
 }
 
@@ -85,28 +83,21 @@ fn a_person_draft_never_takes_the_finishing_enter() {
     }
 }
 
-/// A record late past the first window, one never written, and one landing just as the still
-/// shown paste is read: none of them takes a second Enter.
+/// A late record or a staged capture-only record cannot confirm the write.
 #[test]
 fn a_late_or_lost_record_takes_no_second_enter() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let observed = (Outcome::Injected, Some(Receipt::Observed));
-    for (case, fault, expected) in [
-        ("late", "late", observed),
-        ("lost", "mute", MISSING),
-        ("shown", "drop.Enter", observed),
-    ] {
+    for (case, fault) in [("late", "late"), ("lost", "mute"), ("shown", "drop.Enter")] {
         let tui = folded("");
         tui.put(fault, "1");
-        // The fake lands `late.rec` at the next capture, the one read before a second Enter.
-        let land = || {
+        let stage = || {
             if case == "shown" {
                 let record = serde_json::json!({"type": "queue-operation",
                     "operation": "enqueue", "content": tui.get("buffer").unwrap()});
                 tui.put("late.rec", &format!("{record}\n"));
             }
         };
-        assert_eq!(submit(&tui, false, land), expected, "{case}");
+        assert_eq!(submit(&tui, false, stage), MISSING, "{case}");
         assert_eq!(tui.applied(), ["paste", "Enter"], "{case}");
     }
 }

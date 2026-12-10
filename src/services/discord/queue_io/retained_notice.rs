@@ -118,8 +118,7 @@ pub async fn carried_unverified_closed(
     .map_err(|e| e.to_string())
 }
 
-/// The one notice an input hold owes, keyed by the hold; its one text serves a hold that stays
-/// and one released unconfirmed, since a hold never posts a second row.
+/// The one retention notice for this hold, keyed by execution and hold ID.
 pub async fn input_hold(
     pool: &sqlx::PgPool,
     provider: &str,
@@ -127,7 +126,7 @@ pub async fn input_hold(
     (nonce, hold): (&str, &str),
 ) -> Result<i64, String> {
     let key = format!("input-hold:{nonce}:{hold}");
-    let body = "⚠️ 앞선 입력이 입력창에 남아 있거나 전달 여부를 확인하지 못해 다음 메시지가 기다리고 있습니다. 입력창이 비거나 다시 읽히면 자동으로 이어집니다. 앞선 입력은 전달되지 않았을 수 있고 자동으로 다시 보내지 않습니다. 이어진 뒤에도 앞선 입력에 응답이 없으면 그 내용을 다시 보내 주세요.";
+    let body = "⚠️ 앞선 입력의 전달 기록을 확인하지 못해 미전달로 처리했습니다. 원문은 보관하며 자동으로 다시 보내지 않습니다. 다음 입력은 계속 처리합니다. 필요하면 앞선 내용을 새 메시지로 보내 주세요.";
     let text = crate::domain::outbound::alert_origin::prepend_operational_alert_origin(body);
     enqueue_outbox_pg_returning_id_with_persistent_dedupe(
         pool,

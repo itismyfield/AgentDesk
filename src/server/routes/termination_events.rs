@@ -47,91 +47,39 @@ async fn list_termination_events_pg(
 ) -> Result<Vec<serde_json::Value>, String> {
     let limit = limit as i64;
 
-    let rows = if let Some(card_id) = params.card_id.as_deref() {
-        sqlx::query(
-            "SELECT ste.id,
-                    ste.session_key,
-                    ste.dispatch_id,
-                    ste.killer_component,
-                    ste.reason_code,
-                    ste.reason_text,
-                    ste.probe_snapshot,
-                    ste.last_offset::BIGINT AS last_offset,
-                    ste.tmux_alive,
-                    TO_CHAR(ste.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at
-             FROM session_termination_events ste
-             LEFT JOIN task_dispatches td ON ste.dispatch_id = td.id
-             WHERE td.kanban_card_id = $1
-             ORDER BY ste.created_at DESC, ste.id DESC
-             LIMIT $2",
-        )
-        .bind(card_id)
-        .bind(limit)
-        .fetch_all(pool)
-        .await
-    } else if let Some(dispatch_id) = params.dispatch_id.as_deref() {
-        sqlx::query(
-            "SELECT id,
-                    session_key,
-                    dispatch_id,
-                    killer_component,
-                    reason_code,
-                    reason_text,
-                    probe_snapshot,
-                    last_offset::BIGINT AS last_offset,
-                    tmux_alive,
-                    TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at
-             FROM session_termination_events
-             WHERE dispatch_id = $1
-             ORDER BY created_at DESC, id DESC
-             LIMIT $2",
-        )
-        .bind(dispatch_id)
-        .bind(limit)
-        .fetch_all(pool)
-        .await
-    } else if let Some(session_key) = params.session_key.as_deref() {
-        sqlx::query(
-            "SELECT id,
-                    session_key,
-                    dispatch_id,
-                    killer_component,
-                    reason_code,
-                    reason_text,
-                    probe_snapshot,
-                    last_offset::BIGINT AS last_offset,
-                    tmux_alive,
-                    TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at
-             FROM session_termination_events
-             WHERE session_key = $1
-             ORDER BY created_at DESC, id DESC
-             LIMIT $2",
-        )
-        .bind(session_key)
-        .bind(limit)
-        .fetch_all(pool)
-        .await
-    } else {
-        sqlx::query(
-            "SELECT id,
-                    session_key,
-                    dispatch_id,
-                    killer_component,
-                    reason_code,
-                    reason_text,
-                    probe_snapshot,
-                    last_offset::BIGINT AS last_offset,
-                    tmux_alive,
-                    TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at
-             FROM session_termination_events
-             ORDER BY created_at DESC, id DESC
-             LIMIT $1",
-        )
-        .bind(limit)
-        .fetch_all(pool)
-        .await
+    macro_rules! events_sql {
+        ($from_where:literal) => {
+            concat!(
+                "SELECT ste.id, ste.session_key, ste.dispatch_id, ste.killer_component,
+                        ste.reason_code, ste.reason_text, ste.probe_snapshot,
+                        ste.last_offset::BIGINT AS last_offset, ste.tmux_alive,
+                        TO_CHAR(ste.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at
+                 FROM session_termination_events ste ",
+                $from_where,
+                " ORDER BY ste.created_at DESC, ste.id DESC LIMIT $1"
+            )
+        };
     }
-    .map_err(|error| format!("{error}"))?;
+    let (sql, filter) = if let Some(card_id) = params.card_id.as_deref() {
+        let sql = events_sql!(
+            "LEFT JOIN task_dispatches td ON ste.dispatch_id = td.id WHERE td.kanban_card_id = $2"
+        );
+        (sql, Some(card_id))
+    } else if let Some(dispatch_id) = params.dispatch_id.as_deref() {
+        (events_sql!("WHERE ste.dispatch_id = $2"), Some(dispatch_id))
+    } else if let Some(session_key) = params.session_key.as_deref() {
+        (events_sql!("WHERE ste.session_key = $2"), Some(session_key))
+    } else {
+        (events_sql!(""), None)
+    };
+    let mut query = sqlx::query(sql).bind(limit);
+    if let Some(filter) = filter {
+        query = query.bind(filter);
+    }
+    let rows = query
+        .fetch_all(pool)
+        .await
+        .map_err(|error| format!("{error}"))?;
 
     rows.into_iter()
         .map(|row| {

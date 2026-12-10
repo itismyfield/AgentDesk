@@ -14,6 +14,9 @@ SLICES = ("R1", "R2", "R3", "R4", "R5")
 # The initial TUI profile; pipe cells stay outside it (E-13 gap).
 CELLS = ("claude-tui", "codex-tui", "claude-herdr", "codex-herdr")
 # New scenarios and the managed control need the E1 adapters that are not landed yet.
+# Antigravity cells run E-66 alone from their own config and state; the R1-R5 rotation never names them.
+AGY_CELLS = ("agy-acp", "agy-headless")
+AGY_SCENARIO = "E-66"
 NEEDS = {"R-marker": {"E1a", "E1-ingress", "E1b"}, "R-inject": {"E1a", "E1-ingress", "E1b"},
          "R-inject-managed": {"E1a", "E1-ingress", "E1b"}, "R-fresh": {"E1c"}, "R-host": {"E1c"}}
 
@@ -53,6 +56,18 @@ def step_occurrences(manifest, name, cell, profile):
     rows += [{"scenario": c, "cell": cell} for c in bundle.get("control_occurrences", [])
              if profile == "default" and cell_of(manifest["control_occurrences"][c]) == cell]
     return rows
+
+
+def agy_cell(config):
+    """The configured Antigravity cell, or None for a bundle-rotation config."""
+    cell = config.get("cell")
+    if cell is not None and cell not in AGY_CELLS:
+        raise ValueError(f"cell must be one of {', '.join(AGY_CELLS)}")
+    return cell
+
+
+def agy_occurrences(cell):
+    return [{"scenario": AGY_SCENARIO, "cell": cell}]
 
 
 def deploy_occurrences(manifest):

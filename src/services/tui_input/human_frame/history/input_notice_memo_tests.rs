@@ -41,6 +41,13 @@ fn classification_is_reused_only_under_the_same_history() {
         0,
         "the same prompt under the same history is reused"
     );
+    plan(3, &other);
+    assert_eq!(input_notice_content(&prompt), None);
+    assert_eq!(
+        runs(),
+        0,
+        "an unrelated frame leaves the classification warm"
+    );
     plan(2, &prompt);
     assert!(
         input_notice_content(&prompt).is_some(),

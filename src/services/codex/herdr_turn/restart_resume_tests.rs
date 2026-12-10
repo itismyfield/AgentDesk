@@ -182,6 +182,7 @@ mod greeting {
         store
             .begin_fixture_era(&[CHANNEL], chrono::Utc::now(), |channel| {
                 Ok(Initialized {
+                    initial_binding_seq: None,
                     channel,
                     sources: Vec::new(),
                     initial_anchor: 0,

@@ -118,8 +118,8 @@ run_case() (
 
 checks="recovery api wedge warn-rate"
 turns="E-1 E-35 E-50 E-51"
-success_order="watchdog manifest deploy:one verdict:one deploy:two verdict:two $checks"
-early_order="$checks $turns companion watchdog manifest"
+success_order="watchdog deploy:one verdict:one deploy:two verdict:two $checks"
+early_order="$checks $turns companion watchdog"
 failed=0
 run_case cluster_pass 0 "$success_order $turns companion" || failed=$((failed + 1))
 run_case cluster_fail 1 "$success_order companion" FAILED_PEER=one || failed=$((failed + 1))
@@ -127,7 +127,7 @@ run_case smoke_fail_open 0 "$success_order $turns report companion" TURN_RC=1 ||
 run_case single_node 0 "$early_order" DEPLOY_ALL_NODES=0 || failed=$((failed + 1))
 run_case peer_invocation 0 "$early_order" DEPLOY_PEER_INVOCATION=1 || failed=$((failed + 1))
 run_case schema_first_pass 0 "verdict:early $early_order" SCHEMA_PEERS_FIRST_STATE=completed || failed=$((failed + 1))
-run_case schema_first_fail 1 "verdict:early $checks companion watchdog manifest" \
+run_case schema_first_fail 1 "verdict:early $checks companion watchdog" \
     SCHEMA_PEERS_FIRST_STATE=failed SCHEMA_PEERS_FIRST_FAILED=1 || failed=$((failed + 1))
 printf 'RESULT passed=%s failed=%s\n' "$((7 - failed))" "$failed"
 [ "$failed" = 0 ]

@@ -7,7 +7,7 @@ the observability invariant counter when a transient runtime race is possible.
 
 Invariant violations are emitted as `observability_events.event_type =
 invariant_violation`, counted through the existing observability guard counter
-path, and exposed at `GET /api/analytics/invariants`.
+path. There is no aggregate query API; read the stored events directly.
 
 ## Core Invariants
 
@@ -68,10 +68,6 @@ a row is picked up again at that count.
 - Emit invariant violations through `record_invariant_check` in `src/services/observability/emit.rs`.
 - Store the invariant key in `observability_events.status` with payload fields
   `invariant`, `code_location`, `message`, and `details`.
-- Query counts through `query_invariants_pg` at
-  `src/services/analytics/queue_metrics.rs`.
-- Expose the API via `GET /api/analytics/invariants` in
-  `src/server/routes/analytics.rs` (`invariants`).
 
 Release builds must not gain new panic paths from invariant checks. Use
 `debug_assert!` only beside checks that are expected to be impossible in normal

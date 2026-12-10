@@ -14,7 +14,7 @@ use crate::services::provider_cli::orchestration::{
     promote_registry_candidate, rollback_registry_previous, session_guard_evidence,
 };
 use crate::services::provider_cli::registry::MigrationState;
-use crate::services::provider_cli::upgrade::{migration_state_rank, transition};
+use crate::services::provider_cli::upgrade::{advance_to, transition};
 use crate::services::provider_cli::{
     MigrationDiagnostics, ProviderCliActionRequest, ProviderCliStatusResponse, ProviderDiagnostics,
     migration_state_wire_value,
@@ -350,22 +350,4 @@ enum ProviderCliApiAction {
     ConfirmPromote,
     Rollback,
     RollbackToPrevious,
-}
-
-fn advance_to(
-    state: &mut crate::services::provider_cli::ProviderCliMigrationState,
-    next: MigrationState,
-    evidence: Option<String>,
-) -> Result<(), String> {
-    if state_is_at_or_past(&state.state, &next) {
-        return Ok(());
-    }
-    transition(state, next, evidence).map_err(|e| e.to_string())
-}
-
-fn state_is_at_or_past(current: &MigrationState, next: &MigrationState) -> bool {
-    match (migration_state_rank(current), migration_state_rank(next)) {
-        (Some(current_rank), Some(next_rank)) => current_rank >= next_rank,
-        _ => current == next,
-    }
 }

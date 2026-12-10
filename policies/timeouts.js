@@ -15,12 +15,10 @@ var timeouts = {
 };
 
 require("./timeouts/card-timeouts")(timeouts, helpers);
-require("./timeouts/review-timeouts")(timeouts, helpers);
-require("./timeouts/review-auto-accept")(timeouts, helpers);
+require("./timeouts/review-timeouts")(timeouts);
 require("./timeouts/dispatch-maintenance")(timeouts, helpers);
 require("./timeouts/active-monitor")(timeouts, helpers);
 require("./timeouts/orphan-dispatch")(timeouts, helpers);
-require("./timeouts/idle-kill")(timeouts, helpers);
 
 // ── Tiered tick handlers (#127) ──────────────────────────────────
 // Sections are grouped by criticality and cadence.
@@ -42,7 +40,7 @@ timeouts.onTick30s = function(ev) {
   agentdesk.log.debug("[tick30s] total " + (Date.now() - start) + "ms");
 };
 
-// 1min tier: [A] [C] [E] [N] (non-critical timeouts)
+// 1min tier: [A] [C] [N] (non-critical timeouts)
 // [K] moved to 30s tier for critical-path isolation (#127)
 timeouts.onTick1min = function(ev) {
   var start = Date.now();
@@ -51,20 +49,19 @@ timeouts.onTick1min = function(ev) {
   agentdesk.log.debug("[tick1min][A] " + (Date.now() - t) + "ms");
   t = Date.now(); try { timeouts._section_C(); } catch(e) { agentdesk.log.warn("[tick1min] C error: " + e); }
   agentdesk.log.debug("[tick1min][C] " + (Date.now() - t) + "ms");
-  t = Date.now(); try { timeouts._section_E(); } catch(e) { agentdesk.log.warn("[tick1min] E error: " + e); }
-  agentdesk.log.debug("[tick1min][E] " + (Date.now() - t) + "ms");
   t = Date.now(); try { timeouts._section_N(); } catch(e) { agentdesk.log.warn("[tick1min] N error: " + e); }
   agentdesk.log.debug("[tick1min][N] " + (Date.now() - t) + "ms");
   agentdesk.log.debug("[tick1min] total " + (Date.now() - start) + "ms");
 };
 
-// 5min tier: [B] [G] [O] + TTL cleanup (non-critical reconciliation); branch guard runs at dcserver startup
+// 5min tier: [B] [G], TTL cleanup and session agent backfill.
 // [I] moved to 30s tier for critical-path isolation (#127)
 timeouts.onTick5min = function(ev) {
   var start = Date.now();
+  var deadlineReserveMs = 200;
   function runSection(name, work) {
     var t = Date.now();
-    var expired = agentdesk.withWorkDeadline(timeouts._idleKillReserveMs, function() {
+    var expired = agentdesk.withWorkDeadline(deadlineReserveMs, function() {
       try {
         return work.call(timeouts) === true;
       } catch (e) {
@@ -76,15 +73,12 @@ timeouts.onTick5min = function(ev) {
     agentdesk.log.debug("[tick5min][" + name + "] " + (Date.now() - t) + "ms");
     return expired;
   }
-  var idleStarted = false;
-  if (runSection("kv_ttl", function() {
+  if (!runSection("kv_ttl", function() {
     agentdesk.db.execute("DELETE FROM kv_meta WHERE expires_at IS NOT NULL AND expires_at < datetime('now')");
-  }) || runSection("B", timeouts._section_B) || runSection("G", timeouts._section_G) ||
-      runSection("O", function() {
-        idleStarted = true;
-        return timeouts._section_O();
-      })) {
-    if (!idleStarted) timeouts._logIdleKillDeadline();
+  }) && !runSection("B", timeouts._section_B) && !runSection("G", timeouts._section_G)) {
+    runSection("session_agent_backfill", function() {
+      helpers.backfillMissingSessionAgentIds(helpers.loadAgentDirectory(deadlineReserveMs), deadlineReserveMs);
+    });
   }
   agentdesk.log.debug("[tick5min] total " + (Date.now() - start) + "ms");
 };

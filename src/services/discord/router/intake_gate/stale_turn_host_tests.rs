@@ -153,12 +153,9 @@ async fn thread_guard_keeps_a_stale_thread_on_an_unconfirmed_host_pg() {
             let token = stale_turn(&shared, &provider, channel, Some(&name)).await;
             let bytes = inflight_bytes(channel);
             tmux.take_writes();
-            let now = chrono::Utc::now().timestamp();
-
-            let clean =
-                thread_guard_should_force_clean_stale_thread(&shared, &provider, channel, now)
-                    .await
-                    .is_some();
+            let clean = super::thread_guard_test_api::witness(&shared, &provider, channel)
+                .await
+                .is_some();
 
             // A stale turn on a live tmux session with no watcher reads desynced, so main
             // cleans it whatever tmux answers.

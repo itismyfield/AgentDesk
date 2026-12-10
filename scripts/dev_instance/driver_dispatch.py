@@ -59,11 +59,11 @@ class Client:
         card_id = card['id']
         # The existing API allocates the dispatch ID; use its active receipt for DISPATCH.
         dispatch = self._post('/api/dispatches', {'kanban_card_id': card_id,
-            'to_agent_id': provider, 'dispatch_type': 'scope-assessment',
+            'to_agent_id': provider, 'dispatch_type': 'consultation',
             'title': 'Isolated instance marker response',
             'context': {'instance_id': self.instance_id}, 'skip_outbox': True})['dispatch']
         if (type(dispatch) is not dict or not _uuid(dispatch.get('id')) or dispatch.get('kanban_card_id') != card_id
-                or dispatch.get('to_agent_id') != provider or dispatch.get('dispatch_type') != 'scope-assessment'
+                or dispatch.get('to_agent_id') != provider or dispatch.get('dispatch_type') != 'consultation'
                 or dispatch.get('status') not in ('pending', 'dispatched')):
             raise InstanceError('invalid registered dispatch')
         return {'card_id': card_id, 'dispatch_id': dispatch['id']}
