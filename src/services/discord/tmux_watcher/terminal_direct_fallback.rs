@@ -170,6 +170,7 @@ pub(in crate::services::discord) async fn apply_watcher_direct_fallback_send(
                 &relay_text,
                 external_input_lease_before_relay,
                 super::task_response_authority::WatcherTaskResponseLocals {
+                    inflight: inflight_before_relay.as_ref(),
                     census_source: watcher_body_source(
                         inflight_before_relay.as_ref(),
                         source_authority,

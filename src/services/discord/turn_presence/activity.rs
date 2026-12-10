@@ -177,9 +177,7 @@ pub struct Stamp {
 }
 
 #[cfg(unix)]
-mod local_codex;
-#[cfg(unix)]
-use local_codex::LocalCodexSource;
+use unbound::exact_bound::LocalCodexSource;
 
 mod closed_boundary;
 pub use closed_boundary::{ClosedBoundary, NoBoundary};
@@ -534,7 +532,7 @@ async fn read_now(
     };
     #[cfg(unix)]
     let local_codex = if bound.is_none() && *provider == ProviderKind::Codex {
-        LocalCodexSource::admitted(shared, channel)
+        LocalCodexSource::admitted(shared, channel).await
     } else {
         None
     };

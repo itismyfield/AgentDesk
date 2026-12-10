@@ -55,7 +55,11 @@ mod claude_transcript_tests {
     }
 
     fn capture(channel: u64, transcript: &TranscriptRig) -> Capture {
-        let capture = Capture::new(channel, WitnessSample::at("herdr", CLAUDE_IDLE));
+        claude_capture(channel, transcript, WitnessSample::at("herdr", CLAUDE_IDLE))
+    }
+
+    fn claude_capture(channel: u64, transcript: &TranscriptRig, sample: WitnessSample) -> Capture {
+        let capture = Capture::new(channel, sample);
         SAMPLES
             .lock()
             .unwrap()
@@ -66,6 +70,73 @@ mod claude_transcript_tests {
             path: transcript.path.clone(),
         });
         capture
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn background_task_lease_releases_only_after_foreground_ends() {
+        use std::fs::OpenOptions;
+        use std::io::Write;
+
+        const WAITING: &str = concat!(
+            "Done\n✻ Waiting for 1 background agent to finish\n",
+            "────────────────────────────────────────────────────\n❯ \n",
+            "────────────────────────────────────────────────────\n",
+            "  🤖 Opus(H) │ 7% │ MCP: 2\n",
+            "  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+        );
+        let _root = TestRuntimeRootGuard::with_isolated_config();
+        for (channel, host) in [(84_352, "herdr"), (84_353, "tmux")] {
+            let transcript = TranscriptRig::new();
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&transcript.path)
+                .unwrap();
+            let mut append = |rows: &[serde_json::Value]| {
+                for row in rows {
+                    let mut row = row.clone();
+                    row["sessionId"] = json!(transcript.ctx.expected_native_session_id);
+                    writeln!(file, "{row}").unwrap();
+                }
+            };
+            append(&[
+                json!({"type":"user","message":{"content":"Start an agent and summarize"}}),
+                json!({"type":"assistant","message":{"content":[
+                    {"type":"tool_use","id":"task","name":"Task","input":{"run_in_background":true}}
+                ]}}),
+                json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"task","content":"launched"}]},
+                    "toolUseResult":{"status":"async_launched","isAsync":true,"agentId":"child"}}),
+                json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"read","name":"Read"}]}}),
+            ]);
+            let rig = Rig::open(channel, ProviderKind::Claude, None, true).await;
+            let capture =
+                claude_capture(channel, &transcript, WitnessSample::at(host, CLAUDE_IDLE));
+            rig.lease(Some(OLD_MESSAGE)).await;
+            let mut events = turn_completion_events::subscribe_turn_completion_events(&rig.shared);
+            rig.hold().await;
+
+            step(BOUND).await;
+            rig.kept().await;
+            assert_eq!(
+                tui_turn_state::provider_tool_calls(&ProviderKind::Claude, &transcript.path),
+                ToolCalls::Open
+            );
+            append(&[
+                json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"read","content":"data"}]}}),
+                json!({"type":"assistant","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"Done"}]}}),
+                json!({"type":"system","subtype":"turn_duration","durationMs":1}),
+                json!({"type":"mode","mode":"default"}),
+                json!({"type":"permission-mode","mode":"default"}),
+                json!({"type":"assistant","isSidechain":true,"agentId":"child","message":{"content":[
+                    {"type":"tool_use","id":"child-tool","name":"Read"}
+                ]}}),
+            ]);
+            capture.next([WitnessSample::at(host, WAITING)]);
+            step(RETRY).await;
+            step(LOOK).await;
+            step(LOOK).await;
+            rig.accept(&mut events).await;
+        }
     }
 
     #[tokio::test(start_paused = true)]

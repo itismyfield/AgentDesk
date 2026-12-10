@@ -405,6 +405,11 @@ input-single-path/CodexHerdrBusySourceFixHerdrUnverified.cfg	CodexHerdrBusySourc
 input-single-path/CodexHerdrBusySourceMutNoBoundGate.cfg	CodexHerdrBusySource	NoForeignSourceKey	-
 input-single-path/CodexHerdrBusySourceMutUnknownBusy.cfg	CodexHerdrBusySource	NoKeyWithoutKnownBusy	UnverifiedRefused
 input-single-path/CodexHerdrBusySourceNowHerdr.cfg	CodexHerdrBusySource	-	HerdrProvenInjected
+input-single-path/CodexLateBootSourceAfter.cfg	CodexLateBootSource	-	-
+input-single-path/CodexLateBootSourceAfterUnverified.cfg	CodexLateBootSource	-	-
+input-single-path/CodexLateBootSourceBefore.cfg	CodexLateBootSource	NoLegacyWatcher	-
+input-single-path/CodexLateBootSourceNoWake.cfg	CodexLateBootSource	-	ConfirmedProgress
+input-single-path/CodexLateBootSourceWakeUnverified.cfg	CodexLateBootSource	NoUnverifiedReady	-
 input-single-path/CodexReadyAfterArchivedSilentTurn.cfg	CodexReadiness	CodexNoRunningKill	-
 input-single-path/CodexReadyAfterArchivedSilentTurnRecordFirst.cfg	CodexReadiness	CodexNoRunningKill	-
 input-single-path/CodexReadyAfterBlockedPrompt.cfg	CodexReadiness	-	-
@@ -1553,6 +1558,7 @@ input-single-path/RefusedDispositionBefore.cfg	RefusedDisposition	RefusedStaysOu
 input-single-path/RefusedDispositionDrainSkipsRefused.cfg	RefusedDisposition	-	NoticeExactlyOnce
 input-single-path/RefusedDispositionFixed.cfg	RefusedDisposition	-	-
 input-single-path/RefusedDispositionNoDedupe.cfg	RefusedDisposition	NoticeAtMostOnce	NoticeExactlyOnce
+input-single-path/RefusedDispositionReadiness.cfg	RefusedDisposition	-	-
 input-single-path/RefusedDispositionRetainContinuation.cfg	RefusedDisposition	NoBodyOnceSettled	-
 input-single-path/RefusedDispositionRetryAdmits.cfg	RefusedDisposition	RefusedStaysOut,NoKeyAfterEnd	NoticeExactlyOnce
 input-single-path/ReservedIdEnqueueBefore.cfg	ReservedIdEnqueue	NoReservationQueueOverlap	-
@@ -1560,6 +1566,8 @@ input-single-path/ReservedIdEnqueueFixed.cfg	ReservedIdEnqueue	-	-
 input-single-path/ReservedIdEnqueueGuardOnly.cfg	ReservedIdEnqueue	NoLostReturn	EventuallyExecuted
 input-single-path/ReservedIdEnqueueLive.cfg	ReservedIdEnqueue	-	-
 input-single-path/ReservedIdEnqueueReleased.cfg	ReservedIdEnqueue	-	-
+input-single-path/RestoredQueuedCommandAfter.cfg	RestoredQueuedCommand	-	-
+input-single-path/RestoredQueuedCommandBefore.cfg	RestoredQueuedCommand	-	EndedInputSettles
 input-single-path/ThreadIngressT2aBoot.cfg	ThreadIngress	-	-
 input-single-path/ThreadIngressT2aCold.cfg	ThreadIngress	-	-
 input-single-path/ThreadIngressT2aLive.cfg	ThreadIngress	-	-
@@ -2443,6 +2451,8 @@ tui-o-writer/WriterAbsorbedNoticeW4AliasInterleaves.cfg	WriterAbsorbedNotice	Ali
 tui-o-writer/WriterAbsorbedNoticeW4DropNativeEnd.cfg	WriterAbsorbedNotice	NoEarlyAbsorptionSettlement	-
 tui-o-writer/WriterAbsorbedNoticeW4OwnedRemove.cfg	WriterAbsorbedNotice	-	-
 tui-o-writer/WriterAdoptionBudgetMut.cfg	WriterAdoption	RowClearedHasEvidence	-
+tui-o-writer/WriterAdoptionD02After.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAdoptionD02Before.cfg	WriterAdoption	NoLegacyBodyOnTui,AnswerAtMostOnce	-
 tui-o-writer/WriterAdoptionD07.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionD07Before.cfg	WriterAdoption	D07NoTuiBridgeWrites	-
 tui-o-writer/WriterAdoptionD07Reviewed.cfg	WriterAdoption	D07StatusAtBoundAnchor	-
@@ -2458,6 +2468,10 @@ tui-o-writer/WriterAdoptionOwnedMut.cfg	WriterAdoption	UnadoptedNotOwned,RowClea
 tui-o-writer/WriterAdoptionProviderSwitch.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionStage1.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionUnadoptedOwned.cfg	WriterAdoption	UnadoptedNotOwned,RowClearedHasEvidence	-
+tui-o-writer/WriterAdoptionW21After.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAdoptionW21Before.cfg	WriterAdoption	NoLegacyBodyOnTui	AdoptionSettles
+tui-o-writer/WriterAdoptionW30After.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAdoptionW30Before.cfg	WriterAdoption	NoLegacyBodyOnTui	W30NextInputRuns
 tui-o-writer/WriterAdoptionWatcherNoGuard.cfg	WriterAdoption	NoEarlyDispatch	-
 tui-o-writer/WriterAgyAbandon.cfg	WriterAdoption	-	AgyAcceptedEnds
 tui-o-writer/WriterAgyBorrowOld.cfg	WriterAdoption	AgyNoSilentLoss	-

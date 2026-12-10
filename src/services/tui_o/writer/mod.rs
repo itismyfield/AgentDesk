@@ -12,6 +12,7 @@ pub mod codex_snapshot;
 pub mod confirm;
 mod deferred;
 pub mod deliver;
+mod diagnostics;
 pub mod host;
 pub mod input_facts;
 pub mod input_notices;

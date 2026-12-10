@@ -521,7 +521,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             self.store.ledger().anchor(),
         );
         let Some(held) = self.lease.try_acquire(self.channel, serial) else {
-            return Step::LeaseBusy;
+            return super::diagnostics::before_prepare(piece, "delivery_lease", Step::LeaseBusy);
         };
         let (gate, port, channel) = (Arc::clone(&self.gate), Arc::clone(&self.port), self.channel);
         let mut posts = self.posts.clone();
@@ -632,7 +632,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 if !std::mem::replace(&mut self.paused, true) {
                     self.alarms.raise(channel, WriterAlarm::PausedNoGateway);
                 }
-                return Step::NoGateway;
+                return super::diagnostics::before_prepare(
+                    piece,
+                    "gateway_not_owned",
+                    Step::NoGateway,
+                );
             }
             Some(Err(Refusal::Store { detail, unsent })) => {
                 return self.stop_with(WriterAlarm::Halted { detail }, unsent.map(|u| *u));
@@ -648,7 +652,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     "[tui_o] verified piece withheld before Prepared");
                 return Step::Withheld;
             }
-            Some(Err(Refusal::Later)) => return Step::LeaseBusy,
+            Some(Err(Refusal::Later)) => {
+                return super::diagnostics::before_prepare(piece, "prepare_fence", Step::LeaseBusy);
+            }
             Some(Ok(started)) => started,
         };
         // Admitted under an owned gateway, so the pause is over for health as well.
