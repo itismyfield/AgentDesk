@@ -322,8 +322,11 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
         // `resolve_role_binding(channel_id, None)` above can only match
         // `byChannelId` entries; a channel registered with `byChannelName`
         // only was previously blocked even though it is legitimately mapped.
-        if let Ok(http) = resolve_manual_bot_http(registry, bot, channel_id, &options).await {
-            if let Ok(channel) = channel_id.to_channel(&*http).await {
+        let http = resolve_manual_bot_http(registry, bot, channel_id, &options)
+            .await
+            .ok();
+        if let Some(http) = http.as_deref() {
+            if let Ok(channel) = channel_id.to_channel(http).await {
                 target_channel_accessible = true;
                 let is_private_channel = matches!(&channel, serenity::Channel::Private(_));
                 if !authorized
@@ -371,8 +374,7 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
                             }
                         }
                         // Resolve parent channel name for byChannelName configs
-                        let parent_name = if let Ok(parent_ch) = parent_id.to_channel(&*http).await
-                        {
+                        let parent_name = if let Ok(parent_ch) = parent_id.to_channel(http).await {
                             parent_ch.guild().map(|pg| pg.name.clone())
                         } else {
                             None
@@ -389,7 +391,18 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
                 }
             }
         }
-        if !authorized && routine_hint_authorizes(discord_parent, routine_parent_hint) {
+        let hint_name = match (discord_parent, routine_parent_hint, http.as_deref()) {
+            (None, Some(parent), Some(http)) if !authorized => parent
+                .to_channel(http)
+                .await
+                .ok()
+                .and_then(|parent| parent.guild())
+                .map(|parent| parent.name),
+            _ => None,
+        };
+        if !authorized
+            && routine_hint_authorizes(discord_parent, routine_parent_hint, hint_name.as_deref())
+        {
             authorized = true;
         }
         if !authorized
@@ -464,10 +477,11 @@ pub fn is_allowed_send_source_for(source: &str, caller: SendCallerClass) -> bool
 fn routine_hint_authorizes(
     discord_parent: Option<ChannelId>,
     routine_parent_hint: Option<ChannelId>,
+    hint_name: Option<&str>,
 ) -> bool {
     discord_parent.is_none()
         && routine_parent_hint.is_some_and(|parent| {
-            crate::services::discord::settings::resolve_role_binding(parent, None).is_some()
+            crate::services::discord::settings::resolve_role_binding(parent, hint_name).is_some()
         })
 }
 
@@ -669,6 +683,7 @@ agents:
         prompt_file: "/tmp/project-agentdesk.md"
         workspace: "/tmp"
         provider: claude
+      codex: "routine-parent"
 "#,
         )
         .unwrap(); // agentdesk-audit: allow-unwrap — test setup in #[cfg(test)] mod
@@ -681,10 +696,19 @@ agents:
         let mapped = super::ChannelId::new(123);
         let unmapped = super::ChannelId::new(999);
 
-        assert!(routine_hint_authorizes(None, Some(mapped)));
-        assert!(!routine_hint_authorizes(None, Some(unmapped)));
-        assert!(!routine_hint_authorizes(None, None));
-        assert!(!routine_hint_authorizes(Some(unmapped), Some(mapped)));
+        assert!(routine_hint_authorizes(None, Some(mapped), None));
+        assert!(routine_hint_authorizes(
+            None,
+            Some(unmapped),
+            Some("routine-parent")
+        ));
+        assert!(!routine_hint_authorizes(
+            None,
+            Some(unmapped),
+            Some("other")
+        ));
+        assert!(!routine_hint_authorizes(None, None, Some("routine-parent")));
+        assert!(!routine_hint_authorizes(Some(unmapped), Some(mapped), None));
     }
 }
 

@@ -104,6 +104,12 @@ pub(in crate::server) async fn deliver<F, Fut>(
         // Neither close is retried, so the log is the only signal besides the run projection.
         (Ok(true), Some(closed)) => {
             tracing::warn!(outbox_id = row.id, %status, closed, "[outbox] incident closed without a confirmed post");
+            if closed == "failed" {
+                super::super::outbox_delivery_alert::note_terminal_outbox_delivery_failure(
+                    row,
+                    &format!("{status}: {body}"),
+                );
+            }
         }
         // The row stays `posting`; the abandoned-posting sweep closes it as unknown.
         _ => {
