@@ -577,3 +577,38 @@ fn injection_hourglass_requires_registration_confirmation_and_a_running_supervis
     );
     lock(&REGISTERED).remove(provider.as_str());
 }
+
+/// A channel config binds only through a binding that does not run leaves the supervised set and
+/// health, even with turn mode confirmed and an Unknown already held.
+#[tokio::test(start_paused = true)]
+async fn a_channel_whose_binding_does_not_run_is_neither_supervised_nor_reported() {
+    let channel = 6_200_041;
+    let provider = ProviderKind::Unsupported("stopped-binding-scope".into());
+    let _confirmed = TestConfirmation::new(channel);
+    let fake = Fake::new(&[channel], UNKNOWN);
+    let mut supervisor = Supervisor::new(fake.clone());
+    supervisor.presence(channel);
+    tick_settled(&supervisor, channel).await;
+    tokio::time::advance(NOTICE_EVERY + Duration::from_secs(1)).await;
+    tick_settled(&supervisor, channel).await;
+    register(&provider, &[channel]);
+    let reported = || unknown_snapshots().iter().any(|s| s.channel_id == channel);
+    assert!(registered(&provider).contains(&channel) && reported());
+
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(
+        serde_json::from_value(serde_json::json!({
+            "agents": [{
+                "id": "stopped-agent",
+                "name": "stopped",
+                "channels": {"claude": {"id": channel.to_string(), "provider": "qwen"}},
+            }],
+        }))
+        .unwrap(),
+    );
+    assert!(!registered(&provider).contains(&channel));
+    assert!(!reported(), "a stopped binding leaves no health reason");
+    lock(&REGISTERED).remove(provider.as_str());
+}
