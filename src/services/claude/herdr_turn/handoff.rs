@@ -976,10 +976,14 @@ mod tests {
 
     #[test]
     fn a_reboot_renumbered_transcript_resumes_only_as_its_own_file_after_its_tmux_ended() {
-        let _root_guard = crate::config::TestRuntimeRootGuard::new();
         let session = uuid::Uuid::new_v4().to_string();
         let marker_nonce = "c".repeat(32);
-        let judged = |first: &str, dev_shift: u64, ino_shift: u64, liveness: Liveness| {
+        let judged = |first: &str,
+                      dev_shift: u64,
+                      ino_shift: u64,
+                      host_kind: Option<&str>,
+                      liveness: Liveness| {
+            let _root_guard = crate::config::TestRuntimeRootGuard::new();
             let log = Log::new(8177002);
             let path = log.root.path().join(format!("{session}.jsonl"));
             std::fs::write(
@@ -991,7 +995,9 @@ mod tests {
                 crate::services::tmux_common::session_temp_path(log.logical, "spawn_nonce");
             let host = crate::services::tmux_common::session_temp_path(log.logical, "host_kind");
             std::fs::write(&marker, &marker_nonce).unwrap();
-            std::fs::write(&host, "tmux").unwrap();
+            if let Some(kind) = host_kind {
+                std::fs::write(&host, kind).unwrap();
+            }
             crate::services::tui_prompt_dedupe::register_tmux_channel(log.logical, log.channel);
             crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
                 log.logical,
@@ -1006,21 +1012,32 @@ mod tests {
                 },
             );
             renumber_record(&log, dev_shift, ino_shift, true);
-            current_session(
-                log.channel,
-                log.logical,
-                Some(&session),
-                &mut Earlier(liveness),
-            )
+            let mut prior = PriorExecution {
+                earlier: &mut Earlier(liveness),
+                owner: &owner(),
+                row: Some(&HostedRecord::Legacy),
+            };
+            selected_session(log.channel, log.logical, Some(&session), &mut prior)
         };
         let changed = Err("handoff transcript identity changed".to_string());
         assert_eq!(
-            judged(&session, 1, 0, Liveness::Ended),
-            Ok(Some(session.clone()))
+            judged(&session, 1, 0, None, Liveness::Ended),
+            Ok((Some(session.clone()), false))
         );
-        assert_eq!(judged(&session, 1, 0, Liveness::Running), changed);
-        assert_eq!(judged("another-session", 1, 0, Liveness::Ended), changed);
-        assert_eq!(judged(&session, 1, 1, Liveness::Ended), changed);
+        assert_eq!(
+            judged(&session, 1, 0, Some("tmux"), Liveness::Ended),
+            Ok((Some(session.clone()), false))
+        );
+        assert_eq!(judged(&session, 1, 0, None, Liveness::Running), changed);
+        assert_eq!(
+            judged(&session, 1, 0, Some("herdr"), Liveness::Ended),
+            changed
+        );
+        assert_eq!(
+            judged("another-session", 1, 0, None, Liveness::Ended),
+            changed
+        );
+        assert_eq!(judged(&session, 1, 1, None, Liveness::Ended), changed);
     }
 
     #[test]
