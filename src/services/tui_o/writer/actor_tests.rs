@@ -25,7 +25,6 @@ use tokio::sync::watch;
 async fn waiting_alarm_logs_replayed_piece_and_first_drain_refusal() {
     let prefix = row("before-observation", "before the switch");
     let (harness, path, source) = switched_over_on(8862001, &prefix);
-    let _mode = crate::services::tui_o::turn_mode::TestConfirmation::new(harness.channel_id);
     harness.gate.acquired();
     harness.lease.busy.store(true, Ordering::SeqCst);
     let bindings = Arc::new(FakeBindings::new());
@@ -51,7 +50,14 @@ async fn waiting_alarm_logs_replayed_piece_and_first_drain_refusal() {
         .with_writer(log.reopen().unwrap())
         .finish();
     let _subscriber = tracing::subscriber::set_default(subscriber);
-    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+    let _mode = crate::services::tui_o::turn_mode::TestConfirmation::new(harness.channel_id);
+    bindings.fail(Some("binding history temporarily unavailable"));
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    polls(2).await;
+    let early = std::fs::read_to_string(log.path()).unwrap();
+    assert!(early.contains("stage=\"first_drain\" status=\"ok\""));
+    assert!(!early.contains("stage=\"resume_replay\""));
+    bindings.fail(None);
     polls(2).await;
     tokio::time::advance(std::time::Duration::from_secs(301)).await;
     polls(2).await;
