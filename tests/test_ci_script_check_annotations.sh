@@ -41,6 +41,9 @@ class ScriptCheckAnnotations(unittest.TestCase):
             summary_path = root / "summary.md"
             script_path = root / "ci-script-checks.sh"
             script_path.write_text(prefix + "\ndeclare -F banner >/dev/null || exit 98\n" + body)
+            timing = root / "scripts/ci/script_check_timing.sh"
+            timing.parent.mkdir(parents=True)
+            timing.write_bytes(Path(sys.argv[1]).with_name("ci").joinpath(timing.name).read_bytes())
             if unittest_source:
                 (root / "fixture.py").write_text(textwrap.dedent(unittest_source))
             env = {**os.environ, "PYTHON": sys.executable, "TMPDIR": tmp}
