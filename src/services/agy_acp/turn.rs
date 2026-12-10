@@ -168,10 +168,6 @@ impl Outputs<'_> {
                 SpoolFailure::Child,
                 "agy acp exited before the turn finished".into(),
             ),
-            Err(Failure::Inactive) => (
-                SpoolFailure::Child,
-                "agy acp produced no activity before its deadline".into(),
-            ),
             Err(Failure::Cancelled) => (SpoolFailure::Cancelled, "cancelled".into()),
         };
         self.error(reason, message)

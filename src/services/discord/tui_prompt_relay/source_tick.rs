@@ -151,9 +151,8 @@ pub(super) fn rehydrate_codex_source_bindings(shared: &Arc<SharedData>) {
 async fn wake_exact_codex_owners(shared: &Arc<SharedData>) {
     static WOKEN: Mutex<std::collections::BTreeSet<(u64, String, String)>> =
         Mutex::new(std::collections::BTreeSet::new());
-    let exact =
-        crate::services::discord::turn_presence::activity::unbound::exact_bound::codex_owner;
-    for (tmux, binding) in
+    use crate::services::discord::turn_presence::activity::unbound::exact_bound::codex_wake_source;
+    for (tmux, _) in
         crate::services::tui_prompt_dedupe::runtime_bindings_for_kind(RuntimeHandoffKind::CodexTui)
     {
         let Some(channel) =
@@ -162,13 +161,16 @@ async fn wake_exact_codex_owners(shared: &Arc<SharedData>) {
             continue;
         };
         let channel_id = ChannelId::new(channel);
-        if shared.tmux_watchers.channel_binding(&channel_id).is_some()
-            || exact(shared, channel_id).await.as_deref() != Some(tmux.as_str())
-            || !WOKEN.lock().unwrap_or_else(|e| e.into_inner()).insert((
-                channel,
-                tmux,
-                binding.output_path,
-            ))
+        if shared.tmux_watchers.channel_binding(&channel_id).is_some() {
+            continue;
+        }
+        let Some(output_path) = codex_wake_source(shared, channel_id, &tmux).await else {
+            continue;
+        };
+        if !WOKEN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((channel, tmux, output_path))
         {
             continue;
         }
@@ -189,19 +191,16 @@ pub(super) async fn codex_source_phase(
     if now >= *next_rehydrate {
         row_end_pass(shared, &ProviderKind::Codex).await;
         let shared_for_rehydrate = shared.clone();
-        let completed = Arc::new(AtomicBool::new(false));
-        let completed_for_task = completed.clone();
-        super::codex_idle_rollout::codex_discovery_pass(move || {
+        let completed = super::codex_idle_rollout::codex_discovery_pass(move || {
             #[cfg(test)]
             super::codex_idle_rollout::note_relay_target(
                 super::codex_idle_rollout::RelayUse::Discovery,
                 &shared_for_rehydrate,
             );
             rehydrate_codex_source_bindings(&shared_for_rehydrate);
-            completed_for_task.store(true, Ordering::Release);
         })
         .await;
-        if completed.load(Ordering::Acquire) {
+        if completed {
             wake_exact_codex_owners(shared).await;
         }
         *next_rehydrate = now + CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL;

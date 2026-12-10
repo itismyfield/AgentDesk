@@ -8,6 +8,7 @@
 # WriterAdoption (TUI Legacy body, stage 1): Main and GateOnly document the gaps; Stage1 passes; the rest drop one stage-1 guard.
 # Applies to: intake-consent/IntakeConsentBookkeeping.cfg, intake-consent/IntakeConsentCurrent.cfg, intake-consent/IntakeConsentD1Public.cfg, intake-consent/IntakeConsentForge.cfg, intake-consent/IntakeConsentOwnerOnly.cfg, intake-consent/IntakeConsentProposed.cfg, intake-consent/IntakeConsentReuse.cfg, intake-consent/IntakeConsentScopeOpen.cfg, intake-consent/IntakeConsentStale.cfg
 # Applies to: tui-o-writer/WriterAdoptionMain.cfg, tui-o-writer/WriterAdoptionGateOnly.cfg, tui-o-writer/WriterAdoptionStage1.cfg, tui-o-writer/WriterAdoptionOwnedMut.cfg, tui-o-writer/WriterAdoptionUnadoptedOwned.cfg, tui-o-writer/WriterAdoptionExemptAll.cfg, tui-o-writer/WriterAdoptionWatcherNoGuard.cfg, tui-o-writer/WriterAdoptionBudgetMut.cfg, tui-o-writer/WriterAdoptionHeadlessMut.cfg
+agy-acp/AgyAcpBootReapFirst.cfg	AgyAcpRelay	NoOwnRowLost	-
 agy-acp/AgyAcpClearKeeps.cfg	AgyAcpSession	NoPromptToClearedSession	-
 agy-acp/AgyAcpDesign.cfg	AgyAcpSession	-	-
 agy-acp/AgyAcpDesignLoad.cfg	AgyAcpSession	-	-
@@ -21,14 +22,16 @@ agy-acp/AgyAcpModelSelection.cfg	AgyAcpSession	-	-
 agy-acp/AgyAcpModelStaleWitness.cfg	AgyAcpSession	NoStaleModelReply	-
 agy-acp/AgyAcpMutants.cfg	AgyAcpSession	AtMostOnePost,NoDuplicateExecution,NoForeignResponse,NoPromptToClearedSession,NoReviveAfterClear	-
 agy-acp/AgyAcpNoFence.cfg	AgyAcpSession	NoForeignResponse	-
-agy-acp/AgyAcpNoWatchdog.cfg	AgyAcpSession	-	EveryInputSettles
+agy-acp/AgyAcpNoWatchdog.cfg	AgyAcpSession	-	CancelSettles
 agy-acp/AgyAcpPathBoot.cfg	AgyAcpSession	-	-
 agy-acp/AgyAcpPathPerTurn.cfg	AgyAcpSession	SessionKeepsPath	-
 agy-acp/AgyAcpPerTurn.cfg	AgyAcpSession	-	-
+agy-acp/AgyAcpReceiptBeforeKeep.cfg	AgyAcpRelay	NoFailedReceiptOnOwn	-
 agy-acp/AgyAcpReceiptFromMemory.cfg	AgyAcpSession	NoMissingOrigin	-
 agy-acp/AgyAcpRecordWaiter.cfg	AgyAcpSession	ChildRecorded	-
 agy-acp/AgyAcpRelay.cfg	AgyAcpRelay	-	-
 agy-acp/AgyAcpRerunSent.cfg	AgyAcpSession	NoDuplicateExecution,NoReviveAfterClear	-
+agy-acp/AgyAcpRestoreKept.cfg	AgyAcpRelay	NoBootRerun	-
 agy-acp/AgyAcpSteerAfterClose.cfg	AgyAcpSession	AnswerCoversWholeSteer,NoAnswerForRefusedSteer	-
 agy-acp/AgyAcpSteerEarlyClose.cfg	AgyAcpSession	AnswerCoversWholeSteer,NoAnswerForRefusedSteer	-
 agy-acp/AgyAcpSteerErrorRequeue.cfg	AgyAcpSession	NoDuplicateExecution,NoReviveAfterClear	-
@@ -365,7 +368,8 @@ gateway-lease/GatewayTenureSlice1Failover.cfg	GatewayTenureQueue	NoHandledRequeu
 gateway-lease/GatewayTenureSlice1FailoverFrontGuard.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatchUpResidue	-
 gateway-lease/GatewayTenureSlice1Handback.cfg	GatewayTenureQueue	-	-
 herdr-durable-lock/HerdrDurableLock.cfg	HerdrDurableLock	-	-
-herdr-durable-lock/HerdrDurableLockBefore.cfg	HerdrDurableLock	CurrentInodeAccess,ExclusiveUpdate	-
+herdr-durable-lock/HerdrDurableLockBefore.cfg	HerdrDurableLock	CurrentInodeAccess,ExclusiveUpdate,RecordedSidecarKept	-
+herdr-durable-lock/HerdrDurableLockReapUnlocked.cfg	HerdrDurableLock	CurrentInodeAccess,ExclusiveUpdate,RecordedSidecarKept	-
 host-migration/HostMigration.cfg	HostMigration	NoDeadlock,RecordMatchesProcesses	-
 host-migration/HostMigrationClean.cfg	HostMigration	-	-
 host-migration/HostMigrationIdOnly.cfg	HostMigration	NoDeadlock	-
@@ -529,6 +533,8 @@ input-single-path/HerdrBusyInputRestartSentBefore.cfg	HerdrBusyInput	-	ScenarioR
 input-single-path/HerdrBusyInputSilentHold.cfg	HerdrBusyInput	-	BusyResolvedWithoutTurnEnd
 input-single-path/HerdrBusyInputTmux.cfg	HerdrBusyInput	-	-
 input-single-path/HerdrBusyInputTmuxBefore.cfg	HerdrBusyInput	-	-
+input-single-path/HerdrBusyInputWrappedChromeBefore.cfg	HerdrBusyInput	-	HealthyBusyEventuallyInjected
+input-single-path/HerdrBusyInputWrappedChromeFixed.cfg	HerdrBusyInput	-	-
 input-single-path/HerdrBusyInputWriterHeld.cfg	HerdrBusyInput	-	-
 input-single-path/HerdrBusyInputWriterHeldBefore.cfg	HerdrBusyInput	-	-
 input-single-path/HerdrBusyMarkerWindowAllMarkersBusy.cfg	HerdrBusyMarkerWindow	NoBusyKeyWithoutRunningTurn	-
@@ -671,6 +677,7 @@ input-single-path/HerdrComposerWaitCauseBeforeHealthy.cfg	HerdrComposerWaitCause
 input-single-path/HerdrComposerWaitCauseBeforeLaunching.cfg	HerdrComposerWaitCause	-	-
 input-single-path/HerdrComposerWaitCauseBeforeOwnMoved.cfg	HerdrComposerWaitCause	NoSilentLoss	OwnDelivers
 input-single-path/HerdrComposerWaitCauseBeforeOwnScreen.cfg	HerdrComposerWaitCause	NoSilentLoss	OwnDelivers
+input-single-path/HerdrComposerWaitCauseBeforeSessionPaused.cfg	HerdrComposerWaitCause	DialogNamed,PausedSendsNoKeys	-
 input-single-path/HerdrComposerWaitCauseBeforeSourceNone.cfg	HerdrComposerWaitCause	-	Resolution
 input-single-path/HerdrComposerWaitCauseBeforeUnread.cfg	HerdrComposerWaitCause	-	Resolution
 input-single-path/HerdrComposerWaitCauseFixedDialog.cfg	HerdrComposerWaitCause	-	-
@@ -680,6 +687,7 @@ input-single-path/HerdrComposerWaitCauseFixedFence.cfg	HerdrComposerWaitCause	-	
 input-single-path/HerdrComposerWaitCauseFixedHealthy.cfg	HerdrComposerWaitCause	-	-
 input-single-path/HerdrComposerWaitCauseFixedLaunching.cfg	HerdrComposerWaitCause	-	-
 input-single-path/HerdrComposerWaitCauseFixedOverlay.cfg	HerdrComposerWaitCause	-	-
+input-single-path/HerdrComposerWaitCauseFixedSessionPaused.cfg	HerdrComposerWaitCause	-	-
 input-single-path/HerdrComposerWaitCauseFixedSourceNone.cfg	HerdrComposerWaitCause	-	-
 input-single-path/HerdrComposerWaitCauseFixedTmuxLost.cfg	HerdrComposerWaitCause	-	Resolution
 input-single-path/HerdrComposerWaitCauseFixedUnread.cfg	HerdrComposerWaitCause	-	Resolution
@@ -728,6 +736,10 @@ input-single-path/HerdrIdleMetaManualPrompt.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaManualStderr.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaManualUnlisted.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaManualUnlistedBefore.cfg	HerdrIdleMeta	NoBusyFrameOnClosedCompact	IdleInputEventuallyResolves
+input-single-path/HerdrIdleMetaMonitorBefore.cfg	HerdrIdleMeta	-	IdleInputEventuallyResolves
+input-single-path/HerdrIdleMetaMonitorFixed.cfg	HerdrIdleMeta	-	-
+input-single-path/HerdrIdleMetaMonitorForeign.cfg	HerdrIdleMeta	-	-
+input-single-path/HerdrIdleMetaMonitorNarrow.cfg	HerdrIdleMeta	-	IdleInputEventuallyResolves
 input-single-path/HerdrIdleMetaNewPrompt.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaQuietStop.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaStopBefore.cfg	HerdrIdleMeta	IdleNeedsClosedReply,NoIdlePasteDuringStopContinuation,NoProofBeforeStopContinuationOpener	-
@@ -878,6 +890,8 @@ input-single-path/HumanHoldBoundTargetRunning.cfg	HumanHoldBound	-	-
 input-single-path/I7651RestartAfter.cfg	I7651Restart	-	-
 input-single-path/I7651RestartBeforeD22.cfg	I7651Restart	NoProbeBodyReattach	-
 input-single-path/I7651RestartBlindRetry.cfg	I7651Restart	ClosedNoticeWasDelivered,NoticeAtMostOnce	-
+input-single-path/I7651RestartD11After.cfg	I7651Restart	-	-
+input-single-path/I7651RestartD11Before.cfg	I7651Restart	-	-
 input-single-path/I7651RestartDecisive.cfg	I7651Restart	-	-
 input-single-path/I7651RestartDeleteOnly.cfg	I7651Restart	ClosedNoticeWasDelivered	-
 input-single-path/I7651RestartDropInput.cfg	I7651Restart	NoInputLoss	NextInputEventuallyProcessed
@@ -1426,12 +1440,17 @@ input-single-path/NativeTerminalAdvanceCapture.cfg	NativeInputTerminal	NoCapture
 input-single-path/NativeTerminalAllowPartial.cfg	NativeInputTerminal	NoPartialTerminalRead,NoTerminalEvidenceFreeDelete	-
 input-single-path/NativeTerminalBareStoredOverride.cfg	NativeInputTerminal	NoForeignBarrierBypass,NoTerminalEvidenceFreeDelete	-
 input-single-path/NativeTerminalBeforeAtomicAnyKey.cfg	NativeInputTerminal	-	SentKeyEventuallyDurable
+input-single-path/NativeTerminalBeforeClassifier.cfg	NativeInputTerminal	-	ClassifierProgress
 input-single-path/NativeTerminalBeforeInterrupt.cfg	NativeInputTerminal	NoForeignTerminalBarrier	ClosedExecutionEventuallySettles
 input-single-path/NativeTerminalBeforeRaw.cfg	NativeInputTerminal	-	ClosedExecutionEventuallySettles
 input-single-path/NativeTerminalFixedAnyKeyBind.cfg	NativeInputTerminal	-	-
 input-single-path/NativeTerminalFixedBootAfter.cfg	NativeInputTerminal	-	-
 input-single-path/NativeTerminalFixedBootBefore.cfg	NativeInputTerminal	-	-
 input-single-path/NativeTerminalFixedCancel.cfg	NativeInputTerminal	-	-
+input-single-path/NativeTerminalFixedClassifier.cfg	NativeInputTerminal	-	-
+input-single-path/NativeTerminalFixedClassifierForeign.cfg	NativeInputTerminal	-	-
+input-single-path/NativeTerminalFixedClassifierMention.cfg	NativeInputTerminal	-	-
+input-single-path/NativeTerminalFixedClassifierPartial.cfg	NativeInputTerminal	-	-
 input-single-path/NativeTerminalFixedClear.cfg	NativeInputTerminal	-	-
 input-single-path/NativeTerminalFixedForeignKey.cfg	NativeInputTerminal	-	-
 input-single-path/NativeTerminalFixedForeignNonce.cfg	NativeInputTerminal	-	-
@@ -2468,6 +2487,8 @@ tui-o-writer/WriterAdoptionFooterAfter.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionFooterBefore.cfg	WriterAdoption	NoLegacyBodyOnTui	-
 tui-o-writer/WriterAdoptionGateOnly.cfg	WriterAdoption	HeldBodyNotSkipped,RowClearedHasEvidence	HeldTurnAnswered,AdoptionSettles
 tui-o-writer/WriterAdoptionHeadlessMut.cfg	WriterAdoption	HeadlessKept	-
+tui-o-writer/WriterAdoptionLateFrontierAfter.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAdoptionLateFrontierBefore.cfg	WriterAdoption	-	LateFrontierAdopts
 tui-o-writer/WriterAdoptionMain.cfg	WriterAdoption	NoLegacyBodyOnTui,UnadoptedNotOwned,RowClearedHasEvidence,NoEarlyDispatch	AdoptionSettles
 tui-o-writer/WriterAdoptionOwnedMut.cfg	WriterAdoption	UnadoptedNotOwned,RowClearedHasEvidence	-
 tui-o-writer/WriterAdoptionProviderSwitch.cfg	WriterAdoption	-	-
@@ -2488,6 +2509,7 @@ tui-o-writer/WriterAgyEarlyPurge.cfg	WriterAdoption	AgyNoSilentLoss	-
 tui-o-writer/WriterAgyFailed.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyHeadless.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyHistoryConfirm.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAgyHistoryConfirmStrictFloor.cfg	WriterAdoption	-	AgyHistoryAdvances
 tui-o-writer/WriterAgyHistoryFloor.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyHistoryFloorNoAnchor.cfg	WriterAdoption	AgyFirstPostHasHistory	-
 tui-o-writer/WriterAgyHistoryFloorRepost.cfg	WriterAdoption	AgyNoRepostWhenUnconfirmed	-
@@ -2685,7 +2707,11 @@ turn-mailbox/RecoveryKickoffIdentityAfterZero.cfg	RecoveryKickoffIdentity	-	-
 turn-mailbox/RecoveryKickoffIdentityBeforeReal.cfg	RecoveryKickoffIdentity	-	-
 turn-mailbox/RecoveryKickoffIdentityBeforeZero.cfg	RecoveryKickoffIdentity	-	MailboxEventuallyReleased
 turn-mailbox/RecoveryKickoffIdentityWeakZero.cfg	RecoveryKickoffIdentity	NoWrongRelease	-
+turn-mailbox/RegistryPurgeAtomic.cfg	RegistryPurge	-	-
+turn-mailbox/RegistryPurgeBefore.cfg	RegistryPurge	InputNeverRefused,RegistryExposesOnlyLiveActor	PendingEventuallyAccepted
 turn-presence/TurnPresence.cfg	TurnPresence	-	-
+turn-presence/TurnPresenceBindingScopeBefore.cfg	TurnPresenceBindingScope	ProviderDecidesRetirement,NoStoppedBindingInHealth,NoStoppedBindingHeartbeat	-
+turn-presence/TurnPresenceBindingScopeFixed.cfg	TurnPresenceBindingScope	-	-
 turn-presence/TurnPresenceM1.cfg	TurnPresence	NoProgressIdentityUnknown,NoProgressIdentityNotice	EventuallyStableBusy,PublicationContinues
 turn-presence/TurnPresenceM2.cfg	TurnPresence	-	PublicationContinues
 turn-presence/TurnPresenceM3.cfg	TurnPresence	NoOldProofAfterObservedBoundary,NoWrongAdmission,NoWrongPublication	-

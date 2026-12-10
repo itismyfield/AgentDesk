@@ -4866,7 +4866,7 @@
   {
     "category": "integrations",
     "curl_example": "curl -X POST http://localhost:8787/api/github/issues/create -H 'Content-Type: application/json' -d '{\"repo\":\"ADK\",\"title\":\"Example\",\"background\":\"bg\",\"content\":[\"do thing\"],\"dod\":[\"it works\"]}'",
-    "description": "Create a GitHub issue with server-enforced issue markdown format. Successful creation returns HTTP 201 Created (not 200) with the issue payload. block_on records positive GitHub issue-number dependencies for auto-queue via the rendered `## 의존성` section and kanban metadata. dry_run returns 200 OK with rendered_body, no side effects, and capabilities that show auto_dispatch is not supported by this public contract. Before creation, the latest 254 open issues may be checked for duplicate scope using title and background only. HTTP 409 duplicate_candidate creates no issue, kanban card, or announcement; inspect candidate and retry with allow_duplicate=true when needed. Off or NoAnswer continues creation with a safe duplicate_check reason; it does not establish that the issue is new. Validation errors return HTTP 422.",
+    "description": "Create a GitHub issue with server-enforced issue markdown format. Successful creation returns HTTP 201 Created (not 200) with the issue payload. block_on records positive GitHub issue-number dependencies for auto-queue via the rendered `## 의존성` section and kanban metadata. dry_run returns 200 OK with rendered_body, no side effects, and capabilities that show auto_dispatch is not supported by this public contract. Validation errors return HTTP 422.",
     "dry_run_example": {
       "request": {
         "agent_id": "project-agentdesk",
@@ -4895,19 +4895,13 @@
           3718
         ],
         "capabilities": {
-          "allow_duplicate": true,
           "auto_dispatch": false,
           "block_on": true,
-          "duplicate_candidate_status": 409,
           "unsupported_features": [
             "auto_dispatch"
           ]
         },
         "dry_run": true,
-        "duplicate_check": {
-          "outcome": "not_run",
-          "reason": "dry_run"
-        },
         "issue": {
           "number": null,
           "repo": "itismyfield/AgentDesk",
@@ -4923,33 +4917,6 @@
       },
       "scenario": "dry_run",
       "status": 200
-    },
-    "error_example": {
-      "request": {
-        "background": "Messages arrive out of order",
-        "content": [
-          "preserve order"
-        ],
-        "dod": [
-          "messages stay ordered"
-        ],
-        "repo": "ADK",
-        "title": "Fix relay ordering"
-      },
-      "response": {
-        "candidate": {
-          "number": 819,
-          "probability": 0.8,
-          "title": "Preserve relay order"
-        },
-        "code": "duplicate_candidate",
-        "created": false,
-        "retry": {
-          "allow_duplicate": true
-        }
-      },
-      "scenario": "error",
-      "status": 409
     },
     "example": {
       "request": {
@@ -4970,10 +4937,6 @@
         "applied_labels": [
           "agent:adk-backend"
         ],
-        "duplicate_check": {
-          "outcome": "clear",
-          "reason": "no_open_issues"
-        },
         "issue": {
           "number": 819,
           "repo": "itismyfield/AgentDesk",
@@ -4992,13 +4955,6 @@
         "location": "body",
         "required": false,
         "type": "string"
-      },
-      "allow_duplicate": {
-        "default": false,
-        "description": "Skip duplicate candidate lookup and decision after normal input validation; use after inspecting HTTP 409 duplicate_candidate",
-        "location": "body",
-        "required": false,
-        "type": "boolean"
       },
       "background": {
         "description": "Required `## 배경` body text",
@@ -8382,6 +8338,55 @@
       }
     },
     "path": "/api/channels/{id}/queued-inputs/cancel"
+  },
+  {
+    "category": "queue",
+    "description": "Clear (reset) a channel's AI session the way the `!clear` text command and `/clear` do, through the same function: discards waiting inputs, stops a running turn, forgets the provider session so the next turn starts a new one, records the reset audit (command `POST /api/channels/{id}/clear`, with the request reason), and posts the same cleared notice in the channel. Like `!clear`, a running turn is stopped and cleared rather than refused; `cleared` is true (HTTP 200) only when every cleanup step was confirmed, the same judgement that marks the reset audit `cleared`; otherwise `cleared` is false (HTTP 500) and `reason` carries the notice's warning line, for example a provider session selector that could not be forgotten. `refused` is true (HTTP 409) only when the clear itself failed, with the failure in `reason`. `turn_stopped` is true when a running turn was stopped by this clear (false on an idle channel), and `discarded_count` is the number of waiting messages it discarded (null when the mailbox could not say). An explicit `provider` picks the runtime; without it the channel's configured provider binding does.",
+    "example": {
+      "request": {
+        "body": {
+          "reason": "stuck session after adoption"
+        },
+        "path": {
+          "id": "1311000000000000002"
+        }
+      },
+      "response": {
+        "channel_id": "1311000000000000002",
+        "cleared": true,
+        "discarded_count": 0,
+        "notice": "세션을 초기화했어요.\n대기 메시지 0건을 비웠어요.",
+        "notice_message_id": "1311000000000000003",
+        "provider": "claude",
+        "reason": null,
+        "refused": false,
+        "turn_stopped": false
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "id": {
+        "description": "Discord channel ID",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "provider": {
+        "description": "Provider runtime to clear; takes precedence over the channel's provider binding, which is used when this is omitted",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "reason": {
+        "description": "Why the session is reset; stored in the reset audit record",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/channels/{id}/clear"
   },
   {
     "category": "ops",
