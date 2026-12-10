@@ -189,7 +189,7 @@ fn unkeyed_evidence_leaves_in_the_commit_that_takes_its_original_out() {
         std::sync::Arc::new(|_| Ok(())),
         || owner_input::vetoed("readiness unproven"),
     );
-    owner.hold_not_sent(&held, proof.unwrap(), 0).unwrap();
+    owner.hold_not_sent(&held, proof.unwrap()).unwrap();
     let mut evidence = owner.json().unwrap()["unkeyed_attempts"][0].clone();
     deliver(&mut owner, "delivered");
     assert!(owner.snapshot.items.is_empty());
