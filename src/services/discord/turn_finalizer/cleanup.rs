@@ -191,7 +191,7 @@ pub struct SyntheticClaimSnapshot {
     /// Recovery captures this before transport; compare it in the mailbox actor.
     pub recovery_actor: Option<std::sync::Weak<crate::services::provider::CancelToken>>,
     pub user_msg_id: u64,
-    pub(super) completed_input_generation: Option<u64>,
+    pub completed_input_generation: Option<u64>,
     pub turn_nonce: Option<String>,
     pub turn_source_external: bool,
     pub relay_owner_watcher: bool,
