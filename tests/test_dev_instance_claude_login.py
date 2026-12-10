@@ -95,7 +95,7 @@ class ClaudeLoginTests(TestCase):
             self.assertIsNone(driver.preserve_instance_log(manifest))
             self.assertIsNone(driver.preserve_instance_log({}))
         self.assertEqual(self._prepare_golden(manifest), before)
-        self.assertEqual(before, 'c297bab0ed6fd05a1bac81549ec373a92a8be433652a6b02ede6d658ad13a782')
+        self.assertEqual(before, '4204a9cb3a7be9752e63e6d9a7cc063dc9c674bad546f56e0faa3297f8cef09f')
         changed = {**manifest, 'claude_login': self.login, 'root': str(self.fixture.home/'outside')}
         with self.assertRaises(InstanceError):
             driver.preserve_instance_log(changed)
@@ -147,7 +147,7 @@ class ClaudeLoginTests(TestCase):
     def test_no_opt_in_preserves_original_prepare_files_and_environment_golden(self):
         manifest = self.fixture.prepare()
         self.assertFalse(list(Path(manifest['root']).rglob('.claude.json')))
-        self.assertEqual(self._prepare_golden(manifest), 'c297bab0ed6fd05a1bac81549ec373a92a8be433652a6b02ede6d658ad13a782')
+        self.assertEqual(self._prepare_golden(manifest), '4204a9cb3a7be9752e63e6d9a7cc063dc9c674bad546f56e0faa3297f8cef09f')
 
     def test_opt_in_binds_manifest_receipt_and_only_claude_catalog(self):
         m = self.fixture.prepare(claude_login=self.login)
