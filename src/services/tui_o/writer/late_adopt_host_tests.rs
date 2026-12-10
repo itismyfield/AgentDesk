@@ -363,6 +363,53 @@ fn restarted(f: &Late, rows: usize) -> (Vec<SourceId>, u64) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn late_adopt_after_clear_without_a_new_turn_starts_at_retained_eof() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::late_adopt_after_clear_without_a_new_turn_starts_at_retained_eof"
+    )) {
+        return;
+    }
+    struct ClearedLegacy;
+
+    impl LegacyView for ClearedLegacy {
+        fn started(&self) -> bool {
+            true
+        }
+
+        fn cursor(&self, _: &str) -> LegacyCursor {
+            LegacyCursor::NoPane
+        }
+
+        fn late_cursor(&self, tmux: &str) -> Result<LegacyCursor, String> {
+            Ok(self.cursor(tmux))
+        }
+
+        fn frontier(&self, _: u64, _: &str, _: u64) -> Option<u64> {
+            Some(0)
+        }
+
+        fn tail_running(&self, _: &str) -> bool {
+            false
+        }
+    }
+
+    let f = Late::new();
+    *f.io.legacy.lock().unwrap() = Some(Arc::new(ClearedLegacy));
+    let source = source_id_for("s1", &f.path).unwrap();
+    startup_binds(&f, &[source]);
+    let history = row("before-clear", "old payload");
+    append(&f.path, &history);
+    let handle = f.start();
+    f.assert_new_once(history.len() as u64).await;
+    await_within(handle.stop_and_join(), WAIT_CAP)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn late_adopt_zero_frontier_starts_at_eof_without_reposting() {
     use crate::test_support::wait::{WAIT_CAP, await_within};
 
