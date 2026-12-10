@@ -311,7 +311,7 @@ mod tests {
             }
         }
         let mut unresolved = regs.clone();
-        unresolved[0].ticket.source = None;
+        std::sync::Arc::make_mut(&mut unresolved[0]).ticket.source = None;
         let row = json!({"type":"user","uuid":"own","message":{"content":"한국어 원본 입력"}});
         let fact = read(&row, b"row", (0, 4)).unwrap();
         assert!(candidates(&binding, &[&fact], &unresolved).is_empty());
