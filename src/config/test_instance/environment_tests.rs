@@ -954,10 +954,23 @@ fn linux_claude_slot_admits_tui_transcript_and_declared_cli() {
         let root = &instance.root;
         let home = root.ancestors().nth(4).unwrap();
         let slot = home.join(".adk/dev/claude-login/slot-2");
+        let data = root.join("home/.adk/profiles/claude/test-claude");
+        let overlay = environment::resolve_profile("claude", Some("test-claude"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(overlay.home, Some(data.clone()));
+        assert_eq!(
+            overlay.env["CLAUDE_SECURESTORAGE_CONFIG_DIR"],
+            slot.to_string_lossy()
+        );
         let session_id = "00000000-0000-4000-8000-000000000001";
-        let transcript = claude_transcript_path(root, session_id, Some(&slot))
+        assert_eq!(
+            claude_transcript_path(root, session_id, Some(&slot)).unwrap_err(),
+            REJECTED
+        );
+        let transcript = claude_transcript_path(root, session_id, Some(&data))
             .expect("declared Linux slot must admit Claude TUI transcripts");
-        assert!(transcript.starts_with(slot.join("projects")));
+        assert!(transcript.starts_with(data.join("projects")));
         assert_eq!(
             claude_transcript_path(
                 root,
@@ -971,7 +984,7 @@ fn linux_claude_slot_admits_tui_transcript_and_declared_cli() {
         std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
         symlink(&cli, &transcript).unwrap();
         assert_eq!(
-            claude_transcript_path(root, session_id, Some(&slot)).unwrap_err(),
+            claude_transcript_path(root, session_id, Some(&data)).unwrap_err(),
             REJECTED
         );
 
@@ -1015,14 +1028,10 @@ fn linux_claude_slot_admits_tui_transcript_and_declared_cli() {
         let mut value = read_json(&path).unwrap();
         value["claude_login"] = serde_json::json!({
             "mode": "test_slot", "account_slot": 2, "login_home": home,
-            "config_dir": slot, "cli": version,
+            "config_dir": root.join("home/.adk/profiles/claude/test-claude"), "cli": version,
         });
         std::fs::write(path, value.to_string()).unwrap();
     }
-    let path = root.join("config/org.yaml");
-    let mut org = read_json(&path).unwrap();
-    org["provider_auth_profiles"]["test-claude"]["home"] = serde_json::json!(slot);
-    std::fs::write(path, org.to_string()).unwrap();
     let output = tests::command(&root)
         .args(["--exact", SELECTOR, "--nocapture"])
         .env(CHILD, "1")
