@@ -116,16 +116,10 @@ DropInput ==
     /\ observer' = [CB EXCEPT !.pending = FALSE]
     /\ UNCHANGED <<ObserverLegacy, restartNotices, restartState>>
 
-(* #7651 D6: the watchdog (watcher_respawn.rs:652 -> health.rs:747) or manual reattach
-   (relay_recovery_reattach_apply.rs:32) of the interrupted original's SessionBoundRelay row.
-   The attempt may fail and leaves the row's owner and execution identity unchanged. Mutant
-   "reattachReclaim" is the deleted pre-reattach downgrade (watcher_respawn.rs:649-665 and
-   orphan_relay_reclaim.rs:263-312 before D6): the row turns ownerless before the attempt. *)
 Reattach ==
     /\ owner = "session"
     /\ owner' = IF Mut = "reattachReclaim" THEN "ownerless" ELSE "tried"
     /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, idlePartial>>
-(* The idle legacy relay posts an ownerless original and consumes the waiting front unpasted. *)
 LegacyPost ==
     /\ owner = "ownerless" /\ CB.pending /\ CB.pastes = 0
     /\ observer' = [CB EXCEPT !.pending = FALSE]
@@ -184,7 +178,6 @@ ClosedNoticeWasDelivered == \A e \in Episodes :
     restartNotices[e].phase = "closed" /\ restartNotices[e].interrupted => restartNotices[e].copies = 1
 NoInputLoss == CB.pending \/ CB.pastes = 1
 NoCommittedAnchorRepost == committedAnchor # "reposted"
-(* A reattach attempt keeps the original with its relay owner. *)
 OriginalKept == owner \in {"session", "tried"}
 NextInputEventuallyProcessed == <>(CB.pastes = 1 /\ ~CB.pending)
 IdleLegacyBodyNotPosted == idlePartial # "legacyRequest"

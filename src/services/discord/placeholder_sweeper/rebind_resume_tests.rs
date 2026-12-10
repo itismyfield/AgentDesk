@@ -259,7 +259,6 @@ async fn an_owner_downgrade_keeps_its_row_and_gives_no_resume_notice() {
     let tmux = format!("AgentDesk-claude-c3-downgrade-{id}");
     let mut row = orphan_row(id, &tmux);
     row.ensure_finalizer_turn_id();
-    // Written verbatim: a guarded save would refresh `updated_at` and end the orphan's age.
     let root = crate::services::discord::runtime_store::discord_inflight_root().unwrap();
     let path = inflight::inflight_state_path(&root, &provider, id);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();

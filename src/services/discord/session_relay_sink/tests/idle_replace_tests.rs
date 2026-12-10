@@ -160,7 +160,6 @@ async fn context_followup_chunks_p2_allowed_mentions_preserve_users() {
     }
 }
 
-/// Test-only tmux watcher handles shared by relay ownership tests.
 pub(in crate::services::discord) mod idle_relay_harness {
     use std::sync::Arc;
 
