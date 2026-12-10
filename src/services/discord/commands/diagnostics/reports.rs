@@ -32,8 +32,8 @@ fn tmux_session_exists(_name: &str) -> bool {
     false
 }
 
-/// The channel session's tmux pane state; a session the host check keeps off a by-name
-/// probe reads `unsupported-host`, never `missing`.
+/// The channel session's pane state. A session the host check keeps off a by-name tmux probe
+/// reads its stored execution's presence instead; an unanswered read is never `missing`.
 async fn tmux_state_label(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -43,12 +43,19 @@ async fn tmux_state_label(
     let Some(session_name) = tmux_session_name else {
         return "unknown";
     };
-    let refusal = super::super::super::admin_host_guard::channel_refusal;
-    if refusal(shared, provider, channel_id.get(), session_name)
+    use super::super::super::admin_host_guard::{channel_refusal, stored_presence};
+    use crate::services::session_host::model::HostPresence;
+    let channel_id = channel_id.get();
+    if channel_refusal(shared, provider, channel_id, session_name)
         .await
         .is_some()
     {
-        "unsupported-host"
+        match stored_presence(shared, provider, channel_id, session_name).await {
+            Some(HostPresence::Present) => "alive",
+            Some(HostPresence::Missing) => "missing",
+            Some(HostPresence::ProbeFailed) => "probe-failed",
+            None => "unsupported-host",
+        }
     } else if tmux_session_has_live_pane(session_name) {
         "alive"
     } else if tmux_session_exists(session_name) {
