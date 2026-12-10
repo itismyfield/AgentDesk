@@ -644,7 +644,7 @@ fn apply_node_headers(
     Ok(request)
 }
 
-async fn forward_json_response(
+pub async fn forward_json_response(
     request: RequestBuilder,
     operation: &str,
     target: &TrustedForwardTarget,

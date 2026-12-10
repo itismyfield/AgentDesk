@@ -102,7 +102,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             )
             .route(
                 "/sessions/{id}/output",
-                get(dispatched_sessions::tmux_output),
+                get(dispatched_sessions::session_output),
             )
             .route(
                 "/session-termination-events",
