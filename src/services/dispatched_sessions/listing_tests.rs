@@ -609,7 +609,7 @@ async fn listing_json_matches_frozen_oracle_and_leaves_rows_unchanged_pg() {
     drop(runtime_root);
 }
 
-/// #8466 D2: `dispatched_session_new`/`dispatched_session_update` WebSocket payloads
+/// `dispatched_session_new`/`dispatched_session_update` WebSocket payloads
 /// no longer project the agent's department, but keep session and avatar fields.
 #[tokio::test]
 async fn session_event_payload_omits_departments_pg() {
