@@ -617,6 +617,46 @@ mod tests {
         );
     }
 
+    /// #8471: an observer that completed a large row across polls keeps only a small tail buffer,
+    /// and the next poll still returns that tail's exact bytes and offsets.
+    #[test]
+    fn observation_releases_large_completed_line_buffer() {
+        use super::observation::ObservationCapture;
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("o.jsonl");
+        let mut file = File::create(&path).unwrap();
+        let big = MAX as usize + MAX as usize / 2;
+        file.write_all(&vec![b'x'; big]).unwrap();
+        file.write_all(b"\ntail").unwrap();
+        let mut capture = ObservationCapture::open(source_id_for("o", &path).unwrap(), 0).unwrap();
+        let mut take = |capture: &mut ObservationCapture| match capture.poll(MAX) {
+            CaptureOutcome::Batch(batch) => batch.records,
+            CaptureOutcome::Anomaly(anomaly) => panic!("anomaly {:?}", anomaly.kind),
+        };
+        assert!(take(&mut capture).is_empty());
+        let records = take(&mut capture);
+        assert_eq!(records.len(), 1);
+        assert_eq!((records[0].start, records[0].end), (0, big as u64 + 1));
+        assert_eq!(records[0].line.len(), big);
+        let retained = capture.partial_capacity();
+        assert!(
+            retained <= 64 * 1024,
+            "retained partial capacity {retained}"
+        );
+        file.write_all(b"-end\n").unwrap();
+        let records = take(&mut capture);
+        assert_eq!(records.len(), 1);
+        let tail_start = big as u64 + 1;
+        assert_eq!(
+            (records[0].start, records[0].end),
+            (tail_start, tail_start + 9)
+        );
+        assert_eq!(records[0].line, b"tail-end");
+        assert_eq!(capture.captured_through(), tail_start + 9);
+    }
+
     /// Open names the stored source by path and inode: a new inode at the path is refused at once,
     /// while a dev a reboot renumbered opens and polls.
     #[cfg(unix)]

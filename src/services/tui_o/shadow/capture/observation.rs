@@ -56,6 +56,10 @@ impl ObservationCapture {
     pub fn read_through(&self) -> u64 {
         self.cursor
     }
+    #[cfg(test)]
+    pub(crate) fn partial_capacity(&self) -> usize {
+        self.partial.capacity()
+    }
     pub fn forward_bytes(&self) -> u64 {
         self.forward_bytes
     }
