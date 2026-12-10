@@ -516,7 +516,8 @@ fn native_control_cache_busy_reports_holder() {
     use crate::test_support::wait::{WAIT_CAP, join_within};
     use std::io::{Read, Seek};
 
-    let dir = tempfile::tempdir().unwrap();
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let dir = test_dir(&runtime);
     let f = Fixture::at(dir.path().join("frames.json"), 81489741, true);
     let mut log_file = tempfile::tempfile().unwrap();
     crate::logging::test_capture::pin_callsite_interest();
