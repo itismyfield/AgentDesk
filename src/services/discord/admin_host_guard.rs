@@ -35,6 +35,34 @@ pub(super) async fn channel_refusal(
         })
 }
 
+/// The stored execution's pane presence for a session [`channel_refusal`] keeps off its
+/// tmux name, read through the registered endpoint that owns it; `None` when no stored
+/// execution or endpoint answers.
+pub(super) async fn stored_presence(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel_id: u64,
+    tmux_name: &str,
+) -> Option<crate::services::session_host::model::HostPresence> {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
+    let hashes = [shared.token_hash.clone()];
+    let derive = super::host_key_derivation::derive_hosted_lookup;
+    let lookup = derive(
+        shared.pg_pool.as_ref()?,
+        &hashes,
+        provider,
+        channel_id,
+        tmux_name,
+    );
+    let HostedLookup::Found(row) = lookup.await else {
+        return None;
+    };
+    let HostedRecord::Known(record) = row.record else {
+        return None;
+    };
+    crate::services::session_host::herdr_endpoints().execution_presence(&record)
+}
+
 /// A managed reset's outcome; a refusal is never read as a channel with nothing to reset.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
