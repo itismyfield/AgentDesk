@@ -225,6 +225,117 @@ fn only_settled_or_abandoned_queue_registrations_are_compacted() {
     assert_eq!(abandoned["registration"]["frame"]["header"], "");
 }
 
+/// Compaction returns the emptied display text's allocation, not only its length, while
+/// retained text and every reader's answer stay as before, live and after a restart.
+#[test]
+fn compacted_frame_text_releases_capacity() {
+    let _root = TestRuntimeRootGuard::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native.jsonl");
+    std::fs::write(&path, "").unwrap();
+    let history = Registry::runtime().unwrap();
+    let (s, x, r) = (
+        key(800, &path, false),
+        key(900, &path, false),
+        key(950, &path, false),
+    );
+    let (fs, fx, fr) = (frame("settled"), frame("abandoned"), frame("retained"));
+    for (k, f) in [(&s, &fs), (&x, &fx), (&r, &fr)] {
+        history.prepare(NS, &input(k, f)).unwrap();
+    }
+    let texts = |p: &Passive| -> Vec<String> {
+        let f = &p.registration.as_ref().unwrap().frame;
+        let mut out = vec![&f.author, &f.body_hash, &f.header, &f.screen_prefix];
+        if let Some(e) = &p.entry {
+            out.extend([&e.author, &e.body_hash, &e.header, &e.screen_prefix]);
+        }
+        out.into_iter()
+            .map(|t| format!("{}:{t}", t.capacity()))
+            .collect()
+    };
+    let read = |history: &Registry| {
+        let mut out = Vec::new();
+        for (k, f) in [(&s, &fs), (&x, &fx), (&r, &fr)] {
+            out.push(format!(
+                "registered={} source={:?} known={}",
+                history.registered(NS, k, &path, f),
+                history.source(NS, k).map(|s| s.offset),
+                super::super::known(f)
+            ));
+        }
+        out.push(format!(
+            "receipt={:?}",
+            history.receipt(NS, &s, (&path, 0, "codex", Some("row-s"), &fs))
+        ));
+        out
+    };
+    assert_eq!(
+        history.receipt(NS, &s, (&path, 0, "codex", Some("row-s"), &fs)),
+        Some(true)
+    );
+    let live = read(&history);
+    let held: usize = history
+        .inspect(|state| {
+            Ok(state
+                .live
+                .iter()
+                .filter(|b| b.registration.key != r)
+                .map(|b| {
+                    let (f, e) = (&b.registration.frame, &b.entry);
+                    [&f.author, &f.body_hash, &f.header, &f.screen_prefix]
+                        .into_iter()
+                        .chain([&e.author, &e.body_hash, &e.header, &e.screen_prefix])
+                        .map(String::capacity)
+                        .sum::<usize>()
+                })
+                .sum())
+        })
+        .unwrap();
+    assert!(held > 0, "the fixture's frames hold display text");
+    let mut abandoned = input(&x, &fx);
+    abandoned["phase"] = json!("reserved");
+    history
+        .project(&json!({"namespace":NS,"head_injection":null,
+            "retained_inputs":[{"input":input(&r, &fr)},{"input":abandoned,"disposition":"known_not_sent"}],
+            "terminal_identities":[{"identity":s["identity"]}]}))
+        .unwrap();
+    history
+        .inspect(|state| {
+            let by = |k: &Value| {
+                state
+                    .passive
+                    .iter()
+                    .find(|p| p.registration.as_ref().is_some_and(|g| &g.key == k))
+                    .unwrap()
+            };
+            for (k, status) in [(&s, "settled"), (&x, collision::ABANDONED)] {
+                let p = by(k);
+                assert_eq!(p.state, status);
+                for text in texts(p) {
+                    assert_eq!(text, "0:", "{status}: length and capacity both released");
+                }
+            }
+            let retained = by(&r);
+            assert_eq!(retained.state, "retained");
+            assert!(
+                texts(retained).iter().any(|t| !t.ends_with(':')),
+                "retained keeps its text"
+            );
+            Ok(())
+        })
+        .unwrap();
+    eprintln!("#8471 released display text bytes: {held}");
+    // Abandonment, not compaction, makes X's frame unknown: it was proven never pasted.
+    let mut expected = live.clone();
+    expected[1] = expected[1].replace("known=true", "known=false");
+    assert_eq!(read(&history), expected, "compacted");
+    assert_eq!(
+        read(&Registry::at(history.path.clone())),
+        expected,
+        "after a restart"
+    );
+}
+
 /// Gone and expired evidence goes. Live and queue-held transcripts retain evidence
 /// across the retention window, and a fresh registry answers their frames as before.
 #[test]
