@@ -528,8 +528,6 @@ impl SessionBoundDiscordRelaySink {
             );
             return Ok(SessionRelayDeliveryOutcome::Delivered);
         }
-        // O posts this body: consume the range without transport or delivery evidence. Ownership
-        // is only read here; each route below claims at its own transport.
         let body_claim = crate::services::tui_o::cutover::BodyClaim::tmux(
             channel_id,
             Some(&delivery.session_name),
@@ -556,6 +554,7 @@ impl SessionBoundDiscordRelaySink {
             &delivery,
             body_claim,
             task_card_message_id,
+            matches!(route, SessionBoundTerminalDeliveryRoute::PlaceholderEdit(_)),
             sink_lease_guard.as_ref(),
         )? {
             return Ok(outcome);

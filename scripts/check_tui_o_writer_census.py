@@ -333,6 +333,7 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "router/message_handler/intake_turn/host_refusal.rs": ("INTAKE", "KEEP_NONBODY"),
     "router/message_handler/pre_admission_control.rs": ("INTAKE", "KEEP_NONBODY"),
     "router/message_handler/tui_followup.rs": ("W26", "KEEP_NONBODY"),
+    # W20/W20a/W20b placeholder answers of a confirmed Claude/Codex TUI are O's; non-TUI sends remain gated.
     "session_relay_sink.rs": ("W20", "CUT_D"),
     "session_relay_sink/journal.rs": ("W20b", "COV:W20"),
     "session_relay_sink/short_controller.rs": ("W20a", "COV:W20"),

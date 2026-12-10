@@ -1407,4 +1407,18 @@ W21DeferredResponseSettles ==
     (adopt = "Deferred" /\ turn = "running") ~> (adopt = "Committed" \/ attempts = 1)
 W21TaskAnswered == (turn = "running") ~> (op = 1 \/ attempts = 1)
 W21OwnedTaskAnswered == (turn = "running" /\ Answer = "owned") ~> (op = 1)
+
+\* W20 session sink placeholder answer (#7651): the PlaceholderEdit route of a confirmed
+\* Claude/Codex TUI with no task card, over D08's cohort.
+\* Before: a Legacy body (lp' = lp + 1) releases a pending adoption through
+\*   W20a short controller  src/services/discord/session_relay_sink.rs:572
+\*   W20b long chunks       src/services/discord/session_relay_sink.rs:596
+\*   W20  raw EDIT/POST     src/services/discord/session_relay_sink.rs:672,680
+\* After, before O adopts: settle_o_answer (session_relay_sink.rs:551; o_answer at
+\*   session_relay_sink/task_notification_context.rs:169) returns NotDelivered (W21Pending):
+\*   no POST, EDIT or anchor delete; row, dispatch and range stay open, and the watcher
+\*   reconciling TerminalNotDelivered answers a range Legacy keeps (W21WatcherResponse).
+\* After, once O adopts: D08TerminalLong(TRUE) settles the same range once through O.
+W20BeforeSpec == D08LongBeforeSpec
+W20AfterSpec == W21AfterSpec
 ====

@@ -166,23 +166,22 @@ pub(super) async fn ensure_card_and_route(
     Ok((route, card, response_claim))
 }
 
-/// Read-only routing. `Some(true)` settles through O for owned channels. `None` routes to Legacy.
-/// `Some(false)` leaves confirmed Claude/Codex TUI tasks pending for O. Both `Some` cases skip Legacy claims and POSTs.
 pub(super) fn o_answer(
     claim: BodyClaim<'_>,
     delivery: &super::SessionRelayDelivery,
     card: Option<MessageId>,
+    placeholder: bool,
 ) -> Result<Option<bool>, RelaySinkError> {
     let o_owns = claim
         .peek_o_owns_tui_output_for_channel()
         .map_err(|error| RelaySinkError::Transient(format!("TUI output identity held: {error}")))?;
-    let tui_task = card.is_some()
-        && delivery.task_notification_context.is_some()
+    let tui_answer = (placeholder
+        || card.is_some() && delivery.task_notification_context.is_some())
         && matches!(
             claim.runtime_kind(),
             Some(RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::CodexTui)
         );
-    Ok((o_owns || tui_task).then_some(o_owns))
+    Ok((o_owns || tui_answer).then_some(o_owns))
 }
 
 /// Durable response claim for a confirmed task card. None when O answers the
@@ -194,7 +193,7 @@ async fn task_response_claim_for_card(
     card: Option<MessageId>,
 ) -> Result<Option<ResponseDeliveryClaimOutcome>, RelaySinkError> {
     let claim = BodyClaim::tmux(delivery.channel_id, Some(&delivery.session_name));
-    let response_claim = if o_answer(claim, delivery, card)?.is_some() {
+    let response_claim = if o_answer(claim, delivery, card, false)?.is_some() {
         None
     } else if card.is_some()
         && delivery.task_notification_context.is_some()
@@ -344,8 +343,6 @@ pub(super) async fn commit_response_fence(
 
 #[allow(clippy::too_many_arguments)]
 impl super::SessionBoundDiscordRelaySink {
-    /// O's answer takes no Legacy body: an owned one consumes the range through the existing O
-    /// settlement, an undecided TUI task response is left undelivered for O. None is Legacy's.
     pub(super) fn settle_o_answer(
         &self,
         shared: &Arc<SharedData>,
@@ -353,10 +350,11 @@ impl super::SessionBoundDiscordRelaySink {
         delivery: &super::SessionRelayDelivery,
         body_claim: BodyClaim<'_>,
         task_card_message_id: Option<MessageId>,
+        placeholder: bool,
         sink_lease_guard: Option<&super::SinkDeliveryLeaseGuard>,
     ) -> Result<Option<super::SessionRelayDeliveryOutcome>, RelaySinkError> {
         Ok(
-            match o_answer(body_claim, delivery, task_card_message_id)? {
+            match o_answer(body_claim, delivery, task_card_message_id, placeholder)? {
                 Some(true) => {
                     self.advance_after_o_delegated_terminal(
                         shared,
@@ -1029,7 +1027,10 @@ mod tests {
 
         let card = Some(MessageId::new(4_055_911));
         let tmux = BodyClaim::tmux(delivery.channel_id, Some(&delivery.session_name));
-        assert_eq!(o_answer(tmux, &delivery, card).ok(), Some(Some(true)));
+        assert_eq!(
+            o_answer(tmux, &delivery, card, false).ok(),
+            Some(Some(true))
+        );
         let claim = task_response_claim_for_card(&shared, &delivery, card)
             .await
             .expect("delegated claim gate");
@@ -1044,7 +1045,10 @@ mod tests {
         )]);
         let check = BodyCheck::watch(delivery.channel_id, "answer");
         // O still owes the answer: no O settlement, so the turn is not recorded as delivered.
-        assert_eq!(o_answer(tmux, &delivery, card).ok(), Some(Some(false)));
+        assert_eq!(
+            o_answer(tmux, &delivery, card, false).ok(),
+            Some(Some(false))
+        );
         let claim = task_response_claim_for_card(&shared, &delivery, card)
             .await
             .expect("pending claim gate");
