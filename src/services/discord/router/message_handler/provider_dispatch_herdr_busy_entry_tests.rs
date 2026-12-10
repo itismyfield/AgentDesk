@@ -23,6 +23,7 @@ use std::os::unix::fs::PermissionsExt;
 mod dead_bound;
 #[path = "provider_dispatch_herdr_http_start_tests.rs"]
 mod http_start;
+pub(in crate::services::discord::router::message_handler) use http_start::run_persistent_thread_routine;
 #[path = "provider_dispatch_herdr_missing_input_tests.rs"]
 mod missing_input;
 
@@ -272,6 +273,10 @@ fn assert_idle_source(
 
 impl Intake {
     fn new_thread(fx: &Fixture, started: &Started, parent: u64) -> Self {
+        Self::thread(fx, started, parent, true)
+    }
+
+    fn thread(fx: &Fixture, started: &Started, parent: u64, cache_name: bool) -> Self {
         assert_eq!(
             started.hook(
                 fx,
@@ -285,7 +290,7 @@ impl Intake {
             started,
             ExpectedPin::Verified,
             Arc::default(),
-            (false, Some(parent)),
+            (false, Some((parent, cache_name))),
             (None, None),
         )
     }
@@ -315,7 +320,7 @@ impl Intake {
         started: &Started,
         expected: ExpectedPin,
         output_gate: Arc<http_start::OutputGate>,
-        (launch, thread_parent): (bool, Option<u64>),
+        (launch, thread): (bool, Option<(u64, bool)>),
         (engine, writer_runtime): (
             Option<crate::engine::PolicyEngine>,
             Option<tokio::runtime::Runtime>,
@@ -351,6 +356,8 @@ impl Intake {
         std::fs::write(&started.path, records.join("\n") + "\n").unwrap();
         let live_guard = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
         let label = fx.logical().strip_prefix("AgentDesk-claude-").unwrap();
+        let thread_parent = thread.map(|(parent, _)| parent);
+        let cached_name = thread.is_none_or(|(_, cached)| cached);
         let configured_channel = thread_parent.unwrap_or(CHANNEL);
         let configured_name = thread_parent.map_or(label, |_| THREAD_PARENT_NAME);
         let provider_default = if thread_parent.is_some() {
@@ -361,7 +368,8 @@ impl Intake {
         let config: crate::config::Config = serde_json::from_value(json!({
             "server": {}, "providers": {"claude": {"runtime": provider_default}},
             "agents": [{"id": "busy-entry", "name": "Busy entry", "provider": "claude",
-                "channels": {"claude": {"id": configured_channel.to_string(), "name": configured_name, "runtime": "tui"}}}],
+                "channels": {"claude": {"id": configured_channel.to_string(), "name": configured_name,
+                    "runtime": "tui", "workspace": (!cached_name).then(|| fx.cwd.path())}}}],
             "cluster": {"instance_id": NODE}, "runtime": {"herdr_turn_enabled": true},
             "session_hosts": {"herdr": {
                 "endpoints": {(KEY): {"execution_node": NODE, "socket_path": fx.rig.socket(),
@@ -470,21 +478,25 @@ impl Intake {
                 .set("busy-entry-token".into())
                 .unwrap();
             let channel = ChannelId::new(CHANNEL);
-            discord::host_defer_gate::tests::map_channel(&shared, channel, label).await;
-            {
+            let canonical_key = if cached_name {
+                discord::host_defer_gate::tests::map_channel(&shared, channel, label).await;
                 let mut core = shared.core.lock().await;
                 let session = core.sessions.get_mut(&channel).unwrap();
                 session.current_path = Some(fx.cwd.path().display().to_string());
                 session.session_id = Some(started.session.clone());
-            }
-            let canonical_key = discord::adk_session::build_adk_session_key(
-                &shared, channel, &ProviderKind::Claude, None,
-            ).await.expect("the mapped channel has its actual session key");
-            let changed = sqlx::query(
-                "UPDATE sessions SET session_key=$1 WHERE provider='claude' AND channel_id=$2 AND discord_token_hash=$3",
-            ).bind(&canonical_key).bind(CHANNEL.to_string()).bind(TOKEN)
-                .execute(&fx.pool).await.unwrap();
-            assert_eq!(changed.rows_affected(), 1, "the canonical key names the launched fixture row");
+                drop(core);
+                let key = discord::adk_session::build_adk_session_key(
+                    &shared, channel, &ProviderKind::Claude, None,
+                ).await.expect("the mapped channel has its actual session key");
+                let changed = sqlx::query(
+                    "UPDATE sessions SET session_key=$1 WHERE provider='claude' AND channel_id=$2 AND discord_token_hash=$3",
+                ).bind(&key).bind(CHANNEL.to_string()).bind(TOKEN)
+                    .execute(&fx.pool).await.unwrap();
+                assert_eq!(changed.rows_affected(), 1, "the canonical key names the launched fixture row");
+                key
+            } else {
+                session_key(&fx.owner)
+            };
             let source = source_id_for(&started.session, &started.path).unwrap();
             let io = TestHost::new([(CHANNEL, source)]);
             *io.legacy.lock().unwrap() = Some(Arc::new(DeliveredLegacy {
@@ -516,7 +528,7 @@ impl Intake {
             assert_eq!(
                 discord::adk_session::turn_session_key(&shared, channel, &ProviderKind::Claude)
                     .await,
-                Some(canonical_key.clone())
+                cached_name.then(|| canonical_key.clone())
             );
             let host = crate::services::turn_host::for_turn(
                 Some(&fx.pool),

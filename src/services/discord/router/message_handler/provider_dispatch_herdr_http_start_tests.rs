@@ -12,6 +12,7 @@ use tower::ServiceExt;
 mod internal_start;
 #[path = "provider_dispatch_herdr_http_start_tests/thread_ingress_tests.rs"]
 mod thread_ingress;
+pub(in crate::services::discord::router::message_handler) use thread_ingress::run_persistent_thread_routine;
 
 pub(super) async fn app(fx: &Fixture, intake: &Intake) -> Router {
     let exists: bool =

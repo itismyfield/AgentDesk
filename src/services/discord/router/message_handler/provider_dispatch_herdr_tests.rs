@@ -819,6 +819,7 @@ mod reconnect;
 
 #[path = "provider_dispatch_herdr_busy_entry_tests.rs"]
 mod busy_entry_tests;
+pub(in crate::services::discord::router::message_handler) use busy_entry_tests::run_persistent_thread_routine;
 #[path = "provider_dispatch_herdr_clear_fence_tests.rs"]
 mod clear_fence_tests;
 #[path = "provider_dispatch_herdr_tmux_launch_tests.rs"]
