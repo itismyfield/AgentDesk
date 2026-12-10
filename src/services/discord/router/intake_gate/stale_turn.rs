@@ -169,7 +169,7 @@ pub(super) async fn thread_guard_release_stale_thread(
     thread_id: serenity::ChannelId,
     now_unix_secs: i64,
 ) -> bool {
-    match stale_turn_release_admitted(shared, provider, thread_id, now_unix_secs).await {
+    match stale_turn_release_admitted(shared, provider, thread_id).await {
         #[cfg(unix)]
         StaleTurnAdmission::Released => return true,
         StaleTurnAdmission::Kept => return false,
@@ -190,24 +190,26 @@ enum StaleTurnAdmission {
     Kept,
 }
 
-/// The legacy classifier may write on read, so it only runs after its host guard admits it.
+/// A turn with hosted start evidence is judged by its host's own proof; the legacy classifier
+/// may write on read, so it only runs after its host guard admits it.
 async fn stale_turn_release_admitted(
     shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
-    _now: i64,
 ) -> StaleTurnAdmission {
+    #[cfg(unix)]
+    {
+        let release = crate::services::discord::recovery_engine::herdr_stale_turn::release_if_idle;
+        match release(shared, provider, channel_id).await {
+            Some(true) => return StaleTurnAdmission::Released,
+            Some(false) => return StaleTurnAdmission::Kept,
+            None => {}
+        }
+    }
     let refusal = crate::services::discord::admin_host_guard::turn_release_refusal;
     let Some(reason) = refusal(shared, provider, channel_id).await else {
         return StaleTurnAdmission::Legacy;
     };
-    #[cfg(unix)]
-    {
-        let release = crate::services::discord::recovery_engine::herdr_stale_turn::release_if_idle;
-        if release(shared, provider, channel_id, _now).await {
-            return StaleTurnAdmission::Released;
-        }
-    }
     tracing::warn!(channel_id = channel_id.get(), %reason, "stale turn release refused");
     StaleTurnAdmission::Kept
 }
@@ -238,7 +240,7 @@ async fn release_queue_blocked_stale_active_turn(
     channel_id: serenity::ChannelId,
     now_unix_secs: i64,
 ) -> bool {
-    match stale_turn_release_admitted(shared, provider, channel_id, now_unix_secs).await {
+    match stale_turn_release_admitted(shared, provider, channel_id).await {
         #[cfg(unix)]
         StaleTurnAdmission::Released => return true,
         StaleTurnAdmission::Kept => return false,
@@ -386,7 +388,7 @@ pub(in crate::services::discord) mod thread_guard_test_api {
     ) -> Option<Witness> {
         let now = chrono::Utc::now().timestamp();
         if !matches!(
-            stale_turn_release_admitted(shared, provider, thread, now).await,
+            stale_turn_release_admitted(shared, provider, thread).await,
             StaleTurnAdmission::Legacy
         ) {
             return None;

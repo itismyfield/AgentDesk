@@ -38,7 +38,7 @@ class RealKeeperTests(ResourceFixture):
         self.base.mkdir(mode=0o700, parents=True)
         self.manifest = prepare(self.base, self.instance_id, self.worktree, profile(), {})
         self.root = Path(self.manifest["root"])
-        os.utime(self.root / "herdr-home/config.toml", (time.time()-3, time.time()-3))
+        os.utime(self.root / "herdr-home/.config/herdr/config.toml", (time.time()-3, time.time()-3))
         for field in ("postgres_bin", "initdb_bin", "psql_bin", "herdr_bin"):
             value = os.environ.get("ADK_TEST_" + field.upper())
             self.assertIsNotNone(value, "explicit private-resource binary required: " + field)
