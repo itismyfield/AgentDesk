@@ -130,7 +130,7 @@ ReEval == /\ Booted /\ turn = "held" /\ Answer # "held" /\ Judge("held")
 \* Restart recovery of a held row, once per boot (completion_delivery.rs:117-151), and W33
 \* (health/recovery.rs:460): Legacy never re-sends a typed TUI row (#7651 D20).
 Counts == Fix = "main" \/ Mut = "countWaiting"
-RecoveryBody ==
+WatchdogRecovery ==
     /\ Booted /\ turn = "held" /\ restarts >= 1 /\ ~recovered /\ recovered' = TRUE
     /\ IF Answer = "owned"
        THEN /\ Judge("held") /\ UNCHANGED attempts
@@ -144,6 +144,62 @@ RecoveryBody ==
     /\ Fixed
     /\ UNCHANGED <<store, oStart, otherCustody, op, dispatchSettled, restarts, rejected,
                     commitWithOther, hturn, hp>>
+
+W30 == Fix \in {"w30Before", "w30After"}
+W30Init ==
+    /\ QuietLate
+    /\ sel \in {"default", "defaultOff", "lateOff"} /\ site = "home" /\ root = TRUE
+    /\ exec \in {"ack", "unknown"} /\ bound = "withOutput"
+    /\ adopt = CASE sel = "default" -> "Committed"
+                  [] sel = "lateOff" -> "Pending" [] OTHER -> "None"
+    /\ store = IF adopt = "Committed" THEN "init" ELSE "none"
+    /\ oStart = IF adopt = "Committed" THEN "F" ELSE "none"
+    /\ turn = "held" /\ waitMark = TRUE /\ otherCustody \in BOOLEAN
+    /\ lp = 0 /\ op = 0 /\ rowCleared = FALSE /\ dispatchSettled = FALSE
+    /\ attempts = 0 /\ restarts = 1 /\ recovered = FALSE /\ rejected = FALSE
+    /\ commitWithOther = FALSE
+    /\ hturn = "none" /\ hp = 0
+    /\ agy = "unreserved"
+
+\* A verified end reaches W30. Before the cut, transport success settles the row and can
+\* publish a Legacy body. Afterward, the verified end admits clear and the marker has its own slot.
+W30Recovery ==
+    /\ ~recovered
+    /\ IF Fix = "w30Before"
+       THEN /\ exec = "ack"
+            /\ lp' = IF adopt = "Committed" THEN 0 ELSE 1
+            /\ rowCleared' = TRUE /\ recovered' = TRUE
+       ELSE /\ UNCHANGED <<lp, rowCleared>> /\ recovered' = TRUE
+    /\ IF agy = "unreserved" /\ (Fix = "w30After" \/ adopt = "Committed")
+       THEN /\ agy' = "reserved" /\ attempts' = attempts + 1
+       ELSE UNCHANGED <<agy, attempts>>
+    /\ Fixed
+    /\ UNCHANGED <<store, adopt, oStart, turn, waitMark, otherCustody, op, dispatchSettled,
+                    restarts, rejected, commitWithOther, hturn, hp>>
+
+RecoveryBody == IF W30 THEN W30Recovery ELSE WatchdogRecovery
+
+W30Clear ==
+    /\ Fix = "w30After" /\ recovered /\ ~rowCleared /\ rowCleared' = TRUE
+    /\ Fixed
+    /\ UNCHANGED <<store, adopt, oStart, turn, waitMark, otherCustody, lp, op, dispatchSettled,
+                    attempts, restarts, recovered, rejected, commitWithOther, hturn, hp, agy>>
+
+\* A durable reservation survives another trigger or boot, even if the transport ACK is lost.
+W30Notice == /\ agy = "reserved" /\ agy' \in {"shown", "unknown"}
+             /\ UNCHANGED vars
+W30Reboot == /\ restarts = 1 /\ restarts' = 2
+             /\ recovered' = (rowCleared /\ recovered)
+             /\ Fixed
+             /\ UNCHANGED <<store, adopt, oStart, turn, waitMark, otherCustody, lp, op,
+                             rowCleared, dispatchSettled, attempts, rejected,
+                             commitWithOther, hturn, hp, agy>>
+W30NextInput == /\ rowCleared /\ ~otherCustody /\ ~dispatchSettled
+                /\ dispatchSettled' = TRUE
+                /\ Fixed
+                /\ UNCHANGED <<store, adopt, oStart, turn, waitMark, otherCustody, lp, op,
+                                rowCleared, attempts, restarts, recovered, rejected,
+                                commitWithOther, hturn, hp, agy>>
 
 \* The watcher's dispatch finalizer (tmux_watcher.rs:2351-2392); stage 1 waits for evidence.
 WatcherDispatch ==
@@ -236,10 +292,21 @@ Spec == Init /\ [][Next]_<<vars, agy>>
         /\ WF_vars(FreshAdopt) /\ WF_vars(WarmAdoptF) /\ WF_vars(OPost)
         /\ WF_vars(OtherTurnEnds) /\ WF_vars(HeadlessTerminal)
 
+W30Next ==
+    /\ (RecoveryBody \/ W30Clear \/ W30Notice \/ W30Reboot \/ W30NextInput
+        \/ ((OPost \/ OtherTurnEnds \/ Rest) /\ UNCHANGED agy))
+    /\ UNCHANGED lateVars
+W30Spec == W30Init /\ [][W30Next]_<<vars, agy, lateVars>>
+           /\ WF_recovered(RecoveryBody) /\ WF_rowCleared(W30Clear)
+           /\ WF_dispatchSettled(W30NextInput)
+           /\ WF_op(OPost) /\ WF_otherCustody(OtherTurnEnds)
+W30NoticeAtMostOnce == attempts <= 1
+W30NextInputRuns == <>dispatchSettled
+
 NoLegacyBodyOnTui == lp = 0
 AnswerAtMostOnce == op + lp <= 1
 UnadoptedNotOwned == store = "none" => Answer # "owned"
-RowClearedHasEvidence == rowCleared => Evidence
+RowClearedHasEvidence == rowCleared => Evidence \/ (Fix = "w30After" /\ recovered)
 NoEarlyDispatch == dispatchSettled => Evidence
 HeldBodyNotSkipped == (turn = "held" /\ adopt = "Committed") => oStart = "F"
 OtherCustodyBlocks == ~commitWithOther

@@ -190,6 +190,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "recovery_engine/completion_delivery.rs": {"relay_recovered_body_to_placeholder": 3},
     "recovery_engine/herdr_before_start_restart.rs": {"replace_message_with_outcome": 1},
     "recovery_engine/herdr_row_end.rs": {"relay_recovered_terminal_text_to_placeholder": 2},
+    "recovery_engine/restart_notice.rs": {"send_terminal_notice_http_once": 1},
     "recovery_engine/restore_inflight.rs": {"relay_recovered_terminal_text_to_placeholder": 2},
     "recovery_engine/terminal_text_idempotency.rs": {"replace_long_message*": 2, "send_long_message*": 2},
     "recovery_paths/controller_cutover.rs": {"deliver_turn_output*": 1},
@@ -301,11 +302,13 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "placeholder_sweeper.rs": ("1-D-notice", "KEEP_NONBODY"),
     # Control Notice via the reference helper; no O body authority or original/body text.
     "queue_io/turn_admission.rs": ("INPUT-FENCE-notice", "KEEP_NONBODY"),
+    # W30 confirmed TUI exits before these shared funnels. Keep non-target W30 and W31 coverage.
     "recovery_engine/completion_delivery.rs": ("W30,W31", "CUT_D"),
     # Dormant restart stop notice on the turn's own message, sent only when O peek is Ok(false).
     "recovery_engine/herdr_before_start_restart.rs": ("1-D-notice", "KEEP_NONBODY"),
     # Neutral restart notice on the turn's own card or a new message: no body, claim or context.
     "recovery_engine/herdr_row_end.rs": ("1-D-notice", "KEEP_NONBODY"),
+    "recovery_engine/restart_notice.rs": ("W30-notice", "KEEP_NONBODY"),
     "recovery_engine/restore_inflight.rs": ("1-D-notice", "KEEP_NONBODY"),
     "recovery_engine/terminal_text_idempotency.rs": ("W32", "COV:W32"),
     "recovery_paths/controller_cutover.rs": ("W30a", "COV:W30"),

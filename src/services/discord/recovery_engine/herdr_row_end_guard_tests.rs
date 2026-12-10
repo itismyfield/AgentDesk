@@ -151,7 +151,7 @@ fn a_successor_before_the_clear_keeps_its_row_pg() {
             run.pass().await;
             let durable = run.durable().expect("the successor's row");
             assert_eq!(durable.turn_nonce.as_deref(), Some("successor"));
-            assert_eq!(run.texts().iter().filter(|t| t.contains(ANSWER)).count(), 1);
+            assert!(!run.texts().iter().any(|t| t.contains(ANSWER)));
             run.close().await;
         },
     );

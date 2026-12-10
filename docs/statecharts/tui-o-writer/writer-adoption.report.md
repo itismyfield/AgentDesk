@@ -67,12 +67,36 @@ Main's violations are code paths on the baseline. Legacy posts the Deferred turn
 ## Left out, and how it relates
 
 - Codex turn-mode confirmation (`cutover.rs:81-91`) waits for input after a commit; it does not change adoption.
-- Herdr row-end and restart notices are not bodies; a held row is kept as on the restart path.
+- Herdr row-end and restarted inflight notices use the W30 transitions below.
 - Watcher streaming (W02) uses the same gate; only the terminal and dispatch are modelled.
 - The output lock and delivery lease (`terminal_outcome_delivery.rs:735-757`) prevent duplicates; a held body takes no lease.
 - Turn presence keeps a held turn Busy; that is `turn-presence`'s `EventuallyStableBusy`.
 - Census instrumentation (denominators, end evidence) is an observation contract checked by Rust tests.
 - tmux presence: with tmux alive the recovery budget never clears a row, so only the absent case is modelled.
+
+## W30 restart recovery notice (#7651 D19)
+
+Baseline `68695a5794`. W30 separates a verified execution end, the notice reservation and its remote result, and O's commit of the answer. The same durable episode slot arbitrates direct sends and existing O notice intents. The direct path makes one fresh notice attempt and leaves its reservation in place after an uncertain response. An older row without a usable episode key can settle without a notice. An O body commit still requires its own delivery evidence.
+
+| TLC 1.7.4 config | `NoLegacyBodyOnTui` | `RowClearedHasEvidence` | `W30NoticeAtMostOnce` | `W30NextInputRuns` |
+|---|---|---|---|---|
+| `WriterAdoptionW30Before` | RED, Legacy sends before adoption | GREEN | GREEN in the successful settle | RED, no transport confirmation can hold the row |
+| `WriterAdoptionW30After` | GREEN | GREEN, verified end admits clear | GREEN across a second boot | GREEN with an unknown notice result |
+
+`WriterAdoptionStage1` also passes. The model assumes definitive end evidence and fair local settlement, release of other custody, and queue reevaluation. The remote notice action has no fairness assumption. O publication is independent, even for an already adopted channel that also has a notice.
+
+| Transition or entry point | Production coordinates and effects |
+|---|---|
+| `RecoveryBody` | `src/services/discord/recovery_engine/completion_delivery.rs:426,440–450` selects the body-free path for a known Claude/Codex TUI row and returns `NoticeOnly`. The inherited identity refusal and process-thread gates precede it. |
+| `W30Notice`, `W30Reboot` | `src/services/discord/recovery_engine/restart_notice.rs:20–51` reserves the episode and schedules the existing one-shot notice transport. `src/services/tui_o/store/restart_notice.rs:87–116` shares the immutable reservation with `record`, including across boots. |
+| `OPost` | `src/services/tui_o/writer/deliver.rs:488` publishes and commits O pieces under the writer ledger protocol. The W30 direct send invokes no body commit or anchor binding. |
+| `W30Clear`, Herdr row end | `src/services/discord/recovery_engine/herdr_row_end.rs:341` enters W30. The committed execution observation admits the guarded row clear at `:283–306` and the queue wake at `:311`. |
+| `W30Clear`, changed routing | `src/services/discord/recovery_engine/routing_orphan.rs:164–175` passes the outcome to the shared restart disposition. |
+| `W30Clear`, ownerless dead pane | `src/services/discord/recovery_engine/restore_inflight/kickoff_identity.rs:94–111` admits confirmed death and passes the outcome to the same disposition at `:129`. |
+| `W30Clear`, missing pane on restore | `src/services/discord/recovery_engine/restore_inflight.rs:1598,1615` keeps the termination audit and passes the outcome to the same disposition. |
+| `W30NextInput` | `src/services/discord/recovery_paths/shared.rs:165` admits the normal finish and clear. `src/services/discord/recovery_paths/restart.rs:112–129` wakes the queue after successful clear. `src/services/discord/queue_io/input_owner/closed.rs:42` schedules the reevaluation. |
+
+The three shared recovery transport calls in `completion_delivery.rs` still cover non-target W30, W31 and W32. The new direct W30 notice uses a separate non-body census row. The nested recovery module stays in the existing `discord::recovery_engine` partition.
 
 ## Provider selection at boot (#8654)
 

@@ -159,6 +159,7 @@ where
             channel_id.get(),
             placeholder.get()
         ),
+        RecoveryRelayOutcome::NoticeOnly => {}
     }
     outcome
 }

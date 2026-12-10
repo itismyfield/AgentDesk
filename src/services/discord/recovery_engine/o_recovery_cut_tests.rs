@@ -8,8 +8,10 @@ use super::completion_delivery::{
 use super::o_cut_recorder::{start, start_watching};
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::discord::outbound::completed_turn_ledger::settled_user_msg_ids;
 use crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root;
 use crate::services::tui_o::cutover::test_override::force_channels;
+use crate::test_support::wait::{WAIT_CAP, poll_within};
 
 const BODY: &str = "ADK-A14B-recovered-body";
 
@@ -34,12 +36,37 @@ fn recovery_state(
     );
     state.full_response = BODY.to_string();
     state.runtime_kind = kind.into();
+    state.turn_nonce = Some(format!("restart-{channel}"));
+    state.born_generation = 41;
     state
 }
 
-fn no_delivery_record(channel: u64) -> bool {
-    super::super::outbound::delivery_record::delivery_record_path(&ProviderKind::Claude, channel)
+fn no_delivery_record(provider: &ProviderKind, channel: u64) -> bool {
+    super::super::outbound::delivery_record::delivery_record_path(provider, channel)
         .is_none_or(|path| !path.exists())
+}
+
+async fn assert_notice_without_body_evidence(
+    recorder: &super::o_cut_recorder::DiscordRecorder,
+    provider: &ProviderKind,
+    state: &inflight::InflightTurnState,
+    expected: Vec<String>,
+) {
+    let contents = poll_within(
+        async || {
+            let contents = recorder.contents();
+            (contents.len() >= expected.len())
+                .then_some(contents)
+                .ok_or_else(|| "notice has not reached Discord".to_string())
+        },
+        WAIT_CAP,
+        "restart notice",
+    )
+    .await
+    .unwrap();
+    assert_eq!(contents, expected);
+    assert!(no_delivery_record(provider, state.channel_id));
+    assert!(!settled_user_msg_ids(provider, state.channel_id).contains(&state.user_msg_id));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -237,57 +264,56 @@ async fn o_delegated_recovery_body_posts_only_the_marker_without_evidence() {
             (9_425_002, RuntimeHandoffKind::ClaudeTui),
             (9_425_004, RuntimeHandoffKind::ClaudeTui),
         ]);
-        for (channel, placeholder) in [(9_425_001u64, 0u64), (9_425_002, 9_425_902)] {
-            let recorder = start(channel).await;
-            let state = recovery_state(channel, placeholder, RuntimeHandoffKind::ClaudeTui);
-            let text = interrupted_recovery_message(&state, &state.full_response);
-            let marker = interrupted_recovery_message(&state, "");
-            let outcome = relay_recovery_body_notice(
-                &recorder.http,
-                &shared,
-                &ProviderKind::Claude,
-                &state,
-                &text,
-            )
-            .await;
-            assert_eq!(
-                outcome,
-                RecoveryRelayOutcome::Delivered,
-                "placeholder={placeholder}"
-            );
-            let contents = recorder.contents();
-            assert_eq!(
-                contents,
-                vec![marker],
-                "placeholder={placeholder}: only the marker is shown"
-            );
-            assert!(
-                no_delivery_record(channel),
-                "placeholder={placeholder}: no Legacy evidence"
-            );
-        }
-
-        for (channel, kind) in [
-            (9_425_003, RuntimeHandoffKind::LegacyTmuxWrapper),
-            (9_425_005, RuntimeHandoffKind::ClaudeTui),
+        for (channel, placeholder, kind, provider) in [
+            (
+                9_425_001,
+                0,
+                RuntimeHandoffKind::ClaudeTui,
+                ProviderKind::Claude,
+            ),
+            (
+                9_425_002,
+                9_425_902,
+                RuntimeHandoffKind::ClaudeTui,
+                ProviderKind::Claude,
+            ),
+            (
+                9_425_005,
+                0,
+                RuntimeHandoffKind::CodexTui,
+                ProviderKind::Codex,
+            ),
         ] {
             let recorder = start(channel).await;
-            let state = recovery_state(channel, 0, kind);
+            let mut state = recovery_state(channel, placeholder, kind);
+            state.provider = provider.as_str().to_owned();
             let text = interrupted_recovery_message(&state, &state.full_response);
-            relay_recovery_body_notice(
-                &recorder.http,
-                &shared,
-                &ProviderKind::Claude,
-                &state,
-                &text,
-            )
-            .await;
+            let marker = interrupted_recovery_message(&state, "");
+            for _ in 0..2 {
+                relay_recovery_body_notice(&recorder.http, &shared, &provider, &state, &text).await;
+            }
+            assert_notice_without_body_evidence(&recorder, &provider, &state, vec![marker]).await;
+        }
+
+        {
+            let channel = 9_425_003;
+            let recorder = start(channel).await;
+            let state = recovery_state(channel, 0, RuntimeHandoffKind::LegacyTmuxWrapper);
+            let text = interrupted_recovery_message(&state, &state.full_response);
             assert!(
-                recorder
-                    .contents()
-                    .iter()
-                    .any(|content| content.contains(BODY)),
-                "an unlisted {kind:?} channel keeps relaying the recovered body"
+                relay_recovery_body_notice(
+                    &recorder.http,
+                    &shared,
+                    &ProviderKind::Claude,
+                    &state,
+                    &text
+                )
+                .await
+                .delivered()
+            );
+            assert_eq!(recorder.contents(), vec![text]);
+            assert!(
+                settled_user_msg_ids(&ProviderKind::Claude, channel).contains(&state.user_msg_id)
             );
         }
 
@@ -313,8 +339,7 @@ async fn o_delegated_recovery_body_posts_only_the_marker_without_evidence() {
     .await;
 }
 
-/// A recovery notice with no answer (the restart notice or the no-text notice) leaves a pending
-/// adoption; the notice carrying the recovered body ends it first and shows that body once.
+/// W30 leaves a pending adoption intact, even when restart recovery found an answer.
 #[tokio::test(flavor = "current_thread")]
 async fn only_a_recovered_body_ends_a_pending_adoption() {
     use crate::services::tui_o::channel_policy::{Adoption, BodyCheck};
@@ -326,52 +351,47 @@ async fn only_a_recovered_body_ends_a_pending_adoption() {
             RuntimeHandoffKind::ClaudeTui,
         )]);
         let check = BodyCheck::watch(CHANNEL, BODY);
-        let mut empty = recovery_state(CHANNEL, 0, RuntimeHandoffKind::ClaudeTui);
-        empty.full_response = " \n".to_string();
-        let notice = interrupted_recovery_message(&empty, &empty.full_response);
+        let state = recovery_state(CHANNEL, 0, RuntimeHandoffKind::ClaudeTui);
         let recorder = start_watching(CHANNEL, check.clone(), false).await;
-        relay_recovery_body_notice(
-            &recorder.http,
-            &shared,
-            &ProviderKind::Claude,
-            &empty,
-            &notice,
-        )
-        .await;
         let channel = ChannelId::new(CHANNEL);
         let no_text = RECOVERED_WITHOUT_TEXT;
         relay_recovery_body_to_placeholder(
             &recorder.http,
             &shared,
-            &empty,
+            &state,
             channel,
             None,
             no_text,
             None,
         )
         .await;
-        assert_eq!(recorder.contents(), vec![notice, no_text.to_string()]);
+        assert_eq!(recorder.contents(), vec![no_text.to_string()]);
         check.assert_settled();
         assert_eq!(check.adoption(), Adoption::Pending);
 
-        let state = recovery_state(CHANNEL, 0, RuntimeHandoffKind::ClaudeTui);
         let text = interrupted_recovery_message(&state, &state.full_response);
-        relay_recovery_body_notice(
-            &recorder.http,
-            &shared,
+        for _ in 0..2 {
+            relay_recovery_body_notice(
+                &recorder.http,
+                &shared,
+                &ProviderKind::Claude,
+                &state,
+                &text,
+            )
+            .await;
+        }
+        assert_notice_without_body_evidence(
+            &recorder,
             &ProviderKind::Claude,
             &state,
-            &text,
+            vec![
+                no_text.to_string(),
+                interrupted_recovery_message(&state, ""),
+            ],
         )
         .await;
-        let shown = recorder.contents();
-        assert_eq!(
-            shown.iter().filter(|c| c.contains(BODY)).count(),
-            1,
-            "{shown:?}"
-        );
         check.assert_settled();
-        assert_eq!(check.adoption(), Adoption::Released);
+        assert_eq!(check.adoption(), Adoption::Pending);
     })
     .await;
 }
@@ -401,7 +421,7 @@ async fn o_delegated_captured_recovery_range_is_consumed_without_send() {
             recorder.calls().is_empty(),
             "no Discord request for O's body"
         );
-        assert!(no_delivery_record(channel));
+        assert!(no_delivery_record(&ProviderKind::Claude, channel));
 
         let channel = 9_425_012;
         let recorder = start(channel).await;

@@ -34,7 +34,7 @@ impl From<TurnRead> for Outcome {
 pub(super) enum Settle {
     /// O owns the turn's output and had nothing to lose: no write, and the clear rechecks O.
     Silent,
-    /// Through the recovery notice, which shows only its marker on an O-owned channel.
+    /// Through W30 recovery, with a body-free notice for a confirmed TUI row.
     Notice(String),
     /// Through transport alone: no marker, body claim or delivery context.
     Neutral(String),
@@ -76,6 +76,9 @@ pub(super) fn settle(
         }
         (false, Outcome::Terminal(_)) => {
             Settle::Notice(interrupted_recovery_message(row, &row.full_response))
+        }
+        (false, _) if restart_notice::confirmed_provider(provider, row).is_some() => {
+            Settle::Notice(NEUTRAL_NOTICE.to_owned())
         }
         (false, _) => Settle::Notice(neutral_with_partial(&row.full_response)),
     }

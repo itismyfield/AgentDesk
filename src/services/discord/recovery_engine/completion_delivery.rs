@@ -422,7 +422,7 @@ pub(super) async fn relay_recovery_body_to_placeholder(
     }
 }
 
-/// `relay_recovery_terminal_notice` for notices that carry the recovered body.
+/// Restart recovery notice. Only non-target runtimes can relay its recovered body.
 pub(super) async fn relay_recovery_body_notice(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
@@ -437,6 +437,18 @@ pub(super) async fn relay_recovery_body_notice(
     let owned = channel_id.map_or(Ok(false), |channel_id| {
         o_owns_recovery_body(state, channel_id.get())
     });
+    if let Some(channel) = channel_id
+        && owned.is_ok()
+        && let Some(shadow) = restart_notice::confirmed_provider(provider, state)
+    {
+        #[cfg(unix)]
+        if matches!(owned, Ok(true)) {
+            super::super::outbound::completed_turn_ledger::o_pending::capture(provider, state)
+                .await;
+        }
+        restart_notice::schedule(http, shared, state, channel, shadow, text).await;
+        return RecoveryRelayOutcome::NoticeOnly;
+    }
     let channel_id = match (owned, channel_id) {
         (Ok(true), Some(channel_id)) => channel_id,
         (Err(_), _) => return RecoveryRelayOutcome::TransientFailure,

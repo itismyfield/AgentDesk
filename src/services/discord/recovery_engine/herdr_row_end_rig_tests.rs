@@ -578,7 +578,7 @@ impl Run {
     }
 
     fn interrupted(&self) -> String {
-        interrupted_recovery_message(&self.row, &self.row.full_response)
+        interrupted_recovery_message(&self.row, "")
     }
 
     /// The next input waiting in the queue, and each time the idle kickoff takes it with whether
@@ -662,13 +662,24 @@ impl Run {
 async fn assert_ended(run: &Run, text: &str, taken: &Mutex<Vec<bool>>) {
     let delivered = wait(Duration::from_secs(30), || run.durable().is_none()).await;
     assert!(delivered, "the row ends: {:?}", run.texts());
+    let shown = wait(Duration::from_secs(10), || {
+        run.texts().iter().any(|t| t.contains(text))
+    })
+    .await;
     let texts = run.texts();
+    assert!(shown, "the notice arrives: {texts:?}");
     assert_eq!(
         texts.iter().filter(|t| t.contains(text)).count(),
         1,
         "one notice of {text:?}: {texts:?}"
     );
     assert!(!texts.iter().any(|t| t.contains(STALE)), "{texts:?}");
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains(ANSWER) || t.contains(PARTIAL)),
+        "{texts:?}"
+    );
     assert!(!herdr::held(), "the execution's input hold is released");
     let once = wait(Duration::from_secs(20), || {
         !taken.lock().unwrap().is_empty()
@@ -779,10 +790,7 @@ async fn r1(rig: herdr::P11TerminationRig, phase: String) {
     let (taken, _reset) = run.sentinel().await;
     let started = Instant::now();
     run.boot().await;
-    let body = "Reading the files.\n\nThe restarted turn's own answer.";
-    assert_ended(&run, body, &taken).await;
-    let shown: usize = run.texts().iter().map(|t| t.matches(PARTIAL).count()).sum();
-    assert_eq!(shown, 1, "the saved partial once: {:?}", run.texts());
+    assert_ended(&run, &run.interrupted(), &taken).await;
     assert_eq!(
         run.hosted().await,
         Some((herdr::HostedState::Bound, herdr::EXECUTION.to_string())),
@@ -903,7 +911,7 @@ fn r3_a_turn_busy_at_boot_ends_on_a_later_pass_pg() {
             assert_kept(&run, &run.row, "busy").await;
             append(&run.source, &terminal(&ProviderKind::Claude, &run.row));
             run.relay.set(|pane| pane.screen = Some(READY.into()));
-            assert_ended(&run, ANSWER, &taken).await;
+            assert_ended(&run, &run.interrupted(), &taken).await;
             run.close().await;
         },
     );
@@ -949,7 +957,7 @@ fn r4_an_ended_execution_retires_and_ends_its_row_pg() {
 const R5: u64 = 1_479_671_399_000_115;
 
 /// A Herdr restart left another shell alone in the pane and both recorded processes are gone: E
-/// retires the execution, then the source read after the end shows the turn's own answer once.
+/// retires the execution and ends the old row with one interruption notice.
 #[test]
 fn restarted_root_replaced_e_retires_pg() {
     let path = concat!(module_path!(), "::restarted_root_replaced_e_retires_pg");
@@ -974,14 +982,7 @@ fn restarted_root_replaced_e_retires_pg() {
             run.relay.set(|pane| pane.screen = Some(READY.into()));
             let (taken, _reset) = run.sentinel().await;
             run.boot().await;
-            assert_ended(&run, ANSWER, &taken).await;
-            let texts = run.texts();
-            let shown: usize = texts.iter().map(|t| t.matches(ANSWER).count()).sum();
-            assert_eq!(shown, 1, "the answer once: {texts:?}");
-            assert!(
-                !texts.iter().any(|t| t.contains(&run.interrupted())),
-                "{texts:?}"
-            );
+            assert_ended(&run, &run.interrupted(), &taken).await;
             let retired = (herdr::HostedState::Retired, herdr::EXECUTION.to_string());
             assert_eq!(run.hosted().await, Some(retired));
             run.close().await;

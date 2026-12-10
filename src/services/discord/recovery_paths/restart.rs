@@ -118,10 +118,12 @@ pub(in crate::services::discord) async fn dispose_recovery_relay_outcome(
                     provider = %provider.as_str(),
                     channel_id = state.channel_id,
                     branch,
-                    "recovery: clear_inflight_state returned false (row still on disk) after a \
-                     delivered relay — next boot may re-enter this branch (an anchor-repost \
-                     re-run is blocked by the durable 'anchor_reposted' marker)"
+                    ?outcome,
+                    "recovery left the inflight row on disk after terminal settlement"
                 );
+            } else if outcome == RecoveryRelayOutcome::NoticeOnly {
+                let wake = super::super::queue_io::input_owner::closed::closed;
+                wake(shared, provider, channel_id, finish_stop_source);
             }
         }
         disposition => {
