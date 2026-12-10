@@ -340,13 +340,26 @@ async fn notice(
         Settle::Neutral(text) => text,
         Settle::Silent | Settle::Restart(_) => return RecoveryRelayOutcome::Delivered,
     };
-    let channel = ChannelId::new(row.channel_id);
-    let card = inflight::opt_message_id(row.current_msg_id);
-    match relay_recovered_terminal_text_to_placeholder(http, shared, channel, card, &text, None)
+    relay_neutral_notice(http, shared, row, &text).await
+}
+
+/// A neutral notice through transport alone, recording no body or anchor: on the turn's own card,
+/// else as a new message once that card is gone.
+pub(super) async fn relay_neutral_notice(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    row: &super::inflight::InflightTurnState,
+    text: &str,
+) -> RecoveryRelayOutcome {
+    let Some(channel) = super::inflight::opt_channel_id(row.channel_id) else {
+        return RecoveryRelayOutcome::TransientFailure;
+    };
+    let card = super::inflight::opt_message_id(row.current_msg_id);
+    match relay_recovered_terminal_text_to_placeholder(http, shared, channel, card, text, None)
         .await
     {
         RecoveryRelayOutcome::PermanentFailure if card.is_some() => {
-            relay_recovered_terminal_text_to_placeholder(http, shared, channel, None, &text, None)
+            relay_recovered_terminal_text_to_placeholder(http, shared, channel, None, text, None)
                 .await
         }
         outcome => outcome,

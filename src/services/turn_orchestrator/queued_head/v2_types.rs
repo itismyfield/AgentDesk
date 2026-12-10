@@ -55,6 +55,9 @@ pub struct SnapshotV2 {
     pub namespace: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub admission_receipts: Vec<String>,
+    /// The owned member of an anonymous or partitioned admission without an exact bind.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) unbound_admission_members: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub(crate) admission_sequence: u64,
     /// Which admission ticket each queued, attempted or settled input came in under.
@@ -82,6 +85,8 @@ pub(crate) const ROUTINE_DELIVERY_DEADLINE_FIELD: &str = "routine_delivery_deadl
 pub(crate) struct RoutineWithdrawal {
     pub(crate) context_digest: String,
     pub(crate) unconfirmed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rejection: Option<String>,
 }
 
 /// A removed input's terminal receipt not yet in the database; acked once it is.

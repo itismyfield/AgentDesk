@@ -73,7 +73,7 @@ pub async fn run_rollover_loop(
     tick: &mut runtime::TickRuntime<'_>,
     state_dirty: &mut bool,
     body_claim: super::super::terminal_controller_cutover::BodyClaim<'static>,
-) -> ControlFlow<(), bool> {
+) -> ControlFlow<(), ()> {
     let runtime::TickContext {
         adk_session_key,
         channel_id,
@@ -89,14 +89,10 @@ pub async fn run_rollover_loop(
         ..
     } = *ctx;
     if tick.inflight_state.routine_presentation.holds_body() {
-        return ControlFlow::Continue(false);
+        return ControlFlow::Continue(());
     }
     let provider = ProviderRef(provider);
     let turn_id = TurnIdRef(turn_id);
-    // #3805 P2 (PR-D): track whether an answer rollover created a fresh
-    // tail message this interval, so the two-message status panel is
-    // re-anchored BELOW it exactly once (not on quiet intervals).
-    let mut rolled_over_this_interval = false;
     loop {
         if !runtime::authorize_tick_mutation!(
             ctx,
@@ -220,7 +216,6 @@ pub async fn run_rollover_loop(
                         *tick.current_msg_id = next_msg_id;
                         *tick.pending_current_message_candidate = Some(next_msg_id);
                         *tick.bridge_created_response_placeholder_msg_id = Some(next_msg_id);
-                        rolled_over_this_interval = true;
                         *tick.last_edit_text = visible_anchor.to_string();
                         *tick.last_status_edit = tokio::time::Instant::now() - status_interval;
                         tick.inflight_state.current_msg_id =
@@ -334,15 +329,14 @@ pub async fn run_rollover_loop(
         }
     }
 
-    ControlFlow::Continue(rolled_over_this_interval)
+    ControlFlow::Continue(())
 }
 
-// Refresh the panel and current response after rollover using the same mutation fences.
+// Refresh the current response after rollover using the same mutation fences.
 pub async fn refresh_streaming_response(
     ctx: &runtime::TickContext<'_>,
     tick: &mut runtime::TickRuntime<'_>,
     state_dirty: &mut bool,
-    rolled_over_this_interval: bool,
     indicator: &str,
     body_claim: super::super::terminal_controller_cutover::BodyClaim<'static>,
 ) -> ControlFlow<(), ()> {
@@ -361,45 +355,6 @@ pub async fn refresh_streaming_response(
         return ControlFlow::Continue(());
     }
     let provider = ProviderRef(provider);
-    // #3805 P2 (PR-D): after a mid-turn answer rollover the live status
-    // panel is now stranded ABOVE the new tail answer chunk. Under the
-    // two-message flag, re-anchor it BELOW the new answer (send new,
-    // retire old, bump the generation epoch) so it stays pinned to the
-    // latest chunk. Gate is OFF-inert → the rollover path is
-    // byte-identical when the flag is off.
-    if rolled_over_this_interval
-        && two_message_panel::two_message_should_reanchor_panel_on_rollover(
-            shared_owned.ui.two_message_panel_enabled,
-            tick.status_panel_msg_id.is_some(),
-        )
-        && runtime::authorize_tick_mutation!(
-            ctx,
-            tick,
-            state_dirty,
-            "turn_bridge::stream_tick::panel_reanchor"
-        )
-        && tick.status_panel_msg_id.is_some()
-    {
-        let panel_text = shared_owned.ui.placeholder_live_events.render_status_panel(
-            channel_id,
-            &provider,
-            status_panel_started_at,
-        );
-        let _ = two_message_panel::reanchor_bridge_two_message_status_panel_below_answer(
-            gateway.as_ref(),
-            shared_owned.as_ref(),
-            channel_id,
-            &provider,
-            &panel_text,
-            *tick.current_msg_id,
-            tick.status_panel_msg_id,
-            tick.inflight_state,
-            tick.status_panel_generation,
-            tick.last_status_panel_text,
-        )
-        .await;
-    }
-
     let streaming_edit_authorized = runtime::authorize_tick_mutation!(
         ctx,
         tick,

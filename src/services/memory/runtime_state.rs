@@ -1,11 +1,11 @@
 use std::sync::{LazyLock, RwLock};
 use std::time::{Duration, SystemTime};
 
+use super::memento::endpoint::normalize_memento_endpoint;
 use crate::domain::memory::MemoryBackendKind;
-use crate::runtime_layout;
+use crate::runtime_layout::{self, McpMemoryBackendConfig};
 
 const MEMENTO_HEALTH_PATH: &str = "/health";
-const MEMENTO_MCP_PATH: &str = "/mcp";
 const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const FAILURE_THRESHOLD: u8 = 3;
 const BACKOFF_DURATION: Duration = Duration::from_secs(5 * 60);
@@ -116,9 +116,12 @@ fn memento_runtime_config() -> Option<MementoRuntimeConfig> {
     if crate::config::test_instance::requested() {
         return None;
     }
-    let config = runtime_memory_backend_config()?;
-    let endpoint = normalize_memento_endpoint(&config.mcp.endpoint);
-    let access_key_env = config.mcp.access_key_env.trim().to_string();
+    memento_runtime_config_from(&runtime_memory_backend_config()?.mcp)
+}
+
+fn memento_runtime_config_from(mcp: &McpMemoryBackendConfig) -> Option<MementoRuntimeConfig> {
+    let endpoint = normalize_memento_endpoint(&mcp.endpoint);
+    let access_key_env = mcp.access_key_env.trim().to_string();
     if endpoint.is_empty() || access_key_env.is_empty() {
         return None;
     }
@@ -128,14 +131,6 @@ fn memento_runtime_config() -> Option<MementoRuntimeConfig> {
         access_key,
         workspace: env_var_value("MEMENTO_WORKSPACE"),
     })
-}
-
-fn normalize_memento_endpoint(endpoint: &str) -> String {
-    let trimmed = endpoint.trim().trim_end_matches('/');
-    trimmed
-        .strip_suffix(MEMENTO_MCP_PATH)
-        .unwrap_or(trimmed)
-        .to_string()
 }
 
 fn sync_configured_backends(state: &mut MemoryBackendRuntimeState) {
@@ -194,10 +189,13 @@ fn apply_probe_outcome(
 }
 
 async fn probe_memento() -> ProbeOutcome {
-    let Some(config) = memento_runtime_config() else {
-        return ProbeOutcome::Unconfigured;
-    };
+    match memento_runtime_config() {
+        Some(config) => probe_memento_config(config).await,
+        None => ProbeOutcome::Unconfigured,
+    }
+}
 
+async fn probe_memento_config(config: MementoRuntimeConfig) -> ProbeOutcome {
     let client = match reqwest::Client::builder()
         .timeout(HEALTH_PROBE_TIMEOUT)
         .build()
@@ -320,6 +318,37 @@ pub async fn refresh_backend_health(reason: &str) -> MemoryBackendRuntimeSnapsho
 #[cfg(all(test, unix))]
 mod instance_tests {
     use super::*;
+
+    #[test]
+    fn memento_health_probe_keeps_subpath_and_strips_mcp_suffix() {
+        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let key = "I8705_SYNTHETIC_MEMENTO_KEY";
+        let _key = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            key,
+            std::ffi::OsStr::new("fixture-only"),
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let app =
+                axum::Router::new().route("/base/health", axum::routing::get(|| async { "ok" }));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let mcp = McpMemoryBackendConfig {
+                endpoint: format!(" http://{addr}/base/mcp/ "),
+                access_key_env: key.into(),
+            };
+            let config = memento_runtime_config_from(&mcp).unwrap();
+            assert!(matches!(
+                probe_memento_config(config).await,
+                ProbeOutcome::Success
+            ));
+            server.abort();
+        });
+    }
 
     #[test]
     fn test_instance_memento_startup_probe_never_connects_after_configuration_drift() {

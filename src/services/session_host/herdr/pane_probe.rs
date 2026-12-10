@@ -10,6 +10,7 @@ use super::contract::{ForegroundProcesses, ServerWitness, Witnessed};
 use super::observe::RestoreUnverified;
 use super::provenance::{self, ProcessStart, StartIdentity};
 use crate::db::dispatched_sessions::hosted_execution::{ExpectedExecution, ProcessStamp};
+use crate::services::herdr_launch::HERDR_PROVIDER_ENV;
 use crate::services::tui_prompt_dedupe::binding_context::context_names_execution;
 
 /// How long a new pane is watched for its provider process, and how often.
@@ -41,7 +42,7 @@ pub enum EvidenceGap {
     NonceMissing,
     /// The environment names another execution's binding context, or one that does not check.
     OtherNonce(String),
-    /// The provider sees a Herdr pane variable, so it may report to Herdr.
+    /// The provider sees a Herdr variable outside the pane identity keys.
     HerdrEnvPresent(String),
     /// The root shell or provider changed between the readings.
     Replaced,
@@ -295,7 +296,7 @@ pub(crate) fn occupant(
     else {
         return unreadable(&EvidenceGap::EnvUnreadable);
     };
-    if let Some(entry) = environ.iter().find(|entry| entry.starts_with("HERDR_")) {
+    if let Some(entry) = forbidden_herdr_env(&environ) {
         return unreadable(&EvidenceGap::HerdrEnvPresent(entry.clone()));
     }
     let contexts: Vec<&str> = environ
@@ -440,8 +441,17 @@ fn still_running(
     Ok((start(root)?, start(provider)?))
 }
 
-/// The provider's exec-time environment names this execution's own binding context and
-/// no Herdr pane variable.
+fn forbidden_herdr_env(environ: &[String]) -> Option<&String> {
+    let (identity_keys, _) = HERDR_PROVIDER_ENV;
+    environ.iter().find(|entry| {
+        entry.starts_with("HERDR_")
+            && !entry
+                .split_once('=')
+                .is_some_and(|(key, _)| identity_keys.contains(&key))
+    })
+}
+
+/// The provider's exec-time environment names its binding context and may carry pane identity.
 fn check_environment(
     os: &dyn ProcessOs,
     request: &ProbeRequest,
@@ -463,7 +473,7 @@ fn check_environment(
     };
     context_names_execution(request.provider, request.nonce, path)
         .map_err(EvidenceGap::OtherNonce)?;
-    if let Some(entry) = environ.iter().find(|entry| entry.starts_with("HERDR_")) {
+    if let Some(entry) = forbidden_herdr_env(&environ) {
         let key = entry.split('=').next().unwrap_or(entry);
         return Err(EvidenceGap::HerdrEnvPresent(key.to_string()));
     }

@@ -5,7 +5,6 @@ source_events:
   - onReviewEnter
   - onDispatchCompleted
   - onReviewVerdict
-  - onTick5min
 db:
   read:
     tables:
@@ -17,7 +16,6 @@ db:
   write:
     tables:
       - kanban_cards
-      - pr_tracking
   raw_sql:
     mode: legacy
     capabilities:
@@ -25,11 +23,10 @@ db:
     markers_required: false
     rationale: broad legacy review lifecycle DB access pinned by no-silent-growth baseline
     no_silent_growth:
-      callsites: 29
-      fingerprint: sha256:b2a109dd9c9dfeb4057452912ca531f7c5455140da446ea16104ceb2b9db48e0
+      callsites: 22
+      fingerprint: sha256:876333d21353151807a8c5ed6dbe19f4f964cecb4315ad33f35f8526bf5bcd94
 exec:
   allow:
-    - gh
     - git
 http:
   loopback_only: true

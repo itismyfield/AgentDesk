@@ -56,6 +56,8 @@ pub struct LedgerEntry {
     #[cfg(unix)]
     pub native_inputs: HashMap<String, super::terminal_handler::NativePrepared>,
     #[cfg(unix)]
+    pub(super) native_control: Option<tokio::task::JoinHandle<Option<bool>>>,
+    #[cfg(unix)]
     pub(super) native_boot_inputs: HashMap<String, super::native_prepare::RestoredInput>,
     pub(super) recovery_lease: Option<crate::services::agent_recovery::RecoveryLease>,
     pub phase: Phase,
@@ -99,6 +101,8 @@ impl LedgerEntry {
         Self {
             #[cfg(unix)]
             native_inputs: HashMap::new(),
+            #[cfg(unix)]
+            native_control: None,
             #[cfg(unix)]
             native_boot_inputs: HashMap::new(),
             recovery_lease,
@@ -392,6 +396,13 @@ pub(super) async fn handle_native(
     ledger: &mut HashMap<LedgerKey, LedgerEntry>,
 ) {
     let key = work.primary_key();
+    if key
+        .and_then(|key| ledger.get(&key.exact_key()))
+        .is_some_and(|entry| entry.native_control.is_some())
+    {
+        let _ = ack.send(Ok(false));
+        return;
+    }
     let result = contain_panic(work.drive(&history, &shared))
         .await
         .and_then(|result| result);
@@ -410,15 +421,7 @@ pub(super) async fn handle_native(
     let _ = ack.send(result);
 }
 
-pub(super) fn panic_payload_summary(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(message) = payload.downcast_ref::<&str>() {
-        return (*message).to_string();
-    }
-    if let Some(message) = payload.downcast_ref::<String>() {
-        return message.clone();
-    }
-    "non-string panic payload".to_string()
-}
+pub(super) use crate::utils::observed_task::panic_payload_summary;
 
 pub async fn contain_panic<T>(future: impl std::future::Future<Output = T>) -> Result<T, String> {
     std::panic::AssertUnwindSafe(future).catch_unwind().await.map_err(|payload| {

@@ -318,3 +318,33 @@ async fn operator_acknowledge_of_failed_dispatch_outbox_rows_passes_the_status_c
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn core_status_checks_are_validated_after_full_migration_pg() {
+    let (db, pool) = migrated_pool().await;
+    let names: Vec<String> = status_tables()
+        .iter()
+        .map(|table| format!("{}_status_check", table.name))
+        .collect();
+    let rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT conname::TEXT, convalidated FROM pg_constraint
+         WHERE connamespace = 'public'::regnamespace AND conname = ANY($1)
+         ORDER BY conname",
+    )
+    .bind(&names)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), names.len(), "every 0184 CHECK is installed");
+    let unvalidated: Vec<&str> = rows
+        .iter()
+        .filter(|(_, validated)| !validated)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert!(
+        unvalidated.is_empty(),
+        "NOT VALID 0184 CHECKs remain: {unvalidated:?}"
+    );
+    pool.close().await;
+    db.drop().await;
+}

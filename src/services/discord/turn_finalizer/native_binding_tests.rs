@@ -852,6 +852,7 @@ async fn finish_with_o(f: &Fixture, shared: &Arc<SharedData>) {
     let era = store
         .begin_fixture_era(&[f.ticket.channel_id], chrono::Utc::now(), |channel| {
             Ok(Initialized {
+                initial_binding_seq: None,
                 channel,
                 sources: Vec::new(),
                 initial_anchor: 100,

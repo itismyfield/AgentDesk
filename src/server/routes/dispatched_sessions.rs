@@ -5,6 +5,7 @@ use axum::{
 };
 
 use super::AppState;
+use super::respond::{POOL_UNAVAILABLE, error, ok};
 use crate::error::{AppError, AppResult, ErrorCode};
 
 pub(crate) use crate::services::dispatched_sessions::force_kill_session_impl_with_reason;
@@ -203,12 +204,8 @@ pub async fn reconcile_stale_turn(
         crate::services::stale_turn_reconciler::SessionReconcileOutcome::Reconciled(
             qualification,
         ) => {
-            // #5176: the Postgres row was never what blocked the channel — the
-            // in-memory mailbox foreground anchor was. Reporting `reconciled`
-            // while the mailbox still owns the slot would be the same false
-            // success this endpoint was supposed to cure, so release it here
-            // too. The release runs through the guarded authority and cannot
-            // take a live turn's anchor.
+            // The mailbox foreground anchor, not the row, holds the channel: release it too,
+            // through the guarded authority that cannot take a live turn's anchor.
             let release = match crate::domain::session_identity::tmux_name_from_session_key(&session_key) {
                 Some(tmux_name) => {
                     crate::services::discord::health::release_zombie_foreground_turn_by_tmux_name(
@@ -220,33 +217,26 @@ pub async fn reconcile_stale_turn(
                 }
                 None => crate::services::discord::zombie_foreground_release::ZombieForegroundReleaseOutcome::default(),
             };
-            Ok((
-                StatusCode::OK,
-                Json(serde_json::json!({
-                    "ok": true,
-                    "session_key": session_key,
-                    "reconciled": true,
-                    "status": "idle",
-                    "mailbox_foreground_released": release.released,
-                    "mailbox_release_verdict": release.verdict_str(),
-                    // #5176: which guard fired. `idle_without_inflight` is the
-                    // widened one — no active dispatch, no inflight turn record,
-                    // terminal tmux evidence — added because the heartbeat-only
-                    // guard classified a channel with no turn at all as "live".
-                    "qualification": qualification.as_str(),
-                })),
-            ))
+            Ok(ok(serde_json::json!({
+                "ok": true,
+                "session_key": session_key,
+                "reconciled": true,
+                "status": "idle",
+                "mailbox_foreground_released": release.released,
+                "mailbox_release_verdict": release.verdict_str(),
+                // Which guard fired; `idle_without_inflight` covers a channel with no turn at all.
+                "qualification": qualification.as_str(),
+            })))
         }
-        crate::services::stale_turn_reconciler::SessionReconcileOutcome::Unchanged => Ok((
-            StatusCode::OK,
-            Json(serde_json::json!({
+        crate::services::stale_turn_reconciler::SessionReconcileOutcome::Unchanged => {
+            Ok(ok(serde_json::json!({
                 "ok": true,
                 "session_key": session_key,
                 "reconciled": false,
                 "reason": "session is live, or has an inflight turn record, \
                            or its tmux evidence was not terminal",
-            })),
-        )),
+            })))
+        }
         crate::services::stale_turn_reconciler::SessionReconcileOutcome::PreconditionChanged(
             diagnostic,
         ) => {
@@ -267,10 +257,7 @@ pub async fn resume_previous_session(
     Json(body): Json<crate::services::session_resume::ResumePreviousOptions>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let Some(pool) = state.pg_pool_ref() else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": "postgres pool unavailable"})),
-        );
+        return error(StatusCode::INTERNAL_SERVER_ERROR, POOL_UNAVAILABLE);
     };
     let forward_context = crate::services::session_forwarding::ForwardCallerContext::from(&state);
     let ports = crate::services::discord::health::resume_ports(state.health_registry.as_deref());

@@ -4,9 +4,7 @@ use axum::extract::rejection::PathRejection;
 use serde::Deserialize;
 
 use super::{AppState, Command, CommandEnvelope, Json, JsonRejection, Path, Query, QueryRejection};
-use super::{
-    Response, State, Utc, Value, body, commands, id, json, pool, protocol, store, store_error,
-};
+use super::{Response, State, Utc, Value, body, commands, id, json, protocol, store, store_error};
 use crate::{
     domain::campaign::{
         model::CampaignState,
@@ -92,7 +90,7 @@ pub(in crate::server::routes) async fn template(
 
 async fn campaign(state: &AppState, campaign_id: &str) -> AppResult<CampaignState> {
     id(campaign_id)?;
-    store::get(pool(state)?, campaign_id)
+    store::get(state.require_pg_pool()?, campaign_id)
         .await
         .map_err(store_error)?
         .ok_or_else(|| AppError::not_found("server campaign not found"))
@@ -215,8 +213,9 @@ async fn persist(
             pipeline,
         },
     };
+    let pool = state.require_pg_pool()?;
     protocol::saved(
-        commands::execute(pool(state)?, campaign_id, &envelope, protocol::edited)
+        commands::execute(pool, campaign_id, &envelope, protocol::edited)
             .await
             .map_err(store_error)?,
     )

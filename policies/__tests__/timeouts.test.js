@@ -160,38 +160,6 @@ test("timeouts requested sweep skips consultation side-path dispatches (#256)", 
   );
 });
 
-test("timeouts requested sweep skips scope-assessment side-path even when overdue (#3605)", () => {
-  const { policy, state } = loadPolicy("policies/timeouts.js", {
-    config: { requested_timeout_min: 30 },
-    dbQuery: createSqlRouter([
-      {
-        match: "FROM kanban_cards kc LEFT JOIN task_dispatches td ON td.id = kc.latest_dispatch_id",
-        result: [
-          {
-            id: "card-scope-1",
-            assigned_agent_id: "agent-1",
-            latest_dispatch_id: "dispatch-scope-1",
-            retry_count: 0,
-            dispatch_type: "scope-assessment"
-          }
-        ]
-      }
-    ])
-  });
-
-  policy._section_A();
-
-  // #3605 (T2) inert side-path: the requested-timeout sweep must NOT mark the
-  // scope-assessment dispatch failed nor retry/escalate the card, exactly like
-  // consultation. A scope-assessment that lingers in `requested` is harmless.
-  assert.deepEqual(state.dispatchMarkFailedCalls, []);
-  assert.deepEqual(state.manualInterventions, []);
-  assert.equal(
-    state.executions.filter((e) => /UPDATE kanban_cards SET requested_at/.test(e.sql)).length,
-    0
-  );
-});
-
 test("timeouts dispatch maintenance retries failed dispatches with an incremented retry count", () => {
   const { policy, state } = loadPolicy("policies/timeouts.js", {
     dbQuery: createSqlRouter([
@@ -378,149 +346,6 @@ test("timeouts failed-dispatch retry tolerates a dispatch create failure", () =>
   assert.match(state.logs.error[0], /Failed to create retry dispatch for card card-retry-2/);
 });
 
-test("timeouts review auto-accept module creates rework dispatches before transitioning", () => {
-  const { policy, state } = loadPolicy("policies/timeouts.js", {
-    dbQuery: createSqlRouter([
-      {
-        match: "WHERE status = ? AND review_status = 'suggestion_pending'",
-        result: [
-          {
-            id: "card-review-1",
-            assigned_agent_id: "agent-review-1",
-            title: "Review card"
-          }
-        ]
-      },
-      { match: "SELECT review_round, last_verdict FROM card_review_state WHERE card_id = ?", result: [] }
-    ])
-  });
-
-  policy._section_E();
-
-  const staleSuggestionQuery = state.queries.find((query) =>
-    query.sql.includes("review_status = 'suggestion_pending'")
-  );
-  assert.match(staleSuggestionQuery.sql, /assigned_agent_id IS NOT NULL/);
-
-  assert.deepEqual(state.dispatchCreates, [
-    {
-      cardId: "card-review-1",
-      agentId: "agent-review-1",
-      dispatchType: "rework",
-      title: "[Rework] Review card",
-      context: null
-    }
-  ]);
-  assert.deepEqual(state.statusCalls, [
-    { cardId: "card-review-1", status: "in_progress", force: false }
-  ]);
-  assert.deepEqual(state.reviewStatusCalls, [
-    {
-      cardId: "card-review-1",
-      reviewStatus: "rework_pending",
-      options: { suggestion_pending_at: null }
-    }
-  ]);
-});
-
-test("timeouts review auto-accept triggers tuning aggregate once after batch inserts", () => {
-  const staleCards = [
-    { id: "card-review-1", assigned_agent_id: "agent-review-1", title: "Review card 1" },
-    { id: "card-review-2", assigned_agent_id: "agent-review-2", title: "Review card 2" }
-  ];
-
-  const { policy, state } = loadPolicy("policies/timeouts.js", {
-    config: { server_port: 8791 },
-    dbQuery(sql) {
-      if (sql.includes("review_status = 'suggestion_pending'")) return staleCards;
-      if (sql.includes("SELECT review_round, last_verdict FROM card_review_state")) {
-        return [{ review_round: 2, last_verdict: "changes_requested" }];
-      }
-      if (sql.includes("FROM task_dispatches")) return [];
-      return [];
-    },
-    httpPost(url, body, currentState) {
-      const outcomeInserts = currentState.executions.filter((e) =>
-        e.sql.includes("INSERT INTO review_tuning_outcomes")
-      );
-      assert.equal(outcomeInserts.length, 2);
-      return { ok: true };
-    }
-  });
-
-  policy._section_E();
-
-  const outcomeInserts = state.executions.filter((execution) =>
-    execution.sql.includes("INSERT INTO review_tuning_outcomes")
-  );
-  assert.equal(outcomeInserts.length, 2);
-  assert.deepEqual(state.httpPosts, [
-    { url: "http://127.0.0.1:8791/api/reviews/tuning/aggregate", body: {} }
-  ]);
-  assert.equal(state.kv.has("review_tuning:auto_accept_aggregate_retry"), false);
-});
-
-test("timeouts review auto-accept retries pending tuning aggregate on later tick", () => {
-  const retryKey = "review_tuning:auto_accept_aggregate_retry";
-  let staleQueryCount = 0;
-  let postCount = 0;
-
-  const { policy, state } = loadPolicy("policies/timeouts.js", {
-    config: { server_port: 8791 },
-    dbQuery(sql) {
-      if (sql.includes("review_status = 'suggestion_pending'")) {
-        staleQueryCount += 1;
-        return staleQueryCount === 1
-          ? [{ id: "card-review-1", assigned_agent_id: "agent-review-1", title: "Review card 1" }]
-          : [];
-      }
-      if (sql.includes("SELECT review_round, last_verdict FROM card_review_state")) {
-        return [{ review_round: 2, last_verdict: "changes_requested" }];
-      }
-      if (sql.includes("FROM task_dispatches")) return [];
-      return [];
-    },
-    httpPost() {
-      postCount += 1;
-      if (postCount === 1) throw new Error("temporary API failure");
-      return { ok: true };
-    }
-  });
-
-  policy._section_E();
-
-  assert.equal(state.kv.get(retryKey), "pending");
-  assert.equal(state.httpPosts.length, 1);
-
-  policy._section_E();
-
-  assert.equal(state.kv.has(retryKey), false);
-  assert.equal(state.httpPosts.length, 2);
-});
-
-test("timeouts review auto-accept keeps aggregate retry when POST returns error payload", () => {
-  const retryKey = "review_tuning:auto_accept_aggregate_retry";
-  const { policy, state } = loadPolicy("policies/timeouts.js", {
-    config: { server_port: 8791 },
-    dbQuery: createSqlRouter([
-      {
-        match: "WHERE status = ? AND review_status = 'suggestion_pending'",
-        result: []
-      }
-    ]),
-    httpPost() {
-      return { error: "temporary API failure" };
-    }
-  });
-  state.kv.set(retryKey, "pending");
-
-  policy._section_E();
-
-  assert.equal(state.kv.get(retryKey), "pending");
-  assert.equal(state.httpPosts.length, 1);
-  assert.match(state.logs.warn.at(-1), /aggregate trigger returned error/);
-});
-
 test("timeouts dispatch maintenance delegates unsent notification recovery", () => {
   const calls = [];
   const { policy, state } = loadPolicy("policies/timeouts.js", {
@@ -551,7 +376,7 @@ test("timeouts orphan dispatch delegates from the real scheduler to its Rust own
   assert.deepEqual(state.runtimeSignals, []);
 });
 
-test("long turns do not register monitoring or page the deadlock manager", () => {
+test("long turns do not register monitoring", () => {
   const { policy, state } = loadPolicy("policies/timeouts.js", {
     inflights: [{
       provider: "codex",
@@ -564,7 +389,6 @@ test("long turns do not register monitoring or page the deadlock manager", () =>
   // watchdog extension, alert, or elapsed-time intervention.
   for (const section of ["A", "C", "D", "E", "N"]) policy["_section_" + section] = () => {};
   policy.onTick1min({});
-  assert.equal(state.deadlockAlerts.length, 0);
   assert.equal(state.executions.length, 0);
 });
 
@@ -575,367 +399,34 @@ test("workspace branch guard stays out of the 5min tick (startup guard owns it)"
     }
   });
   assert.equal(policy._section_M, undefined);
-  for (const section of ["B", "G", "O"]) policy["_section_" + section] = () => {};
+  for (const section of ["B", "G"]) policy["_section_" + section] = () => {};
   policy.onTick5min({});
   assert.equal(state.execCalls.length, 0);
 });
 
-test("timeouts idle-kill module calls kill-tmux API for expired idle sessions", () => {
+test("onTick5min settles a slow G query before session agent backfill", () => {
+  let expired = false;
   const { policy, state } = loadPolicy("policies/timeouts.js", {
-    config: { server_port: 8791, idle_workspace_minutes: "120" },
-    dbQuery: createSqlRouter([
-      {
-        match: "SELECT id, name, name_ko, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx FROM agents",
-        result: [
-          {
-            id: "agent-idle-1",
-            name: "Idle Agent",
-            name_ko: null,
-            discord_channel_id: "channel-1",
-            discord_channel_alt: null,
-            discord_channel_cc: null,
-            discord_channel_cdx: null
-          }
-        ]
-      },
-      {
-        match: "FROM sessions WHERE provider IN ('claude', 'codex') AND (agent_id IS NULL OR TRIM(agent_id) = '')",
-        result: []
-      },
-      {
-        match(sql) {
-          return sql.includes("WHERE status = 'idle'") &&
-            sql.includes("active_dispatch_id IS NULL") &&
-            sql.includes("EXTRACT(EPOCH FROM latest.last_seen_at)");
-        },
-        result: [
-          {
-            session_key: "provider:AgentDesk-codex-project-agentdesk",
-            agent_id: "agent-idle-1",
-            provider: "codex",
-            active_dispatch_id: null,
-            thread_channel_id: null,
-            last_seen_at: timestampMinutesAgo(130)
-          }
-        ]
-      },
-      {
-        match(sql) {
-          return sql.includes("WHERE status = 'idle'") &&
-            sql.includes("active_dispatch_id IS NOT NULL") &&
-            sql.includes("INTERVAL '24 hours'");
-        },
-        result: []
+    withWorkDeadline(reserveMs, work) {
+      assert.equal(reserveMs, 200);
+      return work() || expired;
+    },
+    dbQuery(sql) {
+      assert.doesNotMatch(sql, /FROM agents/);
+      if (sql.includes("FROM task_dispatches WHERE status IN")) {
+        expired = true;
+        throw Object.assign(new Error("PG deadline"), { deadline_exceeded: true });
       }
-    ]),
-    httpPost() {
-      return { ok: true, tmux_killed: true };
-    }
+      return [];
+    },
   });
 
-  policy._section_O();
+  policy.onTick5min({});
 
-  assert.equal(state.httpPosts.length, 1);
-  assert.match(state.httpPosts[0].url, /\/api\/sessions\/provider%3AAgentDesk-codex-project-agentdesk\/kill-tmux$/);
-  assert.equal(state.httpPosts[0].body.retry, undefined);
-  assert.match(state.httpPosts[0].body.reason, /idle 2시간 초과/);
-  assert.equal(state.httpPosts[0].body.minimum_idle_minutes, 120);
-  const cutoffQueries = state.queries.filter((q) => q.sql.includes("EXTRACT(EPOCH FROM latest.last_seen_at)"));
-  assert.ok(cutoffQueries.some((q) => q.sql.startsWith("SELECT DISTINCT")));
-  assert.ok(cutoffQueries.some((q) => q.sql.startsWith("SELECT s.session_key")));
-  assert.ok(cutoffQueries.every((q) => q.params[0] === "120"));
-  const idleSql = state.queries.map((q) => q.sql).join("\n");
-  assert.match(idleSql, /COALESCE\(s\.last_heartbeat, s\.created_at\) AS last_seen_at/);
-  assert.doesNotMatch(idleSql, /turn_lifecycle_events/);
-  assert.doesNotMatch(idleSql, /active_dispatch_id IS NOT NULL/);
-  assert.match(state.logs.info.join("\n"), /idle kill: agent-idle-1/);
+  assert.equal(expired, true);
+  assert.deepEqual(state.logs.warn, []);
+  assert.ok(state.logs.debug.some((line) => line.startsWith("[tick5min][G] ")));
 });
-
-test("timeouts idle-kill module leaves active-dispatch sessions to dispatch cleanup", () => {
-  const { policy, state } = loadPolicy("policies/timeouts.js", {
-    config: { server_port: 8791 },
-    dbQuery: createSqlRouter([
-      { match: "SELECT id, name, name_ko, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx FROM agents", result: [] },
-      { match: "FROM sessions WHERE provider IN ('claude', 'codex') AND (agent_id IS NULL OR TRIM(agent_id) = '')", result: [] },
-      {
-        match(sql) {
-          return sql.includes("WHERE status = 'idle'") &&
-            sql.includes("active_dispatch_id IS NULL") &&
-            sql.includes("EXTRACT(EPOCH FROM latest.last_seen_at)");
-        },
-        result: []
-      }
-    ]),
-    httpPost() {
-      throw new Error("active-dispatch idle rows must not call kill-tmux");
-    }
-  });
-
-  policy._section_O();
-
-  assert.equal(state.httpPosts.length, 0);
-  assert.doesNotMatch(
-    state.queries.map((q) => q.sql).join("\n"),
-    /active_dispatch_id IS NOT NULL/
-  );
-});
-
-test("timeouts idle-kill module does not let zombie (already-gone tmux) rows starve live idle sessions (#2861)", () => {
-  // Main idle batch has maxKills=3. Put 3 zombie rows (tmux already gone →
-  // tmux_killed:false) ahead of a genuinely-alive idle row. A no-op kill must
-  // NOT consume the budget, so the live row at position 4 still gets reaped.
-  const zombieKeys = [
-    "provider:AgentDesk-claude-zombie-1",
-    "provider:AgentDesk-claude-zombie-2",
-    "provider:AgentDesk-claude-zombie-3"
-  ];
-  const liveKey = "provider:AgentDesk-claude-live-4";
-  function row(session_key) {
-    return {
-      session_key,
-      agent_id: null,
-      provider: "claude",
-      active_dispatch_id: null,
-      thread_channel_id: null,
-      last_seen_at: "2000-01-01 00:00:00"
-    };
-  }
-
-  const { policy, state } = loadPolicy("policies/timeouts.js", {
-    config: { server_port: 8791 },
-    dbQuery: createSqlRouter([
-      {
-        match: "SELECT id, name, name_ko, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx FROM agents",
-        result: []
-      },
-      {
-        match: "FROM sessions WHERE provider IN ('claude', 'codex') AND (agent_id IS NULL OR TRIM(agent_id) = '')",
-        result: []
-      },
-      {
-        match(sql) {
-          return sql.includes("WHERE status = 'idle'") &&
-            sql.includes("active_dispatch_id IS NULL") &&
-            sql.includes("EXTRACT(EPOCH FROM latest.last_seen_at)");
-        },
-        result: [...zombieKeys.map(row), row(liveKey)]
-      },
-      {
-        match(sql) {
-          return sql.includes("WHERE status = 'idle'") &&
-            sql.includes("active_dispatch_id IS NOT NULL") &&
-            sql.includes("INTERVAL '24 hours'");
-        },
-        result: []
-      }
-    ]),
-    httpPost(url) {
-      // Zombie rows report tmux_was_alive:false (handler reconciled the stale
-      // row to disconnected); the live row is actually killed.
-      const tmuxGone = url.includes("live-4") === false;
-      return tmuxGone
-        ? { ok: true, tmux_was_alive: false, tmux_killed: false, session_row_disconnected: true }
-        : { ok: true, tmux_was_alive: true, tmux_killed: true };
-    }
-  });
-
-  policy._section_O();
-
-  // All 4 rows get a kill-tmux call (zombies no longer break the budget early).
-  assert.equal(state.httpPosts.length, 4);
-  // The live row was reached and actually killed.
-  assert.ok(state.httpPosts.some((p) => p.url.includes("live-4")));
-  assert.match(state.logs.info.join("\n"), /Killed idle tmux .*live-4/);
-});
-
-test("timeouts idle-kill module does not count live-activity guard skips toward budget", () => {
-  const guardKeys = [
-    "provider:AgentDesk-claude-guard-1",
-    "provider:AgentDesk-claude-guard-2",
-    "provider:AgentDesk-claude-guard-3"
-  ];
-  const liveKey = "provider:AgentDesk-claude-live-after-guard";
-  function row(session_key) {
-    return {
-      session_key,
-      agent_id: null,
-      provider: "claude",
-      active_dispatch_id: null,
-      thread_channel_id: null,
-      last_seen_at: "2000-01-01 00:00:00"
-    };
-  }
-
-  const { policy, state } = loadPolicy("policies/timeouts.js", {
-    config: { server_port: 8791 },
-    dbQuery: createSqlRouter([
-      { match: "SELECT id, name, name_ko, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx FROM agents", result: [] },
-      { match: "FROM sessions WHERE provider IN ('claude', 'codex') AND (agent_id IS NULL OR TRIM(agent_id) = '')", result: [] },
-      { match: (sql) => sql.includes("WHERE status = 'idle'") && sql.includes("active_dispatch_id IS NULL") && sql.includes("EXTRACT(EPOCH FROM latest.last_seen_at)"), result: [...guardKeys.map(row), row(liveKey)] },
-      { match: (sql) => sql.includes("WHERE status = 'idle'") && sql.includes("active_dispatch_id IS NOT NULL") && sql.includes("INTERVAL '24 hours'"), result: [] }
-    ]),
-    httpPost(url) {
-      return url.includes("live-after-guard")
-        ? { ok: true, tmux_was_alive: true, tmux_killed: true }
-        : { ok: true, tmux_was_alive: true, tmux_killed: false, skipped_live_activity_guard: true };
-    }
-  });
-
-  policy._section_O();
-
-  assert.equal(state.httpPosts.length, 4);
-  assert.ok(state.httpPosts.some((p) => p.url.includes("live-after-guard")));
-  assert.match(state.logs.info.join("\n"), /skipped live activity guard/);
-  assert.doesNotMatch(state.logs.error.join("\n"), /tmux was alive but kill failed/);
-});
-
-test("timeouts idle-kill module does not count provider busy, unknown or host-refused skips toward budget", () => {
-  const guardKeys = [
-    "provider:AgentDesk-claude-guard-1",
-    "provider:AgentDesk-claude-guard-2",
-    "provider:AgentDesk-claude-guard-3"
-  ];
-  const liveKey = "provider:AgentDesk-claude-live-after-guard";
-  function row(session_key) {
-    return {
-      session_key,
-      agent_id: null,
-      provider: "claude",
-      active_dispatch_id: null,
-      thread_channel_id: null,
-      last_seen_at: "2000-01-01 00:00:00"
-    };
-  }
-
-  const { policy, state } = loadPolicy("policies/timeouts.js", {
-    config: { server_port: 8791 },
-    dbQuery: createSqlRouter([
-      { match: "SELECT id, name, name_ko, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx FROM agents", result: [] },
-      { match: "FROM sessions WHERE provider IN ('claude', 'codex') AND (agent_id IS NULL OR TRIM(agent_id) = '')", result: [] },
-      { match: (sql) => sql.includes("WHERE status = 'idle'") && sql.includes("active_dispatch_id IS NULL") && sql.includes("EXTRACT(EPOCH FROM latest.last_seen_at)"), result: [...guardKeys.map(row), row(liveKey)] },
-      { match: (sql) => sql.includes("WHERE status = 'idle'") && sql.includes("active_dispatch_id IS NOT NULL") && sql.includes("INTERVAL '24 hours'"), result: [] }
-    ]),
-    httpPost(url) {
-      if (url.includes("guard-2")) return { ok: false, refused: true, reason: "herdr_unsupported" };
-      return url.includes("live-after-guard")
-        ? { ok: true, tmux_was_alive: true, tmux_killed: true }
-        : { ok: true, tmux_was_alive: true, tmux_killed: false, skipped_provider_activity_guard: true };
-    }
-  });
-
-  policy._section_O();
-
-  assert.equal(state.httpPosts.length, 4);
-  assert.ok(state.httpPosts.some((p) => p.url.includes("live-after-guard")));
-  assert.match(state.logs.info.join("\n"), /provider idle state not proven/);
-  assert.match(state.logs.warn.join("\n"), /refused by host guard for provider:AgentDesk-claude-guard-2 \(herdr_unsupported/);
-  assert.doesNotMatch(state.logs.error.join("\n"), /tmux was alive but kill failed|kill-tmux API failed/);
-});
-
-test("timeouts idle-kill module counts genuine kill failures (tmux alive but kill failed) toward budget", () => {
-  // A live session whose `tmux kill-session` fails (tmux_was_alive:true,
-  // tmux_killed:false) is NOT a zombie — it must consume the budget so a stuck
-  // session is not retried unbounded every tick, and must be logged as an error.
-  const failKeys = [
-    "provider:AgentDesk-claude-stuck-1",
-    "provider:AgentDesk-claude-stuck-2",
-    "provider:AgentDesk-claude-stuck-3",
-    "provider:AgentDesk-claude-stuck-4"
-  ];
-  function row(session_key) {
-    return {
-      session_key, agent_id: null, provider: "claude",
-      active_dispatch_id: null, thread_channel_id: null,
-      last_seen_at: "2000-01-01 00:00:00"
-    };
-  }
-  const { policy, state } = loadPolicy("policies/timeouts.js", {
-    config: { server_port: 8791 },
-    dbQuery: createSqlRouter([
-      { match: "SELECT id, name, name_ko, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx FROM agents", result: [] },
-      { match: "FROM sessions WHERE provider IN ('claude', 'codex') AND (agent_id IS NULL OR TRIM(agent_id) = '')", result: [] },
-      { match: (sql) => sql.includes("WHERE status = 'idle'") && sql.includes("active_dispatch_id IS NULL") && sql.includes("EXTRACT(EPOCH FROM latest.last_seen_at)"), result: failKeys.map(row) },
-      { match: (sql) => sql.includes("WHERE status = 'idle'") && sql.includes("active_dispatch_id IS NOT NULL") && sql.includes("INTERVAL '24 hours'"), result: [] }
-    ]),
-    httpPost() {
-      return { ok: true, tmux_was_alive: true, tmux_killed: false };
-    }
-  });
-
-  policy._section_O();
-
-  // maxKills=3 for the main idle batch; failures count, so only 3 attempts.
-  assert.equal(state.httpPosts.length, 3);
-  assert.match(state.logs.error.join("\n"), /tmux was alive but kill failed/);
-});
-
-test("timeouts idle-kill module excludes thread idle rows from the main batch", () => {
-  const { policy, state } = loadPolicy("policies/timeouts.js", {
-    config: { server_port: 8791 },
-    dbQuery: createSqlRouter([
-      {
-        match: "SELECT id, name, name_ko, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx FROM agents",
-        result: [
-          {
-            id: "agent-main",
-            name: "Main Agent",
-            name_ko: null,
-            discord_channel_id: "channel-main",
-            discord_channel_alt: null,
-            discord_channel_cc: null,
-            discord_channel_cdx: null
-          }
-        ]
-      },
-      {
-        match: "FROM sessions WHERE provider IN ('claude', 'codex') AND (agent_id IS NULL OR TRIM(agent_id) = '')",
-        result: []
-      },
-      {
-        // Main-channel 6h batch.
-        match(sql) {
-          return sql.includes("EXTRACT(EPOCH FROM latest.last_seen_at)") &&
-            sql.includes("thread_channel_id IS NULL");
-        },
-        result: [
-          {
-            session_key: "claude/discord_x/host:AgentDesk-claude-adk-cc",
-            agent_id: "agent-main",
-            provider: "claude",
-            active_dispatch_id: null,
-            thread_channel_id: null,
-            last_seen_at: "2000-01-01 00:00:00"
-          }
-        ]
-      },
-      {
-        match(sql) {
-          return sql.includes("active_dispatch_id IS NOT NULL") &&
-            sql.includes("INTERVAL '24 hours'");
-        },
-        result: []
-      },
-    ]),
-    httpPost() {
-      return { ok: true, tmux_killed: true };
-    }
-  });
-
-  policy._section_O();
-
-  const idleSql = state.queries.map((q) => q.sql).join("\n");
-  assert.match(idleSql, /thread_channel_id IS NULL/);
-  assert.match(idleSql, /session_key !~ '-t\[0-9\]\{15,\}\(-dev\)\?\$'/);
-  assert.equal(state.httpPosts.length, 1);
-  const urls = state.httpPosts.map((p) => p.url).join("\n");
-  assert.match(urls, /AgentDesk-claude-adk-cc\/kill-tmux$/m);
-  // Reason text uses the human-readable formatter (hours, not minutes).
-  state.httpPosts.forEach((p) => {
-    assert.match(p.body.reason, /idle \d+(시간|일) 초과/);
-    assert.equal(p.body.minimum_idle_minutes, 360);
-  });
-});
-
 
 // Host, inflight and recovery decisions are exercised against the Rust owner and real PG.
 test("timeouts active monitor only invokes the Rust owner facade", () => {

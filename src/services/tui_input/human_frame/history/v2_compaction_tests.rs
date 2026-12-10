@@ -224,3 +224,312 @@ fn only_settled_or_abandoned_queue_registrations_are_compacted() {
     let [abandoned] = by_state(collision::ABANDONED).try_into().unwrap();
     assert_eq!(abandoned["registration"]["frame"]["header"], "");
 }
+
+/// Gone and expired evidence goes. Live and queue-held transcripts retain evidence
+/// across the retention window, and a fresh registry answers their frames as before.
+#[test]
+fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart() {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::tui_prompt_dedupe::{
+        TuiRuntimeBinding, binding_events, clear_tmux_runtime_binding,
+        register_tmux_runtime_binding,
+    };
+    use std::time::{Duration, SystemTime};
+
+    let root = TestRuntimeRootGuard::new();
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = |name: &str| {
+        let path = dir.path().join(format!("{name}.jsonl"));
+        std::fs::write(&path, "").unwrap();
+        path
+    };
+    let (held, gone, idle, fresh, queued, active, resume) = (
+        transcript("held"),
+        transcript("gone"),
+        transcript("idle"),
+        transcript("fresh"),
+        transcript("queued"),
+        transcript("active"),
+        transcript("resume"),
+    );
+    let history = Registry::at(super::super::path().unwrap());
+    let frames: Vec<String> = [
+        "live", "shared", "gone", "idle", "fresh", "queued", "pathless", "active", "resume",
+    ]
+    .iter()
+    .map(|body| frame(&format!("{body} frame")))
+    .collect();
+    let keys = [
+        key(810, &held, false),
+        key(820, &held, false),
+        key(830, &gone, false),
+        key(840, &idle, false),
+        key(850, &fresh, false),
+        key(860, &queued, false),
+        key(870, &held, true),
+        key(875, &active, false),
+        key(876, &resume, false),
+    ];
+    for (k, f) in keys.iter().zip(&frames) {
+        history.prepare(NS, &input(k, f)).unwrap();
+    }
+    let [
+        live,
+        shared,
+        gone_key,
+        idle_key,
+        fresh_key,
+        queued_key,
+        pathless,
+        active_key,
+        resume_key,
+    ] = &keys;
+    history
+        .project(&projection(
+            Some(&input(live, &frames[0])),
+            &[input(queued_key, &frames[5])],
+            &[
+                shared, gone_key, idle_key, fresh_key, pathless, active_key, resume_key,
+            ],
+        ))
+        .unwrap();
+    let past = SystemTime::now() - 2 * retention::RETENTION;
+    for path in [&held, &idle, &queued, &active, &resume] {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(past).unwrap();
+    }
+    std::fs::remove_file(&gone).unwrap();
+    let kept = [
+        (live, 0),
+        (shared, 1),
+        (fresh_key, 4),
+        (queued_key, 5),
+        (active_key, 7),
+        (resume_key, 8),
+    ];
+    let answer = |history: &Registry| -> Vec<String> {
+        let mut out: Vec<String> = kept
+            .iter()
+            .map(|(k, at)| {
+                let path = history.source(NS, k).unwrap().transcript;
+                format!(
+                    "registered={} known={}",
+                    history.registered(NS, k, &path, &frames[*at]),
+                    super::super::known(&frames[*at])
+                )
+            })
+            .collect();
+        out.push(format!("person={}", super::super::known(&frame("typed"))));
+        out
+    };
+    let before = answer(&history);
+
+    Registry::prune_idle().unwrap();
+    let nonces = |raw: &[u8]| -> Vec<String> {
+        let disk: Value = serde_json::from_slice(raw).unwrap();
+        let mut nonces: Vec<String> = disk["live"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(disk["passive"].as_array().unwrap())
+            .map(|p| p["registration"]["key"]["attempt"]["nonce"].to_string())
+            .collect();
+        nonces.sort();
+        nonces
+    };
+    let raw = std::fs::read(&history.path).unwrap();
+    let expected =
+        |ids: &[u64]| -> Vec<String> { ids.iter().map(|id| format!("\"nonce{id}\"")).collect() };
+    assert_eq!(
+        nonces(&raw),
+        expected(&[810, 820, 840, 850, 860, 870, 875, 876])
+    );
+
+    let sweep_at = SystemTime::now() + retention::RETENTION + Duration::from_secs(1);
+    std::fs::File::options()
+        .write(true)
+        .open(&fresh)
+        .unwrap()
+        .set_modified(sweep_at - Duration::from_secs(1))
+        .unwrap();
+    let pane = format!(
+        "frame-retention-{}",
+        dir.path().file_name().unwrap().to_string_lossy()
+    );
+    register_tmux_runtime_binding(
+        &pane,
+        TuiRuntimeBinding {
+            runtime_kind: RuntimeHandoffKind::ClaudeTui,
+            output_path: active.to_str().unwrap().into(),
+            relay_output_path: None,
+            input_fifo_path: None,
+            session_id: Some("active-native".into()),
+            last_offset: 0,
+            relay_last_offset: None,
+        },
+    );
+    let previous_root = binding_events::test_root();
+    binding_events::set_test_root(Some(root.path()));
+    let pending = binding_events::record_pending(&binding_events::Proposal {
+        channel_id: 876,
+        provider: "claude",
+        tmux_session: &pane,
+        session_id: Some("resume-native"),
+        path: resume.to_str().unwrap(),
+        replaced: None,
+        cause: binding_events::CauseSource::Launch,
+        hook: None,
+    });
+    let sweep = Registry::at(history.path.clone()).transaction(|state| {
+        state.prune_retired(sweep_at);
+        Ok(())
+    });
+    binding_events::set_test_root(previous_root.as_deref());
+    clear_tmux_runtime_binding(&pane);
+    pending.unwrap();
+    sweep.unwrap();
+    let raw = std::fs::read(&history.path).unwrap();
+    assert_eq!(nonces(&raw), expected(&[810, 820, 850, 860, 875, 876]));
+
+    let reopened = Registry::at(history.path.clone());
+    assert_eq!(
+        answer(&reopened),
+        before,
+        "a restart judges the kept rows alike"
+    );
+    for at in [2, 3, 6] {
+        assert!(!super::super::known(&frames[at]), "{} pruned", frames[at]);
+    }
+}
+
+#[test]
+fn non_scoped_registration_survives_pruning_on_an_idle_transcript() {
+    let _root = TestRuntimeRootGuard::new();
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("idle.jsonl");
+    std::fs::write(&transcript, "").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&transcript)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - 2 * retention::RETENTION)
+        .unwrap();
+    // Create V2 through an independent handle so the non-scoped writer runs its first prune.
+    let history = Registry::at(super::super::path().unwrap());
+    let other = dir.path().join("another.jsonl");
+    std::fs::write(&other, "").unwrap();
+    let seed = key(880, &other, false);
+    history.prepare(NS, &input(&seed, &frame("seed"))).unwrap();
+
+    let fresh = frame("new non-scoped input");
+    super::super::register(("codex", "native", "keyless", "7"), &transcript, 0, &fresh).unwrap();
+    assert!(super::super::registered("keyless", &transcript, &fresh));
+    assert!(super::super::known(&fresh));
+}
+
+#[test]
+fn retention_prunes_inactive_evidence_while_its_transcript_still_exists() {
+    let _root = TestRuntimeRootGuard::new();
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("inactive.jsonl");
+    std::fs::write(&transcript, "historical input\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&transcript)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - 2 * retention::RETENTION)
+        .unwrap();
+    let history = Registry::runtime().unwrap();
+    let retired = key(890, &transcript, false);
+    history
+        .prepare(NS, &input(&retired, &frame("historical input")))
+        .unwrap();
+    history
+        .project(&projection(None, &[], &[&retired]))
+        .unwrap();
+
+    let now = std::time::SystemTime::now();
+    history
+        .transaction(|state| {
+            assert!(state.live.is_empty() && state.planned.is_empty());
+            assert_eq!(state.prune_retired(now), 0);
+            assert_eq!(
+                state.prune_retired(now + retention::RETENTION - std::time::Duration::from_secs(1)),
+                0,
+                "keep evidence throughout the retention window"
+            );
+            assert_eq!(
+                state.prune_retired(now + retention::RETENTION),
+                1,
+                "expired inactive evidence should be pruned even when its transcript still exists"
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert!(transcript.is_file());
+}
+
+#[test]
+fn retention_prunes_expired_and_missing_transcripts_after_clearing_a_logged_binding() {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::tui_prompt_dedupe::{
+        TuiRuntimeBinding, binding_events, clear_tmux_runtime_binding, register_tmux_channel,
+        register_tmux_runtime_binding,
+    };
+    use std::time::SystemTime;
+
+    let root = TestRuntimeRootGuard::new();
+    let previous_root = binding_events::test_root();
+    binding_events::set_test_root(Some(root.path()));
+    let history = Registry::runtime().unwrap();
+    let now = SystemTime::now();
+    for (channel, body, gone) in [(891, "expired", false), (892, "missing", true)] {
+        let transcript = root.path().join(format!("{body}.jsonl"));
+        std::fs::write(&transcript, body).unwrap();
+        let attempt = key(channel, &transcript, false);
+        history.prepare(NS, &input(&attempt, &frame(body))).unwrap();
+        history
+            .project(&projection(None, &[], &[&attempt]))
+            .unwrap();
+        let pane = format!(
+            "frame-retention-{}-{channel}",
+            root.path().file_name().unwrap().to_string_lossy()
+        );
+        register_tmux_channel(&pane, channel);
+        register_tmux_runtime_binding(
+            &pane,
+            TuiRuntimeBinding {
+                runtime_kind: RuntimeHandoffKind::ClaudeTui,
+                output_path: transcript.to_str().unwrap().into(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: Some(format!("session-{channel}")),
+                last_offset: 0,
+                relay_last_offset: None,
+            },
+        );
+        assert!(clear_tmux_runtime_binding(&pane));
+        let events = binding_events::records_strict(channel).unwrap().unwrap();
+        assert!(matches!(events.as_slice(), [event]
+            if matches!(&event.new, binding_events::BindingTarget::Source(source)
+                if source.path == transcript)));
+        assert!(super::super::known(&frame(body)));
+        if gone {
+            std::fs::remove_file(&transcript).unwrap();
+        }
+    }
+
+    let reopened = Registry::at(history.path.clone());
+    let removed = reopened.transaction(|state| {
+        let gone = state.prune_retired(now);
+        let expired =
+            state.prune_retired(now + retention::RETENTION + std::time::Duration::from_secs(1));
+        Ok((gone, expired))
+    });
+    binding_events::set_test_root(previous_root.as_deref());
+    assert_eq!(
+        removed.unwrap(),
+        (1, 1),
+        "cleared bindings cannot keep missing or expired evidence"
+    );
+}
