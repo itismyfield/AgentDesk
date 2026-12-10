@@ -508,8 +508,6 @@ async fn receive_hook(
             event.kind,
             HookEventKind::Stop | HookEventKind::SubagentStop
         );
-    // Feed the in-memory hook registry using the same filter as live broadcast
-    // so early Stop events are retained while empty non-Stop noise stays dropped.
     if !should_drop_broadcast {
         if let Some(key) = crate::services::claude_tui::hook_registry::RegistryKey::new(
             &event.provider,

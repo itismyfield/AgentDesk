@@ -1882,7 +1882,6 @@ mod tests {
             Ok(&first_body),
             "durable worker response must retain the cached Stop receipt"
         );
-        // Cached replay must not re-run receiver side effects (broadcast once, not twice).
         assert_eq!(
             rx.try_recv().unwrap().kind,
             crate::services::claude_tui::hook_server::HookEventKind::Stop

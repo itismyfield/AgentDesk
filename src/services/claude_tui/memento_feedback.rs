@@ -68,7 +68,6 @@ fn envelope_search_event_id(response: &Value, depth: u8) -> Option<String> {
             if let Some(id) = meta_search_event_id(map) {
                 return Some(id);
             }
-            // Descend only into the MCP `content` wrapper, never into fragment bodies.
             map.get("content")
                 .and_then(|content| envelope_search_event_id(content, depth + 1))
         }
@@ -121,7 +120,6 @@ fn string_or_integer(value: &Value) -> Option<String> {
 }
 
 pub(crate) fn immediate_feedback_instruction(search_event_id: Option<String>) -> String {
-    // Re-validate the id so only a short ASCII-digit string is ever inlined.
     let optional_fields = match search_event_id
         .as_deref()
         .map(str::trim)

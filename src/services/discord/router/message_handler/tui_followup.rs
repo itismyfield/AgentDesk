@@ -894,7 +894,6 @@ pub(super) async fn apply_tui_busy_enqueue_refusal(
         session_retry_context,
         refusal_reason.map(|reason| reason.as_str()),
     );
-    // Restore the WIP warning when the refused input is dropped so the next turn still receives it.
     put_back_turn_end_wip_warning(
         shared,
         provider,

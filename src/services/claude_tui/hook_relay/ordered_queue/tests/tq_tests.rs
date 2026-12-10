@@ -485,7 +485,6 @@ async fn late_stop_after_refusals(tq: &Tq, producer_delay: Duration) {
     );
     tq.until("Pending B", |tq| tq.pending_b_seq().is_some())
         .await;
-    // Wait for the receiver to accept SessionStart before triggering the Stop fault.
     tq.until("SessionStart accepted", |tq| {
         !tq.accepted("SessionStart").is_empty()
     })
