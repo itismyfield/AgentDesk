@@ -234,15 +234,14 @@ fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
         Some(Unproven::Retained),
         "nothing in flight can supply the evidence"
     );
-    let idle = || Some(view("", false));
     let mut seen = watched(&r.session, None);
     for window in 0..3 {
         r.append(json!({"type":"ai-title"}));
-        assert_eq!(seen.expired(idle), Expiry::Requiet, "window {window}");
+        assert_eq!(seen.expired(), Expiry::Requiet, "window {window}");
     }
     r.append(json!({"type":"ai-title"}));
     assert_eq!(
-        seen.expired(idle),
+        seen.expired(),
         Expiry::Unproven(Unproven::Refused),
         "the windows end"
     );
@@ -279,8 +278,8 @@ fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
     let wrapped = || Some(narrow_pane.clone());
     let mut herdr = watched(&r.session, None).settling_lost_source();
     r.append(json!({"type":"ai-title"}));
-    assert_eq!(herdr.expired(wrapped), Expiry::Requiet);
-    assert_eq!(herdr.expired(wrapped), Expiry::Unproven(Unproven::Refused));
+    assert_eq!(herdr.expired(), Expiry::Requiet);
+    assert_eq!(herdr.expired(), Expiry::Unproven(Unproven::Refused));
     let keys = std::cell::Cell::new(0);
     composer::READY_WAIT_FOR_TESTS.with(|budget| budget.set(Some(Duration::ZERO)));
     let run = composer::when_idle(&r.session, &r.path, wrapped, None, || {
@@ -295,9 +294,9 @@ fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
     assert!(keys.get() <= 1, "the settlement writes at most one key");
     let mut seen = watched(&r.session, None);
     r.append(json!({"type":"ai-title"}));
-    assert_eq!(seen.expired(idle), Expiry::Requiet);
+    assert_eq!(seen.expired(), Expiry::Requiet);
     r.assistant("still Running");
-    assert!(matches!(seen.expired(idle), Expiry::ConfirmedTurn(_)));
+    assert!(matches!(seen.expired(), Expiry::ConfirmedTurn(_)));
     assert_eq!(unproven(), None, "a running turn ends by itself");
     r.terminal();
     let mut relaunch = r.ctx.clone();
@@ -306,7 +305,7 @@ fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
     fs::write(&marker, &relaunch.execution_nonce).unwrap();
     tui_prompt_dedupe::binding_context::PreparedIncarnation::create(relaunch).unwrap();
     assert_eq!(
-        seen.expired(idle),
+        seen.expired(),
         Expiry::Waits(WaitCause::SourceMoved),
         "a relaunched source waits"
     );
