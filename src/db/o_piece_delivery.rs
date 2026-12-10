@@ -1,6 +1,7 @@
 //! Shared re-post rows (`o_piece_delivery`, `o_piece_receipts`), one per admitted piece. A failed
 //! read is an error, never "no row": nothing here falls back to a local budget.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use sqlx::postgres::{PgArguments, PgRow};
@@ -520,6 +521,38 @@ pub async fn record_receipt(
     };
     tx.commit().await?;
     Ok(outcome)
+}
+
+/// Distinct channels with any unreceipted admitted piece or open attempt slot.
+pub async fn active_channels(pool: &PgPool) -> Result<BTreeSet<u64>, LedgerError> {
+    let sql = "SELECT DISTINCT d.channel_id \
+               FROM o_piece_delivery d \
+               WHERE NOT EXISTS ( \
+                   SELECT 1 FROM o_piece_receipts r \
+                   WHERE r.channel_id = d.channel_id \
+                     AND r.provider = d.provider \
+                     AND r.native_key = d.native_key \
+                     AND r.kind = d.kind \
+                     AND r.piece_index = d.piece_index \
+               ) OR EXISTS ( \
+                   SELECT 1 FROM o_piece_attempts a \
+                   WHERE a.channel_id = d.channel_id \
+                     AND a.provider = d.provider \
+                     AND a.native_key = d.native_key \
+                     AND a.kind = d.kind \
+                     AND a.piece_index = d.piece_index \
+                     AND a.result IS NULL \
+               )";
+    let rows = sqlx::query(sql).fetch_all(pool).await?;
+    let mut active = BTreeSet::new();
+    for row in rows {
+        let raw: String = row.try_get("channel_id")?;
+        let channel = raw
+            .parse::<u64>()
+            .map_err(|_| LedgerError::Invalid(format!("channel_id {raw:?} is not a channel")))?;
+        active.insert(channel);
+    }
+    Ok(active)
 }
 
 /// Bumps the row's revision inside `tx`, so evidence read before the change no longer grants.

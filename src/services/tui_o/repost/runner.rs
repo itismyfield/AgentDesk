@@ -1,10 +1,10 @@
 //! A tick advances admitted probes; a turn grants a slot only on fresh absence or approval.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use sqlx::Row;
@@ -377,32 +377,88 @@ pub trait RepostHook<W>: Send {
     /// An event outside the turn's own inputs (new output, clear, cancel, rescope): the next turn
     /// reads PostgreSQL again even if it would otherwise stay quiet.
     fn wake(&mut self) {}
-    /// Whether the last turn settled idle and no wake or ledger frontier move arrived since.
-    fn is_idle(&self, _frontier: u64) -> bool {
-        false
+}
+
+type DbKey = (String, u16, String);
+type ActiveSnapshot = (Instant, Arc<BTreeSet<u64>>);
+type SharedActiveSlot = Arc<tokio::sync::Mutex<Option<ActiveSnapshot>>>;
+
+static SHARED_ACTIVE: LazyLock<Mutex<HashMap<DbKey, SharedActiveSlot>>> =
+    LazyLock::new(Default::default);
+
+fn pool_db_key(pool: &PgPool) -> DbKey {
+    let options = pool.connect_options();
+    let db = options
+        .get_database()
+        .unwrap_or_else(|| options.get_username());
+    (
+        options.get_host().to_owned(),
+        options.get_port(),
+        db.to_owned(),
+    )
+}
+
+/// Confirms `channel` still has no unresolved delivery or open attempt via one shared PG query
+/// per `QUIET_REFRESH` window across all idle channels on the same database.
+async fn shared_channel_idle(
+    pool: &PgPool,
+    channel: u64,
+    now: Instant,
+    checked_at: Instant,
+) -> Option<Instant> {
+    let slot = {
+        let mut cache = SHARED_ACTIVE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if cache.len() > 64 {
+            cache.clear();
+        }
+        Arc::clone(cache.entry(pool_db_key(pool)).or_default())
+    };
+    let mut guard = slot.lock().await;
+    if let Some((fetched_at, active)) = guard.as_ref()
+        && *fetched_at > checked_at
+        && now >= *fetched_at
+        && now.saturating_duration_since(*fetched_at) < QUIET_REFRESH
+    {
+        return (!active.contains(&channel)).then_some(*fetched_at);
     }
+    let active = Arc::new(o_piece_delivery::active_channels(pool).await.ok()?);
+    let fetched_at = now;
+    *guard = Some((fetched_at, Arc::clone(&active)));
+    (!active.contains(&channel)).then_some(fetched_at)
 }
 
 /// What this turn's own inputs were: the ledger frontier, its uncertain latest serials, the
-/// sidecar activation, and whether admission had PostgreSQL work.
+/// sidecar activation, whether admission had PostgreSQL work, and whether a piece was open.
 #[derive(PartialEq)]
 struct Inputs {
     frontier: u64,
     latest: Vec<u64>,
     generation: Option<u64>,
     admitted: bool,
+    unresolved: bool,
 }
 
 /// A full tick that sent nothing, kept until its next scheduled read while the inputs stay.
 struct QuietMark {
     inputs: Inputs,
+    checked_at: Instant,
     until: Instant,
     idle: bool,
 }
 
 impl QuietMark {
-    fn holds(&self, inputs: &Inputs) -> bool {
-        !inputs.admitted && self.inputs == *inputs && Instant::now() < self.until
+    fn holds(&self, inputs: &Inputs, now: Instant) -> bool {
+        !inputs.admitted && self.inputs == *inputs && now < self.until
+    }
+
+    fn holds_fast(&self, ledger: &LedgerState, now: Instant) -> bool {
+        !self.inputs.admitted
+            && !self.inputs.unresolved
+            && ledger.unresolved().is_none()
+            && self.inputs.frontier == ledger.next_serial()
+            && now < self.until
     }
 }
 
@@ -465,23 +521,50 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
 
     async fn run<W: TurnWriter>(&mut self, writer: &mut W) {
         writer.set_live(true);
-        let inputs = match writer.guard() {
-            Ok(()) => self.admit(writer).await,
-            Err(_) => None,
-        };
-        let Some(inputs) = inputs else {
+        if writer.guard().is_err() {
+            writer.set_live(false);
+            return;
+        }
+        let now = Instant::now();
+        if let Some(mark) = self.quiet.as_ref()
+            && self.activated
+            && self.log.is_some()
+            && mark.holds_fast(writer.ledger(), now)
+        {
+            return;
+        }
+        let Some(inputs) = self.admit(writer).await else {
             writer.set_live(false);
             return;
         };
         // Same inputs as a tick that sent nothing: nothing to read until they change or it is due.
-        if let Some(mark) = self.quiet.take() {
-            if mark.holds(&inputs) {
+        let idle_due = if let Some(mark) = self.quiet.take() {
+            if mark.holds(&inputs, now) {
                 self.quiet = Some(mark);
                 return;
             }
             if mark.inputs != inputs {
                 self.strikes = 0;
+                None
+            } else if mark.idle && !inputs.admitted {
+                Some(mark.checked_at)
+            } else {
+                None
             }
+        } else {
+            None
+        };
+        if let Some(checked_at) = idle_due
+            && let Some(fetched_at) =
+                shared_channel_idle(&self.runner.pool, self.channel, now, checked_at).await
+        {
+            self.quiet = Some(QuietMark {
+                inputs,
+                checked_at: fetched_at,
+                until: fetched_at + QUIET_REFRESH,
+                idle: true,
+            });
+            return;
         }
         if self.io.is_none() {
             self.io = (self.open)();
@@ -490,9 +573,8 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
             return;
         };
         let proof_ids = proof_ids(writer.ledger());
-        let ticked = self
-            .runner
-            .tick(self.channel, &*io, &proof_ids, Instant::now());
+        let ticked_at = Instant::now();
+        let ticked = self.runner.tick(self.channel, &*io, &proof_ids, ticked_at);
         let Ok(Tick::Ran(report)) = ticked.await else {
             return;
         };
@@ -527,6 +609,7 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
         if let Some((until, idle)) = quiet {
             self.quiet = Some(QuietMark {
                 inputs,
+                checked_at: ticked_at,
                 until,
                 idle,
             });
@@ -558,6 +641,7 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
     async fn admit<W: TurnWriter>(&mut self, writer: &mut W) -> Option<Inputs> {
         let ledger = writer.ledger();
         let frontier = ledger.next_serial();
+        let unresolved = ledger.unresolved().is_some();
         let latest: BTreeMap<u64, PieceRecord> = (0..frontier)
             .filter_map(|serial| Some((serial, ledger.piece(serial)?)))
             .filter(|(serial, piece)| {
@@ -630,6 +714,7 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
             latest: latest.into_keys().collect(),
             generation,
             admitted,
+            unresolved,
         })
     }
 
@@ -707,12 +792,6 @@ where
     fn wake(&mut self) {
         self.quiet = None;
         self.strikes = 0;
-    }
-
-    fn is_idle(&self, frontier: u64) -> bool {
-        self.quiet
-            .as_ref()
-            .is_some_and(|mark| mark.idle && mark.inputs.frontier == frontier)
     }
 }
 

@@ -24,7 +24,7 @@ pub const NOTICE_EVERY: Duration = Duration::from_secs(30 * 60);
 const WAKE_EVERY: Duration = Duration::from_secs(30);
 // A remote database update may not raise a local watcher event.
 #[cfg(unix)]
-const UNBOUND_REFRESH: Duration = Duration::from_secs(300);
+const UNBOUND_REFRESH: Duration = Duration::from_secs(15);
 /// Wakes on the same queue head before the supervisor asks why it does not move.
 const HELD_AFTER_WAKES: u32 = 2;
 const HELD_NOTICE_AFTER: Duration = Duration::from_secs(120);
@@ -458,13 +458,25 @@ impl<E: Effects> Supervisor<E> {
             {
                 let previous = lock(&self.quiet_unbound).get(&channel).cloned();
                 if let Some((read_at, stamp)) = previous
-                    && now.saturating_duration_since(read_at) < UNBOUND_REFRESH
                     && matches!(self.effects.mailbox(channel).await, (false, None, _))
-                    && tokio::task::spawn_blocking(move || stamp.local_poll_unchanged())
-                        .await
-                        .unwrap_or(false)
                 {
-                    continue;
+                    let local_stamp = stamp.clone();
+                    let local_same =
+                        tokio::task::spawn_blocking(move || local_stamp.local_poll_unchanged())
+                            .await
+                            .unwrap_or(false);
+                    if local_same {
+                        if now.saturating_duration_since(read_at) < UNBOUND_REFRESH {
+                            continue;
+                        }
+                        if let Some(checked_at) = stamp
+                            .remote_db_unchanged(now, read_at, UNBOUND_REFRESH)
+                            .await
+                        {
+                            lock(&self.quiet_unbound).insert(channel, (checked_at, stamp));
+                            continue;
+                        }
+                    }
                 }
                 lock(&self.quiet_unbound).remove(&channel);
             }

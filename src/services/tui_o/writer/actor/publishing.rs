@@ -371,13 +371,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         waiting
     }
 
-    pub(super) async fn repost_if_ready(&mut self) {
+    async fn repost_if_ready(&mut self) {
         // Re-post holds no exact permit, so a verified channel never runs it.
         if self.verified.is_none()
             && self.notice_only_owed()
             && !self.writer.has_local_retry()
             && self.delivery_allowed()
-            && !self.writer.repost_idle()
         {
             self.writer.repost_turn().await;
         }

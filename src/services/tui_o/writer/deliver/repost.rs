@@ -21,14 +21,4 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             hook.wake();
         }
     }
-
-    /// Whether the hook settled idle with no open piece or ledger frontier move since.
-    pub(crate) fn repost_idle(&self) -> bool {
-        let ledger = self.store.ledger();
-        ledger.unresolved().is_none()
-            && self
-                .repost
-                .as_ref()
-                .is_some_and(|hook| hook.is_idle(ledger.next_serial()))
-    }
 }

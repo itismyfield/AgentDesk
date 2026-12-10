@@ -63,6 +63,11 @@ async fn a2_s2_superseded_collection_preserves_live_presence_pg() {
     .await
     .expect("an unchanged idle tick must skip PG collection");
     assert_eq!(pause.count.load(Ordering::SeqCst), 0);
+    sqlx::query("INSERT INTO sessions (session_key, status) VALUES ($1, 'disconnected')")
+        .bind(format!("a2-s2-refresh-{id}"))
+        .execute(rig.shared.pg_pool.as_ref().unwrap())
+        .await
+        .unwrap();
     let ticking = supervisor.clone();
     let task = tokio::spawn(async move {
         ticking
@@ -163,15 +168,33 @@ async fn unchanged_unbound_hold_skips_pg_collection_until_refresh_pg() {
     supervisor
         .tick_at(initial + LiveSupervisor::UNBOUND_REFRESH)
         .await;
-    assert!(
-        count.count.load(Ordering::SeqCst) > 0,
-        "the refresh reads PG again"
+    assert_eq!(
+        count.count.load(Ordering::SeqCst),
+        0,
+        "an unchanged 15 s refresh reuses the shared digest and skips full PG re-collection"
     );
     assert_eq!(supervisor.state()["reason"], "session_identity_unresolved");
+    assert_eq!(supervisor.state()["generation"], before["generation"]);
+
+    // Mutate only remote DB state (local files/watcher/mailbox unchanged): discovered at 15 s.
+    sqlx::query("DELETE FROM sessions WHERE session_key = $1")
+        .bind(&key)
+        .execute(pool)
+        .await
+        .unwrap();
+    supervisor
+        .tick_at(initial + LiveSupervisor::UNBOUND_REFRESH * 2)
+        .await;
+    assert!(
+        count.count.load(Ordering::SeqCst) > 0,
+        "a remote DB change triggers full PG re-collection at the 15 s boundary"
+    );
+    assert_eq!(supervisor.state()["activity"], "idle");
+    assert_eq!(supervisor.state()["reason"], "no_session");
 }
 
-/// Unchanged idle ticks skip unbound re-collection past 15 s, and a transient validate_collected
-/// rejection never publishes Unknown/superseded onto Presence.
+/// Unchanged idle ticks share one 15 s PG digest without full re-collection, and a transient
+/// validate_collected rejection never publishes Unknown/superseded onto Presence.
 #[tokio::test(flavor = "current_thread")]
 async fn idle_unbound_skips_recollection_and_transient_superseded_never_publishes_pg() {
     use crate::services::discord::queue_dispatch::kickoff::install_owner_race_pause;
@@ -231,6 +254,6 @@ async fn idle_unbound_skips_recollection_and_transient_superseded_never_publishe
     assert_eq!(
         (idle_recollects, published_superseded),
         (0, false),
-        "idle ticks must skip unbound PG re-collection and transient validate_collected rejection must never publish"
+        "idle ticks must skip full unbound PG re-collection and transient validate_collected rejection must never publish"
     );
 }

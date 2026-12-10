@@ -45,8 +45,4 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     pub async fn repost_turn_for_test(&mut self) {
         self.repost_turn().await;
     }
-
-    pub fn wake_repost_for_test(&mut self) {
-        self.wake_repost();
-    }
 }

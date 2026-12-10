@@ -201,65 +201,139 @@ async fn always_on_restart_requires_fresh_confirmation_before_one_repost_pg() {
     confirmation_case(false, true).await;
 }
 
-/// Idle publishing ticks borrow no PG once the re-post hook settled idle; a wake reads PG at once.
+/// Idle channels share one 30 s PG check, discover remote admissions at 30 s, and wake on signals.
 #[tokio::test]
-async fn idle_actor_skips_repost_pg_until_wake_pg() {
+async fn idle_repost_shares_30s_refresh_discovers_remote_admission_and_wakes_on_signal_pg() {
     use crate::logging::pg_census::test_access as census;
     use crate::services::tui_o::shadow::ShadowProvider;
-    use crate::services::tui_o::writer::actor::Actor;
+    use crate::services::tui_o::writer::actor::run_projecting;
     use crate::services::tui_o::writer::binding::ChannelBindingLog;
-    use crate::services::tui_o::writer::pieces::UnitDeriver;
-    use crate::services::tui_o::writer::rotation::Sources;
+    use tokio::sync::watch;
     use tracing::instrument::WithSubscriber;
 
     let db = TestPostgresDb::create().await;
     let migrated = db.connect_and_migrate().await;
     let pool = census::census_pool(&db.database_url, 4).await;
-    let harness = Harness::new();
-    harness.gate.acquired();
-    let io = Io::over(&harness.port);
-    let hook = default_hook(&harness, pool.clone(), &io);
-    let writer = harness.writer().with_repost(Some(Box::new(hook)));
-    let bindings = Arc::new(ChannelBindingLog::new(CHANNEL, ShadowProvider::Codex));
-    let sources = Sources::new(CHANNEL, ShadowProvider::Codex, Arc::clone(&bindings));
-    let deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
-    let mut actor = Actor::new_for_test(writer, deriver, sources, bindings);
     let (dispatch, acquires) = census::acquire_census();
 
-    let before = acquires("tui_o.repost");
-    actor
-        .repost_if_ready_for_test()
-        .with_subscriber(dispatch.clone())
-        .await;
-    let boot_acquires = acquires("tui_o.repost") - before;
+    let open = |ch: u64| {
+        let harness = Harness::build_channel(ch, |_| Vec::new());
+        harness.gate.acquired();
+        let io = Io::over(&harness.port);
+        let io_for_hook = Arc::clone(&io);
+        let sidecar = harness
+            ._runtime
+            .path()
+            .join("repost")
+            .join(format!("{ch}.jsonl"));
+        let hook = ChannelTurn::new(
+            Runner::new(pool.clone(), BOT, run_scope()),
+            Box::new(move || Some(Arc::clone(&io_for_hook))),
+            ch,
+            sidecar,
+        );
+        let writer = harness.writer().with_repost(Some(Box::new(hook)));
+        (harness, io, writer)
+    };
+    let (_h0, io0, mut w0) = open(CHANNEL);
+    let (_h1, _io1, mut w1) = open(CHANNEL + 1);
+    let (_h2, _io2, mut w2) = open(CHANNEL + 2);
 
+    let before = acquires("tui_o.repost");
+    for w in [&mut w0, &mut w1, &mut w2] {
+        w.repost_turn_for_test()
+            .with_subscriber(dispatch.clone())
+            .await;
+    }
+    assert_eq!(
+        acquires("tui_o.repost") - before,
+        3,
+        "empty boot reads admitted_keys once each"
+    );
+
+    // 65 s (two 30 s windows) across 3 idle channels: 1 shared PG query per window = 2 total.
     let before = acquires("tui_o.repost");
     for _ in 0..65 {
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(1)).await;
         tokio::time::resume();
-        actor
-            .repost_if_ready_for_test()
-            .with_subscriber(dispatch.clone())
-            .await;
+        for w in [&mut w0, &mut w1, &mut w2] {
+            w.repost_turn_for_test()
+                .with_subscriber(dispatch.clone())
+                .await;
+        }
     }
-    let idle_acquires = acquires("tui_o.repost") - before;
+    assert_eq!(
+        acquires("tui_o.repost") - before,
+        2,
+        "3 idle channels share 1 PG query per 30 s"
+    );
 
-    let before = acquires("tui_o.repost");
-    actor.writer_mut_for_test().wake_repost_for_test();
-    actor
-        .repost_if_ready_for_test()
-        .with_subscriber(dispatch)
+    // Remote writer A admits a piece for CHANNEL with no local frontier change or wake to w0.
+    let _remote = admitted(&pool, "remote-admit", "remote body").await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(26)).await;
+    tokio::time::resume();
+    w0.repost_turn_for_test()
+        .with_subscriber(dispatch.clone())
         .await;
-    let wake_acquires = acquires("tui_o.repost") - before;
+    tokio::time::pause();
+    tokio::time::advance(FIRST_PASS_AFTER).await;
+    tokio::time::resume();
+    w0.repost_turn_for_test()
+        .with_subscriber(dispatch.clone())
+        .await;
+    assert!(
+        io0.reads.load(Ordering::SeqCst) > 0,
+        "remote admission must be discovered at the 30 s boundary and probed"
+    );
+
+    // Real run_projecting wake path: producer wake breaks the 30 s quiet window immediately.
+    let ch_wake = CHANNEL + 3;
+    let (_hw, _iow, writer_wake) = open(ch_wake);
+    let bindings = Arc::new(ChannelBindingLog::new(ch_wake, ShadowProvider::Codex));
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let (resumed_tx, _resumed_rx) = watch::channel(false);
+    let (unsettled_tx, _unsettled_rx) = watch::channel(None);
+    let boot_before = acquires("tui_o.repost");
+    let handle = tokio::spawn(
+        run_projecting(
+            writer_wake,
+            ShadowProvider::Codex,
+            bindings,
+            stop_rx,
+            resumed_tx,
+            unsettled_tx,
+        )
+        .with_subscriber(dispatch),
+    );
+    let mut waited = 0;
+    while acquires("tui_o.repost") == boot_before && waited < 100 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        waited += 1;
+    }
+    let after_boot = acquires("tui_o.repost");
+    assert!(
+        after_boot > boot_before,
+        "actor boot runs initial repost turn"
+    );
+    crate::services::tui_o::store::wake::wake(ch_wake);
+    let mut wake_waited = 0;
+    while acquires("tui_o.repost") == after_boot && wake_waited < 100 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        wake_waited += 1;
+    }
+    assert!(
+        acquires("tui_o.repost") > after_boot,
+        "real producer wake must trigger immediate PG read before 30 s"
+    );
+    let _ = stop_tx.send(true);
+    tokio::time::timeout(Duration::from_secs(5), handle)
+        .await
+        .expect("actor stops cleanly")
+        .unwrap();
 
     pool.close().await;
     migrated.close().await;
     db.drop().await;
-    assert_eq!(
-        (idle_acquires, boot_acquires),
-        (0, 1),
-        "idle publishing ticks must borrow no PG and empty boot skips receipts"
-    );
-    assert!(wake_acquires > 0, "wake reads PG immediately");
 }
