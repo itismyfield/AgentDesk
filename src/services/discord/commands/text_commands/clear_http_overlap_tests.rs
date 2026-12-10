@@ -511,6 +511,22 @@ mod channel_clear_api {
             ]
         );
 
+        let key = crate::services::discord::adk_session::build_adk_session_key;
+        let key = key(
+            &shared,
+            channel,
+            &crate::services::provider::ProviderKind::Claude,
+            None,
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, claude_session_id) VALUES ($1, 'claude', 'selector-8979') ON CONFLICT (session_key) DO UPDATE SET claude_session_id = EXCLUDED.claude_session_id",
+        )
+        .bind(&key)
+        .execute(&pool)
+        .await
+        .unwrap();
         for refuse in [
             "CREATE FUNCTION refuse_session_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'selector clear refused'; END $$",
             "CREATE TRIGGER refuse_session_update BEFORE UPDATE ON sessions FOR EACH STATEMENT EXECUTE FUNCTION refuse_session_update()",
@@ -535,6 +551,13 @@ mod channel_clear_api {
             "{unconfirmed}"
         );
         assert_notice_posted(&rest_log, &unconfirmed);
+        let kept: Option<String> =
+            sqlx::query_scalar("SELECT claude_session_id FROM sessions WHERE session_key = $1")
+                .bind(&key)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(kept.as_deref(), Some("selector-8979"));
         pool.close().await;
         db.drop().await;
     }
