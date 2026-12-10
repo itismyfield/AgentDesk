@@ -12,7 +12,7 @@ fn user_line_for(text: &str) -> String {
 }
 
 /// A turn's opening records through its prompt: `task_started`, `turn_context`, the prompt.
-fn opening(turn: &str, text: &str) -> String {
+pub(super) fn opening(turn: &str, text: &str) -> String {
     rollout_line(serde_json::json!({"type": "event_msg", "payload": {
         "type": "task_started", "turn_id": turn}}))
         + &rollout_line(serde_json::json!({"type": "turn_context", "payload": {"turn_id": turn}}))
@@ -28,9 +28,10 @@ fn item_completed_line_for(turn: &str) -> String {
 }
 
 /// A turn's answer and its `task_complete`.
-fn answer_for(turn: &str, text: &str) -> String {
+pub(super) fn answer_for(turn: &str, text: &str) -> String {
     rollout_line(serde_json::json!({"type": "response_item", "payload": {
-        "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]}}))
+        "type": "message", "id": format!("msg_{turn}"), "role": "assistant",
+        "content": [{"type": "output_text", "text": text}]}}))
         + &rollout_line(serde_json::json!({"type": "event_msg", "payload": {
             "type": "task_complete", "turn_id": turn, "last_agent_message": text}}))
 }
@@ -377,7 +378,7 @@ impl Fixture {
 
 /// A `tmux` on PATH that reports every pane live until `kill_panes`; the caller holds the
 /// shared env lock.
-fn live_pane_tmux(root: &Path) -> crate::config::TestEnvVarGuard {
+pub(super) fn live_pane_tmux(root: &Path) -> crate::config::TestEnvVarGuard {
     use std::os::unix::fs::PermissionsExt;
     let dir = root.join("fake-tmux");
     std::fs::create_dir_all(&dir).expect("fake tmux dir");
@@ -427,7 +428,9 @@ fn resumed_channel(
     }
 }
 
-fn run(scenario: impl FnOnce(PathBuf) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>) {
+pub(super) fn run(
+    scenario: impl FnOnce(PathBuf) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>,
+) {
     let _ = tracing_subscriber::fmt()
         .with_test_writer()
         .with_max_level(tracing::Level::DEBUG)
@@ -452,7 +455,7 @@ fn run(scenario: impl FnOnce(PathBuf) -> std::pin::Pin<Box<dyn std::future::Futu
 }
 
 /// A Codex native turn id shaped like the measured ones; `n` tells turns apart.
-fn turn(n: u32) -> String {
+pub(super) fn turn(n: u32) -> String {
     format!("019a5704-{n:04}-7000-8000-000000005704")
 }
 
