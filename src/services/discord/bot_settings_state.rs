@@ -1,6 +1,6 @@
 //! Bot-level settings persisted to disk and the per-user records kept alongside them.
 
-use super::{DEFAULT_ALLOWED_TOOLS, ProviderKind, UserId};
+use super::{ChannelId, DEFAULT_ALLOWED_TOOLS, Instant, ProviderKind, UserId};
 
 /// Bot-level settings persisted to disk
 #[derive(Clone)]
@@ -65,6 +65,14 @@ impl Default for DiscordBotSettings {
             allowed_bot_ids: Vec::new(),
         }
     }
+}
+
+#[derive(Clone)]
+pub struct ModelPickerPendingState {
+    pub owner_user_id: UserId,
+    pub target_channel_id: ChannelId,
+    pub pending_model: Option<String>,
+    pub updated_at: Instant,
 }
 
 pub const CHANNEL_ROSTER_MAX_USERS: usize = 64;

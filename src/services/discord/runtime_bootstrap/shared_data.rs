@@ -258,6 +258,7 @@ pub(super) fn run_bot_build_shared_data(
                 restored_fast_mode_reset_channels,
                 restored_codex_goals_reset_channels,
             ),
+            model_picker_pending: dashmap::DashMap::new(),
         },
         last_message_ids: dashmap::DashMap::new(),
         catch_up_retry_pending: dashmap::DashMap::new(),

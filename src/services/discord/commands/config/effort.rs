@@ -29,7 +29,34 @@ pub(super) fn model_for_write(
         .and_then(|id| resolve_role_binding(id, None))
         .and_then(|binding| binding.model);
     let role = resolve_role_binding(channel, channel_name).and_then(|binding| binding.model);
-    runtime_model(provider, explicit, dispatch.as_deref(), role.as_deref())
+    let (model, source) = resolve_effective_model(explicit, dispatch.as_deref(), role.as_deref());
+    runtime_model_for_turn(provider, &model, source)
+}
+
+pub(super) fn check_saved_model(
+    settings: &super::super::super::DiscordBotSettings,
+    channel: serenity::ChannelId,
+    provider: &ProviderKind,
+    (model, cwd): (Option<&str>, Option<&std::path::Path>),
+) -> io::Result<()> {
+    if let Some(level) = settings
+        .channel_effort_levels
+        .get(&channel.to_string())
+        .filter(|level| {
+            level.as_str() == "ultra"
+                || matches!(provider, ProviderKind::Codex)
+                    && EFFORT_LEVELS.contains(&level.as_str())
+        })
+    {
+        super::super::effort_capability::for_model(provider, model, channel, cwd)
+            .supports(level)
+            .map_err(|reason| {
+                io::Error::other(format!(
+                    "{level}가 저장된 채널의 모델을 바꾸지 않았습니다: {reason}"
+                ))
+            })?;
+    }
+    Ok(())
 }
 
 pub(in crate::services::discord) async fn channel_effort_level(

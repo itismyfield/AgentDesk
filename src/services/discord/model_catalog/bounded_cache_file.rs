@@ -145,7 +145,7 @@ mod tests {
             let _ = read_regular_file_bounded(&path, 64);
         }
         stop.store(true, Ordering::Release);
-        crate::test_support::wait::join_within(writer, crate::test_support::wait::WAIT_CAP);
+        writer.join().unwrap();
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "regular-file replacement must not leave a blocked reader"

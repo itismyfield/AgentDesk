@@ -1,4 +1,3 @@
-<!-- doc-path-refs: removed src/services/discord/model_catalog.rs -->
 # AgentDesk Module Structure
 
 <!-- doc-path-refs: removed src/db/schema.rs -->

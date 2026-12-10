@@ -29,6 +29,8 @@ mod fast_mode;
 mod goals;
 mod help;
 mod inspect;
+mod model_picker;
+mod model_ui;
 mod node;
 mod receipt;
 mod restart;
@@ -60,13 +62,19 @@ pub(in crate::services::discord) use command_policy::{
     slash_command_risk,
 };
 
+pub(in crate::services::discord) use super::model_catalog::{
+    provider_supports_model_override, validate_model_input,
+};
 pub(super) use config::cmd_allowall;
 #[cfg(unix)]
 pub(in crate::services::discord) use config::effective_provider_for_channel;
 pub(in crate::services::discord) use config::provider_settings::ProviderSettingsExt;
 pub(in crate::services::discord) use config::{
-    channel_codex_goals_setting, channel_effort_level, channel_fast_mode_setting,
-    current_working_dir, resolve_model_for_turn,
+    ModelPickerAction, build_model_picker_components_from_snapshot,
+    build_model_picker_embed_from_snapshot, channel_codex_goals_setting, channel_effort_level,
+    channel_fast_mode_setting, clear_model_picker_pending, current_working_dir,
+    effective_model_snapshot, model_picker_pending_to_override, parse_model_picker_custom_id,
+    resolve_model_for_turn, update_channel_model_override, would_channel_model_override_change,
 };
 pub(in crate::services::discord) use control::clear_audit::ClearCommand;
 #[cfg(test)]
@@ -82,6 +90,7 @@ pub(super) use fast_mode::cmd_fast;
 pub(super) use goals::cmd_goals;
 pub(super) use help::cmd_help;
 pub(super) use inspect::cmd_adk;
+pub(super) use model_picker::cmd_model;
 pub(super) use node::cmd_node;
 pub(in crate::services::discord) use node::{
     channel_node_override, handle_node_picker_interaction, is_node_picker_custom_id,

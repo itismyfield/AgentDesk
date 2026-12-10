@@ -1,8 +1,10 @@
+//! Exact-model effort metadata from the account the next Codex launch uses.
 use std::path::Path;
 
 use serde::Deserialize;
 
-const LEVELS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
+pub(in crate::services::discord) const LEVELS: [&str; 6] =
+    ["low", "medium", "high", "xhigh", "max", "ultra"];
 const MAX_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -21,7 +23,7 @@ struct Effort {
     effort: String,
 }
 
-pub(super) fn codex_supported_efforts(
+pub(in crate::services::discord) fn codex_supported_efforts(
     model: Option<&str>,
     codex_home: Option<&Path>,
 ) -> Result<Vec<String>, String> {

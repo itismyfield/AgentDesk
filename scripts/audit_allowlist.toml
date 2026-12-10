@@ -30,6 +30,7 @@ route_srp_violations = [
 # do not fail CI when they only shift existing callsites. New callsites still
 # fail the hard gate because they produce different keys.
 direct_discord_sends = [
+  "src/services/discord/commands/model_picker.rs#direct_discord_sends:9cf1f42bcb8abe4f",
   "src/services/discord/discord_io.rs#direct_discord_sends:2f398342de1e7cd7",
   "src/services/discord/gateway.rs#direct_discord_sends:b7ec74afa1ca8236",
   "src/services/discord/gateway.rs#direct_discord_sends:a675ae9a72a221c6",

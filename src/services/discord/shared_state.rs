@@ -24,8 +24,8 @@ use super::outbound::restart_report_types::{
     RestartAttempt, RestartCompletionReport, RestartReportContext,
 };
 use super::{
-    QueueExitVisibleCard, SharedData, placeholder_cleanup, placeholder_controller,
-    placeholder_live_events,
+    ModelPickerPendingState, QueueExitVisibleCard, SharedData, placeholder_cleanup,
+    placeholder_controller, placeholder_live_events,
 };
 
 type CatchUpRetrySweep = for<'a> fn(
@@ -377,6 +377,9 @@ pub struct SessionOverrideState {
     /// Channels that must start a fresh provider session on the next turn
     /// because a persisted runtime execution setting changed.
     pub session_reset_pending: dashmap::DashSet<ChannelId>,
+    /// Per-message staged model picker selection.
+    /// Key: picker message id. Value tracks owner, target channel, and staged model until submit.
+    pub model_picker_pending: dashmap::DashMap<MessageId, ModelPickerPendingState>,
 }
 
 /// #3479 — per-dispatch routing maps deciding whether an incoming bot message
@@ -398,6 +401,11 @@ pub struct DispatchRoutingState {
     /// Cleared when the turn completes.
     pub role_overrides: dashmap::DashMap<ChannelId, ChannelId>,
 }
+
+// Free-function helpers over `SessionOverrideState`. The settings-coupled
+// writers (`update_channel_fast_mode` / `update_channel_codex_goals` /
+// `update_channel_model_override`) intentionally stay in config.rs since they
+// mix this cluster with `settings` persistence (`save_bot_settings`).
 
 pub fn fast_mode_reset_pending_key(
     channel_id: serenity::ChannelId,

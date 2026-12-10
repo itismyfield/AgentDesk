@@ -1,4 +1,3 @@
-<!-- doc-path-refs: removed src/services/discord/commands/model_picker.rs src/services/discord/commands/model_ui.rs -->
 # Discord 슬래시 명령 입력 전수표
 
 기준 main: `832254536a342caf0d94bf91abf281a93f43e2ce`. 실제 등록 진입점은
@@ -30,7 +29,7 @@
 | `/adk inspect` | `view` | 기존 choices: last / session / prompt / context / recovery | `commands/inspect/mod.rs:68` | #7678-1 |
 | `/queue` | `all` | Discord 기본 boolean UI, ID·이름 인자 아님 | `commands/diagnostics/mod.rs:66` | #7678-1 |
 | `/health` | 없음 | 대상 인자 없음 | `commands/diagnostics/mod.rs:13` | #7678-1 |
-| `/allowall` | `action` | 기존 choices: on / off / status, 소유 레인 착지 뒤 | `commands/config.rs` | #6486 |
+| `/allowall` | `action` | 기존 choices: on / off / status, 소유 레인 착지 뒤 | `commands/config.rs:556` | #6486 |
 | `/usage` | `period` | 기존 choices: ratelimit / month | `commands/receipt.rs:21` | #7678-1 |
 | `/usage-footer` | `action` | 선택 choices: on / off, 생략하면 현재 채널의 쿼터 표시를 토글 | `commands/usage_footer.rs:13` | #8141 |
 | `/help` | 없음 | 대상 인자 없음 | `commands/help.rs:83` | #7678-1 |

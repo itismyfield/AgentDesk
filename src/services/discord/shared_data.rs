@@ -84,7 +84,8 @@ pub struct SharedData {
     /// #3038 cluster D — session-scoped override / reset-pending state (the
     /// `model_overrides` map, the fast-mode / Codex-goals enablement sets, the
     /// per-cause `*_session_reset_pending` sets plus the aggregated
-    /// `session_reset_pending` set). Field declarations and docs live on
+    /// `session_reset_pending` set, and the staged `model_picker_pending`
+    /// selections). Field declarations and docs live on
     /// `shared_state::SessionOverrideState`; call sites access the members via
     /// `shared.overrides.<original field name>`.
     pub overrides: SessionOverrideState,
@@ -442,6 +443,7 @@ pub fn make_shared_data_for_tests_with_ports(
             node_overrides: dashmap::DashMap::new(),
             model_session_reset_pending: dashmap::DashSet::new(),
             session_reset_pending: dashmap::DashSet::new(),
+            model_picker_pending: dashmap::DashMap::new(),
         },
         last_message_ids: dashmap::DashMap::new(),
         catch_up_retry_pending: dashmap::DashMap::new(),

@@ -179,6 +179,7 @@ pub(in crate::services::discord) fn run_bot_build_slash_commands()
         commands::cmd_stop(),
         commands::cmd_cancel_queued(),
         commands::cmd_skill(),
+        commands::cmd_model(),
         commands::cmd_node(),
         commands::cmd_sidecar(),
         commands::cmd_fast(),

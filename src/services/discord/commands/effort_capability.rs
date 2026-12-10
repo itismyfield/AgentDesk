@@ -3,9 +3,6 @@ use poise::serenity_prelude::ChannelId;
 
 use crate::services::provider::ProviderKind;
 
-mod bounded_cache_file;
-mod codex_efforts;
-
 const CLAUDE_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 pub(in crate::services::discord) struct Capability {
@@ -104,10 +101,12 @@ pub(in crate::services::discord) fn for_model(
                 "",
             );
             match home {
-                Ok(home) => codex(codex_efforts::codex_supported_efforts(
-                    model,
-                    home.as_deref(),
-                )),
+                Ok(home) => codex(
+                    super::super::model_catalog::effort::codex_supported_efforts(
+                        model,
+                        home.as_deref(),
+                    ),
+                ),
                 Err(_) => codex(Err(
                     "Codex 실행 계정을 확정하지 못해 effort 지원을 확인하지 못했습니다.".into(),
                 )),

@@ -1,4 +1,3 @@
-<!-- doc-path-refs: removed src/services/discord/model_picker_interaction.rs -->
 # Claude Code 2.1.104 -> 2.1.112 Review for AgentDesk
 
 Issue: `#34`  
