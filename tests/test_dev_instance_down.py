@@ -450,9 +450,17 @@ class InstanceDownTests(unittest.TestCase):
         alias.unlink()
 
     def test_down_removes_unchanged_declaration_after_worktree_head_advances(self):
+        config_path = self.root / 'config/agentdesk.yaml'
+        config = json.loads(config_path.read_text())
+        endpoint_key = self.manifest['hosts']['herdr']['endpoint_key']
+        config['session_hosts']['herdr']['endpoints'][endpoint_key]['mode'] = 'legacy_dedicated'
+        config_path.write_text(json.dumps(config))
         self.fixture.git('commit','--allow-empty','-qm','later clean head')
         from scripts.dev_instance.manifest import validate
-        with self.assertRaises(ValueError):validate(self.fixture.base,self.root.name,{})
+        with self.assertRaisesRegex(ValueError, 'worktree head changed'):
+            validate(self.fixture.base, self.root.name, {})
+        with self.assertRaisesRegex(ValueError, 'explicit config differs'):
+            validate(self.fixture.base, self.root.name, {}, check_head=False)
         self.assertEqual(self.down()[0],0)
         self.assertFalse(self.root.exists())
 

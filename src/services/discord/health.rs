@@ -68,6 +68,8 @@ mod routine_process;
 mod routine_reset;
 pub(crate) use super::queue_io::input_owner::closed::repair_cleared_row;
 pub(crate) use routine_process::cancel_routine_process_turn;
+mod channel_clear;
+pub(crate) use channel_clear::ChannelClearError;
 mod channel_home_seed;
 mod runtime_resolve;
 pub(crate) mod waiting_inputs;

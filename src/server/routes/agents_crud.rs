@@ -31,7 +31,6 @@ pub(super) struct CreateAgentBody {
     name: String,
     name_ko: Option<String>,
     provider: Option<String>,
-    department: Option<String>,
     avatar_emoji: Option<String>,
     discord_channel_id: Option<String>,
     discord_channel_alt: Option<String>,
@@ -45,8 +44,6 @@ pub(super) struct UpdateAgentBody {
     name: Option<String>,
     name_ko: Option<String>,
     provider: Option<String>,
-    department: Option<String>,
-    department_id: Option<String>,
     avatar_emoji: Option<String>,
     discord_channel_id: Option<String>,
     discord_channel_alt: Option<String>,
@@ -86,10 +83,6 @@ pub(super) struct DuplicateAgentBody {
     name: Option<String>,
     #[serde(default)]
     name_ko: Option<String>,
-    #[serde(default)]
-    department: Option<String>,
-    #[serde(default, alias = "departmentId")]
-    department_id: Option<String>,
     #[serde(default)]
     avatar_emoji: Option<String>,
     #[serde(default)]
@@ -442,15 +435,14 @@ pub(super) async fn create_agent(
 
         if let Err(error) = sqlx::query(
             "INSERT INTO agents (
-                id, name, name_ko, provider, department, avatar_emoji,
+                id, name, name_ko, provider, avatar_emoji,
                 discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         )
         .bind(&body.id)
         .bind(&body.name)
         .bind(&body.name_ko)
         .bind(&body.provider)
-        .bind(&body.department)
         .bind(&body.avatar_emoji)
         .bind(&discord_channel_id)
         .bind(&discord_channel_alt)
@@ -555,13 +547,6 @@ pub(super) async fn update_agent(
             separated
                 .push("provider = ")
                 .push_bind_unseparated(provider);
-        }
-        let dept_value = body.department_id.as_ref().or(body.department.as_ref());
-        if let Some(department) = dept_value {
-            updated_any = true;
-            separated
-                .push("department = ")
-                .push_bind_unseparated(department);
         }
         if let Some(ref avatar_emoji) = body.avatar_emoji {
             updated_any = true;
@@ -726,7 +711,6 @@ fn update_duplicate_config_metadata(
     new_agent_id: &str,
     name: Option<&str>,
     name_ko: Option<&str>,
-    department: Option<&str>,
     avatar_emoji: Option<&str>,
 ) -> Result<(), String> {
     let Some(runtime_root) = crate::config::runtime_root() else {
@@ -745,7 +729,6 @@ fn update_duplicate_config_metadata(
         agent.name = name.to_string();
     }
     agent.name_ko = name_ko.map(str::to_string);
-    agent.department = department.map(str::to_string);
     agent.avatar_emoji = avatar_emoji.map(str::to_string);
     crate::config::save_to_path(&path, &config)
         .map_err(|error| format!("write config '{}': {error}", path.display()))
@@ -835,14 +818,6 @@ pub(super) async fn duplicate_agent(
             .and_then(Value::as_str)
             .map(str::to_string)
     });
-    let department = clean_optional_text(body.department_id.clone())
-        .or_else(|| clean_optional_text(body.department.clone()))
-        .or_else(|| {
-            source
-                .get("department_id")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        });
     let avatar_emoji = clean_optional_text(body.avatar_emoji.clone()).or_else(|| {
         source
             .get("avatar_emoji")
@@ -859,13 +834,12 @@ pub(super) async fn duplicate_agent(
     };
     if let Err(error) = sqlx::query(
         "UPDATE agents
-            SET name = $2, name_ko = $3, department = $4, avatar_emoji = $5, updated_at = NOW()
+            SET name = $2, name_ko = $3, avatar_emoji = $4, updated_at = NOW()
           WHERE id = $1",
     )
     .bind(&new_agent_id)
     .bind(&name)
     .bind(&name_ko)
-    .bind(&department)
     .bind(&avatar_emoji)
     .execute(pool)
     .await
@@ -880,7 +854,6 @@ pub(super) async fn duplicate_agent(
         &new_agent_id,
         Some(&name),
         name_ko.as_deref(),
-        department.as_deref(),
         avatar_emoji.as_deref(),
     ) {
         return Err(AppError::internal(error).with_code(ErrorCode::Config));
@@ -1326,8 +1299,7 @@ mod config_secret_tests {
         let path = crate::runtime_layout::config_file_path(root.path());
         write_secret_config(&path, "agents:\n  - id: dup-agent\n    name: Dup\n");
 
-        super::update_duplicate_config_metadata("dup-agent", Some("Renamed"), None, None, None)
-            .unwrap();
+        super::update_duplicate_config_metadata("dup-agent", Some("Renamed"), None, None).unwrap();
 
         assert_secrets_on_disk(&path);
         let saved = crate::config::load_from_path(&path).unwrap();

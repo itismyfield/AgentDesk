@@ -22,6 +22,7 @@ from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 SCRIPT = ROOT / "scripts/ci/nextest_ci.py"
 spec = importlib.util.spec_from_file_location("nextest_ci", SCRIPT)
 nci = importlib.util.module_from_spec(spec)
@@ -1319,6 +1320,7 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
 
 class BaseDiffScript(ScriptRepo):
     """scripts/ci/nextest-base-diff.sh: CI Main's baseline for the exact base SHA, or a rebuild."""
+    from tests.test_nextest_timings import test_older_compatible_baseline_keeps_removal_failure
 
     def test_main_baseline_is_used_when_it_matches(self):
         head = self.head_plan(["m::a", "m::b"])
@@ -1826,6 +1828,33 @@ if sys.argv[1:2] == ["archive"]:
         self.assertEqual([archive["file"] for archive in plan["identity"]["archives"]],
                          ["lib-tests.tar.zst", f"lib-tests-{self.UPPER}.tar.zst"])
 
+    def test_warm_prepare_hashes_each_archive_once_for_the_plan(self):
+        reads = self.dir / "archive-reads.log"
+        sitecustomize = self.write("count-reads/sitecustomize.py", f"""
+import builtins
+import sys
+
+real_open = builtins.open
+
+def counting_open(file, mode="r", *args, **kwargs):
+    if sys.argv[1:2] in (["archive"], ["plan"]) and mode == "rb" and str(file).endswith(".tar.zst"):
+        with real_open({str(reads)!r}, "a") as log:
+            log.write(str(file).rsplit("/", 1)[-1] + "\\n")
+    return real_open(file, mode, *args, **kwargs)
+
+builtins.open = counting_open
+""")
+        with mock.patch.dict(os.environ, PYTHONPATH=str(sitecustomize.parent)):
+            rc, out, _ = self.native([], phase="prepare")
+        self.assertEqual(rc, 0, out)
+        upper_archive = f"lib-tests-{self.UPPER}.tar.zst"
+        self.assertEqual(sorted(reads.read_text().splitlines()), sorted(["lib-tests.tar.zst", upper_archive]))
+        directory = (self.dir / "runner/nextest").resolve()
+        plan = json.loads((directory / "plan/plan.json").read_text())
+        self.assertEqual(plan["identity"]["archives"],
+                         [{"file": name, "sha256": hashlib.sha256(name.encode() + b"\n").hexdigest()}
+                          for name in ("lib-tests.tar.zst", upper_archive)])
+
     def check_both_archives(self, runner):
         self.upper_ran(["moved::up"])
         root_tests = ["m::a", "m::health_b", "m::health_pg_c"]
@@ -1869,6 +1898,73 @@ if sys.argv[1:2] == ["archive"]:
             self.assertNotEqual(rc, 0, out)
             self.assertIn(f"archive {upper_archive} digest differs from the plan", out)
             self.assertFalse((self.dir / "runner/cargo.log").exists())
+
+    def test_archive_records_sccache_deltas_outside_build_window_and_unavailable_reasons(self):
+        from datetime import datetime
+        sccache = self.bin / "sccache"
+        sccache.write_text(f"#!{sys.executable}\n" + """\
+import datetime, json, os, sys
+from pathlib import Path
+with open(os.environ["FAKE_SCCACHE_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps({"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(), "argv": sys.argv[1:]}) + "\\n")
+q = Path(os.environ["FAKE_SCCACHE_QUEUE"])
+items = json.loads(q.read_text(encoding="utf-8"))
+item = items.pop(0)
+q.write_text(json.dumps(items), encoding="utf-8")
+sys.stdout.write(item["stdout"])
+sys.exit(item.get("rc", 0))
+""")
+        sccache.chmod(0o755)
+
+        def stats(hits, misses, requests):
+            return {"rc": 0, "stdout": json.dumps({"stats": {
+                "cache_hits": {"counts": {"Rust": hits}}, "cache_misses": {"counts": {"Rust": misses}},
+                "compile_requests": requests}})}
+
+        def row(active, status, reason, mode, hits=None, misses=None, hit_rate=None):
+            return {"active": active, "status": status, "reason": reason, "cache_mode": mode,
+                    "hits": hits, "misses": misses, "hit_rate": hit_rate}
+
+        cases = (
+            ("pr_read_only", {"RUSTC_WRAPPER": "sccache", "SCCACHE_GHA_ENABLED": "true", "SCCACHE_GHA_RW_MODE": "READ_ONLY"},
+             [stats(10, 2, 12), stats(16, 4, 20), stats(16, 4, 20), stats(17, 7, 24)],
+             [row(True, "measured", None, "READ_ONLY", 6, 2, 0.75), row(True, "measured", None, "READ_ONLY", 1, 3, 0.25)]),
+            ("main_read_write", {"RUSTC_WRAPPER": "sccache", "SCCACHE_GHA_ENABLED": "true", "SCCACHE_GHA_RW_MODE": "READ_WRITE"},
+             [stats(0, 0, 0), stats(0, 4, 4), stats(0, 4, 4), stats(0, 4, 4)],
+             [row(True, "measured", None, "READ_WRITE", 0, 4, 0.0), row(True, "measured", None, "READ_WRITE", 0, 0, None)]),
+            ("inactive", {"RUSTC_WRAPPER": "", "SCCACHE_GHA_ENABLED": "", "SCCACHE_GHA_RW_MODE": "READ_ONLY"},
+             [], [row(False, "unavailable", "inactive", None)] * 2),
+            ("query_failed", {"RUSTC_WRAPPER": "sccache", "SCCACHE_GHA_ENABLED": "true", "SCCACHE_GHA_RW_MODE": "READ_ONLY"},
+             [{"rc": 1, "stdout": ""}, stats(5, 1, 6), {"rc": 0, "stdout": "not-json"}],
+             [row(True, "unavailable", "query_failed", "READ_ONLY")] * 2),
+            ("counter_reset", {"RUSTC_WRAPPER": "sccache", "SCCACHE_GHA_ENABLED": "true", "SCCACHE_GHA_RW_MODE": "READ_ONLY"},
+             [stats(10, 2, 12), stats(2, 3, 15), stats(5, 4, 9), stats(6, 1, 10)],
+             [row(True, "unavailable", "counter_reset", "READ_ONLY")] * 2),
+        )
+        for label, extra_env, queue, expected in cases:
+            with self.subTest(case=label):
+                out, log = self.dir / f"sccache-{label}", self.dir / f"sccache-{label}.log"
+                qfile = self.write(f"sccache-{label}.json", queue)
+                env = {**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+                       "RUSTC_WORKSPACE_WRAPPER": "", "NATIVE_CARGO_LOG": str(self.dir / f"cargo-{label}.log"),
+                       "NATIVE_LIST": str(self.dir / "native-list.json"), "UPPER_LIST": str(self.dir / "upper-list.json"),
+                       "FAKE_SCCACHE_QUEUE": str(qfile), "FAKE_SCCACHE_LOG": str(log), **extra_env}
+                done = self.sp.run([sys.executable, str(self.repo / "scripts/ci/nextest_ci.py"), "archive",
+                                    "--output", str(out), "--workspace-remap", str(self.repo)],
+                                   cwd=self.repo, env=env, capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                rows = json.loads((out / "archives.json").read_text())
+                self.assertEqual([item.get("sccache") for item in rows], expected)
+                self.assertEqual(json.loads(qfile.read_text()), [])
+                if label == "inactive":
+                    self.assertFalse(log.exists())
+                if label == "pr_read_only":
+                    calls = [json.loads(line) for line in log.read_text().splitlines()]
+                    for idx, item in enumerate(rows):
+                        self.assertLessEqual(datetime.fromisoformat(calls[idx * 2]["ts"]),
+                                             datetime.fromisoformat(item["build_started_at"]))
+                        self.assertLessEqual(datetime.fromisoformat(item["build_finished_at"]),
+                                             datetime.fromisoformat(calls[idx * 2 + 1]["ts"]))
 
     # The single-archive cases are NativeScript's; this class only adds the two-archive contract.
     for _name in [n for n in vars(NativeScript) if n.startswith("test_")]:

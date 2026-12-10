@@ -120,7 +120,7 @@ pub fn registrations() -> Result<Vec<RegisteredChannelBinding>, String> {
     if let Some(config) = config {
         for agent in &config.agents {
             for (key, channel) in agent.channels.iter() {
-                if crate::services::provider::intern_provider_id(key).is_none() {
+                if !crate::config::retired_providers::binding_runs(key, channel) {
                     continue;
                 }
                 let Some(id) = channel.channel_id().and_then(|id| id.parse::<u64>().ok()) else {
@@ -333,6 +333,7 @@ pub struct Snapshot {
     canonical_target: Option<Result<canonical_target::CanonicalTarget, String>>,
     pub owners: BTreeMap<String, Option<u64>>,
     pub ownership: Option<ownership::OwnerInputs>,
+    db_digest: Option<publication::UnboundDbDigest>,
     ports: Arc<LivePorts>,
 }
 impl Snapshot {
@@ -454,6 +455,7 @@ impl Snapshot {
             canonical_target,
             owners: BTreeMap::new(),
             ownership: None,
+            db_digest: None,
             ports,
         })
     }
@@ -493,6 +495,12 @@ impl Snapshot {
         .await?;
         before.owners = first.effective_owners(channel.get());
         before.ownership = Some(first);
+        // Sandwiched between before and after snapshots so same_inputs rules out ABA races.
+        if !names.iter().any(|name| name.contains("-scheduled-smsg_"))
+            && let Some(pool) = shared.pg_pool.as_ref()
+        {
+            before.db_digest = publication::query_unbound_db_digest(pool).await.ok();
+        }
         let mut after = Self::collect(shared, provider, channel, ports).await?;
         let next =
             ownership::OwnerInputs::collect(shared, membership, epoch, &names, after.ports.clone())

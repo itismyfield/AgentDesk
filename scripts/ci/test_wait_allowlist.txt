@@ -125,7 +125,6 @@ src/services/session_host/herdr/policy/consent/workflow_tests.rs
 src/services/session_host/herdr/transport_tests.rs
 src/services/session_host/herdr/unplaced_rig_tests.rs
 src/services/session_host/herdr_gate_tests.rs
-src/services/session_host/herdr_host_tests.rs
 src/services/session_host/herdr_socket_rig_tests.rs
 src/services/tui_input/bounded_tmux_tests.rs
 src/services/tui_input/writer_lease_tests.rs

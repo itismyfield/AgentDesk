@@ -77,7 +77,8 @@ impl RelayLaunch {
             .map_err(|_| invalid("relay destination is not a channel id"))?;
         let nonce = plan.nonce();
         let context = context_path(&plan.owner.provider, &nonce)?;
-        let header = Header::new(destination, plan.execution_nonce, config_id);
+        let mut header = Header::new(destination, plan.execution_nonce, config_id);
+        header.owner_node = Some(plan.owner.owner_node.clone());
         fs::create_dir_all(root)?;
         let base = root.join(nonce);
         fs::DirBuilder::new().mode(0o700).create(&base)?;
@@ -137,6 +138,10 @@ impl RelayLaunch {
     /// The relay's directory: its log and endpoint.
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    pub fn cancel_source(&self) -> Option<String> {
+        Some(format!("{}:{}", self.header.log_id, self.dir.to_str()?))
     }
 
     pub fn cwd(&self) -> &Path {

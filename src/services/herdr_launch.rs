@@ -646,8 +646,7 @@ async fn launch_as(
     let nonce = incarnation.context.execution_nonce.clone();
     // Held until this call and its create worker are both done, so no resolver judges it meanwhile.
     let in_flight = unplaced::LaunchInFlight::begin(&nonce);
-    let pending =
-        HostedExecution::pending(owner.clone(), nonce.clone(), source_ref(&owner, &nonce));
+    let pending = prepared::pending(owner.clone(), &nonce, &relay);
     let root = incarnation.context.provider_root.as_deref();
     let installed = match &preparation {
         Some(prep) if !(prep.recheck)(None) => Ok(HostedCasOutcome::Stale),

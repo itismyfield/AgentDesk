@@ -426,6 +426,27 @@ class AcpCell(unittest.TestCase):
         self.assertEqual((result["status"], result["transmissions"], len(server.delivered)), ("FAIL", 1, 1))
         self.assertIn("budget_exhausted", result["reasons"]["scenario"])
 
+    def test_a_failed_observation_after_t1_was_sent_keeps_its_input_and_evidence_as_fail(self):
+        server = AcpServer(READY_DETAIL)
+        server.channel_messages = mock.Mock(side_effect=InstanceError("discord unavailable"))
+        profile = Path(self.root) / "profile.yaml"
+        profile.write_text("name: agy-acp\n")
+        with mock.patch.object(scenario, "admit", return_value=self.admitted):
+            result = scenario.execute(Path("/b"), "inst", scenario.load_spec(), profiles=("agy-acp",),
+                                      rest_factory=lambda *_: server, local=server.local, clock=server.clock,
+                                      sleep=server.sleep, run_id="r1", send=server.deliver)
+        value = driver.report(result, {"state_dir": Path(self.root), "profile": profile}, "r1")
+        sent = imessage_message_id(CHANNEL, "agy-e2e-r1-T1")
+        self.assertEqual((value["schema_version"], value["status"], value["transmissions"], len(server.delivered)),
+                         (2, "FAIL", 1, 1))
+        self.assertEqual((value["instance_id"], value["boot_id"]), ("inst", "n1"))
+        self.assertEqual({item["key"]: (item["status"], item["complete"]) for item in value["assertions"]},
+                         {"E-66/T1": ("FAIL", True), "E-66/L": ("FAIL", False), "E-66/T2": ("FAIL", False),
+                          "E-66/scenario": ("FAIL", False)})
+        evidence = read_json(Path(value["evidence_paths"][0]), None)
+        self.assertEqual((evidence["inputs"], evidence["transmissions"]), ({"T1": sent}, 1))
+        self.assertIn("observation_failed", evidence["reasons"]["T1"])
+
 
 class AgyRotation(CellFixture):
     """The supervised E-66 tick on fake clocks, a scripted driver and a mocked release health detail."""
@@ -497,6 +518,31 @@ class AgyRotation(CellFixture):
                 self.tick(100 + 86400 * (elapsed == 240))
                 row = self.latest()["occurrences"][0]
                 self.assertEqual((row["functional_status"], row["timeout"]), (functional, elapsed == 240))
+
+    def test_e66_start_deadline_reason_survives_in_the_occurrence(self):
+        config = instance.load_config(self.config)
+        binary = config["worktree"] / "target/debug/agentdesk"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"bin")
+        config["admission"].write_text('{"kind": "admission"}')
+        child = mock.Mock(stdin=io.StringIO())
+        child.poll.return_value = None
+        scenario_run = mock.Mock()
+        with mock.patch.object(Path, "home", return_value=self.root):
+            result = instance.live_run(config, "u1", HEAD, scenario_run,
+                                       popen=lambda *_args, **_kwargs: contextlib.nullcontext(child),
+                                       clock=mock.Mock(side_effect=(0, instance.LIVE_WAIT_S)))
+        scenario_run.assert_not_called()
+        self.reply(driver.report(result, config, "r1"))
+        self.tick(100)
+
+        value = self.latest()
+        row = value["occurrences"][0]
+        self.assertEqual(row["reason"], "not_live_before_deadline")
+        self.assertEqual(read_json(Path(row["driver_report_path"]), {})["reason"], row["reason"])
+        self.assertEqual((row["transmissions"], row["status"], row["functional_status"]), (0, "UNEVALUABLE", "UNEVALUABLE"))
+        self.assertEqual((value["result"], value["reason"]), ("UNEVALUABLE", "MISSING_IDENTITY"))
+        self.assertEqual(read_json(self.state / "status.json", {})["agy"]["live_24h"], 0)
 
     def test_acp_cell_runs_e66_alone_and_publishes_functional_evidence_apart_from_usage(self):
         self.tick(100)

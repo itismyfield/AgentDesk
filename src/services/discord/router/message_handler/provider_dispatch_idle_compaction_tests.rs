@@ -1,15 +1,15 @@
 use super::*;
 use crate::services::claude_tui::readiness;
-use crate::services::discord::queue_io::input_owner::held_watch::{self, Verdict};
 use crate::services::discord::router::message_handler::provider_dispatch as dispatch;
 use crate::services::tui_prompt_dedupe::binding_events;
-use crate::services::tui_turn_state::idle_compaction_tests::{compacted_tail, end_turn};
-use std::io::Write;
+use crate::services::tui_turn_state::{
+    TuiTurnState, idle_compaction_tests::compacted_tail, observe_claude_jsonl_running_turn_state,
+};
 
 #[test]
-fn an_idle_compaction_tail_wakes_and_delivers_the_actual_held_front_pg() {
+fn a_verified_pane_accepts_one_front_with_an_undecided_compaction_tail_pg() {
     let fx = Fixture::with_root(
-        "idle-compaction-held-front",
+        "idle-compaction-verified-front",
         None,
         crate::config::TestRuntimeRootGuard::new(),
     );
@@ -66,9 +66,12 @@ fn an_idle_compaction_tail_wakes_and_delivers_the_actual_held_front_pg() {
     // Compaction metadata alone leaves this verified source unsettled.
     append(&started.path, &compaction_tail());
     assert!(readiness::observe(fx.logical(), Some(&started.path)).is_none());
+    assert_eq!(
+        observe_claude_jsonl_running_turn_state(&started.path),
+        TuiTurnState::Unknown,
+    );
     let heads = late_tests::write_on_enter(&fx, &intake, &started.session, &started.path, false);
     intake.runtime.block_on(async {
-        let counts = dispatch::OwnerTurn::probes(CHANNEL);
         let front = intake.front().await;
         let original = front.1.clone();
         let (entered, resume) =
@@ -83,74 +86,13 @@ fn an_idle_compaction_tail_wakes_and_delivers_the_actual_held_front_pg() {
             resume.send(()).unwrap();
         };
         let (result, ()) = tokio::join!(tokio::time::timeout(LIMIT, start), holder);
-        let result = result.expect("the actual busy admission completes its hold");
-        assert!(result.is_err_and(|error| error.starts_with("NotSent(")));
-        assert_eq!(fx.rig.sends().len(), before);
-        assert!(heads.lock().unwrap().is_empty());
-        let (_, observed) =
-            held_watch::watch_observed(source_retry_drive(&intake), original.message_id);
-        let look = tokio::time::timeout(LIMIT, observed)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(look.verdict, Verdict::Keep);
+        assert_eq!(result.expect("the busy dispatch finishes"), Ok(()));
         assert_eq!(intake.mailbox.has_active_turn().await, Ok(true));
-        let held = intake
-            .mailbox
-            .v2_request(|slot| slot.as_ref().ok_or("no owner")?.json())
-            .await
-            .unwrap();
-        assert_eq!(held["items"], json!([original.clone()]));
-        assert!(held["head_injection"].is_null());
-        assert_eq!(held["retained_inputs"], json!([]));
-        let generation = look.generation;
-        let (_, observed) =
-            held_watch::watch_observed(source_retry_drive(&intake), original.message_id);
-
-        let token = intake.mailbox.cancel_token().await.unwrap().unwrap();
-        let persistence = discord::queue_persistence_context(
-            &intake.shared,
-            &ProviderKind::Claude,
-            ChannelId::new(CHANNEL),
-        );
-        let _ = intake
-            .mailbox
-            .finish_turn_if_token(Some(token), persistence)
-            .await;
-        assert_eq!(intake.mailbox.has_active_turn().await, Ok(false));
-        assert!(inflight::clear_inflight_state(
-            &ProviderKind::Claude,
-            CHANNEL
-        ));
-        let mut end = end_turn();
-        end["sessionId"] = json!(started.session);
-        end["timestamp"] = json!(chrono::Utc::now().to_rfc3339());
-        let completed = std::iter::once(end)
-            .chain(compaction_tail())
-            .map(|record| format!("{record}\n"))
-            .collect::<String>();
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&started.path)
-            .unwrap()
-            .write_all(completed.as_bytes())
-            .unwrap();
-        let look = tokio::time::timeout(LIMIT, observed)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(look.verdict, Verdict::Wake);
-        assert_eq!(
-            look.generation, generation,
-            "the first held probe and its custody wrapper stay installed through recovery"
-        );
         source_input_settled(&intake, &original, &heads).await;
         let sends = fx.rig.sends();
         assert_eq!(sends.len() - before, 2, "the same original is sent once");
         assert!(sends[before]["text"].as_str().unwrap().contains(INPUT));
         assert_eq!(sends[before + 1]["keys"], json!(["enter"]));
-        let after = dispatch::OwnerTurn::probes(CHANNEL);
-        assert_eq!((after.0 - counts.0, after.1 - counts.1), (2, 1));
         {
             let heads = heads.lock().unwrap();
             assert_eq!(heads.len(), 2);
@@ -161,9 +103,13 @@ fn an_idle_compaction_tail_wakes_and_delivers_the_actual_held_front_pg() {
                     original.queued_generation
                 );
                 assert_eq!(head["attempt"]["target"]["execution_nonce"], nonce);
+                assert_eq!(head["attempt"]["source"]["session_id"], started.session);
+                assert_eq!(
+                    head["attempt"]["source"]["transcript"],
+                    started.path.to_str().unwrap()
+                );
             }
         }
-        idle_turn_unwound(&intake, original.message_id).await;
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
     });
 }

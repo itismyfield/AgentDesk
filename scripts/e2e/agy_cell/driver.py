@@ -15,11 +15,16 @@ from scripts.dev_instance.files import InstanceError, safe_absolute
 from scripts.e2e.continuous import budget, channel_lock, release_host, runner
 from scripts.e2e.continuous.store import write_json
 
-from . import instance, scenario
+from . import NOT_LIVE_BEFORE_DEADLINE, instance, scenario
 
 SPEC = Path(__file__).with_name("E-66.yaml")
 PROFILES = scenario.AGY_PROFILES
 STEPS = ("T1", "L", "T2")
+
+
+def assertion(name, complete, reasons):
+    return {"key": f"E-66/{name}", "status": "PASS" if complete and name not in reasons else "FAIL",
+            "complete": complete}
 
 
 def report(result, config, run_id):
@@ -31,6 +36,10 @@ def report(result, config, run_id):
              "status": result["status"] if result.get("status") in ("PASS", "FAIL") else "UNEVALUABLE",
              "reason": result.get("status")}
     if "instance_id" not in result or "nonce" not in result:
+        reasons = result.get("reasons")
+        if (value["status"] == "FAIL" and sent == 0 and isinstance(reasons, dict)
+                and reasons.get("instance") == [NOT_LIVE_BEFORE_DEADLINE]):
+            value["reason"] = NOT_LIVE_BEFORE_DEADLINE
         return value
     reasons, inputs = result.get("reasons") or {}, result.get("inputs") or {}
     evidence = config["state_dir"] / "results" / f"e66-{run_id}.json"
@@ -38,9 +47,8 @@ def report(result, config, run_id):
     value.update(instance_id=result["instance_id"], boot_id=result["nonce"], head=result.get("head"),
                  binary_sha256=result.get("binary_sha256"),
                  profile_hash=hashlib.sha256(config["profile"].read_bytes()).hexdigest(), evidence_paths=[str(evidence)],
-                 assertions=[{"key": f"E-66/{name}", "status": "FAIL" if name in reasons else "PASS",
-                              "complete": len(inputs) == len(STEPS) if name == "scenario" else name in inputs}
-                             for name in (*STEPS, "scenario")])
+                 assertions=[assertion(name, len(inputs) == len(STEPS) if name == "scenario" else name in inputs,
+                                       reasons) for name in (*STEPS, "scenario")])
     return value
 
 

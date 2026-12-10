@@ -216,3 +216,23 @@ After main `d40c06eb47` merged, the model is unchanged: the same-session promoti
 start's record verified earlier, which `Verified = TRUE` already covers, and the recovery still
 covers records without it. The Herdr reboot test now refuses another execution's Retired row at the
 identity check (its pin is verified) instead of the pin check; both rest on the missing end proof.
+## Legacy tmux end proof after a host reboot (#8905)
+
+A `Legacy` row can have no `.host_kind` file even when the tmux probe proves
+the named session ended. The earlier reboot rule required a `tmux` marker,
+so it refused a transcript whose device alone had changed. A proven reboot
+transcript can now use the absent marker together with the `Legacy` row and
+the ended probe. An explicit Herdr marker still requires its own retired row.
+
+`Transcript = "renumbered"` represents the same path, inode, and first-record
+session from a pre-boot binding. Before launching, the resolved transcript
+must match that verified file and still reach O's stored read offset. The
+binding has no recorded birth time or file size.
+
+`ResumeSameTranscript` requires delivery on that transcript from a queued
+request with the legacy end evidence. Both configurations use
+`ResumeLogged = TRUE`, so the last tmux resume nonce matches the binding.
+`IdLegacyRebootBefore` expects a liveness violation. `IdLegacyRebootFixed`
+expects all enabled rules to hold. When the last resume goes unlogged and
+leaves a different nonce, the absent marker cannot prove tmux ownership at
+the earlier nonce check, so that combination remains outside the guarantee.

@@ -12,6 +12,7 @@ pub mod codex_snapshot;
 pub mod confirm;
 mod deferred;
 pub mod deliver;
+mod diagnostics;
 pub mod host;
 pub mod input_facts;
 pub mod input_notices;
@@ -356,7 +357,7 @@ mod historical_hops;
 mod past_bind;
 mod renumbered;
 #[cfg(unix)]
-pub(crate) use renumbered::claude_cursor_continues;
+pub(crate) use renumbered::claude_resume_offset;
 // Test builds open it to the transition tests mounted in the upper test hosts.
 #[cfg(not(any(test, feature = "test-support")))]
 mod transition_cleanup;

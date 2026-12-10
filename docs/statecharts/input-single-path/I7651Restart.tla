@@ -6,24 +6,28 @@ EXTENDS InputOwnership, FiniteSets
    progress is independent of Discord recovering a notice receipt. *)
 VARIABLE restartNotices, boots, bodyProbe, committedAnchor, idlePartial
 restartState == <<boots, bodyProbe, committedAnchor, idlePartial>>
-restartVars == <<vars, restartNotices, restartState>>
+VARIABLE codexSource
+restartVars == <<vars, restartNotices, restartState, codexSource>>
 Episodes == 1..2
 WatcherProviders == {"claude", "codex", "agy"}
 NoticeSources == IF Mut \in {"none", "beforeD21"} THEN {"boot"} \cup WatcherProviders ELSE {"boot"}
+D11 == Mut \in {"d11Before", "d11After"}
+CodexCanLook == codexSource \in {"ready", "watcherReady"}
 W35 == Mut \in {"w35Before", "w35After"}
 
 CBSweepInit == CompletionWakeInit /\ CB.op = "staleCancel" /\ CB.wake
 CBSweepClear == CBCloseRow \/ CBLifecycleClears
 CBSweepRecover == IF Mut = "cbNoSweep" THEN FALSE ELSE CBSweepClear \/ CBCloseBarrier
 SweepReady == committedAnchor \in {"outside", "mailboxDone"}
-CBSweepNext == CBLook \/ CBNativeEnds \/ CBPaste \/ CBSettle \/ CBNothingLeft
+CBSweepNext == (CodexCanLook /\ CBLook) \/ CBNativeEnds \/ CBPaste \/ CBSettle \/ CBNothingLeft
         \/ (SweepReady /\ CBSweepRecover)
 
 RestartInit == /\ CBSweepInit /\ boots = 0
-        /\ bodyProbe = (IF W35 THEN "outside" ELSE "ready")
+        /\ codexSource = (IF D11 THEN "bootPending" ELSE "ready")
+        /\ bodyProbe = (IF W35 \/ D11 THEN "outside" ELSE "ready")
         /\ committedAnchor = (IF W35 THEN "committed" ELSE "outside")
-        /\ idlePartial = (IF W35 THEN "outside" ELSE "unseen")
-        /\ \E interrupted \in SUBSET Episodes, source \in NoticeSources :
+        /\ idlePartial = (IF W35 \/ D11 THEN "outside" ELSE "unseen")
+        /\ \E interrupted \in (IF D11 THEN {{}} ELSE SUBSET Episodes), source \in NoticeSources :
              restartNotices = [e \in Episodes |-> [interrupted |-> e \in interrupted,
                  source |-> source, phase |-> "unseen", copies |-> 0, mayMiss |-> TRUE,
                  partialPosted |-> FALSE]]
@@ -136,24 +140,45 @@ SettleProbe(allowReattach) ==
     /\ bodyProbe' = IF allowReattach THEN "reattachRequested" ELSE "kept"
     /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial>>
 
-RestartNext(allowReattach) == Queue \/ Reboot \/ DropInput
+RestartCore(allowReattach) == Queue \/ Reboot \/ DropInput
         \/ DecideCommittedAnchor \/ FinishCommittedMailbox
         \/ ProbeTick \/ NudgeExisting \/ NudgeUnavailable \/ SettleProbe(allowReattach)
         \/ \E e \in Episodes : RecoverNotice(e) \/ Prepare(e) \/ Create(e) \/ MissBeforeCreate(e) \/ Resolve(e)
             \/ GiveUp(e)
+(* Boot restore sees no transcript. Late discovery publishes the local owner and source;
+   before D11 only a subsequent watcher retry lets presence admit the queued head. *)
+CodexBootRestore ==
+    /\ codexSource = "bootPending"
+    /\ codexSource' = "watcherUnbound"
+    /\ UNCHANGED <<vars, restartNotices, restartState>>
+CodexRehydrate ==
+    /\ codexSource = "watcherUnbound"
+    /\ codexSource' = (IF Mut = "d11Before" THEN "retryPending" ELSE "ready")
+    /\ UNCHANGED <<vars, restartNotices, restartState>>
+CodexWatcherRetry ==
+    /\ Mut = "d11Before" /\ codexSource = "retryPending"
+    /\ codexSource' = "watcherReady"
+    /\ UNCHANGED <<vars, restartNotices, restartState>>
+RestartNext(allowReattach) == (RestartCore(allowReattach) /\ UNCHANGED codexSource)
+        \/ CodexBootRestore \/ CodexRehydrate \/ CodexWatcherRetry
+NoCodexWatcherRetry == codexSource \notin {"retryPending", "watcherReady"}
+
 RestartFairness ==
-    /\ WF_restartVars(CBLook /\ UNCHANGED <<restartNotices, restartState>>)
-    /\ WF_restartVars(CBNativeEnds /\ UNCHANGED <<restartNotices, restartState>>)
-    /\ WF_restartVars(CBPaste /\ UNCHANGED <<restartNotices, restartState>>)
-    /\ WF_restartVars(CBSettle /\ UNCHANGED <<restartNotices, restartState>>)
-    /\ WF_restartVars(SweepReady /\ CBSweepRecover /\ UNCHANGED <<restartNotices, restartState>>)
-    /\ (W35 => WF_restartVars(Reboot))
-    /\ WF_restartVars(DecideCommittedAnchor)
-    /\ WF_restartVars(FinishCommittedMailbox)
-    /\ \A e \in Episodes : WF_restartVars(RecoverNotice(e))
-                          /\ WF_restartVars(Prepare(e))
-                          /\ WF_restartVars(Create(e))
-                          /\ WF_restartVars(Resolve(e) \/ GiveUp(e))
+    /\ WF_restartVars(CodexBootRestore)
+    /\ WF_restartVars(CodexRehydrate)
+    /\ WF_restartVars(CodexWatcherRetry)
+    /\ WF_restartVars(CodexCanLook /\ CBLook /\ UNCHANGED <<restartNotices, restartState, codexSource>>)
+    /\ WF_restartVars(CBNativeEnds /\ UNCHANGED <<restartNotices, restartState, codexSource>>)
+    /\ WF_restartVars(CBPaste /\ UNCHANGED <<restartNotices, restartState, codexSource>>)
+    /\ WF_restartVars(CBSettle /\ UNCHANGED <<restartNotices, restartState, codexSource>>)
+    /\ WF_restartVars(SweepReady /\ CBSweepRecover /\ UNCHANGED <<restartNotices, restartState, codexSource>>)
+    /\ (W35 => WF_restartVars(Reboot /\ UNCHANGED codexSource))
+    /\ WF_restartVars(DecideCommittedAnchor /\ UNCHANGED codexSource)
+    /\ WF_restartVars(FinishCommittedMailbox /\ UNCHANGED codexSource)
+    /\ \A e \in Episodes : WF_restartVars(RecoverNotice(e) /\ UNCHANGED codexSource)
+                          /\ WF_restartVars(Prepare(e) /\ UNCHANGED codexSource)
+                          /\ WF_restartVars(Create(e) /\ UNCHANGED codexSource)
+                          /\ WF_restartVars((Resolve(e) \/ GiveUp(e)) /\ UNCHANGED codexSource)
 
 RestartBeforeD22 == RestartInit /\ [][RestartNext(TRUE)]_restartVars /\ RestartFairness
 RestartSpec == RestartInit /\ [][RestartNext(FALSE)]_restartVars /\ RestartFairness

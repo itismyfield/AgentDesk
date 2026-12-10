@@ -477,6 +477,7 @@ impl Fixture {
         let nonce = launcher.nonces.lock().unwrap()[0].clone();
         let context = context_of(&nonce);
         self.rig.run_provider(&context, false);
+        self.rig.show_panes(&[PANE]);
         let launched = crate::services::tui_prompt_dedupe::binding_context::execution_context(
             "claude", &nonce,
         )
@@ -819,6 +820,7 @@ mod reconnect;
 
 #[path = "provider_dispatch_herdr_busy_entry_tests.rs"]
 mod busy_entry_tests;
+pub(in crate::services::discord::router::message_handler) use busy_entry_tests::run_persistent_thread_routine;
 #[path = "provider_dispatch_herdr_clear_fence_tests.rs"]
 mod clear_fence_tests;
 #[path = "provider_dispatch_herdr_tmux_launch_tests.rs"]
@@ -938,7 +940,6 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
         compact_percent: None,
         compact_lower_bound_tokens: 0,
         compact_token_limit: None,
-        cache_ttl_minutes: None,
         dispatch_type: None,
         force_fresh: false,
         submission: None,
