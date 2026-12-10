@@ -180,6 +180,10 @@ pub mod registry {
             self.by_tmux_session.len()
         }
 
+        pub fn is_empty(&self) -> bool {
+            self.by_tmux_session.is_empty()
+        }
+
         pub fn contains_key(&self, channel_id: &ChannelId) -> bool {
             self.channel_binding(channel_id)
                 .and_then(|binding| self.by_tmux_session.get(&binding.tmux_session_name))

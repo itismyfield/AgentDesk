@@ -50,13 +50,15 @@ pub trait ResumeRuntimePort: Send + Sync {
     ) -> BoxFuture<'a, ()>;
 }
 
+type HostRefusalCheck = for<'a> fn(
+    &'a PgPool,
+    Option<&'a ProviderKind>,
+    Option<ChannelId>,
+    &'a str,
+    &'a str,
+) -> BoxFuture<'a, Option<String>>;
+
 pub struct ResumePorts<'a, R> {
     pub registry: Option<&'a R>,
-    pub host_refusal: for<'b> fn(
-        &'b PgPool,
-        Option<&'b ProviderKind>,
-        Option<ChannelId>,
-        &'b str,
-        &'b str,
-    ) -> BoxFuture<'b, Option<String>>,
+    pub host_refusal: HostRefusalCheck,
 }
