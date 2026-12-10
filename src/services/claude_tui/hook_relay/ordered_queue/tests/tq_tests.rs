@@ -365,35 +365,6 @@ impl Tq {
     fn replies_left(&self) -> usize {
         std::fs::read_dir(self.queue_dir.join("responses")).map_or(0, |d| d.count())
     }
-
-    fn feedback_pending(&self) -> usize {
-        self.state.memento_feedback_pending_for_tests(&self.a)
-    }
-
-    /// A memento recall on A whose feedback the next attached Stop of A must flush.
-    async fn seed_feedback(&self) {
-        let recall = json!({
-            "tool_name": "mcp__memento__recall",
-            "tool_response": {"_meta": {"searchEventId": "4308"}}
-        });
-        let (status, _) = self.direct("PostToolUse", &self.a, recall).await;
-        assert_eq!(status, 202);
-        assert_eq!(self.feedback_pending(), 1);
-    }
-
-    async fn direct(&self, event: &str, command: &str, payload: Value) -> (u16, Value) {
-        let app = hook_receiver_router_with_state(self.state.clone());
-        let request = Request::builder()
-            .method(Method::POST)
-            .uri(format!("/hooks/claude/{event}?session_id={command}"))
-            .header("content-type", "application/json")
-            .body(Body::from(payload.to_string()))
-            .unwrap();
-        let response = app.oneshot(request).await.unwrap();
-        let status = response.status().as_u16();
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        (status, serde_json::from_slice(&body).unwrap())
-    }
 }
 
 impl Drop for Tq {
@@ -514,13 +485,11 @@ async fn late_stop_after_refusals(tq: &Tq, producer_delay: Duration) {
     );
     tq.until("Pending B", |tq| tq.pending_b_seq().is_some())
         .await;
-    // SessionStart clears A's feedback after it logs Pending B, so the seed waits for the
-    // receiver's answer, which the proxy records once the handler returned.
+    // Wait for the receiver to accept SessionStart before triggering the Stop fault.
     tq.until("SessionStart accepted", |tq| {
         !tq.accepted("SessionStart").is_empty()
     })
     .await;
-    tq.seed_feedback().await;
     std::fs::write(tq.b_path(), format!("{{\"sessionId\":\"{}\"}}\n", tq.b)).unwrap();
     let (registry_before, mut rx) = ((buffered(&tq.a), buffered(&tq.b)), tq.state.subscribe());
 
@@ -579,17 +548,6 @@ async fn late_stop_after_refusals(tq: &Tq, producer_delay: Duration) {
         "log ends with Resolved of Pending B"
     );
     let (registry_after, kinds) = ((buffered(&tq.a), buffered(&tq.b)), drained_kinds(&mut rx));
-    // A pending recall is reminded on two Stops, then dropped; a consumed late Stop spends one.
-    let mut flushed = Vec::new();
-    for _ in 0..2 {
-        let (status, body) = tq.direct("Stop", &tq.a, json!({})).await;
-        flushed.push(status == 202 && body.get("memento_tool_feedback_flush").is_some());
-    }
-    assert_eq!(
-        flushed,
-        [true, true],
-        "feedback not consumed: both reminders stay for the next attached Stops"
-    );
     assert_eq!(tq.replies_left(), 0, "response path absent");
     assert!(accepted[0].1, "the late Stop is delivered detached");
     assert_eq!(

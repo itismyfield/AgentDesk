@@ -34,13 +34,6 @@ async fn borrowed_preludes_survive_six_requeues_disk_restart_and_first_inflight_
     let body = "original user input\r\nwith exact bytes";
     recovery_text::store_turn_end_wip_warning(Some(&pool), &provider, channel.get(), "dirty")
         .unwrap();
-    recovery_text::store_voluntary_feedback_reminder(
-        Some(&pool),
-        &provider,
-        channel.get(),
-        "evaluate",
-    )
-    .unwrap();
     recovery_text::store_session_retry_context_with_audit(
         Some(&pool),
         channel.get(),
@@ -49,7 +42,7 @@ async fn borrowed_preludes_survive_six_requeues_disk_restart_and_first_inflight_
     )
     .unwrap();
     let mut context = RetryPromptContext::raw(Some(raw.into()));
-    let expected = "[WIP 리마인더 — 이전 턴 종료 시 커밋되지 않은 변경사항 감지]\n\ndirty\n\n[메모리 리마인더 — 이전 턴 recall 후 tool_feedback 미평가]\n\nevaluate\n\n[이전 대화 복원 — 새 세션 시작으로 최근 대화를 컨텍스트에 포함합니다]\n\nuser: recover\n\nquoted\r\n[WIP 리마인더] is user text\n";
+    let expected = "[WIP 리마인더 — 이전 턴 종료 시 커밋되지 않은 변경사항 감지]\n\ndirty\n\n[이전 대화 복원 — 새 세션 시작으로 최근 대화를 컨텍스트에 포함합니다]\n\nuser: recover\n\nquoted\r\n[WIP 리마인더] is user text\n";
     for attempt in 0..7 {
         let prepared = prepare(&shared, &provider, channel, context).await;
         assert_eq!(
@@ -82,7 +75,6 @@ async fn borrowed_preludes_survive_six_requeues_disk_restart_and_first_inflight_
         );
         for (kind, value) in [
             ("turn_end_wip_warning", "dirty"),
-            ("voluntary_feedback_reminder", "evaluate"),
             ("session_retry_context", "user: recover"),
         ] {
             assert_eq!(

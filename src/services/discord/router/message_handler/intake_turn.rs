@@ -1283,7 +1283,6 @@ pub(super) async fn handle_text_message(
         };
         let prepared_prompt = retry_prompt::prepare(shared, &provider, channel_id, retry_prompt_context).await;
         let session_retry_context = prepared_prompt.recovery.clone();
-        let feedback_reminder: Option<String> = None;
         let wip_warning: Option<String> = None;
         let reply_context = prepared_prompt.rendered.clone();
 
@@ -1616,7 +1615,6 @@ pub(super) async fn handle_text_message(
                         shared, http, provider: &provider, channel_id, user_msg_id,
                         placeholder_msg_id, turn_start_attempt: _turn_start_attempt,
                         session_retry_context: None,
-                        feedback_reminder: feedback_reminder.as_deref(),
                         wip_warning: wip_warning.as_deref(),
                     },
                     &cancel_token,
@@ -1685,7 +1683,6 @@ pub(super) async fn handle_text_message(
                     placeholder_msg_id,
                     turn_start_attempt: _turn_start_attempt,
                     session_retry_context: None,
-                    feedback_reminder: feedback_reminder.as_deref(),
                     wip_warning: wip_warning.as_deref(),
                 },
                 &enqueue_outcome,

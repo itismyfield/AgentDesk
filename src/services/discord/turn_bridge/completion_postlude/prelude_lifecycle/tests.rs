@@ -23,7 +23,7 @@ pub(super) fn fixture(prompt: &str) -> (tempfile::TempDir, InflightTurnState) {
         "\u{1e}agentdesk.retry-prompt.v1\n{}",
         serde_json::json!({
             "version": 1, "legacy_rendered": false, "raw": null,
-            "selected": {"recovery": null, "feedback": null, "wip": null},
+            "selected": {"recovery": null, "wip": null},
             "expected_prompt": prompt,
         })
     ));

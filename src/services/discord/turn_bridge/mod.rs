@@ -180,8 +180,7 @@ use memory_lifecycle::{
 };
 pub use memory_lifecycle::{spawn_memory_reflect_task, take_memento_reflect_request};
 use recall_feedback::{
-    analyze_recall_feedback_turn, build_voluntary_feedback_reminder, reminder_transcript_event,
-    transcript_contains_explicit_memento_tool_call,
+    analyze_recall_feedback_turn, transcript_contains_explicit_memento_tool_call,
 };
 pub(super) use retry_state::spawn_retry_with_history_with_release;
 use retry_state::{

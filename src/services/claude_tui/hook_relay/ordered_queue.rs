@@ -1777,26 +1777,8 @@ mod tests {
         let _root = crate::config::set_agentdesk_root_for_test(temp_dir.path());
         let session_id = "worker-crash-after-stop-acceptance";
         let state = crate::services::claude_tui::hook_server::HookServerState::new();
+        let mut rx = state.subscribe();
         let app = crate::services::claude_tui::hook_server::hook_receiver_router_with_state(state);
-        let search = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri(format!("/hooks/claude/PostToolUse?session_id={session_id}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        json!({
-                            "tool_name":"mcp__memento__recall",
-                            "tool_response":{"_meta":{"searchEventId":"4308"}}
-                        })
-                        .to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(search.status().as_u16(), 202);
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -1885,8 +1867,9 @@ mod tests {
         assert!(recovery_status.success());
         proxy.await.unwrap();
 
-        assert!(first_body.get("memento_tool_feedback_flush").is_some());
-        assert!(second_body.get("memento_tool_feedback_flush").is_some());
+        assert_eq!(first_body["ok"], true);
+        assert_eq!(first_body["event"], "stop");
+        assert_eq!(second_body, first_body);
         assert!(
             !request_path.exists(),
             "recovery worker removes the request only after cached acceptance"
@@ -1894,13 +1877,17 @@ mod tests {
         let response_path = response_path.unwrap();
         let response: OrderedHookRelayResponse =
             serde_json::from_slice(&std::fs::read(response_path).unwrap()).unwrap();
-        assert!(
-            response
-                .result
-                .as_ref()
-                .is_ok_and(|body| body.get("memento_tool_feedback_flush").is_some()),
-            "durable worker response must retain the accepted Stop flush"
+        assert_eq!(
+            response.result.as_ref(),
+            Some(&first_body),
+            "durable worker response must retain the cached Stop receipt"
         );
+        // Cached replay must not re-run receiver side effects (broadcast once, not twice).
+        assert_eq!(
+            rx.try_recv().unwrap().kind,
+            crate::services::claude_tui::hook_server::HookEventKind::Stop
+        );
+        assert!(rx.try_recv().is_err());
 
         let followup = routers
             .read()
@@ -1920,9 +1907,10 @@ mod tests {
         let followup_body: Value =
             serde_json::from_slice(&to_bytes(followup.into_body(), usize::MAX).await.unwrap())
                 .unwrap();
-        assert!(
-            followup_body.get("memento_tool_feedback_flush").is_some(),
-            "worker-crash replay must leave the sole Stop retry available to the next fresh boundary"
+        assert_eq!(followup_body["ok"], true);
+        assert_eq!(
+            rx.try_recv().unwrap().kind,
+            crate::services::claude_tui::hook_server::HookEventKind::Stop
         );
     }
 

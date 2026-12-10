@@ -43,19 +43,14 @@ fn full_memento_prompt_carries_tool_feedback_contract() {
     );
     assert!(
         prompt.contains(
-            "feedback contract: in the same turn you use `recall`/`context` results, \
-             call `mcp__memento__tool_feedback` once"
+            "feedback contract: only when `recall`/`context` results guide a decision or are \
+             clearly wrong, call `mcp__memento__tool_feedback` once"
         ),
-        "Full+memento prompt must carry the tool_feedback contract, got: {prompt}"
+        "Full+memento prompt must carry the conditional tool_feedback contract, got: {prompt}"
     );
-    // Required params surfaced verbatim per the current memento schema:
-    // required = tool_name/relevant/sufficient; search_event_id is optional
-    // (recommended when the response carries _meta.searchEventId).
+    assert!(!prompt.contains("in the same turn you use"));
     assert!(prompt.contains("required: `tool_name`, `relevant`, `sufficient`"));
-    assert!(prompt.contains(
-        "when the response carries `_meta.searchEventId`, \
-         also pass it as `search_event_id` — recommended"
-    ));
+    assert!(prompt.contains("optional: `search_event_id`, `fragment_judgments`"));
     // Deferred-tool loading instruction.
     assert!(prompt.contains("ToolSearch `select:mcp__memento__tool_feedback`"));
     // #5168: the model owns its own recall now — the Full prompt must not carry

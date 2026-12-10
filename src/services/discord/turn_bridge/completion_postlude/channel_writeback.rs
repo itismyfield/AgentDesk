@@ -29,14 +29,10 @@
 //!      still prevents even constructing the cross-session request.
 //!   3. memory capture scheduling. Raw-turn capture is disabled for Memento and
 //!      retained only for the file backend.
-//!   4. voluntary tool_feedback reminder stash — `store_voluntary_feedback_reminder`
-//!      writes a (provider, channel_id) KV that the NEXT live intake takes and
-//!      injects into the model prompt (`response_format.rs`). Gated via
-//!      [`feedback_reminder_to_stash`].
-//!   5. api-friction memory — `record_api_friction_reports` calls
+//!   4. api-friction memory — `record_api_friction_reports` calls
 //!      `backend.remember(..)`, landing in the agent's memento memory that a live
 //!      turn's recall can surface.
-//!   6. turn-end WIP warning stash — a provider/channel KV consumed by next intake.
+//!   5. turn-end WIP warning stash — a provider/channel KV consumed by next intake.
 //!
 //! Final session status, watcher resume, turn-start removal, restart-report clear,
 //! and mailbox recovery-marker clear use fresh ownership conjuncts at their own
@@ -367,29 +363,6 @@ pub(in crate::services::discord::turn_bridge) async fn persist_provider_session(
     }
 }
 
-/// #4658 F1: gate the voluntary tool_feedback reminder stash on channel
-/// ownership. `store_voluntary_feedback_reminder` writes a (provider,
-/// channel_id) KV that the NEXT live intake takes and injects into the model
-/// prompt (`response_format.rs`), so a scheduled-snapshot turn stashing a
-/// reminder would leak its recall/feedback output into the live conversation's
-/// next turn (same F1-invariant class as the sessions-map writeback).
-///
-/// Returns the reminder to stash ONLY for a channel-owning turn; a suppressed turn
-/// (`channel_effects_suppressed`) yields `None` so nothing is written to the shared
-/// channel KV.
-pub(in crate::services::discord::turn_bridge) fn feedback_reminder_to_stash(
-    channel_effects_suppressed: bool,
-    reminder: Option<String>,
-) -> Option<String> {
-    // #4658 F1 isolation guard: removing this early return re-introduces the
-    // completion-side reminder leak (covered by
-    // `scheduled_snapshot_turn_does_not_stash_feedback_reminder`).
-    if channel_effects_suppressed {
-        return None;
-    }
-    reminder
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -551,29 +524,6 @@ mod tests {
         assert_eq!(
             provider_session_clear_key(false, false, Some("host:live-channel")),
             None
-        );
-    }
-
-    /// Mutation proof (F-1): a scheduled-snapshot turn must NOT stash a
-    /// voluntary tool_feedback reminder into the channel-scoped KV — otherwise
-    /// the next live intake would inject it into the live prompt. Deleting the
-    /// isolation guard in `feedback_reminder_to_stash` makes this FAIL on the
-    /// `is_none()` assertion (not a compile error).
-    #[test]
-    fn scheduled_snapshot_turn_does_not_stash_feedback_reminder() {
-        let reminder = Some("please leave tool_feedback for your recall".to_string());
-
-        let stashed = feedback_reminder_to_stash(true, reminder.clone());
-        assert!(
-            stashed.is_none(),
-            "suppressed turn must not stash a feedback reminder into the channel KV"
-        );
-
-        // A normal (channel-owning) turn still stashes so live coverage stays.
-        let stashed_normal = feedback_reminder_to_stash(false, reminder.clone());
-        assert_eq!(
-            stashed_normal, reminder,
-            "normal turn must still stash the feedback reminder for next-turn injection"
         );
     }
 

@@ -66,21 +66,6 @@ pub(super) fn format_session_retry_context(raw_context: &str) -> Option<String> 
     }
 }
 
-/// #4307 PR-B: wraps the voluntary tool_feedback reminder stashed at the end of
-/// the previous turn into a labeled context block for the next turn's prompt.
-/// Returns `None` for an empty reminder so the prompt is byte-for-byte unchanged
-/// when nothing was stashed.
-pub(super) fn format_voluntary_feedback_reminder(reminder: &str) -> Option<String> {
-    let reminder = reminder.trim();
-    if reminder.is_empty() {
-        None
-    } else {
-        Some(format!(
-            "[메모리 리마인더 — 이전 턴 recall 후 tool_feedback 미평가]\n\n{reminder}"
-        ))
-    }
-}
-
 /// #4196: wraps the turn-end WIP (uncommitted-changes) warning stashed at the
 /// end of the previous turn into a labeled context block for the next turn's
 /// prompt, so the agent is reminded to commit/stash before the worktree state is

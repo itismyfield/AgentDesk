@@ -168,7 +168,6 @@ fn outer_failure(alias: bool, header: bool) {
     });
     let _reset = Reset;
     let shared = crate::services::discord::make_shared_data_for_tests();
-    ingress.seed_feedback(&h);
     let before_h = buffered(&h);
     let before_a = buffered(&a);
     let mut rx = ingress.state.subscribe();
@@ -229,7 +228,6 @@ fn outer_failure(alias: bool, header: bool) {
         ),
         (0, 0, 0, 0)
     );
-    assert_eq!(ingress.pending_feedback(&h), 1);
     APPEND_FAULT.with(|f| f.set(None));
     assert_eq!(events(channel).len(), log_before);
     if alias {
@@ -248,7 +246,6 @@ fn outer_failure(alias: bool, header: bool) {
             (buffered(&h) - before_h, buffered(&b), drain(&mut rx)),
             (0, 0, 0)
         );
-        assert_eq!(ingress.pending_feedback(&h), 1);
         dedupe::pane_registration::BLOCK_ALIAS.set(false);
     }
     rehydrate_existing_claude_tui_bindings(&shared);

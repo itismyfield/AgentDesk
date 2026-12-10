@@ -405,12 +405,11 @@ pub(super) async fn run_completion_postlude(
             .as_ref()
             .map(|binding| binding.role_id.as_str()),
     );
-    let mut recall_feedback_analysis =
-        if should_analyze_recall_feedback || memento_tool_call_observed {
-            Some(analyze_recall_feedback_turn(&transcript_events))
-        } else {
-            None
-        };
+    let recall_feedback_analysis = if should_analyze_recall_feedback || memento_tool_call_observed {
+        Some(analyze_recall_feedback_turn(&transcript_events))
+    } else {
+        None
+    };
     let reminders_allowed = !channel_effects_suppressed
         && prelude_completed
         && prelude_lifecycle::settle(
@@ -420,38 +419,6 @@ pub(super) async fn run_completion_postlude(
             &turn_id,
         )
         .await;
-    if reminders_allowed
-        && let Some(analysis) = recall_feedback_analysis.as_ref()
-        && let Some(reminder) = channel_writeback::feedback_reminder_to_stash(
-            channel_effects_suppressed,
-            build_voluntary_feedback_reminder(analysis),
-        )
-    {
-        // #4658 F1: gated on channel ownership above — a scheduled-snapshot turn
-        // never reaches this stash (see feedback_reminder_to_stash).
-        // #4307 PR-B: stash the reminder (provider-scoped key) so the NEXT turn's
-        // intake takes it and injects it into the model context (turn N+1). The
-        // transcript event below only records it in the session_transcripts DB —
-        // the stash is the channel that reaches the next prompt. Borrow before
-        // the move into `reminder_transcript_event`. A stash failure only loses
-        // the next-turn nudge (the transcript record still lands), so warn+skip.
-        if let Err(error) = super::recovery_text::store_voluntary_feedback_reminder(
-            shared_owned.pg_pool.as_ref(),
-            &provider,
-            channel_id.get(),
-            &reminder,
-        ) {
-            tracing::warn!(
-                channel_id = channel_id.get(),
-                turn_id = turn_id.as_str(),
-                provider = provider.as_str(),
-                error = %error,
-                "failed to stash voluntary tool_feedback reminder for next-turn injection"
-            );
-        }
-        SessionTranscriptEvent::append(&mut transcript_events, reminder_transcript_event(reminder));
-        recall_feedback_analysis = Some(analyze_recall_feedback_turn(&transcript_events));
-    }
     // #4196: stash an uncommitted-worktree warning for the next intake using
     // the existing #3792 detector. Only the channel owner may affect the session.
     // A clean worktree returns None; a failed stash leaves the channel-post backstop.
