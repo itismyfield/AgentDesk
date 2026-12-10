@@ -56,7 +56,7 @@ Base `68695a5794`, Refs #7651. The periodic watchdog pinned the current inflight
 | Model transition | Code coordinate |
 |---|---|
 | `WatchdogPin` | `health/watcher_respawn.rs:581` due gate, `:650` load and pin the current row |
-| `WatchdogDecide("fixed")` retire | `health/watcher_respawn.rs:656` → `health/watcher_respawn/native_tui_retire.rs:18` exact pin lock, `:22` explicit `ClaudeTui`/`CodexTui`, `:31` clear the absence entry |
+| `WatchdogDecide("fixed")` retire | `health/watcher_respawn.rs:656` → `native_tui_retire::retires` locks the exact pin, checks for explicit `ClaudeTui`/`CodexTui`, and clears the absence entry |
 | `WatchdogDecide` rebind | `health/watcher_respawn.rs:659` → `health.rs:747` (`legacy_rebind_enter`, `watcher_respawn.rs:364`); a mismatched pin is refused, so only a verified pin attaches |
 | `WatchdogOwnerSettle` | tui_o row end (`tui_prompt_relay/claude_idle_runtime.rs:8-50`, `recovery_engine/herdr_row_end.rs:34-72`) |
 | `WatchdogStart` | `queue_io/input_owner/closed.rs:11-34`, `queue_dispatch.rs:218-243` |
