@@ -1317,7 +1317,7 @@ mod tests {
                 row.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
                 row.turn_nonce = token.turn_nonce().map(str::to_owned);
                 save_inflight_state(&row).unwrap();
-                let http = Arc::new(serenity::Http::new("fixture-token"));
+                let http = Arc::new(serenity::http::Http::new("fixture-token"));
                 shared
                     .turn_view_reconciler
                     .record_test_reactions(http.clone());
