@@ -631,7 +631,7 @@ mod tests {
         file.write_all(&vec![b'x'; big]).unwrap();
         file.write_all(b"\ntail").unwrap();
         let mut capture = ObservationCapture::open(source_id_for("o", &path).unwrap(), 0).unwrap();
-        let mut take = |capture: &mut ObservationCapture| match capture.poll(MAX) {
+        let take = |capture: &mut ObservationCapture| match capture.poll(MAX) {
             CaptureOutcome::Batch(batch) => batch.records,
             CaptureOutcome::Anomaly(anomaly) => panic!("anomaly {:?}", anomaly.kind),
         };
