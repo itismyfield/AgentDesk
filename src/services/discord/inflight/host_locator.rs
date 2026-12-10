@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::InflightTurnState;
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::provider::ProviderKind;
 use crate::services::session_host::{HostKind, HostedRuntimeLocator};
 use crate::services::tui_o::cutover::{self, BodyClaim, IdentityError, claude_thread};
 
@@ -138,6 +139,23 @@ impl InflightTurnState {
             cutover::resolve_process_thread(destination, parent, kind).await?;
         }
         Ok(())
+    }
+
+    pub(in crate::services::discord) fn is_confirmed_claude_or_codex_tui(
+        &self,
+        destination: u64,
+    ) -> bool {
+        use {ProviderKind as P, RuntimeHandoffKind as K};
+        if self.process_thread_scope(destination).is_some() {
+            return false;
+        }
+        matches!(
+            (
+                self.provider_kind(),
+                self.body_runtime_kind_for(destination)
+            ),
+            (Some(P::Claude), Some(K::ClaudeTui)) | (Some(P::Codex), Some(K::CodexTui))
+        )
     }
 
     pub(in crate::services::discord) fn has_pane_body_runtime(&self, destination: u64) -> bool {
