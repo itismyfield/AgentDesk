@@ -52,8 +52,8 @@ pub use crate::services::channel_roles::resolve_workspace;
 pub use validation::resolve_role_binding;
 pub use validation::{
     BotChannelRoutingGuardFailure, bot_settings_allow_channel, channel_supports_provider,
-    has_configured_channel_binding, resolve_cache_ttl_minutes, resolve_dispatch_profile,
-    validate_bot_channel_routing, validate_bot_channel_routing_with_provider_channel,
+    has_configured_channel_binding, resolve_dispatch_profile, validate_bot_channel_routing,
+    validate_bot_channel_routing_with_provider_channel,
 };
 pub use write::save_bot_settings;
 
