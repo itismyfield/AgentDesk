@@ -4,6 +4,10 @@ import io
 import json
 import os
 from pathlib import Path
+import select
+import shlex
+import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -13,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 from tests import test_dev_instance as fixture
-from scripts.dev_instance import __main__ as cli, identity, discord_rest
+from scripts.dev_instance import __main__ as cli, identity, discord_rest, keeper
 from scripts.dev_instance.files import write_private_json
 
 
@@ -56,35 +60,26 @@ class InstanceDownTests(unittest.TestCase):
             os.close(descriptor)
         return listener
 
-    def test_down_removes_declared_stale_native_tmux_socket(self):
-        listener = self._tmux_socket()
-        listener.close()
-        code, result = self.down()
-        self.assertEqual(code, 0, result)
-        self.assertEqual(result['status'], 'REMOVED')
-        self.assertEqual(result['credential_files'], 0)
-        self.assertFalse(self.root.exists())
-
     def test_live_publication_witness_preserves_strictness_and_original_socket_identity(self):
         from scripts.dev_instance.files import publish_runtime, read_regular_text
         listener = self._tmux_socket()
         listener.close()
         leaf = self.root/'runtime/instance-run.json'
-        for context in (None, []):
+        for context in (None, [], {}):
             with self.assertRaises(ValueError):
                 publish_runtime(self.root, 'runtime/instance-run.json', {'generation': 1}, live_sockets=context)
             self.assertFalse(leaf.exists())
-        identity = publish_runtime(self.root, 'runtime/instance-run.json', {'generation': 1}, live_sockets={})
-        original = read_regular_text(leaf)
         metadata = (self.root/'runtime/tmux/socket').lstat()
+        exact = {str(self.root/'runtime/tmux/socket'): (metadata.st_dev, metadata.st_ino)}
+        identity = publish_runtime(self.root, 'runtime/instance-run.json', {'generation': 1}, live_sockets=exact)
+        original = read_regular_text(leaf)
         wrong = {str(self.root/'runtime/tmux/socket'): (metadata.st_dev, metadata.st_ino+1)}
         with self.assertRaises(ValueError):
             publish_runtime(self.root, 'runtime/instance-run.json', {'generation': 2}, identity, wrong)
-        self.assertEqual(read_regular_text(leaf), original)
         unknown = self._tmux_socket('unknown')
         unknown.close()
         with self.assertRaises(ValueError):
-            publish_runtime(self.root, 'runtime/instance-run.json', {'generation': 2}, identity, {})
+            publish_runtime(self.root, 'runtime/instance-run.json', {'generation': 2}, identity, exact)
         self.assertEqual(read_regular_text(leaf), original)
 
     def test_down_rejects_unknown_socket_and_fifo_without_partial_deletion(self):
@@ -100,98 +95,6 @@ class InstanceDownTests(unittest.TestCase):
                 self.assertTrue((self.root/'manifest.json').exists())
                 self.assertTrue(leaf.exists())
             leaf.unlink()
-
-    def test_down_holds_unidentified_live_tmux_endpoint(self):
-        listener = self._tmux_socket()
-        listener.listen(1)
-        self.addCleanup(listener.close)
-        with patch('scripts.dev_instance.down.subprocess.run', side_effect=OSError):
-            code, result = self.down()
-        self.assertEqual(code, 6, result)
-        self.assertTrue((self.root/'manifest.json').exists())
-        self.assertTrue((self.root/'runtime/tmux/socket').exists())
-
-    def test_down_closes_only_the_declared_tmux_server_and_waits_for_its_panes(self):
-        from scripts.dev_instance import down
-        listener = self._tmux_socket()
-        listener.listen(8)
-        self.addCleanup(listener.close)
-        child = subprocess.Popen([sys.executable, '-c', 'import time;time.sleep(60)'])
-        def finish():
-            if child.poll() is None:
-                child.terminate()
-            child.wait(timeout=5)
-        self.addCleanup(finish)
-        calls = []
-        def control(argv, **kwargs):
-            self.assertEqual(argv[:3], ['tmux', '-S', 'socket'])
-            self.assertEqual(Path.cwd(), self.root/'runtime/tmux')
-            self.assertEqual(kwargs['env']['TMUX_TMPDIR'], str(self.root/'runtime/tmux'))
-            calls.append(argv[3])
-            if argv[3] == 'list-sessions':
-                output = self.manifest['hosts']['tmux']['prefix']+'-claude\n'
-            elif argv[3] in ('list-panes', 'display-message'):
-                output = str(child.pid)+'\n'
-            else:
-                self.assertEqual(argv[3:], ['kill-server'])
-                finish()
-                listener.close()
-                (self.root/'runtime/tmux/socket').unlink()  # tmux can remove its own endpoint.
-                output = ''
-            return SimpleNamespace(returncode=0, stdout=output)
-        with patch.object(down.subprocess, 'run', side_effect=control):
-            code, result = self.down()
-        self.assertEqual(code, 0, result)
-        self.assertEqual(calls, ['list-sessions', 'list-panes', 'display-message', 'kill-server'])
-        self.assertIsNotNone(child.poll())
-        self.assertFalse(self.root.exists())
-
-    def test_down_holds_empty_pane_list_even_with_a_valid_server_pid(self):
-        from scripts.dev_instance import down
-        listener = self._tmux_socket()
-        listener.listen(8)
-        self.addCleanup(listener.close)
-        calls = []
-        def control(argv, **kwargs):
-            calls.append(argv[3])
-            output = {'list-sessions': self.manifest['hosts']['tmux']['prefix']+'-claude\n',
-                      'list-panes': '', 'display-message': '99999999\n', 'kill-server': ''}[argv[3]]
-            return SimpleNamespace(returncode=0, stdout=output)
-        with patch.object(down.subprocess, 'run', side_effect=control), patch.object(down, '_wait_gone') as wait:
-            code, result = self.down()
-        self.assertEqual(code, 6, result)
-        self.assertEqual(result['status'], 'HOLD')
-        self.assertEqual(calls, ['list-sessions', 'list-panes', 'display-message'])
-        wait.assert_not_called()
-        self.assertTrue((self.root/'manifest.json').exists())
-        self.assertTrue((self.root/'runtime/tmux/socket').exists())
-
-    def test_down_holds_foreign_tmux_sessions_without_kill_or_deletion(self):
-        listener = self._tmux_socket()
-        listener.listen(1)
-        self.addCleanup(listener.close)
-        with patch('scripts.dev_instance.down.subprocess.run', return_value=SimpleNamespace(returncode=0, stdout='AgentDesk-operating\n')) as control:
-            code, result = self.down()
-        self.assertEqual(code, 6, result)
-        self.assertEqual(control.call_count, 1)
-        self.assertEqual(control.call_args.args[0][3], 'list-sessions')
-        self.assertTrue((self.root/'manifest.json').exists())
-
-    def test_down_refuses_replaced_tmux_socket_before_unlink(self):
-        from scripts.dev_instance import down
-        listener = self._tmux_socket()
-        listener.close()
-        original = down._quiesce
-        def replace(*args):
-            result = original(*args)
-            (self.root/'runtime/tmux/socket').rename(self.root/'runtime/tmux/original')
-            replacement = self._tmux_socket()
-            replacement.close()
-            return result
-        with patch.object(down, '_quiesce', side_effect=replace):
-            self.assertEqual(self.down()[0], 2)
-        self.assertTrue((self.root/'runtime/tmux/socket').exists())
-        self.assertTrue((self.root/'manifest.json').exists())
 
     def test_down_does_not_admit_a_symlink_as_the_tmux_socket(self):
         outside = self.fixture.home/'outside'
@@ -472,7 +375,7 @@ class InstanceDownTests(unittest.TestCase):
             {'root':str(self.root),'nonce':str(uuid.uuid4()),'state':'RUNNING',
              'keeper_pid':dead.pid,'known_resources_closed':False,'gateway_exit_confirmed':False,
              'sockets':{},'resources':[{'kind':kind,'pid':dead.pid,'exitcode':None,'state':'LIVE'}
-                                      for kind in ['postgres','herdr']]})
+                                      for kind in ['postgres','herdr','tmux']]})
         self.assertEqual(self.down()[0],0)
         self.assertFalse(self.root.exists())
 
@@ -484,7 +387,7 @@ class InstanceDownTests(unittest.TestCase):
             {'root':str(self.root),'nonce':str(uuid.uuid4()),'state':'RUNNING',
              'keeper_pid':dead.pid,'known_resources_closed':False,'gateway_exit_confirmed':False,
              'sockets':{},'resources':[{'kind':kind,'pid':dead.pid,'exitcode':None,'state':'LIVE'}
-                                      for kind in ['postgres','herdr']]})
+                                      for kind in ['postgres','herdr','tmux']]})
         with acquire(self.root,self.root.name),patch('scripts.dev_instance.lifecycle.MAX_STOP_GRACE_SECONDS',.05):
             self.assertEqual(self.down()[0],6)
         self.assertTrue((self.root/'receipt.json').exists())
@@ -496,7 +399,7 @@ class InstanceDownTests(unittest.TestCase):
             {'root':str(self.root),'nonce':str(uuid.uuid4()),'state':'RUNNING',
              'keeper_pid':dead.pid,'known_resources_closed':False,'gateway_exit_confirmed':False,
              'sockets':{},'resources':[{'kind':kind,'pid':os.getpid(),'exitcode':None,'state':'LIVE'}
-                                      for kind in ['postgres','herdr']]})
+                                      for kind in ['postgres','herdr','tmux']]})
         self.assertEqual(self.down()[0],6)
         self.assertTrue((self.root/'receipt.json').exists())
 
@@ -598,12 +501,139 @@ class InstanceDownTests(unittest.TestCase):
         self.assertIsNone(child.poll())
 
     def test_live_keeper_and_child_exit_before_removal(self):
-        self._live_keeper_and_child_exit_before_removal(False)
+        self._live_keeper_and_child_exit_before_removal()
 
-    def test_live_keeper_publication_accepts_late_native_tmux_socket(self):
-        self._live_keeper_and_child_exit_before_removal(True)
+    @unittest.skipUnless(shutil.which('tmux', path='/usr/bin:/bin'), 'instance tmux server requires tmux')
+    def test_down_removes_instance_with_live_claude_socket_under_the_keeper_tmux_server(self):
+        program = r'''
+import socket, sys
+from pathlib import Path
+from scripts.dev_instance import keeper, resources
+from scripts.dev_instance.manifest import read_json
+class Owner(resources.ResourceOwner):
+    def start(self):
+        self._startup, self._started = self.deadline, True
+        self._start_tmux()
+        return self
+resources.ResourceOwner = Owner
+with socket.socket(fileno=int(sys.argv[1])) as lifeline:
+    root=Path(sys.argv[2]); keeper.serve(lifeline,read_json(root/'manifest.json'),read_json(Path(sys.argv[3])),'fixture')
+'''
+        process, parent = self._fixture_keeper(program)
+        ready = keeper.receive(parent)
+        self.assertEqual(ready['state'], 'RUNNING', ready)
+        server = ready['resources'][0]['pid']
+        claude = self._pane(unlink=True)
+        self._stale_pane_socket()
+        self._acknowledge_and_down(process, parent)
+        for pid in (server, claude):
+            with self.assertRaises(ProcessLookupError): os.kill(pid, 0)
 
-    def _live_keeper_and_child_exit_before_removal(self, native_tmux):
+    def _fixture_spec(self):
+        binary = self.fixture.home/'fixture-bin'
+        binary.write_text('#!/bin/sh\nexit 0\n')
+        binary.chmod(0o700)
+        return dict(postgres_bin=str(binary),initdb_bin=str(binary),psql_bin=str(binary),herdr_bin=str(binary),startup_timeout=5,stop_grace=2,max_aux=3,pg_pool=4,pg_reserve=1)
+
+    def _stale_pane_socket(self):
+        import socket
+        dead = subprocess.Popen([sys.executable, '-c', 'pass'])
+        dead.wait(timeout=5)
+        directory = self.root/'tmp/cc-socks'
+        directory.mkdir(mode=0o700, exist_ok=True)
+        descriptor = os.open('.', os.O_RDONLY)
+        try:
+            os.chdir(directory)
+            with socket.socket(socket.AF_UNIX) as stale:
+                stale.bind(f'{dead.pid}.sock')
+        finally:
+            os.fchdir(descriptor)
+            os.close(descriptor)
+        return directory/f'{dead.pid}.sock'
+
+    def _pane(self, unlink):
+        leave = "os.unlink(name);sys.exit(0)" if unlink else "os._exit(0)"
+        pane = ("import os,signal,socket,sys,time\n"
+                "os.makedirs('tmp/cc-socks',mode=0o700,exist_ok=True);os.chdir('tmp/cc-socks')\n"
+                "name=str(os.getpid())+'.sock';s=socket.socket(socket.AF_UNIX);s.bind(name);s.listen(1)\n"
+                f"def leave(*_):\n {leave}\n"
+                "signal.signal(signal.SIGHUP,leave);signal.signal(signal.SIGTERM,leave)\n"
+                "r=socket.socket(socket.AF_UNIX);r.connect(sys.argv[1]);r.sendall(str(os.getpid()).encode());r.close()\n"
+                "time.sleep(60)\n")
+        scratch = tempfile.mkdtemp(prefix='pane-', dir='/tmp')
+        self.addCleanup(os.rmdir, scratch)
+        ready = socket.socket(socket.AF_UNIX)
+        ready.bind(os.path.join(scratch, 'ready'))
+        self.addCleanup(os.unlink, os.path.join(scratch, 'ready'))
+        self.addCleanup(ready.close)
+        ready.listen(1)
+        session = self.manifest['hosts']['tmux']['prefix']+'-claude'
+        tmux = ['tmux', '-S', self.manifest['hosts']['tmux']['socket']]
+        environment = {'PATH': '/usr/bin:/bin', 'TMUX_TMPDIR': self.manifest['hosts']['tmux']['tmpdir']}
+        subprocess.run([*tmux, 'new-session', '-d', '-s', session, '-c', str(self.root),
+                        sys.executable+' -c '+shlex.quote(pane)+' '+shlex.quote(os.path.join(scratch, 'ready'))],
+                       env=environment, check=True)
+        while not select.select([ready], [], [], 1)[0]:
+            alive = subprocess.run([*tmux, 'has-session', '-t', '='+session], env=environment,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.assertEqual(alive.returncode, 0, 'pane exited before binding its socket')
+        channel, _ = ready.accept()
+        with channel:
+            pid = b''
+            while chunk := channel.recv(32):
+                pid += chunk
+        return int(pid)
+
+    @unittest.skipUnless(shutil.which('tmux', path='/usr/bin:/bin'), 'instance tmux server requires tmux')
+    def test_keeper_close_removes_unclean_and_stale_pane_sockets_without_a_prior_witness(self):
+        from scripts.dev_instance import resources
+        from scripts.dev_instance.files import validate_tree
+        owner = resources.ResourceOwner(self.manifest, self._fixture_spec(), time.monotonic() + 20)
+        owner._startup, owner._started = owner.deadline, True
+        owner._start_tmux()
+        self.addCleanup(lambda: owner.close(time.monotonic() + 5))
+        stale = self._stale_pane_socket()
+        claude = self._pane(unlink=False)
+        self.assertTrue(owner.close(time.monotonic() + 10))
+        self.assertEqual(list((self.root/'tmp/cc-socks').iterdir()), [])
+        self.assertFalse(stale.exists())
+        with self.assertRaises(ProcessLookupError): os.kill(claude, 0)
+        validate_tree(self.root)
+
+    def _fixture_keeper(self, program):
+        spec = self.fixture.home/'resources.json'
+        spec.write_text(json.dumps(self._fixture_spec()))
+        import socket
+        parent, child = socket.socketpair()
+        process = subprocess.Popen([sys.executable,'-c',program,str(child.fileno()),str(self.root),str(spec)],
+                                   cwd=fixture.REPOSITORY, pass_fds=(child.fileno(),),stderr=subprocess.PIPE)
+        child.close()
+        def finish():
+            parent.close()
+            try: process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill(); process.wait(timeout=5)
+            process.stderr.close()
+        self.addCleanup(finish)
+        parent.settimeout(10)
+        return process, parent
+
+    def _acknowledge_and_down(self, process, parent):
+        import threading
+        def acknowledge():
+            frame = keeper.receive(parent)
+            keeper.send(parent, {'nonce':'fixture','exit':0,'deadline':frame['deadline']})
+            process.wait(timeout=10)
+        worker = threading.Thread(target=acknowledge)
+        worker.start()
+        code, result = self.down()
+        worker.join(timeout=10)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(code, 0, result)
+        self.assertFalse(self.root.exists())
+        self.assertNotEqual(process.poll(), None)
+
+    def _live_keeper_and_child_exit_before_removal(self):
         # A real keeper uses the production request/cleanup path with an owned fixture child.
         program = r'''
 import os, socket, subprocess, sys, time
@@ -625,49 +655,14 @@ scripts.dev_instance.resources.ResourceOwner=Owner
 with socket.socket(fileno=int(sys.argv[1])) as lifeline:
     root=Path(sys.argv[2]); keeper.serve(lifeline,read_json(root/'manifest.json'),read_json(Path(sys.argv[3])),'fixture')
 '''
-        spec = self.fixture.home/'resources.json'
-        # The fixture owner never runs these, but the spec gate wants an owner-only executable; host interpreters can be group-writable.
-        binary = self.fixture.home/'fixture-bin'
-        binary.write_text('#!/bin/sh\nexit 0\n')
-        binary.chmod(0o700)
-        spec.write_text(json.dumps(dict(postgres_bin=str(binary),initdb_bin=str(binary),psql_bin=str(binary),herdr_bin=str(binary),startup_timeout=5,stop_grace=2,max_aux=2,pg_pool=4,pg_reserve=1)))
-        import socket
-        from scripts.dev_instance import keeper
-        parent, child = socket.socketpair()
-        process = subprocess.Popen([sys.executable,'-c',program,str(child.fileno()),str(self.root),str(spec)],
-                                   cwd=fixture.REPOSITORY, pass_fds=(child.fileno(),),stderr=subprocess.PIPE)
-        child.close()
-        def finish():
-            parent.close()
-            try: process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill(); process.wait(timeout=5)
-            process.stderr.close()
-        self.addCleanup(finish)
-        parent.settimeout(10)
+        process, parent = self._fixture_keeper(program)
         try: ready = keeper.receive(parent)
         except EOFError:
             process.wait(timeout=5)
             self.fail(process.stderr.read().decode())
         child_pid = ready['resources'][0]['pid']
-        if native_tmux:
-            listener = self._tmux_socket()
-            listener.close()
-        import threading
-        def acknowledge():
-            frame = keeper.receive(parent)
-            keeper.send(parent, {'nonce':'fixture','exit':0,'deadline':frame['deadline']})
-            process.wait(timeout=10)
-        worker = threading.Thread(target=acknowledge)
-        worker.start()
-        self.addCleanup(parent.close)
-        code, result = self.down()
-        worker.join(timeout=10)
-        self.assertFalse(worker.is_alive())
-        self.assertEqual(code, 0, result)
-        self.assertFalse(self.root.exists())
+        self._acknowledge_and_down(process, parent)
         with self.assertRaises(ProcessLookupError): os.kill(child_pid,0)
-        self.assertNotEqual(process.poll(), None)
 
 
 class DiscordUserAgentTests(unittest.TestCase):
