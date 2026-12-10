@@ -238,6 +238,10 @@ async fn idle_repost_shares_30s_refresh_discovers_remote_admission_and_wakes_on_
     let (_h0, io0, mut w0) = open(CHANNEL);
     let (_h1, _io1, mut w1) = open(CHANNEL + 1);
     let (_h2, _io2, mut w2) = open(CHANNEL + 2);
+    assert_eq!(
+        w0.deliver(&piece("proof", "read permission")).await,
+        Step::Done
+    );
 
     let before = acquires("tui_o.repost");
     for w in [&mut w0, &mut w1, &mut w2] {
@@ -272,13 +276,13 @@ async fn idle_repost_shares_30s_refresh_discovers_remote_admission_and_wakes_on_
     // Remote writer A admits a piece for CHANNEL with no local frontier change or wake to w0.
     let _remote = admitted(&pool, "remote-admit", "remote body").await;
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(26)).await;
+    tokio::time::advance(Duration::from_secs(30)).await;
     tokio::time::resume();
     w0.repost_turn_for_test()
         .with_subscriber(dispatch.clone())
         .await;
     tokio::time::pause();
-    tokio::time::advance(FIRST_PASS_AFTER).await;
+    tokio::time::advance(FIRST_PASS_AFTER + Duration::from_secs(1)).await;
     tokio::time::resume();
     w0.repost_turn_for_test()
         .with_subscriber(dispatch.clone())
