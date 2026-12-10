@@ -250,10 +250,26 @@ impl Owner {
     ) -> Result<(), String> {
         next.prune_readiness_holds();
         next.admission_binds.retain(|bind| bind.receipt != receipt);
-        if !next.admission_receipts.contains(&receipt) {
-            next.admission_receipts.push(receipt.clone());
+        next.remember_routine_withdrawal(receipt, (context_digest, unconfirmed, rejection));
+        self.commit(next)?;
+        if revoke {
+            self.revoke_front();
+            self.held = None;
         }
-        next.routine_withdrawals.insert(
+        Ok(())
+    }
+}
+
+impl SnapshotV2 {
+    pub(super) fn remember_routine_withdrawal(
+        &mut self,
+        receipt: String,
+        (context_digest, unconfirmed, rejection): (String, bool, Option<String>),
+    ) {
+        if !self.admission_receipts.contains(&receipt) {
+            self.admission_receipts.push(receipt.clone());
+        }
+        self.routine_withdrawals.insert(
             receipt,
             RoutineWithdrawal {
                 context_digest,
@@ -261,12 +277,6 @@ impl Owner {
                 rejection,
             },
         );
-        self.commit(next)?;
-        if revoke {
-            self.revoke_front();
-            self.held = None;
-        }
-        Ok(())
     }
 }
 

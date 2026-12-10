@@ -99,3 +99,30 @@ JAVA=/opt/homebrew/opt/openjdk/bin/java \
 
 Expected exit is 1 for RetainContinuation; use `RefusedDispositionFixed.cfg` and a new `--out` folder
 for exit 0. The full model and each liveness property remain enabled; no rule was weakened.
+
+## First-key readiness expiry and reporting
+
+`RefusedDispositionReadiness.cfg` starts from a held, unreserved original and explores human and
+confirmed automatic admission, including a restart between posting a notice and marking it.
+`NoticeExactlyOnce` requires one marked outbox row for the human case and zero rows for automation.
+`AutomaticFailureOnly` counts failure obligations created at settlement. The receipt drain can
+acknowledge an obligation once the database holds it. `RefusedStaysOut` and `NoKeyAfterEnd` check both
+origins through restart and ticket retry. The recovery model covers the lifetime of the refusal
+record and does not advance its 24-hour cleanup clock.
+
+| Model action or boundary | Production entry points |
+|---|---|
+| `InitFor` | `src/services/turn_orchestrator/queued_head/v2/source_admission.rs:1003` binds execution context to the admitted ticket. `src/services/turn_orchestrator/queued_head/v2/readiness_hold.rs:119` records the hold and its members. |
+| `Settle`, ordinary expiry | `src/services/discord/queue_io/input_owner/drive.rs:419,540` calls `tick`. `src/services/turn_orchestrator/queued_head/v2/retained.rs:79,89` calls `refuse_expired_front`. `src/services/turn_orchestrator/queued_head/v2/readiness_hold.rs:411` selects unreserved refusal. |
+| `Settle`, boot expiry | `src/services/discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:188,200` calls `recover`. `src/services/discord/queue_io/input_owner/recovery.rs:16,18` adopts the snapshot and calls `boot_tick`. `src/services/turn_orchestrator/queued_head/v2/retained.rs:84,89` reaches the same refusal. |
+| `Settle`, durable reporting | `src/services/turn_orchestrator/queued_head/v2/readiness_hold.rs:343,357,384` records the failure and notice state with queue removal. Its exact routine rejection is read at `src/services/turn_orchestrator/queued_head/v2/routine_settlement.rs:343` and `src/services/discord/queue_io/input_owner/routine.rs:142`. `src/services/routines/agent_executor/owner_input.rs:310` uses it to close the run. |
+| `Settle`, reserved boundary | `src/services/turn_orchestrator/queued_head/v2/readiness_hold.rs:279` excludes a reserved front. `src/services/discord/queue_io/input_owner/effect.rs:117,145,159` sends a proven-unsent reserved leaf to `refuse_not_sent`. `src/services/turn_orchestrator/queued_head/v2/retained.rs:218,280` does the same when routine delivery was already closed. `src/services/turn_orchestrator/queued_head/v2/refused.rs:12,37` records the reserved refusal and its own notice. |
+| Other deadline outcomes | `src/services/turn_orchestrator/queued_head/v2/readiness_hold.rs:409,410` defers a staged boot hold to a read and routes a live staged cap to retention. `src/services/turn_orchestrator/queued_head/v2/retry_wait.rs:70` also enters cap retention. `src/services/turn_orchestrator/queued_head/v2/retained.rs:92` retains an active attempt whose transmission is unconfirmed. |
+| `Post` | The idle drive drains at `src/services/discord/queue_io/input_owner/drive.rs:527` and `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:387`. Boot drains at `src/services/discord/queue_io/input_owner/recovery.rs:43`. `src/services/discord/queue_io/input_owner/notice.rs:55,91` selects owed entries and posts through `src/services/discord/queue_io/retained_notice.rs:15,47`. The separate failure receipt drain runs at `src/services/discord/queue_io/input_owner/notice.rs:78`, including when no notice is owed. |
+| `Mark` | The attempted post reaches `src/services/discord/queue_io/input_owner/notice.rs:100`. An unreserved refusal is marked through `src/services/turn_orchestrator/queued_head/v2/start_failure.rs:175` and `src/services/turn_orchestrator/queued_head/v2/readiness_hold.rs:544`. |
+| `Restart` | `src/services/turn_orchestrator/queued_head/v2.rs:218` restores the refused snapshot. `src/services/discord/queue_io/input_owner/recovery.rs:28,43` recovers retained inputs and then drains notices. `src/services/turn_orchestrator/queued_head/v2/retained.rs:542` requeues only eligible retained originals. |
+| `Retry` | `src/services/turn_orchestrator/queued_head/v2/source_admission.rs:285,1026` checks the admission receipt on retry. `src/services/turn_orchestrator/queued_head/v2/sources.rs:61` fences refused Discord sources even under a fresh ticket. |
+| `Drive` and `Quiet` | `src/services/turn_orchestrator/queued_head/v2/readiness_hold.rs:384` commits removal and revokes the claim. `src/services/turn_orchestrator/queued_head/v2.rs:627` requires a current claim and matching front to reserve. When no front is available, `src/services/discord/queue_io/input_owner/drive.rs:527` drains outstanding work. |
+
+The repository TLC checker passed `RefusedDispositionReadiness` and `RefusedDispositionFixed`
+with two runs per configuration and no violations.
