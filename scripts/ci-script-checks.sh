@@ -147,11 +147,11 @@ trap - EXIT
 
 CURRENT_CHECK=""
 # PR and main CI run one shard per job; an unset SCRIPT_CHECK_SHARD runs every check.
-SCRIPT_CHECK_SHARDS=(guards census contracts contracts2 cargo)
+SCRIPT_CHECK_SHARDS=(guards census contracts contracts2 contracts3 cargo)
 SCRIPT_CHECK_SHARD="${SCRIPT_CHECK_SHARD:-}"
 if [ "$#" -gt 0 ]; then
   if [ "$#" -ne 2 ] || [ "$1" != --shard ] || [ -z "$2" ]; then
-    echo "Usage: $0 [--shard <guards|census|contracts|contracts2|cargo>]" >&2
+    echo "Usage: $0 [--shard <guards|census|contracts|contracts2|contracts3|cargo>]" >&2
     exit 2
   fi
   SCRIPT_CHECK_SHARD="$2"
@@ -924,7 +924,7 @@ bash tests/test_t5_post_terminal_user_boundary_5464.sh
 bash tests/test_prompt_api_routes.sh
 fi
 
-if run_check contracts "Shell test suites (tests/*.sh)"; then
+if run_check contracts3 "Shell test suites (tests/*.sh)"; then
 # #4255: these suites existed but NOTHING executed them — `tests/**` appears in
 # ci-pr.yml only as a path filter that triggers the Rust jobs. Their assertions
 # had therefore never run on CI, so a shell guard could regress (or ship broken)

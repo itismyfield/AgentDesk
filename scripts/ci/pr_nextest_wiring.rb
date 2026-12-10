@@ -7,7 +7,7 @@ module PrNextestWiring
     (matrix.runs_on == 'adk-test' && '["self-hosted","linux","x64","adk-test"]' ||
     matrix.runs_on == 'adk-wsl-test' && '["self-hosted","linux","x64","adk-wsl-test"]') || '["ubuntu-latest"]') }}
   EXPR
-  SCRIPT_JOBS = %w[scripts scripts_guards scripts_census scripts_contracts scripts_contracts2].freeze
+  SCRIPT_JOBS = %w[scripts scripts_guards scripts_census scripts_contracts scripts_contracts2 scripts_contracts3].freeze
   WORKER_JOBS = %w[rust_scope rust_tests].freeze
 
   CACHE_MISS = "needs.changes.outputs.sweep_cache == ''"
