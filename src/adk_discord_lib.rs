@@ -125,6 +125,7 @@ pub mod services {
     pub(crate) use adk_runtime::services::agent_identity;
     pub(crate) use adk_runtime::services::agent_protocol;
     pub(crate) use adk_runtime::services::agent_recovery;
+    pub(crate) use adk_runtime::services::agy_acp;
     pub(crate) use adk_runtime::services::channel_roles;
     pub(crate) use adk_runtime::services::claude;
     #[cfg(any(test, feature = "test-support"))]

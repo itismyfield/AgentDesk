@@ -851,19 +851,10 @@ pub enum ReadyForInputIdleState {
 pub struct ReadyForInputIdleTracker {
     first_ready_at: Option<std::time::Instant>,
     consecutive_ready_probes: u32,
-    recovery_primed: bool,
 }
 
 impl ReadyForInputIdleTracker {
-    pub(crate) fn primed_for_recovery() -> Self {
-        Self {
-            recovery_primed: true,
-            ..Self::default()
-        }
-    }
-
     pub fn record_output(&mut self) {
-        self.recovery_primed = false;
         self.reset();
     }
 
@@ -874,8 +865,7 @@ impl ReadyForInputIdleTracker {
         post_work_observed: bool,
         now: std::time::Instant,
     ) -> ReadyForInputIdleState {
-        let output_ready = output_ever_grew || self.recovery_primed;
-        if !output_ready || !ready_for_input {
+        if !output_ever_grew || !ready_for_input {
             self.reset();
             return ReadyForInputIdleState::None;
         }
@@ -895,7 +885,7 @@ impl ReadyForInputIdleTracker {
             return ReadyForInputIdleState::None;
         }
 
-        if self.recovery_primed || post_work_observed {
+        if post_work_observed {
             ReadyForInputIdleState::PostWorkIdleTimeout
         } else {
             ReadyForInputIdleState::FreshIdle

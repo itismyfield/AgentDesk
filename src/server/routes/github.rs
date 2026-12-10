@@ -8,8 +8,6 @@ use serde_json::{Value, json};
 use sqlx::{Row, postgres::PgRow};
 use std::collections::BTreeSet;
 
-mod issue_duplicate;
-
 use super::AppState;
 use super::respond::{self, Reply};
 use crate::error::{AppError, AppResult, ErrorCode};
@@ -51,8 +49,6 @@ pub struct CreateIssueBody {
     pub block_on: Option<Vec<i64>>,
     pub announcement_channel_id: Option<String>,
     pub dry_run: Option<bool>,
-    #[serde(default)]
-    pub allow_duplicate: bool,
 }
 
 const ISSUE_FORMAT_VERSION: u32 = 1;
@@ -246,8 +242,6 @@ fn issue_create_capabilities() -> Value {
     json!({
         "auto_dispatch": false,
         "block_on": true,
-        "allow_duplicate": true,
-        "duplicate_candidate_status": 409,
         "unsupported_features": ISSUE_CREATE_UNSUPPORTED_FEATURES,
     })
 }
@@ -269,33 +263,10 @@ fn unsupported_issue_create_error(features: &[&str]) -> String {
 }
 
 /// POST /api/github/issues/create
-pub async fn create_issue(state: State<AppState>, body: Json<CreateIssueBody>) -> AppResult<Reply> {
-    create_issue_with_check(
-        state,
-        body,
-        |repo, title, background, allow_duplicate| async move {
-            issue_duplicate::check(
-                crate::services::decision_gate::installed().map(AsRef::as_ref),
-                &repo,
-                &title,
-                &background,
-                allow_duplicate,
-            )
-            .await
-        },
-    )
-    .await
-}
-
-async fn create_issue_with_check<F, Fut>(
+pub async fn create_issue(
     State(state): State<AppState>,
     Json(body): Json<CreateIssueBody>,
-    check: F,
-) -> AppResult<Reply>
-where
-    F: FnOnce(String, String, String, bool) -> Fut,
-    Fut: std::future::Future<Output = issue_duplicate::DuplicateCheck>,
-{
+) -> AppResult<Reply> {
     let dry_run = body.dry_run.unwrap_or(false);
     let unsupported_features: Vec<&str> = body
         .auto_dispatch
@@ -329,7 +300,6 @@ where
         let block_on_issue_numbers = normalize_block_on_issue_numbers(&body).unwrap_or_default();
         let mut reply = json!({
             "dry_run": true,
-            "duplicate_check": {"outcome": "not_run", "reason": "dry_run"},
             "capabilities": issue_create_capabilities(),
             "unsupported_features": unsupported_features,
             "block_on": block_on_issue_numbers,
@@ -385,28 +355,6 @@ where
         Err(error) => return Ok(respond::error(StatusCode::UNPROCESSABLE_ENTITY, error)),
     };
 
-    let duplicate_check = match check(
-        repo.clone(),
-        title.clone(),
-        body.background.clone(),
-        body.allow_duplicate,
-    )
-    .await
-    {
-        issue_duplicate::DuplicateCheck::Proceed(meta) => meta,
-        issue_duplicate::DuplicateCheck::Candidate(candidate) => {
-            return Ok((
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "code": "duplicate_candidate",
-                    "created": false,
-                    "candidate": candidate,
-                    "retry": {"allow_duplicate": true},
-                })),
-            ));
-        }
-    };
-
     let issue_create_request =
         GitHubIssueCreateRequest::new("api_github_issues_create", repo.clone(), title, issue_body)
             .with_labels(applied_labels.clone())
@@ -441,7 +389,6 @@ where
                 "block_on": block_on_issue_numbers,
                 "issue_creation_origin": result.origin,
                 "issue_creation_mode": result.mode,
-                "duplicate_check": duplicate_check,
                 "kanban_card_sync": result.kanban,
                 "announcement_sync": result.announcement,
                 "issue_format_version": ISSUE_FORMAT_VERSION,
@@ -528,7 +475,6 @@ mod tests {
             block_on: None,
             announcement_channel_id: None,
             dry_run: None,
-            allow_duplicate: false,
         }
     }
 
@@ -671,7 +617,6 @@ Write-Error "unexpected gh args: $Rest"; exit 2
             response,
             json!({
                 "dry_run": true,
-                "duplicate_check": {"outcome": "not_run", "reason": "dry_run"},
                 "error": "title is required",
                 "validation_warnings": ["title is required"],
                 "capabilities": issue_create_capabilities(),
