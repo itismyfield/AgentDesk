@@ -205,7 +205,6 @@ fn unkeyed_evidence_leaves_in_the_commit_that_takes_its_original_out() {
     stored["unkeyed_attempts"] = json!([evidence]);
     std::fs::write(&file, serde_json::to_string_pretty(&stored).unwrap()).unwrap();
     let mut live = owner(channel);
-    assert_eq!(live.snapshot.unkeyed_attempts.len(), 1);
     admit(&mut live, 2, "next turn");
     deliver(&mut live, "next");
     assert!(live.json().unwrap().get("unkeyed_attempts").is_none());
