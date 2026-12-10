@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import select
-import shlex
 import shutil
 import socket
 import subprocess
@@ -570,9 +569,8 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
         session = self.manifest['hosts']['tmux']['prefix']+'-claude'
         tmux = ['tmux', '-S', self.manifest['hosts']['tmux']['socket']]
         environment = {'PATH': '/usr/bin:/bin', 'TMUX_TMPDIR': self.manifest['hosts']['tmux']['tmpdir']}
-        subprocess.run([*tmux, 'new-session', '-d', '-s', session, '-c', str(self.root),
-                        sys.executable+' -c '+shlex.quote(pane)+' '+shlex.quote(os.path.join(scratch, 'ready'))],
-                       env=environment, check=True)
+        subprocess.run([*tmux, 'new-session', '-d', '-s', session, '-c', str(self.root), '--',
+                        sys.executable, '-c', pane, os.path.join(scratch, 'ready')], env=environment, check=True)
         while not select.select([ready], [], [], 1)[0]:
             alive = subprocess.run([*tmux, 'has-session', '-t', '='+session], env=environment,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
