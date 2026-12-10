@@ -317,7 +317,7 @@ async fn idle_repost_shares_30s_refresh_discovers_remote_admission_and_wakes_on_
         after_boot > boot_before,
         "actor boot runs initial repost turn"
     );
-    crate::services::tui_o::store::wake::wake(ch_wake);
+    crate::services::tui_o::store::wake_writer(ch_wake);
     let mut wake_waited = 0;
     while acquires("tui_o.repost") == after_boot && wake_waited < 100 {
         tokio::time::sleep(Duration::from_millis(20)).await;

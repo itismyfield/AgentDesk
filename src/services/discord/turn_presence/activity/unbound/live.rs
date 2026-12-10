@@ -333,7 +333,7 @@ pub struct Snapshot {
     canonical_target: Option<Result<canonical_target::CanonicalTarget, String>>,
     pub owners: BTreeMap<String, Option<u64>>,
     pub ownership: Option<ownership::OwnerInputs>,
-    pub(super) db_digest: Option<publication::UnboundDbDigest>,
+    db_digest: Option<publication::UnboundDbDigest>,
     ports: Arc<LivePorts>,
 }
 impl Snapshot {
