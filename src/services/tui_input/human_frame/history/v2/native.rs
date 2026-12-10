@@ -441,12 +441,15 @@ impl Registry {
                         snapshot
                             .planned
                             .retain(|r| !(r.namespace == record.namespace && r.key == *key));
-                        snapshot.passive.push(Passive {
-                            registration: Some(incoming.clone()),
-                            entry: recovered_entry(),
-                            state: "retained".into(),
-                            retired_at: None,
-                        });
+                        snapshot.passive.push(
+                            Passive {
+                                registration: Some(incoming.clone()),
+                                entry: recovered_entry(),
+                                state: "retained".into(),
+                                retired_at: None,
+                            }
+                            .into(),
+                        );
                     }
                 } else if let Some(passive) = snapshot.passive.iter_mut().find(|p| {
                     p.registration
@@ -456,21 +459,24 @@ impl Registry {
                     passive.entry = recovered_entry();
                     passive.registration = Some(incoming.clone());
                 } else {
-                    snapshot.passive.push(Passive {
-                        registration: Some(incoming.clone()),
-                        entry: recovered_entry(),
-                        state: if incoming
-                            .native_settlement
-                            .as_ref()
-                            .is_some_and(|s| s.cleanup_complete)
-                        {
-                            "settled"
-                        } else {
-                            "retained"
+                    snapshot.passive.push(
+                        Passive {
+                            registration: Some(incoming.clone()),
+                            entry: recovered_entry(),
+                            state: if incoming
+                                .native_settlement
+                                .as_ref()
+                                .is_some_and(|s| s.cleanup_complete)
+                            {
+                                "settled"
+                            } else {
+                                "retained"
+                            }
+                            .into(),
+                            retired_at: None,
                         }
                         .into(),
-                        retired_at: None,
-                    });
+                    );
                 }
                 adopted.push(RestoredRecord {
                     namespace: record.namespace.clone(),
