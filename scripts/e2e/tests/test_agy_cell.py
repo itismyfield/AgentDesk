@@ -426,6 +426,27 @@ class AcpCell(unittest.TestCase):
         self.assertEqual((result["status"], result["transmissions"], len(server.delivered)), ("FAIL", 1, 1))
         self.assertIn("budget_exhausted", result["reasons"]["scenario"])
 
+    def test_a_failed_observation_after_t1_was_sent_keeps_its_input_and_evidence_as_fail(self):
+        server = AcpServer(READY_DETAIL)
+        server.channel_messages = mock.Mock(side_effect=InstanceError("discord unavailable"))
+        profile = Path(self.root) / "profile.yaml"
+        profile.write_text("name: agy-acp\n")
+        with mock.patch.object(scenario, "admit", return_value=self.admitted):
+            result = scenario.execute(Path("/b"), "inst", scenario.load_spec(), profiles=("agy-acp",),
+                                      rest_factory=lambda *_: server, local=server.local, clock=server.clock,
+                                      sleep=server.sleep, run_id="r1", send=server.deliver)
+        value = driver.report(result, {"state_dir": Path(self.root), "profile": profile}, "r1")
+        sent = imessage_message_id(CHANNEL, "agy-e2e-r1-T1")
+        self.assertEqual((value["schema_version"], value["status"], value["transmissions"], len(server.delivered)),
+                         (2, "FAIL", 1, 1))
+        self.assertEqual((value["instance_id"], value["boot_id"]), ("inst", "n1"))
+        self.assertEqual({item["key"]: (item["status"], item["complete"]) for item in value["assertions"]},
+                         {"E-66/T1": ("FAIL", True), "E-66/L": ("FAIL", False), "E-66/T2": ("FAIL", False),
+                          "E-66/scenario": ("FAIL", False)})
+        evidence = read_json(Path(value["evidence_paths"][0]), None)
+        self.assertEqual((evidence["inputs"], evidence["transmissions"]), ({"T1": sent}, 1))
+        self.assertIn("observation_failed", evidence["reasons"]["T1"])
+
 
 class AgyRotation(CellFixture):
     """The supervised E-66 tick on fake clocks, a scripted driver and a mocked release health detail."""
