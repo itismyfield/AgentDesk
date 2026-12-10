@@ -24,6 +24,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/check_durable_frontier_writer_call_sites.py"
@@ -950,6 +951,48 @@ class DiscriminationTests(unittest.TestCase):
         )
         ok, message = self.run_guard(root, expected)
         self.assertTrue(ok, message)
+
+    def test_unrelated_file_skips_symbol_regex_searches(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        unrelated = "fn unrelated() {}"
+        write(root, "src/unrelated.rs", unrelated + "\n")
+        rel = "src/frontier.rs"
+        symbol = "TmuxRelayCoord::reset_confirmed_frontier"
+        write(
+            root,
+            rel,
+            "impl TmuxRelayCoord {\n"
+            "    fn reset_confirmed_frontier(&self, expected: u64, new: u64) {}\n"
+            "    fn reset(&self) { self.reset_confirmed_frontier(10, 0); }\n"
+            "}\n",
+        )
+        call_patterns = {
+            name: Mock(wraps=pattern) for name, pattern in guard.CALL_RES.items()
+        }
+        defn_patterns = {
+            name: Mock(wraps=pattern) for name, pattern in guard.DEFN_RES.items()
+        }
+        with (
+            patch.dict(guard.CALL_RES, call_patterns),
+            patch.dict(guard.DEFN_RES, defn_patterns),
+        ):
+            calls = guard.production_call_sites(root, pinned_test_only_files=())
+            definitions = guard.production_definition_file_counts(
+                root, pinned_test_only_files=()
+            )
+
+        expected = {name: {} for name in guard.EXPECTED_CALL_SITES}
+        expected[symbol] = {rel: 1}
+        self.assertEqual(calls, (expected, 2, 0))
+        self.assertEqual(definitions, expected)
+        searches_on_unrelated = sum(
+            unrelated in search.args[0]
+            for regex in (*call_patterns.values(), *defn_patterns.values())
+            for search in regex.method_calls
+        )
+        self.assertEqual(searches_on_unrelated, 0)
 
     def test_s8_ufcs_method_writer_is_red_then_pin_green(self):
         """UFCS is a method call, not a bare function-value reference."""
