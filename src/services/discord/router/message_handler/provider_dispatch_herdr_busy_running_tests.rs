@@ -329,11 +329,17 @@ pub(super) async fn ready_writer(
 #[test]
 fn stale_herdr_turn_releases_only_after_the_pinned_turn_closes_pg() {
     for mode in ["ready", "unreadable", "unclassified"] {
-        check_stale_release(mode);
+        check_stale_release(mode, true);
     }
 }
 
-fn check_stale_release(mode: &str) {
+/// A closed pinned turn is released on its own proof, before its row ages past the stale window.
+#[test]
+fn idle_herdr_turn_releases_before_its_row_goes_stale_pg() {
+    check_stale_release("ready", false);
+}
+
+fn check_stale_release(mode: &str, aged: bool) {
     use crate::services::discord::router::thread_guard_test_api;
     use std::os::unix::fs::MetadataExt;
 
@@ -389,8 +395,9 @@ fn check_stale_release(mode: &str) {
             CHANNEL,
         );
         let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let age = chrono::Duration::minutes(if aged { 6 } else { 0 });
         saved["updated_at"] = json!(
-            (chrono::Local::now() - chrono::Duration::minutes(6))
+            (chrono::Local::now() - age)
                 .format("%Y-%m-%d %H:%M:%S")
                 .to_string()
         );
