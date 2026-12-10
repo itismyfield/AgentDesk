@@ -320,6 +320,22 @@ fn routines_config_values_preserve_public_contract() {
 }
 
 #[test]
+fn retired_cluster_leader_preference_keeps_existing_yaml_parseable() {
+    let config: Config = serde_yaml::from_str(
+        "server: {}\ncluster:\n  enabled: true\n  role: hub\n  preferred_leader: node-a\n",
+    )
+    .unwrap();
+    assert!(config.cluster.enabled);
+    assert_eq!(config.cluster.role, crate::config::ClusterRole::Hub);
+    assert!(
+        serde_yaml::to_value(&config.cluster)
+            .unwrap()
+            .get("preferred_leader")
+            .is_none()
+    );
+}
+
+#[test]
 fn generated_doc_matches_the_table() {
     let doc = std::path::Path::new(crate::runtime_layout::REPO_ROOT)
         .join("docs/config-reload-classes.md");

@@ -123,12 +123,11 @@ def cmd_archive(ci, args):
             listing_argv += ["--extract-to", str(extract), "--extract-overwrite"]
         listing = json.loads(subprocess.run(listing_argv + ["--ignore-default-filter", "--message-format", "json"],
                                             env=list_env, stdout=subprocess.PIPE, text=True, check=True).stdout)
-        row["archive_sha256"] = ci._sha256_file(archive)
-        # A binary hash binds the build's memory sample to the archive the workers run; only an
-        # extracted binary outlives the list call.
-        row["binaries"] = [{"binary_id": suite["binary-id"], "kind": suite.get("kind"),
-                            "sha256": ci._sha256_file(path) if args.extract_to and path and Path(path).is_file() else None}
-                           for suite in listing["rust-suites"].values() for path in [suite.get("binary-path")]]
+        if context["cold"]:
+            row["archive_sha256"] = ci._sha256_file(archive)
+            row["binaries"] = [{"binary_id": suite["binary-id"], "kind": suite.get("kind"),
+                                "sha256": ci._sha256_file(path) if args.extract_to and path and Path(path).is_file() else None}
+                               for suite in listing["rust-suites"].values() for path in [suite.get("binary-path")]]
         merged = merge_list(ci, merged, listing)
         archive_args += ["--archive", str(archive)]
     _memory_phase(args.memory_phase)
