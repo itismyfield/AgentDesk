@@ -382,7 +382,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         configured = read_json(root / "config/agentdesk.yaml")["session_hosts"]["herdr"]
         self.assertEqual(configured["channels"], {})
         self.assertEqual(configured["endpoints"], {hosts["herdr"]["endpoint_key"]: {
-            "mode": "legacy_dedicated", "execution_node": self.instance_id,
+            "mode": "user_default", "execution_node": self.instance_id,
             "socket_path": hosts["herdr"]["socket"], "herdr_home": hosts["herdr"]["home"],
             "herdr_session": hosts["herdr"]["session"],
         }})
@@ -404,7 +404,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.base.chmod(0o700)
         manifest = self.prepare()
         root = Path(manifest["root"])
-        os.utime(root / "herdr-home/config.toml", (1, 1))
+        os.utime(root / "herdr-home/.config/herdr/config.toml", (1, 1))
         binary = self.home / "fake-herdr"
         binary.write_text("#!/bin/sh\nexit 0\n")
         binary.chmod(0o700)
@@ -442,8 +442,8 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.assertEqual(calls[0][0], [str(binary), "server"])
         environment = calls[0][1]["env"]
         self.assertEqual(environment["HERDR_SOCKET_PATH"], manifest["hosts"]["herdr"]["socket"])
-        self.assertEqual(environment["HERDR_CONFIG_PATH"], str(root / "herdr-home/config.toml"))
-        self.assertEqual(environment["XDG_CONFIG_HOME"], str(root / "herdr-home/xdg"))
+        self.assertEqual(environment["HERDR_CONFIG_PATH"], str(root / "herdr-home/.config/herdr/config.toml"))
+        self.assertEqual(environment["XDG_CONFIG_HOME"], str(root / "herdr-home/.config"))
         self.assertNotIn(SENTINEL, json.dumps(environment))
         self.assertTrue(calls[0][1]["close_fds"])
         receipt_path = root / OWNER_FILE
@@ -481,7 +481,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         from scripts.dev_instance.host import start_herdr
         import time
         manifest = self.prepare()
-        config = Path(manifest["root"]) / "herdr-home/config.toml"
+        config = Path(manifest["root"]) / "herdr-home/.config/herdr/config.toml"
         future = time.time_ns() + 60_000_000_000
         os.utime(config, ns=(future, future))
         binary = self.home / "fake-herdr"
@@ -501,7 +501,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         for held in (False, True):
             self.instance_id = str(uuid.uuid4())
             manifest = self.prepare()
-            os.utime(Path(manifest["root"]) / "herdr-home/config.toml", (1, 1))
+            os.utime(Path(manifest["root"]) / "herdr-home/.config/herdr/config.toml", (1, 1))
 
             class Child:
                 pid = 812401

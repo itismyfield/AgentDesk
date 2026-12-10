@@ -639,7 +639,7 @@ class ResourceFixture(unittest.TestCase):
         self.instance_id = str(uuid.uuid4())
         self.manifest = prepare(self.base, self.instance_id, self.worktree, profile(), {})
         self.root = Path(self.manifest["root"])
-        config = self.root / "herdr-home/config.toml"
+        config = self.root / "herdr-home/.config/herdr/config.toml"
         os.utime(config, (time.time() - 3, time.time() - 3))
         fake = self.scratch / "fake-resource"
         fake.write_text("#!/bin/sh\nexit 71\n")

@@ -1,5 +1,6 @@
 """Prepare and revalidate declarations without starting a daemon or PostgreSQL."""
 
+import copy
 import json
 import math
 import os
@@ -11,8 +12,8 @@ from pathlib import Path
 
 import yaml
 
-from .config import (HERDR_CONFIG, build_config, build_org, check_agy_login_home, check_claude_slot, declared_hosts, provider_home,
-                     validate_agy_login, validate_claude_login, claude_runtime_path)
+from .config import (HERDR_CONFIG, HERDR_CONFIG_FILE, HERDR_HOME, build_config, build_org, check_agy_login_home, check_claude_slot,
+                     declared_hosts, provider_home, validate_agy_login, validate_claude_login, claude_runtime_path)
 from .files import (InstanceError, LAYOUT_DIRS, create_layout, instance_root, read_regular_text,
                     safe_absolute, validate_tree, write_private_json, write_private_text)
 from .profile import profile_spec, same_json, validate_profile
@@ -21,7 +22,8 @@ API_PORTS = range(18791, 18807)
 PG_PORTS = range(25432, 25448)
 MANIFEST_NAME = "manifest.json"
 RECEIPT_NAME = "receipt.json"
-HOST_DIRS = ("runtime/tmux", "runtime/herdr", "herdr-home")
+HOST_DIRS = ("runtime/tmux", "runtime/herdr", HERDR_HOME,
+             HERDR_HOME / ".config", HERDR_HOME / HERDR_CONFIG_FILE.parent)
 
 
 def reject_database_env(ambient):
@@ -247,7 +249,7 @@ def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_por
                            {"skipDangerousModePermissionPrompt": True})
     for relative in HOST_DIRS:
         (root / relative).mkdir(mode=0o700)
-    write_private_text(root, "herdr-home/config.toml", HERDR_CONFIG)
+    write_private_text(root, HERDR_HOME / HERDR_CONFIG_FILE, HERDR_CONFIG)
     for provider in profile_spec(profile)["providers"]:
         if not (root / "workspaces" / provider).exists():
             (root / "workspaces" / provider).mkdir(mode=0o700)
@@ -286,12 +288,17 @@ def resource_spec(value):
 
 
 def _legacy_config(config, expected, profile):
-    """An agy-acp config written before `discord.owner_id` was declared, otherwise identical (teardown only)."""
-    if ("human_user" not in profile or not isinstance(config, dict) or not isinstance(config.get("discord"), dict)
-            or "owner_id" in config["discord"] or "owner_id" not in expected["discord"]):
+    """Recognize exact earlier generated configs for teardown only."""
+    previous = copy.deepcopy(expected)
+    for endpoint in previous["session_hosts"]["herdr"]["endpoints"].values():
+        endpoint["mode"] = "legacy_dedicated"
+    if same_json(config, previous):
+        return True
+    if "human_user" not in profile or "owner_id" not in expected["discord"]:
         return False
     older = {**expected, "discord": {key: value for key, value in expected["discord"].items() if key != "owner_id"}}
-    return same_json(config, older)
+    del previous["discord"]["owner_id"]
+    return same_json(config, older) or same_json(config, previous)
 
 
 def validate(base, instance_id, ambient, require_credentials=False, check_ports=True, live_sockets=None, check_head=True,

@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-from .config import HERDR_CONFIG
+from .config import HERDR_CONFIG, HERDR_CONFIG_FILE
 from .files import InstanceError, _open_parent, read_regular_text, safe_absolute
 from .manifest import child_environment, read_json, validate
 from .profile import Unevaluable
@@ -159,7 +159,7 @@ def start_herdr(base, instance_id, binary, ambient, *, spawn=subprocess.Popen,
     if not binary.is_file() or not os.access(binary, os.X_OK):
         raise InstanceError("explicit Herdr binary unavailable")
     home = Path(declared["home"])
-    config = home / "config.toml"
+    config = home / HERDR_CONFIG_FILE
     if read_regular_text(config) != HERDR_CONFIG:
         raise InstanceError("Herdr config is not canonical")
     while config.stat().st_mtime_ns + 1_000_000_000 >= time.time_ns():
@@ -170,10 +170,10 @@ def start_herdr(base, instance_id, binary, ambient, *, spawn=subprocess.Popen,
         time.sleep(min(0.05, deadline - time.monotonic()))
     environment = child_environment(manifest, ambient)
     environment.update({
-        "HOME": str(home), "XDG_CONFIG_HOME": str(home / "xdg"),
+        "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_STATE_HOME": str(home / "state"), "XDG_DATA_HOME": str(home / "data"),
         "XDG_CACHE_HOME": str(home / "cache"), "XDG_RUNTIME_DIR": str(root / "runtime/herdr"),
-        "HERDR_CONFIG_PATH": str(home / "config.toml"),
+        "HERDR_CONFIG_PATH": str(config),
         "HERDR_SOCKET_PATH": declared["socket"], "HERDR_SESSION": declared["session"],
         "SHELL": "/bin/sh", "TERM": "xterm-256color",
     })

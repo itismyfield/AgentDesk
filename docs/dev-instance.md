@@ -149,7 +149,7 @@ endpoint·home·session을 함께 고정한다. 실행 node ID와 cluster/prefer
 
 tmux는 `runtime/tmux/socket`을 명시적으로 선택하며 `AdkTest-<uuid>` namespace만
 사용한다. 기존 세션·pane ID·다른 socket·전역 server 정리는 거부한다. Herdr는
-`legacy_dedicated` endpoint만 선언하고 개인 HOME/XDG 경로와 다른 `herdr-home`을
+`user_default` endpoint에 전용 socket·session·실행 node를 명시하고 사설 `herdr-home`을
 사용한다. 자동 기동과 기존 workspace 채택은 차단한다.
 
 수동 Herdr 소유 helper는 직접 spawn한 child handle과 시작 identity를
@@ -163,9 +163,9 @@ tmux는 `runtime/tmux/socket`을 명시적으로 선택하며 `AdkTest-<uuid>` n
 `runtime/herdr-owner.lock`을 유지하고 반환된 workspace/pane 쌍을 atomic 게시한
 뒤에만 해당 pane 입력으로 진행한다. 개별 pane 조회·입력·close는 기록된 pane만
 허용하며 전체 snapshot·기존 workspace 채택·residue 정리는 거부한다.
-canonical Herdr config는 prepare 단계에서 만들며 수동 spawn 전에 동일 bytes와
-1초 preparation margin을 확인한다. margin 미충족은 `UNEVALUABLE`이다.
-실제 E7 provenance/age/read-back 통과는 supervisor의 별도 수용 조건이다.
+prepare는 `herdr-home/.config/herdr/config.toml`에 restore 비활성 설정을 쓴다.
+수동 spawn 전에 동일 bytes와 1초 preparation margin을 확인한다. margin 미충족은
+`UNEVALUABLE`이다. pane 생성은 기존 `user_default` permit 검증을 거친다.
 
 ## 명시적 기동과 정리
 
