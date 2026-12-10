@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Remove Rust comments except safety notes, license notices and consumed markers."""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Iterator
+from dataclasses import dataclass
+from io import StringIO
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+if __package__:
+    from .generate_cli_reference import CLAP_DERIVES, ParseError, clap_doc_lines
+    from .rust_lex import COMMENT, StripState, lex_segments
+else:
+    from generate_cli_reference import CLAP_DERIVES, ParseError, clap_doc_lines
+    from rust_lex import COMMENT, StripState, lex_segments
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+MARKER_FILE = Path(__file__).with_name("comment_markers.txt")
+LICENSE = re.compile(
+    r"^[ \t]*(?://[!/]?|/\*[!*]?|\*)?[ \t]*"
+    r"(?:SPDX-License-Identifier:|SPDX-FileCopyrightText:|Copyright\b|"
+    r"Licensed under\b|License[ \t]*:|All rights reserved\b)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+@dataclass(frozen=True)
+class Comment:
+    start: int
+    end: int
+    first_line: int
+    last_line: int
+
+
+def load_markers() -> list[tuple[re.Pattern[str], re.Pattern[str], str]]:
+    return [
+        (re.compile(path), re.compile(marker), context)
+        for path, marker, context, _reader in (
+            row.split("\t") for row in MARKER_FILE.read_text(encoding="utf-8").splitlines()
+        )
+    ]
+
+
+def comments(text: str) -> Iterator[Comment]:
+    state = StripState()
+    offset = 0
+    start, first = 0, 0
+    for line, raw in enumerate(StringIO(text), 1):
+        row_end = offset + len(raw)
+        for kind, segment in lex_segments(raw, state):
+            end = offset + len(segment)
+            if kind == COMMENT:
+                if not first:
+                    start, first = offset, line
+                if end < row_end or not state.block_depth:
+                    yield Comment(start, end, first, line)
+                    first = 0
+            offset += len(segment)
+    if first:
+        raise ValueError(f"unterminated block comment at line {first}")
+
+
+def removable_comments(text: str, path: str, markers) -> Iterator[Comment]:
+    rules = [(marker, context) for scope, marker, context in markers if scope.fullmatch(path)]
+    docs = set()
+    if any(context == "clap" for _, context in rules) and "///" in text and any(derive in text for derive in CLAP_DERIVES):
+        docs = clap_doc_lines(text, path)
+    for comment in comments(text):
+        value = text[comment.start:comment.end]
+        if value.startswith("// SAFETY:") or LICENSE.search(value):
+            continue
+        if not any(rule.match(value) and (not context or context == "clap" and comment.first_line in docs)
+                   for rule, context in rules):
+            yield comment
+
+
+def comment_lines(text: str, removals: list[Comment]) -> Iterator[tuple[int, str]]:
+    for comment in removals:
+        for line, content in enumerate(StringIO(text[comment.start:comment.end]), comment.first_line):
+            yield line, content.rstrip("\r\n")
+
+
+def strip(text: str, removals: list[Comment]) -> str:
+    pieces = []
+    cursor = 0
+    touched = set()
+    for comment in removals:
+        pieces.append(text[cursor:comment.start])
+        pieces.append(re.sub(r"[^\r\n]", " ", text[comment.start:comment.end]))
+        cursor = comment.end
+        touched.update(range(comment.first_line, comment.last_line + 1))
+    pieces.append(text[cursor:])
+    return "".join(
+        raw for number, raw in enumerate(StringIO("".join(pieces)), 1)
+        if number not in touched or raw.strip()
+    )
+
+
+def rust_paths(paths: list[Path]) -> list[Path]:
+    files = set()
+    for path in paths:
+        if path.is_dir():
+            for directory, subdirs, names in os.walk(path):
+                subdirs[:] = [name for name in subdirs if name not in {"target", ".git"}]
+                for name in names:
+                    source = Path(directory, name)
+                    if source.suffix == ".rs" and not source.is_symlink():
+                        files.add(source.resolve())
+        elif path.suffix == ".rs" and path.is_file() and not path.is_symlink():
+            files.add(path.resolve())
+        else:
+            raise ValueError(f"{path}: expected a Rust file or directory")
+    return sorted(files)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("paths", type=Path, nargs="+")
+    parser.add_argument("--check", action="store_true", help="print removable comment lines and exit 1")
+    args = parser.parse_args()
+    found = False
+    try:
+        markers = load_markers()
+        for path in rust_paths(args.paths):
+            name = path.relative_to(REPO_ROOT).as_posix() if path.is_relative_to(REPO_ROOT) else path.as_posix()
+            text = path.read_bytes().decode("utf-8")
+            removals = list(removable_comments(text, name, markers))
+            if not removals:
+                continue
+            found = True
+            if args.check:
+                lines = {line for line, _ in comment_lines(text, removals)}
+                for line in sorted(lines):
+                    print(f"{name}:{line}")
+                continue
+            formatted = subprocess.run(
+                ["rustfmt", "--edition", "2024", "--config", "skip_children=true"],
+                cwd=path.parent, input=strip(text, removals).encode("utf-8"),
+                stdout=subprocess.PIPE, check=True,
+            )
+            path.write_bytes(formatted.stdout)
+    except (OSError, ParseError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 2
+    return int(args.check and found)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -7,8 +7,8 @@ Test-only modules and `#[cfg(test)]` items are excluded. `Defined at`
 lists each source file once: the file defining the name constant first when
 one exists, then the other files that read the variable, in path order.
 Line numbers are left out so edits that only shift lines do not change this
-file. `Description` is the comment adjacent to the variable's site (blank
-when the code has none).
+file. `Description` comes from the variable-name table in
+`scripts/env_descriptions.py` and is blank when the table has no entry.
 
 Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this file drifts.
 
