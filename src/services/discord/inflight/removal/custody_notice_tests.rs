@@ -344,6 +344,35 @@ async fn native_not_sent_with_executed_copy_enqueues_nothing_pg() {
     assert!(notices.is_empty());
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn boot_skips_input_notice_once_channel_completed_a_later_turn_pg() {
+    use crate::db::turns::TerminalOutcome;
+    use crate::services::discord::receipt_settle;
+
+    let (env, db, pool) = harness("not-sent input before a later completed turn")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let (runtime, channel) = (env.dir().with_file_name(""), 791);
+    native_attempt(&runtime, channel, "stale", NativeOutcome::NotSent);
+    let mut later = row(channel, None);
+    later.user_msg_id = channel + 2;
+    assert!(
+        receipt_settle::record(
+            Some(&pool),
+            &later,
+            TerminalOutcome::Completed,
+            chrono::Utc::now()
+        )
+        .await
+    );
+    let enqueued = enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
+    let notices = rows(&pool).await;
+    finish(db, pool).await;
+    assert_eq!(enqueued, 0, "{notices:?}");
+    assert!(notices.is_empty());
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn output_custody_respects_preservation_origin_and_delivery_pg() {
     use crate::db::turns::TerminalOutcome;
