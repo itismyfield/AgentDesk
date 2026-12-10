@@ -3,13 +3,11 @@ use super::{
     CaptureBatch, CaptureOutcome, CaptureSource, CapturedRecord, Kind, SourceAnomaly, SourceId,
 };
 use super::{
-    Fingerprint, MAX_PARTIAL_BYTES, TAIL_GUARD_BYTES, file_identity, read_at, update_guard,
+    Fingerprint, MAX_PARTIAL_BYTES, TAIL_GUARD_BYTES, file_identity, read_at,
+    release_consumed_partial_capacity, update_guard,
 };
 use std::fs::File;
 use std::io;
-
-/// Capacity a quiet observer may keep after a completed row; larger rows give the rest back.
-const RETAINED_PARTIAL_BYTES: usize = 64 * 1024;
 
 pub struct ObservationCapture {
     source: SourceId,
@@ -180,11 +178,7 @@ impl ObservationCapture {
             (consumed, search) = (end, end);
         }
         self.partial.drain(..consumed);
-        // A completed large row must not pin its peak capacity across later polls.
-        if consumed > 0 && self.partial.capacity() > RETAINED_PARTIAL_BYTES {
-            self.partial
-                .shrink_to(RETAINED_PARTIAL_BYTES.max(self.partial.len()));
-        }
+        release_consumed_partial_capacity(&mut self.partial, consumed);
         self.captured_through += consumed as u64;
         Ok(CaptureBatch {
             source: self.source.clone(),
