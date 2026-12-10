@@ -10,6 +10,10 @@ pub fn normalize_line_separators(text: &str) -> String {
         .replace(['\r', '\u{2028}', '\u{2029}'], "\n")
 }
 
+pub fn normalize_whitespace(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 // === UTF-8 safe string slicing utilities ===
 
 /// Byte index를 가장 가까운 char boundary로 내림
