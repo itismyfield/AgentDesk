@@ -133,8 +133,11 @@ async fn append_answer(requests: &Requests, codex: &CodexChannel, split_tick: bo
     }
     append(
         &codex.rollout,
-        &rollout_line(serde_json::json!({"type": "response_item", "payload": {
-        "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": RESPONSE}]}})),
+        &(rollout_line(serde_json::json!({"type": "event_msg", "payload": {
+            "type": "item_completed", "item": {"type": "UserMessage"}}}))
+            + &rollout_line(serde_json::json!({"type": "response_item", "payload": {
+                "type": "message", "role": "assistant",
+                "content": [{"type": "output_text", "text": RESPONSE}]}}))),
     );
     assert!(
         wait_for(Duration::from_secs(20), || {
@@ -500,6 +503,7 @@ fn codex_direct_answer_reaches_discord_once_beside_a_relay_jsonl_watcher() {
             "AGENTDESK_ROOT_DIR",
             root.path(),
         );
+        let _pane = boundary_tests::live_pane_tmux(root.path());
         crate::services::tui_prompt_dedupe::reset_state_for_tests();
         tokio::runtime::Builder::new_current_thread()
             .enable_all()

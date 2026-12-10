@@ -378,7 +378,7 @@ impl Fixture {
 
 /// A `tmux` on PATH that reports every pane live until `kill_panes`; the caller holds the
 /// shared env lock.
-fn live_pane_tmux(root: &Path) -> crate::config::TestEnvVarGuard {
+pub(super) fn live_pane_tmux(root: &Path) -> crate::config::TestEnvVarGuard {
     use std::os::unix::fs::PermissionsExt;
     let dir = root.join("fake-tmux");
     std::fs::create_dir_all(&dir).expect("fake tmux dir");
