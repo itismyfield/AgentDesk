@@ -184,7 +184,6 @@ pub(crate) fn when_idle(
             Err(WaitStop::Cancelled) => return InputRun::Cancelled { confirmed: 0 },
             Err(WaitStop::TimedOut) => (),
         }
-        // Hooks, transcript and reservation decide; a stale busy footer holds nothing (#8081).
         match watched.expired(|| None) {
             Expiry::Requiet => budget = budget.min(readiness::WINDOW),
             Expiry::Unproven(end @ readiness::Unproven::Refused) if !pre_key_hold => {

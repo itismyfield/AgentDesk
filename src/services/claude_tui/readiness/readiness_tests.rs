@@ -271,8 +271,6 @@ fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
         Expiry::Waits(WaitCause::Screen),
         "a running turn on screen waits"
     );
-    // #8081: the Herdr first input settles from hooks, transcript and reservation alone; an ended
-    // turn's wrapped footer on a narrow pane holds neither a moved nor an unmoved source.
     let wrapped = || {
         Some(format!(
             "✻ Thinking… (3s · esc to\ninterrupt)\n{}",

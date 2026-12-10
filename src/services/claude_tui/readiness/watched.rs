@@ -18,7 +18,7 @@ pub struct Watched {
     /// Windows this wait opened after its transcript moved.
     windows: u8,
     /// Only the Herdr first input opts in: an older execution's missing source settles, and spent
-    /// windows settle from hooks, transcript and reservation without reading the screen (#8081).
+    /// windows settle from hooks, transcript and reservation without reading the screen.
     settle_lost: bool,
 }
 pub fn watched(session: &str, path: Option<&Path>) -> Watched {
@@ -240,7 +240,6 @@ impl Watched {
                     ))
                 })
         });
-        // Herdr reads a continuing Stop summary as the fence its lost hook latch was (#8081).
         let fenced =
             fenced || self.settle_lost && tail.as_ref().is_some_and(evidence::Tail::continuing);
         let open = open_cause(state.entries.get(source));
