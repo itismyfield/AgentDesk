@@ -465,7 +465,7 @@ pub(in crate::services::discord) async fn hand_busy(
             if effect::surely_unsent(&error) {
                 error
             } else {
-                effect::unsent(format!("busy_source_unavailable: {error}"))
+                effect::unsent(format!("busy_target_identity_unavailable: {error}"))
             }
         })?;
     if owner.phase != target::Phase::Busy {
@@ -476,6 +476,9 @@ pub(in crate::services::discord) async fn hand_busy(
     // The running turn's token learns the attempt before its paste can land a row.
     let active = mailbox.cancel_token().await.ok().flatten();
     if let (Some(active), Some(attempt)) = (active, owner.attempt["nonce"].as_str())
+        && owner.observation.as_ref().is_none_or(|source| {
+            source.state() != crate::services::claude_tui::host_input::busy::BusyState::Idle
+        })
         && active
             .turn_nonce()
             .is_some_and(|nonce| row.turn_nonce.as_deref() == Some(nonce))
@@ -1252,8 +1255,7 @@ pub(super) fn execute_owned(
         ..turn
     };
     let session = turn.tmux_session_name.unwrap_or_default();
-    // A start never joins a running or unreadable native turn: read once before it registers, it
-    // waits unsent with a watch of that pane.
+    // Read before registration so a verified active turn or unresolved pane can be watched.
     let synthetic = !origin.joins_running_turn()
         && matches!(turn.host, TurnHost::Tmux)
         && matches!(turn.provider, ProviderKind::Claude | ProviderKind::Codex);
@@ -1351,7 +1353,7 @@ fn late_probe(
     owned_busy::unwound(kind, read, mailbox, (channel, nonce))
 }
 
-/// The transcript of a Claude tmux pane whose turn is running now, resolved by the pane's identity.
+/// The bound Claude tmux transcript when it proves a turn is running.
 fn running_transcript(turn: &StreamingTurn<'_>, session: &str) -> Option<String> {
     (*turn.provider == ProviderKind::Claude).then_some(())?;
     let dir = Some(turn.working_dir).filter(|dir| !dir.is_empty());

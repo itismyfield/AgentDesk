@@ -137,17 +137,19 @@ impl RawWitness {
     }
 }
 
-/// The parent-source gates a native record passes before it is classified.
-pub(super) fn gate(binding: &SourceBinding, value: &Value) -> Result<(), String> {
+/// Checks the bound source and tells whether this row belongs to its root conversation.
+pub(super) fn parent_row(binding: &SourceBinding, value: &Value) -> Result<bool, String> {
     let path = &binding.source.path;
-    if value["isSidechain"] == true || path.components().any(|p| p.as_os_str() == "subagents") {
+    if path.components().any(|p| p.as_os_str() == "subagents") {
         return Err("native prefix requires a parent source".into());
     }
     let session = value["sessionId"].as_str();
     if session.is_some_and(|s| s != binding.source.session_id) {
         return Err("native record belongs to another source".into());
     }
-    Ok(())
+    Ok(!crate::services::tui_turn_state::claude_sidechain_record(
+        value,
+    ))
 }
 
 /// Whether an unterminated tail is one whole strict closer of this source: `Ok(aborted)`.
@@ -160,7 +162,9 @@ pub fn raw_closer(binding: &SourceBinding, bytes: &[u8]) -> Result<bool, String>
         .then(|| serde_json::from_slice(bytes).ok())
         .flatten()
         .ok_or("native tail is not one whole record")?;
-    gate(binding, &value)?;
+    if !parent_row(binding, &value)? {
+        return Err("native tail requires a parent record".into());
+    }
     if !strict(&identity::classify(binding.provider, &value)) {
         return Err("native tail is not a strict closer".into());
     }

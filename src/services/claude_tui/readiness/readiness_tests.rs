@@ -485,7 +485,7 @@ fn a_resumed_session_takes_its_first_input_once_after_a_restart() {
         ),
     ];
     for (why, history, after) in cases {
-        for herdr in [false, true] {
+        for (herdr, capture) in [(false, None), (true, Some(pane)), (true, None)] {
             let r = resumed_over(history);
             after(&r);
             daemon_restart(&r.session);
@@ -495,7 +495,7 @@ fn a_resumed_session_takes_its_first_input_once_after_a_restart() {
                 let run = composer::when_idle(
                     &r.session,
                     &r.path,
-                    || Some(pane.into()),
+                    || capture.map(str::to_owned),
                     None,
                     || {
                         sent.set(sent.get() + 1);
