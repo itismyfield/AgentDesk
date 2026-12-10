@@ -396,7 +396,7 @@ mod channel_clear_api {
     use poise::serenity_prelude::ChannelId;
     use serde_json::{Value, json};
 
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::commands::SESSION_CLEARED_RESPONSE;
     use crate::services::discord::herdr_terminate::test_turn;
     use crate::services::discord::host_defer_gate::tests::map_channel;
