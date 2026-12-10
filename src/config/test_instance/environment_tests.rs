@@ -956,14 +956,18 @@ fn linux_claude_slot_admits_tui_transcript_and_declared_cli() {
         let instance = current().unwrap().unwrap();
         let root = &instance.root;
         let home = root.ancestors().nth(4).unwrap();
-        let slot = claude_slot::directory(home, 2);
+        let slot = home.join(".adk/dev/claude-login/slot-2");
         let session_id = "00000000-0000-4000-8000-000000000001";
         let transcript = claude_transcript_path(root, session_id, Some(&slot))
             .expect("declared Linux slot must admit Claude TUI transcripts");
         assert!(transcript.starts_with(slot.join("projects")));
         assert_eq!(
-            claude_transcript_path(root, session_id, Some(&claude_slot::directory(home, 3)))
-                .unwrap_err(),
+            claude_transcript_path(
+                root,
+                session_id,
+                Some(&home.join(".adk/dev/claude-login/slot-3"))
+            )
+            .unwrap_err(),
             REJECTED
         );
         let cli = home.join(".local/bin/claude");
@@ -977,11 +981,13 @@ fn linux_claude_slot_admits_tui_transcript_and_declared_cli() {
         let wrapper = |program: &Path, settings: &Path| {
             let mut builder =
                 ClaudeCommandBuilder::for_tmux_wrapper_argv(program.to_str().unwrap());
-            builder
-                .command_mut()
-                .arg("--settings")
-                .arg(settings)
-                .args(environment::claude_launch_args());
+            builder.command_mut().arg("--settings").arg(settings).args([
+                "--strict-mcp-config",
+                "--mcp-config",
+                r#"{"mcpServers":{}}"#,
+                "--setting-sources",
+                "",
+            ]);
             builder.into_command()
         };
         let settings = root.join("tmp/claude-hooks.json");
@@ -1001,7 +1007,7 @@ fn linux_claude_slot_admits_tui_transcript_and_declared_cli() {
     std::fs::create_dir_all(version.parent().unwrap()).unwrap();
     std::fs::rename(&cli, &version).unwrap();
     symlink(&version, &cli).unwrap();
-    let slot = claude_slot::directory(&home, 2);
+    let slot = home.join(".adk/dev/claude-login/slot-2");
     std::fs::create_dir_all(&slot).unwrap();
     std::fs::set_permissions(&slot, std::fs::Permissions::from_mode(0o700)).unwrap();
     let credential = slot.join(".credentials.json");
