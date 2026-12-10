@@ -231,7 +231,11 @@ pub async fn load_by_resolved_key_pg(
 
 /// Only the fresh start that captured this token may release it; a later clear remains fenced.
 #[cfg(unix)]
-pub async fn release_pg(pool: &PgPool, captured: &ResumeFence) -> Result<bool, String> {
+pub async fn release_pg(
+    pool: &PgPool,
+    captured: &ResumeFence,
+    _fresh_session_id: &str,
+) -> Result<bool, String> {
     let updated = sqlx::query(
         "UPDATE sessions SET provider_resume_fence = NULL
          WHERE id = $1 AND provider_resume_fence->>'token' = $2",
