@@ -344,7 +344,7 @@ fn timed_hold_is_a_degraded_health_reason_until_it_expires() {
     assert_eq!(reason(), None);
 }
 
-use super::super::gateway_lease::self_fence_gateway;
+use super::super::gateway_lease::{SelfFenceReason, self_fence_gateway};
 use crate::services::discord::SharedData;
 use crate::services::discord::catch_up::classification_order_tests::injected_catch_up_tests as sweep;
 use crate::services::discord::catch_up::tenure_gate;
@@ -400,7 +400,8 @@ fn armed_tenure(shared: &SharedData, provider: &ProviderKind) {
 async fn hand_back(shared: &Arc<SharedData>, provider: &ProviderKind, channel: u64) -> String {
     let gate = crate::services::tui_o::ownership::gate(provider.as_str());
     release_gateway(&gate, async {}).await;
-    self_fence_gateway(shared, provider, &idle_shard_manager()).await;
+    let reason = SelfFenceReason::PreferredYield;
+    self_fence_gateway(shared, provider, &idle_shard_manager(), reason).await;
     let file = crate::services::discord::runtime_store::discord_pending_queue_root()
         .expect("queue root")
         .join(provider.as_str())

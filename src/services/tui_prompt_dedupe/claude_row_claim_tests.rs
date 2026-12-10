@@ -51,27 +51,19 @@ fn fake_pane() -> tempfile::TempDir {
     dir
 }
 
-/// The owner's entry sends no key on a screen it cannot prove submits (unread capture, copy mode,
-/// unread mode) and returns a typed refusal; the same pane read normally takes the input.
+/// The owner's entry sends no key in copy mode, where Enter cannot submit, and returns a typed
+/// refusal; a failed capture or mode read is no veto and takes the input like a normal read.
 #[test]
 fn owned_entry_sends_no_key_on_a_screen_it_cannot_prove_submits() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();
     for (at, screen, expected) in [
-        (
-            1,
-            "fail.cap.1",
-            busy_inject::Outcome::NotSent(busy_inject::Veto::ScreenUnread),
-        ),
+        (1, "fail.cap.1", busy_inject::Outcome::Injected),
         (
             2,
             "in_mode",
             busy_inject::Outcome::NotSent(busy_inject::Veto::CopyMode),
         ),
-        (
-            4,
-            "fail.mode",
-            busy_inject::Outcome::NotSent(busy_inject::Veto::ScreenUnread),
-        ),
+        (4, "fail.mode", busy_inject::Outcome::Injected),
         (3, "", busy_inject::Outcome::Injected),
     ] {
         let dir = fake_pane();
@@ -99,7 +91,7 @@ fn owned_entry_sends_no_key_on_a_screen_it_cannot_prove_submits() {
         let report = busy_inject::inject_owned(&pane, &request, &TIMING, false);
         assert_eq!(report.outcome, expected, "{screen}");
         let keys = std::fs::read_to_string(dir.path().join("applied")).unwrap_or_default();
-        let sent = usize::from(screen.is_empty()) * 2;
+        let sent = usize::from(expected == busy_inject::Outcome::Injected) * 2;
         assert_eq!(keys.lines().count(), sent, "{screen}: {keys}");
     }
 }

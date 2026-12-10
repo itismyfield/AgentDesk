@@ -3,137 +3,135 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::AppState;
+use super::respond::Reply;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::automation_candidate_materializer::{
     AutomationCandidateMaterializer, IterationResultInput, MaterializeCandidateInput,
     MaterializerError, PrepareWorktreeOutput,
 };
 
-fn pg_unavailable() -> AppError {
-    AppError::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        ErrorCode::Config,
-        "postgres pool not configured",
-    )
+fn materializer(state: &AppState) -> AppResult<AutomationCandidateMaterializer> {
+    let pool = state.pg_pool_ref().ok_or_else(|| {
+        AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Config,
+            "postgres pool not configured",
+        )
+    })?;
+    Ok(AutomationCandidateMaterializer::new(pool.clone()))
 }
 
-fn materializer_error_response(
-    error: MaterializerError,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    match error {
-        MaterializerError::CardNotFound => {
-            Err(AppError::not_found("automation candidate card not found"))
-        }
-        MaterializerError::MissingProgram(msg) => Ok((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": msg, "code": "MISSING_PROGRAM_CONTRACT"})),
-        )),
-        MaterializerError::MissingChangedPathsReport => Ok((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": "allowed_write_paths_used is required and must be non-empty",
-                "code": "MISSING_CHANGED_PATHS_REPORT",
-            })),
-        )),
-        MaterializerError::AllowedPathsViolation { path } => Ok((
-            StatusCode::FORBIDDEN,
-            Json(json!({
-                "error": format!("path '{}' is not in allowed_write_paths", path),
-                "code": "ALLOWED_PATHS_VIOLATION",
-                "path": path,
-            })),
-        )),
-        MaterializerError::DuplicateIteration => Ok((
-            StatusCode::CONFLICT,
-            Json(json!({
-                "error": "iteration result already recorded for this card/iteration",
-                "code": "DUPLICATE_ITERATION",
-            })),
-        )),
-        MaterializerError::InactiveLoopState { status } => Ok((
-            StatusCode::CONFLICT,
-            Json(json!({
-                "error": format!("automation candidate is not executable in status '{status}'"),
-                "code": "INACTIVE_AUTOMATION_CANDIDATE",
-                "status": status,
-            })),
-        )),
-        MaterializerError::IterationOutOfSequence { expected, actual } => Ok((
-            StatusCode::CONFLICT,
-            Json(json!({
-                "error": format!("iteration out of sequence: expected {expected}, got {actual}"),
-                "code": "ITERATION_OUT_OF_SEQUENCE",
-                "expected": expected,
-                "actual": actual,
-            })),
-        )),
-        MaterializerError::IterationBudgetExceeded { max, actual } => Ok((
-            StatusCode::CONFLICT,
-            Json(json!({
-                "error": format!("iteration exceeds budget: max iteration {max}, got {actual}"),
-                "code": "ITERATION_BUDGET_EXCEEDED",
-                "max": max,
-                "actual": actual,
-            })),
-        )),
-        MaterializerError::WorktreeError(msg) => Ok((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"error": msg, "code": "WORKTREE_ERROR"})),
-        )),
-        MaterializerError::Database(msg) => {
-            Err(AppError::internal(msg).with_code(ErrorCode::Database))
-        }
+fn created_or_ok(created: bool) -> StatusCode {
+    if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
     }
+}
+
+fn database_error(error: impl Into<String>) -> AppError {
+    AppError::internal(error).with_code(ErrorCode::Database)
+}
+
+/// Contract refusals keep their `{"error", "code", ...}` bodies; missing cards and storage stay `AppError`.
+fn materializer_error_response(error: MaterializerError) -> AppResult<Reply> {
+    let (status, error, code, extra) = match error {
+        MaterializerError::CardNotFound => {
+            return Err(AppError::not_found("automation candidate card not found"));
+        }
+        MaterializerError::Database(msg) => return Err(database_error(msg)),
+        MaterializerError::MissingProgram(msg) => (
+            StatusCode::BAD_REQUEST,
+            msg,
+            "MISSING_PROGRAM_CONTRACT",
+            json!({}),
+        ),
+        MaterializerError::MissingChangedPathsReport => (
+            StatusCode::BAD_REQUEST,
+            "allowed_write_paths_used is required and must be non-empty".to_string(),
+            "MISSING_CHANGED_PATHS_REPORT",
+            json!({}),
+        ),
+        MaterializerError::AllowedPathsViolation { path } => (
+            StatusCode::FORBIDDEN,
+            format!("path '{path}' is not in allowed_write_paths"),
+            "ALLOWED_PATHS_VIOLATION",
+            json!({"path": path}),
+        ),
+        MaterializerError::DuplicateIteration => (
+            StatusCode::CONFLICT,
+            "iteration result already recorded for this card/iteration".to_string(),
+            "DUPLICATE_ITERATION",
+            json!({}),
+        ),
+        MaterializerError::InactiveLoopState { status } => (
+            StatusCode::CONFLICT,
+            format!("automation candidate is not executable in status '{status}'"),
+            "INACTIVE_AUTOMATION_CANDIDATE",
+            json!({"status": status}),
+        ),
+        MaterializerError::IterationOutOfSequence { expected, actual } => (
+            StatusCode::CONFLICT,
+            format!("iteration out of sequence: expected {expected}, got {actual}"),
+            "ITERATION_OUT_OF_SEQUENCE",
+            json!({"expected": expected, "actual": actual}),
+        ),
+        MaterializerError::IterationBudgetExceeded { max, actual } => (
+            StatusCode::CONFLICT,
+            format!("iteration exceeds budget: max iteration {max}, got {actual}"),
+            "ITERATION_BUDGET_EXCEEDED",
+            json!({"max": max, "actual": actual}),
+        ),
+        MaterializerError::WorktreeError(msg) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            msg,
+            "WORKTREE_ERROR",
+            json!({}),
+        ),
+    };
+    let mut body = json!({"error": error, "code": code});
+    if let (Some(body), Value::Object(extra)) = (body.as_object_mut(), extra) {
+        body.extend(extra);
+    }
+    Ok((status, Json(body)))
 }
 
 /// POST /api/automation-candidates
 ///
-/// Materialize a loop-enabled automation candidate Kanban card.
-/// A card enters the executor loop only when:
-/// `pipeline_stage_id='automation-candidate'`,
-/// and `metadata.program` contains the required contract fields.
+/// Materialize a loop-enabled automation candidate Kanban card. It enters the executor loop only with
+/// `pipeline_stage_id='automation-candidate'` and the required `metadata.program` contract fields.
 pub async fn materialize_candidate(
     State(state): State<AppState>,
     Json(body): Json<MaterializeCandidateInput>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(pg_unavailable());
+) -> AppResult<Reply> {
+    let output = match materializer(&state)?.materialize_candidate(body).await {
+        Ok(output) => output,
+        Err(error) => return materializer_error_response(error),
     };
-
-    let materializer = AutomationCandidateMaterializer::new(pool.clone());
-    match materializer.materialize_candidate(body).await {
-        Ok(output) => {
-            crate::eventbus::emit_event(
-                &state.broadcast_tx,
-                "automation_candidate_materialized",
-                json!({
-                    "card_id": output.card_id,
-                    "created": output.created,
-                    "status": output.status,
-                    "start_ready": output.start_ready,
-                }),
-            );
-            Ok((
-                if output.created {
-                    StatusCode::CREATED
-                } else {
-                    StatusCode::OK
-                },
-                Json(json!({
-                    "card_id": output.card_id,
-                    "created": output.created,
-                    "status": output.status,
-                    "pipeline_stage_id": output.pipeline_stage_id,
-                    "start_ready": output.start_ready,
-                    "discriminator": output.discriminator,
-                })),
-            ))
-        }
-        Err(error) => materializer_error_response(error),
-    }
+    crate::eventbus::emit_event(
+        &state.broadcast_tx,
+        "automation_candidate_materialized",
+        json!({
+            "card_id": output.card_id,
+            "created": output.created,
+            "status": output.status,
+            "start_ready": output.start_ready,
+        }),
+    );
+    Ok((
+        created_or_ok(output.created),
+        Json(json!({
+            "card_id": output.card_id,
+            "created": output.created,
+            "status": output.status,
+            "pipeline_stage_id": output.pipeline_stage_id,
+            "start_ready": output.start_ready,
+            "discriminator": output.discriminator,
+        })),
+    ))
 }
 
 /// POST /api/automation-candidates/{card_id}/iteration-result
@@ -144,44 +142,37 @@ pub async fn submit_iteration_result(
     State(state): State<AppState>,
     Path(card_id): Path<String>,
     Json(body): Json<IterationResultInput>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(pg_unavailable());
-    };
-
+) -> AppResult<Reply> {
+    let materializer = materializer(&state)?;
     if body.iteration < 1 {
         return Err(AppError::bad_request("iteration must be >= 1"));
     }
-
     if body.branch.trim().is_empty() {
         return Err(AppError::bad_request("branch is required"));
     }
-
-    let materializer = AutomationCandidateMaterializer::new(pool.clone());
-    match materializer.submit_iteration_result(&card_id, body).await {
-        Ok(output) => {
-            crate::eventbus::emit_event(
-                &state.broadcast_tx,
-                "automation_candidate_iteration",
-                json!({
-                    "card_id": card_id,
-                    "verdict": output.verdict,
-                    "action": output.action,
-                    "child_card_id": output.child_card_id,
-                }),
-            );
-            Ok((
-                StatusCode::CREATED,
-                Json(json!({
-                    "record": output.record,
-                    "verdict": output.verdict,
-                    "action": output.action,
-                    "child_card_id": output.child_card_id,
-                })),
-            ))
-        }
-        Err(error) => materializer_error_response(error),
-    }
+    let output = match materializer.submit_iteration_result(&card_id, body).await {
+        Ok(output) => output,
+        Err(error) => return materializer_error_response(error),
+    };
+    crate::eventbus::emit_event(
+        &state.broadcast_tx,
+        "automation_candidate_iteration",
+        json!({
+            "card_id": card_id,
+            "verdict": output.verdict,
+            "action": output.action,
+            "child_card_id": output.child_card_id,
+        }),
+    );
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "record": output.record,
+            "verdict": output.verdict,
+            "action": output.action,
+            "child_card_id": output.child_card_id,
+        })),
+    ))
 }
 
 /// GET /api/automation-candidates/{card_id}/iterations
@@ -190,58 +181,47 @@ pub async fn submit_iteration_result(
 pub async fn list_iterations(
     State(state): State<AppState>,
     Path(card_id): Path<String>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(pg_unavailable());
-    };
-
-    let materializer = AutomationCandidateMaterializer::new(pool.clone());
-    match materializer.list_iterations(&card_id).await {
-        Ok(records) => Ok((StatusCode::OK, Json(json!({"iterations": records})))),
-        Err(error) => Err(AppError::internal(error).with_code(ErrorCode::Database)),
-    }
+) -> AppResult<Reply> {
+    let records = materializer(&state)?
+        .list_iterations(&card_id)
+        .await
+        .map_err(database_error)?;
+    Ok((StatusCode::OK, Json(json!({"iterations": records}))))
 }
 
 /// POST /api/automation-candidates/{card_id}/approve
 ///
-/// Human (or auto_apply_after_green) approves the final iteration.
-/// Sets review_status = 'approved'. Returns `final_gate` so callers know
-/// whether to wait for CI (`auto_apply_after_green`) or just notify.
+/// Human (or auto_apply_after_green) approves the final iteration: `review_status = 'approved'`.
+/// `final_gate` tells callers whether to wait for CI (`auto_apply_after_green`) or just notify.
 pub async fn approve_candidate(
     State(state): State<AppState>,
     Path(card_id): Path<String>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(pg_unavailable());
+) -> AppResult<Reply> {
+    let output = match materializer(&state)?.approve_candidate(&card_id).await {
+        Ok(output) => output,
+        Err(error) => return materializer_error_response(error),
     };
-
-    let materializer = AutomationCandidateMaterializer::new(pool.clone());
-    match materializer.approve_candidate(&card_id).await {
-        Ok(output) => {
-            crate::eventbus::emit_event(
-                &state.broadcast_tx,
-                "automation_candidate_approved",
-                json!({
-                    "card_id": card_id,
-                    "final_gate": output.final_gate,
-                    "effective_final_gate": output.effective_final_gate,
-                    "safe_for_auto_apply": output.side_effect_simulation.safe_for_auto_apply,
-                }),
-            );
-            Ok((
-                StatusCode::OK,
-                Json(json!({
-                    "status": "approved",
-                    "card_id": card_id,
-                    "final_gate": output.final_gate,
-                    "effective_final_gate": output.effective_final_gate,
-                    "next_action": output.next_action,
-                    "side_effect_simulation": output.side_effect_simulation,
-                })),
-            ))
-        }
-        Err(error) => materializer_error_response(error),
-    }
+    crate::eventbus::emit_event(
+        &state.broadcast_tx,
+        "automation_candidate_approved",
+        json!({
+            "card_id": card_id,
+            "final_gate": output.final_gate,
+            "effective_final_gate": output.effective_final_gate,
+            "safe_for_auto_apply": output.side_effect_simulation.safe_for_auto_apply,
+        }),
+    );
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "status": "approved",
+            "card_id": card_id,
+            "final_gate": output.final_gate,
+            "effective_final_gate": output.effective_final_gate,
+            "next_action": output.next_action,
+            "side_effect_simulation": output.side_effect_simulation,
+        })),
+    ))
 }
 
 #[derive(serde::Deserialize)]
@@ -251,48 +231,32 @@ pub struct PrepareWorktreeRequest {
 
 /// GET /api/automation-candidates/{card_id}/automation-inventory
 ///
-/// Returns the per-card iteration history in the shape expected by
-/// `ctx.automationInventory[cardId]` in the automation executor routine.
-/// Each element contains `iteration`, `status`, `metric_before`, `metric_after`,
-/// and `description` fields that the executor prompt uses to summarise past work.
+/// Per-card iteration history in the `ctx.automationInventory[cardId]` shape the automation executor
+/// prompt summarises (`iteration`, `status`, `metric_before`, `metric_after`, `description`).
 pub async fn get_automation_inventory(
     State(state): State<AppState>,
     Path(card_id): Path<String>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(pg_unavailable());
-    };
-
-    let materializer = AutomationCandidateMaterializer::new(pool.clone());
-    match materializer.list_iterations(&card_id).await {
-        Ok(records) => Ok((
-            StatusCode::OK,
-            Json(json!({
-                "card_id": card_id,
-                "iterations": records,
-            })),
-        )),
-        Err(error) => Err(AppError::internal(error).with_code(ErrorCode::Database)),
-    }
+) -> AppResult<Reply> {
+    let records = materializer(&state)?
+        .list_iterations(&card_id)
+        .await
+        .map_err(database_error)?;
+    Ok((
+        StatusCode::OK,
+        Json(json!({"card_id": card_id, "iterations": records})),
+    ))
 }
 
 /// POST /api/automation-candidates/{card_id}/prepare-worktree
 ///
-/// Creates (or returns existing) git worktree for the given iteration.
-/// The executor calls this before dispatching an LLM agent so the agent
-/// has an isolated branch to commit into.
-///
-/// Requires `metadata.program.repo_dir` on the card.
+/// Creates (or returns the existing) git worktree for the iteration so the dispatched agent commits on
+/// an isolated branch. Requires `metadata.program.repo_dir` on the card.
 pub async fn prepare_worktree(
     State(state): State<AppState>,
     Path(card_id): Path<String>,
     Json(body): Json<PrepareWorktreeRequest>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(pg_unavailable());
-    };
-
-    let materializer = AutomationCandidateMaterializer::new(pool.clone());
+) -> AppResult<Reply> {
+    let materializer = materializer(&state)?;
     match materializer
         .prepare_worktree(&card_id, body.iteration)
         .await
@@ -303,17 +267,8 @@ pub async fn prepare_worktree(
             commit,
             created,
         }) => Ok((
-            if created {
-                StatusCode::CREATED
-            } else {
-                StatusCode::OK
-            },
-            Json(json!({
-                "path": path,
-                "branch": branch,
-                "commit": commit,
-                "created": created,
-            })),
+            created_or_ok(created),
+            Json(json!({"path": path, "branch": branch, "commit": commit, "created": created})),
         )),
         Err(error) => materializer_error_response(error),
     }

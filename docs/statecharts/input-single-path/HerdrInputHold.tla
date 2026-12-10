@@ -19,6 +19,9 @@
 \*   "secondHold"    the first hold resolves, a later input on the same execution is held too
 \*                   and never reads (two holds, one execution nonce).
 \*   "personSubmits" after our exact read a person presses Enter on our text before our keys.
+\*   "unreadAfterKeys" the pane reads our text, then never reads its composer after our keys.
+\*   "expiryScreen" varies the composer text and live chrome at receipt expiry.
+\*   "expiryRestart" crashes before a short batch or after a batch leaves a framed prefix.
 \* Rev 4: a v2 hold starts as send_outcome=in_flight before the first key; the write records
 \* the final outcome after InputRun. A crash in between leaves in_flight.
 \* Rev 5: a readable empty composer with no proof either way (rule 7: in_flight or
@@ -28,7 +31,7 @@
 \* hold continues, the original may or may not have gone, and to resend if no reply follows.
 \* Readers: first-input resolve, evidence watch, and the pass after a busy receipt.
 EXTENDS Naturals
-CONSTANTS Policy,    \* "before" (main 934a49997e) | "fixed" (design rev 5)
+CONSTANTS Policy,    \* "before" | "fixed" (design rev 5) | "transcript"
           Scenario,
           Ends,      \* the execution ends while the later input waits (row end/terminate)
           Restart,   \* one dcserver restart: hold records survive, process memory does not
@@ -39,6 +42,8 @@ CONSTANTS Policy,    \* "before" (main 934a49997e) | "fixed" (design rev 5)
                        \* | "inFlightOrReboot" (also observe changed identity after delivery)
           Mutant     \* "None" or one removed rule of the design
                      \* ("HeldOnlyNotice": the text depends on why the row was first written;
+                     \*  "NoResidueClear": transcript expiry releases over our exact text;
+                     \*  "KeepOnUnreadAfterKeys": an unread read after our keys keeps the hold;
                      \*  "FreshBasis": the watch takes its basis when armed, not from the pass)
 VARIABLE h
 vars == <<h>>
@@ -70,6 +75,9 @@ Recorded(landed, pasted) ==
            clearReceipt |-> FALSE,           \* receipt window since the clearing record
            readable |-> Scenario # "unreadable",
            blind |-> FALSE,
+           screenCase |-> "plain",
+           clearReady |-> FALSE,             \* exact batch plan (memory)
+           prefixRecorded |-> FALSE,         \* framed prefix digest (durable)
            person |-> "none",
            pasteSettled |-> FALSE, receiptSettled |-> FALSE,
            origSubmits |-> IF landed = "pending" THEN 1 ELSE 0,
@@ -93,11 +101,16 @@ Recorded(landed, pasted) ==
 Init == IF Legacy
         THEN \E pasted \in (IF PasteMay THEN {TRUE, FALSE} ELSE {TRUE}) :
                 h = Recorded("no", pasted)
-        ELSE h = [Recorded("no", FALSE) EXCEPT !.sendStep = "held", !.writer = TRUE,
-                                               !.composer = "empty", !.rendered = TRUE,
-                                               !.reserved = TRUE]
+        ELSE \E screenCase \in
+             (CASE Scenario = "expiryScreen" -> {"currentWork", "effort", "modal", "busyFooter"}
+                [] Scenario = "expiryRestart" -> {"shortPrefix", "framedPrefix"}
+                [] OTHER -> {"plain"}) :
+             h = [Recorded("no", FALSE) EXCEPT !.sendStep = "held", !.writer = TRUE,
+                       !.composer = "empty", !.rendered = TRUE, !.reserved = TRUE,
+                       !.screenCase = screenCase]
 
 Live == h.up /\ ~h.ended
+Resolving == Policy \in {"fixed", "transcript"}
 \* The write holds the composer lock from resolve through the outcome record (A16). Without
 \* it (mutant NoWriteLock) the resolver cannot tell a live write from a dead one, so it
 \* measures the windows from the hold record and may judge while the write still runs.
@@ -106,6 +119,7 @@ InFlight == h.sendStep # "recorded"
 \* Enter may have gone: a recorded enter_send_failed, or an outcome never recorded.
 EnterMayNow == EnterMay \/ InFlight
 Busy(r) == r.busy \/ r.otherBusy
+CleanupBlocked(r) == r.screenCase \in {"modal", "busyFooter"}
 \* The existing classifier: an unrendered paste reads empty; a stash does not show on Empty.
 Existing(r) == IF ~r.readable THEN "unread"
                ELSE IF r.composer = "ours" /\ ~r.rendered THEN "empty"
@@ -225,13 +239,15 @@ StartBefore == /\ Policy = "before" /\ Live /\ ~Busy(h) /\ ~Writing(h)
                /\ h.hold
                /\ h' = [h EXCEPT !.refusals = @ + 1,
                                  !.nxt = IF h.nxt = "refused" THEN "retained" ELSE "refused"]
-\* src/services/claude/herdr_turn/first_input.rs:344
-Paste == /\ Live /\ ~Busy(h) /\ ~Writing(h) /\ h.nxt \in {"queued", "held"}
-         /\ ~h.hold /\ ~h.reserved /\ ~h.lock /\ Existing(h) = "empty"
+\* The transcript policy reads the screen only for a draft it can see: an unread one is no veto.
+NoDraftSeen == Existing(h) = "empty" \/ (Policy = "transcript" /\ Existing(h) = "unread")
+\* src/services/claude/herdr_turn/composer.rs `when_idle`
+Paste == /\ Live /\ ~Busy(h) /\ ~CleanupBlocked(h) /\ ~Writing(h) /\ h.nxt \in {"queued", "held"}
+         /\ ~h.hold /\ ~h.reserved /\ ~h.lock /\ NoDraftSeen
          /\ h' = [h EXCEPT !.nxt = "submitted",
                            !.merged = @ \/ h.composer \in {"ours", "edited", "person"}]
-\* src/services/claude_tui/host_input/busy/herdr.rs:148
-BusyInject == /\ Live /\ h.busy /\ h.nxt = "queued" /\ Existing(h) = "empty"
+\* src/services/claude_tui/host_input/busy/herdr.rs `prepare`
+BusyInject == /\ Live /\ h.busy /\ h.nxt = "queued" /\ NoDraftSeen
               /\ h' = [h EXCEPT !.nxt = "submitted",
                                 !.merged = @ \/ h.composer \in {"ours", "edited", "person"}]
 \* The execution-end abstraction removes its hold through src/services/claude/herdr_turn.rs:525.
@@ -246,7 +262,12 @@ Crash == /\ Restart /\ h.up
                [] CrashWindow = "inFlightTwice" -> TRUE
                [] CrashWindow = "afterRecord" -> h.sendStep = "recorded"
                [] OTHER -> TRUE
+         /\ (Scenario # "expiryRestart"
+             \/ (h.screenCase = "shortPrefix" /\ h.clearReady)
+             \/ (h.screenCase = "framedPrefix" /\ h.composer = "prefix"))
          /\ h' = [h EXCEPT !.up = FALSE, !.restarts = @ + 1]
+PersonReplacesPrefix == /\ ~h.up /\ h.screenCase = "shortPrefix" /\ h.composer = "ours"
+                        /\ h' = [h EXCEPT !.composer = "bracket"]
 \* The write registers the held front's watch after its pass (first_input.rs). Its basis is the
 \* evidence the pass decided on, so a change in between wakes it (design), or the evidence read
 \* when armed, which loses that change (mutant FreshBasis).
@@ -258,6 +279,7 @@ Arm == /\ h.up /\ h.arming
 \* "earlierBoot" represents a changed device, equal inode and known pre-boot record at
 \* src/services/claude_tui/source_verify/renumber.rs:21. Other identity observations use the same path.
 Boot == /\ ~h.up
+        /\ (h.screenCase # "shortPrefix" \/ h.composer = "bracket")
         /\ LET mayChange == CrashWindow = "inFlightOrReboot" /\ h.sendStep = "entered"
                             /\ h.landed = "yes"
            IN \E source \in (IF mayChange THEN TranscriptFiles ELSE {"same"}),
@@ -265,6 +287,7 @@ Boot == /\ ~h.up
                 h' = [h EXCEPT !.up = TRUE, !.reserved = FALSE, !.lock = FALSE,
                               !.watch = FALSE, !.arming = FALSE, !.missed = FALSE,
                               !.keysSent = FALSE, !.writer = FALSE, !.clearReceipt = FALSE,
+                              !.clearReady = FALSE,
                               !.trigger = TRUE, !.transcriptFile = source, !.frameMatches = exact]
 
 \* ---------------- design: resolve where the hold is read ----------------
@@ -287,9 +310,11 @@ Bump(r) == LET u == IF r.unclear < UnclearLimit THEN r.unclear + 1 ELSE r.unclea
                                     !.noticeWhy = IF @ = "none" /\ u >= UnclearLimit
                                                   THEN "held" ELSE @]
            IN {[k EXCEPT !.trigger = Retry(k)]}
+\* The transcript policy cannot see an unread composer, so only a readable residue counts there.
 Unhold(r) == [r EXCEPT !.hold = FALSE, !.lock = FALSE,
-                       !.releasedOnResidue = @ \/ r.stash
-                                             \/ r.composer \in {"ours", "edited"}]
+                       !.releasedOnResidue = @ \/
+                           ((Policy # "transcript" \/ (r.readable /\ ~CleanupBlocked(r)))
+                            /\ (r.stash \/ r.composer \in {"ours", "edited", "prefix"}))]
 \* src/services/claude/herdr_turn/hold_resolve.rs:310,320,339.
 DeliveredSeen == \/ /\ Identity = "digest" /\ Mutant # "IgnoreTranscript"
                     /\ h.transcriptFile \in {"same", "earlierBoot"}
@@ -312,6 +337,31 @@ ReleaseUnconfirmed == IF h.enqueued THEN {Settle("unconfirmed")}
                       ELSE {[h EXCEPT !.intent = TRUE, !.trigger = TRUE,
                                       !.noticeWhy = IF @ = "none" THEN "unconfirmed" ELSE @]}
 ExactOurs == Shown(h) = "ours" /\ Identity = "digest" /\ (~EnterMayNow \/ ReceiptOK)
+
+\* Expiry records its notice, then clears exact readable text while the composer can take keys.
+\* Framed prefixes survive a restart; a short prefix can be read back only within the batch loop.
+\* src/services/claude/herdr_turn/hold_resolve.rs `judge`, `own_frame_gone`.
+ReceiptChoices ==
+  CASE DeliveredSeen -> {Unhold([h EXCEPT !.disposition = "delivered"])}
+    \* The 15 s receipt window also covers the 2 s paste settle, so a paste has rendered by then.
+    [] ~h.receiptSettled \/ ~PasteOK -> {Keep(h)}
+    [] ~h.enqueued -> {[h EXCEPT !.intent = TRUE, !.trigger = TRUE,
+                                 !.noticeWhy = "unconfirmed"]}
+    [] CleanupBlocked(h) -> {Settle("undelivered")}
+    [] ExactOurs /\ Scenario = "expiryRestart" ->
+           IF ~h.clearReady THEN
+                {[h EXCEPT !.clearReady = TRUE, !.prefixRecorded = TRUE]}
+           ELSE {[h EXCEPT !.composer = "prefix",
+                           !.keysSent = TRUE, !.clearReady = FALSE]}
+    [] h.prefixRecorded /\ h.composer = "prefix" ->
+           {[h EXCEPT !.composer = "empty", !.keysSent = TRUE]}
+    \* Keys only after a read of our exact text; the next pass reads the composer again.
+    [] ExactOurs /\ Mutant # "NoResidueClear" ->
+           {[h EXCEPT !.composer = "empty", !.keysSent = TRUE,
+                      !.readable = @ /\ Scenario # "unreadAfterKeys",
+                      !.blind = @ \/ Scenario = "unreadAfterKeys"]}
+    [] Shown(h) = "unread" /\ h.keysSent /\ Mutant = "KeepOnUnreadAfterKeys" -> {Keep(h)}
+    [] OTHER -> {Settle("undelivered")}
 
 Choices ==
   \* src/services/claude/herdr_turn/hold_resolve.rs:141,148,151
@@ -350,15 +400,15 @@ Choices ==
 
 \* The next pass needs the armed watch's wake (or a boot); the pass that armed it has ended.
 \* src/services/claude/herdr_turn/first_input.rs:302 and src/services/claude/herdr_turn/hold_resolve.rs:427.
-Resolve == /\ Policy = "fixed" /\ Live /\ h.hold /\ h.trigger /\ ~h.lock /\ ~Writing(h) /\ ~h.arming
-           /\ \E n \in Choices : h' = n
+Resolve == /\ Resolving /\ Live /\ h.hold /\ h.trigger /\ ~h.lock /\ ~Writing(h) /\ ~h.arming
+           /\ \E n \in (IF Policy = "transcript" THEN ReceiptChoices ELSE Choices) : h' = n
 \* src/services/claude/herdr_turn/hold_resolve.rs:291
 Unlink == /\ h.lock /\ h.up
           /\ h' = Unhold(h)
 \* EnqueueNotice: part of a resolver pass; outbox dedupe by key; may fail once. The row's text
 \* is fixed when written: one text for every hold (design), or one per first reason (mutant).
 \* src/services/claude/herdr_turn/hold_resolve.rs:240
-EnqueueNotice == /\ Policy = "fixed" /\ Live /\ h.hold /\ h.trigger /\ h.intent
+EnqueueNotice == /\ Resolving /\ Live /\ h.hold /\ h.trigger /\ h.intent
                  /\ Key(h) \notin h.rows
                  /\ \/ h' = [h EXCEPT !.rows = @ \cup {Key(h)}, !.sentFor[h.holdId] = @ + 1,
                                      !.guided[h.holdId] = Mutant # "HeldOnlyNotice"
@@ -369,7 +419,7 @@ EnqueueNotice == /\ Policy = "fixed" /\ Live /\ h.hold /\ h.trigger /\ h.intent
 \* RecordEnqueued: the row for this hold's key exists (new or returned by dedupe). The next
 \* resolver pass ends the self-retry; a pending evidence wake is kept.
 \* src/services/claude/herdr_turn/hold_resolve.rs:244
-RecordEnqueued == /\ Policy = "fixed" /\ Live /\ h.hold /\ h.intent /\ ~h.enqueued
+RecordEnqueued == /\ Resolving /\ Live /\ h.hold /\ h.intent /\ ~h.enqueued
                   /\ Key(h) \in h.rows
                   /\ h' = [h EXCEPT !.enqueued = TRUE]
 
@@ -382,7 +432,7 @@ Next == Render \/ PasteWindow \/ ReceiptWindow \/ TranscriptWrite \/ TurnEnd
         \/ PersonSubmitsOurs \/ ClearReceiptWindow
         \/ PasteKey \/ EnterKey \/ RecordOutcome \/ EnqueueNotice \/ RecordEnqueued
         \/ StartBefore \/ Paste \/ BusyInject \/ End \/ Crash \/ Boot
-        \/ Resolve \/ Unlink \/ Arm \/ Stay
+        \/ Resolve \/ Unlink \/ Arm \/ PersonReplacesPrefix \/ Stay
 
 Fairness == /\ WF_vars(Render) /\ WF_vars(PasteWindow) /\ WF_vars(ReceiptWindow)
             /\ WF_vars(TranscriptWrite) /\ WF_vars(TurnEnd) /\ WF_vars(LoadEnds)
@@ -392,11 +442,12 @@ Fairness == /\ WF_vars(Render) /\ WF_vars(PasteWindow) /\ WF_vars(ReceiptWindow)
             /\ WF_vars(EnqueueNotice) /\ WF_vars(RecordEnqueued)
             /\ WF_vars(StartBefore) /\ WF_vars(Paste) /\ WF_vars(BusyInject)
             /\ WF_vars(End) /\ WF_vars(Boot) /\ WF_vars(Resolve) /\ WF_vars(Unlink)
-            /\ WF_vars(Arm)
+            /\ WF_vars(Arm) /\ WF_vars(PersonReplacesPrefix)
+            /\ (Scenario # "expiryRestart" \/ WF_vars(Crash))
 Spec == Init /\ [][Next]_vars /\ Fairness
 
 \* ---------------- rules ----------------
-TypeOK == /\ h.composer \in {"empty", "ours", "edited", "person"}
+TypeOK == /\ h.composer \in {"empty", "ours", "edited", "person", "prefix", "bracket"}
           /\ h.landed \in {"no", "pending", "yes"}
           /\ h.transcriptFile \in TranscriptFiles /\ h.frameMatches \in BOOLEAN
           /\ h.nxt \in {"queued", "held", "refused", "retained", "submitted"}
@@ -406,8 +457,16 @@ TypeOK == /\ h.composer \in {"empty", "ours", "edited", "person"}
           /\ h.origSubmits \in 0..2 /\ h.unclear \in 0..UnclearLimit
 OriginalAtMostOnce == h.origSubmits <= 1
 NoPasteOverResidue == ~h.merged
-NoHumanTextDeleted == ~h.humanDeleted
+NoHumanTextDeleted == /\ ~h.humanDeleted
+                      /\ (h.screenCase = "shortPrefix" /\ h.up /\ h.restarts # 0
+                          => h.composer = "bracket")
 NoReleaseOnResidue == ~h.releasedOnResidue
+CleanupKeysStayInComposer == CleanupBlocked(h) => ~h.keysSent
+IdleScreenLaterInputStarts == (h.screenCase \in {"currentWork", "effort"}) ~> (h.nxt = "submitted")
+RestartedPrefixCleared == (h.screenCase = "framedPrefix" /\ h.restarts = 1)
+                          ~> (~h.hold /\ h.nxt = "submitted")
+ReceiptExpiryNoticed == (Policy = "transcript" /\ h.disposition = "undelivered")
+                         => (h.receiptSettled /\ h.enqueued /\ h.sentFor[h.holdId] = 1)
 UndeliveredIsTrue == h.disposition = "undelivered" => h.landed = "no"
 \* An unconfirmed release carries this hold's notice row (exactly one with NoticeAtMostOnce).
 UnconfirmedNoticed == h.disposition = "unconfirmed" => h.sentFor[h.holdId] >= 1

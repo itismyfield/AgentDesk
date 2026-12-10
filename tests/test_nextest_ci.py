@@ -1240,10 +1240,12 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
         import subprocess
         self.sp = subprocess
         self.repo = self.dir / "repo"
-        for rel in ("scripts/ci/nextest_ci.py", "scripts/ci/nextest_required.py", "scripts/ci/rust_test_sources.py",
+        for rel in ("scripts/ci/nextest_ci.py", "scripts/ci/nextest_required.py",
+                    "scripts/ci/rust_test_sources.py", "scripts/ci/rust_test_relocations.py",
                     "scripts/ci/nextest_removal.py", "scripts/ci/pr_nextest.py", "scripts/ci/nextest_archives.py",
                     "scripts/ci/nextest-base-diff.sh", ".config/nextest.toml",
-                    "scripts/ci/nextest-native.sh", "scripts/ci/pg_test_classifier.py", "scripts/ci/nextest-retry-policy.toml"):
+                    "scripts/ci/nextest-native.sh", "scripts/ci/pg_test_classifier.py", "scripts/ci/workspace_deps.py",
+                    "scripts/ci/nextest-retry-policy.toml"):
             (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / rel, self.repo / rel)
         # Only the header: the rows a real change carries match no loss in this fixture.
@@ -1874,6 +1876,74 @@ if sys.argv[1:2] == ["archive"]:
     del _name
 
 
+class UpperArchiveFeatureParity(unittest.TestCase):
+    """Each upper archive enables the root archive's features on every package it shares, so its Cargo
+    call reuses the root build instead of recompiling the shared crates. Read from the manifests and
+    Cargo.lock alone, since script-check runners carry no crate registry."""
+
+    @staticmethod
+    def deps(manifest, sections):
+        tables = [manifest.get(section, {}) for section in sections]
+        tables += [target.get(section, {}) for target in manifest.get("target", {}).values() for section in sections]
+        return [(name, spec if isinstance(spec, dict) else {}) for table in tables for name, spec in table.items()]
+
+    def features(self, members, roots):
+        """Declared features per package, and the packages built, when Cargo builds the root members' tests."""
+        import tomllib
+        enabled, pending, reached = {}, [], set()
+
+        def enable(name, flags):
+            new = set(flags) - enabled.setdefault(name, set())
+            enabled[name] |= new
+            if name in members and (name not in reached or new):
+                reached.add(name)
+                pending.append(name)
+
+        for name in roots:
+            for dep, spec in self.deps(members[name], ("dependencies", "build-dependencies", "dev-dependencies")):
+                enable(dep, spec.get("features", []))
+        while pending:
+            manifest = members[pending.pop()]
+            flags, defs = set(enabled[manifest["package"]["name"]]), manifest.get("features", {})
+            for flag in list(flags):
+                flags |= set(defs.get(flag, []))
+            active = {item.removeprefix("dep:").split("/")[0] for item in flags if "?" not in item}
+            for dep, spec in self.deps(manifest, ("dependencies", "build-dependencies")):
+                if not spec.get("optional") or dep in active:
+                    enable(dep, spec.get("features", []))
+            for item in flags:
+                dep, _, flag = item.replace("?", "").partition("/")
+                if flag and dep in enabled:
+                    enable(dep, [flag])
+        lock = {row["name"]: [dep.split()[0] for dep in row.get("dependencies", [])]
+                for row in tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]}
+        built = set(enabled)
+        frontier = [name for name in enabled if name not in members]
+        while frontier:
+            for dep in lock.get(frontier.pop(), []):
+                if dep not in built:
+                    built.add(dep)
+                    frontier.append(dep)
+        return {name: enabled.get(name, set()) for name in built}
+
+    def test_upper_archives_share_the_root_feature_set(self):
+        import tomllib
+        workspace = tomllib.loads((ROOT / "Cargo.toml").read_text())
+        manifests = [workspace] + [tomllib.loads((ROOT / path / "Cargo.toml").read_text())
+                                   for path in workspace["workspace"]["members"]]
+        members = {manifest["package"]["name"]: manifest for manifest in manifests}
+        _, *uppers = nci.nextest_archives.archive_groups(ROOT)
+        self.assertTrue(uppers)
+        upper_names = {selection[-1] for _, selection in uppers}
+        root = self.features(members, members.keys() - upper_names)
+        for stem, selection in uppers:
+            upper = self.features(members, [selection[-1]])
+            with self.subTest(archive=stem):
+                differing = {name: (sorted(root[name]), sorted(upper[name])) for name in root.keys() & upper.keys()
+                             if root[name] != upper[name]}
+                self.assertEqual(differing, {})
+
+
 class RustSources(unittest.TestCase):
     """The source walker: what a crate root reaches and on which platform each test compiles."""
 
@@ -2199,7 +2269,7 @@ class RustSources(unittest.TestCase):
             (base / rel).parent.mkdir(parents=True, exist_ok=True)
             (base / rel).write_text(text)
         row = "x src/krx.rs krx::moved x src/host/t.rs host::t::moved\n"
-        rows = self.root / rts.RELOCATIONS
+        rows = self.root / "scripts/ci/rust_test_relocations.txt"
         rows.parent.mkdir(parents=True, exist_ok=True)
         cases = {"listed": (row, test), "unlisted": ("", test), "deleted": (row, ""),
                  "ignored": (row, "#[ignore]\n" + test), "wrong file": (row.replace("host/t.rs", "host/u.rs"), test)}
@@ -2932,8 +3002,16 @@ fn opaque() { run(&pick()); }
                                           "testcases": {"same": {"ignored": False}}}
                                   for binary in ("x", "adk-store")}}
         (self.root / "list.json").write_text(json.dumps(listed))
-        rc, err = self.cli("classify", "--json-out", self.root / "out.json", "--list", self.root / "list.json")
+        rts_live = pgc.rust_test_sources
+        with mock.patch.object(rts_live, "workspace_packages", wraps=rts_live.workspace_packages) as reads:
+            rts_live.lib_tests_by_binary(self.root)
+        discovery_reads = reads.call_count
+        with mock.patch.object(rts_live, "workspace_packages", wraps=rts_live.workspace_packages) as reads, \
+                mock.patch.object(rts_live, "lib_tests_by_binary", wraps=rts_live.lib_tests_by_binary) as discovery:
+            rc, err = self.cli("classify", "--json-out", self.root / "out.json", "--list", self.root / "list.json")
         self.assertEqual(rc, 0, err)
+        # Manifests are read by library discovery once and by the dependency table once, not per binary.
+        self.assertEqual((discovery.call_count, reads.call_count - discovery_reads), (1, 1))
         out = json.loads((self.root / "out.json").read_text())
         self.assertEqual(out["pg_by_binary"], {"x": {"same": "src/lib.rs"}, "adk-store": {}})
         self.assertEqual(out["non_pg_ids"], [["adk-store", "same"]])

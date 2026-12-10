@@ -193,7 +193,7 @@ impl WatcherLatencyMetrics {
         h.last_sweep_at = Some(now);
     }
 
-    /// Serializable snapshot for `/api/analytics/observability` output.
+    /// Serializable point-in-time view of the latency counters.
     pub fn snapshot(&self) -> WatcherLatencySnapshot {
         let now = Instant::now();
         self.maybe_sweep(now);
@@ -276,9 +276,4 @@ pub fn record_attach(channel_id: u64) {
 /// Convenience: record a first-relay event in the process-wide registry.
 pub fn record_first_relay(channel_id: u64) {
     global().record_first_relay(channel_id);
-}
-
-/// Convenience: get the process-wide snapshot.
-pub fn snapshot() -> WatcherLatencySnapshot {
-    global().snapshot()
 }

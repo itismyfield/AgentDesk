@@ -32,7 +32,7 @@ const QUICK: Deadlines = Deadlines {
     cancel: Duration::from_millis(300),
 };
 
-pub use super::fake_agent::{acp_turn, fake_launch};
+pub use super::fake_agent::{acp_turn, assert_refusal_account_quota_outcome, fake_launch};
 
 #[test]
 fn acp_model_selection_precedes_prompt() {
@@ -436,6 +436,7 @@ fn fake_agent_turns_map_to_the_runner_message_shapes() {
         log(dir, "perm").contains(r#""optionId":"once""#),
         "allow_once is chosen"
     );
+    super::fake_agent::assert_refusal_account_quota_outcome();
 }
 
 #[test]

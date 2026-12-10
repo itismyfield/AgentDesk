@@ -277,6 +277,11 @@ pub(in crate::services::discord) use self::replace_long_message::{
     replace_long_message_raw_with_outcome_returning_receipt,
 };
 
+#[path = "formatting/restart_marker.rs"]
+mod restart_marker;
+
+pub(in crate::services::discord) use self::restart_marker::replace_with_restart_marker;
+
 #[cfg(test)]
 mod relay_state_contract_refs {
     #[test]

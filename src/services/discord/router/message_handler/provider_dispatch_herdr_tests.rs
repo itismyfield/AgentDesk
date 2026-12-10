@@ -885,3 +885,75 @@ impl Fixture {
         std::fs::read_to_string(path).unwrap()
     }
 }
+
+#[tokio::test]
+async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
+    use super::{StreamingTurn, herdr};
+    use crate::services::provider::ProviderKind;
+    use crate::services::turn_host::{HerdrTurnPlan, TurnHost};
+
+    let pool = PgPool::connect_lazy("postgres://fixture@localhost/unused").unwrap();
+    let host = TurnHost::Herdr(Box::new(HerdrTurnPlan {
+        endpoint: HerdrLaunchEndpoint {
+            execution_node: NODE.into(),
+            config_key: KEY.into(),
+            socket_addr: "fixture.sock".into(),
+            herdr_session: SESSION.into(),
+        },
+        row: None,
+        bootstrap: false,
+    }));
+    let TurnHost::Herdr(plan) = &host else {
+        unreachable!()
+    };
+    let owner = HostedOwner {
+        provider: "claude".into(),
+        discord_token_hash: "test-owner".into(),
+        channel_id: CHANNEL.to_string(),
+        logical_key: "test-launch".into(),
+        owner_node: NODE.into(),
+        runtime_root: "/fixture".into(),
+    };
+    let mut turn = StreamingTurn {
+        pool: Some(&pool),
+        registration_origin: None,
+        agy_foreground: None,
+        shared: None,
+        provider: &ProviderKind::Claude,
+        prompt: "question",
+        session_id: None,
+        working_dir: "/fixture",
+        system_prompt: None,
+        allowed_tools: &[],
+        cancel: Arc::new(CancelToken::new()),
+        codex_observation: None,
+        tmux_session_name: None,
+        teardown: None,
+        host: &host,
+        channel_id: CHANNEL,
+        model: None,
+        native_fast_mode: None,
+        effort: None,
+        codex_goals: None,
+        compact_percent: None,
+        compact_lower_bound_tokens: 0,
+        compact_token_limit: None,
+        cache_ttl_minutes: None,
+        dispatch_type: None,
+        force_fresh: false,
+        submission: None,
+    };
+    for effort in [
+        None,
+        Some("low"),
+        Some("medium"),
+        Some("high"),
+        Some("xhigh"),
+        Some("max"),
+        Some("ultra"),
+    ] {
+        turn.effort = effort;
+        let launch = herdr::claude_turn(&turn, plan, &pool, owner.clone());
+        assert_eq!(launch.effort, effort);
+    }
+}

@@ -101,3 +101,71 @@ async fn a2_s2_superseded_collection_preserves_live_presence_pg() {
         "A2_S2_REAL_PRESENCE superseded_updates=0 activity_transitions=0 ordinary_unknown_callbacks=1"
     );
 }
+
+/// An unbound channel held as Unknown re-collected its PG snapshot on every 3 s tick; an
+/// unchanged hold now waits for the same refresh as an unchanged Idle.
+#[tokio::test(flavor = "current_thread")]
+async fn unchanged_unbound_hold_skips_pg_collection_until_refresh_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedOwner, HostedState, test_support::record,
+    };
+    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+    let id = 69_189_261;
+    let rig = Rig::new_on(make, id, true, false).await;
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+    let name = ProviderKind::Claude.build_tmux_session_name(&format!("s8926-{id}"));
+    let owner = HostedOwner {
+        provider: "claude".into(),
+        discord_token_hash: rig.shared.token_hash.clone(),
+        channel_id: id.to_string(),
+        logical_key: name.clone(),
+        owner_node: "test-node".into(),
+        runtime_root: rig.root.path().display().to_string(),
+    };
+    let key = crate::services::discord::adk_session::build_namespaced_session_key(
+        &rig.shared.token_hash,
+        &ProviderKind::Claude,
+        &name,
+    );
+    let execution = record(&owner, "hold-skip-execution", HostedState::Pending);
+    let pool: &sqlx::PgPool = rig.shared.pg_pool.as_ref().unwrap();
+    crate::services::discord::inflight::seed_session_row_hashed(
+        pool,
+        &key,
+        id,
+        &rig.shared.token_hash,
+        Some(serde_json::to_value(execution).unwrap()),
+    )
+    .await;
+    let supervisor = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, id);
+    let initial = tokio::time::Instant::now();
+    supervisor.tick_at(initial).await;
+    let before = supervisor.state();
+    assert_eq!(before["reason"], "session_identity_unresolved");
+
+    let count = Arc::new(Pause {
+        at: usize::MAX,
+        count: AtomicUsize::new(0),
+        entered: Default::default(),
+        resume: Default::default(),
+    });
+    lock(&PAUSES).insert(id, count.clone());
+    let _count = PauseGuard(id);
+    supervisor
+        .tick_at(initial + LiveSupervisor::SUPERVISOR_TICK)
+        .await;
+    assert_eq!(
+        count.count.load(Ordering::SeqCst),
+        0,
+        "an unchanged hold must skip PG collection"
+    );
+    assert_eq!(supervisor.state()["generation"], before["generation"]);
+    supervisor
+        .tick_at(initial + LiveSupervisor::UNBOUND_REFRESH)
+        .await;
+    assert!(
+        count.count.load(Ordering::SeqCst) > 0,
+        "the refresh reads PG again"
+    );
+    assert_eq!(supervisor.state()["reason"], "session_identity_unresolved");
+}

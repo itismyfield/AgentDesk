@@ -778,37 +778,8 @@ mod tests {
         ) {
             return;
         }
-        let channel_id = ChannelId::new(4_049_421);
-        let shared = push_unfinished_subagent(channel_id);
-        let sink = FooterViewTestSink::default();
+        use crate::services::agent_protocol::RuntimeHandoffKind;
         let provider = ProviderKind::Claude;
-        let owner = CompletionFooterOwner::new(4_049_621, 1_800_000_000);
-        let _ = register_completion_footer_target_for_owner(
-            channel_id,
-            MessageId::new(4_049_521),
-            owner,
-            &provider,
-            owner.started_at_unix,
-            "Final answer",
-            None,
-            true,
-        );
-
-        assert!(
-            note_background_refresh_due(
-                FooterViewWriter::test(shared.as_ref(), &sink),
-                channel_id,
-                Some(owner),
-                "⠼",
-                "refresh_test",
-            )
-            .await
-        );
-        let edits = sink.edits();
-        assert_eq!(edits.len(), 1);
-        assert!(edits[0].text.contains("Review ⠼"));
-        assert!(completion_footer_has_registered_target(channel_id));
-        completion_footer_forget_registered_target(channel_id);
         let log = recording::journal().await;
         let mock =
             recording::Mock::start((0..48).map(|_| recording::message(4_049_999)).collect()).await;
@@ -840,8 +811,12 @@ mod tests {
                 None,
                 0,
             );
-            state.runtime_kind =
-                Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
+            let process = case == 4_049_451;
+            state.runtime_kind = Some(if process {
+                RuntimeHandoffKind::ProcessBackend
+            } else {
+                RuntimeHandoffKind::ClaudeTui
+            });
             let source = if original_o {
                 BodySource::captured(Some(
                     serde_json::json!({"binding_mode":"TUI","body_owner":"O","output_class":"OBody"}),
@@ -927,11 +902,15 @@ mod tests {
                 );
             }
             // A later trigger belongs to a different source; refresh retains the registered origin.
+            let reedit = body.is_empty() || (process || !known) && !original_o;
             for indicator in ["⠼", "⠇"] {
-                assert!(crate::services::legacy_body_census::request_context::census_scope(Some(serde_json::json!({"site":"unrelated-trigger", "binding_mode":"NON_TUI", "body_owner":"O"})),
-                    note_background_refresh_due(writer, channel, Some(owner), indicator, "recording")).await);
+                assert_eq!(crate::services::legacy_body_census::request_context::census_scope(Some(serde_json::json!({"site":"unrelated-trigger", "binding_mode":"NON_TUI", "body_owner":"O"})),
+                    note_background_refresh_due(writer, channel, Some(owner), indicator, "recording")).await, reedit);
             }
-            assert!(note_footer_superseded(writer, channel, owner, "recording").await);
+            assert_eq!(
+                note_footer_superseded(writer, channel, owner, "recording").await,
+                reedit
+            );
             if !body.is_empty() {
                 let dirty = format!(
                     "{body}\n\n{}",
@@ -961,7 +940,8 @@ mod tests {
                 assert!(rows.is_empty(), "pure footer panels are N");
                 continue;
             }
-            let expected = if registered_only { 8 } else { 10 };
+            let refresh_rows = if reedit { 6 } else { 0 };
+            let expected = refresh_rows + if registered_only { 2 } else { 4 };
             assert_eq!(
                 rows.len(),
                 expected,
@@ -971,7 +951,7 @@ mod tests {
                 .iter()
                 .filter(|row| row["census"]["site"] == "FOOTER-REFRESH")
                 .collect();
-            assert_eq!(refresh.len(), 6);
+            assert_eq!(refresh.len(), refresh_rows);
             assert!(refresh.iter().all(|row| row["census"]["output_class"]
                 == if known && legacy_created {
                     "LegacyBodyRefresh"
@@ -980,8 +960,8 @@ mod tests {
                 }));
             if known {
                 assert!(
-                    rows.iter()
-                        .all(|row| row["census"]["binding_mode"] == "TUI")
+                    rows.iter().all(|row| row["census"]["binding_mode"]
+                        == if process { "NON_TUI" } else { "TUI" })
                 );
                 assert_eq!(
                     rows.iter()

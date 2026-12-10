@@ -1,14 +1,11 @@
-use axum::{
-    Json,
-    extract::{Query, State},
-    http::StatusCode,
-};
+use axum::extract::{Query, State};
 use serde::Deserialize;
 use serde_json::json;
-use sqlx::{PgPool, Row, postgres::PgRow};
-use std::collections::{HashMap, HashSet};
+use sqlx::{PgPool, Row};
+use std::collections::HashSet;
 
 use super::AppState;
+use super::respond::{Reply, ok, pool_unavailable_error};
 use super::session_activity::SessionActivityResolver;
 use crate::db::session_status::is_active_status;
 use crate::error::{AppError, AppResult, ErrorCode};
@@ -20,14 +17,12 @@ pub struct MementoStatsQuery {
 
 struct AgentStatsRow {
     id: String,
-    department_id: Option<String>,
     status: Option<String>,
 }
 
 async fn load_agent_stats_pg(pool: &PgPool) -> Result<Vec<AgentStatsRow>, String> {
     let sql = "
         SELECT a.id,
-               a.department,
                a.status
           FROM agents a
          ORDER BY a.id";
@@ -41,10 +36,6 @@ async fn load_agent_stats_pg(pool: &PgPool) -> Result<Vec<AgentStatsRow>, String
         .into_iter()
         .map(|row| AgentStatsRow {
             id: row.try_get::<String, _>("id").unwrap_or_default(),
-            department_id: row
-                .try_get::<Option<String>, _>("department")
-                .ok()
-                .flatten(),
             status: row.try_get::<Option<String>, _>("status").ok().flatten(),
         })
         .collect())
@@ -95,53 +86,6 @@ async fn load_working_session_rows_pg(
             )
         })
         .collect())
-}
-
-async fn load_department_rows_pg(pool: &PgPool) -> Result<Vec<PgRow>, String> {
-    sqlx::query(
-        "SELECT id, name, name_ko, icon, color
-           FROM departments
-          ORDER BY sort_order, id",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|error| format!("query postgres stats departments: {error}"))
-}
-
-fn assemble_departments(
-    rows: Vec<PgRow>,
-    agent_rows: &[AgentStatsRow],
-    working_session_agents: &HashSet<String>,
-) -> Vec<serde_json::Value> {
-    let mut stats_by_dept: HashMap<String, (i64, i64)> = HashMap::new();
-    for agent in agent_rows {
-        let Some(dept_id) = agent.department_id.as_ref() else {
-            continue;
-        };
-        let entry = stats_by_dept.entry(dept_id.clone()).or_insert((0, 0));
-        entry.0 += 1;
-        let effective_working = working_session_agents.contains(&agent.id)
-            || agent.status.as_deref().is_some_and(is_active_status);
-        if effective_working {
-            entry.1 += 1;
-        }
-    }
-
-    rows.into_iter()
-        .map(|row| {
-            let dept_id = row.try_get::<String, _>("id").unwrap_or_default();
-            let stats = stats_by_dept.get(&dept_id).copied().unwrap_or((0, 0));
-            json!({
-                "id": dept_id,
-                "name": row.try_get::<Option<String>, _>("name").ok().flatten(),
-                "name_ko": row.try_get::<Option<String>, _>("name_ko").ok().flatten(),
-                "icon": row.try_get::<Option<String>, _>("icon").ok().flatten(),
-                "color": row.try_get::<Option<String>, _>("color").ok().flatten(),
-                "total_agents": stats.0,
-                "working_agents": stats.1,
-            })
-        })
-        .collect()
 }
 
 #[derive(Deserialize)]
@@ -267,10 +211,9 @@ async fn load_kanban_stats_pg(pool: &PgPool) -> Result<(serde_json::Value, i64),
 }
 
 async fn get_stats_pg(pool: &PgPool) -> Result<serde_json::Value, String> {
-    let (agent_rows, session_rows, department_rows, (kanban, github_closed_today)) = tokio::try_join!(
+    let (agent_rows, session_rows, (kanban, github_closed_today)) = tokio::try_join!(
         load_agent_stats_pg(pool),
         load_working_session_rows_pg(pool),
-        load_department_rows_pg(pool),
         load_kanban_stats_pg(pool),
     )?;
 
@@ -309,8 +252,6 @@ async fn get_stats_pg(pool: &PgPool) -> Result<serde_json::Value, String> {
         }
     }
 
-    let departments = assemble_departments(department_rows, &agent_rows, &working_session_agents);
-
     Ok(json!({
         "agents": {
             "total": total,
@@ -319,7 +260,6 @@ async fn get_stats_pg(pool: &PgPool) -> Result<serde_json::Value, String> {
             "break": on_break,
             "offline": offline,
         },
-        "departments": departments,
         "dispatched_count": dispatched_count,
         "kanban": kanban,
         "github_closed_today": github_closed_today,
@@ -327,31 +267,23 @@ async fn get_stats_pg(pool: &PgPool) -> Result<serde_json::Value, String> {
 }
 
 /// GET /api/stats
-pub async fn get_stats(
-    State(state): State<AppState>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = state.pg_pool_ref().ok_or_else(|| {
-        AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Config,
-            "postgres pool unavailable",
-        )
-    })?;
+pub async fn get_stats(State(state): State<AppState>) -> AppResult<Reply> {
+    let pool = state.pg_pool_ref().ok_or_else(pool_unavailable_error)?;
     let body = get_stats_pg(pool)
         .await
         .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?;
-    Ok((StatusCode::OK, Json(body)))
+    Ok(ok(body))
 }
 
 /// GET /api/stats/memento
 pub async fn get_memento_stats(
     State(state): State<AppState>,
     Query(params): Query<MementoStatsQuery>,
-) -> (StatusCode, Json<serde_json::Value>) {
+) -> Reply {
     let hours = params.hours.unwrap_or(24).clamp(1, 24 * 7);
     let mut snapshot = crate::services::memory::memento_call_metrics_snapshot(hours);
     append_memento_feedback_stats(&mut snapshot, &state).await;
-    (StatusCode::OK, Json(snapshot))
+    ok(snapshot)
 }
 
 async fn append_memento_feedback_stats(snapshot: &mut serde_json::Value, state: &AppState) {
@@ -374,27 +306,19 @@ async fn append_memento_feedback_stats(snapshot: &mut serde_json::Value, state: 
 }
 
 async fn load_memento_feedback_counts(state: &AppState) -> Option<(i64, i64)> {
-    if let Some(pool) = state.pg_pool_ref() {
-        let row = sqlx::query(
-            "SELECT
-                COALESCE(SUM(auto_tool_feedback_count), 0)::BIGINT AS automatic,
-                COALESCE(SUM(manual_tool_feedback_count), 0)::BIGINT AS voluntary
-             FROM memento_feedback_turn_stats",
-        )
-        .fetch_one(pool)
-        .await
-        .ok()?;
-        return Some((
-            row.try_get::<i64, _>("automatic").ok()?,
-            row.try_get::<i64, _>("voluntary").ok()?,
-        ));
-    }
-
-    load_memento_feedback_counts_legacy(state)
-}
-
-fn load_memento_feedback_counts_legacy(_state: &AppState) -> Option<(i64, i64)> {
-    None
+    let row = sqlx::query(
+        "SELECT
+            COALESCE(SUM(auto_tool_feedback_count), 0)::BIGINT AS automatic,
+            COALESCE(SUM(manual_tool_feedback_count), 0)::BIGINT AS voluntary
+         FROM memento_feedback_turn_stats",
+    )
+    .fetch_one(state.pg_pool_ref()?)
+    .await
+    .ok()?;
+    Some((
+        row.try_get("automatic").ok()?,
+        row.try_get("voluntary").ok()?,
+    ))
 }
 
 #[cfg(test)]
@@ -607,6 +531,10 @@ pub(super) mod memento_feedback_stats_pg_tests {
 
         aggregate.expect("kanban aggregate");
         let stats = stats.expect("stats");
+        assert!(
+            stats.get("departments").is_none(),
+            "/api/stats must omit the departments key",
+        );
         assert_eq!(stats["github_closed_today"], 1);
         assert_eq!(
             stats["kanban"],
@@ -632,7 +560,7 @@ pub(super) mod memento_feedback_stats_pg_tests {
         );
         assert_eq!(
             (aggregate_statements, total_statements),
-            (1, 4),
+            (1, 3),
             "(aggregate, total) SQL executions for /api/stats",
         );
     }

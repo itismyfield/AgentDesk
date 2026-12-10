@@ -1,6 +1,5 @@
 use super::{
     SessionTranscriptEvent, SessionTranscriptEventKind, WatcherToolState, format_tool_input,
-    push_transcript_event,
 };
 use crate::services::claude_tui::transcript_tail::claude_transcript_line_timestamp;
 use chrono::{DateTime, Utc};
@@ -57,6 +56,6 @@ impl WatcherToolState {
                 .map(str::to_owned);
             event.offset_ms = run.offset_ms(record);
         }
-        push_transcript_event(&mut self.transcript_events, event);
+        SessionTranscriptEvent::append(&mut self.transcript_events, event);
     }
 }

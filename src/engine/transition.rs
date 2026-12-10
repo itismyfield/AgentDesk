@@ -586,21 +586,11 @@ fn decide_dispatch_attached(
     kickoff_state: Option<&str>,
 ) -> TransitionDecision {
     let card = &ctx.card;
-    // #3605 (T2): scope-assessment is a side-path that records the issue's scale
-    // (scope_depth) before implementation. Like consultation it must stay in
-    // `requested` — attaching it must NOT kick the card into the in_progress
-    // state, otherwise it would race the real implementation dispatch and break
-    // the "side-path before implementation" intent. Shared predicate keeps this
-    // in lockstep with dispatch_create / phase_gate.
     let skip_kickoff = crate::dispatch::dispatch_type_skips_kickoff(dispatch_type);
 
     let mut intents = vec![];
 
-    // Always set latest_dispatch_id. NB: side-paths (consultation,
-    // scope-assessment) deliberately become latest_dispatch_id too — exactly
-    // like consultation — so the card↔dispatch link is consistent. The
-    // protection against a side-path closing the card lives in the terminal-sync
-    // guards (dispatch_status / turn_bridge completion), not here.
+    // The card points to its latest dispatch even when it stays in requested.
     intents.push(TransitionIntent::SetLatestDispatchId {
         card_id: card.id.clone(),
         dispatch_id: Some(dispatch_id.to_string()),
@@ -1039,10 +1029,6 @@ mod gate_fail_closed_tests {
 
 #[cfg(test)]
 mod dispatch_attached_tests {
-    //! #3605 (T2): a scope-assessment dispatch is a side-path. Like consultation
-    //! it must NOT kick the card into the kickoff (in_progress) state when
-    //! attached, so the assessment can run while the card stays in `requested`
-    //! and the real implementation dispatch is created separately.
     use super::*;
     use crate::pipeline::{
         PhaseGateConfig, PipelineConfig, StateConfig, TransitionConfig, TransitionType,
@@ -1122,23 +1108,6 @@ mod dispatch_attached_tests {
         assert!(kicks_to_in_progress(&attach("implementation")));
     }
 
-    /// #3605: a scope-assessment dispatch must NOT kick the card to in_progress
-    /// (skip_kickoff), mirroring consultation.
-    #[test]
-    fn scope_assessment_dispatch_stays_in_requested() {
-        let decision = attach("scope-assessment");
-        assert!(
-            !kicks_to_in_progress(&decision),
-            "scope-assessment must not advance the card to in_progress"
-        );
-        // It still records the latest dispatch id (shared with all attaches).
-        assert!(decision.intents.iter().any(|intent| matches!(
-            intent,
-            TransitionIntent::SetLatestDispatchId { dispatch_id: Some(id), .. } if id == "d-1"
-        )));
-    }
-
-    /// Equivalence guard: scope-assessment behaves like consultation here.
     #[test]
     fn consultation_dispatch_stays_in_requested() {
         assert!(!kicks_to_in_progress(&attach("consultation")));

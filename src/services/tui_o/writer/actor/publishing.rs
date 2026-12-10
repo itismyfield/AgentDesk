@@ -140,6 +140,7 @@ where
             break;
         }
         let can_skip = quiescent
+            && actor.debt_waits()
             && !restart_notices.pending()
             && !owing.demand.wanted()
             && !actor.transitions.pending()
@@ -333,7 +334,7 @@ where
         // Buffered projections stay in the deriver until a new record or restart witness arrives.
         quiescent = sources_resumed
             && restart_ready
-            && position.debt == 0
+            && actor.debt_waits()
             && !position.unsealed
             && !actor.replay_deferred
             && actor.scope_hold.is_none()
@@ -351,6 +352,23 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             unsettled.send_replace(self.unsettled());
         }
         herdr
+    }
+
+    /// No debt, or only input notices each waiting on its retry or an unchanged dependency, so
+    /// an unchanged stamp may stand in for the poll that would re-judge them.
+    pub(super) fn debt_waits(&mut self) -> bool {
+        let notices = self.notice_debt_open();
+        let debt = self.progress().debt;
+        if debt == 0 || debt != notices {
+            return debt == 0;
+        }
+        let (cache, owners) = (
+            std::mem::take(&mut self.writer.notice_cache),
+            std::mem::take(&mut self.writer.notice_owners),
+        );
+        let waiting = cache.waiting(self.writer.store(), &owners);
+        (self.writer.notice_cache, self.writer.notice_owners) = (cache, owners);
+        waiting
     }
 
     async fn repost_if_ready(&mut self) {
