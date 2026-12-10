@@ -337,17 +337,18 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         if changed.is_empty() {
             return;
         }
-        let mut pending: Vec<_> = self
-            .owed
-            .iter()
-            .filter_map(notice)
-            .filter(|p| !fresh.iter().any(|k| probed(k == &p.unit_key)))
-            .map(|p| p.unit_key.clone())
+        // Hash lookups keep membership linear in the replayed notices; `pending` keeps its order.
+        let fresh: HashSet<&UnitKey> = fresh.iter().collect();
+        let owed: Vec<&UnitKey> = (self.owed.iter().filter_map(notice))
+            .map(|p| &p.unit_key)
+            .filter(|key| !probed(fresh.contains(key)))
             .collect();
+        let mut seen: HashSet<&UnitKey> = owed.iter().copied().collect();
+        let mut pending: Vec<UnitKey> = owed.into_iter().cloned().collect();
         let ledger = self.writer.store().ledger();
         let state = ledger.input_notices();
         for key in state.evidence.values().filter_map(|e| e.unit_key.as_ref()) {
-            if ledger.latest_piece(key, 0).is_some() && !pending.iter().any(|k| probed(k == key)) {
+            if ledger.latest_piece(key, 0).is_some() && probed(seen.insert(key)) {
                 pending.push(key.clone());
             }
         }
