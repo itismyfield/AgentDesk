@@ -30,10 +30,10 @@ pub(super) fn finalized_reaction_lifecycle(
     ctx: FinalizeContext,
     shared: &Arc<SharedData>,
     source: &'static str,
-    skip_completion_reaction: bool,
-    completion: (RelayOwnerKind, Option<u64>),
+    provider: &ProviderKind,
+    snapshot: Option<&SyntheticClaimSnapshot>,
 ) {
-    if key.user_msg_id == 0 || skip_completion_reaction {
+    if key.user_msg_id == 0 {
         return;
     }
     let message_id = serenity::model::id::MessageId::new(key.user_msg_id);
@@ -41,10 +41,27 @@ pub(super) fn finalized_reaction_lifecycle(
         return;
     }
     let backstop_cleanup = ctx.clear_inflight && ctx.kickoff_queue && !ctx.allow_completion_cleanup;
-    let (relay_owner, completed_input_generation) = completion;
+    let (relay_only, relay_owner, completed_input_generation) =
+        if let Some(snapshot) = snapshot.filter(|row| row.user_msg_id == key.user_msg_id) {
+            (
+                snapshot.relay_ownership_only,
+                snapshot.relay_owner_kind,
+                snapshot.completed_input_generation,
+            )
+        } else {
+            crate::services::discord::inflight::load_inflight_state(provider, key.channel_id.get())
+                .filter(|row| row.user_msg_id == key.user_msg_id)
+                .map_or((false, RelayOwnerKind::None, None), |row| {
+                    (
+                        row.relay_ownership_only,
+                        row.effective_relay_owner_kind(),
+                        None,
+                    )
+                })
+        };
     let completed = matches!(event, TerminalEvent::Complete)
         && (completed_input_generation.is_some() || relay_owner == RelayOwnerKind::StandbyRelay);
-    if !backstop_cleanup && !completed {
+    if relay_only || (!backstop_cleanup && !completed) {
         return;
     }
     schedule_reaction_cleanup(
@@ -299,52 +316,6 @@ pub(super) fn enqueue_terminal_status_panel_reconcile(
             error = %error,
             "failed to persist terminal status-panel reconcile request"
         );
-    }
-}
-
-pub(super) fn relay_ownership_only_for_finalize(
-    key: TurnKey,
-    provider: &ProviderKind,
-    submit_snapshot: Option<&SyntheticClaimSnapshot>,
-) -> bool {
-    if key.user_msg_id == 0 {
-        return false;
-    }
-    if let Some(snapshot) = submit_snapshot
-        && snapshot.user_msg_id == key.user_msg_id
-    {
-        return snapshot.relay_ownership_only;
-    }
-    let Some(row) =
-        crate::services::discord::inflight::load_inflight_state(provider, key.channel_id.get())
-    else {
-        return false;
-    };
-    row.user_msg_id == key.user_msg_id && row.relay_ownership_only
-}
-
-pub(super) fn relay_owner_kind_for_finalize(
-    key: TurnKey,
-    provider: &ProviderKind,
-    submit_snapshot: Option<&SyntheticClaimSnapshot>,
-) -> RelayOwnerKind {
-    if key.user_msg_id == 0 {
-        return RelayOwnerKind::None;
-    }
-    if let Some(snapshot) = submit_snapshot
-        && snapshot.user_msg_id == key.user_msg_id
-    {
-        return snapshot.relay_owner_kind;
-    }
-    let Some(row) =
-        crate::services::discord::inflight::load_inflight_state(provider, key.channel_id.get())
-    else {
-        return RelayOwnerKind::None;
-    };
-    if row.user_msg_id == key.user_msg_id {
-        row.effective_relay_owner_kind()
-    } else {
-        RelayOwnerKind::None
     }
 }
 

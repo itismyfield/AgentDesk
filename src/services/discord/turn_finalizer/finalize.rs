@@ -154,13 +154,6 @@ pub(super) async fn do_finalize_with_probe(
             shared.as_ref(),
         );
     }
-    let skip_completion_reaction = !metadata_known
-        || super::cleanup::relay_ownership_only_for_finalize(key, &provider, submit_snapshot);
-    let relay_owner_kind = if metadata_known {
-        super::cleanup::relay_owner_kind_for_finalize(key, &provider, submit_snapshot)
-    } else {
-        RelayOwnerKind::None
-    };
 
     // (A) inflight clear: the episode claim retires rows; a finalize without
     //     episode evidence names no row it could safely remove, so it only logs.
@@ -290,20 +283,17 @@ pub(super) async fn do_finalize_with_probe(
         }
     }
 
-    super::cleanup::finalized_reaction_lifecycle(
-        key,
-        event,
-        ctx,
-        shared,
-        "turn_finalizer_cleanup",
-        skip_completion_reaction,
-        (
-            relay_owner_kind,
-            submit_snapshot
-                .filter(|snapshot| snapshot.user_msg_id == key.user_msg_id)
-                .and_then(|snapshot| snapshot.completed_input_generation),
-        ),
-    );
+    if metadata_known {
+        super::cleanup::finalized_reaction_lifecycle(
+            key,
+            event,
+            ctx,
+            shared,
+            "turn_finalizer_cleanup",
+            &provider,
+            submit_snapshot,
+        );
+    }
 
     let has_pending = if mute_settlement {
         // A successor can be admitted after the operator CAS. Preserve its
