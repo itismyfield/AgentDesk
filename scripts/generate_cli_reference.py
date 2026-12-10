@@ -346,7 +346,9 @@ def source_items(text: str, path: str, doc_lines: set[int] | None = None):
         return
     (code,) = blank_segments(text, {COMMENT, LITERAL})
     for match in _DERIVE_RE.finditer(code):
-        derives = {part.strip().removeprefix("clap::") for part in match.group("list").split(",")}
+        derives = {part.strip() for part in match.group("list").split(",")}
+        if doc_lines is not None:
+            derives = {derive.removeprefix("clap::") for derive in derives}
         if not derives & set(CLAP_DERIVES):
             continue
         # Walk backwards over docs; forwards over sibling attributes to

@@ -141,7 +141,7 @@ class GitGateTests(unittest.TestCase):
             '// SPDX-License-Identifier: MIT\n'
             '// SAFETY: the pointer is valid.\n'
             '// cfg-test-in-crate: allow fixture boundary\n'
-            '#[derive(Parser)]\nstruct Args {\n    /// Help shown by clap.\n    flag: bool,\n}\n'
+            '#[derive(clap::Parser)]\nstruct Args {\n    /// Help shown by clap.\n    flag: bool,\n}\n'
             'fn probe() { let _ = r#"\n// raw string data\n"#; }\n',
         )
         result = self.run_gate(base, head=None)
