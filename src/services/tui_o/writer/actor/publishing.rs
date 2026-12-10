@@ -377,6 +377,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             && self.notice_only_owed()
             && !self.writer.has_local_retry()
             && self.delivery_allowed()
+            && !self.writer.repost_idle()
         {
             self.writer.repost_turn().await;
         }

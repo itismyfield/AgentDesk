@@ -194,7 +194,11 @@ impl Runner {
                 rows.push((row, o_piece_attempts::attempts(&self.pool, key).await?));
             }
         }
-        let receipts = self.receipts(channel, &keys).await;
+        let receipts = if keys.is_empty() {
+            Some(BTreeMap::new())
+        } else {
+            self.receipts(channel, &keys).await
+        };
         // Every row's slots, receipted keys' too: an open one still has an expiry to settle.
         let mut slots = rows.iter().flat_map(|(_, attempts)| attempts);
         report.settled = receipts.is_some() && slots.all(|attempt| attempt.result.is_some());
@@ -373,6 +377,10 @@ pub trait RepostHook<W>: Send {
     /// An event outside the turn's own inputs (new output, clear, cancel, rescope): the next turn
     /// reads PostgreSQL again even if it would otherwise stay quiet.
     fn wake(&mut self) {}
+    /// Whether the last turn settled idle and no wake or ledger frontier move arrived since.
+    fn is_idle(&self, _frontier: u64) -> bool {
+        false
+    }
 }
 
 /// What this turn's own inputs were: the ledger frontier, its uncertain latest serials, the
@@ -389,6 +397,7 @@ struct Inputs {
 struct QuietMark {
     inputs: Inputs,
     until: Instant,
+    idle: bool,
 }
 
 impl QuietMark {
@@ -515,18 +524,22 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
                 _ => {}
             }
         }
-        if let Some(until) = quiet {
-            self.quiet = Some(QuietMark { inputs, until });
+        if let Some((until, idle)) = quiet {
+            self.quiet = Some(QuietMark {
+                inputs,
+                until,
+                idle,
+            });
         }
     }
 
     /// When a turn that sends nothing reads again: a scheduled pass when it comes due, an
     /// unscheduled wait after a doubling backoff, and every wait by the refresh at the latest.
-    fn quiet_until(&mut self, report: &TickReport) -> Option<Instant> {
+    fn quiet_until(&mut self, report: &TickReport) -> Option<(Instant, bool)> {
         let now = Instant::now();
         if report.idle() {
             self.strikes = 0;
-            return Some(now + QUIET_REFRESH);
+            return Some((now + QUIET_REFRESH, true));
         }
         if report.urgent || !report.settled || !report.recorded.is_empty() {
             return None;
@@ -537,7 +550,7 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
             until = until.min(now + backoff);
             self.strikes = self.strikes.saturating_add(1);
         }
-        Some(report.due.map_or(until, |due| until.min(due)))
+        Some((report.due.map_or(until, |due| until.min(due)), false))
     }
 
     /// Finishes admissions a crash or an outage left pending, then admits each piece whose latest
@@ -694,6 +707,12 @@ where
     fn wake(&mut self) {
         self.quiet = None;
         self.strikes = 0;
+    }
+
+    fn is_idle(&self, frontier: u64) -> bool {
+        self.quiet
+            .as_ref()
+            .is_some_and(|mark| mark.idle && mark.inputs.frontier == frontier)
     }
 }
 

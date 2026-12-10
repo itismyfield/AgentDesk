@@ -24,7 +24,7 @@ pub const NOTICE_EVERY: Duration = Duration::from_secs(30 * 60);
 const WAKE_EVERY: Duration = Duration::from_secs(30);
 // A remote database update may not raise a local watcher event.
 #[cfg(unix)]
-const UNBOUND_REFRESH: Duration = Duration::from_secs(15);
+const UNBOUND_REFRESH: Duration = Duration::from_secs(300);
 /// Wakes on the same queue head before the supervisor asks why it does not move.
 const HELD_AFTER_WAKES: u32 = 2;
 const HELD_NOTICE_AFTER: Duration = Duration::from_secs(120);
