@@ -13,6 +13,7 @@ expected_shards = {
   "scripts_census" => ["census", "Main script checks (census)"],
   "scripts_contracts" => ["contracts", "Main script checks (contracts)"],
   "scripts_contracts2" => ["contracts2", "Main script checks (contracts2)"],
+  "scripts_contracts3" => ["contracts3", "Main script checks (contracts3)"],
 }
 base_env = {
   "GFP_EVENT_NAME" => "${{ github.event_name }}",

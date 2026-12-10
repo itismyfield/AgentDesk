@@ -66,13 +66,6 @@ impl QuickRestartMarker {
     }
 }
 
-pub(crate) fn create_quick_restart_marker(
-    runtime_root: &Path,
-    version: &str,
-) -> Result<QuickRestartMarker, RestartMarkerCreateError> {
-    create_quick_restart_marker_for_attempt(runtime_root, version, uuid::Uuid::new_v4().to_string())
-}
-
 pub(crate) fn create_quick_restart_marker_for_attempt(
     runtime_root: &Path,
     version: &str,
@@ -151,7 +144,12 @@ mod tests {
     #[test]
     fn quick_restart_marker_contains_nonce_and_shell_protocol_fields() {
         let root = tempfile::tempdir().unwrap();
-        let marker = create_quick_restart_marker(root.path(), "1.2.3").unwrap();
+        let marker = create_quick_restart_marker_for_attempt(
+            root.path(),
+            "1.2.3",
+            uuid::Uuid::new_v4().to_string(),
+        )
+        .unwrap();
         let content = fs::read_to_string(marker.path()).unwrap();
 
         let nonce = marker_field(&content, "nonce").expect("nonce line");
@@ -171,7 +169,11 @@ mod tests {
         let existing = "nonce=owner-nonce\nsource=deploy-release\nscope=release\n";
         fs::write(&path, existing).unwrap();
 
-        let result = create_quick_restart_marker(root.path(), "9.9.9");
+        let result = create_quick_restart_marker_for_attempt(
+            root.path(),
+            "9.9.9",
+            uuid::Uuid::new_v4().to_string(),
+        );
 
         assert!(matches!(
             result,
