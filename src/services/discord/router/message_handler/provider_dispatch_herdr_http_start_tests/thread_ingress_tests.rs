@@ -119,7 +119,8 @@ pub(in crate::services::discord::router::message_handler) fn run_persistent_thre
             let turn_id = result["turn_id"].as_str().unwrap();
             let driven = await_within(async {
                 loop {
-                    if let Some(result) = OwnerTurn::drive_results(CHANNEL).get(drives) {
+                    if let Some(result) = OwnerTurn::drive_results(CHANNEL).iter().skip(drives)
+                        .find(|result| result.starts_with("Err(") || (result.as_str() == "Ok(())" && fx.rig.sends().len() >= before + 2 * n)) {
                         break result.clone();
                     }
                     tokio::task::yield_now().await;
