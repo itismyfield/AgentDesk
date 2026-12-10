@@ -35,7 +35,6 @@ pub(super) struct Cache {
 }
 
 impl Cache {
-    /// The digest of the file bytes the kept snapshot was read from or published as.
     pub(super) fn digest(&self) -> Option<blake3::Hash> {
         self.kept.as_ref().map(|kept| kept.digest)
     }
@@ -79,8 +78,6 @@ impl Cache {
         digest
     }
 
-    /// The digest of the changed snapshot's bytes, or `None` when they are the file's. Entries
-    /// whose transcript is gone are dropped first.
     pub(super) fn changed(&mut self) -> Result<Option<blake3::Hash>, String> {
         let kept = self.kept.as_mut().ok_or("history cache missing")?;
         kept.state.drop_lost();
@@ -88,7 +85,6 @@ impl Cache {
         Ok((digest != kept.digest).then_some(digest))
     }
 
-    /// Streams the kept snapshot to `path` through a durable publication.
     pub(super) fn publish(
         &self,
         path: &Path,
@@ -99,7 +95,6 @@ impl Cache {
         critical_publish_stream(path, |file| state.write(file), context)
     }
 
-    /// The file's V2 history for a reader, `None` for a V1 store or a missing file; no lock taken.
     pub(super) fn current(&mut self, path: &Path) -> Result<Option<&Snapshot>, String> {
         self.load(path, SystemTime::now(), fstat, true, |_| Ok(()))?;
         Ok(self
@@ -307,7 +302,7 @@ impl Cache {
         &mut self,
         classify: bool,
         channel: Option<u64>,
-    ) -> Result<Vec<native::EvidenceRegistration>, String> {
+    ) -> Result<Vec<native::Shared>, String> {
         let kept = self.kept.as_mut().ok_or("history cache missing")?;
         let rebuild = !self.views.is_indexed();
         let result = self.views.evidence(&mut kept.state, classify, channel, || {

@@ -64,7 +64,6 @@ fn retired(passive: &Passive) -> bool {
 }
 
 impl Snapshot {
-    /// Drops passive entries whose transcript no longer exists; open native settlements stay.
     pub(super) fn drop_lost(&mut self) {
         let mut seen = HashMap::new();
         for path in self.passive.iter().filter_map(transcript) {

@@ -1,8 +1,6 @@
 //! Readers borrow the process registry's one decoded history instead of parsing the file again.
 use super::*;
 
-/// `apply` over the history at `path` as the process registry holds it: `None` for a V1 store or
-/// a missing file. Read and decode failures stay errors.
 pub(super) fn view<T>(
     path: &Path,
     apply: impl FnOnce(Option<&Snapshot>) -> T,
@@ -12,8 +10,6 @@ pub(super) fn view<T>(
     Ok(apply(cache.current(path)?))
 }
 
-/// Whether a V2 history marks any of `hashes` as injected; `None` when it is not V2 or unreadable.
-/// An abandoned frame was proven never pasted, so it marks nothing.
 pub(in super::super) fn known(path: &Path, hashes: &[String]) -> Option<bool> {
     view(path, |state| {
         let state = state?;
@@ -30,7 +26,6 @@ pub(in super::super) fn known(path: &Path, hashes: &[String]) -> Option<bool> {
     .flatten()
 }
 
-/// Unreceipted Claude frames of a V2 history as (session, screen prefix).
 pub(in super::super) fn screen_frames(path: &Path) -> Option<Vec<(String, String)>> {
     view(path, |state| {
         let state = state?;
@@ -50,13 +45,10 @@ pub(in super::super) fn screen_frames(path: &Path) -> Option<Vec<(String, String
     .flatten()
 }
 
-/// What a non-scoped reader sees in a V2 file, as one store; `None` when the file is not V2.
 pub(in super::super) fn unscoped_store(path: &Path) -> Result<Option<Arc<Store>>, String> {
     owned_store(path, false)
 }
 
-/// The V1 append readers' store in a V2 file (`None` if not V2); they match only append entries,
-/// so a history without one gives an empty store.
 pub(in super::super) fn append_store(path: &Path) -> Result<Option<Arc<Store>>, String> {
     owned_store(path, true)
 }
@@ -79,8 +71,6 @@ fn owned_store(path: &Path, append: bool) -> Result<Option<Arc<Store>>, String> 
     })
 }
 
-/// A Claude session's notice rows in ledger order, as (bound entry, registration or null);
-/// `None` when the history is not V2.
 pub(in super::super) fn notice_rows(
     path: &Path,
     session: &str,
@@ -119,8 +109,6 @@ pub(in super::super) fn notice_rows(
     })?
 }
 
-/// Queue-owned Discord registrations bound to `transcript` for this Claude session; a V1 store
-/// holds none, and a missing history stays an error.
 pub(in super::super) fn discord_stop_entries(
     path: &Path,
     (session, native_session, transcript): (&str, &str, &Path),

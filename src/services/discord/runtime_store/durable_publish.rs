@@ -310,7 +310,6 @@ pub fn critical_publish_status(
     critical_publish_stream(path, |file| file.write_all(data.as_bytes()), context)
 }
 
-/// `critical_publish_status` for bytes `write` streams into the temporary file.
 pub fn critical_publish_stream(
     path: &Path,
     write: impl FnOnce(&mut fs::File) -> io::Result<()>,

@@ -430,7 +430,6 @@ fn history_v2_passive_encoding_tracks_late_binding_receipts_and_settlement() {
     assert_eq!(disk["passive"][0]["entry"]["events"][0]["row"], "late-row");
 }
 
-/// Resident bytes from `/proc/self/status` for `key` (`VmRSS:` or `VmHWM:`).
 #[cfg(target_os = "linux")]
 fn resident(key: &str) -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
@@ -446,14 +445,12 @@ fn resident(key: &str) -> u64 {
         * 1024
 }
 
-/// Restarts the peak counter and returns the resident bytes it starts from.
 #[cfg(target_os = "linux")]
 fn peak_start() -> u64 {
     std::fs::write("/proc/self/clear_refs", "5").unwrap();
     resident("VmRSS:")
 }
 
-/// A synthetic 8,000-row V3 history whose entries read the transcript at `path`.
 #[cfg(target_os = "linux")]
 fn v3_fixture(path: &Path) -> Snapshot {
     let row = |id: u64, pre: bool| {
@@ -499,7 +496,6 @@ fn v3_fixture(path: &Path) -> Snapshot {
     snapshot
 }
 
-/// Runs `test` in a child process with `var` naming `fixture`, and returns its `tag` report line.
 #[cfg(target_os = "linux")]
 fn child_report(test: &str, var: &str, fixture: &Path, tag: &str) -> String {
     let test = module_path!().split_once("::").unwrap().1.to_owned() + "::" + test;
@@ -638,8 +634,6 @@ fn history_v2_snapshot_decode_peak_is_capped_and_reads_the_same_snapshot() {
 /// decode 625% (debug, glibc, WSL).
 const CAP_PERCENT: u64 = 800;
 
-/// A registry read and write of one 12 MB V3 file holds only the decoded snapshot, and the streamed
-/// file keeps the V2 writer's byte format that the rollback reader reads.
 #[cfg(target_os = "linux")]
 #[test]
 fn history_v2_round_trip_holds_one_snapshot_and_keeps_the_file_format() {
@@ -659,7 +653,6 @@ fn history_v2_round_trip_holds_one_snapshot_and_keeps_the_file_format() {
         println!("ROUND_TRIP round={round} write={write} ");
         return;
     }
-    // The child inherits this root, so its publication flushes up to a trusted directory.
     let root = TestRuntimeRootGuard::new();
     let (_dir, path, _history) = setup();
     let raw = v3_fixture(&path).encode().unwrap();
@@ -682,7 +675,6 @@ fn history_v2_round_trip_holds_one_snapshot_and_keeps_the_file_format() {
         write <= raw_len * WRITE_CAP_PERCENT / 100,
         "write peak {write} over {WRITE_CAP_PERCENT}% of {raw_len} raw bytes"
     );
-    // The streamed bytes are the V2 writer's: each part in order, compact, passive rows joined.
     let written = std::fs::read_to_string(&fixture).unwrap();
     let migration::Decoded::V2(read) = migration::decode(&written).unwrap() else {
         panic!("V3 snapshot")
@@ -708,14 +700,33 @@ fn history_v2_round_trip_holds_one_snapshot_and_keeps_the_file_format() {
     };
     assert_eq!((rollback.live.len(), rollback.passive.len()), (80, 7840));
 }
-/// Read-and-write peak cap over the raw text: the cached text, whole-file encoding and passive
-/// encodings held beside the snapshot measured 1126%, the single snapshot 823% (debug, glibc, GCP).
 const ROUND_CAP_PERCENT: u64 = 975;
-/// A write from a loaded snapshot streams to the file; holding a whole-file encoding measured 97%.
 const WRITE_CAP_PERCENT: u64 = 25;
 
-/// Passive evidence whose transcript was deleted leaves the file on the next write; no frame is kept
-/// for a transcript nobody can read again.
+#[test]
+fn history_v2_open_native_settlement_outlives_its_deleted_transcript() {
+    let root = TestRuntimeRootGuard::new();
+    let path = root.path().join("runtime/frames.json");
+    let f = super::native_support::Fixture::at(path.clone(), 8471, true);
+    f.history
+        .project(&json!({"namespace":"native-fixture","head_injection":null,
+            "retained_inputs":[{"input":f.input}],"terminal_identities":[]}))
+        .unwrap();
+    std::fs::remove_file(path.with_extension("jsonl")).unwrap();
+    let (_dir, kept, _) = setup();
+    let later = key(703, &kept, false);
+    f.history
+        .prepare("history-test", &input(&later, "later frame"))
+        .unwrap();
+    let disk: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(disk["live"][0]["registration"]["key"], later, "{disk}");
+    assert_eq!(
+        disk["passive"][0]["registration"]["key"], f.ticket.key,
+        "{disk}"
+    );
+    assert_eq!(native::boot_records(&path, "claude").unwrap().len(), 1);
+}
+
 #[test]
 fn history_v2_next_write_drops_evidence_of_a_deleted_transcript() {
     let _root = TestRuntimeRootGuard::new();

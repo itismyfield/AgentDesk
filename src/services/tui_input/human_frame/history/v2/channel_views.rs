@@ -4,7 +4,7 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 
 pub(super) type Item<'a> = (&'a Registration, Option<&'a Entry>, &'a native::Settlement);
-type Derived = Result<native::EvidenceRegistration, String>;
+type Derived = Result<native::Shared, String>;
 
 /// One settlement item of the snapshot, in `settlement_items` order.
 #[derive(Clone, Copy)]
@@ -92,10 +92,10 @@ fn evidence_open(settlement: &native::Settlement) -> bool {
     settlement.outcome.is_none() && !settlement.cleanup_complete && !settlement.not_sent()
 }
 
-fn evidence_item((registration, entry, settlement): Item<'_>) -> Derived {
+pub(super) fn evidence_item((registration, entry, settlement): Item<'_>) -> Derived {
     settlement.validate(registration)?;
     let open = evidence_open(settlement);
-    Ok(native::EvidenceRegistration {
+    Ok(Arc::new(native::EvidenceRegistration {
         devices: Vec::new(),
         namespace: registration.namespace.clone(),
         candidate: open && !settlement.extra.contains_key("foreign_prompt_barrier"),
@@ -113,17 +113,7 @@ fn evidence_item((registration, entry, settlement): Item<'_>) -> Derived {
             .filter(|e| matches!(e.kind.as_str(), "user" | "command"))
             .filter_map(|e| e.row.clone())
             .collect(),
-    })
-}
-
-pub(super) fn evidence_registrations(
-    state: &Snapshot,
-    classify: bool,
-) -> Result<Vec<native::EvidenceRegistration>, String> {
-    (settlement_items(state, false))
-        .filter(|(_, _, s)| classify || evidence_open(s))
-        .map(evidence_item)
-        .collect()
+    }))
 }
 
 /// The part of a stored barrier's validation that reads outside the snapshot: the ticket's source
@@ -298,7 +288,7 @@ impl Views {
             }))
     }
 
-    /// `evidence_registrations`, keeping each result its item's content decides; a held stored
+    /// Evidence registrations, keeping each result its item's content decides; a held stored
     /// barrier rechecks only its source file, another channel's completed one only stored data.
     pub(super) fn evidence(
         &mut self,
@@ -306,7 +296,7 @@ impl Views {
         classify: bool,
         channel: Option<u64>,
         mut on_derived: impl FnMut(),
-    ) -> Result<Vec<native::EvidenceRegistration>, String> {
+    ) -> Result<Vec<native::Shared>, String> {
         self.ensure(state)?;
         let index = self.index.as_ref().ok_or("channel index missing")?;
         let mode = usize::from(classify);

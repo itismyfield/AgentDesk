@@ -418,7 +418,11 @@ impl NativeSources {
             .into_iter()
             .filter(|r| r.ticket.channel_id == channel && !r.not_sent)
             .map(|mut registration| {
-                registration.devices.extend_from_slice(devices);
+                if !devices.is_empty() {
+                    std::sync::Arc::make_mut(&mut registration)
+                        .devices
+                        .extend_from_slice(devices);
+                }
                 registration
             })
             .collect();
@@ -464,8 +468,10 @@ impl NativeSources {
             source: source.clone(),
         };
         let mut registrations = snapshot.registrations;
-        for registration in &mut registrations {
-            registration.devices.extend_from_slice(devices);
+        for registration in registrations.iter_mut().filter(|_| !devices.is_empty()) {
+            std::sync::Arc::make_mut(registration)
+                .devices
+                .extend_from_slice(devices);
         }
         unbound(&binding, &registrations);
         registrations.retain(|r| {
@@ -649,7 +655,9 @@ impl<B: BindingEvents> Sources<B> {
         let origin = self.native_origin(source, record, None).ok()?;
         let snapshot = port.inner.snapshot(origin).await.ok()?;
         for mut ticket in snapshot.registrations {
-            ticket.devices.clone_from(&observed.devices);
+            std::sync::Arc::make_mut(&mut ticket)
+                .devices
+                .clone_from(&observed.devices);
             let receipted = ticket.candidate && !ticket.receipts.is_empty();
             let Some(held) = ticket.ticket.source.clone().filter(|_| receipted) else {
                 continue;

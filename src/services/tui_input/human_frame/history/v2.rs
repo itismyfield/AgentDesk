@@ -32,7 +32,6 @@ fn digest(bytes: &[u8]) -> u64 {
     u64::from_le_bytes(head)
 }
 
-/// The digest of `value`'s JSON, hashed as it is written rather than held.
 fn encoded_digest(value: &impl Serialize) -> Result<u64, String> {
     let mut hasher = blake3::Hasher::new();
     serde_json::to_writer(&mut hasher, value).map_err(|e| e.to_string())?;
@@ -154,13 +153,11 @@ struct Snapshot {
     passive: Vec<Passive>,
 }
 impl Snapshot {
-    /// The file's bytes for this snapshot, streamed into `out`.
     fn write(&self, out: impl std::io::Write) -> std::io::Result<()> {
         let mut out = std::io::BufWriter::with_capacity(1 << 16, out);
         serde_json::to_writer(&mut out, self)?;
         std::io::Write::flush(&mut out)
     }
-    /// The digest of the bytes [`Self::write`] would publish, computed without holding them.
     fn digest(&self) -> Result<blake3::Hash, String> {
         let mut hasher = blake3::Hasher::new();
         self.write(&mut hasher).map_err(|e| e.to_string())?;
@@ -210,7 +207,6 @@ enum Ledger<'a> {
     V2(&'a mut Snapshot),
 }
 
-/// The (old, candidate) digests of a publication whose durability is unconfirmed.
 type PendingPublication = Option<(blake3::Hash, blake3::Hash)>;
 const CANDIDATE_UNCONFIRMED: &str = "history candidate durability unconfirmed";
 const PUBLICATION_UNCONFIRMED: &str = "history publication unconfirmed; preserve registration";
@@ -219,6 +215,7 @@ const PUBLICATION_UNCONFIRMED: &str = "history publication unconfirmed; preserve
 pub struct Registry {
     path: PathBuf,
     cached: Arc<Mutex<read_stamp::Cache>>,
+    /// (old, candidate) of a publication whose durability is unconfirmed.
     pending: Arc<Mutex<PendingPublication>>,
     locks: Arc<lock_observation::Locks>,
     encode_fault: Arc<std::sync::atomic::AtomicBool>,

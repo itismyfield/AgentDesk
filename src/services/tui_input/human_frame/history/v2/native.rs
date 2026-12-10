@@ -50,11 +50,10 @@ fn scoped_registrations(
     state: &Snapshot,
     ticket: &Ticket,
     devices: &[u64],
-) -> Result<Vec<EvidenceRegistration>, String> {
+) -> Result<Vec<Shared>, String> {
     let source = ticket.source.as_ref().ok_or("native source missing")?;
-    Ok(evidence_registrations(state, true)?
-        .into_iter()
-        .filter(|r| {
+    (settlement_items(state, false))
+        .filter(|(_, _, r)| {
             r.ticket.channel_id == ticket.channel_id
                 && r.ticket.source.as_ref().is_none_or(|s| {
                     s.provider == source.provider
@@ -63,7 +62,8 @@ fn scoped_registrations(
                         && same_registered_file(s.file, source.file, devices)
                 })
         })
-        .collect())
+        .map(evidence_item)
+        .collect()
 }
 
 #[cfg(unix)]
@@ -221,7 +221,6 @@ pub fn boot_records(path: &Path, provider: &str) -> Result<Vec<Value>, String> {
     })?
 }
 
-/// `boot_records` over a history the caller already holds.
 pub(super) fn boot_records_in(snapshot: &Snapshot, provider: &str) -> Result<Vec<Value>, String> {
     let mut registrations = snapshot
         .live
@@ -263,13 +262,13 @@ pub(super) fn boot_records_in(snapshot: &Snapshot, provider: &str) -> Result<Vec
 }
 
 #[cfg(unix)]
-use super::channel_views::evidence_registrations;
+use super::channel_views::{evidence_item, settlement_items};
 
 #[cfg(unix)]
 pub struct ChannelClassification {
     pub revision: u64,
     pub has_open_barrier: bool,
-    pub registrations: Vec<EvidenceRegistration>,
+    pub registrations: Vec<Shared>,
 }
 
 impl Registry {
@@ -494,22 +493,18 @@ impl Registry {
 
     #[cfg(unix)]
     #[cfg(any(test, feature = "test-support"))]
-    pub fn native_evidence_registrations_for_test(
-        &self,
-    ) -> Result<Vec<EvidenceRegistration>, String> {
+    pub fn native_evidence_registrations_for_test(&self) -> Result<Vec<Shared>, String> {
         self.native_evidence_registrations()
     }
 
     #[cfg(unix)]
-    pub(crate) fn native_evidence_registrations(
-        &self,
-    ) -> Result<Vec<EvidenceRegistration>, String> {
+    pub(crate) fn native_evidence_registrations(&self) -> Result<Vec<Shared>, String> {
         self.inspect_cache(|cache| cache.evidence(false, None))
     }
 
     #[cfg(unix)]
     #[track_caller]
-    pub fn native_classification_registrations(&self) -> Result<Vec<EvidenceRegistration>, String> {
+    pub fn native_classification_registrations(&self) -> Result<Vec<Shared>, String> {
         self.inspect_cache(|cache| cache.evidence(true, None))
     }
 

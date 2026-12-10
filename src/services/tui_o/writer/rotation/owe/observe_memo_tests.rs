@@ -194,6 +194,6 @@ fn an_unchanged_registry_generation_is_fingerprinted_once_and_a_new_one_at_once(
     let hashed = fingerprints_on_thread();
     let moved = observe(&devices);
     assert_eq!(fingerprints_on_thread() - hashed, 1, "another device set");
-    current.iter_mut().for_each(|r| r.devices.extend(devices));
+    (current.iter_mut()).for_each(|r| std::sync::Arc::make_mut(r).devices.extend(devices));
     assert_eq!(moved, registrations_fingerprint(&current).unwrap());
 }

@@ -160,7 +160,7 @@ fn spelled(registrations: &[Registration]) -> Option<Vec<u8>> {
     let fields: Vec<_> = registrations
         .iter()
         .map(|registration| {
-            let Registration {
+            let super::super::super::input_facts::native::EvidenceRegistration {
                 namespace,
                 ticket,
                 frame_hash,
@@ -170,7 +170,7 @@ fn spelled(registrations: &[Registration]) -> Option<Vec<u8>> {
                 candidate,
                 not_sent,
                 barrier,
-            } = registration;
+            } = &**registration;
             (
                 namespace,
                 ticket,

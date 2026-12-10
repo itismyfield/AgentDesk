@@ -196,7 +196,7 @@ fn a_stored_barrier_is_validated_on_every_call_beside_kept_registrations() {
     assert_eq!(seen, [(Some(2), 2), (Some(2), 0), (None, 0), (Some(2), 0)]);
 
     // A write to the barred settlement derives it at once; the other registration stays kept.
-    let barrier = |view: &[native::EvidenceRegistration]| {
+    let barrier = |view: &[native::Shared]| {
         let found = view.iter().find(|r| r.ticket == barred.ticket).unwrap();
         found.barrier.is_some()
     };
