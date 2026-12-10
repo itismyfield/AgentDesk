@@ -922,12 +922,15 @@ pub fn tool_card_extras(
             && raw.chars().all(|ch| {
                 ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | ':') || extra.contains(&ch)
             })
-            && redact_tokens(raw) == raw
-            && !crate::utils::redact::contains_registered_secret(raw)
     };
     let key = tool_key(name);
     if key == "skill" {
-        let skill = field(&value, &["skill"]).filter(|skill| identifier(skill, &[]));
+        // Only the skill name is displayed, so only it needs the secret-shaped checks.
+        let skill = field(&value, &["skill"]).filter(|skill| {
+            identifier(skill, &[])
+                && redact_tokens(skill) == *skill
+                && !crate::utils::redact::contains_registered_secret(skill)
+        });
         return (skill.map(str::to_owned), None);
     }
     if key == "toolsearch" {
