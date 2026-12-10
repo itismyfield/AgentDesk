@@ -16,15 +16,24 @@ TLC가 서로 다른 상태 61,492개를 깊이 30까지 확인했다. 다음 �
 모델은 교체·unlink 합계 2회와 호출당 시도 2회로 범위를 제한해 소진까지 탐색한다.
 구현은 호출당 최대 8회 시도한다.
 
-[재확인 생략 모델](HerdrDurableLockBefore.cfg)에서는 `CurrentInodeAccess`가 깊이 8에서
-깨졌다. 읽기 대기자가 inode 1을 연다. 경로가 inode 2로 교체된다. 대기자가 inode 1의
-공유 잠금을 얻고 비교를 생략해 Read에 진입한다.
+두 반례 모델은 세 불변식을 모두 깬다. 깊이는 불변식 하나만 검사했을 때 반례의 상태 수다.
 
-[정리 잠금 생략 모델](HerdrDurableLockReapUnlocked.cfg)은 정리가 비차단 배타 잠금 없이
-고아를 확인하고 unlink하는 경우다. `CurrentInodeAccess`는 깊이 10에서 깨졌다.
-`RecordedSidecarKept`만 검사하면 깊이 9에서 깨졌다. 정리가 inode 1에서 고아를 확인한다.
-쓰기가 같은 inode를 열고 잠근 뒤 Update에 진입해 pending을 만든다. 이어 정리가 sidecar를
-unlink한다.
+| 모델 | `CurrentInodeAccess` | `ExclusiveUpdate` | `RecordedSidecarKept` |
+| --- | ---: | ---: | ---: |
+| [재확인 생략](HerdrDurableLockBefore.cfg) | 6 | 10 | 10 |
+| [정리 잠금 생략](HerdrDurableLockReapUnlocked.cfg) | 9 | 13 | 9 |
+
+재확인 생략 모델의 `CurrentInodeAccess` 반례에서는 읽기 대기자가 inode 1을 연다. 경로가
+inode 2로 교체된다. 대기자가 inode 1의 공유 잠금을 얻고 비교를 생략해 Read에 진입한다.
+`RecordedSidecarKept` 반례에서는 쓰기가 옛 inode의 잠금으로 pending을 만든다. 그동안
+정리는 새 inode를 잠그고 sidecar를 unlink한다. 정리의 잠금만으로는 부족하고 잠금 뒤 inode
+재확인이 함께 있어야 기록이 지켜진다.
+
+정리 잠금 생략 모델은 정리가 비차단 배타 잠금 없이 고아를 확인하고 unlink하는 경우다.
+`RecordedSidecarKept` 반례에서는 정리가 inode 1에서 고아를 확인한다. 쓰기가 같은 inode를
+열고 잠근 뒤 Update에 진입해 pending을 만든다. 이어 정리가 sidecar를 unlink한다.
+
+기대 결과는 `docs/statecharts/expected.tsv`에 같은 목록으로 적었다.
 
 교체 전이는 이미 확인을 끝낸 현재 inode의 소유자를 교체자가 존중한다는 전제에서
 대기 중 경로 교체를 추상화한다. 부팅 정리는 이 전제를 코드로 지킨다. 잠금을 얻지
