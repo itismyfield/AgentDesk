@@ -510,6 +510,31 @@ mod channel_clear_api {
                 (actor, command, Some("fresh start".into())),
             ]
         );
+
+        for refuse in [
+            "CREATE FUNCTION refuse_session_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'selector clear refused'; END $$",
+            "CREATE TRIGGER refuse_session_update BEFORE UPDATE ON sessions FOR EACH STATEMENT EXECUTE FUNCTION refuse_session_update()",
+        ] {
+            sqlx::query(refuse).execute(&pool).await.unwrap();
+        }
+        let (status, unconfirmed) = post_clear(
+            &app,
+            json!({"reason": "selector kept", "provider": "claude"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{unconfirmed}");
+        assert_eq!(
+            (&unconfirmed["cleared"], &unconfirmed["refused"]),
+            (&json!(false), &json!(false)),
+            "a kept selector is not reported as cleared: {unconfirmed}"
+        );
+        assert!(
+            unconfirmed["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.starts_with("⚠️")),
+            "{unconfirmed}"
+        );
+        assert_notice_posted(&rest_log, &unconfirmed);
         pool.close().await;
         db.drop().await;
     }

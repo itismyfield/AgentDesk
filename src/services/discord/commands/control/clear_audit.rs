@@ -3,7 +3,7 @@ use std::sync::Arc;
 use poise::serenity_prelude::{ChannelId, Http};
 use sqlx::PgPool;
 
-use super::clear_report::{ClearReport, ExecutionCleanup};
+use super::clear_report::ClearReport;
 use crate::db::discord_audit::{self, Event};
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
@@ -201,7 +201,7 @@ impl<'a> ClearAudit<'a> {
 
     pub(super) async fn finish(mut self, report: &ClearReport) {
         let target_upgraded = self.refresh_hosted_session_key().await || self.target_upgraded;
-        let outcome = if !cleanup_unconfirmed(report) {
+        let outcome = if report.confirmed() {
             Some("cleared")
         } else if target_upgraded {
             Some("partial")
@@ -229,16 +229,4 @@ impl<'a> ClearAudit<'a> {
             tracing::warn!(audit_key = self.key, %error, "clear audit publication deferred");
         }
     }
-}
-
-fn cleanup_unconfirmed(report: &ClearReport) -> bool {
-    !report.failed.is_empty()
-        || report.discarded.is_none()
-        || report.transition_busy
-        || report.stop_unconfirmed
-        || report.end_unconfirmed
-        || matches!(
-            report.execution,
-            Some(ExecutionCleanup::Held(_) | ExecutionCleanup::Pending(_))
-        )
 }

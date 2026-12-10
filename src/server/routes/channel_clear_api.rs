@@ -62,10 +62,10 @@ pub async fn clear_channel(
         .await;
     match outcome {
         Ok(outcome) => {
-            let status = if outcome.refused {
-                StatusCode::CONFLICT
-            } else {
-                StatusCode::OK
+            let status = match (outcome.refused, outcome.cleared) {
+                (true, _) => StatusCode::CONFLICT,
+                (false, false) => StatusCode::INTERNAL_SERVER_ERROR,
+                (false, true) => StatusCode::OK,
             };
             let mut body = serde_json::to_value(&outcome).unwrap_or_else(|_| json!({}));
             body["channel_id"] = json!(channel_id.get().to_string());

@@ -37,16 +37,22 @@ impl HealthRegistry {
         let result = ClearCommand::Http { reason }
             .run(&http, &shared, &provider, channel_id, actor)
             .await;
-        let (refused, notice, reason) = match result {
-            Ok(report) => (false, report.reply(), report.warning()),
-            Err(error) => (true, error.to_string(), Some(error.to_string())),
+        let (cleared, refused, notice, reason) = match result {
+            Ok(report) => {
+                let cleared = report.confirmed();
+                let reason = report
+                    .warning()
+                    .or_else(|| (!cleared).then(|| report.reply()));
+                (cleared, false, report.reply(), reason)
+            }
+            Err(error) => (false, true, error.to_string(), Some(error.to_string())),
         };
         let posted = channel_id.say(&http, &notice).await;
         if let Err(error) = &posted {
             tracing::warn!(channel_id = channel_id.get(), %error, "clear notice not posted");
         }
         Ok(ChannelClearOutcome {
-            cleared: !refused,
+            cleared,
             refused,
             reason,
             provider: provider.as_str().to_string(),

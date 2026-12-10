@@ -46,6 +46,18 @@ pub(in crate::services::discord) struct ClearReport {
 }
 
 impl ClearReport {
+    pub(in crate::services::discord) fn confirmed(&self) -> bool {
+        self.failed.is_empty()
+            && self.discarded.is_some()
+            && !self.transition_busy
+            && !self.stop_unconfirmed
+            && !self.end_unconfirmed
+            && !matches!(
+                self.execution,
+                Some(ExecutionCleanup::Held(_) | ExecutionCleanup::Pending(_))
+            )
+    }
+
     /// One line naming every cause, or none when the clear left nothing behind.
     pub(in crate::services::discord) fn warning(&self) -> Option<String> {
         let kept = self

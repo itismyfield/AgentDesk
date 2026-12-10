@@ -8391,7 +8391,7 @@
   },
   {
     "category": "queue",
-    "description": "Clear (reset) a channel's AI session the way the `!clear` text command and `/clear` do, through the same function: discards waiting inputs, stops a running turn, forgets the provider session so the next turn starts a new one, records the reset audit (command `POST /api/channels/{id}/clear`, with the request reason), and posts the same cleared notice in the channel. Like `!clear`, a running turn is stopped and cleared rather than refused; cleanup it could not confirm is returned in `reason` as the notice's warning line. `refused` is true (HTTP 409) only when the clear itself failed, with the failure in `reason`. Without `provider` the channel's configured provider binding picks the runtime.",
+    "description": "Clear (reset) a channel's AI session the way the `!clear` text command and `/clear` do, through the same function: discards waiting inputs, stops a running turn, forgets the provider session so the next turn starts a new one, records the reset audit (command `POST /api/channels/{id}/clear`, with the request reason), and posts the same cleared notice in the channel. Like `!clear`, a running turn is stopped and cleared rather than refused; `cleared` is true (HTTP 200) only when every cleanup step was confirmed, the same judgement that marks the reset audit `cleared`; otherwise `cleared` is false (HTTP 500) and `reason` carries the notice's warning line, for example a provider session selector that could not be forgotten. `refused` is true (HTTP 409) only when the clear itself failed, with the failure in `reason`. An explicit `provider` picks the runtime; without it the channel's configured provider binding does.",
     "example": {
       "request": {
         "body": {
@@ -8422,7 +8422,7 @@
         "type": "string"
       },
       "provider": {
-        "description": "Provider runtime to clear when the channel has no provider binding",
+        "description": "Provider runtime to clear; takes precedence over the channel's provider binding, which is used when this is omitted",
         "location": "body",
         "required": false,
         "type": "string"
