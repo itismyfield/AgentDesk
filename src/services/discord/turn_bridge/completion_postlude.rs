@@ -77,7 +77,7 @@ pub(super) async fn run_completion_postlude(
     let bridge_output_owner = state.bridge_output_owner;
     let terminal_delivery_committed = state.terminal_delivery_committed;
     let terminal_session_reset_required = state.terminal_session_reset_required;
-    let mut transcript_events = state.transcript_events;
+    let transcript_events = state.transcript_events;
     let accumulated_input_tokens = state.accumulated_input_tokens;
     let accumulated_cache_create_tokens = state.accumulated_cache_create_tokens;
     let accumulated_cache_read_tokens = state.accumulated_cache_read_tokens;

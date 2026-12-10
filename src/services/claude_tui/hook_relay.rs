@@ -866,54 +866,6 @@ mod tests {
     #[cfg(unix)]
     const NON_WAIT_RELAY_TEST_STDOUT_PATH_ENV: &str = "AGENTDESK_HOOK_RELAY_TEST_STDOUT_PATH";
 
-    fn http_request_body_bounds(request: &[u8]) -> Option<(usize, usize)> {
-        let header_end = request
-            .windows(4)
-            .position(|window| window == b"\r\n\r\n")?;
-        let headers = std::str::from_utf8(&request[..header_end]).ok()?;
-        let content_length = headers.lines().find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse::<usize>().ok())
-                .flatten()
-        })?;
-        Some((header_end + 4, content_length))
-    }
-
-    fn spawn_hook_receiver(
-        response: Value,
-    ) -> (String, mpsc::Receiver<Vec<u8>>, std::thread::JoinHandle<()>) {
-        let listener =
-            std::net::TcpListener::bind("127.0.0.1:0").expect("bind hook relay receiver");
-        let endpoint = format!(
-            "http://{}",
-            listener.local_addr().expect("hook receiver address")
-        );
-        let (request_tx, request_rx) = mpsc::sync_channel(1);
-        let receiver = std::thread::spawn(move || {
-            let (mut socket, request) = relay_probe_tests::accept_relay_request(
-                &listener,
-                LIVENESS,
-                "hook relay request ended before its body",
-            );
-            request_tx
-                .send(request)
-                .expect("publish captured hook relay request");
-
-            let body = response.to_string();
-            let wire_response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            socket
-                .write_all(wire_response.as_bytes())
-                .expect("write hook receiver response");
-            socket.flush().expect("flush hook receiver response");
-        });
-        (endpoint, request_rx, receiver)
-    }
-
     #[cfg(unix)]
     fn spawn_hanging_hook_receiver() -> (
         String,
