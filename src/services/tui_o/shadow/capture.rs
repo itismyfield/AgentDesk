@@ -617,7 +617,7 @@ mod tests {
         );
     }
 
-    /// #8471: an observer that completed a large row across polls keeps only a small tail buffer,
+    /// An observer that completed a large row across polls keeps only a small tail buffer,
     /// and the next poll still returns that tail's exact bytes and offsets.
     #[test]
     fn observation_releases_large_completed_line_buffer() {
@@ -640,7 +640,7 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!((records[0].start, records[0].end), (0, big as u64 + 1));
         assert_eq!(records[0].line.len(), big);
-        let retained = capture.partial_capacity();
+        let retained = capture.partial.capacity();
         assert!(
             retained <= 64 * 1024,
             "retained partial capacity {retained}"

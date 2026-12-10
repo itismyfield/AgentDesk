@@ -18,7 +18,7 @@ pub struct ObservationCapture {
     snapshot_len: u64,
     captured_through: u64,
     cursor: u64,
-    partial: Vec<u8>,
+    pub(super) partial: Vec<u8>,
     guard: Vec<u8>,
     aligning: bool,
     forward_bytes: u64,
@@ -58,10 +58,6 @@ impl ObservationCapture {
     }
     pub fn read_through(&self) -> u64 {
         self.cursor
-    }
-    #[cfg(test)]
-    pub(crate) fn partial_capacity(&self) -> usize {
-        self.partial.capacity()
     }
     pub fn forward_bytes(&self) -> u64 {
         self.forward_bytes
@@ -184,7 +180,7 @@ impl ObservationCapture {
             (consumed, search) = (end, end);
         }
         self.partial.drain(..consumed);
-        // #8471: a completed large row must not pin its peak capacity across later polls.
+        // A completed large row must not pin its peak capacity across later polls.
         if consumed > 0 && self.partial.capacity() > RETAINED_PARTIAL_BYTES {
             self.partial
                 .shrink_to(RETAINED_PARTIAL_BYTES.max(self.partial.len()));
