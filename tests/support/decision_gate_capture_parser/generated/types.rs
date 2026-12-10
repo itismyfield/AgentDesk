@@ -77,7 +77,6 @@ pub enum DecisionValue {
 #[derive(Debug, Clone, Copy)]
 pub enum Feature {
     Api,
-    IssueDuplicate,
     HostAssignment,
     RoutinePrecheck,
 }
