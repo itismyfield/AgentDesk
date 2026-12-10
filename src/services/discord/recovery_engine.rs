@@ -59,7 +59,7 @@ mod terminal_watcher;
 // helper cluster (handoff message, ready-for-input probes, worktree info /
 // spawn-cwd derivation) into a leaf module.
 #[path = "recovery_engine/analytics_transcript.rs"]
-mod analytics_transcript;
+pub(in crate::services::discord) mod analytics_transcript;
 #[cfg(unix)]
 #[path = "recovery_engine/producer_resume.rs"]
 pub mod producer_resume;
