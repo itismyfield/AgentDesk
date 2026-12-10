@@ -2473,9 +2473,9 @@ if [ -z "${AGENTDESK_DEPLOY_ALL_NODES:-}" ] && [ "$DEPLOY_PEER_INVOCATION" != 1 
 fi
 
 if [ "$DEPLOY_PEER_INVOCATION" = 1 ]; then
-    AGENTDESK_RESTART_REPORT_ORIGIN=
+    export AGENTDESK_RESTART_REPORT_ORIGIN=
 else
-    AGENTDESK_RESTART_REPORT_ORIGIN="${AGENTDESK_RESTART_REPORT_ORIGIN-$(_restart_report_origin "$ADK_REL")}"
+    export AGENTDESK_RESTART_REPORT_ORIGIN="${AGENTDESK_RESTART_REPORT_ORIGIN-$(_restart_report_origin "$ADK_REL")}"
 fi
 
 if _self_hosted_release_session; then
