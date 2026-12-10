@@ -24,8 +24,8 @@ use super::outbound::restart_report_types::{
     RestartAttempt, RestartCompletionReport, RestartReportContext,
 };
 use super::{
-    QueueExitVisibleCard, SharedData, placeholder_cleanup,
-    placeholder_controller, placeholder_live_events,
+    QueueExitVisibleCard, SharedData, placeholder_cleanup, placeholder_controller,
+    placeholder_live_events,
 };
 
 type CatchUpRetrySweep = for<'a> fn(
@@ -398,7 +398,6 @@ pub struct DispatchRoutingState {
     /// Cleared when the turn completes.
     pub role_overrides: dashmap::DashMap<ChannelId, ChannelId>,
 }
-
 
 pub fn fast_mode_reset_pending_key(
     channel_id: serenity::ChannelId,

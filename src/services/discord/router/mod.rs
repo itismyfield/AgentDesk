@@ -23,6 +23,8 @@ pub(in crate::services::discord) use intake_dispatch::IntakeAdmission;
 pub(in crate::services::discord) use intake_dispatch::TRANSIENT_HELD;
 #[cfg(test)]
 pub(in crate::services::discord) use intake_dispatch::abort_transient_watch_for_test;
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) use intake_dispatch::boot_probe;
 pub(crate) use intake_dispatch::replay_admission::deferred_execution;
 #[cfg(unix)]
 pub(in crate::services::discord) use intake_dispatch::writer_boot_held;

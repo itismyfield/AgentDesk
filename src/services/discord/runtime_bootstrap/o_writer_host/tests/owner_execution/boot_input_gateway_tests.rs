@@ -967,7 +967,7 @@ async fn foreign_o_input_recovers_once_after_handback_pg() {
 
                 let expected = f.request();
                 let effects = f.effects.clone();
-                let _effect = herdr_consent::override_boot_effect_for_tests(move |request| {
+                let _effect = boot_probe::override_boot_effect_for_tests(move |request| {
                     assert_eq!(request.user_msg_id, expected.user_msg_id);
                     assert_eq!(request.user_text, expected.user_text);
                     effects.fetch_add(1, Ordering::SeqCst);

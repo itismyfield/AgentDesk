@@ -98,8 +98,6 @@ pub(crate) use adk_runtime::credential;
 // wired from selected API/maintenance paths.
 use adk_runtime::db;
 use adk_runtime::domain;
-#[cfg(unix)]
-use adk_runtime::intake_consent_authority;
 // Policy-engine loader/runtime helpers cover hot-reload and test-only entry
 // points outside the default server launch path.
 use adk_engine::engine;

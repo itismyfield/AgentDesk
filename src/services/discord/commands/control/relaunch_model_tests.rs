@@ -60,7 +60,6 @@ impl Fixture {
         restore(models, &boot(&stored));
         *self.shared.settings.write().await = stored;
     }
-
 }
 
 // A new save gives every TUI sharing the setting its retry again, though the saved value is the one

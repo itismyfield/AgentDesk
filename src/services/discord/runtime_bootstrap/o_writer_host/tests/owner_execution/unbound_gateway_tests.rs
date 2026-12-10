@@ -127,7 +127,7 @@ async fn unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once
             }).await.expect("the rebound writer becomes ready before catch-up");
             let expected = f.request();
             let effects = f.effects.clone();
-            let _effect = herdr_consent::override_boot_effect_for_tests(move |request| {
+            let _effect = boot_probe::override_boot_effect_for_tests(move |request| {
                 assert_eq!(request.user_msg_id, expected.user_msg_id);
                 assert_eq!(request.user_text, expected.user_text);
                 effects.fetch_add(1, Ordering::SeqCst);

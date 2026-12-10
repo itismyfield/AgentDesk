@@ -162,11 +162,7 @@ enum Answer {
 }
 
 /// The first answer of `session` written past `offset`.
-fn first_answer(
-    transcript: &Path,
-    offset: u64,
-    session: &str,
-) -> Option<Answer> {
+fn first_answer(transcript: &Path, offset: u64, session: &str) -> Option<Answer> {
     use std::io::{Read, Seek};
     let mut file = std::fs::File::open(transcript).ok()?;
     file.seek(std::io::SeekFrom::Start(offset)).ok()?;
@@ -274,8 +270,7 @@ where
             return notice;
         }
         let transcript = check.transcript.as_deref();
-        let answer =
-            transcript.and_then(|path| first_answer(path, check.offset, &confirm.session));
+        let answer = transcript.and_then(|path| first_answer(path, check.offset, &confirm.session));
         if answer.is_some() || Instant::now() >= deadline {
             break answer;
         }

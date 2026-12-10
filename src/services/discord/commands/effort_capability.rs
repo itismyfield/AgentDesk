@@ -104,12 +104,10 @@ pub(in crate::services::discord) fn for_model(
                 "",
             );
             match home {
-                Ok(home) => codex(
-                    codex_efforts::codex_supported_efforts(
-                        model,
-                        home.as_deref(),
-                    ),
-                ),
+                Ok(home) => codex(codex_efforts::codex_supported_efforts(
+                    model,
+                    home.as_deref(),
+                )),
                 Err(_) => codex(Err(
                     "Codex 실행 계정을 확정하지 못해 effort 지원을 확인하지 못했습니다.".into(),
                 )),

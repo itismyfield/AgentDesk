@@ -2,8 +2,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-const LEVELS: [&str; 6] =
-    ["low", "medium", "high", "xhigh", "max", "ultra"];
+const LEVELS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
 const MAX_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Deserialize)]

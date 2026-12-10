@@ -54,7 +54,7 @@ async fn writer_boot_restores_absorbed_sources_reply_and_prepared_upload_bytes_p
                 http: &f.discord.http, cache: None, ctx_for_chained_dispatch: None,
                 shared: &f.shared, token: "test-token",
             };
-            herdr_consent::dispatch_boot_payload_for_tests(&deps, request, uploads.clone(), move || {
+            boot_probe::dispatch_boot_payload_for_tests(&deps, request, uploads.clone(), move || {
                 checkpoint.fetch_add(1, Ordering::SeqCst);
             }).await.unwrap();
             let saved = stored_payload(f);
@@ -94,7 +94,7 @@ async fn writer_boot_restores_absorbed_sources_reply_and_prepared_upload_bytes_p
                 .as_bundle().entries[0].bytes, bundle_bytes);
             let (effects, checkpoints) = (f.effects.clone(), f.checkpoints.clone());
             let expected_uploads = uploads.clone();
-            let effect_override = herdr_consent::override_boot_payload_for_tests(move |request, uploads| {
+            let effect_override = boot_probe::override_boot_payload_for_tests(move |request, uploads| {
                 assert_eq!(request.user_text.as_bytes(), original_request.user_text.as_bytes());
                 assert_eq!(request.reply_context, original_request.reply_context);
                 assert!(request.has_reply_boundary);
