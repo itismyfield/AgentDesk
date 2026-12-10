@@ -243,7 +243,11 @@ where
             actor.refilter_after_open();
         }
         if !actor.writer.has_local_retry() {
-            actor.deliver_owed(&progress).await;
+            actor.deliver_owed(&progress, drain.is_some()).await;
+        } else if drain.is_some() {
+            for piece in actor.owed.iter().filter_map(writer::diagnostics::piece) {
+                writer::diagnostics::drain_piece(piece, "local_retry", None);
+            }
         }
         // A restart-cut episode's one notice goes after this poll's owed pieces.
         let notice_ready =

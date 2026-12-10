@@ -22,6 +22,90 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 #[tokio::test(start_paused = true)]
+async fn waiting_alarm_logs_replayed_piece_and_first_drain_refusal() {
+    let prefix = row("before-observation", "before the switch");
+    let (harness, path, source) = switched_over_on(8862001, &prefix);
+    let _mode = crate::services::tui_o::turn_mode::TestConfirmation::new(harness.channel_id);
+    harness.gate.acquired();
+    harness.lease.busy.store(true, Ordering::SeqCst);
+    let bindings = Arc::new(FakeBindings::new());
+    let mut binding = bound(
+        1,
+        None,
+        BindingTarget::Source(source.clone()),
+        BindingCause::Startup,
+        None,
+    );
+    binding.channel_id = harness.channel_id;
+    bindings.commit(binding);
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    let held = row("held-observation", "body held by the lease");
+    append(&path, &held);
+    polls(3).await;
+    halt(stop, task).await;
+
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    let _subscriber = tracing::subscriber::set_default(subscriber);
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+    polls(2).await;
+    tokio::time::advance(std::time::Duration::from_secs(301)).await;
+    polls(2).await;
+    halt(stop, task).await;
+
+    let log = std::fs::read_to_string(log.path()).unwrap();
+    let hash = hex::encode(Sha256::digest(b"held-observation:0"));
+    let alarm = harness
+        .alarms
+        .taken()
+        .into_iter()
+        .find_map(|alarm| match alarm {
+            WriterAlarm::WaitingTooLong {
+                incident,
+                ready: 1,
+                prepared: None,
+            } => Some(incident),
+            _ => None,
+        })
+        .expect("the held replay exceeds the ready wait");
+    let drain = log
+        .lines()
+        .find(|line| line.contains("first_drain_branch=\"delivery_lease\""))
+        .expect("first drain names the lease refusal");
+    let waiting = log
+        .lines()
+        .find(|line| line.contains("waiting_too_long ready piece"))
+        .expect("waiting alarm has a piece diagnostic");
+    for line in [drain, waiting] {
+        assert!(line.contains(&hash), "{line}");
+        assert!(line.contains("unit_kind=Body"), "{line}");
+        assert!(line.contains("piece_index=0"), "{line}");
+        assert!(
+            line.contains(&format!("source_session=\"{}\"", source.session_id)),
+            "{line}"
+        );
+        assert!(
+            line.contains(&format!("record_start={}", prefix.len())),
+            "{line}"
+        );
+        assert!(
+            line.contains(&format!("record_end={}", prefix.len() + held.len())),
+            "{line}"
+        );
+        assert!(!line.contains("held-observation:0"), "{line}");
+    }
+    assert!(
+        drain.contains("first_drain_step=Some(LeaseBusy)"),
+        "{drain}"
+    );
+    assert!(waiting.contains(&alarm), "{waiting}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_actor_posts_each_unit_after_the_switch_once_even_across_a_restart() {
     let (harness, path, _) = switched_over(&row("m0", "before the switch"));
     harness.gate.acquired();

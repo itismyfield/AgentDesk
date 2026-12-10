@@ -83,9 +83,10 @@ where
     for _ in 0..6 {
         actor.read_sources();
         actor
-            .deliver_owed(&crate::services::tui_o::writer::progress::Publisher::new(
-                actor.writer.channel(),
-            ))
+            .deliver_owed(
+                &crate::services::tui_o::writer::progress::Publisher::new(actor.writer.channel()),
+                false,
+            )
             .await;
         actor.collect_settled();
         tokio::task::yield_now().await;
@@ -222,9 +223,10 @@ where
     for _ in 0..6 {
         actor.read_sources();
         actor
-            .deliver_owed(&crate::services::tui_o::writer::progress::Publisher::new(
-                actor.writer.channel(),
-            ))
+            .deliver_owed(
+                &crate::services::tui_o::writer::progress::Publisher::new(actor.writer.channel()),
+                false,
+            )
             .await;
         actor.collect_settled();
         actor.observe_waiting(true);
@@ -291,9 +293,10 @@ where
         .unwrap();
     // Restore replays sealed records; the real writer removes those already Posted from owed.
     actor
-        .deliver_owed(&crate::services::tui_o::writer::progress::Publisher::new(
-            actor.writer.channel(),
-        ))
+        .deliver_owed(
+            &crate::services::tui_o::writer::progress::Publisher::new(actor.writer.channel()),
+            false,
+        )
         .await;
     assert!(
         actor.owed.is_empty(),

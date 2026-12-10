@@ -113,7 +113,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 // Re-post owns an admitted piece's sends; its original is never sent again.
                 OriginalGate::Admitted => return Step::Done,
                 // Unknown admission holds the piece and retries it on a later poll.
-                OriginalGate::Unknown => return Step::LeaseBusy,
+                OriginalGate::Unknown => {
+                    return super::super::diagnostics::before_prepare(
+                        &piece,
+                        "original_repost_route",
+                        Step::LeaseBusy,
+                    );
+                }
             }
         }
         let local_retry =

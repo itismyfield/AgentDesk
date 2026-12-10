@@ -118,7 +118,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 
     pub async fn deliver_owed_for_test(&mut self, progress: &super::super::progress::Publisher) {
-        self.deliver_owed(progress).await;
+        self.deliver_owed(progress, false).await;
     }
 
     pub fn progress_for_test(&mut self) -> super::super::progress::ChannelProgress {

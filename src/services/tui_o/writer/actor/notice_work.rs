@@ -596,8 +596,30 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 let (work, logs) = c.get();
                 c.set((work, logs + 1));
             });
-            let channel = self.writer.store().init().channel;
-            tracing::info!(channel, record = ?id, reason, "[tui_o] input notice remains pending");
+            let channel = self.writer.channel();
+            let key = self
+                .writer
+                .store()
+                .ledger()
+                .input_notices()
+                .evidence
+                .get(&id)
+                .and_then(|evidence| evidence.unit_key.as_ref());
+            let key_hash = key.map(crate::services::tui_o::writer::diagnostics::key_hash);
+            tracing::info!(
+                channel,
+                obs = "writer_wait",
+                record = ?id,
+                unit_kind = ?UnitKind::InputNotice,
+                native_key_sha256 = key_hash.as_deref(),
+                piece_index = 0,
+                source_session = %id.0.session_id,
+                record_start = id.1,
+                record_end = id.2,
+                reason,
+                ownership_pending,
+                "[tui_o] input notice remains pending"
+            );
         }
     }
 

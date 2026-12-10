@@ -123,7 +123,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             return Ok(None);
         };
         let (binding, marks, inputs) = match anchors.resolve(coord) {
-            Reply::Wait => return Err(Step::LeaseBusy),
+            Reply::Wait => {
+                return Err(super::super::diagnostics::before_prepare(
+                    piece,
+                    "reply_anchor_wait",
+                    Step::LeaseBusy,
+                ));
+            }
             Reply::Unbound => return Ok(None),
             Reply::To {
                 binding,
@@ -139,7 +145,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             } => {
                 if let Err(error) = self.store.record_anchor(&binding) {
                     tracing::warn!(channel = self.channel, %error, "[tui_o] reply anchor held");
-                    return Err(Step::LeaseBusy);
+                    return Err(super::super::diagnostics::before_prepare(
+                        piece,
+                        "reply_anchor_write",
+                        Step::LeaseBusy,
+                    ));
                 }
                 anchors.pinned([binding.clone()]);
                 (binding, marks, inputs)
