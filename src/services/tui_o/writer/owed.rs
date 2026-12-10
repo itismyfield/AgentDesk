@@ -19,6 +19,16 @@ use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
 
 type Coordinate = (SourceId, Range<u64>);
 
+/// Capacity an emptied work queue keeps for reuse; a larger restart backlog is given back.
+const KEEP_WORK_CAPACITY: usize = 64;
+
+/// Drops the allocation of a drained queue that grew past the reusable size.
+fn release_drained(work: &mut Vec<OwedWork>) {
+    if work.is_empty() && work.capacity() > KEEP_WORK_CAPACITY {
+        *work = Vec::new();
+    }
+}
+
 pub(crate) struct OwedLog {
     #[cfg(test)]
     replay_metadata: Option<ReplayMetadata>,
@@ -79,6 +89,7 @@ impl Owe for OwedLog {
         }
         let summary =
             super::replay::filter(ledger, |keep| self.work.retain(|work| keep(&work.derived)));
+        release_drained(&mut self.work);
         self.replay_deferred = summary.deferred;
         summary
     }
@@ -360,6 +371,7 @@ pub(crate) async fn deliver_owed<P: DiscordPort, L: DeliveryLease, A: AlarmSink>
                     log.card_members.remove(key);
                 }
                 log.work.remove(at);
+                release_drained(&mut log.work);
                 delivered(writer, log);
                 budget.yield_if_due().await;
                 continue;
