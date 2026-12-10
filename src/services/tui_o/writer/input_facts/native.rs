@@ -407,7 +407,10 @@ mod projection {
                 return Ok(());
             }
             let value: Value = serde_json::from_slice(line).map_err(|e| e.to_string())?;
-            terminal::gate(&self.binding, &value)?;
+            // A child row advances the captured offset without opening or closing a root turn.
+            if !terminal::parent_row(&self.binding, &value)? {
+                return Ok(());
+            }
             let row = row_key(&value);
             let mut boundaries = Vec::new();
             let facts = classify(self.binding.provider, &value);

@@ -282,6 +282,17 @@ async fn executed_native_cleanup_retries_without_a_new_stamp() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::at(runtime.path().join("runtime/retry.json"), 83850033, true);
     supply_rows(&fixture, false, true);
+    {
+        use std::io::Write;
+        let source = fixture.ticket.source.as_ref().unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&source.transcript)
+            .unwrap();
+        let child = serde_json::json!({"type":"progress","isSidechain":true,
+            "sessionId":source.session_id,"agentId":"child","data":{"type":"agent_progress"}});
+        writeln!(file, "{child}").unwrap();
+    }
     let shared = b2b_shared(None);
     let (key, actor) = b2b_active(&fixture, &shared).await;
     b2b_row(&fixture);

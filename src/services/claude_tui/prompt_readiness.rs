@@ -172,7 +172,7 @@ fn is_claude_tui_horizontal_separator(line: &str) -> bool {
     line.chars().count() >= 8 && line.chars().all(|character| character == '─')
 }
 
-fn is_claude_tui_background_agent_footer(line: &str) -> bool {
+pub(super) fn is_claude_tui_background_agent_footer(line: &str) -> bool {
     let Some(count) = line.strip_prefix("✻ Waiting for ") else {
         return false;
     };

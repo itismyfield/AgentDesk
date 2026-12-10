@@ -9,6 +9,8 @@ const TURN_STATE_TAIL_BYTES: u64 = 64 * 1024;
 
 #[path = "tui_turn_state/claude_meta.rs"]
 mod claude_meta;
+pub use claude_meta::native_notification_turn_open;
+pub(crate) use claude_meta::recent_background_activity;
 pub(crate) use claude_meta::{
     CompactionStep, IdleCompaction, closed_compactions as claude_closed_compactions,
     completed_reply as claude_completed_reply, idle_metadata as claude_idle_metadata,
@@ -570,6 +572,9 @@ fn claude_user_envelope_is_interrupt_marker(json: &Value) -> bool {
 }
 
 fn claude_envelope_turn_state(json: &Value) -> Option<TuiTurnState> {
+    if claude_sidechain_record(json) {
+        return None;
+    }
     match json.get("type").and_then(Value::as_str)? {
         "result" => Some(TuiTurnState::Idle),
         "assistant" => Some(TuiTurnState::Streaming),
@@ -614,6 +619,10 @@ fn claude_envelope_turn_state(json: &Value) -> Option<TuiTurnState> {
         },
         _ => None,
     }
+}
+
+pub(crate) fn claude_sidechain_record(record: &Value) -> bool {
+    record["isSidechain"] == true
 }
 
 fn claude_partial_turn_state(line: &str) -> Option<TuiTurnState> {
