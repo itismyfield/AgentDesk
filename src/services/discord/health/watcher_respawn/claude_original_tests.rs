@@ -355,3 +355,67 @@ async fn a_respawn_admitted_first_holds_the_original_start_until_it_ends() {
         }
     }
 }
+
+/// #7651 D14: a due retry on a pinned native TUI episode never re-enters the legacy watcher
+/// rebind; the same provider's explicit legacy-wrapper episode still reaches it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn watchdog_does_not_rebind_native_tui() {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    for (offset, kind) in [
+        (0, RuntimeHandoffKind::ClaudeTui),
+        (1, RuntimeHandoffKind::LegacyTmuxWrapper),
+    ] {
+        let _absence = lock_watcher_absence_for_test().await;
+        let fx = Fixture::new(5_707_010 + offset).await;
+        let user_msg_id = 5_707_110 + offset;
+        let _token = fx.claim(user_msg_id).await;
+        let mut row = fx.row(user_msg_id);
+        row.runtime_kind = Some(kind);
+        discord::inflight::save_inflight_state_create_new(&row).unwrap();
+        let before = serde_json::to_value(
+            discord::inflight::load_inflight_state(&PROVIDER, fx.channel.get()).unwrap(),
+        )
+        .unwrap();
+        let observed =
+            discord::inflight::o_seed_observation::Guard::new(&PROVIDER, fx.channel.get());
+        let t0 = chrono::Utc::now().timestamp();
+        fx.arm_idle_absence(t0);
+        let tick = TickMailboxes::enumerate(&PROVIDER, vec![fx.shared.clone()]).await;
+        let attempted = retry_pending_watcher_respawns(&fx.registry, &PROVIDER, &tick, t0).await;
+        let rebinds = observed.snapshot().event_count("legacy_rebind_enter");
+        if kind == RuntimeHandoffKind::LegacyTmuxWrapper {
+            assert_eq!(
+                rebinds, 1,
+                "the legacy-wrapper control keeps the respawn entry"
+            );
+            assert_eq!(attempted, 1);
+            continue;
+        }
+        assert_eq!(
+            rebinds, 0,
+            "a native TUI episode must not re-enter the legacy rebind"
+        );
+        assert_eq!(attempted, 0);
+        assert_eq!(
+            fx.failed_attempts(),
+            None,
+            "the episode's legacy retry is retired"
+        );
+        let after = discord::inflight::load_inflight_state(&PROVIDER, fx.channel.get()).unwrap();
+        assert_eq!(
+            serde_json::to_value(after).unwrap(),
+            before,
+            "the row is untouched"
+        );
+        let mailbox = discord::mailbox_snapshot(&fx.shared, fx.channel).await;
+        assert_eq!(
+            mailbox.active_user_message_id,
+            Some(MessageId::new(user_msg_id)),
+            "input authority stays with the live turn"
+        );
+        // Later ticks still never route the episode back to the legacy watcher.
+        fx.sweep(t0 + 3_600).await;
+        assert_eq!(observed.snapshot().event_count("legacy_rebind_enter"), 0);
+        assert_eq!(fx.failed_attempts(), None);
+    }
+}
