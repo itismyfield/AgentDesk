@@ -1,3 +1,4 @@
+use super::authority::{VisibleMutationAuthority, fence_tool_visible_mutation};
 use super::*;
 
 fn bridge_state(channel_id: u64) -> InflightTurnState {
