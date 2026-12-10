@@ -10,6 +10,7 @@ pub mod carried;
 mod channel_views;
 mod collision;
 pub(super) mod keyless;
+mod lock_observation;
 mod migration;
 pub mod native;
 #[cfg(unix)]
@@ -226,6 +227,7 @@ pub struct Registry {
     cached: Arc<Mutex<read_stamp::Cache>>,
     /// (old, candidate) of a publication whose durability is unconfirmed.
     pending: Arc<Mutex<PendingPublication>>,
+    locks: Arc<lock_observation::Locks>,
     encode_fault: Arc<std::sync::atomic::AtomicBool>,
     /// The file stamp whose directory entry this process last confirmed durable.
     #[cfg(unix)]
@@ -238,6 +240,7 @@ pub struct Registry {
 impl Registry {
     pub fn at(path: PathBuf) -> Self {
         Self {
+            locks: Arc::new(lock_observation::Locks::new(&path)),
             path,
             cached: Arc::default(),
             pending: Arc::new(Mutex::new(None)),
@@ -272,12 +275,14 @@ impl Registry {
         );
         registry
     }
+    #[track_caller]
     fn transaction<T>(
         &self,
         apply: impl FnOnce(&mut Snapshot) -> Result<T, String>,
     ) -> Result<T, String> {
         self.transaction_checked(|_| Ok(()), apply)
     }
+    #[track_caller]
     fn transaction_checked<T>(
         &self,
         check: impl FnOnce(&Snapshot) -> Result<(), String>,
@@ -290,6 +295,7 @@ impl Registry {
     }
     /// One transaction under the `cached` mutex and the `.lock` flock. A `keyless` writer gets a V1
     /// file as [`Ledger::V1`] instead of migrating, and V1's success without a directory fsync.
+    #[track_caller]
     fn locked<T>(
         &self,
         keyless: bool,
@@ -299,7 +305,10 @@ impl Registry {
         use crate::services::discord::runtime_store::{
             AtomicWriteContext, durable_publish::FlushStatus, durable_publish::*,
         };
-        let mut cached = self.cached.lock().unwrap_or_else(|e| e.into_inner());
+        let mut observation = self.locks.observe(None);
+        let mut cached = observation
+            .cache
+            .hold(self.cached.lock().unwrap_or_else(|e| e.into_inner()));
         std::fs::create_dir_all(self.path.parent().ok_or("history parent missing")?)
             .map_err(|e| e.to_string())?;
         let lock = std::fs::OpenOptions::new()
@@ -310,8 +319,11 @@ impl Registry {
             .open(self.path.with_extension("lock"))
             .map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
+        let _lock = observation.history.hold(lock);
         let context = || AtomicWriteContext::new("injected_frames_v2");
-        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = observation
+            .publication
+            .hold(self.pending.lock().unwrap_or_else(|e| e.into_inner()));
         let present =
             self.refresh_transaction_cache(&mut cached, &mut pending, CANDIDATE_UNCONFIRMED)?;
         if keyless && present && cached.legacy() {
@@ -576,15 +588,20 @@ impl Registry {
             Ok(())
         })
     }
+    #[track_caller]
     fn inspect<T>(&self, apply: impl FnOnce(&Snapshot) -> Result<T, String>) -> Result<T, String> {
         self.inspect_cache(|cache| apply(cache.state().ok_or("history cache missing")?))
     }
     /// `apply` over the cache once it holds the file's current history, under the history lock.
+    #[track_caller]
     fn inspect_cache<T>(
         &self,
         apply: impl FnOnce(&mut read_stamp::Cache) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut cache = self.cached.lock().unwrap_or_else(|e| e.into_inner());
+        let mut observation = self.locks.observe(None);
+        let mut cache = observation
+            .cache
+            .hold(self.cached.lock().unwrap_or_else(|e| e.into_inner()));
         let lock = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -593,6 +610,7 @@ impl Registry {
             .open(self.path.with_extension("lock"))
             .map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
+        let _lock = observation.history.hold(lock);
         cache.refresh(&self.path, std::time::SystemTime::now(), read_stamp::fstat)?;
         apply(&mut cache)
     }

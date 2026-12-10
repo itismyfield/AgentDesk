@@ -1558,6 +1558,8 @@ input-single-path/ReservedIdEnqueueFixed.cfg	ReservedIdEnqueue	-	-
 input-single-path/ReservedIdEnqueueGuardOnly.cfg	ReservedIdEnqueue	NoLostReturn	EventuallyExecuted
 input-single-path/ReservedIdEnqueueLive.cfg	ReservedIdEnqueue	-	-
 input-single-path/ReservedIdEnqueueReleased.cfg	ReservedIdEnqueue	-	-
+input-single-path/RestoredQueuedCommandAfter.cfg	RestoredQueuedCommand	-	-
+input-single-path/RestoredQueuedCommandBefore.cfg	RestoredQueuedCommand	-	EndedInputSettles
 input-single-path/ThreadIngressT2aBoot.cfg	ThreadIngress	-	-
 input-single-path/ThreadIngressT2aCold.cfg	ThreadIngress	-	-
 input-single-path/ThreadIngressT2aLive.cfg	ThreadIngress	-	-

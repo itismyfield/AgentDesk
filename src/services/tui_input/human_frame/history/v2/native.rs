@@ -517,22 +517,26 @@ impl Registry {
     }
 
     #[cfg(unix)]
+    #[track_caller]
     pub fn native_classification_registrations(&self) -> Result<Vec<EvidenceRegistration>, String> {
         self.inspect_cache(|cache| cache.evidence(true, None))
     }
 
     #[cfg(unix)]
+    #[track_caller]
     pub fn native_classification_revision(&self) -> Result<u64, String> {
         self.inspect_cache(|cache| cache.revision())
     }
 
     /// The revision `native_classification_for_channel` reports for `channel`.
     #[cfg(unix)]
+    #[track_caller]
     pub fn native_classification_revision_for_channel(&self, channel: u64) -> Result<u64, String> {
         self.inspect_cache(|cache| cache.channel_revision(channel))
     }
 
     #[cfg(unix)]
+    #[track_caller]
     pub fn native_classification_for_channel(
         &self,
         channel: u64,
@@ -819,6 +823,7 @@ impl Registry {
         })
     }
 
+    #[track_caller]
     fn native_transaction<T>(
         &self,
         namespace: &str,
@@ -828,6 +833,7 @@ impl Registry {
         self.native_transaction_checked(namespace, key, |_| Ok(()), apply)
     }
 
+    #[track_caller]
     fn native_transaction_checked<T>(
         &self,
         namespace: &str,
