@@ -95,6 +95,7 @@ fn window(
         window
             .lines
             .retain(|_| rows.next().is_none_or(|(i, skip)| !skip && i >= scan.floor));
+        super::completion_scan::claude_classifier_stopped(&window)?;
         let settled =
             torn || scan.open || scan.floor > 0 || window.window_covers_file || decides(&window);
         (settled && window.lines.is_empty() == records.is_empty())
@@ -561,7 +562,7 @@ fn walk(
     classify: fn(&Value) -> Option<TuiTurnState>,
     classify_partial: fn(&str) -> Option<TuiTurnState>,
 ) -> TuiTurnState {
-    if super::completion_scan::claude_classifier_stopped(window) {
+    if super::completion_scan::claude_classifier_stopped(window) == Some(true) {
         return TuiTurnState::Idle;
     }
     observe_jsonl_window_turn_state(

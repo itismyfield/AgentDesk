@@ -138,7 +138,10 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
     use crate::services::provider::ProviderKind;
     use crate::services::tui_o::shadow::SourceBinding;
     use crate::services::tui_o::writer::input_facts::{InputFacts, TurnState};
-    use crate::services::tui_turn_state::jsonl_completion_scan_idle;
+    use crate::services::tui_turn_state::{
+        jsonl_completion_scan_idle, observe_claude_jsonl_running_turn_state,
+        observe_claude_jsonl_turn_state,
+    };
     use serde_json::json;
 
     const QUOTE: &str = "Your response above was stopped by a safety classifier";
@@ -146,11 +149,10 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
 
     let (harness, path, source) = switched_over(b"");
     harness.gate.acquired();
-    let (stop, task) = spawn(harness.writer());
     let mut facts = InputFacts::open(SourceBinding {
         channel_id: harness.channel_id,
         provider: ShadowProvider::Claude,
-        source,
+        source: source.clone(),
     })
     .unwrap();
     let (tx, _rx) = std::sync::mpsc::channel();
@@ -170,6 +172,41 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
         assert!(reader.process_for_test(&line, &tx));
     };
 
+    let old = [prompt("old"), refusal("old-stop", "old")];
+    for record in old {
+        append(&path, format!("{record}\n").as_bytes());
+    }
+    let mut capture = SourceCapture::open(source, 0).unwrap();
+    let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+        panic!("old spool capture failed");
+    };
+    harness
+        .channel()
+        .append_spool(&batch, &capture.prefix_hash())
+        .unwrap();
+    let spool = ledger_path(&harness).parent().unwrap().join("spool");
+    let segment = std::fs::read_dir(spool)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "seg"))
+        .unwrap();
+    let bytes = std::fs::read(&segment).unwrap();
+    let split = bytes.iter().position(|byte| *byte == b'\n').unwrap();
+    let mut header: serde_json::Value = serde_json::from_slice(&bytes[..split]).unwrap();
+    header["identity_version"] = 10.into();
+    std::fs::write(
+        segment,
+        [
+            serde_json::to_vec(&header).unwrap(),
+            bytes[split..].to_vec(),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    let (stop, task) = spawn(harness.writer());
+    polls(3).await;
+    assert!(harness.port.posts().is_empty());
+
     append(
         &path,
         format!("{}\n{{\"type\":\"result\"}}\n", prompt("earlier")).as_bytes(),
@@ -180,6 +217,15 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
         "content":[{"type":"tool_result", "tool_use_id":"tool-1", "content":QUOTE}]}}),
         &mut reader,
     );
+    for index in 0..8 {
+        replay(
+            &json!({"type":"user", "uuid":format!("tool-{index}"),
+            "message":{"role":"user", "content":[{
+                "type":"tool_result", "tool_use_id":"tool-1", "content":"x".repeat(12 * 1024)
+            }]}}),
+            &mut reader,
+        );
+    }
     replay(&refusal("foreign-stop", "earlier"), &mut reader);
     assert!(!jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
     let line = refusal("own-stop", "current").to_string();
@@ -213,6 +259,14 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
         ),
     );
     assert!(jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
+    assert_eq!(
+        observe_claude_jsonl_turn_state(&path),
+        crate::services::tui_turn_state::TuiTurnState::Idle
+    );
+    assert_eq!(
+        observe_claude_jsonl_running_turn_state(&path),
+        crate::services::tui_turn_state::TuiTurnState::Idle
+    );
     halt(stop, task).await;
 
     let (stop, task) = spawn(harness.writer());

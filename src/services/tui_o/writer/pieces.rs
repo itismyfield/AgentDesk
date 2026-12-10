@@ -395,6 +395,9 @@ impl UnitDeriver {
             return Vec::new();
         }
         self.classifier_prompts.remove(source);
+        if version < crate::services::tui_o::shadow::SAFETY_CLASSIFIER_VERSION {
+            return Vec::new();
+        }
         if let (Some(summary), Some(source)) = (&mut self.summary, source) {
             summary.physical_end(&source.path);
         }

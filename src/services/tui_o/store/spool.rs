@@ -26,7 +26,7 @@ pub const SEGMENT_MAX_BYTES: u64 = 64 << 20;
 /// Per-channel spool ceiling; reaching it pauses the source instead of dropping records.
 pub const SPOOL_CAP_BYTES: u64 = 1 << 30;
 /// Replay keeps each segment's body-selection version; new appends roll forward to current rules.
-pub const READABLE_IDENTITY_VERSIONS: [u32; 9] = [2, 3, 4, 5, 6, 7, 8, 9, 10];
+pub const READABLE_IDENTITY_VERSIONS: [u32; 10] = [2, 3, 4, 5, 6, 7, 8, 9, 10, IDENTITY_VERSION];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cursor {

@@ -52,7 +52,7 @@ fn scan_strict_terminator_idle_with_strictness(
         StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => return true,
         StrictTerminatorScan::Busy => return false,
         // Inconclusive over the whole file stays Busy; otherwise widen once (#3030).
-        StrictTerminatorScan::Inconclusive => {
+        StrictTerminatorScan::Inconclusive | StrictTerminatorScan::ClassifierNeedsPrompt => {
             if window.window_covers_file {
                 return false;
             }
@@ -65,7 +65,9 @@ fn scan_strict_terminator_idle_with_strictness(
     match scan_strict_terminator(provider, &wide.lines, strictness, herdr_abort) {
         StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => true,
         // Still no terminator at the 1MB ceiling: stay Busy, not idle-by-default.
-        StrictTerminatorScan::Busy | StrictTerminatorScan::Inconclusive => false,
+        StrictTerminatorScan::Busy
+        | StrictTerminatorScan::Inconclusive
+        | StrictTerminatorScan::ClassifierNeedsPrompt => false,
     }
 }
 
@@ -83,6 +85,7 @@ enum StrictTerminatorScan {
     /// A definitive terminator proves the turn is over → Ready.
     Idle,
     ClassifierStopped,
+    ClassifierNeedsPrompt,
     /// A definitive in-flight signal proves the turn is not over → Busy.
     Busy,
     /// Only housekeeping/unknown envelopes; caller decides whether to widen or stay Busy.
@@ -129,10 +132,12 @@ fn scan_strict_terminator(
         {
             return StrictTerminatorScan::Idle;
         }
-        if *provider == ProviderKind::Claude
-            && claude_classifier_ends_turn(&json, &lines[..lines.len() - rev_index - 1])
-        {
-            return StrictTerminatorScan::ClassifierStopped;
+        if *provider == ProviderKind::Claude {
+            match claude_classifier_ends_turn(&json, &lines[..lines.len() - rev_index - 1]) {
+                Some(true) => return StrictTerminatorScan::ClassifierStopped,
+                None => return StrictTerminatorScan::ClassifierNeedsPrompt,
+                Some(false) => {}
+            }
         }
         let classified = provider_envelope_turn_state(provider, &json);
         match classified {
@@ -157,13 +162,17 @@ fn scan_strict_terminator(
     StrictTerminatorScan::Inconclusive
 }
 
-pub(super) fn claude_classifier_stopped(window: &JsonlTailWindow) -> bool {
-    scan_strict_terminator(
+pub(super) fn claude_classifier_stopped(window: &JsonlTailWindow) -> Option<bool> {
+    match scan_strict_terminator(
         &ProviderKind::Claude,
         &window.lines,
         TerminatorStrictness::DrainReadiness,
         false,
-    ) == StrictTerminatorScan::ClassifierStopped
+    ) {
+        StrictTerminatorScan::ClassifierStopped => Some(true),
+        StrictTerminatorScan::ClassifierNeedsPrompt if !window.window_covers_file => None,
+        _ => Some(false),
+    }
 }
 
 impl TuiTurnState {
@@ -209,27 +218,29 @@ impl TuiTurnState {
     }
 }
 
-fn claude_classifier_ends_turn(row: &Value, earlier: &[String]) -> bool {
+fn claude_classifier_ends_turn(row: &Value, earlier: &[String]) -> Option<bool> {
     let Some(target) = TuiTurnState::claude_classifier_target(row, None) else {
-        return false;
+        return Some(false);
     };
     for line in earlier.iter().rev().filter(|line| !line.trim().is_empty()) {
         let Ok(prior) = serde_json::from_str::<Value>(line) else {
-            return false;
+            return Some(false);
         };
         if claude_sidechain_record(&prior) {
             continue;
         }
         if envelope_is_turn_end_terminator(&ProviderKind::Claude, &prior) {
-            return false;
+            return Some(false);
         }
         if let Some(prompt) = TuiTurnState::claude_prompt_id(&prior) {
-            return prompt == target
-                && TuiTurnState::claude_classifier_target(row, prior["sessionId"].as_str())
-                    .is_some();
+            return Some(
+                prompt == target
+                    && TuiTurnState::claude_classifier_target(row, prior["sessionId"].as_str())
+                        .is_some(),
+            );
         }
     }
-    false
+    None
 }
 
 /// Under settlement and a caller's Herdr policy, a Codex `turn_aborted` ends the latest
