@@ -2403,7 +2403,7 @@
   },
   {
     "category": "agents",
-    "curl_example": "curl -X POST http://localhost:8787/api/agents/family-counsel/turn/start -H 'Content-Type: application/json' -d '{\"prompt\":\"hello\",\"source\":\"system\",\"dm_user_id\":\"example-id-18d-15\"}'",
+    "curl_example": "curl -X POST http://localhost:8787/api/agents/family-counsel/turn/start -H 'Content-Type: application/json' -d '{\"prompt\":\"hello\",\"source\":\"system\"}'",
     "description": "Start a headless agent turn from the agent primary mailbox/session. Returns 409 conflict when another turn is already active for that agent mailbox, when a turn that never claimed the mailbox (TUI-direct, adopted or monitor) still holds the channel (reason=external_turn_active), when a confirmed turn-mode channel's transcript shows a direct turn running (reason=external_turn_active) or reads as neither idle nor busy (reason=turn_activity_unknown), or when another turn's durable inflight row holds the channel by the time this turn would create its own. A 409 never starts the turn; use turn/deliver to queue the input instead.",
     "error_example": {
       "request": {
@@ -2448,12 +2448,6 @@
     "params": {
       "channel_id": {
         "description": "Optional channel override; must be one of the agent's bound channels (403 otherwise)",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "dm_user_id": {
-        "description": "Optional Discord user id. When set, the turn is bound to that user's DM channel with the agent's primary bot. Cannot be combined with provider or channel_id.",
         "location": "body",
         "required": false,
         "type": "string"

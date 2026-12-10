@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path as FsPath;
 
-use super::AppState;
+use super::{AppState, agents_turn_target::start_metadata};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::server::dto::agents::{
     AgentDispatchedSessionsResponse, AgentSkillsResponse, AgentTimelineResponse,
@@ -63,10 +63,7 @@ pub struct StartAgentTurnBody {
     /// Takes precedence over `provider` when both are set.
     #[serde(default)]
     pub channel_id: Option<String>,
-    /// Optional Discord user id. When set, the turn is bound to the
-    /// agent's primary bot DM with that user instead of a guild channel.
-    #[serde(default)]
-    pub dm_user_id: Option<String>,
+    pub dm_user_id: Option<Value>,
     /// Accepted-input id the execution's receipt names; any source may send one.
     #[serde(default)]
     pub origin_id: Option<String>,
@@ -540,7 +537,7 @@ pub async fn start_agent_turn(
             Json(json!({"ok": false, "error": "prompt is required"})),
         );
     }
-    let metadata = match super::agents_turn_target::start_metadata(body.metadata, body.origin_id) {
+    let metadata = match start_metadata(body.metadata, body.origin_id, body.dm_user_id) {
         Ok(metadata) => metadata,
         Err(response) => {
             super::imessage_input_notice::not_echoed(
@@ -572,49 +569,6 @@ pub async fn start_agent_turn(
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
-    let dm_user_id = body
-        .dm_user_id
-        .as_deref()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string());
-    let dm_user_id_num = if let Some(dm_user_id) = dm_user_id.as_deref() {
-        if channel_override.is_some() || provider_override.is_some() {
-            super::imessage_input_notice::not_echoed(
-                notice.as_deref(),
-                0,
-                "start",
-                "invalid_dm_override",
-            );
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "ok": false,
-                    "error": "dm_user_id cannot be combined with provider or channel_id overrides",
-                })),
-            );
-        }
-        match dm_user_id.parse::<u64>().ok().filter(|id| *id > 0) {
-            Some(id) => Some(id),
-            None => {
-                super::imessage_input_notice::not_echoed(
-                    notice.as_deref(),
-                    0,
-                    "start",
-                    "invalid_dm_user",
-                );
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({
-                        "ok": false,
-                        "error": "dm_user_id must be a Discord snowflake string",
-                    })),
-                );
-            }
-        }
-    } else {
-        None
-    };
 
     // Security: this endpoint runs the turn as the path agent `:id`. Client
     // metadata must not be able to rebind the turn to another agent's identity
@@ -679,11 +633,7 @@ pub async fn start_agent_turn(
     if let Some(response) = super::agents_turn_target::check_http_start(
         state.health_registry.as_deref(),
         &target,
-        (
-            body.source.as_deref(),
-            metadata.as_ref(),
-            dm_user_id_num.is_some(),
-        ),
+        (body.source.as_deref(), metadata.as_ref()),
         notice.as_deref(),
     )
     .await
@@ -704,29 +654,14 @@ pub async fn start_agent_turn(
         );
     };
 
-    let start_result = if let Some(dm_user_id_num) = dm_user_id_num {
-        let metadata = metadata_with_parent_channel_id(metadata, channel_id_num);
-        crate::services::discord::health::start_headless_agent_turn_in_dm(
-            registry,
-            poise::serenity_prelude::ChannelId::new(channel_id_num),
-            dm_user_id_num,
-            target.provider,
-            prompt.to_string(),
-            body.source,
-            metadata,
-        )
-        .await
-        .map(|outcome| (outcome.turn_id, outcome.status.as_str()))
-    } else {
-        super::agents_turn_target::start_headless_turn_on_target(
-            registry,
-            target,
-            prompt.to_string(),
-            body.source,
-            metadata,
-        )
-        .await
-    };
+    let start_result = super::agents_turn_target::start_headless_turn_on_target(
+        registry,
+        target,
+        prompt.to_string(),
+        body.source,
+        metadata,
+    )
+    .await;
 
     if start_result.is_err() {
         super::imessage_input_notice::not_echoed(
@@ -738,15 +673,13 @@ pub async fn start_agent_turn(
     }
     match start_result {
         Ok((turn_id, status)) => {
-            if dm_user_id_num.is_none() {
-                super::imessage_input_notice::echo(
-                    pool,
-                    channel_id_num,
-                    &format!("turn:{turn_id}"),
-                    notice.as_deref(),
-                )
-                .await;
-            }
+            super::imessage_input_notice::echo(
+                pool,
+                channel_id_num,
+                &format!("turn:{turn_id}"),
+                notice.as_deref(),
+            )
+            .await;
             (
                 StatusCode::OK,
                 Json(json!({"ok":true, "turn_id":turn_id, "status":status})),
@@ -767,28 +700,6 @@ pub async fn start_agent_turn(
                 "error": error,
             })),
         ),
-    }
-}
-
-fn metadata_with_parent_channel_id(
-    metadata: Option<serde_json::Value>,
-    parent_channel_id: u64,
-) -> Option<serde_json::Value> {
-    let parent_channel_id = parent_channel_id.to_string();
-    match metadata {
-        Some(serde_json::Value::Object(mut object)) => {
-            object
-                .entry("parent_channel_id")
-                .or_insert_with(|| serde_json::Value::String(parent_channel_id));
-            Some(serde_json::Value::Object(object))
-        }
-        Some(value) => Some(json!({
-            "trigger_metadata": value,
-            "parent_channel_id": parent_channel_id,
-        })),
-        None => Some(json!({
-            "parent_channel_id": parent_channel_id,
-        })),
     }
 }
 
