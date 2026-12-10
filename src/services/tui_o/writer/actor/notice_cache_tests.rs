@@ -141,13 +141,13 @@ async fn transient_notice_census_failure_recovers_with_identical_key_and_posts_o
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn notice_pending_membership_scales_without_reordering() {
-    use super::super::notice_work::PENDING_PROBES;
     use crate::services::tui_o::store::ledger::PieceOutcome;
+    use crate::services::tui_o::writer::actor::notice_work::PENDING_PROBES;
     async fn replay(n: usize) -> usize {
         let c = Case::new(&format!("pending-membership-{n}"));
         let frame = c.frame();
         c.register(&frame);
-        let ids = |age: &str| (0..n).map(move |i| format!("{age}-{i}"));
+        let ids = |age: &'static str| (0..n).map(move |i| format!("{age}-{i}"));
         for id in ids("old") {
             c.input(&id, &format!("prompt {id}"));
         }
