@@ -11,6 +11,8 @@ from .files import InstanceError, read_regular_text, safe_absolute
 from .profile import AGY_ACP_PROFILE, profile_spec
 
 HERDR_CONFIG = "[session]\nresume_agents_on_restore = false\n"
+HERDR_HOME = Path("herdr-home")
+HERDR_CONFIG_FILE = Path(".config/herdr/config.toml")
 
 
 CLAUDE_SLOTS = '.adk/dev/claude-login'
@@ -227,7 +229,7 @@ def declared_hosts(root: Path, instance_id: str) -> dict:
         "tmux": {"socket": str(root / "runtime/tmux/socket"),
                  "tmpdir": str(root / "runtime/tmux"), "prefix": "AdkTest-" + instance_id},
         "herdr": {"socket": str(root / "runtime/herdr/socket"),
-                  "home": str(root / "herdr-home"), "session": "adk-test-" + instance_id,
+                  "home": str(root / HERDR_HOME), "session": "adk-test-" + instance_id,
                   "endpoint_key": "test-" + instance_id},
     }
 
@@ -341,7 +343,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "mcp": {"endpoint": "", "access_key_env": ""},
         },
         "session_hosts": {"herdr": {"endpoints": {herdr["endpoint_key"]: {
-            "mode": "legacy_dedicated", "execution_node": instance_id,
+            "mode": "user_default", "execution_node": instance_id,
             "socket_path": herdr["socket"], "herdr_home": herdr["home"],
             "herdr_session": herdr["session"],
         }}, "channels": {}}},

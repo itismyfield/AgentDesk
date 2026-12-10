@@ -31,7 +31,7 @@ jobs:
   changes:
     name: Changed paths
     if: ${{ !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       actions: read
       contents: read
@@ -319,6 +319,7 @@ jobs:
               - 'src/services/legacy_body_census/**'
               # queue/ and the cancel lookup wire the forced Herdr cancel behind cfg(unix).
               - 'src/services/queue/**'
+              - 'src/services/session_forwarding/acp_cancel.rs'
               - 'src/services/session_forwarding/cancel_lookup.rs'
               - 'src/services/session_forwarding/probe/tests.rs'
               # The recovery root issuer is a cfg(unix) file outside src/cli.
@@ -568,7 +569,7 @@ jobs:
     name: Dashboard (Node 22) runner
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.dashboard == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -799,7 +800,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
       (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' ||
-      '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-latest"]') }}
+      '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-24.04"]') }}
     # Timeout, permissions and checkout depth stay equal to CI Main's rust_build, which hardening compares.
     timeout-minutes: 100
     permissions:
@@ -935,7 +936,7 @@ jobs:
     name: Rust tests base comparison
     needs: [changes, rust_build]
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       actions: read
@@ -1023,7 +1024,7 @@ jobs:
     runs-on: >-
       ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
       (matrix.runs_on == 'adk-test' && '["self-hosted","linux","x64","adk-test"]' ||
-      matrix.runs_on == 'adk-wsl-test' && '["self-hosted","linux","x64","adk-wsl-test"]') || '["ubuntu-latest"]') }}
+      matrix.runs_on == 'adk-wsl-test' && '["self-hosted","linux","x64","adk-wsl-test"]') || '["ubuntu-24.04"]') }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -1087,7 +1088,7 @@ jobs:
     runs-on: >-
       ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
       (matrix.runs_on == 'adk-test' && '["self-hosted","linux","x64","adk-test"]' ||
-      matrix.runs_on == 'adk-wsl-test' && '["self-hosted","linux","x64","adk-wsl-test"]') || '["ubuntu-latest"]') }}
+      matrix.runs_on == 'adk-wsl-test' && '["self-hosted","linux","x64","adk-wsl-test"]') || '["ubuntu-24.04"]') }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -1146,7 +1147,7 @@ jobs:
     name: Rust tests evidence
     needs: [changes, rust_build, rust_scope, rust_tests]
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -1265,7 +1266,7 @@ jobs:
       - check_fast_cross_os
       - check_fast_cross_os_targets
     if: ${{ always() }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -1295,7 +1296,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py a0624dede9101cd000cffcba13eade889a8b29db509f94323f6fa91616e8ff66
-          pin scripts/check-ci-runner-hardening.sh bbd56859bcd0f5b48a1292747c832ab6a8a46ad217e73b66d47050ff56663d28
+          pin scripts/check-ci-runner-hardening.sh 3e64b89a14bf07bce871438c370bdb3afc5464200a67fdd36905af85bbaa0883
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1315,7 +1316,7 @@ jobs:
     name: PostgreSQL 15 owner proof
     needs: [changes, rust_build]
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 50
     env:
       RUST_BACKTRACE: 1
@@ -1497,7 +1498,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
       (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-lint"]' ||
-      '["self-hosted","linux","x64","adk-wsl-lint","gcp"]') || '["ubuntu-latest"]') }}
+      '["self-hosted","linux","x64","adk-wsl-lint","gcp"]') || '["ubuntu-24.04"]') }}
     env:
       CARGO_BUILD_JOBS: "2"
     steps:
@@ -1588,7 +1589,7 @@ jobs:
     # Relay-contract changes, doc-only included, run this job too: its clippy
     # compile is the existence proof for the `relay_state_contract_refs` blocks.
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       # Limit simultaneous workspace target checks.
       CARGO_BUILD_JOBS: "2"
@@ -1711,7 +1712,7 @@ jobs:
     name: Win32 build-token required context
     needs: [changes, win32_build_token]
     if: ${{ !github.event.pull_request.draft && !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - env: {CHANGED_PATHS_RESULT: '${{ needs.changes.result }}', FILTER_NAME: win32_build_token, FILTER_OUTPUT: '${{ needs.changes.outputs.win32_build_token }}', UPSTREAM_JOB_NAME: win32_build_token, UPSTREAM_RESULT: '${{ needs.win32_build_token.result }}'}
@@ -1721,7 +1722,7 @@ jobs:
     name: Script checks runner
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1906,7 +1907,7 @@ jobs:
     name: Script checks runner (guards)
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -1945,7 +1946,7 @@ jobs:
     name: Script checks runner (census)
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -1984,7 +1985,7 @@ jobs:
     name: Script checks runner (contracts)
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -2040,7 +2041,7 @@ jobs:
     name: Script checks runner (contracts2)
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -2079,7 +2080,7 @@ jobs:
     name: Script checks runner (contracts3)
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -2118,7 +2119,7 @@ jobs:
     name: Relay authority mutations (${{ matrix.shard }})
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 80
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"

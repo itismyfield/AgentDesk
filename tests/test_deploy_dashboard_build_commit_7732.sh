@@ -48,7 +48,13 @@ npm() {
     rm -f "$REPO/dashboard/dist/.build-commit"
     printf 'rebuilt\n' >"$REPO/dashboard/dist/index.html"
 }
-_preflight_resource_contention() { :; }
+refuse_load=0
+_preflight_resource_contention() {
+    if [ "$refuse_load" = 1 ]; then
+        echo gate >>"$TRACE"
+        return 1
+    fi
+}
 _ensure_dashboard_dependencies() { :; }
 _resolve_dashboard_source() { printf '%s\n' "$REPO/dashboard/dist"; }
 
@@ -118,6 +124,37 @@ run_case() (
     echo "PASS release-$scenario"
 )
 
+run_dashboard_load_gate() (
+    # shellcheck disable=SC2034 # Consumed by the extracted build block.
+    SCRIPT_DIR="$(dirname "$(dirname "$BUILD_LIB")")" BINARY_PHASE_STARTED="$SECONDS"
+    refuse_load=1
+    # The fallback retains its transfer path, but only an accepted binary skips cargo.
+    # shellcheck disable=SC2034 # Binary origin is passed to the extracted build block.
+    while IFS='|' read -r scenario PEER_BINARY_ACCEPTED AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR AGENTDESK_DEPLOY_BINARY expected_rc expected_trace; do
+        ADK_REL="$WORK/$scenario"
+        TRACE="$ADK_REL/trace"
+        mkdir -p "$ADK_REL"
+        : >"$TRACE"
+        set +e
+        (
+            set -e
+            # shellcheck disable=SC1091
+            . "$WORK/build"
+        ) >"$ADK_REL/build.log" 2>&1
+        rc=$?
+        set -e
+        actual_trace="$(cat "$TRACE")"
+        if [ "$rc" != "$expected_rc" ] || [ "$actual_trace" != "$expected_trace" ]; then
+            fail "$scenario expected rc=$expected_rc trace=$expected_trace, got rc=$rc trace=$actual_trace"
+        fi
+    done <<'CASES'
+source-after-peer-fallback|0|/fixture/peer-artifact||0|build
+peer-accepted|1|/fixture/peer-artifact||1|gate
+external-binary|0||/fixture/agentdesk|1|gate
+CASES
+    echo 'PASS release-load-gate'
+)
+
 # shellcheck disable=SC1090
 . "$BUILD_LIB"
 run_standalone() (
@@ -164,6 +201,7 @@ if [ "$#" -gt 0 ]; then
     case "$1" in
         standalone-*) run_standalone "$1" ;;
         dirty-scope) run_dirty_scope ;;
+        load-gate) run_dashboard_load_gate ;;
         *) run_case "$1" ;;
     esac
     exit 0
@@ -171,4 +209,5 @@ fi
 for scenario in newer same older missing dirty unknown target-dirty head-moved missing-index non-git; do run_case "$scenario"; done
 for scenario in standalone-record-staging standalone-head-moved standalone-non-git; do run_standalone "$scenario"; done
 run_dirty_scope
-echo 'dashboard build commit: 14 passed, 0 failed, 0 skipped'
+run_dashboard_load_gate
+echo 'dashboard build commit: 15 passed, 0 failed, 0 skipped'

@@ -674,6 +674,25 @@ fn test_only_turbofish() { std::fs::remove_file::<&Path>(test_path); }
         self.assertEqual(result, 1)
         self.assertIn("fs_unlink: UNLISTED call site", stderr.getvalue())
 
+    def test_whole_test_fixture_source_is_read_once_per_scan(self) -> None:
+        rel = "src/services/session_host/herdr/close_probe_tests.rs"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, rel, 'fn close() { send("pane.close"); }\n')
+            fixture = (root / rel).resolve()
+            original = Path.read_text
+            reads: list[Path] = []
+
+            def counting_read_text(path: Path, *args, **kwargs) -> str:
+                if path.resolve() == fixture:
+                    reads.append(path)
+                return original(path, *args, **kwargs)
+
+            with mock.patch.object(Path, "read_text", counting_read_text):
+                actual, _subcounts = ratchet.scan(root)
+        self.assertEqual(actual["host_terminate"], {rel: 1})
+        self.assertEqual(len(reads), 1)
+
     def test_cfg_test_is_included_for_map_wide_categories_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

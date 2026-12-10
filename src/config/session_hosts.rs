@@ -592,7 +592,7 @@ pub(crate) mod test_instance_validation {
         let hosts = &config.session_hosts.herdr;
         if config.cluster.instance_id.as_deref() != Some(instance)
             || hosts.endpoints.iter().any(|(key, endpoint)| {
-                endpoint.mode != EndpointMode::LegacyDedicated
+                endpoint.mode != EndpointMode::UserDefault
                     || key != &expected.endpoint_key
                     || endpoint.execution_node != instance
                     || endpoint.socket_path != expected.socket
