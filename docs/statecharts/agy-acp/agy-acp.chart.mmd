@@ -25,6 +25,7 @@ stateDiagram-v2
   s6: Old child orphaned, sweep pending
   s7: Turn answered, post pending
   s8: Session loading (replay)
+  s9: Prompt open, cancel sent
   [*] --> s0
   s0 --> s0: a person sends a message or writer posts the turn's one terminal message and commits its receipt
   s0 --> s1: AgentDesk starts agy acp
@@ -32,10 +33,13 @@ stateDiagram-v2
   s2 --> s2: person runs /clear
   s2 --> s3: session/prompt for the next input (new turn, or steer while a prompt is open)
   s3 --> s4: AgentDesk restarts
-  s3 --> s5: person runs /clear
+  s3 --> s3: provider stays silent
+  s3 --> s5: person sends !stop or runs /clear
   s4 --> s6: boot settles orphaned prompts
   s5 --> s4: AgentDesk restarts
-  s3 --> s0: agy exits#59; stdout EOF fails open prompts or deadline passes#59; the child's own process group killed
+  s3 --> s0: agy exits#59; stdout EOF fails open prompts
+  s5 --> s9: session/cancel
+  s9 --> s0: explicit cancel deadline passes#59; the child's own process group killed
   s6 --> s0: boot kills the old child's process group
   s1 --> s7: agy refuses the stored id#59; session/new
   s7 --> s3: session/prompt for the next input (new turn, or steer while a prompt is open)
@@ -63,5 +67,6 @@ stateDiagram-v2
   class s7 mayBreak
   class s7 bugPath
   class s8 teal
+  class s9 blue
   class s8 mayBreak
   class s8 bugPath
