@@ -46,12 +46,24 @@ pub(crate) fn held_pending(
 }
 
 /// A waiting ticket naming this transcript's path but not its binding can never get a candidate here.
-pub(crate) fn unbound(binding: &SourceBinding, registrations: &[Registration]) {
+pub(crate) fn unbound(binding: &SourceBinding, registrations: &[Registration], devices: &[u64]) {
+    let mut combined = Vec::new();
     for r in pending(binding.channel_id, registrations) {
         let Some(source) = r.ticket.source.as_ref() else {
             continue;
         };
-        if source.transcript == binding.source.path && !r.matches(binding) {
+        if source.transcript != binding.source.path {
+            continue;
+        }
+        let devices = if devices.is_empty() {
+            r.devices.as_slice()
+        } else {
+            combined.clear();
+            combined.extend_from_slice(&r.devices);
+            combined.extend_from_slice(devices);
+            combined.as_slice()
+        };
+        if !r.ticket.matches_binding(binding, devices) {
             let note = format!("session {} file {:?}", source.session_id, source.file);
             held(
                 binding.channel_id,

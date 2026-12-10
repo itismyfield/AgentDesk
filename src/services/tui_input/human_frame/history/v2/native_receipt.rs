@@ -112,7 +112,6 @@ impl Registry {
                         .ok_or("native receipt passive entry missing")?
                         .events
                         .push(event);
-                    passive.encoded = None;
                 } else {
                     return Err("native receipt bound entry missing".into());
                 }

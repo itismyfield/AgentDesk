@@ -22,6 +22,8 @@
 pub enum RecoveryRelayOutcome {
     /// The assistant response actually reached Discord.
     Delivered,
+    /// Recovery can settle the cut turn. The optional notice carries no body evidence.
+    NoticeOnly,
     /// Discord said the channel/message can never come back (404/403/410).
     /// Retrying on every future boot would WARN-loop forever.
     PermanentFailure,
@@ -160,7 +162,9 @@ pub(in crate::services::discord) fn unrecoverable_relay_disposition(
     tmux_alive: bool,
 ) -> RowDisposition {
     match outcome {
-        RecoveryRelayOutcome::Delivered => RowDisposition::FinishAndClear,
+        RecoveryRelayOutcome::Delivered | RecoveryRelayOutcome::NoticeOnly => {
+            RowDisposition::FinishAndClear
+        }
         RecoveryRelayOutcome::PermanentFailure => RowDisposition::ClearPermanent,
         RecoveryRelayOutcome::TransientFailure => {
             if !tmux_alive && attempts.saturating_add(1) >= budget {
