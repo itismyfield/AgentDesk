@@ -232,6 +232,47 @@ fn herdr_busy_input_reaches_the_bound_pane_once_and_never_tmux_pg() {
     });
 }
 
+fn narrow_busy_screen() -> Value {
+    let border = "─".repeat(24);
+    let busy = "⏺ Working on it.\n\n✻ Thinki\nng… (12s\n · esc to inter\nrupt)\n\n";
+    let footer = "  ⏵⏵ bypass\n  permissions on\n  (shift+tab to\n  cycle)";
+    let text = format!("{busy}{border}\n❯\u{00a0}\n{border}\n{footer}");
+    assert!(!crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(&text));
+    json!({"type": "pane_read", "read": {
+        "pane_id": PANE, "workspace_id": "w1", "tab_id": "w1:1", "source": "recent_unwrapped",
+        "format": "text", "text": text, "revision": 3, "truncated": false
+    }})
+}
+
+#[test]
+fn herdr_busy_input_reaches_a_narrow_pane_whose_busy_chrome_wrapped_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 5_340_815;
+    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(channel, NODE)]);
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    runtime().block_on(async {
+        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = pg_db.connect_and_migrate().await;
+        let registry = HealthRegistry::new();
+        let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
+        let pane = herdr_channel(&rig, &pool, &shared.token_hash, channel).await;
+        rig.answer("pane.read", narrow_busy_screen());
+        claude_logs(&rig, &pane, Logged::Exact);
+        let delivered = deliver_human_input(&registry, request(channel)).await;
+        assert!(
+            matches!(delivered, Ok(HumanInputDelivery::Injected { .. })),
+            "{delivered:?}"
+        );
+        let sends = rig.sends();
+        assert_eq!(sends.len(), 2, "{sends:?}");
+        assert!(sends[0]["text"].as_str().unwrap().contains("] status?"));
+        assert_eq!(sends[1]["keys"], json!(["enter"]));
+        assert_eq!(pane.tmux_calls(), 0);
+        assert!(queue_texts(&shared, channel).await.is_empty());
+    });
+}
+
 /// The server's ACK of the paste and Enter without the exact frame in the transcript stays
 /// unconfirmed under tmux's reason names; the input is neither queued nor sent again.
 #[test]
