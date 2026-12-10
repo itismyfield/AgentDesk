@@ -89,7 +89,7 @@ pub(in super::super) async fn claim_response_delivery(
                 recovery_turn_key,
                 coordinates,
                 card_message_id,
-                owner,
+                Some(owner),
             )
             .await
         }
@@ -100,7 +100,7 @@ pub(in super::super) async fn claim_response_delivery(
             recovery_turn_key,
             coordinates,
             card_message_id,
-            owner,
+            Some(owner),
         ),
         #[cfg(not(any(test, feature = "test-support")))]
         None => Err(memory_fallback_unavailable()),
@@ -115,6 +115,27 @@ pub(in super::super) async fn claim_existing_response_delivery(
     lookup_scope: &TaskCardScope,
     response_turn_key: &str,
     owner: ResponseDeliveryOwner,
+) -> Result<Option<ExistingResponseDelivery>, String> {
+    existing_response_delivery(pool, lookup_scope, response_turn_key, Some(owner)).await
+}
+
+/// Recover a persisted send without creating or taking over a claim for an unsent response.
+pub(in crate::services::discord) async fn settle_existing_task_response_delivery(
+    pool: Option<&PgPool>,
+    channel_id: u64,
+    provider: &str,
+    session_key: &str,
+    response_turn_key: &str,
+) -> Result<Option<ExistingResponseDelivery>, String> {
+    let scope = TaskCardScope::new(channel_id, provider, session_key, "lookup-only");
+    existing_response_delivery(pool, &scope, response_turn_key, None).await
+}
+
+async fn existing_response_delivery(
+    pool: Option<&PgPool>,
+    lookup_scope: &TaskCardScope,
+    response_turn_key: &str,
+    owner: Option<ResponseDeliveryOwner>,
 ) -> Result<Option<ExistingResponseDelivery>, String> {
     validate_turn_key(response_turn_key)?;
     match pool {
@@ -192,12 +213,12 @@ async fn claim_response_delivery_pg(
     recovery_turn_key: Option<&str>,
     coordinates: ResponseTurnCoordinates,
     card_message_id: u64,
-    owner: ResponseDeliveryOwner,
+    owner: Option<ResponseDeliveryOwner>,
 ) -> Result<ResponseDeliveryClaimOutcome, String> {
     let channel_id = db_id(scope.channel_id, "channel_id")?;
     let card_message_id_db = db_id(card_message_id, "message_id")?;
     let owner_token = uuid::Uuid::new_v4().to_string();
-    let inserted: Option<i64> = sqlx::query_scalar(
+    let insert = sqlx::query_scalar(
         "INSERT INTO task_notification_response_delivery
              (channel_id, provider, session_key, event_key, response_turn_key, recovery_turn_key,
               turn_start_offset, turn_end_offset,
@@ -217,12 +238,17 @@ async fn claim_response_delivery_pg(
     .bind(coordinates.start_offset)
     .bind(coordinates.end_offset)
     .bind(card_message_id_db)
-    .bind(owner.as_str())
+    .bind(owner.map(ResponseDeliveryOwner::as_str))
     .bind(&owner_token)
-    .bind(RESPONSE_LEASE_SECONDS)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("claim task response delivery: {error}"))?;
+    .bind(RESPONSE_LEASE_SECONDS);
+    let inserted: Option<i64> = if owner.is_some() {
+        insert
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| format!("claim task response delivery: {error}"))?
+    } else {
+        None
+    };
     if let Some(inserted_id) = inserted {
         let prior_rows = sqlx::query(
             "SELECT turn_start_offset, turn_end_offset
@@ -297,6 +323,9 @@ async fn claim_response_delivery_pg(
     .map_err(|error| format!("load task response claim after conflict: {error}"))?;
     let matched_by_event = rows.is_empty();
     if matched_by_event {
+        if owner.is_none() {
+            return Ok(ResponseDeliveryClaimOutcome::Wait);
+        }
         rows = sqlx::query(
             "SELECT event_key, response_turn_key, recovery_turn_key,
                     turn_start_offset, turn_end_offset, response_generation,
@@ -397,6 +426,9 @@ async fn claim_response_delivery_pg(
     if lease_active {
         return Ok(ResponseDeliveryClaimOutcome::Wait);
     }
+    let Some(owner) = owner else {
+        return Ok(ResponseDeliveryClaimOutcome::Wait);
+    };
     let takeover = sqlx::query(
         "UPDATE task_notification_response_delivery
          SET response_generation = response_generation
@@ -439,7 +471,7 @@ async fn claim_existing_response_delivery_pg(
     pool: &PgPool,
     lookup_scope: &TaskCardScope,
     response_turn_key: &str,
-    owner: ResponseDeliveryOwner,
+    owner: Option<ResponseDeliveryOwner>,
 ) -> Result<Option<ExistingResponseDelivery>, String> {
     let rows = sqlx::query(
         "SELECT response.event_key, response.response_turn_key,
@@ -660,7 +692,7 @@ fn claim_response_delivery_memory(
     recovery_turn_key: Option<&str>,
     coordinates: ResponseTurnCoordinates,
     card_message_id: u64,
-    _owner: ResponseDeliveryOwner,
+    owner: Option<ResponseDeliveryOwner>,
 ) -> Result<ResponseDeliveryClaimOutcome, String> {
     let mut rows = MEMORY_RESPONSES
         .lock()
@@ -681,6 +713,9 @@ fn claim_response_delivery_memory(
         .collect();
     let matched_by_event = matching_keys.is_empty();
     if matched_by_event {
+        if owner.is_none() {
+            return Ok(ResponseDeliveryClaimOutcome::Wait);
+        }
         matching_keys = rows
             .iter()
             .filter(|((channel_id, provider, session_key, _), row)| {
@@ -804,7 +839,7 @@ fn claim_response_delivery_memory(
             row.delivered_at = Some(chrono::Utc::now());
             return Ok(ResponseDeliveryClaimOutcome::Delivered { card_message_id });
         }
-        Some(row) if row.lease_expires_at.is_some_and(|expiry| expiry > now) => {
+        Some(row) if owner.is_none() || row.lease_expires_at.is_some_and(|expiry| expiry > now) => {
             return Ok(ResponseDeliveryClaimOutcome::Wait);
         }
         Some(row) => {
@@ -832,7 +867,7 @@ fn claim_response_delivery_memory(
 fn claim_existing_response_delivery_memory(
     lookup_scope: &TaskCardScope,
     response_turn_key: &str,
-    owner: ResponseDeliveryOwner,
+    owner: Option<ResponseDeliveryOwner>,
 ) -> Result<Option<ExistingResponseDelivery>, String> {
     let existing = {
         let rows = MEMORY_RESPONSES

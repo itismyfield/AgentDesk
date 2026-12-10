@@ -306,6 +306,22 @@ AdoptionSettles == [](adopt = "Deferred" /\ Adoptable /\ turn # "none"
                       => <>(adopt = "Committed" \/ rejected))
 RowEventuallySettled == [](op = 1 => <>rowCleared)
 
+\* W01g projection. The confirmed TUI runtime is fixed; the fresh writer can still
+\* be waiting at the Legacy frontier. W01g before the cut can release it and post.
+\* After the cut the watcher can only promote a card or observe an existing send.
+\* The other terminal observer can still expose held custody to the writer.
+W01gInit == Init /\ Adoptable /\ root /\ exec = "none"
+                 /\ store = "none" /\ bound = "fresh" /\ ~otherCustody
+W01gPost == /\ Fix = "main" /\ Answer = "legacy" /\ TerminalBody
+W01gHold == /\ Answer = "held" /\ TerminalBody
+W01gObserve == /\ op = 1 /\ Answer = "owned" /\ TerminalBody
+W01gNext == /\ (Input \/ W01gPost \/ W01gHold \/ W01gObserve \/ FreshAdopt \/ OPost \/ ReEval
+                \/ WatcherDispatch \/ HeadlessInput \/ HeadlessTerminal)
+            /\ UNCHANGED <<lateVars, agy>>
+W01gSpec == W01gInit /\ [][W01gNext]_<<vars, lateVars, agy>>
+             /\ WF_vars(W01gHold) /\ WF_vars(FreshAdopt) /\ WF_vars(OPost)
+             /\ WF_vars(W01gObserve) /\ WF_vars(ReEval) /\ WF_vars(HeadlessTerminal)
+
 \* D04: the long, full-body watcher fallback after a missing sink acknowledgement.
 \* The old controller and direct sends have the same delivery effect here.
 WatcherLongCapture ==
@@ -1291,4 +1307,49 @@ D07CustodyKeepsOwner ==
     (agy.running /\ agy.adoption = "Committed") => agy.openedAs = "Committed"
 D07OCanPost == (agy.running /\ D07Peek = "owned") ~> agy.posted
 D07NonTuiStillStreams == ~D07Pane ~> ("preview" \in agy.writes)
+
+\* D08 W10c/W10d under the existing store or fresh activation cohort premise.
+\* After cutover, a terminal body without O custody leaves the row and dispatch pending.
+D08CohortInit ==
+    /\ Init /\ site = "home" /\ root /\ exec = "none"
+    /\ sel \in {"default", "lateOff"}
+    /\ (store = "init" \/ (store = "none" /\ bound = "fresh"))
+
+D08FreshAdopt == turn = "none" /\ FreshAdopt
+
+D08TerminalLong(retired) ==
+    /\ Booted /\ turn = "running"
+    /\ (Answer = "owned" \/ ~retired)
+    /\ IF Answer = "owned"
+       THEN /\ rowCleared' = TRUE /\ turn' = "done" /\ waitMark' = FALSE
+            /\ dispatchSettled' = TRUE /\ UNCHANGED <<lp, adopt>>
+       ELSE /\ lp' = lp + 1 /\ rowCleared' = TRUE /\ turn' = "done"
+            /\ waitMark' = FALSE /\ dispatchSettled' = TRUE
+            /\ adopt' = IF adopt = "Pending" THEN "Released" ELSE adopt
+    /\ Fixed
+    /\ UNCHANGED <<store, oStart, otherCustody, op, attempts, restarts, recovered,
+                    rejected, commitWithOther, hturn, hp>>
+
+D08LongNext(retired) ==
+    /\ (Input \/ D08TerminalLong(retired) \/ WatcherDispatch
+        \/ D08FreshAdopt \/ EofHandoff \/ Reject \/ OPost \/ OtherTurnEnds \/ Restart
+        \/ HeadlessInput \/ HeadlessTerminal \/ Rest)
+    /\ UNCHANGED <<lateVars, agy>>
+D08LongBeforeNext == D08LongNext(FALSE)
+D08LongAfterNext == D08LongNext(TRUE)
+D08LongFair(retired) ==
+    /\ WF_vars(D08TerminalLong(retired))
+    /\ WF_vars(D08FreshAdopt) /\ WF_vars(OPost) /\ WF_vars(OtherTurnEnds)
+    /\ WF_vars(HeadlessTerminal)
+D08LongBeforeSpec == D08CohortInit /\ [][D08LongBeforeNext]_<<vars, lateVars, agy>>
+                     /\ D08LongFair(FALSE)
+D08LongAfterSpec == D08CohortInit /\ [][D08LongAfterNext]_<<vars, lateVars, agy>>
+                    /\ D08LongFair(TRUE)
+
+D08NoQueueGuardStall == (turn = "done") => (rowCleared /\ ~waitMark)
+D08QueueUnblocked == [](turn = "running" => <>(turn = "done" /\ rowCleared /\ ~waitMark))
+D08DispatchSettled == [](turn = "running" => <>(dispatchSettled))
+D08OwnedTurnSettles ==
+    (turn = "running" /\ Answer = "owned") ~>
+        (turn = "done" /\ rowCleared /\ ~waitMark /\ dispatchSettled)
 ====

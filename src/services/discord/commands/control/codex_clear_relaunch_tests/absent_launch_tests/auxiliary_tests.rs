@@ -4,6 +4,7 @@ use super::super::CanaryFixture;
 use super::*;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 use std::sync::Mutex;
+use tokio::sync::oneshot;
 
 pub(in crate::services::discord) mod joint_owner_tests;
 mod policy_tests;
@@ -12,6 +13,7 @@ pub(in crate::services::discord) const Q1: &str = "B1 restored FIFO first instru
 pub(in crate::services::discord) const Q2: &str = "B1 restored FIFO second instruction";
 const Q3: &str = "B1 instruction after the second incarnation disappeared";
 const THIRD_NATIVE_ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c745";
+const MAILBOX_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub(in crate::services::discord) fn instruction(message: u64, text: &str) -> Intervention {
     Intervention {
@@ -269,7 +271,7 @@ pub(in crate::services::discord) async fn wait_completion(token: &Arc<CancelToke
 }
 
 pub(in crate::services::discord) async fn wait_idle(fixture: &CanaryFixture) {
-    tokio::time::timeout(Duration::from_secs(15), async {
+    tokio::time::timeout(MAILBOX_IDLE_TIMEOUT, async {
         while fixture
             .shared
             .mailbox(serenity::ChannelId::new(CANARY_CHANNEL))
@@ -288,13 +290,17 @@ pub(in crate::services::discord) async fn wait_idle(fixture: &CanaryFixture) {
 struct WarmProbe {
     spy: crate::services::codex_tui::host_input::spy::SpyGuard,
     calls: Arc<Mutex<Vec<String>>>,
+    dropped: Option<oneshot::Sender<()>>,
 }
 
 impl Drop for WarmProbe {
     fn drop(&mut self) {
-        *self.calls.lock().unwrap() = self.spy.calls();
+        *self.calls.lock().unwrap_or_else(|error| error.into_inner()) = self.spy.calls();
         crate::services::codex_tui::warm_followup::ACTUAL_BOUNDARY
             .with_borrow_mut(|slot| *slot = None);
+        if let Some(dropped) = self.dropped.take() {
+            let _ = dropped.send(());
+        }
     }
 }
 
@@ -348,16 +354,27 @@ pub(crate) fn warm_draft(prompt: &str) -> String {
     pane
 }
 
-pub(in crate::services::discord) fn warm_probe(
-    context: &BindingContext,
-    accepted: Arc<Mutex<Vec<String>>>,
-    calls: Arc<Mutex<Vec<String>>>,
-) -> (
+type WarmProbeSetup = (
     crate::services::discord::codex_absence::test_setup::ResetGuard,
     mpsc::Receiver<String>,
     mpsc::Sender<()>,
     mpsc::Receiver<String>,
-) {
+);
+
+pub(in crate::services::discord) fn warm_probe(
+    context: &BindingContext,
+    accepted: Arc<Mutex<Vec<String>>>,
+    calls: Arc<Mutex<Vec<String>>>,
+) -> WarmProbeSetup {
+    install_warm_probe(context, accepted, calls, None)
+}
+
+fn install_warm_probe(
+    context: &BindingContext,
+    accepted: Arc<Mutex<Vec<String>>>,
+    calls: Arc<Mutex<Vec<String>>>,
+    dropped: Option<oneshot::Sender<()>>,
+) -> WarmProbeSetup {
     let path = context
         .provider_root
         .as_ref()
@@ -400,7 +417,11 @@ pub(in crate::services::discord) fn warm_probe(
                 ..SpyState::default()
             });
             let _ = wait_release.recv_timeout(Duration::from_secs(30));
-            Box::new(WarmProbe { spy, calls })
+            Box::new(WarmProbe {
+                spy,
+                calls,
+                dropped,
+            })
         }),
     );
     (setup, wait_entered, release, boundary_events)
@@ -503,8 +524,13 @@ async fn full_fifo_with_owners(recover: Option<bool>, foreign_no_core: Option<bo
     assert_eq!(queue_identities(&fixture).await, identities[1..]);
     let accepted = Arc::new(Mutex::new(Vec::new()));
     let input_calls = Arc::new(Mutex::new(Vec::new()));
-    let (_setup, warm_entered, warm_release, warm_boundary) =
-        warm_probe(&n2, Arc::clone(&accepted), Arc::clone(&input_calls));
+    let (dropped, warm_dropped) = oneshot::channel();
+    let (_setup, warm_entered, warm_release, warm_boundary) = install_warm_probe(
+        &n2,
+        Arc::clone(&accepted),
+        Arc::clone(&input_calls),
+        Some(dropped),
+    );
     let n2_rollout = publish_named_source(&fixture, &n2, NEW_NATIVE_ID);
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
@@ -672,8 +698,13 @@ async fn full_fifo_with_owners(recover: Option<bool>, foreign_no_core: Option<bo
     .await
     .expect("Q2 accepted Enter but its actual provider did not complete the terminal");
     wait_completion(&second.token).await;
+    let idle_deadline = tokio::time::Instant::now() + MAILBOX_IDLE_TIMEOUT;
     wait_idle(&fixture).await;
     second.finish();
+    tokio::time::timeout_at(idle_deadline, warm_dropped)
+        .await
+        .expect("the warm probe must finish within the mailbox idle window")
+        .expect("the warm probe must publish its recorded input calls");
     if foreign_no_core.is_some() {
         joint_owner_tests::assert_bridge_once(&api, "Q2 warm").await;
     }
