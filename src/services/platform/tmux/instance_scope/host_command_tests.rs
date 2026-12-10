@@ -1,6 +1,16 @@
 use super::*;
 
 #[test]
+fn retired_checked_kill_is_absent_from_tmux_adapter() {
+    let source = crate::test_support::rust_code_mask(include_str!("../../tmux.rs")).unwrap();
+    let declaration = regex::Regex::new(r"\bfn\s+(?:r#)?kill_session_checked\b").unwrap();
+    assert!(
+        !declaration.is_match(&source),
+        "the tmux adapter still declares kill_session_checked"
+    );
+}
+
+#[test]
 fn test_instance_draft_capture_uses_declared_socket_over_default_trap() {
     let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
     const NAME: &str = "services::platform::tmux::instance_scope::tests::test_instance_draft_capture_uses_declared_socket_over_default_trap";

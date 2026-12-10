@@ -45,24 +45,20 @@ fn loosely_same(stored: &SourceId, source: &SourceId) -> bool {
     stored.path == source.path && stored.ino == source.ino && sessions
 }
 
-/// Whether a Claude bind of `source` would continue one of `cursors` rather than read the file
-/// anew: its exact stored name, else the only loosely same one. Two candidates are refused.
-pub(crate) fn claude_cursor_continues(
+pub(crate) fn claude_resume_offset(
     cursors: &[Cursor],
     source: &SourceId,
-) -> Result<bool, String> {
+) -> Result<Option<u64>, String> {
     let exact = canonical(cursors.iter(), source)?;
-    if cursors.iter().any(|cursor| cursor.source == exact) {
-        return Ok(true);
+    if let Some(cursor) = cursors.iter().find(|cursor| cursor.source == exact) {
+        return Ok(Some(cursor.captured_through));
     }
-    match cursors
+    let mut loose = cursors
         .iter()
-        .filter(|c| loosely_same(&c.source, source))
-        .count()
-    {
-        0 => Ok(false),
-        1 => Ok(true),
-        _ => Err(ambiguous(source)),
+        .filter(|cursor| loosely_same(&cursor.source, source));
+    match (loose.next(), loose.next()) {
+        (cursor, None) => Ok(cursor.map(|cursor| cursor.captured_through)),
+        (_, Some(_)) => Err(ambiguous(source)),
     }
 }
 

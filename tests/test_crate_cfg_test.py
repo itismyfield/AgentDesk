@@ -235,6 +235,20 @@ mod external;
             with self.subTest(path=path):
                 self.assertIsNone(definition.search(contents), f"Retired tmux probe in {path}")
 
+    def test_retired_claude_screen_unread_veto_stays_removed(self):
+        root = SCRIPT.parent.parent
+        retired = re.compile(r"\b(?:ScreenUnread|screen_unread)\b")
+        for path in (
+            "src/services/claude_tui/busy_inject.rs",
+            "src/services/claude_tui/host_input/busy.rs",
+            "src/services/claude_tui/host_input/busy/tmux.rs",
+            "src/services/discord/health/turn_deliver/inject/names.rs",
+        ):
+            with self.subTest(path=path):
+                source = (root / path).read_text(encoding="utf-8")
+                (code,) = blank_segments(source, {COMMENT})
+                self.assertIsNone(retired.search(code), f"Retired Claude veto in {path}")
+
     def test_allow_comment_must_be_in_base_as_an_allowance(self):
         ordinary = "#[cfg(test)]\nfn ordinary() {}\n"
         allowed = "#[cfg(test)] // cfg-test-in-crate: allow used by this crate's unit tests\nfn allowed() {}\n"

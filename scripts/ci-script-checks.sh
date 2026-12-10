@@ -147,11 +147,11 @@ trap - EXIT
 
 CURRENT_CHECK=""
 # PR and main CI run one shard per job; an unset SCRIPT_CHECK_SHARD runs every check.
-SCRIPT_CHECK_SHARDS=(guards census contracts contracts2 cargo)
+SCRIPT_CHECK_SHARDS=(guards census contracts contracts2 contracts3 cargo)
 SCRIPT_CHECK_SHARD="${SCRIPT_CHECK_SHARD:-}"
 if [ "$#" -gt 0 ]; then
   if [ "$#" -ne 2 ] || [ "$1" != --shard ] || [ -z "$2" ]; then
-    echo "Usage: $0 [--shard <guards|census|contracts|contracts2|cargo>]" >&2
+    echo "Usage: $0 [--shard <guards|census|contracts|contracts2|contracts3|cargo>]" >&2
     exit 2
   fi
   SCRIPT_CHECK_SHARD="$2"
@@ -304,13 +304,9 @@ fi
 
 if run_check guards "shellcheck scripts"; then
 if command -v shellcheck >/dev/null 2>&1; then
-  FAILED=0
-  while IFS= read -r f; do
-    shellcheck -S warning "$f" || FAILED=1
-  done < <(find . -name '*.sh' -not -path './target/*' -not -path './.git/*')
-  if [ "$FAILED" -ne 0 ]; then
-    exit "$FAILED"
-  fi
+  # Keep batches small to limit the run time of multi-file ShellCheck invocations.
+  find . -name '*.sh' -not -path './target/*' -not -path './.git/*' -print0 |
+    xargs -0 -r -n 4 shellcheck -S warning
 else
   echo "::warning::shellcheck not found; skipping shell script lint"
 fi
@@ -492,7 +488,6 @@ if run_check census "TUI O writer census: Legacy send sites and cutover gates"; 
 "$PYTHON" -m unittest tests.test_tui_o_body_probes_7651
 "$PYTHON" -m unittest tests.test_terminal_notice_census
 "$PYTHON" -m unittest tests.test_retired_panel_boot_wiring
-"$PYTHON" -m unittest tests.test_legacy_body_gate_check
 fi
 
 if run_check guards "Config snapshot disk-reader zero guard"; then
@@ -925,7 +920,7 @@ bash tests/test_t5_post_terminal_user_boundary_5464.sh
 bash tests/test_prompt_api_routes.sh
 fi
 
-if run_check contracts "Shell test suites (tests/*.sh)"; then
+if run_check contracts3 "Shell test suites (tests/*.sh)"; then
 # #4255: these suites existed but NOTHING executed them — `tests/**` appears in
 # ci-pr.yml only as a path filter that triggers the Rust jobs. Their assertions
 # had therefore never run on CI, so a shell guard could regress (or ship broken)

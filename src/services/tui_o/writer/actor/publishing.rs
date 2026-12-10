@@ -90,6 +90,7 @@ where
     }
     let progress = writer::progress::Publisher::new(actor.writer.channel());
     let mut sources_resumed = false;
+    let mut observed_first_drain = false;
     let mut quiescent = false;
     let mut tick = idle::Tick::new(&actor);
     let mut restart_notices = writer::restart_notice::Delivery::default();
@@ -242,8 +243,14 @@ where
             actor.writer.retry_local(now).await;
             actor.refilter_after_open();
         }
+        let observe_drain = sources_resumed && !actor.owed.is_empty() && !observed_first_drain;
+        observed_first_drain |= observe_drain;
         if !actor.writer.has_local_retry() {
-            actor.deliver_owed(&progress).await;
+            actor.deliver_owed(&progress, observe_drain).await;
+        } else if observe_drain {
+            for piece in actor.owed.iter().filter_map(writer::diagnostics::piece) {
+                writer::diagnostics::drain_piece(piece, "local_retry", None);
+            }
         }
         // A restart-cut episode's one notice goes after this poll's owed pieces.
         let notice_ready =

@@ -34,8 +34,10 @@ fi
 # Code review and CI's required-suite existence check own harness integrity.
 
 runner_source="$TMP_ROOT/runner.sh"
-sed -n '/^_run_post_deploy_functional_smoke()/,/^_report_post_deploy_smoke_failure()/p' "$DEPLOY_SH" \
-    | sed '$d' > "$runner_source"
+{
+    sed -n '/^POST_DEPLOY_SMOKE_RECOVERY_GATE_S=/p' "$DEPLOY_SH"
+    sed -n '/^_run_post_deploy_functional_smoke()/,/^_report_post_deploy_smoke_failure()/p' "$DEPLOY_SH" | sed '$d'
+} > "$runner_source"
 DISPOSITION="$TMP_ROOT/disposition.sh"
 disposition_begin=$(grep -nF '# >>> BEGIN smoke-disposition region (#5244)' "$DEPLOY_SH" | cut -d: -f1 || true)
 disposition_end=$(grep -nF '# <<< END smoke-disposition region (#5244)' "$DEPLOY_SH" | cut -d: -f1 || true)
@@ -330,6 +332,7 @@ run_entry_case() {
     local mode="$1" invocation="${2:-runner}" output expected_requests
     output=$(bash -s -- "$REGION" "$wait_source" "$runner_source" "$DISPOSITION" "$TMP_ROOT" "$mode" "$invocation" <<'CHILD'
 set -euo pipefail
+unset AGENTDESK_POST_DEPLOY_SMOKE_RECOVERY_GATE_S
 eval "$(<"$1")"; eval "$(<"$2")"; eval "$(<"$3")"
 disposition="$4"; root="$5/entry-$6-$7"; mode="$6"; invocation="$7"
 mkdir -p "$root"
@@ -337,8 +340,11 @@ printf '0\n' > "$root/count"
 ADK_REL="$root"; ADK_DEFAULT_LOOPBACK=127.0.0.1; REL_PORT=0
 POST_DEPLOY_SMOKE_STAMP=fixture; POST_DEPLOY_SMOKE_EVIDENCE="$root/evidence"
 POST_DEPLOY_SMOKE_CORE_API_ENDPOINTS=(/api/health /api/health/detail /api/sessions)
-POST_DEPLOY_SMOKE_RECOVERY_GATE_S=10
-case "$mode" in (permanent|late|wait_http) POST_DEPLOY_SMOKE_RECOVERY_GATE_S=1 ;; esac
+case "$mode" in
+    (permanent|late|wait_http) POST_DEPLOY_SMOKE_RECOVERY_GATE_S=1 ;;
+    (delayed_recovery) ;;
+    (*) POST_DEPLOY_SMOKE_RECOVERY_GATE_S=10 ;;
+esac
 POST_DEPLOY_SMOKE_DURABLE_CLEAN_COVERAGE=evaluated
 # Seed obsolete success and a path: a new run cannot inherit either.
 POST_DEPLOY_SMOKE_READY=true; POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY="$root/stale.json"
@@ -348,9 +354,18 @@ effects=0; warn_calls=0
 _post_deploy_smoke_check_fail_closed_warn_rate() { warn_calls=$((warn_calls + 1)); }
 _post_deploy_smoke_check_relay_round_trip() { effects=$((effects + 1)); }
 _post_deploy_smoke_check_durable_record() { effects=$((effects + 1)); POST_DEPLOY_SMOKE_DURABLE_COVERAGE=evaluated; }
-_post_deploy_smoke_check_turn_scenarios() { :; }
+_post_deploy_smoke_check_turn_scenarios() { effects=$((effects + 1)); }
 _report_post_deploy_smoke_failure() { printf 'REPORT_CALLED\n'; }
-sleep() { :; }
+elapsed=0
+sleep() {
+    if [ "$mode" = delayed_recovery ]; then
+        elapsed=$((elapsed + $1))
+        SECONDS=$((SECONDS + $1))
+        if [ "$elapsed" -ge 125 ]; then
+            : > "$root/recovered"
+        fi
+    fi
+}
 curl() {
     local out="" url="" code=200 body='{}' n max="" write_code=false
     while [ "$#" -gt 0 ]; do
@@ -374,7 +389,7 @@ curl() {
             body='{"fully_recovered":true,"mailboxes":[]}'
             if [ "$mode" = late ] && [ "$n" -eq 1 ]; then
                 command sleep 2
-            elif [ "$n" -eq 1 ]; then
+            elif [ "$n" -eq 1 ] || { [ "$mode" = delayed_recovery ] && [ ! -f "$root/recovered" ]; }; then
                 body='{"fully_recovered":false,"mailboxes":[]}'
             fi
             if [ "$mode" = wait_http ] && [ "$n" -eq 1 ]; then
@@ -414,6 +429,7 @@ CHILD
     printf '%s\n' "$output"
     case "$mode" in
         permanent|late|wait_http) expected_requests=2 ;;
+        delayed_recovery) expected_requests=27 ;;
         *) expected_requests=3 ;;
     esac
     grep -q "^REQUEST_COUNT=$expected_requests$" <<< "$output" || fail "$mode-entry: wait and fresh probe request count differs"
@@ -431,11 +447,12 @@ CHILD
         case "$mode" in
             reinvoke)
                 grep -q 'FIRST_RESULT rc=0 coverage=evaluated: 0 ' <<< "$output" || fail 'reinvoke-entry: first real run did not evaluate clean'
-                grep -q 'ENTRY_RESULT rc=1 coverage=not run: wedge check did not execute effects=2 warns=1' <<< "$output" || fail 'reinvoke-entry: setup failure retained prior wedge coverage' ;;
+                grep -q 'ENTRY_RESULT rc=1 coverage=not run: wedge check did not execute effects=3 warns=1' <<< "$output" || fail 'reinvoke-entry: setup failure retained prior wedge coverage' ;;
             marker)
                 grep -q 'channel=5997003 state=orphan_pending_token' <<< "$output" || fail 'fresh-entry: third snapshot marker missing'
-                grep -q 'ENTRY_RESULT rc=1 coverage=evaluated: 1 .* effects=2 warns=1' <<< "$output" || fail 'fresh-entry: marker verdict or relay continuation missing' ;;
-            clean) grep -q 'ENTRY_RESULT rc=0 coverage=evaluated: 0 .* effects=2 warns=1' <<< "$output" || fail 'clean-entry: valid recovered snapshot not evaluated' ;;
+                grep -q 'ENTRY_RESULT rc=1 coverage=evaluated: 1 .* effects=3 warns=1' <<< "$output" || fail 'fresh-entry: marker verdict or relay continuation missing' ;;
+            clean|delayed_recovery)
+                grep -q 'ENTRY_RESULT rc=0 coverage=evaluated: 0 .* effects=3 warns=1' <<< "$output" || fail "$mode-entry: recovery did not reach the wedge and relay checks" ;;
             permanent|late|wait_http)
                 grep -q 'ENTRY_RESULT rc=0 coverage=not evaluated: startup recovery did not finish .* effects=0 warns=1' <<< "$output" || fail "$mode-entry: unconfirmed recovery accepted or injected" ;;
             regressed) grep -q 'ENTRY_RESULT rc=0 coverage=not evaluated: startup recovery in progress effects=0 warns=1' <<< "$output" || fail 'regressed-entry: old recovery success authorized injection' ;;
@@ -444,7 +461,7 @@ CHILD
     fi
     printf 'ENTRY_CASE_DONE %s %s\n' "$mode" "$invocation"
 }
-for mode in marker clean permanent late wait_http http malformed empty regressed reinvoke; do
+for mode in marker clean permanent late wait_http http malformed empty regressed reinvoke delayed_recovery; do
     run_entry_case "$mode"
 done
 for mode in marker clean permanent; do run_entry_case "$mode" disposition; done

@@ -85,8 +85,6 @@ pub enum Veto {
     NotBusy,
     TranscriptUnavailable,
     LoadFailed,
-    /// The owned entry could not read the screen, so it cannot tell whether Enter submits.
-    ScreenUnread,
     /// The pane is in copy mode, where Enter copies instead of submitting.
     CopyMode,
 }

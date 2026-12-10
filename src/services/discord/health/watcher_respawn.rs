@@ -57,6 +57,7 @@ mod claude_original_tests;
 use absence_state::{WatcherAbsenceKey, WatcherAbsenceState, respawn_backoff_secs};
 mod idle_relay_absence;
 mod live_bridge_guard;
+mod native_tui_retire;
 use live_bridge_guard::retry_pending_watcher_respawn;
 
 use idle_relay_absence::observe_routable_unwatched_tui_sessions;
@@ -649,6 +650,9 @@ async fn retry_pending_watcher_respawn_admitted(
     let expected_episode = discord::inflight::load_inflight_state(provider, channel_id.get())
         .as_ref()
         .map(discord::inflight::InflightEpisodePin::from_state);
+    if native_tui_retire::retires(provider, channel_id, expected_episode.as_ref()) {
+        return false;
+    }
     let spawned = respawn_watcher_after_force_clean(
         registry,
         provider,
@@ -1943,7 +1947,6 @@ pub(in crate::services::discord::health) fn seed_due_absence_for_test(
     RESPAWN_TEST_COUNTS.insert(channel.get(), 0);
 }
 
-/// The retry's snapshot reads for `channel`, then its absence's attempts and due time.
 #[cfg(all(test, unix))]
 pub(in crate::services::discord::health) fn retry_trace_for_test(
     provider: &ProviderKind,

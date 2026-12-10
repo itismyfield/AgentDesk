@@ -38,6 +38,7 @@ pub(super) use retention::cleanup_old_rows_pg_checked;
 pub(super) use missing_card_replacement::{
     MissingCardReplacementClaim, claim_missing_card_replacement_without_metadata,
 };
+pub(in crate::services::discord) use response_fence::settle_existing_task_response_delivery;
 use terminal_footer::record_footer_only_pg;
 
 #[cfg(test)]

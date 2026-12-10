@@ -23,7 +23,6 @@ pub use adk_runtime::services::codex_tui;
 pub use adk_runtime::services::cswap;
 pub(crate) use adk_runtime::services::dcserver_singleton;
 pub mod discord;
-pub(crate) use adk_engine::services::calendar_sync;
 pub use adk_engine::services::discord_config_audit;
 pub use adk_engine::services::discord_dm_reply_store;
 pub use adk_engine::services::dispatch_watchdog;
@@ -38,7 +37,6 @@ pub use adk_engine::services::health_diagnostics;
 pub(crate) use adk_engine::services::imsg_reply;
 #[cfg(test)]
 pub use adk_engine::services::issue_announcements;
-pub use adk_engine::services::kakao;
 pub use adk_engine::services::kanban;
 pub use adk_engine::services::kanban_cards;
 pub use adk_engine::services::maintenance;

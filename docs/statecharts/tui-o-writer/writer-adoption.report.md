@@ -64,14 +64,57 @@ Main's violations are code paths on the baseline. Legacy posts the Deferred turn
 | Watchdog, wake | `runtime_bootstrap/framework_setup.rs:166` → `recovery/stall_watchdog_task.rs:12` → `recovery/watchdog_pass.rs:674`; woken by `stream_loop/provider_recovery.rs:85`, `message_handler/foreign_row.rs:93` |
 | Boot, manual | restart-mode and rebind-origin rows return at `health/recovery.rs:396`; W33 has no manual caller |
 
+## D02 ordinary Codex idle scan
+
+`WriterAdoptionD02Before.cfg` reaches Legacy publication and two publishers for the same input, breaking `NoLegacyBodyOnTui` and `AnswerAtMostOnce`. `WriterAdoptionD02After.cfg` disables that one action and passes both invariants. In both configurations TLC checks `D02OBodyOnce` and `D02FollowupProgress` with two successive prompts and an independently available O writer.
+
+Paths below are relative to `src/services/` unless prefixed with `scripts/`. The periodic loop still recovers ownerless external input when an inflight row qualifies. Main removed the pinned terminal recovery call from this loop in `028fac78af`.
+
+| Transition / entry | Code and authority |
+|---|---|
+| `D02Init`, idle loop entry | `discord/tui_prompt_relay.rs:253` starts the Codex loop. `discord/tui_prompt_relay/codex_idle_rollout.rs:76` resolves sources, `:110` takes the recovery registration, and `:115` checks inflight. The recovery registration is distinct from the I9 delivery lease and the I21 mailbox active-turn lease. |
+| `D02Observe` | `discord/tui_prompt_relay/codex_idle_rollout.rs:321` captures source authority and `:441` rechecks it before `:466` observes the native prompt. `tui_prompt_dedupe/hosted_source/observation.rs:63` applies record admission and publishes the existing observation. |
+| `D02LegacyBody`, baseline only | At `68695a5794`, `discord/tui_prompt_relay/codex_idle_rollout.rs:500` selected a tail owner, `:584` started the ordinary tail, and `:763` entered the shared bridge. |
+| `D02Followup` | `discord/tui_prompt_relay/codex_idle_rollout.rs:482` advances past the prompt. `:363` and `:405` advance the read checkpoint over intervening records. `discord/tui_prompt_relay/rehydration/codex_marker.rs:347` labels an exact already-confirmed span from receipt evidence. Read checkpoints and unknown spans do not move the committed delivery frontier (I12). |
+| `D02OPost` | `tui_o/writer/actor.rs:459` drives owed work. `tui_o/writer/deliver.rs:523` acquires a lease before posting through `discord/outbound/o_writer_io.rs:158`. The production lease adapter uses the shared cell at `discord/outbound/o_writer_io.rs:393`. |
+| Ownerless inflight recovery | `discord/tui_prompt_relay/codex_idle_rollout.rs:119` identifies the row, `:211` saves its restamp under the identity guard, and `:261` starts the shared reader. Its bridge at `:644` adopts mailbox custody through `discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs:196`. Terminal delivery uses `discord/turn_bridge/terminal_outcome_delivery.rs:774` and `:848` for the lease and commit. The reader advances its final offset at `:663` after the commit check in `discord/tui_prompt_relay/claude_idle_bridge.rs:462`. |
+| Source and watcher discovery, handoff | `discord/tui_prompt_relay/source_tick.rs:149` runs row-end and `:165` / `:170` rediscover bindings and retry watcher reattachment. `discord/tui_prompt_relay/codex_idle_rollout.rs:308` replays restored handoff inputs. The observer has its own entry at `discord/tui_prompt_relay.rs:278`. |
+
+The census and probe inventory list the ownerless inflight tail as the loop's sole body producer. The census also checks for a reintroduced pinned terminal recovery call. The shared W23/W10 bridge and W30/W31 recovery transport counts stay the same. `scripts/crate_split/partition.json` and `scripts/crate_split/tests/test_vistool.py` agree on KRX 85, KE 82, DL 108 and ROOT 59. No module group moved.
+
+The rollout-first subcase of `codex_direct_answer_reaches_discord_once_beside_a_relay_jsonl_watcher` expected the retired scan to select an owner and wait for a claim. `codex_idle_scan_does_not_start_a_legacy_body_tail` now covers the ordinary scan with no inflight row, records the HTTP boundary and drives the O writer separately on the same capture. The original test still exercises the existing ownerless recovery orders, mailbox release and watcher rebind.
+
 ## Left out, and how it relates
 
 - Codex turn-mode confirmation (`cutover.rs:81-91`) waits for input after a commit; it does not change adoption.
-- Herdr row-end and restart notices are not bodies; a held row is kept as on the restart path.
 - The output lock and delivery lease (`terminal_outcome_delivery.rs:735-757`) prevent duplicates; a held body takes no lease.
 - Turn presence keeps a held turn Busy; that is `turn-presence`'s `EventuallyStableBusy`.
 - Census instrumentation (denominators, end evidence) is an observation contract checked by Rust tests.
 - tmux presence: with tmux alive the recovery budget never clears a row, so only the absent case is modelled.
+
+## W30 restart recovery notice (#7651 D19)
+
+Baseline `68695a5794`. W30 separates a verified execution end, the notice reservation and its remote result, and O's commit of the answer. The same durable episode slot arbitrates direct sends and existing O notice intents. The direct path makes one fresh notice attempt and leaves its reservation in place after an uncertain response. An older row without a usable episode key can settle without a notice. An O body commit still requires its own delivery evidence.
+
+| TLC 1.7.4 config | `NoLegacyBodyOnTui` | `RowClearedHasEvidence` | `W30NoticeAtMostOnce` | `W30NextInputRuns` |
+|---|---|---|---|---|
+| `WriterAdoptionW30Before` | RED, Legacy sends before adoption | GREEN | GREEN in the successful settle | RED, no transport confirmation can hold the row |
+| `WriterAdoptionW30After` | GREEN | GREEN, verified end admits clear | GREEN across a second boot | GREEN with an unknown notice result |
+
+`WriterAdoptionStage1` also passes. The model assumes definitive end evidence and fair local settlement, release of other custody, and queue reevaluation. The remote notice action has no fairness assumption. O publication is independent, even for an already adopted channel that also has a notice.
+
+| Transition or entry point | Production coordinates and effects |
+|---|---|
+| `RecoveryBody` | `src/services/discord/recovery_engine/completion_delivery.rs:467,483–491` selects the body-free path for a known Claude/Codex TUI row and returns `NoticeOnly`. The inherited identity refusal and process-thread gates precede it. |
+| `W30Notice`, `W30Reboot` | `src/services/discord/recovery_engine/restart_notice.rs:20–51` reserves the episode and schedules the existing one-shot notice transport. `src/services/tui_o/store/restart_notice.rs:87–116` shares the immutable reservation with `record`, including across boots. |
+| `OPost` | `src/services/tui_o/writer/deliver.rs:488` publishes and commits O pieces under the writer ledger protocol. The W30 direct send invokes no body commit or anchor binding. |
+| `W30Clear`, Herdr row end | `src/services/discord/recovery_engine/herdr_row_end/outcome.rs:80–86` selects W30 for a confirmed, unadopted TUI row with a mixed or unknown outcome and retains the neutral transport notice for other such rows. `src/services/discord/recovery_engine/herdr_row_end.rs:341` enters W30. The committed execution observation admits the guarded row clear at `:283–306` and the queue wake at `:311`. |
+| `W30Clear`, changed routing | `src/services/discord/recovery_engine/routing_orphan.rs:164–175` passes the outcome to the shared restart disposition. |
+| `W30Clear`, ownerless dead pane | `src/services/discord/recovery_engine/restore_inflight/kickoff_identity.rs:94–111` admits confirmed death and passes the outcome to the same disposition at `:129`. |
+| `W30Clear`, missing pane on restore | `src/services/discord/recovery_engine/restore_inflight.rs:1598,1615` keeps the termination audit and passes the outcome to the same disposition. |
+| `W30NextInput` | `src/services/discord/recovery_paths/shared.rs:165` admits the normal finish and clear. `src/services/discord/recovery_paths/restart.rs:112–129` wakes the queue after successful clear. `src/services/discord/queue_io/input_owner/closed.rs:42` schedules the reevaluation. |
+
+The three shared recovery transport calls in `completion_delivery.rs` still cover non-target W30, W31 and W32. The new direct W30 notice uses a separate non-body census row. The nested recovery module stays in the existing `discord::recovery_engine` partition.
 
 ## Watcher streaming and terminal delivery
 
