@@ -141,9 +141,8 @@ impl Passive {
                 &mut entry.screen_prefix,
             ]);
         }
-        if texts.iter().any(|text| !text.is_empty()) {
-            texts.into_iter().for_each(String::clear);
-        }
+        // Drop the allocation too: `clear` would keep every compacted frame's bytes resident.
+        texts.into_iter().for_each(|text| *text = String::new());
     }
 }
 #[derive(Default, Serialize, Deserialize)]

@@ -13,7 +13,6 @@ pub mod analytics;
 mod api_transport_tests;
 pub mod auth;
 pub mod auto_queue;
-pub mod automation_candidates;
 pub mod campaigns;
 pub mod claude_accounts_api;
 pub mod cluster;

@@ -98,6 +98,8 @@ pub mod runtime;
 // their existing names.
 #[path = "recovery_engine/completion_delivery.rs"]
 pub mod completion_delivery;
+#[path = "recovery_engine/restart_notice.rs"]
+mod restart_notice;
 #[path = "recovery_engine/unadopted_answer.rs"]
 mod unadopted_answer;
 // #3834 r2: behavior-preserving extraction of the restart-path inflight recovery

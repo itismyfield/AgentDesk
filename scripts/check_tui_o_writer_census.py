@@ -28,6 +28,8 @@ keeps that cut honest on every intermediate head:
   (e) TURN_MARK_SITES pins fresh-turn admission and Candidate publication.
       TURN_ADMISSION_ORDER keeps the live admission guard ahead of provider
       spawn, submission and bridge spawn along the production intake path.
+  (f) CODEX_IDLE_PRODUCERS pins the ownerless inflight recovery call. The
+      ordinary Codex scan has no body producer.
 
 Census PASS is not flip readiness. `flip_ready` is reported on its own line and
 is true only when no census row is deferred and every FLIP_READY_TESTS funnel
@@ -56,6 +58,10 @@ from collections import Counter
 from pathlib import Path
 
 PRIMITIVE_ROOT = "src/services/discord/"
+CODEX_IDLE_ROLLOUT = PRIMITIVE_ROOT + "tui_prompt_relay/codex_idle_rollout.rs"
+CODEX_IDLE_PRODUCERS = {
+    "run_codex_idle_response_tail": "ownerless_inflight_recovery",
+}
 PRIMITIVES: dict[str, str] = {
     "send_channel_message*": r"\bsend_channel_message\w*\s*\(",
     "dispatch_channel_message": r"\bdispatch_channel_message\s*\(",
@@ -191,6 +197,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "recovery_engine/completion_delivery.rs": {"relay_recovered_body_to_placeholder": 3},
     "recovery_engine/herdr_before_start_restart.rs": {"replace_message_with_outcome": 1},
     "recovery_engine/herdr_row_end.rs": {"relay_recovered_terminal_text_to_placeholder": 2},
+    "recovery_engine/restart_notice.rs": {"send_terminal_notice_http_once": 1},
     "recovery_engine/restore_inflight.rs": {"relay_recovered_terminal_text_to_placeholder": 2},
     "recovery_engine/terminal_text_idempotency.rs": {"replace_long_message*": 2, "send_long_message*": 2},
     "recovery_paths/controller_cutover.rs": {"deliver_turn_output*": 1},
@@ -304,11 +311,13 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "placeholder_sweeper.rs": ("1-D-notice", "KEEP_NONBODY"),
     # Control Notice via the reference helper; no O body authority or original/body text.
     "queue_io/turn_admission.rs": ("INPUT-FENCE-notice", "KEEP_NONBODY"),
+    # W30 confirmed TUI exits before these shared funnels. Keep non-target W30 and W31 coverage.
     "recovery_engine/completion_delivery.rs": ("W30,W31", "CUT_D"),
     # Dormant restart stop notice on the turn's own message, sent only when O peek is Ok(false).
     "recovery_engine/herdr_before_start_restart.rs": ("1-D-notice", "KEEP_NONBODY"),
     # Neutral restart notice on the turn's own card or a new message: no body, claim or context.
     "recovery_engine/herdr_row_end.rs": ("1-D-notice", "KEEP_NONBODY"),
+    "recovery_engine/restart_notice.rs": ("W30-notice", "KEEP_NONBODY"),
     "recovery_engine/restore_inflight.rs": ("1-D-notice", "KEEP_NONBODY"),
     "recovery_engine/terminal_text_idempotency.rs": ("W32", "COV:W32"),
     "recovery_paths/controller_cutover.rs": ("W30a", "COV:W30"),
@@ -330,10 +339,12 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "session_relay_sink.rs": ("W20", "CUT_D"),
     "session_relay_sink/journal.rs": ("W20b", "COV:W20"),
     "session_relay_sink/short_controller.rs": ("W20a", "COV:W20"),
-    "session_relay_sink/task_notification_context.rs": ("W20d,W21", "COV:W20"),
+    # W21 confirmed TUI responses bypass this sink's claim and POST; W20d and non-TUI sends remain gated.
+    "session_relay_sink/task_notification_context.rs": ("W20d,W21", "CUT_D"),
     "startup_reclaim.rs": ("1-D-notice", "KEEP_NONBODY"),
     "subagent_card.rs": ("SUBAGENT-CARD", "KEEP_NONBODY"),
-    "task_notification_delivery/response_chunks.rs": ("W21", "COV:W20"),
+    # Shared transport still called by the watcher and non-TUI delivery routes.
+    "task_notification_delivery/response_chunks.rs": ("W21", "CUT_D"),
     "tmux_placeholder_suppression/ops.rs": ("W05", "KEEP_NONBODY"),
     "tmux_restart_handoff.rs": ("W34", "CUT_D"),
     "tmux_watcher.rs": ("W01,W03", "CUT_D", "tmux_watcher/terminal_direct_fallback.rs"),
@@ -418,12 +429,12 @@ EXPECTED_GATES: dict[str, tuple[str, ...]] = {
     ),
     "src/services/discord/session_relay_sink.rs": (
         "deliver_response:peek",
-        "deliver_response:peek",
         "deliver_response:claim",
         "deliver_response:claim",
     ),
     "src/services/discord/session_relay_sink/task_notification_context.rs": (
-        "task_response_claim_for_card:peek",
+        # A confirmed Claude/Codex TUI task response is O's: W21 takes no Legacy claim (#7651).
+        "o_answer:peek",
         "deliver_new_message_with_task_authority:claim",
         "deliver_new_message_with_task_authority:claim",
     ),
@@ -979,6 +990,13 @@ def measure(root: Path, pinned_test_only_files=None):
         rel = path.relative_to(root).as_posix()
         text = classifier._production_text(path)
         seen.add(rel)
+        if rel == CODEX_IDLE_ROLLOUT:
+            names = (*CODEX_IDLE_PRODUCERS, "recover_idle_partial_response")
+            calls = {name: re.compile(rf"\b{name}\s*\(") for name in names}
+            have = _gate_sites(text, calls)
+            want = [f"replay_and_relay_codex_sources:{name}" for name in CODEX_IDLE_PRODUCERS]
+            if have != want:
+                admission_problems.append(f"Codex idle producers: {rel} has {have}, expected {want}")
         if transport_enabled:
             sites, errors = _transport_requests(rel, text)
             transport_sites.update(sites)
@@ -1201,6 +1219,7 @@ def body_probe_snapshot(root: Path, evidence=None, identity=None) -> dict:
     try:
         data = json.loads(raw)
         require(type(data["schema_version"]) is int and data["schema_version"] == 1)
+        require(data["codex_idle_producers"] == CODEX_IDLE_PRODUCERS)
         rows = data["probes"]
         require(isinstance(rows, list) and bool(rows))
         seen, measured = set(), Counter()
