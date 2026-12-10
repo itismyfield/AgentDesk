@@ -199,34 +199,28 @@ fn schedule_pending_paused_turn_watcher_attach(request: PausedTurnWatcherAttachR
     );
 }
 
+/// Test builds: a legacy-host paused attach that may schedule the cold retry.
 #[cfg(all(test, unix))]
-#[allow(clippy::too_many_arguments)]
 fn attach_paused_turn_watcher(
     shared: &Arc<SharedData>,
-    http: Arc<serenity::Http>,
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
-    tmux_session_name: Option<String>,
-    output_path: Option<String>,
+    tmux_session_name: &str,
+    output_path: &str,
     initial_offset: u64,
     source: &'static str,
-    thread_parent_channel_id: Option<serenity::ChannelId>,
 ) -> serenity::ChannelId {
-    let (Some(tmux_session_name), Some(output_path)) = (tmux_session_name, output_path) else {
-        return channel_id;
-    };
-    let host = HostSnapshot::new(WatchHost::Legacy);
     let request = PausedTurnWatcherAttachRequest {
         shared: shared.clone(),
-        http,
+        http: Arc::new(serenity::Http::new("Bot test-token")),
         provider: provider.clone(),
         channel_id,
-        tmux_session_name,
-        output_path,
+        tmux_session_name: tmux_session_name.to_string(),
+        output_path: output_path.to_string(),
         initial_offset,
         source,
-        thread_parent_channel_id,
-        host: Arc::new(host),
+        thread_parent_channel_id: None,
+        host: Arc::new(HostSnapshot::new(WatchHost::Legacy)),
     };
     attach_paused_turn_watcher_inner(request, true).expect("a legacy attach is never withheld")
 }
@@ -299,6 +293,19 @@ pub(super) async fn attach_intake_turn_watcher(
     thread_parent_channel_id: Option<serenity::ChannelId>,
     inflight_state: &mut InflightTurnState,
 ) -> Option<serenity::ChannelId> {
+    #[cfg(unix)]
+    if let (Some(tmux_session_name), Some(_)) = (&tmux_session_name, &output_path)
+        && crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel(
+            inflight_state.channel_id,
+            inflight_state.runtime_kind,
+        ) == Ok(true)
+    {
+        let owner = active_watcher_owner_for_tmux(shared, tmux_session_name)
+            .inspect(|owner| open_turn_pause_window(shared, *owner))
+            .unwrap_or(channel_id);
+        record_watcher_owner(inflight_state, owner);
+        return Some(owner);
+    }
     attach_paused_turn_watcher_for_inflight(
         shared,
         http,
@@ -624,14 +631,12 @@ mod cold_start_retry_tests {
 
         let owner = attach_paused_turn_watcher(
             &shared,
-            Arc::new(poise::serenity_prelude::Http::new("Bot test-token")),
             &ProviderKind::Codex,
             channel,
-            Some(tmux_name.clone()),
-            Some("/tmp/agentdesk-cold-start-retry-output.jsonl".to_string()),
+            &tmux_name,
+            "/tmp/agentdesk-cold-start-retry-output.jsonl",
             42,
             "unit-test-cold-start-restore",
-            None,
         );
 
         assert_eq!(owner, channel);
@@ -786,14 +791,12 @@ mod cold_start_retry_tests {
 
         let owner = attach_paused_turn_watcher(
             &shared,
-            Arc::new(poise::serenity_prelude::Http::new("Bot test-token")),
             &ProviderKind::Claude,
             channel,
-            Some(tmux_name.clone()),
-            Some(output_path.to_string()),
+            &tmux_name,
+            output_path,
             0,
             "turn_start_headless",
-            None,
         );
 
         assert_eq!(owner, channel);
