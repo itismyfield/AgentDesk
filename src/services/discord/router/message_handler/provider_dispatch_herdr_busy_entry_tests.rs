@@ -386,9 +386,14 @@ impl Intake {
             std::ffi::OsStr::new("disabled"),
         );
         let tmux = fx.cwd.path().join("tmux");
+        let missing = if cached_name {
+            "fixture has no tmux host"
+        } else {
+            "can't find session: fixture"
+        };
         std::fs::write(
             &tmux,
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$AGENTDESK_ROOT_DIR/i8114-tmux.calls\"\necho 'fixture has no tmux host' >&2\nexit 1\n",
+            format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$AGENTDESK_ROOT_DIR/i8114-tmux.calls\"\necho \"{missing}\" >&2\nexit 1\n"),
         )
         .unwrap();
         std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o700)).unwrap();
