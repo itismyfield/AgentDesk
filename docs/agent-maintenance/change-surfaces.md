@@ -2447,6 +2447,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/cli/doctor/orchestrator.rs`
 - `src/cli/init.rs`
 - `src/cli/provider_cli/mod.rs`
+- `src/config/test_instance/environment.rs`
 - `src/db/auto_queue/entries.rs`
 - `src/db/dispatched_sessions.rs`
 - `src/db/dispatches/mod.rs`
@@ -2493,6 +2494,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/turn_bridge/terminal_outcome_delivery.rs`
 - `src/services/discord/turn_bridge/tmux_runtime.rs`
 - `src/services/discord/turn_presence/activity.rs`
+- `src/services/discord/turn_presence/supervisor.rs`
 - `src/services/dispatches/discord_delivery/orchestration.rs`
 - `src/services/dispatches/outbox_route.rs`
 - `src/services/engine_runtime/mod.rs`

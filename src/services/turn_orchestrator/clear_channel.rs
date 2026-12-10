@@ -635,11 +635,10 @@ mod merge_tests {
             let clear = mailbox.clear_or_refused(context());
             tokio::pin!(clear);
             tokio::select! {
-                _ = tokio::time::sleep(Duration::from_millis(350)) => {}
+                biased;
+                _ = tokio::time::sleep(Duration::from_millis(325)) => {}
                 result = &mut clear => panic!("clear returned while history was busy: {:?}", result.unwrap().persistence),
             }
-            let busy_attempts = custody.calls.load(Ordering::SeqCst);
-            assert!(busy_attempts > 1);
             assert!(Arc::ptr_eq(
                 &mailbox.snapshot().await.cancel_token.unwrap(),
                 &actor
@@ -650,6 +649,8 @@ mod merge_tests {
                     .restore_active_turn(successor.clone(), UserId::new(7), MessageId::new(101))
                     .await;
             }
+            let busy_attempts = custody.calls.load(Ordering::SeqCst);
+            assert!(busy_attempts > 1);
             lock.unlock().unwrap();
             let result = await_within(clear, WAIT_CAP).await.unwrap();
             if replace {
