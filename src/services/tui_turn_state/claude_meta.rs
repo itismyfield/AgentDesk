@@ -571,17 +571,24 @@ fn walk(
 }
 
 pub(crate) fn recent_background_activity(path: &Path, session: &str) -> bool {
-    read_recent_jsonl_window(path, TURN_STATE_TAIL_BYTES).is_ok_and(|window| {
-        window.lines.iter().rev().any(|line| {
-            serde_json::from_str::<Value>(line).is_ok_and(|record| {
-                claude_sidechain_record(&record)
-                    || record["toolUseResult"]["status"] == "async_launched"
+    let mut initial_window = true;
+    tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |window| {
+        if std::mem::take(&mut initial_window)
+            && window.lines.iter().rev().any(|line| {
+                serde_json::from_str::<Value>(line).is_ok_and(|record| {
+                    claude_sidechain_record(&record)
+                        || record["toolUseResult"]["status"] == "async_launched"
+                })
             })
-        }) || monitor_launched_in_parent(&window, session)
+        {
+            return Some(true);
+        }
+        monitor_launched_in_parent(&window, session)
     })
+    .unwrap_or(false)
 }
 
-fn monitor_launched_in_parent(window: &JsonlTailWindow, session: &str) -> bool {
+fn monitor_launched_in_parent(window: &JsonlTailWindow, session: &str) -> Option<bool> {
     let mut closing_tail = true;
     let mut launches = BTreeSet::new();
     for line in window
@@ -591,7 +598,7 @@ fn monitor_launched_in_parent(window: &JsonlTailWindow, session: &str) -> bool {
         .filter(|line| !line.trim().is_empty())
     {
         let Ok(record) = serde_json::from_str::<Value>(line) else {
-            return false;
+            return Some(false);
         };
         if claude_sidechain_record(&record) {
             continue;
@@ -600,11 +607,11 @@ fn monitor_launched_in_parent(window: &JsonlTailWindow, session: &str) -> bool {
             .as_str()
             .or_else(|| record["session_id"].as_str());
         if native.is_some_and(|id| id != session) {
-            return false;
+            return Some(false);
         }
         if reply_close_metadata(&record) || record["type"] == "result" {
             if !closing_tail {
-                return false;
+                return Some(false);
             }
             continue;
         }
@@ -612,7 +619,7 @@ fn monitor_launched_in_parent(window: &JsonlTailWindow, session: &str) -> bool {
         match record["type"].as_str() {
             Some("assistant") => {
                 if completed_reply(&record) && !closing_tail {
-                    return false;
+                    return Some(false);
                 }
                 closing_tail = false;
                 if native == Some(session)
@@ -622,14 +629,14 @@ fn monitor_launched_in_parent(window: &JsonlTailWindow, session: &str) -> bool {
                             && block["id"].as_str().is_some_and(|id| launches.contains(id))
                     })
                 {
-                    return true;
+                    return Some(true);
                 }
             }
             Some("user") => {
                 let Some(blocks) = content.filter(|blocks| {
                     !blocks.is_empty() && blocks.iter().all(|block| block["type"] == "tool_result")
                 }) else {
-                    return false;
+                    return Some(false);
                 };
                 closing_tail = false;
                 if native == Some(session)
@@ -645,12 +652,12 @@ fn monitor_launched_in_parent(window: &JsonlTailWindow, session: &str) -> bool {
                     Some("compact_boundary" | "init" | "scheduled_task_fire")
                 ) =>
             {
-                return false;
+                return Some(false);
             }
             _ => {}
         }
     }
-    false
+    window.window_covers_file.then_some(false)
 }
 
 fn monitor_launch_id<'a>(launch: &Value, result: &'a Value) -> Option<&'a str> {

@@ -730,6 +730,7 @@ input-single-path/HerdrIdleMetaManualUnlistedBefore.cfg	HerdrIdleMeta	NoBusyFram
 input-single-path/HerdrIdleMetaMonitorBefore.cfg	HerdrIdleMeta	-	IdleInputEventuallyResolves
 input-single-path/HerdrIdleMetaMonitorFixed.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaMonitorForeign.cfg	HerdrIdleMeta	-	-
+input-single-path/HerdrIdleMetaMonitorNarrow.cfg	HerdrIdleMeta	-	IdleInputEventuallyResolves
 input-single-path/HerdrIdleMetaNewPrompt.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaQuietStop.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaStopBefore.cfg	HerdrIdleMeta	IdleNeedsClosedReply,NoIdlePasteDuringStopContinuation,NoProofBeforeStopContinuationOpener	-

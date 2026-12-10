@@ -530,6 +530,17 @@ fn background_parent_settles_before_queued_inputs(work: DetachedWork) {
                 {"type":"tool_result","tool_use_id":tool_id,"content":result}
             ]},"toolUseResult":launch}),
         ]);
+        if matches!(work, DetachedWork::Monitor) {
+            append(&started.path, &[
+                json!({"type":"assistant","uuid":uuid(),"sessionId":session,"apiBlockIndex":0,"message":{
+                    "id":uuid(),"role":"assistant","stop_reason":"tool_use","content":[
+                        {"type":"tool_use","id":"toolu_read","name":"Read","input":{"file_path":"/workspace/output.txt"}}
+                    ]}}),
+                json!({"type":"user","uuid":uuid(),"sessionId":session,"message":{"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"toolu_read","content":"file contents\n".repeat(6144)}
+                ]}}),
+            ]);
+        }
         append(&started.path, &[
             json!({"type":"assistant","uuid":uuid(),"sessionId":session,"apiBlockIndex":0,
                 "message":{"id":uuid(),"role":"assistant","stop_reason":"end_turn",

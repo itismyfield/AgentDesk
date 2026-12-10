@@ -11,8 +11,8 @@ TurnOpen == (Manual /\ ~ManualClosed) \/ Turn \in {"tool", "streaming", "compact
              "bracket-talk", "bracket-unclosed"}
 \* bracket-*: a record inside a compaction that its notice closed (or, unclosed, did not close).
 StopCase == Turn \in {"stop-continuation", "quiet-stop"}
-MonitorCase == Turn \in {"monitor-parent", "monitor-other-evidence"}
-MonitorCallScope == IF Turn = "monitor-parent" THEN {"current"}
+MonitorCase == Turn \in {"monitor-parent", "monitor-parent-wide", "monitor-other-evidence"}
+MonitorCallScope == IF Turn # "monitor-other-evidence" THEN {"current"}
                     ELSE {"previous-turn", "other-source", "wrong-tool", "missing-result"}
 MonitorParentClosed == MonitorCase /\ r.monitorClosed
 MonitorEvidence == MonitorParentClosed /\ r.monitorCall = "current" /\ r.monitorResult = "matched"
@@ -42,7 +42,10 @@ WriterObserved == IF BeyondDecidingWindow THEN "Held" ELSE Observed
 IdleVerified == MonitorParentClosed \/
                 (Observed = "Idle" /\ ~BeyondDecidingWindow
                  /\ (Policy \in {"Fixed", "BroadStop"} \/ Mutant = "AnyMetaIdle"))
-ReadSource == IF MonitorCase THEN Policy = "Fixed" /\ MonitorEvidence ELSE ~IdleVerified
+MonitorInWindow == Turn # "monitor-parent-wide" \/ Policy = "Fixed"
+ReadSource == IF MonitorCase THEN MonitorEvidence /\ MonitorInWindow
+                                    /\ Policy \in {"NarrowMonitor", "Fixed"}
+              ELSE ~IdleVerified
 Admitted(source) == WriterObserved \in {"Idle", "Busy"} /\ source
 ProbeReady == ~MonitorCase /\ (WriterObserved = "Busy" \/ IdleVerified)
 

@@ -226,8 +226,8 @@ stateDiagram-v2
 | `AppendStopOutput` | `src/services/claude_tui/readiness/mod.rs:560` `note_hook`와 `src/services/tui_turn_state/claude_meta.rs:187` `quiet_stop_summary`가 Stop 증거를 받는다. |
 | `ContinuationOpener` | `src/services/tui_turn_state/claude_meta.rs:388` `opens_turn`이 Stop의 추가 문맥을 인식한다. |
 | `ContinuationFinishes` | `src/services/tui_turn_state/claude_meta.rs:441` `completed_reply`와 `src/services/claude_tui/readiness/mod.rs:141` `observe_terminal_completion`으로 후속 답을 확인한다. |
-| `AppendMonitorCall` | `src/services/tui_turn_state/claude_meta.rs:613` `monitor_launched_in_parent`가 바인딩된 root assistant의 Monitor 호출을 확인한다. |
-| `AppendMonitorResult` | `src/services/tui_turn_state/claude_meta.rs:628`의 root user 결과와 `src/services/tui_turn_state/claude_meta.rs:656` `monitor_launch_id`가 동일 도구 ID와 실행 결과를 증명한다. |
+| `AppendMonitorCall` | `src/services/tui_turn_state/claude_meta.rs:620` `monitor_launched_in_parent`가 바인딩된 root assistant의 Monitor 호출을 확인한다. |
+| `AppendMonitorResult` | `src/services/tui_turn_state/claude_meta.rs:635`의 root user 결과와 `src/services/tui_turn_state/claude_meta.rs:663` `monitor_launch_id`가 동일 도구 ID와 실행 결과를 증명한다. |
 | `AppendMonitorClose` | `src/services/claude_tui/host_input/busy/herdr.rs:369` `background_parent_completed`가 현재 source의 `observe_terminal_completion`을 요구한다. |
 | `OwnerInput` | `src/services/discord/queue_io/input_owner/admission.rs:47` `admit`이 원본을 받고 `src/services/discord/queue_io/input_owner/drive.rs:443` `run_pass`가 front를 처리한다. |
 | `CheckAdmits` | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:435` `hand_busy` → `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:38` `running` → `src/services/discord/queue_io/input_owner/claude_handoff.rs:670` `observe_busy` → `src/services/claude_tui/host_input/busy/herdr.rs:332` `observe`. 유휴·source 없음이면 `turn_completion_pending`을 반환한다. |
@@ -244,6 +244,9 @@ stateDiagram-v2
 | 시험 | 범주 | TLC 1.7.4 |
 |---|---|---|
 | `HerdrIdleMetaMonitorBefore.cfg` | ⑥ | 예상 RED `IdleInputEventuallyResolves`. 올바른 호출·결과와 부모 종료가 있어도 front가 보류된다. |
-| `HerdrIdleMetaMonitorFixed.cfg` | ⑥ | GREEN. 같은 front가 한 번 전달된다. |
+| `HerdrIdleMetaMonitorFixed.cfg` | ⑥ | GREEN. 첫 읽기 범위 밖의 현재 턴 증거를 찾아 같은 front를 한 번 전달한다. |
+| `HerdrIdleMetaMonitorNarrow.cfg` | ⑥ | 예상 RED `IdleInputEventuallyResolves`. 64 KiB에서 읽기를 끝내면 긴 현재 턴의 증거를 놓친다. |
 | `HerdrIdleMetaMonitorForeign.cfg` | ⑥ | GREEN. 이전 턴, 다른 source, 다른 도구 ID, 결과 누락 분기에서 모두 보류된다. |
 | `monitor_parent_settles_before_followup_pg` | ①·② | Herdr 캡처 실패 중 Stop 직후부터 첫 owner pass의 전달 결과, 원본별 paste·Enter, native `Executed`와 응답 게시 횟수를 확인한다. |
+
+Monitor 판독은 `src/services/tui_turn_state/claude_meta.rs:573`에서 첫 64 KiB를 읽고 증거가 미결이면 `src/services/tui_turn_state/tool_open.rs:69`의 `widen`으로 최대 4 MiB까지 다시 읽는다. 턴 또는 source 경계에 닿으면 판독을 끝낸다. Rust 회귀는 Monitor 결과 뒤 같은 턴에 64 KiB보다 큰 Read 결과를 추가한다. #3277 경고는 watcher reconciler의 terminal probe 경로에서 발생한다. 이 회귀는 native writer 정산을 실행하므로, 운영 watcher의 경고 미발생은 배포 검증 항목이다.
