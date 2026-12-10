@@ -1,4 +1,5 @@
 use std::path::Path;
+mod native_error_tests;
 #[cfg(test)]
 use std::path::PathBuf;
 #[cfg(test)]
