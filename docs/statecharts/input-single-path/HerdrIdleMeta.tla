@@ -1,5 +1,4 @@
 ---- MODULE HerdrIdleMeta ----
-\* One exact source, owner front and live pane; only the transcript tail changes.
 EXTENDS Naturals
 CONSTANTS Policy, Turn, Mutant
 VARIABLE r
@@ -12,6 +11,11 @@ TurnOpen == (Manual /\ ~ManualClosed) \/ Turn \in {"tool", "streaming", "compact
              "bracket-talk", "bracket-unclosed"}
 \* bracket-*: a record inside a compaction that its notice closed (or, unclosed, did not close).
 StopCase == Turn \in {"stop-continuation", "quiet-stop"}
+MonitorCase == Turn \in {"monitor-parent", "monitor-other-evidence"}
+MonitorCallScope == IF Turn = "monitor-parent" THEN {"current"}
+                    ELSE {"previous-turn", "other-source", "wrong-tool", "missing-result"}
+MonitorParentClosed == MonitorCase /\ r.monitorClosed
+MonitorEvidence == MonitorParentClosed /\ r.monitorCall = "current" /\ r.monitorResult = "matched"
 BeyondDecidingWindow == Turn \in {"closed-beyond-window", "closed-beyond-cap"}
 ManualReading ==
     IF ~r.output THEN IF Mutant = "ManualCloseOnSummary" THEN "Idle" ELSE "Held"
@@ -20,7 +24,8 @@ ManualReading ==
     ELSE IF Policy = "Before" THEN IF r.marker THEN "Held" ELSE "Busy"
     ELSE IF Turn = "manual-closed-unlisted" /\ Mutant = "ManualListedOnly" THEN "Held"
     ELSE "Idle"
-Observed == IF Manual THEN ManualReading
+Observed == IF MonitorCase THEN IF MonitorParentClosed THEN "Idle" ELSE "Busy"
+            ELSE IF Manual THEN ManualReading
             ELSE IF Turn = "stop-continuation"
                THEN IF r.continuationComplete THEN "Idle"
                     ELSE IF r.openerVisible THEN "Busy"
@@ -34,19 +39,21 @@ WriterObserved == IF BeyondDecidingWindow THEN "Held" ELSE Observed
 \* Idle readiness returns before source capture. A previously captured busy operation
 \* therefore refuses, then its shared probe wakes the owner to take the Idle route.
 \* The long metadata cases leave the independent 256 KiB readiness scan without a reply.
-IdleVerified == Observed = "Idle" /\ ~BeyondDecidingWindow
-                /\ (Policy \in {"Fixed", "BroadStop"} \/ Mutant = "AnyMetaIdle")
-ReadSource == ~IdleVerified
-Admitted == WriterObserved \in {"Idle", "Busy"} /\ ReadSource
-ProbeReady == WriterObserved = "Busy" \/ IdleVerified
+IdleVerified == MonitorParentClosed \/
+                (Observed = "Idle" /\ ~BeyondDecidingWindow
+                 /\ (Policy \in {"Fixed", "BroadStop"} \/ Mutant = "AnyMetaIdle"))
+ReadSource == IF MonitorCase THEN Policy = "Fixed" /\ MonitorEvidence ELSE ~IdleVerified
+Admitted(source) == WriterObserved \in {"Idle", "Busy"} /\ source
+ProbeReady == ~MonitorCase /\ (WriterObserved = "Busy" \/ IdleVerified)
 
 Init == r = [output |-> FALSE, marker |-> FALSE, phase |-> "before-tail", queued |-> FALSE,
     observed |-> "none", source |-> TRUE, idleVerified |-> FALSE,
     admits |-> FALSE, probe |-> "none", verdict |-> "none",
     route |-> "none", delivered |-> FALSE, explainedEnd |-> FALSE,
     idlePastes |-> 0, busyFrames |-> 0,
-    continuingStop |-> FALSE, openerVisible |-> FALSE, continuationComplete |-> FALSE]
-AppendNeutralTail == /\ r.phase = "before-tail" /\ ~StopCase
+    continuingStop |-> FALSE, openerVisible |-> FALSE, continuationComplete |-> FALSE,
+    monitorCall |-> "none", monitorResult |-> "none", monitorClosed |-> FALSE]
+AppendNeutralTail == /\ r.phase = "before-tail" /\ ~StopCase /\ ~MonitorCase
                      /\ r' = [r EXCEPT !.phase = "tail"]
 \* Output and the trailing session marker can arrive on either side of an owner read.
 CompactOutput == /\ Manual /\ Turn # "manual-compacting" /\ ~r.output
@@ -62,13 +69,25 @@ ContinuationOpener == /\ r.continuingStop /\ ~r.openerVisible
                       /\ r' = [r EXCEPT !.openerVisible = TRUE]
 ContinuationFinishes == /\ r.openerVisible /\ ~r.continuationComplete
                         /\ r' = [r EXCEPT !.continuationComplete = TRUE]
+AppendMonitorCall == /\ MonitorCase /\ r.monitorCall = "none"
+                     /\ \E scope \in MonitorCallScope:
+                           r' = [r EXCEPT !.monitorCall = scope]
+AppendMonitorResult == /\ r.monitorCall # "none" /\ r.monitorResult = "none"
+                       /\ r' = [r EXCEPT !.monitorResult =
+                             CASE r.monitorCall = "wrong-tool" -> "mismatched"
+                               [] r.monitorCall = "missing-result" -> "missing"
+                               [] OTHER -> "matched"]
+AppendMonitorClose == /\ r.monitorResult # "none" /\ r.phase = "before-tail"
+                      /\ r' = [r EXCEPT !.phase = "tail", !.monitorClosed = TRUE]
 OwnerInput == /\ r.phase = "tail"
               /\ r' = [r EXCEPT !.phase = "queued", !.queued = TRUE]
 CheckAdmits == /\ r.phase = "queued"
-               /\ r' = [r EXCEPT !.observed = Observed, !.source = ReadSource,
-                   !.idleVerified = IdleVerified, !.admits = Admitted,
-                   !.phase = IF Admitted THEN "busy-ready" ELSE "held",
-                   !.route = IF Admitted THEN "busy" ELSE "none"]
+               /\ LET source == ReadSource
+                      admits == Admitted(source)
+                  IN r' = [r EXCEPT !.observed = Observed, !.source = source,
+                       !.idleVerified = IdleVerified, !.admits = admits,
+                       !.phase = IF admits THEN "busy-ready" ELSE "held",
+                       !.route = IF admits THEN "busy" ELSE "none"]
 HeldWatch == /\ r.phase = "held"
              /\ r' = [r EXCEPT !.observed = Observed, !.idleVerified = IdleVerified,
                  !.probe = IF ProbeReady THEN "Ready" ELSE "Unknown",
@@ -81,21 +100,23 @@ IdlePaste == /\ r.phase = "idle-ready" /\ IdleVerified
              /\ r' = [r EXCEPT !.phase = "done", !.delivered = TRUE,
                                !.idlePastes = @ + 1]
 \* Existing busy framing is an intentional running-turn route, never an Idle paste.
-BusyFrame == /\ r.phase = "busy-ready" /\ Admitted
+BusyFrame == /\ r.phase = "busy-ready" /\ r.source /\ Admitted(ReadSource)
              /\ r' = [r EXCEPT !.phase = "done", !.delivered = TRUE,
                                !.busyFrames = @ + 1]
 RevalidateIdle == /\ r.phase = "idle-ready" /\ ~IdleVerified
                   /\ r' = [r EXCEPT !.phase = "held", !.idleVerified = FALSE]
-RevalidateBusy == /\ r.phase = "busy-ready" /\ ~Admitted
+RevalidateBusy == /\ r.phase = "busy-ready" /\ ~Admitted(ReadSource)
                   /\ r' = [r EXCEPT !.phase = "held", !.idleVerified = IdleVerified]
 Done == /\ r.phase = "done" /\ UNCHANGED vars
 Next == CompactOutput \/ SessionStateBlock \/ AppendNeutralTail \/ AppendStopOutput \/ ContinuationOpener \/ ContinuationFinishes \/ OwnerInput \/ CheckAdmits \/ HeldWatch
         \/ OwnerRetry \/ IdlePaste \/ BusyFrame \/ RevalidateIdle \/ RevalidateBusy \/ Done
+        \/ AppendMonitorCall \/ AppendMonitorResult \/ AppendMonitorClose
 Fairness == WF_vars(CompactOutput) /\ WF_vars(SessionStateBlock) /\ WF_vars(AppendNeutralTail) /\ WF_vars(AppendStopOutput)
             /\ WF_vars(ContinuationOpener) /\ WF_vars(ContinuationFinishes) /\ WF_vars(OwnerInput)
             /\ WF_vars(CheckAdmits) /\ WF_vars(HeldWatch)
             /\ WF_vars(OwnerRetry) /\ WF_vars(IdlePaste) /\ WF_vars(BusyFrame)
             /\ WF_vars(RevalidateIdle) /\ WF_vars(RevalidateBusy)
+            /\ WF_vars(AppendMonitorCall) /\ WF_vars(AppendMonitorResult) /\ WF_vars(AppendMonitorClose)
 Spec == Init /\ [][Next]_vars /\ Fairness
 
 TypeOK == r.phase \in {"before-tail", "tail", "queued", "busy-ready", "held",
@@ -106,8 +127,10 @@ NoRunningIdleDelegation == TurnOpen => ~r.idleVerified
 NoBusyFrameOnClosedCompact == ManualClosed => r.busyFrames = 0
 IdleNeedsClosedReply == (r.idleVerified \/ (BeyondDecidingWindow /\ r.observed = "Idle"))
     => ManualClosed \/ Turn \in {"closed", "closed-beyond-window", "quiet-stop", "bracket-unlisted"}
-       \/ (Turn = "stop-continuation" /\ r.continuationComplete)
+       \/ (Turn = "stop-continuation" /\ r.continuationComplete) \/ MonitorParentClosed
 AtMostOneDelivery == r.idlePastes + r.busyFrames <= 1
+MonitorAdmissionNeedsExactEvidence == (MonitorCase /\ (r.admits \/ r.delivered)) => MonitorEvidence
+MonitorLeaseUsesReceiptFrame == MonitorCase => r.idlePastes = 0
 NoIdlePasteDuringStopContinuation == r.continuingStop /\ ~r.continuationComplete => r.idlePastes = 0
 NoProofBeforeStopContinuationOpener == r.continuingStop /\ ~r.openerVisible => ~r.idleVerified
 WakeRequiresReady == r.verdict = "Wake" => r.probe = "Ready"

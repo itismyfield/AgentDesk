@@ -570,16 +570,98 @@ fn walk(
     )
 }
 
-/// Recent detached work can outlive the foreground turn that started it.
-pub(crate) fn recent_background_activity(path: &Path) -> bool {
+pub(crate) fn recent_background_activity(path: &Path, session: &str) -> bool {
     read_recent_jsonl_window(path, TURN_STATE_TAIL_BYTES).is_ok_and(|window| {
         window.lines.iter().rev().any(|line| {
             serde_json::from_str::<Value>(line).is_ok_and(|record| {
                 claude_sidechain_record(&record)
                     || record["toolUseResult"]["status"] == "async_launched"
             })
-        })
+        }) || monitor_launched_in_parent(&window, session)
     })
+}
+
+fn monitor_launched_in_parent(window: &JsonlTailWindow, session: &str) -> bool {
+    let mut closing_tail = true;
+    let mut launches = BTreeSet::new();
+    for line in window
+        .lines
+        .iter()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+    {
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            return false;
+        };
+        if claude_sidechain_record(&record) {
+            continue;
+        }
+        let native = record["sessionId"]
+            .as_str()
+            .or_else(|| record["session_id"].as_str());
+        if native.is_some_and(|id| id != session) {
+            return false;
+        }
+        if reply_close_metadata(&record) || record["type"] == "result" {
+            if !closing_tail {
+                return false;
+            }
+            continue;
+        }
+        let content = record.pointer("/message/content").and_then(Value::as_array);
+        match record["type"].as_str() {
+            Some("assistant") => {
+                if completed_reply(&record) && !closing_tail {
+                    return false;
+                }
+                closing_tail = false;
+                if native == Some(session)
+                    && content.into_iter().flatten().any(|block| {
+                        block["type"] == "tool_use"
+                            && block["name"] == "Monitor"
+                            && block["id"].as_str().is_some_and(|id| launches.contains(id))
+                    })
+                {
+                    return true;
+                }
+            }
+            Some("user") => {
+                let Some(blocks) = content.filter(|blocks| {
+                    !blocks.is_empty() && blocks.iter().all(|block| block["type"] == "tool_result")
+                }) else {
+                    return false;
+                };
+                closing_tail = false;
+                if native == Some(session)
+                    && let [result] = blocks.as_slice()
+                    && let Some(id) = monitor_launch_id(&record["toolUseResult"], result)
+                {
+                    launches.insert(id.to_owned());
+                }
+            }
+            Some("system")
+                if matches!(
+                    record["subtype"].as_str(),
+                    Some("compact_boundary" | "init" | "scheduled_task_fire")
+                ) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn monitor_launch_id<'a>(launch: &Value, result: &'a Value) -> Option<&'a str> {
+    if result["is_error"].as_bool().unwrap_or(false)
+        || launch["taskId"].as_str().is_none_or(str::is_empty)
+        || launch["timeoutMs"].as_u64().is_none()
+        || launch["persistent"].as_bool().is_none()
+    {
+        return None;
+    }
+    result["tool_use_id"].as_str().filter(|id| !id.is_empty())
 }
 
 fn native_notification(record: &Value) -> bool {
