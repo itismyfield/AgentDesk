@@ -83,12 +83,10 @@ pub(crate) async fn prepare_session_hosts_boot(
     pool: Option<&sqlx::PgPool>,
 ) -> crate::config::session_hosts::migration::HostsBootSelection {
     use crate::config::session_hosts::{approval_store::FileApprovalStore, migration};
-    migration::select(
+    migration::select_for_boot(
         candidate,
         &FileApprovalStore::runtime(),
         &migration::PgRows(pool),
-        &migration::NoHoldStore,
-        false,
     )
     .await
 }

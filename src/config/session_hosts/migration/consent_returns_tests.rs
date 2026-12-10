@@ -1,4 +1,4 @@
-use super::super::{MigrationRow, RowSource, binding_digest, select};
+use super::super::{MigrationRow, RowSource, binding_digest, select_for_boot};
 use super::*;
 use crate::config::session_hosts::approval_store::{
     ApprovalStore, FAIL_CURRENT_SYNC, FileApprovalStore,
@@ -87,15 +87,9 @@ async fn boot(
     candidate: &BootSessionHosts,
     rows: bool,
 ) -> (BootSessionHosts, Option<&'static str>, Vec<String>) {
-    let (hosts, metadata) = select(
-        candidate.clone(),
-        approvals,
-        &Rows(rows),
-        &ConsentHolds,
-        false,
-    )
-    .await
-    .into_parts();
+    let (hosts, metadata) = select_for_boot(candidate.clone(), approvals, &Rows(rows))
+        .await
+        .into_parts();
     let diagnostic = metadata.migration().cloned();
     let blockers = diagnostic.iter().flat_map(|d| d.blockers.clone()).collect();
     (hosts, diagnostic.map(|d| d.reason), blockers)
