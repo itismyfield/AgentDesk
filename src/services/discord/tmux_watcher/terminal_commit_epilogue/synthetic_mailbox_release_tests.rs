@@ -10,6 +10,7 @@ use crate::services::discord::tmux::tmux_watcher::turn_identity::{
 use crate::services::discord::tmux::{HostSnapshot, WatchHost};
 use crate::services::discord::{InflightTurnState, SharedData, TmuxRelayCoord};
 use crate::services::provider::ProviderKind;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{
     ExternalInputRelayLease, ExternalInputRelayOwner, TuiRuntimeBinding,
 };
@@ -172,8 +173,7 @@ fn run(late_row: LateRow, snapshot_has_row: bool) -> (bool, Option<serenity::Mes
             let output = temp.path().join("transcript.jsonl");
             // Prior turns already filled the transcript: the synthetic turn starts mid-file.
             std::fs::write(&output, "{}\n".repeat(512)).unwrap();
-            let generation =
-                crate::services::tmux_common::session_temp_path(WATCHER_SESSION, "generation");
+            let generation = session_host::session_temp_path(WATCHER_SESSION, "generation");
             std::fs::write(generation, b"1").unwrap();
 
             // Terminal preflight snapshot: taken before the synthetic row exists.
@@ -328,8 +328,7 @@ fn an_isolated_scheduled_commit_adds_nothing_to_the_channel_history() {
                 let channel = serenity::ChannelId::new(570_400_101);
                 let output = temp.path().join("transcript.jsonl");
                 std::fs::write(&output, "{}\n".repeat(8)).unwrap();
-                let generation =
-                    crate::services::tmux_common::session_temp_path(WATCHER_SESSION, "generation");
+                let generation = session_host::session_temp_path(WATCHER_SESSION, "generation");
                 std::fs::write(generation, b"1").unwrap();
                 shared.core.lock().await.sessions.insert(
                     channel,
@@ -406,8 +405,7 @@ fn herdr_row_path_b_clear_waits_for_its_own_proven_end_pg() {
     runtime.block_on(async {
         let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let generation =
-            crate::services::tmux_common::session_temp_path(WATCHER_SESSION, "generation");
+        let generation = session_host::session_temp_path(WATCHER_SESSION, "generation");
         std::fs::write(generation, b"1").unwrap();
         for (n, case) in HELD.into_iter().chain([OWN]).enumerate() {
             let mut shared = crate::services::discord::make_shared_data_for_tests();

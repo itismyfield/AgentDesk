@@ -14,8 +14,8 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::session_host::HerdrExecutionMatch;
 use crate::services::session_host::HerdrExecutionReader;
 use crate::services::session_host::{HostKind, HostPresence, HostRecover, HostRecovery};
+use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
 use crate::services::session_host::{HostSessionRef, SocketHerdrReader, herdr_endpoints, host_for};
-use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostReconcile {

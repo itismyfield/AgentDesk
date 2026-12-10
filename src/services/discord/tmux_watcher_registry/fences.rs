@@ -5,7 +5,7 @@ use crate::config::ExecutionIdentityMode;
 /// The `.spawn_nonce` read model lives under `super::super::tmux`, which is
 /// `cfg(unix)`; this module is not.
 #[cfg(unix)]
-use super::super::tmux::execution_identity::{
+use super::super::execution_identity::{
     capture_spawn_nonce as capture_session_spawn_nonce, destruction_permitted_under_identity,
 };
 

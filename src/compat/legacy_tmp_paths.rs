@@ -7,9 +7,10 @@
 //! to those paths, so read-side code (e.g. `session_usable` probes) must be
 //! able to look them up until every pre-migration wrapper has exited.
 //!
-//! This shim forwards to `services::tmux_common::legacy_tmp_session_path`
+//! This shim forwards to `services::session_host::legacy_tmp_session_path`
 //! so new code that *has* to read legacy paths does it through `compat::`
 //! and shows up in the #1076 removal sweep.
+use crate::services::session_host;
 
 /// Build a path to the legacy `/tmp/`-based location for a session temp file.
 ///
@@ -23,5 +24,5 @@
 // caller routes through it; see module docs.
 #[allow(dead_code)]
 pub fn legacy_tmp_session_path(session_name: &str, extension: &str) -> String {
-    crate::services::tmux_common::legacy_tmp_session_path(session_name, extension)
+    session_host::legacy_tmp_session_path(session_name, extension)
 }

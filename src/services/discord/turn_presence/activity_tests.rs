@@ -12,6 +12,7 @@ use crate::services::discord::turn_presence::activity::{
 };
 use crate::services::provider::ProviderKind;
 use crate::services::provider::session_probe::SessionLiveness;
+use crate::services::session_host;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::writer::binding::{BindingRecord, BindingTarget, ChannelBindingLog};
@@ -861,7 +862,7 @@ async fn companion_next_incarnation_keeps_terminal_meaning(channel: u64, unfinis
     .unwrap();
     PreparedIncarnation::create(next.clone()).unwrap();
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(&next.tmux_session, "spawn_nonce"),
+        session_host::session_temp_path(&next.tmux_session, "spawn_nonce"),
         &next.execution_nonce,
     )
     .unwrap();

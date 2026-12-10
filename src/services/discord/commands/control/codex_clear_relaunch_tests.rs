@@ -16,6 +16,7 @@ use crate::services::codex_tui::canary::{CANARY_CHANNEL, CANARY_TMUX};
 use crate::services::discord::session_banner::relays_body;
 use crate::services::discord::turn_presence::activity::{self, Activity};
 use crate::services::provider_teardown::test_support::FakeTmux;
+use crate::services::session_host;
 use crate::services::tui_o::turn_mode::TestConfirmation;
 use crate::services::tui_prompt_dedupe::binding_context::{
     BINDING_HEADER, BindingContext, CapturedContext, HookBindingEnvelope, ObservedHookProcess,
@@ -228,7 +229,7 @@ impl CanaryFixture {
             execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
             tmux_session: CANARY_TMUX.into(),
             channel_id: Some(CANARY_CHANNEL),
-            owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+            owner_runtime_root: session_host::current_tmux_owner_marker(),
             host: host.map(str::to_owned),
             expected_native_session_id: None,
             launch_mode: "fresh".into(),

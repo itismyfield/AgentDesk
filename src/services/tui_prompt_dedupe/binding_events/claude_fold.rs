@@ -1,6 +1,7 @@
 //! The Claude sessions one pane moved through in the execution its records name. Only
 //! `Writer::apply` folds it, so a reloaded writer and the live one hold the same history.
 
+use crate::services::session_host;
 use crate::services::tui_o::shadow::{SourceId, capture::same_file};
 #[cfg(unix)]
 use crate::services::tui_o::shadow::{binding_reader::source_id_for, capture::SourceCapture};
@@ -614,7 +615,7 @@ fn effort_ended(channel: u64, tmux: &str, source: &SourceId, cutoff: u64, hash: 
 pub(crate) fn reserve_thread_resume(
     channel: u64,
     parent: u64,
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &session_host::TmuxSourceAuthority<'_>,
     session_id: &str,
     (transcript, cold): (&Path, bool),
     before_new_boundary: impl FnOnce() -> io::Result<()>,

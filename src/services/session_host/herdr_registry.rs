@@ -403,7 +403,7 @@ impl HerdrRegistry {
         stored: &HostedExecution,
         locator: Option<&super::model::HostedRuntimeLocator>,
     ) -> bool {
-        use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
+        use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
         let Some((host, location)) = self
             .host_for_execution(stored)
             .zip(stored.location.as_ref())

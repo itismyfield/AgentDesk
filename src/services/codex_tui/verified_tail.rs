@@ -1,9 +1,9 @@
 //! The pinned test incarnation reads only its current proof and preserves held bytes.
 
+use crate::services::session_host;
 use crate::services::{
     cluster::stream_relay::SourceFileIdentity,
     provider::{CancelToken, cancel_requested},
-    tmux_common as tc,
     tui_prompt_dedupe::{
         self as dedupe,
         binding_context::{self, SpawnNonceMarker},
@@ -120,14 +120,14 @@ impl SourcePin {
     }
 
     fn allowed(&self, identity: Option<SourceFileIdentity>) -> bool {
-        tc::with_tmux_source_authority(&self.tmux, |authority| {
+        session_host::with_tmux_source_authority(&self.tmux, |authority| {
             self.allowed_under(authority, identity)
         })
     }
 
     fn allowed_under(
         &self,
-        authority: &tc::TmuxSourceAuthority<'_>,
+        authority: &session_host::TmuxSourceAuthority<'_>,
         identity: Option<SourceFileIdentity>,
     ) -> bool {
         let SpawnNonceMarker::Known(nonce) = &self.nonce else {
@@ -177,7 +177,7 @@ impl SourcePin {
                 .ok()
                 .map(|file| SourceFileIdentity::from_open_file(&file))
         })?;
-        tc::with_tmux_source_authority(&self.tmux, |_| {
+        session_host::with_tmux_source_authority(&self.tmux, |_| {
             let SpawnNonceMarker::Known(nonce) = &self.nonce else {
                 return None;
             };
@@ -201,7 +201,7 @@ impl SourcePin {
     }
 
     pub(super) fn state(&self, identity: SourceFileIdentity) -> PinState {
-        tc::with_tmux_source_authority(&self.tmux, |authority| {
+        session_host::with_tmux_source_authority(&self.tmux, |authority| {
             if self.allowed_under(authority, Some(identity)) {
                 return PinState::Current;
             }

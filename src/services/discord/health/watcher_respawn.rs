@@ -39,7 +39,6 @@
 //! switch escalates to ERROR if a watcher that should exist stays absent. After
 //! [`WATCHER_RESPAWN_MAX_ATTEMPTS`] consecutive failures the channel is parked
 //! for an operator rather than retried forever.
-
 use std::sync::Arc;
 use std::sync::LazyLock;
 
@@ -973,7 +972,7 @@ mod tests {
         let channel = ChannelId::new(4_140_002);
         let tmux_session = "AgentDesk-codex-stale-generation-floor";
         let generation_path = std::path::PathBuf::from(
-            crate::services::tmux_common::session_temp_path(tmux_session, "generation"),
+            crate::services::session_host::session_temp_path(tmux_session, "generation"),
         );
         std::fs::create_dir_all(
             generation_path

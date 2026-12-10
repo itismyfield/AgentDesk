@@ -4,7 +4,7 @@ use crate::services::provider::cancel_token_cleanup::executor::{
     CleanupOutcome, CleanupRequest, TmuxCleanupIntent,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::session_host::{HostKind, HostSessionRef, host_for};
+use crate::services::session_host::{self, HostKind, HostSessionRef, host_for};
 use std::time::Duration;
 
 // #3479: behavior-preserving decomposition of this giant module. The pure
@@ -235,7 +235,7 @@ async fn interrupt_on(
         let session_for_send = tmux_session_name.to_string();
         let keys = plan.keys.to_vec();
         let send_result = tokio::task::spawn_blocking(move || {
-            crate::services::session_host::TmuxHost.interrupt_keys(&session_for_send, &keys)
+            session_host::TmuxHost.interrupt_keys(&session_for_send, &keys)
         })
         .await;
 
@@ -803,7 +803,7 @@ fn cancel_active_token_on(
 
 #[cfg(unix)]
 pub fn tmux_runtime_paths(tmux_session_name: &str) -> (String, String) {
-    use crate::services::tmux_common::session_temp_path;
+    use crate::services::session_host::session_temp_path;
     (
         session_temp_path(tmux_session_name, "jsonl"),
         session_temp_path(tmux_session_name, "input"),

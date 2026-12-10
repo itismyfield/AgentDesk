@@ -26,7 +26,7 @@ use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
 };
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
-use crate::services::session_host::{EvidenceGap, HerdrTarget, RestoreResume, ServerWitness};
+use crate::services::session_host::{self, EvidenceGap, HerdrTarget, RestoreResume, ServerWitness};
 use crate::services::tui_o::writer::test_support::{O_CHANNEL, ODrive};
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
 use crate::services::tui_prompt_dedupe::binding_events::{
@@ -697,7 +697,7 @@ fn stop_runtime(fx: &Fixture) -> Arc<crate::services::discord::SharedData> {
     let pool = Some(fx.pool.clone());
     let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool);
     Arc::get_mut(&mut shared).unwrap().token_hash = TOKEN.into();
-    let marker = crate::services::tmux_common::session_temp_path(fx.logical(), "host_kind");
+    let marker = session_host::session_temp_path(fx.logical(), "host_kind");
     std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(&marker, "herdr").unwrap();
     shared

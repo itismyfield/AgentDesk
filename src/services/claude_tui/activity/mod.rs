@@ -10,7 +10,7 @@ mod tools;
 mod transcript;
 
 use crate::services::cluster::stream_relay::SourceFileIdentity;
-use crate::services::tmux_common::TmuxSourceAuthority;
+use crate::services::session_host::{self, TmuxSourceAuthority};
 use chrono::{DateTime, Utc};
 pub use hooks::note_hook;
 use source::{Source, Stamp};
@@ -202,7 +202,7 @@ impl Snapshot {
         let Some(source) = &self.source else {
             return false;
         };
-        crate::services::tmux_common::try_with_tmux_source_authority(&source.session, |authority| {
+        session_host::try_with_tmux_source_authority(&source.session, |authority| {
             if self.expires.is_some_and(|until| Utc::now() >= until)
                 || Source::current_under(authority).as_ref() != Some(source)
                 || source.stamp() != self.stamp

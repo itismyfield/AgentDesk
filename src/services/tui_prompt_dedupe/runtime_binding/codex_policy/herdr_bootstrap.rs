@@ -5,7 +5,7 @@ use super::super::{SourcePolicyState, disposition, verified_panes};
 use super::absent_open;
 use crate::services::codex_tui::canary::CANARY_TMUX;
 use crate::services::herdr_launch::herdr_canary;
-use crate::services::tmux_common as tc;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_context::SpawnNonceMarker;
 
 /// The pinned nonce when `channel` is the Herdr canary that only its old verified pin blocks, with
@@ -17,7 +17,7 @@ pub(crate) fn local_eligible(channel: u64) -> Result<String, &'static str> {
     if verified_panes(channel) != [CANARY_TMUX] {
         return Err("pane_registered");
     }
-    tc::with_tmux_source_authority(CANARY_TMUX, |authority| {
+    session_host::with_tmux_source_authority(CANARY_TMUX, |authority| {
         vacancy(authority.session())?;
         let pin = super::capture_under(authority)
             .map_err(|_| "pin_unreadable")?
@@ -32,7 +32,7 @@ pub(crate) fn local_eligible(channel: u64) -> Result<String, &'static str> {
 /// Read again under the launch fence before the Pending row: a pane, process or marker of
 /// `logical` that appeared since the turn was judged refuses the launch.
 pub fn vacant_recheck(logical: &str) -> Result<(), String> {
-    tc::with_tmux_source_authority(logical, |authority| vacancy(authority.session()))
+    session_host::with_tmux_source_authority(logical, |authority| vacancy(authority.session()))
         .map_err(|reason| format!("herdr bootstrap: target not vacant ({reason})"))
 }
 

@@ -1,5 +1,6 @@
 //! One submission's open transcript and byte boundary; pane idleness is never its receipt.
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
 use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding};
 use std::fs::{File, OpenOptions};
@@ -23,7 +24,7 @@ impl PaneIdentity {
         })
     }
     pub fn capture(session: &str) -> Option<Self> {
-        crate::services::tmux_common::with_tmux_source_authority(session, |authority| {
+        session_host::with_tmux_source_authority(session, |authority| {
             let binding =
                 tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(
                     authority,
@@ -88,7 +89,7 @@ impl UserReceipt {
             use std::os::unix::fs::{FileExt, MetadataExt};
             const CAP: u64 = 16 * 1024 * 1024;
             let session = self.session.clone();
-            crate::services::tmux_common::with_tmux_source_authority(&session, |authority| {
+            session_host::with_tmux_source_authority(&session, |authority| {
                 let Some(current) =
                     tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(
                         authority,
@@ -227,7 +228,7 @@ impl UserReceipt {
     }
 
     pub fn before(session: &str, prompt: &str, sid: Option<&str>) -> Option<Self> {
-        crate::services::tmux_common::with_tmux_source_authority(session, |authority| {
+        session_host::with_tmux_source_authority(session, |authority| {
             let mut binding =
                 tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(
                     authority,
@@ -244,7 +245,7 @@ impl UserReceipt {
 
     /// The launch already names its native session and transcript, which may not exist yet.
     pub(crate) fn before_fresh(session: &str, prompt: &str, path: &str, sid: &str) -> Option<Self> {
-        crate::services::tmux_common::with_tmux_source_authority(session, |_| {
+        session_host::with_tmux_source_authority(session, |_| {
             Self::snapshot(
                 session,
                 prompt,
@@ -301,7 +302,7 @@ impl UserReceipt {
             return;
         }
         self.ended = true;
-        crate::services::tmux_common::with_tmux_source_authority(&self.session, |authority| {
+        session_host::with_tmux_source_authority(&self.session, |authority| {
             let Some(current) =
                 tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(
                     authority,
@@ -432,23 +433,22 @@ impl UserReceipt {
         let source = (metadata.dev(), metadata.ino());
         let receipt =
             Self::from_native_range(session, prompt, Some(sid), (row_start, end), source)?;
-        let mut pin =
-            crate::services::tmux_common::with_tmux_source_authority(session, |authority| {
-                let current =
-                    tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(
-                        authority,
-                    )?;
-                if current
-                    .session_id
-                    .as_deref()
-                    .is_some_and(|current| current != sid)
-                {
-                    return None;
-                }
-                receipt
-                    .native_pin_for_row(&record, line, row_start, source, &current)
-                    .ok()?
-            })?;
+        let mut pin = session_host::with_tmux_source_authority(session, |authority| {
+            let current =
+                tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(
+                    authority,
+                )?;
+            if current
+                .session_id
+                .as_deref()
+                .is_some_and(|current| current != sid)
+            {
+                return None;
+            }
+            receipt
+                .native_pin_for_row(&record, line, row_start, source, &current)
+                .ok()?
+        })?;
         pin.direct = true;
         Some(pin)
     }
@@ -458,7 +458,7 @@ impl UserReceipt {
             return false;
         };
         let session = self.session.clone();
-        crate::services::tmux_common::with_tmux_source_authority(&session, |authority| {
+        session_host::with_tmux_source_authority(&session, |authority| {
             let Some(current) =
                 tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(
                     authority,
@@ -545,7 +545,7 @@ pub fn revalidate_native_pin(pin: &crate::services::provider::native_stop::Nativ
     #[cfg(unix)]
     {
         use std::os::unix::fs::{FileExt, MetadataExt};
-        crate::services::tmux_common::with_tmux_source_authority(&pin.tmux_session, |authority| {
+        session_host::with_tmux_source_authority(&pin.tmux_session, |authority| {
             let validate = || -> Option<()> {
                 let binding =
                     tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(

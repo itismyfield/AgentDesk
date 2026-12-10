@@ -8,6 +8,7 @@ pub(super) mod prepared;
 pub(super) use first_writer_end::presence;
 
 use super::*;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 
 type ThreadLaunchPolicy = fn(u64) -> Option<String>;
@@ -194,15 +195,11 @@ pub fn prepare_and_create_claude_tui_session(
                 channel_id,
             },
             &mut prepared_session_files,
-            || {
-                crate::services::tmux_common::host_marker::record_tmux_host_marker(
-                    tmux_session_name,
-                )
-            },
+            || session_host::record_tmux_host_marker(tmux_session_name),
         )?;
         // A returned session's dead pane is started again in place, never replaced.
         fence.validate_tmux_publisher(tmux_session_name)?;
-        let host = crate::services::session_host::TmuxHost;
+        let host = session_host::TmuxHost;
         let result = if respawn {
             host.respawn_dead_pane(tmux_session_name, Some(working_dir), &command)?
         } else {
@@ -389,12 +386,12 @@ fn warn_launch_evidence(
 /// A session returning from Herdr launches on tmux next: its marker names tmux first, read back.
 #[cfg(unix)]
 pub(crate) fn mark_returned_to_tmux(name: &str) -> Result<(), String> {
-    use crate::services::tmux_common::host_marker::{
+    use crate::services::session_host::{
         HostKindMarker, read_host_kind_marker, record_tmux_host_marker,
     };
     record_tmux_host_marker(name);
     match read_host_kind_marker(name) {
-        HostKindMarker::Known(crate::services::session_host::HostKind::Tmux) => Ok(()),
+        HostKindMarker::Known(session_host::HostKind::Tmux) => Ok(()),
         other => Err(format!(
             "herdr return: the host marker of {name} reads {other:?}"
         )),
@@ -824,7 +821,7 @@ mod herdr_env_tests {
                 None,
             )
             .unwrap();
-            let script = crate::services::tmux_common::session_temp_path(
+            let script = crate::services::session_host::session_temp_path(
                 &name,
                 crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
             );

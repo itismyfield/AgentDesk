@@ -1,6 +1,7 @@
 //! Native source/P5/context -> periodic sweep -> targeted Inspect -> scoped Apply -> durable audit.
 use super::*;
 use crate::services::discord::health::o_transition::automatic::test_support;
+use crate::services::session_host;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::writer::test_support::codex_ready::with_ready_codex_backlog;
 use crate::services::tui_o::writer::{actor::transition_hooks, rotation::RETIRE_QUIET};
@@ -283,7 +284,7 @@ fn older_unbound_resume_context_requires_superseding_marker_and_reaches_inspect(
             .expect("an older unbound resume is superseded by the current pane marker");
         let observed = fixture.observe(&prepared).unwrap();
         let host = census::host_inventory(None, &prepared.tmux).unwrap();
-        let marker = tc::session_temp_path(&prepared.tmux, "spawn_nonce");
+        let marker = session_host::session_temp_path(&prepared.tmux, "spawn_nonce");
         for value in [None, Some(old.execution_nonce.as_str()), Some("")] {
             match value {
                 None => std::fs::remove_file(&marker).unwrap(),
@@ -329,7 +330,7 @@ fn pg_codex_native_configured_herdr_sweep_retires_aged_backlog() {
             Some("test-node"),
             &[(CHANNEL, "test-node")],
         );
-        let rig = crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start();
+        let rig = session_host::herdr_socket_rig_tests::HerdrRig::start();
         rig.show_panes(&["w1-1"]);
         let _registry = rig.registry_as_on_this_thread(
             "test-node",

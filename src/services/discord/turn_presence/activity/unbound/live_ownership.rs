@@ -5,6 +5,7 @@ use crate::services::discord::shared_state::health_ports::{RuntimeHealth, Unboun
 use crate::services::discord::tmux_watcher_registry::{
     owner_observation_epoch, with_owner_publication,
 };
+use crate::services::session_host;
 
 #[derive(Clone)]
 pub(super) struct Membership {
@@ -97,7 +98,7 @@ fn nonce(name: &str) -> Result<Option<Vec<u8>>, String> {
     }
     let canonical = marker_path(name, "spawn_nonce");
     let legacy =
-        std::path::PathBuf::from(tmux_common::legacy_tmp_session_path(name, "spawn_nonce"));
+        std::path::PathBuf::from(session_host::legacy_tmp_session_path(name, "spawn_nonce"));
     match std::fs::read(&canonical) {
         Ok(bytes) => present(bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && canonical != legacy => {

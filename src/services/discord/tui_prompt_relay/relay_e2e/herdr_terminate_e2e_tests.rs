@@ -1,6 +1,7 @@
 //! A registered Herdr channel whose execution was retired starts its queued input once
 //! through the real kickoff.
 
+use crate::services::session_host;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -31,7 +32,7 @@ fn assert_launch_typed_its_script(rig: &herdr::P11TerminationRig, tmux: &str) {
     };
     assert_eq!(params["keys"], serde_json::json!(["enter"]), "{params}");
     let ext = crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT;
-    let script = crate::services::tmux_common::session_temp_path(tmux, ext);
+    let script = session_host::session_temp_path(tmux, ext);
     let typed = format!("bash {}", crate::services::process::shell_escape(&script));
     assert_eq!(params["text"], typed.as_str(), "{params}");
     let body = std::fs::read_to_string(&script).unwrap_or_default();

@@ -7,7 +7,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedOwner, HostedRecord, HostedState,
 };
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
-use crate::services::tmux_common::{
+use crate::services::session_host::{
     TmuxSourceAuthority, current_tmux_owner_marker, with_tmux_source_authority,
 };
 use crate::services::tui_o::store::codex_end::{

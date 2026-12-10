@@ -2,6 +2,7 @@
 
 use super::{actor, binding::ChannelBindingLog};
 use crate::config::TestEnvVarGuard;
+use crate::services::session_host;
 use crate::services::{
     claude_tui::hook_server::observation_ingress::observe_binding_hook,
     tmux_common as tc,
@@ -71,7 +72,7 @@ impl Fixture {
             } else {
                 584_599
             }),
-            owner_runtime_root: tc::current_tmux_owner_marker(),
+            owner_runtime_root: session_host::current_tmux_owner_marker(),
             host: None,
             expected_native_session_id: None,
             launch_mode: "fresh".into(),
@@ -81,11 +82,11 @@ impl Fixture {
             resume_start: None,
         };
         PreparedIncarnation::create(context.clone()).unwrap();
-        let marker = tc::session_temp_path(&context.tmux_session, "spawn_nonce");
+        let marker = session_host::session_temp_path(&context.tmux_session, "spawn_nonce");
         fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         fs::write(marker, &context.execution_nonce).unwrap();
         fs::write(
-            tc::session_temp_path(&context.tmux_session, tc::TMUX_RUNTIME_KIND_TEMP_EXT),
+            session_host::session_temp_path(&context.tmux_session, tc::TMUX_RUNTIME_KIND_TEMP_EXT),
             crate::services::agent_protocol::RuntimeHandoffKind::CodexTui.as_str(),
         )
         .unwrap();
@@ -162,9 +163,9 @@ impl Fixture {
             .expect("production Unknown must read its verified source")
     }
     pub(super) fn marker(&self) -> Vec<u8> {
-        fs::read(tc::session_temp_path(
+        fs::read(session_host::session_temp_path(
             &self.context.tmux_session,
-            tc::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+            session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
         ))
         .unwrap()
     }

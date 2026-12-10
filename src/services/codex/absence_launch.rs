@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::discord::codex_absence::InflightObs;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::clear_relaunch;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -297,30 +298,29 @@ pub(super) fn execute_observed(
     if crate::services::herdr_launch::herdr_configured_for_tui_launch(report_channel_id) {
         return Err(crate::services::herdr_launch::HERDR_NOT_ADMITTED.to_string());
     }
-    let cleaned =
-        crate::services::tmux_common::with_tmux_source_authority(tmux_session_name, |authority| {
-            if captured.is_some_and(|captured| {
-                !observation.is_some_and(|observed| {
-                    clear_relaunch::absent_matches_under(authority, observed, captured)
-                })
-            }) {
-                return Ok(false);
-            }
-            #[cfg(any(test, feature = "test-support"))]
-            actual_submit_tests::note_dead_temp_cleanup(tmux_session_name, "session_temp");
-            crate::services::tmux_common::cleanup_session_temp_files_under_source_authority(
-                authority,
-                tmux_session_name,
-                &fence,
-            )?;
-            #[cfg(any(test, feature = "test-support"))]
-            actual_submit_tests::note_dead_temp_cleanup(tmux_session_name, "codex_session_files");
-            crate::services::codex_tui::session::CodexTuiSessionFiles::for_tmux_session(
-                tmux_session_name,
-            )
-            .cleanup_best_effort();
-            Ok::<_, String>(true)
-        })?;
+    let cleaned = session_host::with_tmux_source_authority(tmux_session_name, |authority| {
+        if captured.is_some_and(|captured| {
+            !observation.is_some_and(|observed| {
+                clear_relaunch::absent_matches_under(authority, observed, captured)
+            })
+        }) {
+            return Ok(false);
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        actual_submit_tests::note_dead_temp_cleanup(tmux_session_name, "session_temp");
+        crate::services::tmux_common::cleanup_session_temp_files_under_source_authority(
+            authority,
+            tmux_session_name,
+            &fence,
+        )?;
+        #[cfg(any(test, feature = "test-support"))]
+        actual_submit_tests::note_dead_temp_cleanup(tmux_session_name, "codex_session_files");
+        crate::services::codex_tui::session::CodexTuiSessionFiles::for_tmux_session(
+            tmux_session_name,
+        )
+        .cleanup_best_effort();
+        Ok::<_, String>(true)
+    })?;
     if !cleaned {
         drop(fence);
         return verified_hold::wait_for_cancel(tmux_session_name, cancel_token.as_ref());

@@ -4,6 +4,7 @@ use crate::services::claude_tui::source_verify::{
     Observation as FileObservation, PinJudgment, is_top_level_transcript, judge_pin,
     observe_transcript,
 };
+use crate::services::session_host;
 use crate::services::tui_input::human_frame::history::v2::Source;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::writer::binding::{BindingEvent, ChannelBindingLog};
@@ -271,7 +272,7 @@ impl Port {
         let nonce = target["execution_nonce"]
             .as_str()
             .ok_or("cold source nonce absent")?;
-        crate::services::tmux_common::with_tmux_source_authority(logical, |authority| {
+        session_host::with_tmux_source_authority(logical, |authority| {
             if binding_context::observe_spawn_nonce_marker(logical)
                 != binding_context::SpawnNonceMarker::Known(nonce.into())
             {

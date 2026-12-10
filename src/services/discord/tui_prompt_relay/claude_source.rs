@@ -1,5 +1,6 @@
 //! Finds and publishes Claude sources without changing a running body reader.
 use super::*;
+use crate::services::session_host;
 
 #[cfg(unix)]
 const CLAUDE_CONTINUATION_BOUND_STALE_SECS: u64 = 10 * 60;
@@ -139,7 +140,7 @@ pub(super) fn transcript_mtime(path: &Path) -> std::time::SystemTime {
 pub(in crate::services::discord) fn claude_tui_launch_context(
     tmux_session_name: &str,
 ) -> Option<(PathBuf, std::time::SystemTime)> {
-    let launch_script_path = crate::services::tmux_common::resolve_session_temp_path(
+    let launch_script_path = session_host::resolve_session_temp_path(
         tmux_session_name,
         crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
     )?;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 
 pub(super) async fn admit_uncaptured_terminal(
     local: &mut InflightTurnState,
@@ -145,7 +146,7 @@ impl CapturedTerminalAdmission {
             expected,
             "turn_bridge::captured_tui_terminal_range",
         )?;
-        crate::services::tmux_common::with_tmux_source_authority(&tmux_session_name, |authority| {
+        session_host::with_tmux_source_authority(&tmux_session_name, |authority| {
             let (canonical, file_len) = canonical_regular_file(&transcript_path).ok_or(mismatch)?;
             let mut binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)
             .ok_or(mismatch)?;
@@ -425,34 +426,29 @@ impl TuiTerminalRange {
                 {
                     return false;
                 }
-                crate::services::tmux_common::with_tmux_source_authority(
-                    &source.tmux_session_name,
-                    |authority| {
-                        let Some(path) = self.receipt_source_path() else {
-                            return false;
-                        };
-                        if !self.matches_durable_terminal(fresh, &path)
-                            || tmux_generation_file_mtime_ns(&source.tmux_session_name)
-                                != source.generation_mtime_ns
-                        {
-                            return false;
-                        }
-                        if dedupe::runtime_binding_for_tmux_session_under_source_authority(
-                            authority,
-                        )
+                session_host::with_tmux_source_authority(&source.tmux_session_name, |authority| {
+                    let Some(path) = self.receipt_source_path() else {
+                        return false;
+                    };
+                    if !self.matches_durable_terminal(fresh, &path)
+                        || tmux_generation_file_mtime_ns(&source.tmux_session_name)
+                            != source.generation_mtime_ns
+                    {
+                        return false;
+                    }
+                    if dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)
                         .is_some()
-                            && !self.source_receipt_is_live(authority)
-                        {
-                            return false;
-                        }
-                        delivery_record::confirmed_delivery_receipt_exists(
-                            &ProviderKind::from_str_or_unsupported(&source.provider),
-                            poise::serenity_prelude::ChannelId::new(fresh.channel_id),
-                            message_id,
-                            source,
-                        )
-                    },
-                )
+                        && !self.source_receipt_is_live(authority)
+                    {
+                        return false;
+                    }
+                    delivery_record::confirmed_delivery_receipt_exists(
+                        &ProviderKind::from_str_or_unsupported(&source.provider),
+                        poise::serenity_prelude::ChannelId::new(fresh.channel_id),
+                        message_id,
+                        source,
+                    )
+                })
             })
             .unwrap_or(false);
         if confirmed {

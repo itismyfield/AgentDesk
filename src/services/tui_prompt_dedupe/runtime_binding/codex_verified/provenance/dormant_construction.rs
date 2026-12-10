@@ -1,6 +1,5 @@
 //! Live submit receipts bind exact episode evidence; historical boot construction stays gated.
 
-#[cfg(test)]
 use super::super::permission::NativeSubmitFloor;
 use super::super::{CodexEpisodeSpan, ExecutionProofRef, TurnEpisodeRef};
 use crate::services::codex_tui::rollout_tail::provenance::NativeTurnAnchor;
@@ -398,7 +397,7 @@ impl ActualCodexSubmission {
         let channel = span.episode.channel_id;
         let grant =
             super::super::live_grant::LiveGrant::from_receipt(self, span, floor.clone(), through)?;
-        crate::services::tmux_common::with_tmux_source_authority(
+        crate::services::session_host::with_tmux_source_authority(
             &source.context().tmux_session,
             |authority| {
                 source

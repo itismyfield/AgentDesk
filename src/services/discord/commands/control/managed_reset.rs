@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 
 pub(super) const VERIFIED_CODEX_RESET_REFUSAL: &str =
     "검증된 Codex 실행은 출력 처리가 확정될 때까지 초기화할 수 없어요. 세션과 대기열을 유지했어요";
@@ -90,7 +91,7 @@ pub(super) fn end_managed_process_session(session_name: &str) -> ManagedEnd {
 }
 
 pub(super) fn end_under_source(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &session_host::TmuxSourceAuthority<'_>,
     #[cfg(unix)] fence: &crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence,
 ) -> ManagedEnd {
     end_process(
@@ -103,7 +104,7 @@ pub(super) fn end_under_source(
 
 fn end_process(
     session_name: &str,
-    authority: Option<&crate::services::tmux_common::TmuxSourceAuthority<'_>>,
+    authority: Option<&session_host::TmuxSourceAuthority<'_>>,
     #[cfg(unix)] fence: &crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence,
 ) -> ManagedEnd {
     #[cfg(unix)]
@@ -130,7 +131,8 @@ fn end_process(
 
     #[cfg(unix)]
     let tmux_unconfirmed = {
-        use crate::services::platform::tmux::{self, SessionPresence};
+        use crate::services::platform::tmux;
+        use crate::services::session_host::SessionPresence;
         match tmux::session_presence(session_name) {
             SessionPresence::Missing => false,
             // A failed probe may hide a live session: kill it too, confirmed only if the kill lands.
@@ -139,8 +141,7 @@ fn end_process(
                     session_name,
                     "managed session reset",
                 );
-                let killed = crate::services::session_host::TmuxHost
-                    .kill(session_name, "managed session reset");
+                let killed = session_host::TmuxHost.kill(session_name, "managed session reset");
                 if killed {
                     let cleaned = if let Some(authority) = authority {
                         crate::services::tmux_common::cleanup_session_temp_files_under_source_authority(authority,session_name,fence)

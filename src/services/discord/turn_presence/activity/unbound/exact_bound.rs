@@ -4,7 +4,7 @@ use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::SharedData;
 use crate::services::platform::tmux::PaneLiveness;
 use crate::services::provider::ProviderKind;
-use crate::services::tmux_common::with_tmux_source_authority;
+use crate::services::session_host::with_tmux_source_authority;
 use crate::services::tmux_diagnostics::probe_tmux_session_pane_liveness;
 use crate::services::tui_prompt_dedupe as dedupe;
 use poise::serenity_prelude::ChannelId;

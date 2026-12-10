@@ -1,6 +1,7 @@
 //! The operator route through the API router on the fake Herdr rig and a throwaway PG, and the
 //! helpers the route's own tests share; a test changing the live config runs in a child process.
 
+use crate::services::session_host;
 use std::sync::Arc;
 
 use axum::Router;
@@ -93,7 +94,7 @@ impl Node {
 
     fn marker(&self) -> std::path::PathBuf {
         let logical = self.key.rsplit_once(':').unwrap().1;
-        crate::services::tmux_common::session_temp_path(logical, "host_kind").into()
+        session_host::session_temp_path(logical, "host_kind").into()
     }
 
     async fn row(&self) -> Option<(herdr::HostedState, String)> {

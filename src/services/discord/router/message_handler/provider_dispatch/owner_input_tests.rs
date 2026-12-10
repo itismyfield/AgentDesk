@@ -9,6 +9,7 @@ use crate::services::discord::queue_io::input_owner::admission::{
 };
 use crate::services::discord::queue_io::input_owner::drive::{Drive, Front, Handoff, claim_turn};
 use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::session_host;
 use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
 use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
 use serde_json::{Value, json};
@@ -148,7 +149,7 @@ fn owned_with_id(
     fs::write(&program, script).unwrap();
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
-    let root = crate::services::tmux_common::current_tmux_owner_marker();
+    let root = session_host::current_tmux_owner_marker();
     let context = json!({"schema":1,"provider":provider,"created_at":chrono::Utc::now(),
         "execution_nonce":&nonce,"tmux_session":name,"channel_id":channel,
         "owner_runtime_root":root,"host":"owner-dispatch-test",
@@ -157,7 +158,7 @@ fn owned_with_id(
         serde_json::from_value(context).unwrap(),
     )
     .unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(name, "spawn_nonce");
+    let marker = session_host::session_temp_path(name, "spawn_nonce");
     fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
     fs::write(marker, &nonce).unwrap();
     if provider == "claude" {
@@ -347,7 +348,7 @@ impl Rig {
                 .map_or(transcript, |binding| Path::new(binding.relay_output_path()));
             crate::services::claude_tui::readiness::test_support::pre_source(&self.name, path);
         }
-        let root = crate::services::tmux_common::current_tmux_owner_marker();
+        let root = session_host::current_tmux_owner_marker();
         // A live pane's attempt names the transcript it was observed on.
         let source = if phase == target::Phase::Busy {
             use std::os::unix::fs::MetadataExt;

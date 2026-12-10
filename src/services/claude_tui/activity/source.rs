@@ -2,6 +2,7 @@
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::source_verify::{self, FirstRecord, OpenedTranscript};
 use crate::services::cluster::stream_relay::SourceFileIdentity;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{
     self as dedupe, binding_context as context, binding_events,
 };
@@ -26,9 +27,7 @@ impl Source {
             dedupe::runtime_binding_for_tmux_session(session)
         })
     }
-    pub(super) fn current_under(
-        authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
-    ) -> Option<Self> {
+    pub(super) fn current_under(authority: &session_host::TmuxSourceAuthority<'_>) -> Option<Self> {
         Self::read(authority.session(), || {
             dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)
         })

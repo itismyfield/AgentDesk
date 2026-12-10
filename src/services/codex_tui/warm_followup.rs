@@ -1,4 +1,5 @@
 use crate::services::discord::codex_absence::replacement::Replacement;
+use crate::services::session_host;
 #[cfg(unix)]
 pub mod submit;
 #[cfg(unix)]
@@ -769,7 +770,7 @@ mod tests {
             ),
         };
         assert!(super::super::input::prompt_draft_matches(&draft, prompt));
-        let target = resolved(known(crate::services::session_host::HostKind::Tmux));
+        let target = resolved(known(session_host::HostKind::Tmux));
         let guard = SpyGuard::install(SpyState {
             pane_pid: Some(4242),
             ..SpyState::default()
@@ -1027,10 +1028,10 @@ pub(crate) fn verified_warm(request: VerifiedWarmRequest<'_>) -> Result<(), Stri
 
 #[cfg(unix)]
 fn verified_warm_inner(request: VerifiedWarmRequest<'_>) -> Result<(), String> {
-    use crate::services::tmux_common as tc;
     use crate::services::tui_prompt_dedupe::codex_verified::VerifiedSourceSnapshot;
-    let source = tc::with_tmux_source_authority(request.tmux, VerifiedSourceSnapshot::capture)
-        .map_err(|error| error.to_string())?;
+    let source =
+        session_host::with_tmux_source_authority(request.tmux, VerifiedSourceSnapshot::capture)
+            .map_err(|error| error.to_string())?;
     if request.tmux != super::canary::CANARY_TMUX
         || request.channel != super::canary::CANARY_CHANNEL
         || source.context().channel_id != Some(request.channel)
@@ -1057,7 +1058,7 @@ fn verified_warm_inner(request: VerifiedWarmRequest<'_>) -> Result<(), String> {
         else {
             return refused();
         };
-        tc::with_tmux_source_authority(request.tmux, |authority| {
+        session_host::with_tmux_source_authority(request.tmux, |authority| {
             if source.recheck(authority).is_err()
                 || eligibility.recheck().is_err()
                 || cancel_requested(Some(request.token.as_ref()))
@@ -1088,7 +1089,7 @@ fn verified_warm_inner(request: VerifiedWarmRequest<'_>) -> Result<(), String> {
         request.session_id,
         request.sender,
         Some(request.token),
-        || crate::services::session_host::legacy_collapse::tmux_live_pane_bool(request.tmux),
+        || session_host::legacy_collapse::tmux_live_pane_bool(request.tmux),
         request.tmux,
         request.prompt,
     )?;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 
 pub(in crate::services::discord::recovery_engine) fn spawn_codex_tui_rebind_relay_output(
     tmux_session_name: &str,
@@ -15,10 +16,10 @@ pub(in crate::services::discord::recovery_engine) fn spawn_codex_tui_rebind_rela
         raw_start_offset,
     )
     .map_err(|error| RebindError::Internal(error.to_string()))?;
-    let relay_output_path =
-        crate::services::tmux_common::session_temp_path(tmux_session_name, "jsonl");
-    let (relay_generation_gate, relay_generation) =
-        crate::services::tmux_common::with_tmux_source_authority(tmux_session_name, |authority| {
+    let relay_output_path = session_host::session_temp_path(tmux_session_name, "jsonl");
+    let (relay_generation_gate, relay_generation) = session_host::with_tmux_source_authority(
+        tmux_session_name,
+        |authority| {
             use crate::services::tui_prompt_dedupe as dedupe;
             let verified = dedupe::codex_verified_requires_proof_under_source_authority(authority);
             if !dedupe::codex_verified_source_allowed_under_source_authority(
@@ -59,7 +60,8 @@ pub(in crate::services::discord::recovery_engine) fn spawn_codex_tui_rebind_rela
                 ));
             }
             Ok(generation)
-        })?;
+        },
+    )?;
 
     let tmux_session_name = tmux_session_name.to_string();
     let rollout_path = std::path::PathBuf::from(rollout_path);

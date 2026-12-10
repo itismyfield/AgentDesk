@@ -4,6 +4,7 @@ use crate::services::discord::inflight::store::persist_under_lock_with_snapshot;
 use crate::services::discord::outbound::delivery_record::ExactJsonlSourceIdentity;
 use crate::services::discord::turn_bridge::{tmux_generation_file_mtime_ns, tmux_runtime_paths};
 use crate::services::discord::{ChannelId, MessageId, SharedData};
+use crate::services::session_host;
 use captured_terminal_admission::{ParkedProof, captured_binding_matches};
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TuiTerminalRange {
@@ -402,7 +403,7 @@ impl TuiTerminalRange {
 
     pub(in crate::services::discord) fn source_authority_is_live(
         &self,
-        authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+        authority: &session_host::TmuxSourceAuthority<'_>,
     ) -> bool {
         self.source_binding_matches(authority, false)
     }
@@ -410,13 +411,13 @@ impl TuiTerminalRange {
     /// requires the captured end to be the current binding cursor.
     pub(in crate::services::discord) fn source_receipt_is_live(
         &self,
-        authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+        authority: &session_host::TmuxSourceAuthority<'_>,
     ) -> bool {
         self.source_binding_matches(authority, true)
     }
     fn source_binding_matches(
         &self,
-        authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+        authority: &session_host::TmuxSourceAuthority<'_>,
         receipt: bool,
     ) -> bool {
         // The caller holds `authority` through Current advance + receipt, so
@@ -706,7 +707,7 @@ pub(in crate::services::discord::inflight) fn stamp_runtime_handoff_if_matches_i
 mod tests {
     use super::*;
     use crate::services::codex_tui::session::write_codex_tui_rollout_marker_with_start_offset as write_marker;
-    use crate::services::tmux_common::session_temp_path;
+    use crate::services::session_host::session_temp_path;
     use crate::services::tui_prompt_dedupe as dedupe;
     fn runtime_seed(
         provider: ProviderKind,

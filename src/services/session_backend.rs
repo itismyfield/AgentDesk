@@ -15,6 +15,7 @@ use crate::services::agent_protocol::{
 };
 use crate::services::process::ProcessIdentity;
 use crate::services::provider::{CancelToken, ReadOutputResult, SessionProbe};
+use crate::services::session_host;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
@@ -211,10 +212,7 @@ impl ProcessBackend {
             {
                 #[cfg(unix)]
                 {
-                    crate::services::tmux_common::session_temp_path(
-                        &config.session_name,
-                        "unused-fifo",
-                    )
+                    session_host::session_temp_path(&config.session_name, "unused-fifo")
                 }
                 #[cfg(not(unix))]
                 {

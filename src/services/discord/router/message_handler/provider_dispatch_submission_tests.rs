@@ -1,6 +1,7 @@
 #![cfg(unix)]
 //! Intake persists the submission boundary before the provider runs. A refused fence holds the
 //! prompt at the producer and bridge.
+use crate::services::session_host;
 
 type OwnerReport = (
     u64,
@@ -55,13 +56,13 @@ pub(super) fn d1_execution_proof(
     use crate::services::tmux_common as tc;
     use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
     std::fs::create_dir_all(
-        std::path::Path::new(&tc::session_temp_path(name, "proof"))
+        std::path::Path::new(&session_host::session_temp_path(name, "proof"))
             .parent()
             .unwrap(),
     )
     .unwrap();
     tc::write_tmux_owner_marker(name).unwrap();
-    tc::host_marker::record_tmux_host_marker(name);
+    session_host::record_tmux_host_marker(name);
     tc::write_tmux_runtime_kind_marker(
         name,
         crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,

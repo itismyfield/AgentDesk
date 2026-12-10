@@ -6,7 +6,7 @@ use crate::services::claude_tui::hook_server::adoption_retry::{
 };
 use crate::services::claude_tui::hook_server::retry_deferred_claude_adoptions;
 use crate::services::claude_tui::source_verify::SourceRejection;
-use crate::services::tmux_common as tc;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_context::{
     observe_spawn_nonce_marker, tests::fixture_after_shared_test_env_lock,
 };
@@ -110,7 +110,7 @@ fn uuid() -> String {
 /// Writes a fresh spawn-nonce marker for `tmux`, as a (re)spawn of the pane does.
 fn stamp(tmux: &str) -> String {
     let nonce = uuid::Uuid::new_v4().simple().to_string();
-    fs::write(tc::session_temp_path(tmux, "spawn_nonce"), &nonce).unwrap();
+    fs::write(session_host::session_temp_path(tmux, "spawn_nonce"), &nonce).unwrap();
     nonce
 }
 
@@ -537,7 +537,8 @@ mod verified_adoption {
         let seam_slot = slot.clone();
         let seam = move || {
             let mut answer = None;
-            let held_off = tc::source_authority_contention_key_for_tests(|| answer = Some(hook()));
+            let held_off =
+                session_host::source_authority_contention_key_for_tests(|| answer = Some(hook()));
             *seam_slot.borrow_mut() = Some(answer.filter(|_| held_off.is_none()));
         };
         AFTER_CHECK.with_borrow_mut(|after| *after = Some(Box::new(seam)));

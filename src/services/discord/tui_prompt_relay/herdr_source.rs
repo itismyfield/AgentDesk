@@ -19,8 +19,10 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::HerdrExecutionMatch;
-use crate::services::session_host::{HerdrEndpointId, HerdrExecutionReader, HerdrPaneReading};
-use crate::services::tmux_common::with_tmux_source_authority;
+use crate::services::session_host::with_tmux_source_authority;
+use crate::services::session_host::{
+    self, HerdrEndpointId, HerdrExecutionReader, HerdrPaneReading,
+};
 use crate::services::tui_prompt_dedupe::binding_events::{
     self, BindingEvent, BindingTarget, SourceId,
 };
@@ -134,7 +136,7 @@ pub(in crate::services::discord) fn admitted_herdr_source_is_live(
     channel: u64,
     logical: &str,
 ) -> bool {
-    if !crate::services::session_host::thread_host::runs_herdr(channel) {
+    if !session_host::thread_host::runs_herdr(channel) {
         return false;
     }
     let Some((nonce, true)) = dedupe::herdr_listing(logical) else {
@@ -181,7 +183,7 @@ pub(in crate::services::discord) async fn attach_launched_herdr_source(
     dedupe::register_tmux_channel(logical, channel);
     // A termination that chose this execution publishes and binds nothing of it.
     let published = with_tmux_source_authority(logical, |authority| {
-        !crate::services::session_host::execution_closing(nonce)
+        !session_host::execution_closing(nonce)
             && dedupe::register_launched_tmux_runtime_binding_under_source_authority(
                 authority, binding,
             )
@@ -369,7 +371,7 @@ pub(in crate::services::discord) async fn attach_restarted_herdr_source(
     if let HostedLookup::Found(found) = &observed
         && let HostedRecord::Known(stored) = &found.record
     {
-        crate::services::session_host::restore_execution_fence(stored);
+        session_host::restore_execution_fence(stored);
     }
     admit_herdr_execution(logical, &nonce);
     HerdrSourceAttach::Published {

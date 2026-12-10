@@ -146,6 +146,8 @@ mod subagent_card;
 pub(in crate::services::discord) use adk_discord::services::discord::task_supervisor;
 use adk_engine::services::discord::synthetic_headless_message_id;
 mod terminal_coordinate;
+#[cfg(unix)]
+use adk_discord::services::discord::execution_identity;
 #[cfg(test)]
 pub(crate) use adk_discord::services::discord::test_fixtures;
 #[cfg(unix)]

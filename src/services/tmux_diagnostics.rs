@@ -2,11 +2,11 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use crate::services::session_host::TmuxHost;
+use crate::services::session_host::{self, TmuxHost};
 use crate::utils::format::safe_prefix;
 
 fn tmux_exit_reason_path(tmux_session_name: &str) -> String {
-    crate::services::tmux_common::session_temp_path(tmux_session_name, "exit_reason")
+    session_host::session_temp_path(tmux_session_name, "exit_reason")
 }
 
 pub fn tmux_session_exists(tmux_session_name: &str) -> bool {
@@ -33,8 +33,8 @@ pub fn set_pane_liveness_override_for_tests(
     tmux_session_name: &str,
     liveness: Option<crate::services::platform::tmux::PaneLiveness>,
 ) {
-    crate::services::session_host::test_support::inject_liveness(
-        crate::services::session_host::HostSessionRef::tmux(tmux_session_name),
+    session_host::test_support::inject_liveness(
+        session_host::HostSessionRef::tmux(tmux_session_name),
         liveness.map(Into::into),
     );
 }
@@ -340,8 +340,8 @@ mod tests {
 
     #[test]
     fn probe_tmux_session_exists_truth_table() {
-        use crate::services::platform::tmux::SessionPresence;
         use crate::services::session_host::HostPresence;
+        use crate::services::session_host::SessionPresence;
         use crate::services::session_host::legacy_collapse::probe_failed_to_missing;
         for (presence, exists) in [
             (SessionPresence::Present, true),

@@ -1,3 +1,4 @@
+use crate::services::session_host;
 use serde_json::Value;
 
 use super::*;
@@ -152,7 +153,7 @@ async fn an_unmapped_local_claude_row_returns_to_tmux_until_its_move_back_finish
         async move { for_turn(Some(&pool), &provider, CHANNEL, Some(SESSION_KEY)).await }
     };
     let logical = owner(&CHANNEL.to_string()).logical_key;
-    let marker = crate::services::tmux_common::session_temp_path(&logical, "host_kind");
+    let marker = session_host::session_temp_path(&logical, "host_kind");
 
     seed(&pool, recorded(HostedState::Bound)).await;
     assert!(matches!(
@@ -416,7 +417,7 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
         identity:
             crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
         execution_nonce: uuid::Uuid::new_v4(),
-        witness: crate::services::session_host::ServerWitness::for_test(1),
+        witness: session_host::ServerWitness::for_test(1),
     };
     let agy = ProviderKind::Antigravity;
     let judge = |plan: ExecutionPlan, channel| async move {
@@ -478,7 +479,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
         identity:
             crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
         execution_nonce: uuid::Uuid::new_v4(),
-        witness: crate::services::session_host::ServerWitness::for_test(1),
+        witness: session_host::ServerWitness::for_test(1),
     };
     let plan = ExecutionPlan::select(true, true, Some(relay));
     for legacy in [false, true] {

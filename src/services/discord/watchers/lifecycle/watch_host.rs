@@ -11,7 +11,7 @@ use crate::services::discord::SharedData;
 use crate::services::discord::host_key_derivation::derive_hosted_lookup;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::HostKind;
-use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
+use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
 
 /// How long one sessions-row read may hold a watcher start or a death.
 const ROW_BUDGET: Duration = Duration::from_secs(2);

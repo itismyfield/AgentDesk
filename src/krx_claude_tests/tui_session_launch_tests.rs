@@ -1,4 +1,5 @@
 //! Moved from src/services/claude/tui_session_launch.rs: names the tmux session via the root crate.
+use crate::services::session_host;
 
 #[cfg(unix)]
 #[test]
@@ -8,7 +9,7 @@ fn claude_launch_marks_its_tmux_host_where_session_cleanup_looks_and_a_failed_ma
     use crate::services::claude::tui_session_launch::prepare_and_create_claude_tui_session_for_test as launch;
     use crate::services::discord::session_identity::tmux_name_from_session_key;
     use crate::services::session_host::HostKind;
-    use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
+    use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
     use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context::tests};
     use std::os::unix::fs::PermissionsExt;
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
@@ -46,7 +47,7 @@ fn claude_launch_marks_its_tmux_host_where_session_cleanup_looks_and_a_failed_ma
     );
 
     let blocked = "AgentDesk-claude-host-marker-blocked";
-    let marker = crate::services::tmux_common::session_temp_path(blocked, "host_kind");
+    let marker = session_host::session_temp_path(blocked, "host_kind");
     std::fs::create_dir(&marker).unwrap();
     launch(blocked, dir, root.path(), id, 43)
         .err()

@@ -7,6 +7,7 @@ use super::orphan_terminal_frame::{OrphanTerminalFrameFacts, observe_orphan_term
 use super::*;
 use crate::services::discord::inflight::RelayOwnerKind;
 use crate::services::discord::{DeliveryLeaseKey, LeaseHolder};
+use crate::services::session_host;
 
 const SESSION: &str = "AgentDesk-claude-adk-cc";
 pub(super) const FRAME_START: u64 = 1_534_426;
@@ -186,9 +187,9 @@ const READER_DELIVERED_END: u64 = 4_096;
 /// The caller MUST already hold `set_agentdesk_root_for_test`: every path built
 /// here resolves through the runtime root, and so does every later read of it.
 fn reader_fixture(channel: u64, session: &str) -> (serenity::ChannelId, String, String) {
-    let transcript = crate::services::tmux_common::session_temp_path(session, "jsonl");
+    let transcript = session_host::session_temp_path(session, "jsonl");
     std::fs::write(&transcript, vec![b'.'; READER_DELIVERED_END as usize]).expect("transcript");
-    let marker = crate::services::tmux_common::session_temp_path(session, "generation");
+    let marker = session_host::session_temp_path(session, "generation");
     std::fs::write(&marker, "5464-c1").expect("generation marker");
     let generation_mtime_ns = dr::current_generation_mtime_ns(session);
     let channel = serenity::ChannelId::new(channel);

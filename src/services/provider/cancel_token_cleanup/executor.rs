@@ -10,6 +10,7 @@ use super::authority::{
 };
 use super::target::CapturedProcess;
 use crate::services::provider::CancelToken;
+use crate::services::session_host;
 use std::sync::atomic::Ordering;
 
 /// Cleanup intent for a managed tmux turn.
@@ -55,7 +56,7 @@ fn host_refusal(name: Option<&str>, expected: Option<ExpectedBinding<'_>>) -> Op
     }
     let judged = matches!(expected, Some(ExpectedBinding::Approved(_)));
     name.filter(|_| !judged)
-        .and_then(crate::services::tmux_common::host_marker::marker_refusal)
+        .and_then(session_host::marker_refusal)
 }
 
 /// Observable result of a cleanup request.
@@ -400,7 +401,7 @@ impl CancelToken {
             );
             let reason = format!("explicit cleanup via {cancel_source}");
             crate::services::tmux_diagnostics::record_tmux_exit_reason(name, &reason);
-            let killed = crate::services::session_host::TmuxHost.kill(name, &reason);
+            let killed = session_host::TmuxHost.kill(name, &reason);
             if killed {
                 if let Some(reason_code) = termination_reason {
                     crate::services::termination_audit::record_termination_for_tmux(

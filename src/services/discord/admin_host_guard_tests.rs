@@ -1,5 +1,6 @@
 //! Admin commands and diagnostics on every stored host case, through their real entries.
 
+use crate::services::session_host;
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -465,7 +466,7 @@ impl Host {
     }
 
     pub(crate) async fn seed(self, pool: &sqlx::PgPool, key: &str, name: &str, channel: u64) {
-        let marker = crate::services::tmux_common::session_temp_path(name, "host_kind");
+        let marker = session_host::session_temp_path(name, "host_kind");
         match self {
             Self::Case(case) => case.seed(pool, key, name, channel).await,
             Self::MarkerUnreadable => std::fs::create_dir_all(&marker).unwrap(),
@@ -573,7 +574,7 @@ async fn mismatched_live_pane(
         relay_last_offset: None,
     };
     crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(&name, binding);
-    let prompt = crate::services::tmux_common::session_temp_path(&name, "prompt");
+    let prompt = session_host::session_temp_path(&name, "prompt");
     std::fs::write(prompt, "pending prompt").unwrap();
     name
 }
@@ -585,7 +586,7 @@ fn recreated(tmux: &ModeTmux, name: &str) -> [bool; 3] {
         .iter()
         .any(|w| w.starts_with("kill-session") && w.contains(name));
     let bound = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(name);
-    let prompt = crate::services::tmux_common::session_temp_path(name, "prompt");
+    let prompt = session_host::session_temp_path(name, "prompt");
     [
         killed,
         bound.is_none(),

@@ -1,5 +1,6 @@
 //! Tmux-only cleanup of legacy tmux sessions, with owner forwarding and conservative idle guards.
 
+use crate::services::session_host;
 use axum::{
     Json,
     http::{HeaderMap, StatusCode},
@@ -153,7 +154,8 @@ pub(super) async fn kill_tmux_with_context(
         );
     }
     let reason_is_idle_cleanup = reason_is_idle_cleanup_reason(reason);
-    use crate::services::platform::tmux::{SessionPresence, session_presence};
+    use crate::services::platform::tmux::session_presence;
+    use crate::services::session_host::SessionPresence;
     let probe_name = tmux_name.clone();
     let tmux_presence = tokio::task::spawn_blocking(move || session_presence(&probe_name))
         .await
@@ -361,7 +363,7 @@ pub(super) async fn kill_tmux_with_context(
     let tmux_killed = if let Some(killed) = idle_tmux_kill_result {
         killed
     } else if tmux_was_alive {
-        crate::services::session_host::TmuxHost.kill(&tmux_name, reason)
+        session_host::TmuxHost.kill(&tmux_name, reason)
     } else {
         false
     };

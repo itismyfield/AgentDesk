@@ -1,9 +1,10 @@
 use super::*;
 use crate::services::codex_tui::canary;
+use crate::services::session_host;
 
 // Observe the held gate without its TTL purge or publication side effects.
 pub fn codex_verified_hold_detail(tmux: &str) -> &'static str {
-    tc::with_tmux_source_authority(tmux, |authority| {
+    session_host::with_tmux_source_authority(tmux, |authority| {
         if clear_relaunch::open_under(authority) {
             return "cleared_awaiting_launch";
         }
@@ -22,7 +23,7 @@ pub fn codex_verified_hold_detail(tmux: &str) -> &'static str {
         if context.tmux_session != tmux {
             return "tmux_session_mismatch";
         }
-        if context.owner_runtime_root != tc::current_tmux_owner_marker() {
+        if context.owner_runtime_root != session_host::current_tmux_owner_marker() {
             return "owner_root_mismatch";
         }
         if context.source_policy.as_deref() != Some("verified") {
@@ -66,7 +67,8 @@ fn unavailable_context_reason(authority: &TmuxSourceAuthority<'_>, nonce: &str) 
             _ => {}
         }
     }
-    let marker = tc::session_temp_path(tmux, tc::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT);
+    let marker =
+        session_host::session_temp_path(tmux, session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT);
     if std::fs::read(marker)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())

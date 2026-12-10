@@ -19,6 +19,7 @@ use super::manual_rebind_output_path::saved_output_path_for_rebind_resolution;
 use super::manual_rebind_override::upsert_rebind_session_id_override;
 use super::*;
 use crate::services::provider::session_probe::SessionLiveness;
+use crate::services::session_host;
 
 pub mod adoption;
 mod codex_tui_replay;
@@ -519,9 +520,8 @@ async fn rebind_inflight_for_channel_inner(
             );
         }
         let truncate_relay_output = normalized_relay_resume_path.is_none();
-        output_path = normalized_relay_resume_path.unwrap_or_else(|| {
-            crate::services::tmux_common::session_temp_path(&tmux_session_name, "jsonl")
-        });
+        output_path = normalized_relay_resume_path
+            .unwrap_or_else(|| session_host::session_temp_path(&tmux_session_name, "jsonl"));
         force_initial_offset = truncate_relay_output.then_some(0);
         existing_offset_rebase_to_output = force_initial_offset;
         if truncate_relay_output {

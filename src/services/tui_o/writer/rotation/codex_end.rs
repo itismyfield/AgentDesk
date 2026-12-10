@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::services::codex_tui::execution_end::{identity, producer};
-use crate::services::tmux_common;
+use crate::services::session_host;
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::codex_end::{CodexEnd, ContextSnapshot, EndBasis};
 use crate::services::tui_prompt_dedupe::binding_context::{
@@ -35,7 +35,7 @@ impl<B: BindingEvents> Sources<B> {
             .filter_map(|next| next.tmux_session.as_deref())
             .collect();
         for pane in panes {
-            tmux_common::with_tmux_source_authority(pane, |authority| {
+            session_host::with_tmux_source_authority(pane, |authority| {
                 if let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(pane) {
                     producer::retry_bound_candidate(self.channel, authority, &nonce);
                 }
@@ -154,7 +154,7 @@ impl<B: BindingEvents> Sources<B> {
         if record.channel != self.channel
             || record.provider != "codex"
             || stable_host_identity().as_deref() != Some(record.host.as_str())
-            || record.owner_runtime_root != tmux_common::current_tmux_owner_marker()
+            || record.owner_runtime_root != session_host::current_tmux_owner_marker()
         {
             return None;
         }

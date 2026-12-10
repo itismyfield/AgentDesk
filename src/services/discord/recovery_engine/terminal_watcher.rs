@@ -8,6 +8,7 @@
 //! contracts, so they live in this leaf module. The async drain driver and the
 //! offset helper are re-imported by the root module so existing call sites stay
 //! byte-identical.
+use crate::services::session_host;
 
 pub(super) fn output_has_bytes_after_offset(output_path: &str, start_offset: u64) -> bool {
     std::fs::metadata(output_path)
@@ -36,7 +37,7 @@ pub(super) async fn terminal_success_output_drained_for_recovery(
     // Only a confirmed missing tmux session skips the quiet period.
     let tmux_alive = tmux_session_name.is_some_and(|name| {
         crate::services::discord::host_liveness::observe_presence(name, None)
-            != Some(crate::services::session_host::HostPresence::Missing)
+            != Some(session_host::HostPresence::Missing)
     });
 
     if !tmux_alive {
@@ -156,9 +157,7 @@ pub(super) fn restart_report_watcher_start(
         .output_path
         .clone()
         .filter(|path| !path.is_empty())
-        .unwrap_or_else(|| {
-            crate::services::tmux_common::session_temp_path(tmux_session_name, "jsonl")
-        });
+        .unwrap_or_else(|| session_host::session_temp_path(tmux_session_name, "jsonl"));
     if std::fs::metadata(&output_path).is_err() {
         return None;
     }
@@ -185,7 +184,7 @@ mod restart_report_tests {
             .len();
         let tmux_session_name = "AgentDesk-claude-adk-restart-report-rebased-transcript-44153003";
         let wrapper_path =
-            crate::services::tmux_common::session_temp_path(tmux_session_name, "jsonl");
+            crate::services::session_host::session_temp_path(tmux_session_name, "jsonl");
         std::fs::create_dir_all(
             std::path::Path::new(&wrapper_path)
                 .parent()
@@ -306,7 +305,7 @@ mod host_presence_tests {
             let name = format!("AgentDesk-claude-p4b1-drain-{n}");
             let _presence = InjectedPresenceGuard::set(HostSessionRef::tmux(&name), presence);
             if let Some(host) = host {
-                let marker = crate::services::tmux_common::session_temp_path(&name, "host_kind");
+                let marker = crate::services::session_host::session_temp_path(&name, "host_kind");
                 std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
                 std::fs::write(marker, host).unwrap();
             }

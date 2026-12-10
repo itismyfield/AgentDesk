@@ -4,6 +4,7 @@ use crate::services::cluster::intake_router_hook::owner_record::{
     OwnerIdentity, adoption, cleanup, custody, fallback::Target, plan, snapshot,
 };
 use crate::services::cluster::intake_router_hook::*;
+use crate::services::session_host;
 
 /// `None` keeps the existing placement path: fallback off, out of scope, or an unadopted session.
 pub(super) async fn route(
@@ -69,7 +70,7 @@ async fn adopt_local(
         return Ok(Adoption::Unadopted);
     };
     let binding = serde_json::json!({"host":"tmux","endpoint":local,"owner":owner,
-        "root":crate::services::tmux_common::current_tmux_owner_marker(),"execution_nonce":nonce});
+        "root":session_host::current_tmux_owner_marker(),"execution_nonce":nonce});
     match adoption::adopt_on_tx(&mut tx, id, local, locator, &binding).await {
         Ok(true) => {
             tx.commit().await?;

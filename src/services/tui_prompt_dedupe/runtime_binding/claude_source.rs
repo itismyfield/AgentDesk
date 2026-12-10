@@ -2,6 +2,7 @@
 //! The candidate is the payload's own transcript; its first record, entrypoint and file identity
 //! decide, and the pane's binding log history decides whether a session it left may come back.
 
+use crate::services::session_host;
 use std::io;
 use std::path::Path;
 
@@ -449,7 +450,7 @@ impl Candidate<'_> {
 /// Verifies the launch source on its own hook; a prompt may also reclaim a Pending it outlived.
 /// The binding, cursor and hook routing stay as they are.
 pub fn reclaim_with_current_prompt(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &session_host::TmuxSourceAuthority<'_>,
     session_id: &str,
     hook: &HookSignal,
 ) -> io::Result<bool> {
@@ -457,7 +458,7 @@ pub fn reclaim_with_current_prompt(
 }
 
 pub(crate) fn observe_current_claude_hook(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &session_host::TmuxSourceAuthority<'_>,
     session_id: &str,
     hook: &HookSignal,
     refresh: bool,

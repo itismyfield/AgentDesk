@@ -104,7 +104,9 @@ mod tests {
             "original prompt".into(),
             Some("custody-session".into()),
             Some(tmux.clone()),
-            Some(tc::session_temp_path(&tmux, "jsonl")),
+            Some(crate::services::session_host::session_temp_path(
+                &tmux, "jsonl",
+            )),
             None,
             0,
         );

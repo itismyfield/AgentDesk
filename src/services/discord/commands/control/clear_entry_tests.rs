@@ -2,6 +2,7 @@
 //! cleared notice once with one warning, and leave the channel cleared for every later reader.
 #![cfg(unix)]
 
+use crate::services::session_host;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -190,7 +191,7 @@ impl Rig {
         if let Fault::ActiveMarker(kind) = fault {
             let active = Arc::new(CancelToken::new());
             let name = format!("adk-clear-entry-{kind}-{n}");
-            let marker = crate::services::tmux_common::session_temp_path(&name, "host_kind");
+            let marker = session_host::session_temp_path(&name, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
             std::fs::write(marker, kind).unwrap();
             active.bind_unmanaged_session_name(&name);

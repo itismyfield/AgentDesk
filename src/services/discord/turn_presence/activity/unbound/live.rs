@@ -9,6 +9,7 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hos
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::{SharedData, inflight, org_schema, runtime_store};
 use crate::services::platform::tmux::session_inventory::{Observation, observe_inventory};
+use crate::services::session_host;
 use crate::services::tmux_common;
 use crate::services::tui_o::writer::binding::ChannelBindingLog;
 use poise::serenity_prelude::ChannelId;
@@ -21,8 +22,8 @@ pub struct LocalTrace {
     pub process: Option<u32>,
 }
 pub fn marker_path(name: &str, extension: &str) -> std::path::PathBuf {
-    let legacy = std::path::PathBuf::from(tmux_common::legacy_tmp_session_path(name, extension));
-    match (tmux_common::persistent_sessions_dir(), legacy.file_name()) {
+    let legacy = std::path::PathBuf::from(session_host::legacy_tmp_session_path(name, extension));
+    match (session_host::persistent_sessions_dir(), legacy.file_name()) {
         (Some(dir), Some(filename)) => dir.join(filename),
         _ => legacy,
     }
@@ -32,7 +33,7 @@ pub fn local_trace(name: &str) -> LocalTrace {
         let extension = tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT;
         let canonical = marker_path(name, extension);
         let legacy =
-            std::path::PathBuf::from(tmux_common::legacy_tmp_session_path(name, extension));
+            std::path::PathBuf::from(session_host::legacy_tmp_session_path(name, extension));
         let read = std::fs::read_to_string(&canonical).or_else(|error| {
             if error.kind() == std::io::ErrorKind::NotFound && canonical != legacy {
                 std::fs::read_to_string(&legacy)

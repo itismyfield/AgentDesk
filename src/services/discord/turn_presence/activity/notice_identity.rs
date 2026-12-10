@@ -1,5 +1,6 @@
 //! Notice metadata follows the same publication stamp as its activity judgment.
 use super::{Answer, Observed};
+use crate::services::session_host;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -57,9 +58,9 @@ impl NoticeObservation {
 
 // Construct canonical paths without the session path helper's lazy directory creation.
 fn marker_identity(label: &str) -> ExecutionIdentity {
-    let tc = crate::services::tmux_common::legacy_tmp_session_path(label, "spawn_nonce");
+    let tc = session_host::legacy_tmp_session_path(label, "spawn_nonce");
     let legacy = PathBuf::from(tc);
-    let canonical = crate::services::tmux_common::persistent_sessions_dir()
+    let canonical = session_host::persistent_sessions_dir()
         .and_then(|root| legacy.file_name().map(|file| root.join(file)));
     for path in canonical.into_iter().chain(std::iter::once(legacy)) {
         match std::fs::read_to_string(path) {

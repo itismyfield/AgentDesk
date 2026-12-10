@@ -4,7 +4,8 @@
 use super::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key, seed};
-use crate::services::tmux_common::{session_dead_marker_path, session_temp_path};
+use crate::services::session_host::session_temp_path;
+use crate::services::tmux_common::session_dead_marker_path;
 
 const T0: &str = "ADK-P4B2 T0 delivered before the watcher attached";
 const STREAMING: &str = "ADK-P4B2 T1 streaming when the pane dies";

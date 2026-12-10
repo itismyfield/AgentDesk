@@ -241,7 +241,8 @@ enum ResumeDrift {
 async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
     use crate::config::TestEnvVarGuard;
     use crate::services::claude_tui::{owner_input, transcript_tail::claude_transcript_path};
-    use crate::services::tmux_common::{session_temp_path, write_claude_session_auth};
+    use crate::services::session_host::session_temp_path;
+    use crate::services::tmux_common::write_claude_session_auth;
 
     let root = crate::config::runtime_root().unwrap();
     let old_log_root = events::test_root();

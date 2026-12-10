@@ -1,3 +1,4 @@
+use crate::services::session_host;
 use std::path::{Path, PathBuf};
 
 use poise::serenity_prelude::ChannelId;
@@ -155,8 +156,7 @@ fn execution_context(
     logical: &str,
     nonce: Option<&str>,
 ) -> Option<binding_context::BindingContext> {
-    use crate::services::tmux_common;
-    tmux_common::with_tmux_source_authority(logical, |_| {
+    session_host::with_tmux_source_authority(logical, |_| {
         let observed;
         let nonce = match nonce {
             Some(nonce) => nonce,
@@ -173,7 +173,7 @@ fn execution_context(
         let context = binding_context::execution_context(provider.as_str(), nonce).ok()?;
         (context.channel_id == Some(channel.get())
             && context.tmux_session == logical
-            && context.owner_runtime_root == tmux_common::current_tmux_owner_marker())
+            && context.owner_runtime_root == session_host::current_tmux_owner_marker())
         .then_some(context)
     })
 }

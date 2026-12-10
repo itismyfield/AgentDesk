@@ -1,6 +1,7 @@
 //! Serializes runtime hint mutations by physical directory entry, across controllers.
 
 #[cfg(unix)]
+use crate::services::session_host;
 use std::{
     collections::HashMap,
     ffi::CString,
@@ -41,7 +42,7 @@ fn source_snapshot(
     nonblocking: bool,
 ) -> Option<crate::services::tui_prompt_dedupe::RuntimeObservation> {
     use crate::services::tui_prompt_dedupe::{self as dedupe, RuntimeObservation};
-    let snapshot = |authority: &super::TmuxSourceAuthority<'_>| {
+    let snapshot = |authority: &session_host::TmuxSourceAuthority<'_>| {
         let mut observation = dedupe::runtime_observation_under_source_authority(authority);
         if let RuntimeObservation::Present(binding)
         | RuntimeObservation::Expired(binding)
@@ -53,9 +54,9 @@ fn source_snapshot(
         observation
     };
     if nonblocking {
-        super::try_with_tmux_source_authority(session, snapshot)
+        session_host::try_with_tmux_source_authority(session, snapshot)
     } else {
-        Some(super::with_tmux_source_authority(session, snapshot))
+        Some(session_host::with_tmux_source_authority(session, snapshot))
     }
 }
 
@@ -237,7 +238,7 @@ pub struct TmuxPublisherObservation {
 #[cfg(unix)]
 impl TmuxPublisherObservation {
     pub(crate) fn capture(session: &str) -> Result<Self, String> {
-        let _ = super::agentdesk_temp_dir();
+        let _ = session_host::agentdesk_temp_dir();
         Self::capture_current(session)
     }
 
@@ -246,7 +247,7 @@ impl TmuxPublisherObservation {
             .into_iter()
             .map(Entry::open)
             .collect::<Result<Vec<_>, _>>()?;
-        let owner = super::current_tmux_owner_marker();
+        let owner = session_host::current_tmux_owner_marker();
         let witnesses = entries
             .iter()
             .map(|entry| entry.snapshot(&owner))
@@ -296,7 +297,7 @@ impl RuntimeHintFence {
         #[cfg(unix)]
         Self::reject_reentry(session)?;
         if initialize {
-            let _ = super::agentdesk_temp_dir();
+            let _ = session_host::agentdesk_temp_dir();
         }
         let acquired = match tokio::runtime::Handle::try_current()
             .map(|handle| handle.runtime_flavor())
@@ -318,7 +319,7 @@ impl RuntimeHintFence {
         Self::reject_reentry(session)?;
         let blocking_session = session.to_owned();
         let fence = tokio::task::spawn_blocking(move || {
-            let _ = super::agentdesk_temp_dir();
+            let _ = session_host::agentdesk_temp_dir();
             Self::acquire_mode(&blocking_session, false)
         })
         .await
@@ -343,7 +344,7 @@ impl RuntimeHintFence {
 
     #[cfg(unix)]
     pub fn try_acquire(session: &str) -> Result<Option<Self>, String> {
-        let _ = super::agentdesk_temp_dir();
+        let _ = session_host::agentdesk_temp_dir();
         Self::acquire_mode(session, true)
     }
 
@@ -355,7 +356,7 @@ impl RuntimeHintFence {
             };
             let fence = Self::acquire_paths(
                 Self::paths(session),
-                &super::current_tmux_owner_marker(),
+                &session_host::current_tmux_owner_marker(),
                 nonblocking,
             )?;
             if fence.is_some() {
@@ -379,10 +380,10 @@ impl RuntimeHintFence {
     fn paths(session: &str) -> Vec<PathBuf> {
         let basename = format!(
             "{}.{}",
-            super::session_temp_prefix(session),
+            session_host::session_temp_prefix(session),
             super::TMUX_RUNTIME_KIND_TEMP_EXT
         );
-        let canonical = super::persistent_sessions_dir().unwrap_or_else(std::env::temp_dir);
+        let canonical = session_host::persistent_sessions_dir().unwrap_or_else(std::env::temp_dir);
         vec![
             canonical.join(&basename),
             std::env::temp_dir().join(basename),
@@ -508,10 +509,9 @@ impl RuntimeHintFence {
     #[cfg(unix)]
     pub fn validate_tmux_publisher(&self, session: &str) -> Result<(), String> {
         self.validate(session)?;
-        use super::host_marker::{HostKindMarker, read_host_kind_marker};
+        use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
         match read_host_kind_marker(session) {
-            HostKindMarker::Absent
-            | HostKindMarker::Known(crate::services::session_host::HostKind::Tmux) => Ok(()),
+            HostKindMarker::Absent | HostKindMarker::Known(session_host::HostKind::Tmux) => Ok(()),
             _ => Err("runtime hint publisher is no longer tmux hosted".into()),
         }
     }
@@ -776,8 +776,8 @@ mod tests {
         let session = "fence-reentry";
         let fence = RuntimeHintFence::acquire(session).unwrap();
         assert!(RuntimeHintFence::acquire(session).is_err());
-        super::super::with_tmux_source_authority(session, |_| {
-            let contention = super::super::source_authority_contention_key_for_tests(|| {
+        session_host::with_tmux_source_authority(session, |_| {
+            let contention = session_host::source_authority_contention_key_for_tests(|| {
                 assert!(RuntimeHintFence::acquire(session).is_err());
             });
             assert!(contention.is_none(), "reentry tried to reacquire Source");
@@ -801,7 +801,7 @@ mod tests {
         );
         assert!(!RuntimeHintFence::paths("different-session")[0].exists());
         use std::os::unix::fs::PermissionsExt;
-        let parent = super::super::persistent_sessions_dir().unwrap();
+        let parent = session_host::persistent_sessions_dir().unwrap();
         std::fs::rename(&parent, _root.path().join("old-sessions")).unwrap();
         std::fs::create_dir(&parent).unwrap();
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o500)).unwrap();
@@ -864,7 +864,7 @@ mod tests {
         let session = "fence-publisher-host";
         let fence = RuntimeHintFence::acquire(session).unwrap();
         fence.validate_tmux_publisher(session).unwrap();
-        let host = super::super::session_temp_path(session, "host_kind");
+        let host = session_host::session_temp_path(session, "host_kind");
         for value in ["herdr", "process", "unknown"] {
             std::fs::write(&host, value).unwrap();
             assert!(fence.validate_tmux_publisher(session).is_err());
@@ -931,7 +931,7 @@ mod tests {
     fn try_acquire_never_waits_for_a_busy_source_authority() {
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let session = "fence-try-source";
-        super::super::with_tmux_source_authority(session, |_| {
+        session_host::with_tmux_source_authority(session, |_| {
             assert!(RuntimeHintFence::try_acquire(session).unwrap().is_none());
         });
         RuntimeHintFence::acquire(session)
@@ -1046,8 +1046,8 @@ mod tests {
                 "codex_ownership": {"execution_nonce": "nonce", "proof_seq": 7,
                     "dev": metadata.dev(), "ino": metadata.ino()}
             });
-            let _ = super::super::agentdesk_temp_dir();
-            let marker = super::super::session_temp_path(&session, "codex-tui-rollout.json");
+            let _ = session_host::agentdesk_temp_dir();
+            let marker = session_host::session_temp_path(&session, "codex-tui-rollout.json");
             std::fs::write(&marker, value.to_string()).unwrap();
             let observation = TmuxPublisherObservation::capture(&session).unwrap();
             match change {
@@ -1078,7 +1078,7 @@ mod tests {
         let session = "fence-preflight-successor";
         let observation = TmuxPublisherObservation::capture(session).unwrap();
         let successor = RuntimeHintFence::acquire(session).unwrap();
-        let nonce = super::super::session_temp_path(session, "spawn_nonce");
+        let nonce = session_host::session_temp_path(session, "spawn_nonce");
         std::fs::write(&nonce, "successor").unwrap();
         drop(successor);
         let error = observation.acquire().unwrap_err();

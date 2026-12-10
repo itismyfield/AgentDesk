@@ -1,6 +1,7 @@
 //! The reaper's automatic teardowns against stored rows: a found legacy row and, as in
 //! main, a missing row go on; a Herdr, unreadable or marked session is left alone.
 
+use crate::services::session_host;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -24,7 +25,7 @@ fn killed(name: &str) -> bool {
 fn own(name: &str) {
     let owner = crate::services::tmux_common::tmux_owner_path(name);
     std::fs::create_dir_all(std::path::Path::new(&owner).parent().unwrap()).unwrap();
-    let marker = crate::services::tmux_common::current_tmux_owner_marker();
+    let marker = session_host::current_tmux_owner_marker();
     std::fs::write(owner, marker).unwrap();
 }
 
@@ -628,7 +629,7 @@ async fn n3bc_public_bound_legacy_orphan_cleanup_removes_old_files_pg() {
     .await;
     own(&name);
     crate::services::tmux_common::write_tmux_channel_binding(&name, channel + 1).unwrap();
-    let file = crate::services::tmux_common::session_temp_path(&name, "jsonl");
+    let file = session_host::session_temp_path(&name, "jsonl");
     std::fs::write(&file, b"release fixture\n").unwrap();
     std::fs::write(n3bc_root().join("tmux-sessions"), &name).unwrap();
     super::cleanup_orphan_tmux_sessions(&shared).await;

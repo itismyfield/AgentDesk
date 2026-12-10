@@ -1,6 +1,7 @@
 use super::super::{inflight, task_supervisor};
 use super::idle_transcript_scan::CodexTurnPrompt;
 use super::*;
+use crate::services::session_host;
 #[cfg(unix)]
 fn advance_codex_tui_runtime_binding_and_marker_offset(
     tmux_session_name: &str,
@@ -318,7 +319,7 @@ async fn replay_and_relay_codex_sources(
         }
         #[cfg(test)]
         note_poll(&tmux_session_name, PollNote::BodyScan);
-        let original_snapshot = crate::services::tmux_common::with_tmux_source_authority(
+        let original_snapshot = session_host::with_tmux_source_authority(
             &tmux_session_name,
             |authority| {
                 if !crate::services::tui_prompt_dedupe::codex_verified_requires_proof_under_source_authority(authority) {
@@ -438,7 +439,7 @@ async fn replay_and_relay_codex_sources(
                 let pin = match original_snapshot.as_ref() {
                     Ok(Some(snapshot))
                         if snapshot.execution().source.path == rollout_path
-                            && crate::services::tmux_common::with_tmux_source_authority(
+                            && session_host::with_tmux_source_authority(
                                 &tmux_session_name,
                                 |authority| snapshot.recheck(authority),
                             )

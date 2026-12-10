@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -250,10 +251,7 @@ pub(super) async fn run_post_stream_exit(ctx: PostStreamExitContext) {
                             sess,
                             pane_content
                         );
-                        let path = crate::services::tmux_common::session_temp_path(
-                            &sess,
-                            "death_pane_log",
-                        );
+                        let path = session_host::session_temp_path(&sess, "death_pane_log");
                         if let Some(parent) = std::path::Path::new(&path).parent() {
                             let _ = std::fs::create_dir_all(parent);
                         }
@@ -270,7 +268,7 @@ pub(super) async fn run_post_stream_exit(ctx: PostStreamExitContext) {
                     // before the kill so we only tear down the same
                     // dead-paned session we capture-paned.
                     if host_gate::tmux_dead_pane_present(&provider, channel_id, &sess, &host) {
-                        crate::services::session_host::TmuxHost
+                        session_host::TmuxHost
                             .kill(&sess, "watcher cleanup: dead session after turn");
                     }
                     // NOTE: jsonl/FIFO/etc. cleanup intentionally NOT done here.

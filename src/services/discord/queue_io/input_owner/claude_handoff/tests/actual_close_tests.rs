@@ -537,7 +537,8 @@ async fn f3_a_changed_pin_holds_the_original_without_launching_or_closing_a_peer
 
 #[tokio::test]
 async fn exact_close_interleaves_with_idle_keep_without_closing_the_remaining_peer_pg() {
-    use crate::services::platform::tmux::{SessionPresence, session_presence};
+    use crate::services::platform::tmux::session_presence;
+    use crate::services::session_host::SessionPresence;
     use crate::services::tmux_turn_liveness::{
         kill_proven_idle_provider_session, provider_session_is_proven_idle,
     };

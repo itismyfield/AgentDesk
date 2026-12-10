@@ -1,6 +1,7 @@
 //! Fresh read of a confirmed turn-mode channel's own transcript: idle, busy or unknown.
 //! Effect points only poll within a chunk budget; binding folds and prefix hashes run on a worker.
 
+use crate::services::session_host;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -400,7 +401,7 @@ pub(super) fn with_busy_source(
         ProviderKind::Codex => ShadowProvider::Codex,
         _ => return None,
     };
-    crate::services::tmux_common::with_tmux_source_authority(tmux, |authority| {
+    session_host::with_tmux_source_authority(tmux, |authority| {
         let current = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)?;
         if (
             current.runtime_kind,
@@ -1087,7 +1088,8 @@ impl Ports for LivePorts {
 
     #[cfg(all(unix, any(test, feature = "test-support")))]
     fn session_present(&self, session: &str) -> bool {
-        use crate::services::platform::tmux::{SessionPresence, session_presence};
+        use crate::services::platform::tmux::session_presence;
+        use crate::services::session_host::SessionPresence;
         session_presence(session) != SessionPresence::Missing
     }
 

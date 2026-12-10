@@ -1,5 +1,6 @@
 //! The actual synthetic adapter must retain A until terminal transport settles.
 use super::*;
+use crate::services::session_host;
 
 #[derive(Default)]
 pub(super) struct TerminalBarrier {
@@ -38,7 +39,7 @@ fn terminal_ordering_fixture(
             let channel = ChannelId::new(583_310_001);
             let anchor = MessageId::new(if source_race.is_some() { 583_310_002_000_000 } else { 583_310_002 });
             let tmux = "synthetic-terminal-ordering-5833";
-            let generation_path = crate::services::tmux_common::session_temp_path(tmux, "generation");
+            let generation_path = session_host::session_temp_path(tmux, "generation");
             std::fs::write(&generation_path, b"1").unwrap();
             let output = temp.path().join("transcript.jsonl");
             let body = if empty_terminal { String::new() } else {

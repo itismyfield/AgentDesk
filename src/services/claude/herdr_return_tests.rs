@@ -12,7 +12,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
 };
 #[cfg(test)]
-use crate::services::tmux_common::{self as tc, host_marker};
+use crate::services::tmux_common as tc;
 #[cfg(test)]
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 #[cfg(test)]
@@ -173,7 +173,11 @@ impl Fixture {
         };
         fx.seed(HostedState::Bound);
         fx.transcript(true);
-        std::fs::write(tc::session_temp_path(LOGICAL, "host_kind"), "herdr").unwrap();
+        std::fs::write(
+            crate::services::session_host::session_temp_path(LOGICAL, "host_kind"),
+            "herdr",
+        )
+        .unwrap();
         install_herdr_execution(LOGICAL, &fx.nonce);
         fx
     }
@@ -261,8 +265,8 @@ impl Fixture {
         execute(&turn, &self.plan(), self.rt.handle(), ports)
     }
 
-    fn marker(&self) -> host_marker::HostKindMarker {
-        host_marker::read_host_kind_marker(LOGICAL)
+    fn marker(&self) -> crate::services::session_host::HostKindMarker {
+        crate::services::session_host::read_host_kind_marker(LOGICAL)
     }
 }
 
@@ -284,9 +288,9 @@ fn running() -> Ports {
 }
 
 #[cfg(test)]
-fn on_herdr(marker: host_marker::HostKindMarker) -> bool {
+fn on_herdr(marker: crate::services::session_host::HostKindMarker) -> bool {
     let herdr = crate::services::session_host::HostKind::Herdr;
-    marker == host_marker::HostKindMarker::Known(herdr)
+    marker == crate::services::session_host::HostKindMarker::Known(herdr)
 }
 
 // A Bound Herdr Claude ends by one `/exit`, its row retires, its listing ends and the marker
@@ -298,12 +302,15 @@ fn b1_a_bound_herdr_claude_exits_once_retires_and_hands_its_session_back_pg() {
     let ports = running();
     assert_eq!(fx.run(&ports), Ok(()));
     // The tmux turn compares its account with the one the session last ran under.
-    let profile = tc::session_temp_path(LOGICAL, "auth_profile");
+    let profile = crate::services::session_host::session_temp_path(LOGICAL, "auth_profile");
     assert_eq!(std::fs::read_to_string(profile).unwrap(), "work");
     assert_eq!(ports.herdr.lock().unwrap().exits, 1);
     assert_eq!(fx.state(), HostedState::Retired);
     let tmux = crate::services::session_host::HostKind::Tmux;
-    assert_eq!(fx.marker(), host_marker::HostKindMarker::Known(tmux));
+    assert_eq!(
+        fx.marker(),
+        crate::services::session_host::HostKindMarker::Known(tmux)
+    );
     assert_eq!(herdr_listed_execution(LOGICAL), None);
     assert!(crate::services::turn_host::returned(LOGICAL, &fx.nonce));
     install_herdr_execution(LOGICAL, "newer");
@@ -321,7 +328,11 @@ fn b4_a_return_resumed_after_its_exit_or_its_retire_finishes_without_another_exi
     assert_eq!(ended.herdr.lock().unwrap().exits, 0);
     assert_eq!(fx.state(), HostedState::Retired);
 
-    std::fs::write(tc::session_temp_path(LOGICAL, "host_kind"), "herdr").unwrap();
+    std::fs::write(
+        crate::services::session_host::session_temp_path(LOGICAL, "host_kind"),
+        "herdr",
+    )
+    .unwrap();
     install_herdr_execution(LOGICAL, &fx.nonce);
     assert!(!crate::services::turn_host::returned(LOGICAL, &fx.nonce));
     let unread = Ports::default();
@@ -349,7 +360,7 @@ fn b5_b6_a_resume_without_cursor_account_proof_or_readable_transcript_ends_nothi
     let path = fx.transcript(false);
     refused("no cursor", "O reads no cursor");
     fx.transcript(true);
-    let record = tc::session_temp_path(LOGICAL, "auth_session");
+    let record = crate::services::session_host::session_temp_path(LOGICAL, "auth_session");
     std::fs::remove_file(&record).unwrap();
     refused("no record", "recorded its account");
     tc::write_claude_session_auth(LOGICAL, &uuid::Uuid::new_v4().to_string(), "default").unwrap();
@@ -397,7 +408,10 @@ fn b8_a_named_account_session_returns_from_its_own_home_pg() {
         }
         let ports = running();
         assert_eq!(fx.run(&ports), Ok(()), "own home: {own}");
-        let marker = std::fs::read_to_string(tc::session_temp_path(LOGICAL, "auth_profile"));
+        let marker = std::fs::read_to_string(crate::services::session_host::session_temp_path(
+            LOGICAL,
+            "auth_profile",
+        ));
         assert_eq!(
             marker.ok().as_deref(),
             own.then_some("work"),

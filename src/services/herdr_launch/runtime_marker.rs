@@ -3,9 +3,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOwner, HostedState};
-use crate::services::platform::tmux::{self, SessionPresence};
-use crate::services::session_host::HostKind;
-use crate::services::tmux_common::{self as tc, host_marker};
+use crate::services::platform::tmux;
+use crate::services::session_host::SessionPresence;
+use crate::services::session_host::{self, HostKind};
+use crate::services::tmux_common as tc;
 use tc::runtime_hint_fence::RuntimeHintFence;
 
 pub(super) fn clear_fresh(
@@ -16,7 +17,7 @@ pub(super) fn clear_fresh(
     if owner.provider != "codex" {
         return Ok(());
     }
-    tc::with_tmux_source_authority(&owner.logical_key, |_| {
+    session_host::with_tmux_source_authority(&owner.logical_key, |_| {
         clear_owned(&owner.logical_key, nonce, fence, "codex_tui").map(|_| ())
     })
 }
@@ -39,7 +40,9 @@ pub(super) async fn clear(owner: &HostedOwner, nonce: &str) -> Result<bool, Stri
     let (logical, nonce) = (owner.logical_key.clone(), nonce.to_owned());
     tokio::task::spawn_blocking(move || {
         let fence = RuntimeHintFence::acquire(&logical)?;
-        tc::with_tmux_source_authority(&logical, |_| clear_owned(&logical, &nonce, &fence, runtime))
+        session_host::with_tmux_source_authority(&logical, |_| {
+            clear_owned(&logical, &nonce, &fence, runtime)
+        })
     })
     .await
     .map_err(|error| format!("runtime marker cleanup task: {error}"))?
@@ -47,8 +50,8 @@ pub(super) async fn clear(owner: &HostedOwner, nonce: &str) -> Result<bool, Stri
 
 fn runtime_paths(logical: &str) -> Vec<PathBuf> {
     let extension = tc::TMUX_RUNTIME_KIND_TEMP_EXT;
-    let canonical = PathBuf::from(tc::session_temp_path(logical, extension));
-    let legacy = PathBuf::from(tc::legacy_tmp_session_path(logical, extension));
+    let canonical = PathBuf::from(session_host::session_temp_path(logical, extension));
+    let legacy = PathBuf::from(session_host::legacy_tmp_session_path(logical, extension));
     if canonical == legacy {
         vec![canonical]
     } else {
@@ -89,9 +92,9 @@ fn clear_owned(
     }
     let owned = || {
         !nonce.is_empty()
-            && host_marker::read_host_kind_marker(logical)
-                == host_marker::HostKindMarker::Known(HostKind::Herdr)
-            && std::fs::read_to_string(tc::session_temp_path(logical, "spawn_nonce"))
+            && session_host::read_host_kind_marker(logical)
+                == session_host::HostKindMarker::Known(HostKind::Herdr)
+            && std::fs::read_to_string(session_host::session_temp_path(logical, "spawn_nonce"))
                 .is_ok_and(|stored| stored.trim() == nonce)
     };
     if !owned() {

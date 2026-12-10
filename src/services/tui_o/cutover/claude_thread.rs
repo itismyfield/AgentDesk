@@ -1,6 +1,7 @@
 //! A Claude thread reserves the source frontier its writer will own.
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::session_host;
 use crate::services::tui_o::writer::binding::{
     BindingEvent, BindingEvents, BindingRecord, ChannelBindingLog,
 };
@@ -39,7 +40,7 @@ pub fn reserve_resume(
     pane: crate::services::claude::tui_session_launch::ResumePane<'_>,
 ) -> Result<(), String> {
     use crate::services::claude::tui_session_launch::ResumePane;
-    use crate::services::tmux_common::with_tmux_source_authority;
+    use crate::services::session_host::with_tmux_source_authority;
     let selected = !matches!(
         pane,
         ResumePane::BeforeKey {
@@ -139,7 +140,7 @@ pub fn reserve_resume(
 
 fn tmux_context(channel: u64, session: &str) -> Option<BindingContext> {
     use crate::domain::host_observation::HostKind;
-    use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
+    use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
     let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(session) else {
         return None;
     };
@@ -174,7 +175,7 @@ fn own_context(channel: u64, session: &str, nonce: &str) -> Option<BindingContex
     let context = execution_context("claude", nonce).ok()?;
     (context.channel_id == Some(channel)
         && context.tmux_session == session
-        && context.owner_runtime_root == crate::services::tmux_common::current_tmux_owner_marker())
+        && context.owner_runtime_root == session_host::current_tmux_owner_marker())
     .then_some(context)
 }
 

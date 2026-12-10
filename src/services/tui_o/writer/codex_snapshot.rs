@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use crate::services::tmux_common::TmuxSourceAuthority;
+use crate::services::session_host::TmuxSourceAuthority;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
 use crate::services::tui_prompt_dedupe::binding_events::BindingEvent;

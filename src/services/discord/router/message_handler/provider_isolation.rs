@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::discord::session_runtime::reconstruct_managed_worktree_metadata;
+use crate::services::session_host;
 
 pub(super) const ROUTINE_EXECUTION_MODE: &str = "scheduled_routine";
 
@@ -221,7 +222,7 @@ pub(super) struct CodexRawSeed {
 }
 
 fn codex_seed_inputs(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &session_host::TmuxSourceAuthority<'_>,
 ) -> Option<(
     crate::services::codex_tui::session::CodexTuiRolloutMarker,
     crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
@@ -238,7 +239,7 @@ fn codex_seed_inputs(
 /// Reads marker, binding and file length under one source-authority hold, so the seed never mixes
 /// two installs; `save_intake_inflight` rechecks that source before the row is written.
 fn observed_codex_tui_raw_seed(tmux_name: &str) -> Option<CodexRawSeed> {
-    crate::services::tmux_common::with_tmux_source_authority(tmux_name, |authority| {
+    session_host::with_tmux_source_authority(tmux_name, |authority| {
         let (marker, binding) = codex_seed_inputs(authority)?;
         let (path, end) = exact_codex_tui_raw_seed(&marker, &binding)?;
         Some(CodexRawSeed {
@@ -252,7 +253,7 @@ fn observed_codex_tui_raw_seed(tmux_name: &str) -> Option<CodexRawSeed> {
 
 /// Whether the marker and binding still name the seed's rollout and session; offsets may advance.
 fn codex_seed_still_installed(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &session_host::TmuxSourceAuthority<'_>,
     seed: &CodexRawSeed,
 ) -> bool {
     let Some((marker, binding)) = codex_seed_inputs(authority) else {
@@ -280,7 +281,7 @@ pub(super) fn save_intake_inflight(
         return inflight::save_inflight_state_create_new(state);
     };
     inflight::save_inflight_state_create_new_fenced(state, |state, publish| {
-        crate::services::tmux_common::with_tmux_source_authority(&seed.tmux, |authority| {
+        session_host::with_tmux_source_authority(&seed.tmux, |authority| {
             if !codex_seed_still_installed(authority, seed) {
                 fall_back_to_wrapper_end(state, seed);
             }
@@ -399,8 +400,7 @@ pub(super) fn observed_runtime_kind_for_managed_tmux(
     {
         return Some(marker);
     }
-    if crate::services::tmux_common::resolve_session_temp_path(tmux_session_name, "input").is_some()
-    {
+    if session_host::resolve_session_temp_path(tmux_session_name, "input").is_some() {
         return Some(RuntimeHandoffKind::LegacyTmuxWrapper);
     }
     match provider {
@@ -564,7 +564,7 @@ pub(super) async fn reconcile_managed_tmux_runtime_kind_for_config(
         None,
     );
     crate::services::tmux_diagnostics::record_tmux_exit_reason(tmux_session_name, &reason);
-    crate::services::session_host::TmuxHost.kill(tmux_session_name, &reason);
+    session_host::TmuxHost.kill(tmux_session_name, &reason);
     crate::services::tmux_common::cleanup_session_temp_files(tmux_session_name);
     let cleared_runtime_binding =
         crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(tmux_session_name);

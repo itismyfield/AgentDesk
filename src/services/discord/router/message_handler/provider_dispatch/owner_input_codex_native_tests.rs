@@ -3,6 +3,7 @@
 use super::*;
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::discord::queue_io::input_owner;
+use crate::services::session_host;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, ChannelMailboxRegistry};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,10 +12,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(in super::super) fn execution_proof(name: &str, channel: u64) -> String {
     use crate::services::tmux_common as tc;
     use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
-    let proof = tc::session_temp_path(name, "proof");
+    let proof = session_host::session_temp_path(name, "proof");
     fs::create_dir_all(std::path::Path::new(&proof).parent().unwrap()).unwrap();
     tc::write_tmux_owner_marker(name).unwrap();
-    tc::host_marker::record_tmux_host_marker(name);
+    session_host::record_tmux_host_marker(name);
     let kind = crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
     tc::write_tmux_runtime_kind_marker(name, kind).unwrap();
     let sid = uuid::Uuid::new_v4().to_string();
@@ -330,7 +331,6 @@ fn bind(name: &str, path: &Path, sid: &str) {
 /// Bends the pane's source as `case` names, before the start meets it; the returned step puts it
 /// back as a person or the runtime would.
 fn bend(rig: &IntakeRig, id: u64, case: Rollout) -> Box<dyn FnOnce()> {
-    use crate::services::tmux_common as tc;
     let name = ProviderKind::Codex.build_tmux_session_name(&format!("a1-rollback-{id}"));
     let bound = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&name);
     let sid = bound.and_then(|bound| bound.session_id).unwrap();
@@ -365,7 +365,10 @@ fn bend(rig: &IntakeRig, id: u64, case: Rollout) -> Box<dyn FnOnce()> {
             let context = root.join(format!("runtime/binding_contexts/codex/{nonce}.json"));
             let parked = context.with_extension("parked");
             fs::rename(&context, &parked).unwrap();
-            let marker = tc::session_temp_path(&name, tc::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT);
+            let marker = session_host::session_temp_path(
+                &name,
+                session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+            );
             let kept = fs::read(&marker).ok();
             fs::write(&marker, "{\"codex_ownership\":{}}").unwrap();
             let blocked = crate::services::tui_prompt_dedupe::codex_verified_input_blocked;

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support::record};
-use crate::services::platform::tmux::SessionPresence;
+use crate::services::session_host::SessionPresence;
 use crate::services::session_host::host_decision::force_presence_for_test;
 use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
 

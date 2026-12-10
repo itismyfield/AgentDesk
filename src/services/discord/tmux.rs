@@ -75,13 +75,6 @@ pub use self::turn_lifecycle::{
     restored_watcher_turn_from_inflight,
 };
 
-// #5071 T3-A0: `.spawn_nonce` read model, registered here so it sits beside the
-// `tmux_session_files` reader it reuses and inherits this file's unix gate.
-// T3-A1 made `tmux_watcher_registry` its consumer, and that module is NOT
-// unix-gated, so the module is visible module-wide behind that file's own
-// `cfg(unix)`/`cfg(not(unix))` shim pair.
-#[path = "execution_identity.rs"]
-pub mod execution_identity;
 mod monitor_auto_turn_inflight;
 #[cfg(test)]
 #[path = "tmux/n1a_monitor_tests.rs"]
@@ -91,7 +84,7 @@ mod placeholder_suppression;
 #[path = "tmux_reattach_offsets.rs"]
 mod tmux_reattach_offsets;
 #[path = "tmux_session_files.rs"]
-mod tmux_session_files;
+pub(super) mod tmux_session_files;
 #[path = "watchers/lifecycle.rs"]
 pub mod watcher_lifecycle;
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -161,7 +154,8 @@ mod restored_seed_discard_tests {
     use poise::serenity_prelude::{ChannelId, MessageId};
 
     fn touch_generation_marker(tmux_session_name: &str) -> i64 {
-        let path = crate::services::tmux_common::session_temp_path(tmux_session_name, "generation");
+        let path =
+            crate::services::session_host::session_temp_path(tmux_session_name, "generation");
         if let Some(parent) = std::path::Path::new(&path).parent() {
             std::fs::create_dir_all(parent).expect("create generation parent");
         }

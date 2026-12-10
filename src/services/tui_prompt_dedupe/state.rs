@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 
 impl TuiPromptDedupeState {
     pub(super) fn record_recent_observed_prompt(
@@ -42,7 +43,7 @@ impl TuiPromptDedupeState {
         let expired = self.runtime_by_tmux.iter().filter(|(_, entry)| now.duration_since(entry.recorded_at) > SESSION_MAPPING_TTL).map(|(tmux, _)| tmux.clone()).collect::<Vec<_>>();
         for tmux in expired {
             #[rustfmt::skip]
-            let _ = crate::services::tmux_common::try_with_tmux_source_authority(&tmux, |authority| { authority.invalidate(); self.runtime_by_tmux.remove(&tmux) });
+            let _ = session_host::try_with_tmux_source_authority(&tmux, |authority| { authority.invalidate(); self.runtime_by_tmux.remove(&tmux) });
         }
         // #3885 follow-up: anchors live `PROMPT_ANCHOR_SUBMIT_TTL` (4h) so a long
         // streaming turn's anchor is not purged mid-stream (see the constant). The
@@ -88,7 +89,7 @@ impl TuiPromptDedupeState {
 
     pub(super) fn purge_expired_runtime_binding_under_authority(
         &mut self,
-        authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+        authority: &session_host::TmuxSourceAuthority<'_>,
     ) {
         let tmux_session_name = authority.session();
         if self

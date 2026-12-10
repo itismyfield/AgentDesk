@@ -1,6 +1,7 @@
 //! Host guard on the auto-retry reset: the session-died recovery handler, and a resume
 //! failure driven through terminal delivery and the completion postlude.
 
+use crate::services::session_host;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) use super::super::recovery_retry_guard_test_support::assert_completed_summary;
@@ -148,8 +149,7 @@ async fn replay_hold_session_died_recovery_preserves_body_and_session_pg() {
     state.inflight_state.full_response = state.full_response.clone();
     state.inflight_state.replay_hold_reasons = vec!["started_unclassified".to_string()];
     state.terminal_full_replay_cleanup_msg_ids.clear();
-    let exit_reason =
-        crate::services::tmux_common::session_temp_path(DRIVER_TMUX_SESSION, "exit_reason");
+    let exit_reason = session_host::session_temp_path(DRIVER_TMUX_SESSION, "exit_reason");
     assert!(!std::path::Path::new(&exit_reason).exists());
 
     let buffer = Arc::new(Mutex::new(Vec::new()));

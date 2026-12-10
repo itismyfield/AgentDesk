@@ -1,3 +1,4 @@
+use crate::services::session_host;
 use poise::serenity_prelude::ChannelId;
 
 use std::io::{Read, Seek, Write};
@@ -17,10 +18,7 @@ use crate::services::tmux_common::spawn_markers::{
 pub(in crate::services::discord) fn read_spawn_nonce(tmux_session_name: &str) -> Option<String> {
     #[cfg(any(test, feature = "test-support"))]
     tally_spawn_nonce_read(tmux_session_name);
-    let path = crate::services::tmux_common::resolve_session_temp_path(
-        tmux_session_name,
-        SPAWN_NONCE_SUFFIX,
-    )?;
+    let path = session_host::resolve_session_temp_path(tmux_session_name, SPAWN_NONCE_SUFFIX)?;
     let raw = std::fs::read_to_string(&path).ok()?;
     let nonce = raw.trim();
     if nonce.is_empty() {
@@ -139,7 +137,7 @@ pub(super) fn preserve_session_generation_mtime_after_write(
     content: &[u8],
     context: &str,
 ) {
-    crate::services::tmux_common::with_tmux_source_authority(tmux_session_name, |authority| {
+    session_host::with_tmux_source_authority(tmux_session_name, |authority| {
         preserve_mtime_after_write_with_invalidation(path, content, context, || {
             authority.invalidate()
         })
@@ -498,7 +496,7 @@ fn source_authority_stem_for_orphan_file(filename: &str) -> &str {
 /// before deleting. Legacy `/tmp/` files are *never* swept at startup —
 /// pre-migration wrappers may still be writing into them.
 pub(super) async fn sweep_orphan_session_files() {
-    let Some(dir) = crate::services::tmux_common::persistent_sessions_dir() else {
+    let Some(dir) = session_host::persistent_sessions_dir() else {
         return;
     };
     if !dir.exists() {
@@ -587,11 +585,11 @@ fn sweep_orphan_session_files_in(dir: &std::path::Path, live: &std::collections:
         let Ok(iter) = std::fs::read_dir(dir) else {
             continue;
         };
-        crate::services::tmux_common::with_session_temp_source_authority(&stem, || {
+        session_host::with_session_temp_source_authority(&stem, || {
             for entry in iter.flatten() {
                 if let Ok(fname) = entry.file_name().into_string() {
                     if fname.starts_with(&format!("{}.", stem)) {
-                        crate::services::tmux_common::invalidate_session_temp_source(&stem);
+                        session_host::invalidate_session_temp_source(&stem);
                         let _ = std::fs::remove_file(entry.path());
                     }
                 }
@@ -705,11 +703,11 @@ mod tests {
     }
 
     fn generation_path(session: &str) -> String {
-        crate::services::tmux_common::session_temp_path(session, "generation")
+        session_host::session_temp_path(session, "generation")
     }
 
     fn nonce_path(session: &str) -> String {
-        crate::services::tmux_common::session_temp_path(session, SPAWN_NONCE_SUFFIX)
+        session_host::session_temp_path(session, SPAWN_NONCE_SUFFIX)
     }
 
     #[derive(Clone)]
@@ -800,7 +798,7 @@ mod tests {
         let tmux = unique_session("orphan.key.with.dots");
         let rollout = std::path::Path::new("rollout-fixture");
         let stem_for = |extension| {
-            let path = tc::session_temp_path(&tmux, extension);
+            let path = session_host::session_temp_path(&tmux, extension);
             let filename = std::path::Path::new(&path)
                 .file_name()
                 .unwrap()
@@ -808,12 +806,12 @@ mod tests {
                 .unwrap();
             source_authority_stem_for_orphan_file(filename).to_string()
         };
-        let stem = stem_for(tc::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT);
+        let stem = stem_for(session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT);
         assert!(stem.ends_with(&tmux) && stem.contains('.'));
         assert_eq!(stem_for("generation"), stem);
-        tc::with_session_temp_source_authority(&stem, || {
+        session_host::with_session_temp_source_authority(&stem, || {
             let blocked = |operation: &dyn Fn()| {
-                let contended = tc::source_authority_contention_key_for_tests(operation);
+                let contended = session_host::source_authority_contention_key_for_tests(operation);
                 assert_eq!(contended.as_deref(), Some(stem.as_str()));
             };
             blocked(&|| write_codex_tui_rollout_marker(&tmux, rollout, Some("session")).unwrap());
@@ -821,14 +819,14 @@ mod tests {
                 let _ = stamp_session_generation_marker(&tmux);
             });
             blocked(&|| tc::cleanup_session_temp_files(&tmux));
-            blocked(&|| tc::with_session_temp_source_authority(&stem, || ()));
+            blocked(&|| session_host::with_session_temp_source_authority(&stem, || ()));
         });
     }
 
     #[cfg(unix)]
     #[test]
     fn binding_context_t4_t11_prepared_nonce_publishes_under_one_authority() {
-        use crate::services::tmux_common::try_with_tmux_source_authority;
+        use crate::services::session_host::try_with_tmux_source_authority;
         use crate::services::tui_prompt_dedupe::binding_context::tests::*;
         let (_root, _env) = fixture();
         let p = prepared();
@@ -1118,8 +1116,7 @@ mod tests {
         let (_root, _env) = isolated_runtime_root();
         let session = unique_session("epoch-generation-failure");
         let before = read_source_epoch_witness(&session);
-        let sessions_dir =
-            std::path::PathBuf::from(crate::services::tmux_common::agentdesk_temp_dir());
+        let sessions_dir = std::path::PathBuf::from(session_host::agentdesk_temp_dir());
         let blocked = sessions_dir.clone();
         let _permission_hook = set_generation_before_create_hook(Arc::new(move || {
             std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o500)).unwrap();
@@ -1143,8 +1140,7 @@ mod tests {
 
         let (_root, _env) = isolated_runtime_root();
         let session = unique_session("generation-permission-failure");
-        let sessions_dir =
-            std::path::PathBuf::from(crate::services::tmux_common::agentdesk_temp_dir());
+        let sessions_dir = std::path::PathBuf::from(session_host::agentdesk_temp_dir());
         let sessions_dir_before_create = sessions_dir.clone();
         let _permission_hook = set_generation_before_create_hook(Arc::new(move || {
             std::fs::set_permissions(
@@ -1189,8 +1185,10 @@ mod tests {
         use crate::services::tmux_common as tc;
         let (_root, _env) = isolated_runtime_root();
         let session = unique_session("s2a1-managed");
-        let pin =
-            || tc::with_tmux_source_authority(&session, |authority| authority.pin()).expect("pin");
+        let pin = || {
+            session_host::with_tmux_source_authority(&session, |authority| authority.pin())
+                .expect("pin")
+        };
         let first = pin();
         stamp_session_generation_marker(&session).expect("stamp");
         assert!(!first.is_current_for_test());
@@ -1255,7 +1253,8 @@ mod tests {
                 "Published"
             );
             let old_pin =
-                tc::with_tmux_source_authority(&session, |authority| authority.pin()).expect("pin");
+                session_host::with_tmux_source_authority(&session, |authority| authority.pin())
+                    .expect("pin");
             if changed_generation {
                 stamp_session_generation_marker(&session).expect("new gen");
                 assert!(!old_pin.is_current_for_test());

@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 use binding_events::{BindingPersistError, CauseSource, HookSignal, Proposal};
 mod adopt_skip;
 mod claude_source;
@@ -55,7 +56,7 @@ struct RuntimeBindingPublication<'a, 'b> {
     staged: TuiPromptDedupeState,
     previous: Option<TuiRuntimeBinding>,
     providers: std::collections::HashSet<PromptKey>,
-    authority: &'a crate::services::tmux_common::TmuxSourceAuthority<'b>,
+    authority: &'a session_host::TmuxSourceAuthority<'b>,
 }
 
 impl Drop for RuntimeBindingPublication<'_, '_> {
@@ -116,7 +117,7 @@ impl Drop for RuntimeBindingPublication<'_, '_> {
 }
 
 fn with_runtime_binding_state_under_source_authority<R>(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &session_host::TmuxSourceAuthority<'_>,
     operation: impl FnOnce(&mut TuiPromptDedupeState) -> R,
 ) -> R {
     let tmux_session_name = authority.session();
@@ -150,7 +151,7 @@ fn with_runtime_binding_authority<R>(
     tmux_session_name: &str,
     operation: impl FnOnce(&mut TuiPromptDedupeState) -> R,
 ) -> R {
-    crate::services::tmux_common::with_tmux_source_authority(tmux_session_name, |authority| {
+    session_host::with_tmux_source_authority(tmux_session_name, |authority| {
         with_runtime_binding_state_under_source_authority(authority, operation)
     })
 }
@@ -193,13 +194,13 @@ pub fn register_tmux_channel(tmux_session_name: &str, channel_id: u64) {
     if tmux_session_name.is_empty() || channel_id == 0 {
         return;
     }
-    crate::services::tmux_common::with_tmux_source_authority(tmux_session_name, |authority| {
+    session_host::with_tmux_source_authority(tmux_session_name, |authority| {
         register_tmux_channel_under_source_authority(authority, channel_id);
     });
 }
 
 pub fn register_tmux_channel_under_source_authority(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &session_host::TmuxSourceAuthority<'_>,
     channel_id: u64,
 ) {
     let tmux_session_name = authority.session();
@@ -240,13 +241,13 @@ pub fn register_tmux_channel_under_source_authority(
 }
 
 pub fn register_tmux_runtime_binding(tmux_session_name: &str, binding: TuiRuntimeBinding) {
-    crate::services::tmux_common::with_tmux_source_authority(tmux_session_name, |authority| {
+    session_host::with_tmux_source_authority(tmux_session_name, |authority| {
         register_tmux_runtime_binding_under_source_authority(authority, binding)
     });
 }
 
 pub fn register_tmux_runtime_binding_under_source_authority(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &session_host::TmuxSourceAuthority<'_>,
     binding: TuiRuntimeBinding,
 ) -> bool {
     let cause = CauseSource::Observed;
@@ -256,7 +257,7 @@ pub fn register_tmux_runtime_binding_under_source_authority(
 
 /// Persists the binding event first; nothing is published on failure (`None`) or when a pin refuses.
 fn publish_runtime_binding(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &session_host::TmuxSourceAuthority<'_>,
     binding: TuiRuntimeBinding,
     channel_id: Option<u64>,
     cause: CauseSource,
@@ -356,13 +357,13 @@ pub fn register_rehydrated_tmux_runtime_binding(
     binding: TuiRuntimeBinding,
 ) -> bool {
     #[rustfmt::skip]
-    let registered = crate::services::tmux_common::with_tmux_source_authority(tmux_session_name, |authority| register_rehydrated_tmux_runtime_binding_under_source_authority(authority, provider, channel_id, binding));
+    let registered = session_host::with_tmux_source_authority(tmux_session_name, |authority| register_rehydrated_tmux_runtime_binding_under_source_authority(authority, provider, channel_id, binding));
     registered
 }
 
 /// `None` when nothing was published; otherwise what the record left, published only if it says so.
 fn register_rehydrated_under_source_authority(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &session_host::TmuxSourceAuthority<'_>,
     provider: &str,
     channel_id: u64,
     binding: TuiRuntimeBinding,
@@ -430,9 +431,9 @@ pub fn reconcile_rehydrated_tmux_runtime_binding(
 pub fn reconcile_rehydrated_tmux_runtime_binding_with_authority(
     provider: &str, tmux_session_name: &str, channel_id: u64,
     observe_before_replace: impl FnOnce(),
-    decide: impl FnOnce(&crate::services::tmux_common::TmuxSourceAuthority<'_>, Option<TuiRuntimeBinding>) -> Option<(TuiRuntimeBinding, bool)>,
+    decide: impl FnOnce(&session_host::TmuxSourceAuthority<'_>, Option<TuiRuntimeBinding>) -> Option<(TuiRuntimeBinding, bool)>,
 ) -> Option<TuiRuntimeBinding> {
-    crate::services::tmux_common::with_tmux_source_authority(tmux_session_name, |authority| {
+    session_host::with_tmux_source_authority(tmux_session_name, |authority| {
         let (binding, replace) = decide(authority, runtime_binding_for_tmux_session_under_source_authority(authority))?;
         if replace {
             observe_before_replace();
@@ -954,7 +955,7 @@ pub fn advance_tmux_runtime_binding_offset(
     if tmux_session_name.is_empty() || output_path.trim().is_empty() {
         return false;
     }
-    crate::services::tmux_common::with_tmux_source_authority(tmux_session_name, |authority| {
+    session_host::with_tmux_source_authority(tmux_session_name, |authority| {
         advance_tmux_runtime_binding_offset_under_source_authority(
             authority,
             output_path,

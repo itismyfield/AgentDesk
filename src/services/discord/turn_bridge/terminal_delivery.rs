@@ -6,6 +6,7 @@ use super::super::outbound::delivery_record as dr;
 #[cfg(unix)]
 use super::super::tmux::tmux_watcher::terminal_long_chunks as watcher_mutation;
 use super::*;
+use crate::services::session_host;
 
 // #3089 A5: `pub(super)` so the `terminal_controller_cutover` sibling reproduces
 // the legacy per-arm cleanup record (the controller's `post_send_finalize` no-ops
@@ -800,66 +801,63 @@ impl PinnedBridgeDeliveryLease {
         let tmux = exact.tmux_session_name.clone();
         let generation_current = || dr::current_generation_mtime_ns(&tmux) == source_generation;
         let record = dr::record_historical_pinned_delivery;
-        let disposition =
-            crate::services::tmux_common::with_tmux_source_authority(&tmux, |authority| {
-                let identity = watcher_mutation::watcher_delivery_identity(
-                    source_generation,
-                    self.reset_incarnation,
-                    None,
-                );
-                let guard = watcher_mutation::begin_watcher_delivery_mutation(
-                    shared, owner, &tmux, identity,
-                );
-                let source_is_live =
-                    guard.is_some() && self.source.source_authority_is_live(authority);
-                if self.committed_current.is_none() {
-                    if source_is_live {
-                        observe(false);
-                    }
-                    let outcome = if source_is_live {
-                        crate::services::discord::LeaseOutcome::Delivered
-                    } else {
-                        crate::services::discord::LeaseOutcome::Unknown
-                    };
-                    if !self.lease.commit_lease(outcome) {
-                        return Some(PinnedBridgeCommit::Rejected);
-                    }
-                    self.lease.release_on_drop = false;
-                    self.committed_current = Some(source_is_live);
-                    if source_is_live
-                        && !guard.as_ref().is_some_and(|mutation| {
-                            mutation.advance(
-                                crate::services::discord::tmux::WatcherDeliveryTarget {
-                                    shared,
-                                    provider: &self.provider,
-                                    channel_id: owner,
-                                    tmux_session_name: &exact.tmux_session_name,
-                                },
-                                exact.range.1,
-                                "turn_bridge::pinned_exact_source",
-                            )
-                        })
-                    {
-                        self.committed_current = Some(false);
-                    }
+        let disposition = session_host::with_tmux_source_authority(&tmux, |authority| {
+            let identity = watcher_mutation::watcher_delivery_identity(
+                source_generation,
+                self.reset_incarnation,
+                None,
+            );
+            let guard =
+                watcher_mutation::begin_watcher_delivery_mutation(shared, owner, &tmux, identity);
+            let source_is_live = guard.is_some() && self.source.source_authority_is_live(authority);
+            if self.committed_current.is_none() {
+                if source_is_live {
+                    observe(false);
                 }
-                if self.committed_current == Some(true) && source_is_live {
-                    match dr::record_current_pinned_delivery(&exact, message_id) {
-                        Ok(()) => {
-                            observe(true);
-                            Some(PinnedBridgeCommit::Current)
-                        }
-                        Err(_) if !generation_current() => record(&exact, message_id)
-                            .ok()
-                            .map(|_| PinnedBridgeCommit::Historical),
-                        Err(_) => None,
-                    }
+                let outcome = if source_is_live {
+                    crate::services::discord::LeaseOutcome::Delivered
                 } else {
-                    record(&exact, message_id)
-                        .ok()
-                        .map(|_| PinnedBridgeCommit::Historical)
+                    crate::services::discord::LeaseOutcome::Unknown
+                };
+                if !self.lease.commit_lease(outcome) {
+                    return Some(PinnedBridgeCommit::Rejected);
                 }
-            });
+                self.lease.release_on_drop = false;
+                self.committed_current = Some(source_is_live);
+                if source_is_live
+                    && !guard.as_ref().is_some_and(|mutation| {
+                        mutation.advance(
+                            crate::services::discord::tmux::WatcherDeliveryTarget {
+                                shared,
+                                provider: &self.provider,
+                                channel_id: owner,
+                                tmux_session_name: &exact.tmux_session_name,
+                            },
+                            exact.range.1,
+                            "turn_bridge::pinned_exact_source",
+                        )
+                    })
+                {
+                    self.committed_current = Some(false);
+                }
+            }
+            if self.committed_current == Some(true) && source_is_live {
+                match dr::record_current_pinned_delivery(&exact, message_id) {
+                    Ok(()) => {
+                        observe(true);
+                        Some(PinnedBridgeCommit::Current)
+                    }
+                    Err(_) if !generation_current() => record(&exact, message_id)
+                        .ok()
+                        .map(|_| PinnedBridgeCommit::Historical),
+                    Err(_) => None,
+                }
+            } else {
+                record(&exact, message_id)
+                    .ok()
+                    .map(|_| PinnedBridgeCommit::Historical)
+            }
+        });
         if matches!(disposition, Some(PinnedBridgeCommit::Rejected)) {
             return PinnedBridgeCommit::Rejected;
         }
@@ -1457,7 +1455,7 @@ mod tests {
         );
         assert_ne!(raw_body, display_body);
 
-        let gen_path = crate::services::tmux_common::session_temp_path(session, "generation");
+        let gen_path = crate::services::session_host::session_temp_path(session, "generation");
         std::fs::create_dir_all(std::path::Path::new(&gen_path).parent().unwrap()).unwrap();
         std::fs::write(&gen_path, b"1").unwrap();
         crate::services::discord::tmux::advance_watcher_confirmed_end(
@@ -2254,7 +2252,7 @@ mod tests {
                 crate::services::tui_prompt_dedupe::reset_state_for_tests();
                 let (provider, tmux) = (ProviderKind::Codex, "AgentDesk-codex-5264-pin");
                 let stamp = |seconds| {
-                    let path = crate::services::tmux_common::session_temp_path(tmux, "generation");
+                    let path = crate::services::session_host::session_temp_path(tmux, "generation");
                     std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
                     std::fs::write(&path, "generation").unwrap();
                     filetime::set_file_mtime(&path, filetime::FileTime::from_unix_time(seconds, 1))
@@ -2320,8 +2318,8 @@ mod tests {
                 std::fs::write(&rollout_b, [b'y'; 64]).unwrap();
                 #[rustfmt::skip]
                 let current = held_lease(&current_shared, ch, 5).pin_exact_source(&current_shared, &provider, ch, range(source.clone())).unwrap().commit_after_send_observing(&current_shared, 5_264_001, |_| {
-                    assert!(crate::services::tmux_common::source_authority_contention_key_for_tests(|| advance_source(tmux, &rollout, 64)).is_some());
-                    assert!(crate::services::tmux_common::source_authority_contention_key_for_tests(|| install_source(tmux, Some(0), binding(&rollout_b, "other-session"))).is_some());
+                    assert!(crate::services::session_host::source_authority_contention_key_for_tests(|| advance_source(tmux, &rollout, 64)).is_some());
+                    assert!(crate::services::session_host::source_authority_contention_key_for_tests(|| install_source(tmux, Some(0), binding(&rollout_b, "other-session"))).is_some());
                 });
                 assert!(matches!(current, PinnedBridgeCommit::Current));
                 assert_eq!(current_shared.committed_relay_offset(ch), 64);

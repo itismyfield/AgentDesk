@@ -9,8 +9,8 @@ use crate::services::discord::{
     owner_effect_for_test as effect, owner_held_watch_for_test as held_watch,
 };
 use crate::services::krx_claude_tests::claude_herdr_first_input::{NONCE, bound_target};
-use crate::services::session_host::HerdrTarget;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
+use crate::services::session_host::{self, HerdrTarget};
 use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding, binding_context};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -163,7 +163,7 @@ fn owner_outcome_with_pre_key_hold(cases: &[(Case, u64)], enabled: bool) {
         let launch = binding_context::PreparedIncarnation::create(context.clone()).unwrap();
         rig.run_provider(&launch.path, false);
         for (marker, value) in [("host_kind", "herdr"), ("spawn_nonce", NONCE)] {
-            let marker = crate::services::tmux_common::session_temp_path(&logical, marker);
+            let marker = session_host::session_temp_path(&logical, marker);
             std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
             std::fs::write(marker, value).unwrap();
         }
@@ -717,7 +717,7 @@ fn held_front_wakes_once_cleared(dialog: Option<&str>, proven: bool) {
     let launch = binding_context::PreparedIncarnation::create(context).unwrap();
     rig.run_provider(&launch.path, false);
     for (marker, value) in [("host_kind", "herdr"), ("spawn_nonce", NONCE)] {
-        let marker = crate::services::tmux_common::session_temp_path(&logical, marker);
+        let marker = session_host::session_temp_path(&logical, marker);
         std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(marker, value).unwrap();
     }
