@@ -20,6 +20,7 @@ import uuid
 from . import budget, channel_lock, inbox, plan, publication, summary
 from .store import read_json, write_json
 from .usage import BUDGET_BASIS, budget_tokens
+from ..agy_cell import NOT_LIVE_BEFORE_DEADLINE
 from ..tui_relay import preflight_evidence
 
 RESULTS = {"PASS", "FAIL", "UNEVALUABLE"}
@@ -281,6 +282,8 @@ def _execute_agy(lease, config, record, row, remaining):
     row.update(functional_status=functional, real_provider_contacted=bool(sent), timeout=elapsed >= remaining["time_s"],
                request_time={"requests": 0 if sent == 0 else 1, "time_s": elapsed},
                status="FAIL" if functional == "FAIL" else "UNEVALUABLE")
+    if status == "FAIL" and sent == 0 and report.get("reason") == NOT_LIVE_BEFORE_DEADLINE:
+        row.setdefault("reason", NOT_LIVE_BEFORE_DEADLINE)
     row.setdefault("reason", "USAGE_UNKNOWN" if functional == "PASS" else f"FUNCTIONAL_{functional}")
 
 
