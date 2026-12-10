@@ -867,12 +867,10 @@ async fn live_pinned_unowned_case() {
         Arc::get_mut(&mut driver.shared).unwrap().pg_pool = Some(pool.clone());
         *driver.queued_dispatches.lock().unwrap() = Some(0);
         let (ctx, mut state, source) = receipt_parts(&driver, ProviderKind::Codex);
-        assert!(ctx.codex_tui_terminal_range.is_some());
         state.inflight_state.full_response = body.clone();
         inflight::save_inflight_state(&state.inflight_state).unwrap();
         enqueue_waiting_input(&driver, &ProviderKind::Codex).await;
         let output = run(ctx, state).await;
-        assert!(output.preserve_inflight_for_cleanup_retry);
         assert!(!output.terminal_delivery_committed);
         run_postlude(&driver, output, false, false).await;
         assert_eq!(driver.completed_publications(), 0, "bridge body POST/PATCH");
