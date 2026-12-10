@@ -19,6 +19,8 @@ use crate::services::dispatches::routing_constraint::{
     RoutingDispatch, RoutingEngine, RoutingEngineDecision,
 };
 
+use super::{cluster_default_required_capabilities, effective_required_capabilities};
+
 const CLAIM_PATH: &str = "dispatch_outbox.claim";
 
 pub(crate) async fn claim_pending_dispatch_outbox_batch_pg(
@@ -62,8 +64,7 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
         .iter()
         .find(|node| node.get("instance_id").and_then(|value| value.as_str()) == Some(claim_owner))
         .cloned();
-    let routing_config = &cluster_config.dispatch_routing;
-    let cluster_default = cluster_default_required_capabilities(routing_config);
+    let cluster_default = cluster_default_required_capabilities(&cluster_config.dispatch_routing);
     let routing_engine = RoutingEngine::from_cluster_config(cluster_config);
 
     let mut tx = match pool.begin().await {
@@ -86,20 +87,9 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
 
     let mut pending = Vec::new();
     for candidate in candidates {
-        let dispatch_required = candidate.required_capabilities.clone();
-        let routing_origin: &'static str =
-            if non_empty_required_capabilities(dispatch_required.as_ref()).is_some() {
-                "dispatch"
-            } else if cluster_default.is_some() {
-                "cluster_default"
-            } else {
-                "none"
-            };
-        let effective_required: Option<Value> = match routing_origin {
-            "dispatch" => dispatch_required.clone(),
-            "cluster_default" => cluster_default.clone(),
-            _ => None,
-        };
+        let dispatch_required = &candidate.required_capabilities;
+        let (effective_required, routing_origin) =
+            effective_required_capabilities(dispatch_required.as_ref(), cluster_default.as_ref());
 
         let dispatch = RoutingDispatch::new(
             candidate.dispatch_id.clone(),
@@ -259,8 +249,7 @@ pub(crate) async fn reassign_stale_dispatch_outbox_claim_owners_with_cluster_con
         stale_threshold_secs as u64,
     )
     .await?;
-    let routing_config = &cluster_config.dispatch_routing;
-    let cluster_default = cluster_default_required_capabilities(routing_config);
+    let cluster_default = cluster_default_required_capabilities(&cluster_config.dispatch_routing);
     let routing_engine = RoutingEngine::from_cluster_config(cluster_config);
     let mut tx = pool
         .begin()
@@ -276,20 +265,9 @@ pub(crate) async fn reassign_stale_dispatch_outbox_claim_owners_with_cluster_con
 
     let mut reassigned = 0usize;
     for candidate in candidates {
-        let dispatch_required = candidate.required_capabilities.clone();
-        let routing_origin: &'static str =
-            if non_empty_required_capabilities(dispatch_required.as_ref()).is_some() {
-                "dispatch"
-            } else if cluster_default.is_some() {
-                "cluster_default"
-            } else {
-                "none"
-            };
-        let effective_required: Option<Value> = match routing_origin {
-            "dispatch" => dispatch_required.clone(),
-            "cluster_default" => cluster_default.clone(),
-            _ => None,
-        };
+        let dispatch_required = &candidate.required_capabilities;
+        let (effective_required, routing_origin) =
+            effective_required_capabilities(dispatch_required.as_ref(), cluster_default.as_ref());
 
         let (new_owner, routing_decision) = if let Some(required) = effective_required.as_ref() {
             let dispatch =
@@ -344,26 +322,6 @@ pub(crate) async fn reassign_stale_dispatch_outbox_claim_owners_with_cluster_con
         .await
         .map_err(|error| format!("commit stale claim-owner reassignment tx: {error}"))?;
     Ok(reassigned)
-}
-
-fn cluster_default_required_capabilities(
-    routing: &crate::config::ClusterDispatchRoutingConfig,
-) -> Option<Value> {
-    if routing.default_preferred_labels.is_empty() {
-        None
-    } else {
-        Some(serde_json::json!({
-            "preferred": { "labels": routing.default_preferred_labels.clone() }
-        }))
-    }
-}
-
-fn non_empty_required_capabilities(required: Option<&Value>) -> Option<&Value> {
-    match required {
-        None | Some(Value::Null) => None,
-        Some(Value::Object(map)) if map.is_empty() => None,
-        Some(required) => Some(required),
-    }
 }
 
 fn node_concurrency_caps_configured(cluster_config: &crate::config::ClusterConfig) -> bool {

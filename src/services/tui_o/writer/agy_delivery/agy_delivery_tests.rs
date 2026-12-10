@@ -103,6 +103,7 @@ struct Wire {
     calls: AtomicUsize,
     history_access_denied: AtomicBool,
     next: Mutex<Option<Post>>,
+    minted: Mutex<Option<NonZeroU64>>,
     after_created: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     blocked: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
@@ -134,7 +135,12 @@ impl Transport for Wire {
         }
         let message = {
             let mut wire = self.messages.lock().unwrap();
-            let message = id(1000 + wire.len() as u64);
+            let message = self
+                .minted
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or(id(1000 + wire.len() as u64));
             wire.push(Evidence {
                 id: message,
                 channel,
@@ -159,12 +165,11 @@ impl Transport for Wire {
         _channel: u64,
         before: Option<NonZeroU64>,
     ) -> Result<Vec<Evidence>, String> {
-        Ok(self
-            .messages
-            .lock()
-            .unwrap()
-            .iter()
-            .rev()
+        let messages = self.messages.lock().unwrap();
+        let mut newest_first: Vec<&Evidence> = messages.iter().collect();
+        newest_first.sort_by_key(|item| std::cmp::Reverse(item.id));
+        Ok(newest_first
+            .into_iter()
             .filter(|item| before.is_none_or(|id| item.id < id))
             .take(HISTORY_PAGE)
             .map(|item| Evidence {
@@ -401,4 +406,50 @@ async fn exact_receipt_survives_more_than_1000_later_messages() {
     finish(&mut replay, &wire, &effects).await;
     assert_eq!(replay.journal.state().receipts[0].message, posted);
     assert_eq!(wire.calls.load(Ordering::Relaxed), plan.body.len() + 1);
+}
+
+#[tokio::test]
+async fn restart_confirms_first_post_minted_below_floor_in_same_millisecond() {
+    let mut fixture = Fixture::new();
+    fixture.key.id = id(1 << 63);
+    fixture.lease.key = fixture.key;
+    let plan = fixture.plan("short answer");
+    let wire = Wire::default();
+    let millisecond = 1_700_000_000_000_u64 << 22;
+    wire.messages.lock().unwrap().push(Evidence {
+        id: id(millisecond | 5),
+        channel: fixture.key.destination.get(),
+        bot: 8,
+        content: "latest message before the first POST".into(),
+        correlation: None,
+    });
+    let posted = id(millisecond | 3);
+    *wire.minted.lock().unwrap() = Some(posted);
+    let effects = Effects::default();
+    let mut store = fixture.open_store();
+    let mut replay = Replay::open(
+        &mut store,
+        &fixture.gate,
+        fixture.epoch(),
+        fixture.lease,
+        &plan,
+    )
+    .unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    reject_first_receipt(&fixture, &mut replay, &wire, &effects).await;
+    drop(replay);
+    drop(store);
+    let mut store = fixture.open_store();
+    let mut replay = Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &plan).unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    let receipts = &replay.journal.state().receipts;
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].message, posted);
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
 }

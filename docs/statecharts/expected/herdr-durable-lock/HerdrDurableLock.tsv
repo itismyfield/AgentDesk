@@ -1,2 +1,3 @@
 herdr-durable-lock/HerdrDurableLock.cfg	HerdrDurableLock	-	-
-herdr-durable-lock/HerdrDurableLockBefore.cfg	HerdrDurableLock	CurrentInodeAccess,ExclusiveUpdate	-
+herdr-durable-lock/HerdrDurableLockBefore.cfg	HerdrDurableLock	CurrentInodeAccess,ExclusiveUpdate,RecordedSidecarKept	-
+herdr-durable-lock/HerdrDurableLockReapUnlocked.cfg	HerdrDurableLock	CurrentInodeAccess,ExclusiveUpdate,RecordedSidecarKept	-

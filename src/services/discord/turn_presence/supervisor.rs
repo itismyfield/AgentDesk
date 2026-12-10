@@ -109,9 +109,15 @@ pub fn register(provider: &ProviderKind, channels: &[u64]) {
 pub fn registered(provider: &ProviderKind) -> Vec<u64> {
     let registered = lock(&REGISTERED);
     let set = registered.get(provider.as_str());
-    let turns = crate::services::tui_o::turn_mode::transcript_turns;
-    set.map(|set| set.iter().copied().filter(|&c| turns(c)).collect())
+    set.map(|set| set.iter().copied().filter(|&c| supervised(c)).collect())
         .unwrap_or_default()
+}
+
+/// Watched and health-reported only on turn mode and while config leaves its binding running.
+fn supervised(channel: u64) -> bool {
+    let stopped = crate::config::retired_providers::channel_binding_stopped;
+    crate::services::tui_o::turn_mode::transcript_turns(channel)
+        && !crate::config_live_reload::current().is_some_and(|config| stopped(&config, channel))
 }
 
 /// A pending hourglass is safe only while this provider supervises the confirmed channel.
@@ -396,8 +402,19 @@ impl<E: Effects> Supervisor<E> {
         }
     }
 
+    /// A worker ends once its channel leaves the supervised set, taking typing and heartbeats along.
+    fn still_supervised(&self) -> bool {
+        let supervised = self.effects.channels();
+        self.channels
+            .keys()
+            .all(|channel| supervised.contains(channel))
+    }
+
     async fn observe(&self) {
         loop {
+            if !self.still_supervised() {
+                return;
+            }
             let now = Instant::now();
             self.tick(now).await;
             tokio::time::sleep_until(now + TICK).await;
@@ -406,6 +423,9 @@ impl<E: Effects> Supervisor<E> {
 
     async fn refresh_typing(&self) {
         loop {
+            if !self.still_supervised() {
+                return;
+            }
             for presence in self.channels.values() {
                 if let Some(notice) = &lock(presence).notice {
                     notice.heartbeat(Instant::now());

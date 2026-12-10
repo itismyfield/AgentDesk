@@ -11,7 +11,7 @@ agy-acp/AgyAcpModelSelection.cfg	AgyAcpSession	-	-
 agy-acp/AgyAcpModelStaleWitness.cfg	AgyAcpSession	NoStaleModelReply	-
 agy-acp/AgyAcpMutants.cfg	AgyAcpSession	AtMostOnePost,NoDuplicateExecution,NoForeignResponse,NoPromptToClearedSession,NoReviveAfterClear	-
 agy-acp/AgyAcpNoFence.cfg	AgyAcpSession	NoForeignResponse	-
-agy-acp/AgyAcpNoWatchdog.cfg	AgyAcpSession	-	EveryInputSettles
+agy-acp/AgyAcpNoWatchdog.cfg	AgyAcpSession	-	CancelSettles
 agy-acp/AgyAcpPathBoot.cfg	AgyAcpSession	-	-
 agy-acp/AgyAcpPathPerTurn.cfg	AgyAcpSession	SessionKeepsPath	-
 agy-acp/AgyAcpPerTurn.cfg	AgyAcpSession	-	-

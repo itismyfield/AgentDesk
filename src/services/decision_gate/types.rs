@@ -77,7 +77,6 @@ pub enum DecisionValue {
 #[derive(Debug, Clone, Copy)]
 pub enum Feature {
     Api,
-    IssueDuplicate,
     #[cfg(any(test, feature = "test-support"))]
     HostAssignment,
     #[cfg(any(test, feature = "test-support"))]

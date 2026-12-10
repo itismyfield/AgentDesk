@@ -8,6 +8,7 @@ gate still sees that regression.
 from __future__ import annotations
 
 import importlib.util
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -98,6 +99,26 @@ class CensusGateTests(unittest.TestCase):
         ok, message = self.run_gate()
         self.assertTrue(ok, message)
 
+    def test_measure_analyzes_nested_gates_and_raw_reexport_once(self) -> None:
+        rel = "src/services/discord/sink.rs"
+        self.write(rel, f"""pub use cutover::o_owns_tui_output_for_channel;
+pub fn deliver(ch: u64) {{
+    cutover::peek_o_owns_tui_output_for_channel(ch, None);
+    fn nested(ch: u64) {{
+        candidate.claim(ch);
+    }}
+    cutover::claim_then_send(Some(claim), || {SEND});
+    cutover::o_owns_tui_output_for_channel(ch, None);
+}}
+""")
+        text = census._load_classifier()._production_text(self.root / rel)
+        with mock.patch.object(census, "_fn_bodies", wraps=census._fn_bodies) as analyze:
+            _, gates, _, raw, _, _ = census.measure(self.root, pinned_test_only_files=[])
+
+        self.assertEqual(gates[rel], ["deliver:peek", "nested:claim", "deliver:claim", "deliver:claim"])
+        self.assertEqual(raw[rel], ["<module>", "nested", "deliver"])
+        self.assertEqual(analyze.call_args_list.count(mock.call(text)), 1)
+
     def test_added_send_fails(self) -> None:
         self.write("src/services/discord/sink.rs", CUT_FILE + "fn more() { edit_channel_message(1); }\n")
         self.assert_fails_with("primitive edit_channel_message*: sink.rs has 1x, expected 0x")
@@ -148,7 +169,7 @@ class CensusGateTests(unittest.TestCase):
 
     def test_a_cfg_gated_quiet_reexport_is_not_an_executable_probe(self) -> None:
         text = "#[cfg(unix)]\npub(crate) use channel_gate::peek_o_owns_tui_output_for_channel_quiet;"
-        self.assertEqual(census._gate_sites(text), [])
+        self.assertEqual(census._gate_sites(text, census._fn_bodies(text)), [])
 
     def test_gates_trading_roles_within_a_file_fail_with_unchanged_counts(self) -> None:
         paired = (
@@ -379,6 +400,17 @@ class CensusGateTests(unittest.TestCase):
     def test_real_tree_passes(self) -> None:
         ok, message = census.check(ROOT)
         self.assertTrue(ok, message)
+
+    def test_watcher_source_omits_retired_yield_wrapper(self) -> None:
+        classifier = census._load_classifier()
+        state = classifier.StripState()
+        source = ROOT / "src/services/discord/tmux.rs"
+        wrapper_lines = [
+            number
+            for number, line in enumerate(source.read_text(encoding="utf-8").splitlines(), 1)
+            if re.search(r"\brestored_watcher_should_yield\b", classifier.strip_line(line, state))
+        ]
+        self.assertEqual(wrapper_lines, [], f"Retired yield wrapper in {source}")
 
 
 class FlipReadinessTests(unittest.TestCase):

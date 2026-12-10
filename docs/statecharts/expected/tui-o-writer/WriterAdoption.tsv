@@ -13,6 +13,8 @@ tui-o-writer/WriterAdoptionFooterAfter.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionFooterBefore.cfg	WriterAdoption	NoLegacyBodyOnTui	-
 tui-o-writer/WriterAdoptionGateOnly.cfg	WriterAdoption	HeldBodyNotSkipped,RowClearedHasEvidence	HeldTurnAnswered,AdoptionSettles
 tui-o-writer/WriterAdoptionHeadlessMut.cfg	WriterAdoption	HeadlessKept	-
+tui-o-writer/WriterAdoptionLateFrontierAfter.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAdoptionLateFrontierBefore.cfg	WriterAdoption	-	LateFrontierAdopts
 tui-o-writer/WriterAdoptionMain.cfg	WriterAdoption	NoLegacyBodyOnTui,UnadoptedNotOwned,RowClearedHasEvidence,NoEarlyDispatch	AdoptionSettles
 tui-o-writer/WriterAdoptionOwnedMut.cfg	WriterAdoption	UnadoptedNotOwned,RowClearedHasEvidence	-
 tui-o-writer/WriterAdoptionProviderSwitch.cfg	WriterAdoption	-	-
@@ -33,6 +35,7 @@ tui-o-writer/WriterAgyEarlyPurge.cfg	WriterAdoption	AgyNoSilentLoss	-
 tui-o-writer/WriterAgyFailed.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyHeadless.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyHistoryConfirm.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAgyHistoryConfirmStrictFloor.cfg	WriterAdoption	-	AgyHistoryAdvances
 tui-o-writer/WriterAgyHistoryFloor.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyHistoryFloorNoAnchor.cfg	WriterAdoption	AgyFirstPostHasHistory	-
 tui-o-writer/WriterAgyHistoryFloorRepost.cfg	WriterAdoption	AgyNoRepostWhenUnconfirmed	-

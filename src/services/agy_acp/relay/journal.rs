@@ -300,8 +300,21 @@ pub struct Prefix {
 impl Prefix {
     pub fn open(dir: &Path, expected: &Header) -> io::Result<Self> {
         expected.validate()?;
+        match Self::first(dir, expected.log_id)? {
+            (reader, header) if header == *expected => Ok(reader),
+            _ => Err(invalid("relay header mismatch")),
+        }
+    }
+
+    pub fn header(dir: &Path, log_id: Uuid) -> io::Result<Header> {
+        let (_, header) = Self::first(dir, log_id)?;
+        header.validate()?;
+        Ok(header)
+    }
+
+    fn first(dir: &Path, log_id: Uuid) -> io::Result<(Self, Header)> {
         check_directory(dir)?;
-        let cursor = Frontier::empty(expected.log_id);
+        let cursor = Frontier::empty(log_id);
         let mut reader = Self {
             file: open_private(&dir.join(LOG))?,
             frontier_path: dir.join(FRONTIER),
@@ -313,7 +326,7 @@ impl Prefix {
             Some(Entry {
                 record: Record::Header { header },
                 ..
-            }) if header == *expected => Ok(reader),
+            }) => Ok((reader, header)),
             _ => Err(invalid("relay header mismatch")),
         }
     }
