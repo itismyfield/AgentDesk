@@ -9,6 +9,19 @@ use crate::services::tui_o::store::ledger::input_notices::{
 use crate::services::tui_o::writer::binding::{BindingEvent, BindingRecord, BindingTarget};
 use sha2::Digest;
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// Binding events read by `boundary`, so a test can bound its work by the history length.
+    pub(super) static HISTORY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn visit(events: &[BindingEvent]) -> impl Iterator<Item = &BindingEvent> {
+    events.iter().inspect(|_| {
+        #[cfg(any(test, feature = "test-support"))]
+        HISTORY_VISITS.with(|v| v.set(v.get() + 1));
+    })
+}
+
 fn bound<'a>(events: &'a [BindingEvent], event: &'a BindingEvent) -> Option<(&'a SourceId, u64)> {
     let BindingRecord::Bound { new, .. } = &event.record else {
         return None;
@@ -19,7 +32,7 @@ fn bound<'a>(events: &'a [BindingEvent], event: &'a BindingEvent) -> Option<(&'a
             payload_session_id,
             payload_transcript_path,
         } => {
-            let mut matching = events.iter().filter_map(|e| match &e.record {
+            let mut matching = visit(events).filter_map(|e| match &e.record {
                 BindingRecord::Resolved {
                     resolves_seq,
                     source,
@@ -35,7 +48,7 @@ fn bound<'a>(events: &'a [BindingEvent], event: &'a BindingEvent) -> Option<(&'a
                 || resolved.execution_nonce != event.execution_nonce
                 || source.session_id != *payload_session_id
                 || source.path != *payload_transcript_path
-                || events.iter().any(|e| {
+                || visit(events).any(|e| {
                     e.seq > event.seq
                         && e.seq < resolved.seq
                         && e.tmux_session == event.tmux_session
@@ -53,19 +66,17 @@ pub(super) fn boundary(
     events: &[BindingEvent],
     origin: &super::super::input_notices::NoticeOrigin,
 ) -> Option<u64> {
-    let original = events.iter().find(|e| e.seq == origin.binding_seq)?;
+    let original = visit(events).find(|e| e.seq == origin.binding_seq)?;
     if original.tmux_session != origin.logical_session
         || original.provider != ShadowProvider::Claude
         || original.execution_nonce != origin.execution_nonce
-        || events
-            .iter()
+        || visit(events)
             .any(|e| e.channel_id != original.channel_id || e.provider != original.provider)
         || bound(events, original)?.0 != &origin.record.source
     {
         return None;
     }
-    for event in events
-        .iter()
+    for event in visit(events)
         .filter(|e| e.seq > origin.binding_seq && e.tmux_session == origin.logical_session)
     {
         if let BindingRecord::Bound { old: Some(old), .. } = &event.record
