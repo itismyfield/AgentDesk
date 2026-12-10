@@ -318,3 +318,104 @@ async fn watcher_stamped_tool_flags_survive_the_fence_and_the_next_real_stream_t
         &tick_delivery_pin,
     ));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_text_in_read_only_turn_does_not_create_handoff() {
+    use super::super::super::terminal_outcome_delivery::delivery_epilogue_test_support::{
+        ReplaceBehaviour, TerminalDeliveryDriver,
+    };
+
+    let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
+    Arc::get_mut(&mut driver.shared)
+        .unwrap()
+        .runtime_ports
+        .announce_restart = |_| Err("no restart was executed".into());
+    let mut row = driver.inflight.clone();
+    let identity = crate::services::discord::inflight::InflightTurnIdentity::from_state(&row);
+    let mut baseline = row.clone();
+    let mut expected_message = (row.current_msg_id, row.current_msg_len);
+    let mut current_message = MessageId::new(row.current_msg_id);
+    let provider = row.provider_kind().unwrap();
+    let channel = ChannelId::new(row.channel_id);
+    let nonce = row.turn_nonce.clone();
+    let command = "agentdesk restart-dcserver";
+    let mut pending_names = Default::default();
+    let mut pending_ids = Default::default();
+    for (name, input) in [
+        (
+            "Read",
+            serde_json::json!({"file_path": "docs/restart-dcserver.md"}),
+        ),
+        (
+            "exec_command",
+            serde_json::json!({"cmd": format!("cat guide.md | awk '/{command}/'")}),
+        ),
+    ] {
+        for message in [
+            StreamToolArmMessage::ToolUse {
+                name: name.into(),
+                input: input.to_string(),
+                tool_use_id: Some(name.into()),
+            },
+            StreamToolArmMessage::ToolResult {
+                content: format!("The runbook documents `{command}`."),
+                is_error: false,
+                tool_use_id: Some(name.into()),
+            },
+        ] {
+            let outcome = handle_stream_tool_message(
+                message,
+                StreamToolArmContext {
+                    shared_owned: &driver.shared,
+                    gateway: &driver.gateway,
+                    channel_id: channel,
+                    provider: &provider,
+                    adk_session_key: &None,
+                    adk_session_name: &None,
+                    role_binding: &None,
+                    single_message_panel_footer_mode: false,
+                    footer_owner: crate::services::discord::footer_view_reconciler::CompletionFooterOwner::new(row.user_msg_id, 0),
+                    current_msg_id: &mut current_message,
+                    captured_nonce: nonce.as_deref(),
+                    session_row_released: false,
+                },
+                StreamToolArmState {
+                    state_dirty: &mut false,
+                    inflight_state: &mut row,
+                    persisted_inflight_baseline: &mut baseline,
+                    stream_tick_expected_identity: &identity,
+                    expected_current_message: &mut expected_message,
+                    current_tool_line: &mut None,
+                    prev_tool_status: &mut None,
+                    last_tool_name: &mut None,
+                    last_tool_summary: &mut None,
+                    any_tool_used: &mut false,
+                    has_post_tool_text: &mut false,
+                    last_assistant_text_line: &mut None,
+                    spin_idx: &mut 0,
+                    transcript_events: &mut Vec::new(),
+                    pending_status_tool_results: &mut pending_names,
+                    pending_status_tool_results_by_id: &mut pending_ids,
+                    long_running_placeholder_active: &mut None,
+                    active_background_child_session_ids: &mut Vec::new(),
+                    pending_long_running_open_after_state_save: &mut None,
+                    pending_long_running_retarget_after_state_save: &mut None,
+                    restart_followup_pending: &mut None,
+                    last_edit_text: &mut String::new(),
+                    full_response: &mut String::new(),
+                    response_sent_offset: &mut 0,
+                    confirmed_offset: &mut 0,
+                    status_panel_dirty: &mut false,
+                },
+            )
+            .await;
+            assert_eq!(outcome, StreamToolArmOutcome::Continue);
+        }
+        let notice = driver
+            .observations()
+            .iter()
+            .any(|effect| effect.content.starts_with("♻️ dcserver 재시작 중"));
+        assert_eq!((row.restart_mode, notice), (None, false), "{name}");
+    }
+}
