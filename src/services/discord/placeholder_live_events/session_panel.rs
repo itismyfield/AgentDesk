@@ -24,21 +24,11 @@ impl SessionPanelKind {
     }
 }
 
-enum_labels!(
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(super) enum TmuxPanelState {
-        Kept => "kept",
-        New => "new",
-    }
-    const fn as_str(self) -> &'static str
-);
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SessionPanelSnapshot {
     kind: SessionPanelKind,
     pub(super) suppress_banner: bool,
     provider_session_id: Option<String>,
-    tmux: Option<TmuxPanelState>,
     recovery_message_count: Option<usize>,
     /// Stable session-INSTANCE marker for this snapshot, derived from the tmux
     /// runtime's `.spawn_nonce` spawn marker: `"{tmux_session_name}#{nonce}"`.
@@ -92,7 +82,6 @@ impl SessionPanelSnapshot {
             ],
         )
         .map(str::to_string);
-        let tmux = parse_tmux_panel_state(details);
         let recovery_message_count = parse_recovery_message_count(details);
         let session_instance_key = session_instance_key
             .map(str::trim)
@@ -103,7 +92,6 @@ impl SessionPanelSnapshot {
             kind,
             suppress_banner: headless_process_start && kind == SessionPanelKind::Resumed,
             provider_session_id,
-            tmux,
             recovery_message_count,
             session_instance_key,
         })
@@ -149,9 +137,6 @@ pub(super) fn render_session_panel_line(
             "provider session {}",
             render_provider_session_label(provider, provider_session_id)
         ));
-    }
-    if let Some(tmux) = session.tmux {
-        parts.push(format!("tmux {}", tmux.as_str()));
     }
     let head = truncate_chars(&parts.join(" · "), SESSION_PANEL_LINE_MAX_CHARS);
     if let Some(count) = session.recovery_message_count.filter(|&count| count > 0) {
@@ -248,32 +233,4 @@ fn is_fallback_session_details(details: &Value) -> bool {
 fn parse_recovery_message_count(details: &Value) -> Option<usize> {
     first_json_usize(details, &["recovery_message_count", "recoveryMessageCount"])
         .filter(|&count| count > 0)
-}
-
-fn parse_tmux_panel_state(details: &Value) -> Option<TmuxPanelState> {
-    if let Some(reused) = first_json_bool(
-        details,
-        &[
-            "tmux_reused",
-            "tmuxReused",
-            "tmux_kept",
-            "tmuxKept",
-            "tmux_session_reused",
-            "tmuxSessionReused",
-        ],
-    ) {
-        return Some(if reused {
-            TmuxPanelState::Kept
-        } else {
-            TmuxPanelState::New
-        });
-    }
-
-    let status = first_json_string(details, &["tmux_status", "tmuxStatus", "tmux"])?;
-    let status = status.trim().to_ascii_lowercase();
-    match status.as_str() {
-        "kept" | "keep" | "reused" | "reuse" | "existing" => Some(TmuxPanelState::Kept),
-        "new" | "fresh" | "created" | "recreated" => Some(TmuxPanelState::New),
-        _ => None,
-    }
 }

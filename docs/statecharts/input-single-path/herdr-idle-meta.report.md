@@ -62,7 +62,7 @@ Before의 `IdleInputEventuallyResolves` 반례: 0 마지막 대화 보존 → 1 
 | 끝답변 뒤 새 activity를 readiness로 승격 금지 | 완료 답변 뒤 새 활동이 시작되면 readiness 증명 거절 |
 | 옛 terminal·unknown·torn 장벽 보존 | `tui_turn_state::idle_compaction_tests::idle_compaction_tail_does_not_cross_an_old_terminal_or_unknown_record` |
 | 기존 source snapshot의 실제 admits 재독 | 캡처한 busy source가 압축 메타데이터 뒤 입력을 허용하는지 재검사 |
-| 실제 held front → probe Ready → held_watch Wake → 전달 | `idle_compaction_tests::an_idle_compaction_tail_wakes_and_delivers_the_actual_held_front_pg` |
+| 압축 꼬리의 미결 상태에서 실제 front 전달 | 현재 계약은 검증된 pane에 바로 전달한다. `idle_compaction_tests::a_verified_pane_accepts_one_front_with_an_undecided_compaction_tail_pg` |
 
 ```mermaid
 stateDiagram-v2

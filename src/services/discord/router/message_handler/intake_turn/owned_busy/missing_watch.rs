@@ -7,7 +7,7 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
 };
-use crate::services::session_host::herdr_endpoints;
+use crate::services::session_host::{PaneReading, herdr_endpoints};
 
 pub(in crate::services::discord) fn guard(
     pool: Option<&sqlx::PgPool>,
@@ -44,6 +44,9 @@ pub(in crate::services::discord) fn guard(
                 Err(_) => return Screen::Unknown,
             }
             let reading = view.read_execution();
+            if matches!(reading, PaneReading::Unreadable(_)) {
+                return Screen::Unknown;
+            }
             if !view.ended(&ended, &reading) {
                 return read();
             }

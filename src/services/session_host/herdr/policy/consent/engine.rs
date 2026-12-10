@@ -129,6 +129,7 @@ impl<S: CustodySink> Engine<'_, S> {
         prepared: Option<Prepared>,
     ) -> Result<Option<Transition>, String> {
         let workflow = Workflow(self.store);
+        let replay = matches!(event, Event::Recover(_));
         let mut transition = match event {
             Event::Hold {
                 question,
@@ -343,7 +344,8 @@ impl<S: CustodySink> Engine<'_, S> {
                 }
                 transition.consent =
                     settlement::release(self.store, &transition.consent, self.custody).await?;
-                if transition.consent.message != 0 {
+                // Replaying an applied record releases custody only; the card already shows it.
+                if !replay && transition.consent.message != 0 {
                     self.cards
                         .replace(
                             transition.consent.message,
