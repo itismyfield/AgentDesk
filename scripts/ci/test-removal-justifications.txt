@@ -1721,6 +1721,7 @@ adk-engine engine::ops::http_ops::tests::tick5min_reserves_idle_settlement_durin
 adk-engine engine::transition::dispatch_attached_tests::scope_assessment_dispatch_stays_in_requested | removed | The retired assessment no longer has a kickoff exception. Consultation coverage remains.
 adk-engine services::agents::delegation::tests::a_delegation_handoff_carries_a_server_minted_origin_pg | removed | i8289-caller-origin-mm-2 (landing train): test removed by the item, justification row restored at assembly
 adk-engine services::auto_queue::route::view::activate_next_dispatch_type_tests::completed_plan_advances_to_implementation_even_for_full | removed | Activation no longer selects work based on the retired planning stages.
+adk-engine services::automation_candidate_materializer::* | removed | #8466: Candidate HTTP retirement removed the materializer's callers and its dedicated tests retire with the module.
 adk-engine services::calendar_sync::* | removed | i8705-track-c-menu-1(2026-12-10 사용자 승인): C14 카카오 캘린더·일정 동기화 기능 제거
 adk-engine services::campaign_execution::adk_observe::ci::tests::ci_for_a_previous_head_is_not_yet | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-engine services::campaign_execution::adk_observe::ci::tests::failed_required_check_outranks_a_missing_or_running_one | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
