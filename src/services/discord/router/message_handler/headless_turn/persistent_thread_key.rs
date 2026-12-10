@@ -32,7 +32,7 @@ pub(super) async fn resolve(
         .map(|(id, _)| *id)
         .into_iter()
         .chain(hinted.filter(|_| !metadata["discord_thread_id"].is_null()))
-        .any(|id| crate::config::session_hosts::herdr_endpoint(id.get()).is_some());
+        .any(|id| crate::config::session_hosts::has_herdr_endpoint(id.get()));
     if !matches!(
         policy,
         PolicyHost::Herdr {
