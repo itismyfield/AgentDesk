@@ -240,6 +240,7 @@ class ResourceOwner:
             if database != pg["database"]:
                 raise InstanceError("actual PostgreSQL database differs from declaration")
             self.pg = dict(observed, database=database, peer_pid=peer)
+            self._start_tmux()
             def create_herdr(*args, **kwargs):
                 child = self._spawn("herdr", *args, **kwargs)
                 path = Path(self.manifest["hosts"]["herdr"]["socket"])
@@ -250,7 +251,6 @@ class ResourceOwner:
                 self.spec["herdr_bin"], {}, deadline=self._startup, live_sockets=self.sockets,
                 spawn=create_herdr, relative_socket=True)
             self.herdr["start_identity"] = self._herdr.record["daemon"]["start_identity"]
-            self._start_tmux()
             return self
         except BaseException:
             self.close(time.monotonic() + self.spec["stop_grace"])
