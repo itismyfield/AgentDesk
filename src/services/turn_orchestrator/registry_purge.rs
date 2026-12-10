@@ -16,7 +16,7 @@ use super::{
 use super::{HydratePendingQueueResult, MailboxUnreachable, QueuePersistenceContext};
 
 fn close_if_idle_verdict(
-    state: &ChannelMailboxState,
+    state: &mut ChannelMailboxState,
     expected_claim: Option<ClaimObservation>,
 ) -> Result<(), &'static str> {
     if expected_claim.is_some_and(|observed| state.claim_log.observation() != observed) {
@@ -279,7 +279,7 @@ impl ChannelMailboxRegistry {
         channel_id: ChannelId,
         handle: &ChannelMailboxHandle,
         turn_finished: Option<&Arc<TurnFinishedSignal>>,
-        state: Option<&mut ChannelMailboxState>,
+        mut state: Option<&mut ChannelMailboxState>,
         expected_claim: Option<ClaimObservation>,
     ) -> MailboxPurgeOutcome {
         let Entry::Occupied(entry) = self.handles.entry(channel_id) else {
@@ -288,7 +288,7 @@ impl ChannelMailboxRegistry {
         if !entry.get().same_actor(handle) {
             return MailboxPurgeOutcome::RefusedLiveWork("actor_changed");
         }
-        if let Some(state) = state.as_deref()
+        if let Some(state) = state.as_deref_mut()
             && let Err(refusal) = close_if_idle_verdict(state, expected_claim)
         {
             return MailboxPurgeOutcome::RefusedLiveWork(refusal);
