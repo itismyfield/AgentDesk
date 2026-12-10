@@ -82,7 +82,7 @@ use dispatch_reservation::{
     set_pending_user_dispatch, settle_pending_dispatch_on_claim,
 };
 pub use episode_identity::{ReleaseCommit, TokenFinish};
-use episode_identity::{TurnNonceGuard, matching_cancel_token, persist_queue_or_restore};
+use episode_identity::{matching_cancel_token, persist_queue_or_restore};
 use front_requeue::requeue_intervention_front;
 pub use headless_start::{
     HeadlessTurnStartError, HeadlessTurnStartOutcome, HeadlessTurnStartStatus,
