@@ -518,6 +518,8 @@ mod tests {
 
     #[test]
     fn agy_native_command_terminal_output() {
+        type Case<'a> = (&'a str, bool, Value, Option<(&'a str, bool)>);
+
         let long = format!("{}END", "가".repeat(700));
         let tail = format!("…{}END", "가".repeat(665));
         let announce = json!({"sessionUpdate": "tool_call", "toolCallId": "c",
@@ -531,7 +533,7 @@ mod tests {
                 .extend(extra.as_object().unwrap().clone());
             update
         };
-        let rows: [(&str, bool, Value, Option<(&str, bool)>); 6] = [
+        let rows: [Case<'_>; 6] = [
             (
                 "camel tail, non-zero exit",
                 true,
