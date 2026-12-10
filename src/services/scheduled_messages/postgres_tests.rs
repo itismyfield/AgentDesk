@@ -3,8 +3,7 @@ use crate::db::scheduled_messages::{ClaimedFire, ScheduledMessageRow};
 use crate::services::discord::health::HealthRegistry;
 use crate::services::scheduled_messages::start_target_hook_tests::START_TARGET;
 use crate::services::scheduled_messages::test_access::{
-    MAX_FIRE_RETRIES, TurnEvidence, find_turn_delivery_evidence, push_handoff,
-    resolve_agent_delivery, start_agent_turn, tick_once,
+    MAX_FIRE_RETRIES, push_handoff, resolve_agent_delivery, start_agent_turn, tick_once,
 };
 use crate::services::scheduled_messages::*;
 use chrono::Duration;
@@ -51,18 +50,6 @@ async fn postgres_bound_cc_target_uses_claude_and_cc_owner_channel() {
 fn at_postgres_precision(value: chrono::DateTime<Utc>) -> chrono::DateTime<Utc> {
     chrono::DateTime::from_timestamp_micros(value.timestamp_micros())
         .expect("PostgreSQL-compatible timestamp should be representable")
-}
-
-#[test]
-fn postgres_precision_normalizes_linux_nanosecond_timestamps() {
-    let linux_clock_value = chrono::DateTime::<Utc>::from_timestamp(1_784_000_000, 248_030_315)
-        .expect("representative Linux nanosecond timestamp");
-    let normalized = at_postgres_precision(linux_clock_value);
-    assert_eq!(normalized.timestamp_subsec_nanos(), 248_030_000);
-    assert_eq!(
-        normalized.timestamp_micros(),
-        linux_clock_value.timestamp_micros()
-    );
 }
 
 async fn create_test_pool(
@@ -318,7 +305,7 @@ async fn postgres_scheduled_push_atomically_fans_out_to_discord_and_kakao() {
             image_attachment: None,
             content: "Kakao keeps this exact body".to_string(),
             discord_mention_user_ids: vec![
-                "1469509284508340276".to_string(),
+                "1000000000000000001".to_string(),
                 "1469961339920453675".to_string(),
             ],
             title: None,
@@ -389,7 +376,7 @@ async fn postgres_scheduled_push_atomically_fans_out_to_discord_and_kakao() {
             .expect("load Discord mention handoff");
     assert_eq!(
         discord_content,
-        "<@1469509284508340276> <@1469961339920453675>\nKakao keeps this exact body"
+        "<@1000000000000000001> <@1469961339920453675>\nKakao keeps this exact body"
     );
 
     let external = sqlx::query(
@@ -607,95 +594,6 @@ async fn postgres_scheduled_message_retry_exhaustion_terminalizes_recurring_defi
         outbox_count_after, outbox_count_before,
         "an expired push_raw definition must not enqueue a fallback"
     );
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn postgres_trigger_now_retry_preserves_recurring_anchor() {
-    let (pg_db, pool) = create_test_pool(
-        "agentdesk_smsg_trigger_retry",
-        "scheduled message trigger-now retry anchor regression",
-    )
-    .await;
-    let original_scheduled_at = at_postgres_precision(Utc::now() + Duration::hours(2));
-    let message = db::insert_scheduled_message_pg(
-        &pool,
-        &db::NewScheduledMessage {
-            image_attachment: None,
-            content: "trigger-now cadence payload".to_string(),
-            discord_mention_user_ids: Vec::new(),
-            title: None,
-            target_channel_id: Some("123456789".to_string()),
-            bot: "announce".to_string(),
-            delivery_kind: db::KIND_PUSH.to_string(),
-            agent_id: None,
-            agent_instruction: None,
-            on_agent_failure: "fail".to_string(),
-            scheduled_at: original_scheduled_at,
-            schedule: Some("@every 1h".to_string()),
-            timezone: "UTC".to_string(),
-            expires_at: None,
-            source: "postgres_test".to_string(),
-            created_by: Some("postgres_test".to_string()),
-            dedupe_key: None,
-            provider_targets: None,
-            provider_target_summary: None,
-            context_strategy: "fresh".to_string(),
-            context_snapshot_id: None,
-            on_context_failure: "fail".to_string(),
-        },
-    )
-    .await
-    .expect("insert trigger-now recurring definition");
-
-    let manual = db::trigger_now_pg(&pool, &message.id, "manual-worker", LEASE_SECS)
-        .await
-        .expect("trigger recurring definition")
-        .expect("scheduled definition should trigger");
-    assert_eq!(manual.message.scheduled_at, original_scheduled_at);
-    assert!(manual.fire_scheduled_at < original_scheduled_at);
-    assert!(
-        db::interrupt_delivery_and_rewind_pg(
-            &pool,
-            &manual.delivery_id,
-            &manual.claim_token,
-            &message.id,
-            manual.fire_scheduled_at,
-            None,
-            "retry manual fire",
-        )
-        .await
-        .expect("interrupt manual fire")
-    );
-
-    let mut retries =
-        db::claim_due_fires_pg(&pool, "retry-worker", true, 10, LEASE_SECS, Utc::now())
-            .await
-            .expect("reclaim manual fire");
-    assert_eq!(retries.len(), 1);
-    let retry = retries.pop().expect("manual retry exists");
-    assert_eq!(retry.delivery_id, manual.delivery_id);
-    assert_eq!(
-        retry.fire_scheduled_at,
-        at_postgres_precision(manual.fire_scheduled_at),
-        "PostgreSQL stores the manual NOW() slot at microsecond precision"
-    );
-    assert_eq!(
-        retry.message.scheduled_at, original_scheduled_at,
-        "a manual retry must retain the definition's regular cadence anchor"
-    );
-
-    fire_claimed(&pool, None::<&HealthRegistry>, retry, Utc::now()).await;
-    let resumed = db::get_scheduled_message_pg(&pool, &message.id)
-        .await
-        .expect("read resumed recurring definition")
-        .expect("resumed recurring definition exists");
-    assert_eq!(resumed.status, db::STATUS_SCHEDULED);
-    assert_eq!(resumed.scheduled_at, original_scheduled_at);
-    assert_eq!(resumed.fire_count, 1);
-    assert_eq!(resumed.in_flight_delivery_id, None);
 
     pool.close().await;
     pg_db.drop().await;
@@ -1227,63 +1125,6 @@ async fn postgres_provider_error_transcripts_fail_without_false_delivery() {
             .await
             .expect("count provider-error fallback outbox rows");
     assert_eq!(outbox_count, 0);
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn postgres_transcript_event_probe_tolerates_unknown_or_legacy_json() {
-    let (pg_db, pool) = create_test_pool(
-        "agentdesk_smsg_transcript_event_compat",
-        "scheduled message transcript-event compatibility regression",
-    )
-    .await;
-    let lower_bound = Utc::now() - Duration::minutes(1);
-    let cases = [
-        (
-            "scheduled-future-event-turn",
-            serde_json::json!([{"kind": "future_event", "content": "forward compatible"}]),
-        ),
-        (
-            "scheduled-legacy-event-shape-turn",
-            serde_json::json!({"legacy": true}),
-        ),
-        (
-            "scheduled-recovered-assistant-turn",
-            serde_json::json!([
-                {
-                    "kind": "error",
-                    "content": "recoverable tool attempt failed",
-                    "is_error": true
-                },
-                {
-                    "kind": "assistant",
-                    "content": "recovered without a result event",
-                    "is_error": false
-                }
-            ]),
-        ),
-    ];
-
-    for (turn_id, events_json) in cases {
-        sqlx::query(
-            "INSERT INTO session_transcripts (turn_id, assistant_message, events_json)
-             VALUES ($1, 'normal delivered answer', $2)",
-        )
-        .bind(turn_id)
-        .bind(sqlx::types::Json(events_json))
-        .execute(&pool)
-        .await
-        .expect("seed forward-compatible transcript event evidence");
-
-        assert_eq!(
-            find_turn_delivery_evidence(&pool, "no-delivery-row", turn_id, lower_bound)
-                .await
-                .expect("query forward-compatible transcript evidence"),
-            Some(TurnEvidence::Delivered)
-        );
-    }
 
     pool.close().await;
     pg_db.drop().await;

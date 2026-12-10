@@ -35,11 +35,10 @@ use retention::cleanup_old_rows_pg;
 #[cfg(test)]
 pub(super) use retention::cleanup_old_rows_pg_checked;
 
-#[cfg(test)]
-pub(super) use missing_card_replacement::claim_missing_card_replacement;
 pub(super) use missing_card_replacement::{
     MissingCardReplacementClaim, claim_missing_card_replacement_without_metadata,
 };
+pub(in crate::services::discord) use response_fence::settle_existing_task_response_delivery;
 use terminal_footer::record_footer_only_pg;
 
 #[cfg(test)]
@@ -48,8 +47,6 @@ pub(super) use response_chunks::{
     PreparedResponseChunk, ResponseChunkJournal, ResponseChunkPrepareError, confirm_response_chunk,
     mark_response_chunk_ambiguous, mark_response_chunk_posting, prepare_response_chunk,
 };
-#[cfg(test)]
-pub(super) use response_fence::force_response_deliver_failures;
 pub use response_fence::{
     ExistingResponseDelivery, ResponseDeliveryClaim, ResponseDeliveryClaimOutcome,
     ResponseDeliveryOwner,

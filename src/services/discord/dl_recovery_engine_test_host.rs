@@ -629,6 +629,164 @@ mod custody_notice_drain_tests {
         assert_eq!(snapshot(&custody), before);
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn remote_drain_discards_input_notices_and_sends_ordinary_outbox_pg() {
+        use crate::domain::bot_role::UtilityBotRole;
+        use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
+        use crate::services::discord::session_notice_delivery::register_test_provider;
+        use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_returning_id};
+
+        let (env, db, pool) = harness("remote input notices ahead of ordinary outbox")
+            .await
+            .expect("mandatory PostgreSQL fixture");
+        let channels: Vec<_> = (72_280_700..72_280_710).collect();
+        let mock = Discord::for_channels(&channels).await;
+        let registry = mock.registry().await;
+        let http = registry
+            .utility_bot_http_clone(UtilityBotRole::Notify)
+            .await
+            .unwrap();
+        let runtime = env.dir().with_file_name("");
+        let mut providers = Vec::new();
+        for channel in channels {
+            providers.push(
+                register_test_provider(
+                    &registry,
+                    CLAUDE.as_str(),
+                    channel,
+                    http.clone(),
+                    pool.clone(),
+                )
+                .await,
+            );
+            native_attempt(
+                &runtime,
+                channel,
+                &channel.to_string(),
+                NativeOutcome::NotSent,
+            );
+        }
+        assert_eq!(
+            enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await,
+            10
+        );
+        let ordinary_id = enqueue_outbox_pg_returning_id(
+            &pool,
+            OutboxMessage {
+                target: "channel:72280700",
+                content: "ordinary outbox message",
+                bot: "notify",
+                source: "system",
+                reason_code: None,
+                session_key: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let remote = tempfile::tempdir().unwrap();
+        let shared = Arc::new(pool.clone());
+        let claimed = env
+            .with_root(remote.path(), async {
+                assert!(!remote.path().join("runtime/discord_custody").exists());
+                let mut claimed = [0; 3];
+                for count in &mut claimed {
+                    *count =
+                        drain_message_outbox_once(&shared, &registry, "remote-input-drain").await;
+                }
+                claimed
+            })
+            .await;
+        let entries = rows(&pool).await;
+        let ordinary_status: String =
+            sqlx::query_scalar("SELECT status FROM message_outbox WHERE id=$1")
+                .bind(ordinary_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        finish(db, pool).await;
+
+        let posts = mock.posts();
+        assert_eq!(posts.len(), 1, "only the ordinary row may POST: {posts:?}");
+        assert_eq!(posts[0].1["content"], "ordinary outbox message");
+        assert_eq!(claimed, [10, 1, 0]);
+        assert_eq!(ordinary_status, "sent");
+        assert_eq!(entries.len(), 10);
+        assert!(entries.iter().all(|entry| entry.6 == "cancelled"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn local_input_notice_survives_concurrent_custody_publication_pg() {
+        use crate::domain::bot_role::UtilityBotRole;
+        use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
+        use crate::services::discord::runtime_store::durable_probe::{Gate, Plan, Watch};
+        use crate::services::discord::session_notice_delivery::register_test_provider;
+
+        let (env, db, pool) = harness("input notice during local custody publication")
+            .await
+            .expect("mandatory PostgreSQL fixture");
+        let channel = 72_280_711;
+        let mock = Discord::for_channels(&[channel]).await;
+        let registry = mock.registry().await;
+        let http = registry
+            .utility_bot_http_clone(UtilityBotRole::Notify)
+            .await
+            .unwrap();
+        let _provider =
+            register_test_provider(&registry, CLAUDE.as_str(), channel, http, pool.clone()).await;
+        let runtime = env.dir().with_file_name("");
+        native_attempt(&runtime, channel, "original", NativeOutcome::NotSent);
+        let custody = custody(&env);
+        let [input] = notices(&custody, &CLAUDE).try_into().unwrap();
+        assert_eq!(
+            enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await,
+            1
+        );
+
+        let manifest = input.dir.join("rev-0001/manifest.json");
+        let gate = Arc::new(Gate::default());
+        let _watch = Watch::new(
+            &manifest,
+            Plan {
+                block: Some(gate.clone()),
+                ..Plan::default()
+            },
+        );
+        let writer = tokio::task::spawn_blocking(move || {
+            native_attempt(&runtime, channel, "retry", NativeOutcome::NotSent);
+        });
+        let entered = gate.wait_entered(Duration::from_secs(10));
+        let unpublished = manifest.parent().unwrap().is_dir() && !manifest.exists();
+        let shared = Arc::new(pool.clone());
+        let drain = drain_message_outbox_once(&shared, &registry, "local-input-drain");
+        tokio::pin!(drain);
+        let early = tokio::time::timeout(Duration::from_secs(2), drain.as_mut()).await;
+        let paused_status: Result<String, _> = sqlx::query_scalar(
+            "SELECT status FROM message_outbox WHERE source='boot_custody_notice'",
+        )
+        .fetch_one(&pool)
+        .await;
+        gate.release();
+        writer.await.unwrap();
+        let claimed = match early {
+            Ok(claimed) => claimed,
+            Err(_) => drain.await,
+        };
+        let entries = rows(&pool).await;
+        let posts = mock.posts();
+        finish(db, pool).await;
+
+        assert!(entered && unpublished && manifest.is_file());
+        assert_eq!(claimed, 1);
+        let [entry] = entries.try_into().unwrap();
+        assert_eq!(entry.6, "sent");
+        assert_eq!(paused_status.unwrap(), "processing");
+        assert_eq!(posts.len(), 1);
+        let warning = input.text.lines().next().unwrap();
+        assert!(posts[0].1["content"].as_str().unwrap().contains(warning));
+    }
+
     #[cfg(unix)]
     async fn assert_remote_held_output_notice_recovers_after_boot_lock_contention(reacquire: bool) {
         use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
@@ -869,6 +1027,189 @@ mod custody_notice_drain_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn claimed_input_notice_is_replaced_by_real_output_notice_pg() {
         assert_input_notice_replaced_by_output(false).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn delivered_input_does_not_withdraw_another_nodes_output_notice_pg() {
+        use crate::domain::bot_role::UtilityBotRole;
+        use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
+        use crate::services::discord::session_notice_delivery::register_test_provider;
+        use crate::services::tui_input::human_frame::history::v2::native::Disposition;
+        use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+
+        let (env, db, pool) = harness("remote output notice with delivered input")
+            .await
+            .expect("mandatory PostgreSQL fixture");
+        let channel = 72_280_700;
+        let mock = Discord::new().await;
+        let registry = mock.registry().await;
+        let http = registry
+            .utility_bot_http_clone(UtilityBotRole::Notify)
+            .await
+            .unwrap();
+        let _provider =
+            register_test_provider(&registry, CLAUDE.as_str(), channel, http, pool.clone()).await;
+        let turn = tui_direct(&env, channel, true);
+        preserve_before_boot_reap(&env.dir(), &CLAUDE);
+        let [output] = notices(&custody(&env), &CLAUDE).try_into().unwrap();
+        let output_warning = "출력 일부가 전달되지 않았을 수 있음";
+        assert!(output.text.contains(output_warning));
+        assert_eq!(
+            enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await,
+            1
+        );
+
+        let follower = tempfile::tempdir().unwrap();
+        let shared = Arc::new(pool.clone());
+        env.with_root(follower.path(), async {
+            let runtime = follower.path().join("runtime");
+            native_attempt(&runtime, channel, "refused", NativeOutcome::NotSent);
+            let [input] = notices(&runtime.join("discord_custody/claude"), &CLAUDE)
+                .try_into()
+                .unwrap();
+            assert_eq!(input.session, output.session);
+            assert!(input.text.contains("이 턴의 입력이 전달되지 않았습니다"));
+            let path = runtime.join("injected_frames.json");
+            let target = serde_json::json!({
+                "host": "herdr", "owner": "fixture-pane", "execution_nonce": path
+            });
+            let receipt = Fixture::at_message(path, channel, turn.user_msg_id, false, target);
+            assert!(
+                receipt
+                    .history
+                    .record_native_outcome(
+                        "native-fixture",
+                        &receipt.ticket,
+                        &Fixture::outcome(Disposition::Executed),
+                    )
+                    .unwrap()
+            );
+            assert_eq!(
+                drain_message_outbox_once(&shared, &registry, "remote-send-output").await,
+                1
+            );
+        })
+        .await;
+        let entries = rows(&pool).await;
+        let posts = mock.posts();
+        finish(db, pool).await;
+
+        let [entry] = entries.try_into().unwrap();
+        assert_eq!(entry.6, "sent");
+        assert_eq!(entry.5, output.text);
+        assert_eq!(posts.len(), 1);
+        assert!(
+            posts[0].1["content"]
+                .as_str()
+                .unwrap()
+                .contains(output_warning)
+        );
+    }
+
+    // Contract: once a follower delivers a message, its kept refused copy raises no input notice and a
+    // queued one is cancelled before send; undelivered input and lost output keep their notices.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn delivered_message_withdraws_its_input_notice_before_send_pg() {
+        use crate::domain::bot_role::UtilityBotRole;
+        use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
+        use crate::services::discord::inflight::removal::custody_notice::enqueue_custody_notices;
+        use crate::services::discord::inflight::removal::custody_notice_test_support::{
+            NativeOutcome, custody, finish, harness, native_attempt, rows, tui_direct,
+        };
+        use crate::services::discord::session_notice_delivery::register_test_provider;
+        use crate::services::tui_input::human_frame::history::v2::native::Disposition;
+        use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+        use std::sync::Arc;
+
+        let (env, db, pool) = harness("input notice against delivery evidence")
+            .await
+            .expect("mandatory PostgreSQL fixture");
+        let (delivered, undelivered, lost) = (72_285_100, 72_285_200, 72_285_300);
+        let mock = Discord::for_channels(&[delivered, undelivered, lost]).await;
+        let registry = mock.registry().await;
+        let http = registry
+            .utility_bot_http_clone(UtilityBotRole::Notify)
+            .await
+            .unwrap();
+        let runtime = env.dir().with_file_name("");
+        let mut providers = Vec::new();
+        for channel in [delivered, undelivered, lost] {
+            let (http, pool) = (http.clone(), pool.clone());
+            let provider = register_test_provider(&registry, CLAUDE.as_str(), channel, http, pool);
+            providers.push(provider.await);
+            let refused = format!("refused-{channel}");
+            native_attempt(&runtime, channel, &refused, NativeOutcome::NotSent);
+        }
+        tui_direct(&env, lost, true);
+        crate::services::discord::inflight::removal::boot_custody::preserve_before_boot_reap(
+            &env.dir(),
+            &CLAUDE,
+        );
+        let custody = custody(&env);
+        let first = enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
+        assert_eq!(first, 3);
+
+        // A follower then executes each message; its settled record lands in the passive list.
+        let mut passive = Vec::new();
+        for channel in [delivered, lost] {
+            let path = runtime.join(format!("follower-{channel}.json"));
+            let target =
+                serde_json::json!({"host":"herdr","owner":"fixture-pane","execution_nonce":path});
+            let f = Fixture::at_message(path.clone(), channel, channel + 1, false, target);
+            let outcome = Fixture::outcome(Disposition::Executed);
+            let (h, ns) = (&f.history, "native-fixture");
+            assert!(h.record_native_outcome(ns, &f.ticket, &outcome).unwrap());
+            assert!(h.ack_native_cleanup(ns, &f.ticket, &outcome).unwrap());
+            let identity = &f.ticket.key["identity"];
+            h.project(&serde_json::json!({"namespace":ns,"head_injection":null,
+                "retained_inputs":[],"terminal_identities":[{"identity":identity}]}))
+                .unwrap();
+            let value: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            passive.extend(value["passive"].as_array().unwrap().clone());
+        }
+        let frames = serde_json::json!({"version":3,"live":[],"planned":[],"passive":passive});
+        fs::write(runtime.join("injected_frames.json"), frames.to_string()).unwrap();
+
+        let shared = Arc::new(pool.clone());
+        for _ in 0..3 {
+            drain_message_outbox_once(&shared, &registry, "send-custody-notices").await;
+        }
+        let again = enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
+        let posts = mock.posts();
+        let entries = rows(&pool).await;
+        finish(db, pool).await;
+
+        assert_eq!(again, 0, "a withdrawn input notice is not queued again");
+        let mut states: Vec<_> = entries
+            .iter()
+            .map(|row| (row.0.clone(), row.6.clone()))
+            .collect();
+        states.sort();
+        let state = |channel: u64, status: &str| (format!("channel:{channel}"), status.to_owned());
+        let expected = [
+            (delivered, "cancelled"),
+            (undelivered, "sent"),
+            (lost, "sent"),
+        ];
+        assert_eq!(
+            states,
+            expected.map(|(channel, status)| state(channel, status))
+        );
+        let posted: String = posts
+            .iter()
+            .map(|post| post.1["content"].to_string())
+            .collect();
+        assert_eq!(posts.len(), 2, "{posted}");
+        assert!(
+            posted.contains("이 턴의 입력이 전달되지 않았습니다"),
+            "{posted}"
+        );
+        assert!(
+            posted.contains("출력 일부가 전달되지 않았을 수 있음"),
+            "{posted}"
+        );
     }
 }
 

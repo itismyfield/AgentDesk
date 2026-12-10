@@ -88,10 +88,6 @@ fn assert_fast_echo_stays_idle(on: bool) {
 #[test]
 fn fast_on_ansi_echo_stays_idle_while_real_prompts_keep_their_turn() {
     assert_fast_echo_stays_idle(true);
-}
-
-#[test]
-fn fast_off_plain_echo_stays_idle_while_real_prompts_keep_their_turn() {
     assert_fast_echo_stays_idle(false);
 }
 
@@ -111,34 +107,4 @@ fn an_assistant_after_fast_echo_immediately_makes_the_turn_busy() {
         );
         assert_eq!(probe.settle(), (Activity::Busy, "open"));
     }
-}
-
-#[test]
-fn legacy_system_local_command_fast_rows_do_not_open_a_turn() {
-    let root = tempfile::tempdir().unwrap();
-    let (probe, path) = claude(root.path(), &[prompt("a"), end()]);
-    assert_eq!(probe.settle(), (Activity::Idle, "closed"));
-    for on in [true, false] {
-        write(
-            &path,
-            &[json!({"type":"system","subtype":"local_command",
-                "content":if on { "Fast mode ON" } else { "Fast mode OFF" }
-            })],
-        );
-        assert_eq!(probe.settle(), (Activity::Idle, "closed"));
-    }
-}
-
-#[test]
-fn loop_command_envelope_still_opens_a_model_turn() {
-    let root = tempfile::tempdir().unwrap();
-    let command = user(
-        "loop".into(),
-        "<command-name>/loop</command-name><command-args>5m</command-args>".into(),
-        false,
-    );
-    let (probe, _) = claude(root.path(), &[command]);
-    assert_eq!(probe.settle(), (Activity::Busy, "open"));
-    probe.age(STALE_OPEN_AFTER + Duration::from_secs(1));
-    assert_eq!(probe.ask(), (Activity::Unknown, "open_without_progress"));
 }

@@ -24,6 +24,8 @@ pub enum Completion {
     /// No key reached the pane for a reason a later look may clear; the original waits at the
     /// front. Only the leaf answers this: `run` reports it as a NotSent once the owner holds it.
     Held(String),
+    /// The owner verified a live turn that must finish before its original is retried.
+    TurnHeld(String),
     /// A tmux idle preparation held before any key; its original gets the owner's fixed due.
     ReadinessHeld(String),
     /// No key reached the pane and the owner holds the proof; the original stays in custody.
@@ -114,18 +116,19 @@ pub async fn run(
     let completion = outcome.result.unwrap_or_else(Completion::WriteUncertain);
     if let Some(mut proof) = outcome.not_sent {
         let pre_key_hold = owner_input::pre_key_hold_enabled(proof.channel());
-        let readiness_held = matches!(&completion, Completion::ReadinessHeld(_))
+        let turn_held = matches!(&completion, Completion::TurnHeld(_));
+        let readiness_held = proof.cold_pane_held()
+            || matches!(&completion, Completion::ReadinessHeld(_))
             || (pre_key_hold
                 && match &completion {
                     Completion::Refused(_) => true,
-                    Completion::NotSent(_) => {
-                        !crate::services::turn_orchestrator::queued_head::v2::permanent_no_key(
-                            proof.reason(),
-                        )
-                    }
-                    _ => false,
+                    Completion::Held(_) => false,
+                    // A proven pre-key refusal holds whatever the leaf reported, even its Err.
+                    _ => !crate::services::turn_orchestrator::queued_head::v2::permanent_no_key(
+                        proof.reason(),
+                    ),
                 });
-        let held = readiness_held || matches!(&completion, Completion::Held(_));
+        let held = turn_held || readiness_held || matches!(&completion, Completion::Held(_));
         let refused = matches!(&completion, Completion::Refused(_));
         if !held {
             crate::logging::intake_timing::not_sent(&format!("{completion:?}"));
@@ -137,9 +140,9 @@ pub async fn run(
             .v2_request(move |slot| {
                 let owner = slot.as_mut().ok_or("V2 not adopted")?;
                 let key = parse(identity)?;
-                // Past its original's readiness due the leaf's own proof ends the input for good;
-                // an uncapped hold has no such due, so its leaf's refusal only holds it again.
-                let ended = !pre_key_hold && owner.leaf_outlived_due(&key, &*at);
+                // A proven live turn ends the preparation wait. Under the staged policy, the
+                // owner's tick enforces the abnormal-wait cap. Other holds use the readiness due.
+                let ended = !turn_held && !pre_key_hold && owner.leaf_outlived_due(&key, &*at);
                 match (held && !ended, refused || ended) {
                     // A restart greeting a Herdr stop closed is cancelled, never held to run later.
                     (true, _) if stopped && owner.seed_attempt(&key) => {
@@ -148,6 +151,7 @@ pub async fn run(
                         owner.cancel_seed_not_sent(stop)
                     }
                     (true, _) if readiness_held => owner.hold_readiness_not_sent(&key, proof, at()),
+                    (true, _) if turn_held => owner.hold_turn_not_sent(&key, proof, at()),
                     (true, _) => {
                         let now = if pre_key_hold { at() } else { 0 };
                         owner.hold_not_sent(&key, proof, now)
@@ -164,6 +168,7 @@ pub async fn run(
         }
         return Ok(match completion {
             Completion::Held(reason)
+            | Completion::TurnHeld(reason)
             | Completion::ReadinessHeld(reason)
             | Completion::NotSent(reason)
             | Completion::Refused(reason) => Completion::NotSent(reason),
@@ -185,6 +190,7 @@ pub async fn run(
     });
     Ok(match completion {
         Completion::Held(reason)
+        | Completion::TurnHeld(reason)
         | Completion::ReadinessHeld(reason)
         | Completion::NotSent(reason)
         | Completion::Refused(reason) => Completion::WriteUncertain(format!("unproven: {reason}")),
@@ -235,7 +241,7 @@ fn held(hold: &crate::services::claude_tui::input::PreparationHold) -> Completio
             Completion::NotSent(format!("unproven: {hold:?}"))
         }
         None if hold.reason
-            == crate::services::claude_tui::input::PreparationHold::HERDR_SCREEN_UNPROVEN =>
+            == crate::services::claude_tui::input::PreparationHold::COLD_PANE_UNOBSERVED =>
         {
             Completion::ReadinessHeld(format!("held: {hold:?}"))
         }
@@ -268,6 +274,9 @@ pub fn idle_claude(
                 Err(SubmissionError::Held(hold)) if hold.modal => {
                     arm_screen(channel, pane.clone());
                     Ok(Completion::Held(MODAL.into()))
+                }
+                Err(SubmissionError::Held(hold)) if hold.confirmed_turn => {
+                    Ok(Completion::TurnHeld(format!("held: {hold:?}")))
                 }
                 Err(SubmissionError::Held(hold))
                     if hold.reason == PreparationHold::OWNER_READINESS_DEADLINE =>
@@ -311,8 +320,8 @@ pub fn created(submit: owner_input::CreatedSubmit, writer: Option<String>) -> Le
 
 /// The first prompt of a Claude tmux execution the launch just created; `ticket` keeps what the
 /// provider's observer reads next.
-#[cfg(test)]
-pub(crate) fn cold_claude(
+#[cfg(any(test, feature = "test-support"))]
+pub fn cold_claude(
     session: String,
     transcript: String,
     offset: u64,
@@ -327,6 +336,47 @@ pub(crate) fn cold_claude(
         }),
         None,
     )
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn cold_claude_fixture(
+    fixture: &crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture,
+    name: &str,
+    channel: u64,
+    frame: &str,
+) -> (serde_json::Value, std::path::PathBuf) {
+    use crate::services::claude_tui::input::submission::tests::{frame_renderer, screen};
+    frame_renderer(
+        fixture,
+        name,
+        frame,
+        &screen(""),
+        &screen(frame),
+        &screen(""),
+    );
+    let target = publish_cold_execution(name, channel);
+    let transcript = fixture.root.path().join(format!("{name}.jsonl"));
+    crate::services::claude_tui::readiness::test_support::pre_source(name, &transcript);
+    (target, transcript)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn publish_cold_execution(name: &str, channel: u64) -> serde_json::Value {
+    use serde_json::json;
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let root = crate::services::tmux_common::current_tmux_owner_marker();
+    let context = json!({"schema":1,"provider":"claude","created_at":chrono::Utc::now(),
+        "execution_nonce":nonce,"tmux_session":name,"channel_id":channel,
+        "owner_runtime_root":root,"host":"owner-cold-test","expected_native_session_id":null,
+        "launch_mode":"fresh","provider_root":null});
+    crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation::create(
+        serde_json::from_value(context).unwrap(),
+    )
+    .unwrap();
+    let marker = crate::services::tmux_common::session_temp_path(name, "spawn_nonce");
+    std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
+    std::fs::write(marker, &nonce).unwrap();
+    json!({"host":"tmux","owner":name,"root":root,"execution_nonce":nonce})
 }
 
 mod claude;

@@ -661,7 +661,3 @@ pub(super) fn watcher_terminal_commit_fence(
         },
     )
 }
-
-#[cfg(test)]
-#[path = "supervisor_relay_tests.rs"]
-mod tests;

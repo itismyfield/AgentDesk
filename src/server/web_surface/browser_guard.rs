@@ -32,6 +32,7 @@ pub(crate) const RAW_JSON_ROUTES: &[&str] = &[
     "/api/inflight/rebind",
     "/api/doctor/stale-mailbox/repair",
     "/api/channels/{}/relay-recovery",
+    "/api/channels/{}/queued-inputs/cancel",
     "/api/turns/{}/cancel",
     "/api/discord/send",
     "/api/discord/send-to-agent",
@@ -162,7 +163,7 @@ impl BrowserGuard {
             "{}|{peer}|{host}|{origin}|{site}|{}|{}",
             violation.code(),
             req.method(),
-            req.uri().path()
+            super::redact_hook_path(req.uri().path())
         );
         if !self.should_warn(key, Instant::now()) {
             return;
@@ -173,7 +174,7 @@ impl BrowserGuard {
             origin,
             sec_fetch_site = site,
             method = %req.method(),
-            path = req.uri().path(),
+            path = super::redact_hook_path(req.uri().path()),
             peer_ip = %peer,
             mode = self.mode.as_str(),
             flagged_total = total,

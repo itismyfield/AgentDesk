@@ -199,36 +199,11 @@ pub(crate) async fn append_exact_metadata(
     receiver.await.map_err(|e| e.to_string())?.map(|_| ())
 }
 #[cfg(test)]
-pub(crate) use pg_store::exact_tests::{
-    exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt,
-    exact_namespace_pg_old_reader_and_legacy_binding_bytes_unchanged,
-};
+pub(crate) use pg_store::exact_tests::exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt;
 pub(in crate::services::discord) struct ObligationWindowJudgment {
     delivered_outbox_id: Option<i64>,
     #[cfg(test)]
     malformed: bool,
-}
-#[cfg(test)]
-fn admission_events(
-    obligation_id: Uuid,
-    attempt_id: Uuid,
-    canonical_payload: Value,
-    frontier: (u64, u64),
-) -> Vec<JournalEvent> {
-    vec![
-        event(obligation_id, None, "O", 0, canonical_payload),
-        event(
-            obligation_id,
-            Some(attempt_id),
-            "A",
-            1,
-            json!({
-                "attempt": 0,
-                "frontier_start": frontier.0,
-                "frontier_end": frontier.1,
-            }),
-        ),
-    ]
 }
 #[cfg(test)]
 fn transport_event(

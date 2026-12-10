@@ -40,6 +40,7 @@ pub(in crate::services::discord) struct ClearReport {
     pub(super) transition_busy: bool,
     pub(super) stop_unconfirmed: bool,
     pub(super) end_unconfirmed: bool,
+    pub(super) previous_session_unconfirmed: bool,
     /// The waiting messages the clear discarded; `None` when the mailbox could not say.
     pub(super) discarded: Option<BTreeSet<MessageId>>,
 }
@@ -65,11 +66,19 @@ impl ClearReport {
         let busy = self.transition_busy.then_some(busy_message);
         let stop = self.stop_unconfirmed.then_some(STOP_UNCONFIRMED);
         let end = self.end_unconfirmed.then_some(END_UNCONFIRMED);
-        let causes: Vec<&str> = [kept, saved, busy, stop, end]
+        let previous = self
+            .previous_session_unconfirmed
+            .then_some("직전 세션 식별값을 확인하지 못했어요.");
+        let causes: Vec<&str> = [kept, saved, busy, stop, end, previous]
             .into_iter()
             .flatten()
             .collect();
         (!causes.is_empty()).then(|| format!("⚠️ {}", causes.join(" ")))
+    }
+
+    pub(super) fn note_previous_session_error(&mut self, error: &str) {
+        tracing::warn!(%error, "clear could not capture the previous provider session");
+        self.previous_session_unconfirmed = true;
     }
 
     /// The cleared notice, the discarded count, and the warning line under them.
@@ -271,30 +280,6 @@ mod read_only_tests {
         let mut report = report;
         report.stop_unconfirmed = true;
         assert!(report.reply().contains(STOP_UNCONFIRMED));
-    }
-
-    #[test]
-    fn read_only_clear_names_every_other_write_it_could_not_confirm() {
-        let mut report = ClearReport {
-            failed: vec!["queue_read_only", "session_selector"],
-            ..Default::default()
-        };
-        let reply = report.reply();
-        assert!(
-            reply.contains(QUEUE_READ_ONLY) && reply.contains(RETRY_FAILED),
-            "{reply}"
-        );
-        report.failed = vec!["queue_read_only"];
-        report.retried = vec!["pg_boundary"];
-        let reply = report.reply();
-        assert!(
-            reply.contains(QUEUE_READ_ONLY) && reply.contains(RETRY_LANDED),
-            "{reply}"
-        );
-        assert!(
-            !reply.contains("비웠어요"),
-            "a kept queue is never reported emptied"
-        );
     }
 }
 

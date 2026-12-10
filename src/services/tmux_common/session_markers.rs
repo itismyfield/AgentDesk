@@ -26,8 +26,7 @@ pub fn write_tmux_session_auth_profile(session_name: &str, profile_id: &str) -> 
     .map_err(|error| format!("write tmux auth profile marker: {error}"))
 }
 
-/// Persist the account a Claude session launches under beside its id, so a launch that never ran
-/// leaves a record of its own session only and vouches for no other.
+/// Record the account for this exact Claude session ID, or clear it with an empty ID.
 pub fn write_claude_session_auth(
     session_name: &str,
     session_id: &str,

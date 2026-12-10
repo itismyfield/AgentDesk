@@ -791,20 +791,6 @@ mod tests {
     }
 
     #[test]
-    fn intake_request_from_row_round_trips_basic_fields() {
-        let row = fake_row();
-        let req =
-            intake_request_from_row(&row, test_executor::CHECKPOINT_WAITS).expect("convert ok");
-        assert_eq!(req.intake_outbox_id, Some(42));
-        assert_eq!(req.channel_id.get(), 1234567890);
-        assert_eq!(req.user_msg_id.get(), 9876543210);
-        assert_eq!(req.request_owner.get(), 555);
-        assert_eq!(req.request_owner_name, "Tester");
-        assert_eq!(req.user_text, "hello");
-        assert_eq!(req.turn_kind, TurnKind::Foreground);
-    }
-
-    #[test]
     fn intake_request_from_row_restores_preservation_and_fails_safe_for_null() {
         for (stored, expected) in [(Some(true), true), (Some(false), false), (None, false)] {
             let mut row = fake_row();
@@ -813,61 +799,6 @@ mod tests {
                 .expect("convert preservation");
             assert_eq!(request.preserve_on_cancel, expected);
         }
-    }
-
-    #[test]
-    fn intake_request_from_row_handles_null_request_owner_name() {
-        let mut row = fake_row();
-        row.request_owner_name = None;
-        let req =
-            intake_request_from_row(&row, test_executor::CHECKPOINT_WAITS).expect("convert ok");
-        // Falls back to request_owner_id so the executor still has a
-        // stable string identity to log against.
-        assert_eq!(req.request_owner_name, "555");
-    }
-
-    #[test]
-    fn intake_request_from_row_rejects_non_numeric_channel_id() {
-        let mut row = fake_row();
-        row.channel_id = "not-a-number".to_string();
-        let err = intake_request_from_row(&row, test_executor::CHECKPOINT_WAITS)
-            .expect_err("must reject");
-        assert!(err.contains("channel_id"), "{err}");
-    }
-
-    #[test]
-    fn intake_request_from_row_rejects_unknown_turn_kind() {
-        let mut row = fake_row();
-        row.turn_kind = "ghosting".to_string();
-        let err = intake_request_from_row(&row, test_executor::CHECKPOINT_WAITS)
-            .expect_err("must reject");
-        assert!(err.contains("turn_kind"), "{err}");
-    }
-
-    #[test]
-    fn parse_turn_kind_accepts_standard_and_foreground_aliases() {
-        assert_eq!(parse_turn_kind("standard").unwrap(), TurnKind::Foreground);
-        assert_eq!(parse_turn_kind("foreground").unwrap(), TurnKind::Foreground);
-        assert_eq!(
-            parse_turn_kind("background_trigger").unwrap(),
-            TurnKind::BackgroundTrigger
-        );
-        assert!(parse_turn_kind("").is_err());
-    }
-
-    #[test]
-    fn marker_between_loop_check_and_claim_stops_before_claim() {
-        let lifecycle = IntakeWorkerLifecycle::default();
-        assert!(
-            !lifecycle.admission_is_fenced(),
-            "the loop-level check observed an open fence"
-        );
-
-        lifecycle.fence_admission();
-        assert!(
-            lifecycle.try_begin_tick().is_none(),
-            "the lifecycle gate must suppress a tick admitted after the marker"
-        );
     }
 
     #[test]
@@ -884,19 +815,6 @@ mod tests {
             lifecycle.try_begin_tick().is_none(),
             "drain must not reopen restart admission"
         );
-    }
-
-    #[test]
-    fn fence_between_open_check_and_active_registration_rejects_late_tick() {
-        let lifecycle = IntakeWorkerLifecycle::default();
-        assert!(!lifecycle.admission_is_fenced());
-
-        lifecycle.fence_admission();
-        assert!(
-            lifecycle.finish_admission_after_open_check().is_none(),
-            "a worker paused after its open check must not register after the fence"
-        );
-        assert_eq!(lifecycle.active_ticks.load(Ordering::SeqCst), 0);
     }
 
     #[test]

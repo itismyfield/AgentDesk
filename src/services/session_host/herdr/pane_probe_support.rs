@@ -73,6 +73,11 @@ impl FakeOs {
 }
 
 impl ProcessOs for FakeOs {
+    #[cfg(unix)]
+    fn has_children(&self, root: u32) -> Result<bool, RestoreUnverified> {
+        Ok(self.parents.values().any(|parent| *parent == root))
+    }
+
     fn parent(&self, pid: u32) -> Result<u32, RestoreUnverified> {
         self.parents
             .get(&pid)

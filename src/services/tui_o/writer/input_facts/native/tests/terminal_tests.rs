@@ -58,111 +58,6 @@ fn outcome(e: &Evidence) -> Outcome {
     .unwrap()
 }
 
-#[test]
-fn native_8148_terminal_strict_interrupt_cancels_without_a_foreign_barrier() {
-    let cases = [
-        (json!([{"type":"text","text":MARK}]), true),
-        (json!(format!("it printed {MARK} again")), false),
-        (json!([{"type":"text","text":MARK},{"type":"image"}]), false),
-    ];
-    for (content, strict) in cases {
-        for live in [0, 1] {
-            let f = Fixture::new();
-            owned(&f, stop(content.clone()));
-            let seen = projected(&f, live);
-            let want = (usize::from(strict), usize::from(!strict));
-            assert_eq!(
-                (seen.evidence.len(), seen.barriers.len()),
-                want,
-                "{content} {live}"
-            );
-            let cancelled = |e: &Evidence| e.disposition == Disposition::Cancelled;
-            assert!(seen.evidence.iter().all(cancelled));
-        }
-    }
-}
-
-#[test]
-fn native_8148_terminal_stored_interrupt_barrier_is_superseded_only_exactly() {
-    let strict = || stop(json!([{"type":"text","text":MARK}]));
-    let others: [fn(&mut Barrier); 4] = [
-        |b| b.foreign_hashes = frame_hashes("human direct input"),
-        |b| b.foreign_row = "another".into(),
-        |b| b.foreign_range[0] += 1,
-        |b| b.membership_range[0] += 1,
-    ];
-    for other in others {
-        let f = Fixture::new();
-        let ticket = owned(&f, strict());
-        stored(&f, &ticket, other);
-        assert_eq!(projected(&f, 0), Analysis::default());
-    }
-    for control in [false, true] {
-        let f = Fixture::new();
-        let ticket = owned(&f, strict());
-        let (barrier, stamp) = stored(&f, &ticket, |_| {});
-        let evidence = projected(&f, 1).evidence.remove(0);
-        assert_eq!(evidence.disposition, Disposition::Cancelled);
-        let record = |evidence: &Evidence, stamp: &str| {
-            let history = &f.history;
-            history.record_native_outcome_at_stamp("native-b1", &ticket, &outcome(evidence), stamp)
-        };
-        let forgeries: [fn(&mut Evidence); 4] = [
-            |e| e.supersedes = None,
-            |e| e.supersedes.as_mut().unwrap().barrier_digest.push('0'),
-            |e| e.disposition = Disposition::Executed,
-            |e| e.closer_range = e.membership_range,
-        ];
-        for forge in forgeries {
-            let mut forged = evidence.clone();
-            forge(&mut forged);
-            let refused = record(&forged, &stamp).unwrap_err();
-            assert_eq!(refused, "native execution crosses foreign prompt barrier");
-        }
-        let stale = record(&evidence, "stale").unwrap_err();
-        assert_eq!(stale, "native registrations superseded");
-        let mut expected = outcome(&evidence);
-        if control {
-            expected =
-                serde_json::from_value(json!({"disposition":"operator_released","range":null}))
-                    .unwrap();
-            f.history
-                .record_native_outcome("native-b1", &ticket, &expected)
-                .unwrap();
-            let settled = record(&evidence, &stamp).unwrap_err();
-            assert_eq!(settled, "native result already settled");
-        } else {
-            assert_eq!(record(&evidence, &stamp), Ok(true));
-        }
-        let saved = f.history.native_settlement("native-b1", &ticket).unwrap();
-        assert_eq!(saved.outcome, Some(expected));
-        assert_eq!(saved.barrier("native-b1").unwrap(), Some(barrier));
-        assert_eq!(projected(&f, 0), Analysis::default());
-    }
-}
-
-#[test]
-fn native_8148_terminal_supersession_refuses_an_unknown_or_moved_barrier() {
-    let f = Fixture::new();
-    let ticket = owned(&f, stop(json!([{"type":"text","text":MARK}])));
-    stored(&f, &ticket, |_| {});
-    let proof = outcome(&projected(&f, 1).evidence.remove(0));
-    let saved = f.history.native_settlement("native-b1", &ticket).unwrap();
-    assert!(saved.known_barrier("native-b1").unwrap().is_some());
-    assert_eq!(saved.admits_native("native-b1", &proof), Ok(()));
-    let edits: [fn(&mut serde_json::Map<String, Value>); 3] = [
-        |extra| extra["foreign_prompt_barrier"]["unknown"] = json!(1),
-        |extra| extra["foreign_prompt_barrier"]["through"] = json!(1 << 20),
-        |extra| drop(extra.remove("foreign_prompt_barrier")),
-    ];
-    for edit in edits {
-        let mut moved = saved.clone();
-        edit(&mut moved.extra);
-        let refused = moved.admits_native("native-b1", &proof).unwrap_err();
-        assert_eq!(refused, "native execution crosses foreign prompt barrier");
-    }
-}
-
 /// A raw closer witness for `[through, len)` of the fixture file, as the port would issue it.
 fn witness(
     f: &Fixture,
@@ -192,39 +87,6 @@ fn witness(
         aborted,
         execution_nonce: "birth-1".into(),
         registrations_fingerprint,
-    }
-}
-
-#[test]
-fn native_8148_terminal_raw_eof_tail_is_one_whole_strict_parent_record() {
-    let f = Fixture::new();
-    let whole = close().to_string();
-    let mut rows = [
-        close(),
-        close(),
-        json!({"type":"assistant","sessionId":"parent",
-        "message":{"content":[{"type":"text","text":"done"}],"stop_reason":"end_turn"}}),
-    ];
-    rows[0]["isSidechain"] = json!(true);
-    rows[1]["sessionId"] = json!("other");
-    let mut cases = vec![
-        (whole.clone(), Ok(false)),
-        (
-            stop(json!([{"type":"text","text":MARK}])).to_string(),
-            Ok(true),
-        ),
-    ];
-    for tail in [
-        &whole[..whole.len() - 1],
-        &format!("{whole} "),
-        &whole.replacen(',', ",\n", 1),
-    ] {
-        cases.push((tail.to_string(), Err(())));
-    }
-    cases.extend(rows.iter().map(|row| (row.to_string(), Err(()))));
-    for (tail, want) in cases {
-        let read = terminal::raw_closer(&f.binding, tail.as_bytes()).map_err(drop);
-        assert_eq!(read, want, "{tail}");
     }
 }
 
@@ -304,51 +166,71 @@ fn native_8148_terminal_raw_eof_closes_only_the_open_run_at_the_capture_cursor()
     );
 }
 
+const WRAPPED: &str =
+    "<pasted_content id=\"abcd\">\n[User: ann] our original\n</pasted_content id=\"abcd\">";
+
+// The indexed fold on the shapes its lookups shortcut; `Fixture::read` compares each result
+// with the linear reference fold.
 #[test]
-fn native_8148_terminal_raw_eof_closer_settles_no_member_without_its_own_receipt() {
-    let f = Fixture::new();
-    let late = f.register("late", "late input");
-    let ours = f.register("ours", "our request");
-    f.append(&[
-        user("own", "our request"),
-        queue("enqueue", "late input"),
-        absorbed("late input"),
-    ]);
-    f.receipt(&ours, "own", "our request");
-    for ticket in [&late, &ours] {
-        f.history.note_native_any_key("native-b1", ticket).unwrap();
-    }
-    let bytes = std::fs::read(&f.binding.source.path).unwrap();
-    let c = bytes.len() as u64;
-    let hash = hex::encode(sha2::Sha256::digest(&bytes));
-    let seed = Projection::reopen(f.binding.clone(), c, &hash)
-        .unwrap()
-        .1
-        .unwrap();
-    let registrations = f.history.native_classification_registrations().unwrap();
-    let stamp = registrations_fingerprint(&registrations).unwrap();
-    let raw = witness(&f, (c, c + 60), &stamp, true);
-    let closed = seed.analyze_closed(&registrations, Some(&raw)).unwrap();
-    let record = |ticket: &Ticket| {
-        let e = closed
-            .evidence
+fn native_8385_indexed_fold_matches_the_linear_reference_fold() {
+    let withdrawn = (Disposition::WithdrawnNotExecuted, None);
+    let executed = |run| (Disposition::Executed, Some(run));
+    let cases = [
+        (
+            "one input carrying two hashes counts once",
+            vec!["[User: ann] our original"],
+            vec![queue("enqueue", WRAPPED), queue("remove", WRAPPED)],
+            vec![withdrawn.clone()],
+        ),
+        (
+            "a removed input still keeps a later twin from claiming its ticket",
+            vec!["again"],
+            vec![
+                queue("enqueue", "again"),
+                queue("remove", "again"),
+                user("tui", "again"),
+                close(),
+            ],
+            vec![withdrawn.clone()],
+        ),
+        (
+            "dequeue skips the absorbed input and keeps fifo order",
+            vec!["first", "second", "third"],
+            vec![
+                user("ext", "external"),
+                queue("enqueue", "first"),
+                queue("enqueue", "second"),
+                queue("enqueue", "third"),
+                absorbed("second"),
+                close(),
+                queue("dequeue", ""),
+                user("u1", "first"),
+                close(),
+                queue("dequeue", ""),
+                user("u3", "third"),
+                close(),
+            ],
+            vec![executed("u1"), executed("ext"), executed("u3")],
+        ),
+    ];
+    for (case, bodies, rows, expected) in cases {
+        let f = Fixture::new();
+        let tickets: Vec<_> = bodies
             .iter()
-            .find(|e| e.ticket.key == ticket.key)
-            .unwrap();
-        assert_eq!(
-            (e.disposition.clone(), e.raw.as_ref()),
-            (Disposition::Cancelled, Some(&raw))
-        );
-        f.history
-            .record_native_outcome_at_stamp("native-b1", ticket, &outcome(e), &stamp)
-    };
-    assert_eq!(record(&late), Err("native executed receipt missing".into()));
-    assert_eq!(
-        f.history
-            .native_settlement("native-b1", &late)
-            .unwrap()
-            .outcome,
-        None
-    );
-    assert_eq!(record(&ours), Ok(true));
+            .enumerate()
+            .map(|(i, body)| f.register(&format!("index-{i}"), body))
+            .collect();
+        f.append(&rows);
+        let proof = f.read();
+        let actual: Vec<_> = tickets
+            .iter()
+            .map(|ticket| {
+                let found = proof.iter().find(|p| p.ticket == *ticket)?;
+                let run = found.run.as_ref().and_then(|run| run.native_id.as_deref());
+                Some((found.disposition.clone(), run))
+            })
+            .collect();
+        let expected: Vec<_> = expected.into_iter().map(Some).collect();
+        assert_eq!(actual, expected, "{case}");
+    }
 }

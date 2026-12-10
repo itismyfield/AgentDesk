@@ -1,6 +1,5 @@
 use crate::services::decision_gate::{
-    DecisionGate, DecisionRequest, DecisionResult, Feature, NoAnswerReason, OffReason, Question,
-    Scope,
+    DecisionGate, DecisionRequest, DecisionResult, Feature, OffReason, Question, Scope,
 };
 use serde::{Deserialize, Serialize};
 use std::future::Future;
@@ -56,7 +55,7 @@ pub(super) async fn check(
     allow_duplicate: bool,
 ) -> DuplicateCheck {
     check_with_fetch(gate, repo, title, background, allow_duplicate, || {
-        fetch_candidates(repo)
+        fetch_candidates(repo, FETCH_TIMEOUT)
     })
     .await
 }
@@ -77,14 +76,14 @@ where
         return proceed("bypassed", "allow_duplicate");
     }
     let Some(gate) = gate else {
-        return proceed("off", off_reason(OffReason::NotInstalled));
+        return proceed("off", OffReason::NotInstalled.as_str());
     };
     let scope = Scope {
         feature: Feature::IssueDuplicate,
         repository: Some(repo.to_string()),
     };
     if let Err(reason) = gate.availability(&scope) {
-        return proceed("off", off_reason(reason));
+        return proceed("off", reason.as_str());
     }
     let mut candidates = match tokio::time::timeout(FETCH_TIMEOUT, fetch()).await {
         Err(_) | Ok(Err(FetchError::Timeout)) => {
@@ -120,8 +119,8 @@ where
         },
     };
     match gate.decide(&request).await.result {
-        DecisionResult::Off(reason) => proceed("off", off_reason(reason)),
-        DecisionResult::NoAnswer(reason) => proceed("no_answer", no_answer_reason(reason)),
+        DecisionResult::Off(reason) => proceed("off", reason.as_str()),
+        DecisionResult::NoAnswer(reason) => proceed("no_answer", reason.as_str()),
         DecisionResult::Answer { probabilities, .. } => {
             let candidate = candidates
                 .iter()
@@ -145,7 +144,7 @@ where
     }
 }
 
-async fn fetch_candidates(repo: &str) -> Result<Vec<OpenIssue>, FetchError> {
+async fn fetch_candidates(repo: &str, timeout: Duration) -> Result<Vec<OpenIssue>, FetchError> {
     let args = [
         "issue",
         "list",
@@ -163,7 +162,7 @@ async fn fetch_candidates(repo: &str) -> Result<Vec<OpenIssue>, FetchError> {
     .into_iter()
     .map(str::to_owned)
     .collect();
-    let output = crate::github::run_async(args, FETCH_TIMEOUT, FETCH_TIMEOUT_REASON.into())
+    let output = crate::github::run_async(args, timeout, FETCH_TIMEOUT_REASON.into())
         .await
         .map_err(|error| {
             if error == FETCH_TIMEOUT_REASON {
@@ -181,32 +180,6 @@ async fn fetch_candidates(repo: &str) -> Result<Vec<OpenIssue>, FetchError> {
         return Err(FetchError::Failed);
     }
     Ok(candidates)
-}
-
-fn off_reason(reason: OffReason) -> &'static str {
-    match reason {
-        OffReason::NotInstalled => "not_installed",
-        OffReason::MissingKey => "missing_key",
-        OffReason::GlobalDisabled => "global_disabled",
-        OffReason::FeatureDisabled => "feature_disabled",
-        OffReason::RepositoryDisabled => "repository_disabled",
-        OffReason::PolicyUnavailable => "policy_unavailable",
-    }
-}
-
-fn no_answer_reason(reason: NoAnswerReason) -> &'static str {
-    match reason {
-        NoAnswerReason::InvalidRequest => "invalid_request",
-        NoAnswerReason::Timeout => "timeout",
-        NoAnswerReason::Transport => "transport",
-        NoAnswerReason::Authentication => "authentication",
-        NoAnswerReason::RateLimited => "rate_limited",
-        NoAnswerReason::ProviderError => "provider_error",
-        NoAnswerReason::Blocked => "blocked",
-        NoAnswerReason::MissingAnswer => "missing_answer",
-        NoAnswerReason::InvalidResponse => "invalid_response",
-        NoAnswerReason::ClientUnavailable => "client_unavailable",
-    }
 }
 
 #[cfg(test)]

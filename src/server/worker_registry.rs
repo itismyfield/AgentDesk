@@ -28,7 +28,9 @@ use self::status::{
     LeaderOnlyWorkerEpoch, record_worker_local_terminal_signal, wait_until_leader_or_shutdown,
     wait_until_shutdown,
 };
-pub(crate) use self::status::{leader_only_worker_status_json, rate_limit_sync_active};
+pub(crate) use self::status::{
+    leader_only_worker_status_json, rate_limit_sync_active, wait_for_leader_workers,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BootStepId {
@@ -68,13 +70,13 @@ enum ServerWorkerId {
     MessageOutbox,
     DelegationResultCards,
     ScheduledMessages,
-    KakaoCalendar,
     DispatchOutbox,
     DmReplyRetry,
     WsBatchFlusher,
     RoutineRuntime,
     SessionDiscovery,
     WatcherSupervisor,
+    LocalMaintenance,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,21 +303,6 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 14] = [
         notes: "Waits three seconds for Discord runtime readiness before polling with adaptive backoff; lease-based delivery claims keep firing at-most-once per slot",
     },
     WorkerSpec {
-        id: ServerWorkerId::KakaoCalendar,
-        name: "kakao_calendar_loop",
-        kind: WorkerKind::TokioTask,
-        target: "services::calendar_sync::calendar_loop",
-        responsibility: "Apply managed calendar intent to independently consenting Kakao accounts",
-        owner: "server::worker_registry",
-        start_stage: WorkerStartStage::AfterBootReconcile,
-        start_order: 46,
-        restart_policy: WorkerRestartPolicy::LoopOwned,
-        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
-        execution_scope: WorkerExecutionScope::LeaderOnly,
-        health_owner: "kakao_calendar_operations status, revision and redacted error codes",
-        notes: "Opt-in single-node credential owner; interrupted dispatch requires reconciliation",
-    },
-    WorkerSpec {
         id: ServerWorkerId::DispatchOutbox,
         name: "dispatch_outbox_loop",
         kind: WorkerKind::TokioTask,
@@ -409,6 +396,21 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 14] = [
                 runtimes without a HealthRegistry. LoopOwned terminal semantics: unexpected \
                 return/panic is recorded as a worker-local terminal supervision signal; registry \
                 does not auto-restart.",
+    },
+    WorkerSpec {
+        id: ServerWorkerId::LocalMaintenance,
+        name: "local_maintenance_scheduler_loop",
+        kind: WorkerKind::TokioTask,
+        target: "maintenance::scheduler_loop",
+        responsibility: "Run the worker-local maintenance jobs that clean this node's own files",
+        owner: "server::worker_registry",
+        start_stage: WorkerStartStage::AfterBootReconcile,
+        start_order: 68,
+        restart_policy: WorkerRestartPolicy::LoopOwned,
+        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
+        execution_scope: WorkerExecutionScope::WorkerLocal,
+        health_owner: "kv_meta maintenance_job:<job>:<host>:* keys and tracing logs",
+        notes: "Runs on each cluster node; run records are keyed by host so nodes never defer each other",
     },
     WorkerSpec {
         id: ServerWorkerId::WsBatchFlusher,
@@ -525,6 +527,13 @@ mod leader_takeover_tests {
 
     #[tokio::test]
     async fn worker_profile_starts_local_workers_without_spawning_leader_waiters() {
+        fn assert_sync_signature<F>(_: fn(Arc<sqlx::PgPool>, u64) -> F)
+        where
+            F: std::future::Future<Output = ()> + Send + 'static,
+        {
+        }
+        assert_sync_signature(super::super::github_sync::github_sync_loop);
+
         let dir = tempfile::tempdir().unwrap();
         let mut config = crate::config::Config::default();
         config.cluster.runtime_profile = crate::config::RuntimeProfile::Runner;
@@ -562,6 +571,35 @@ mod leader_takeover_tests {
                 .is_some()
         );
         assert_eq!(registry.running.len(), 1);
+    }
+
+    /// Without leadership only a worker-local maintenance loop reaches the record store.
+    #[tokio::test]
+    async fn local_maintenance_starts_on_a_node_without_leadership() {
+        let store = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("postgres://fixture@{}/unused", store.local_addr().unwrap());
+        let mut config = crate::config::Config::default();
+        config.policies.hot_reload = false;
+        let engine = crate::engine::PolicyEngine::new_without_pg_for_tests(&config).unwrap();
+        let mut registry = SupervisedWorkerRegistry::new(
+            config,
+            engine,
+            None,
+            Some(Arc::new(
+                sqlx::Pool::<sqlx::Postgres>::connect_lazy(&url).unwrap(),
+            )),
+            ClusterRuntime::for_test_with_leader(Arc::new(AtomicBool::new(false))),
+        );
+        for spec in WORKER_SPECS
+            .into_iter()
+            .filter(|spec| spec.target == "maintenance::scheduler_loop")
+        {
+            registry.start_worker(spec, None).unwrap();
+        }
+        let cap = crate::test_support::wait::WAIT_CAP;
+        crate::test_support::wait::await_within(store.accept(), cap)
+            .await
+            .unwrap();
     }
 
     /// A leftover retired `cluster.session_bound_relay_enabled` key loads, and the
@@ -740,17 +778,25 @@ mod leader_takeover_tests {
         let shutdown = Arc::new(AtomicBool::new(false));
         let runtime = ClusterRuntime::for_test_with_leader(leader_active.clone());
         let spawn_count = Arc::new(AtomicUsize::new(0));
+        let tick = Arc::new(tokio::sync::Notify::new());
+        let tick_count = Arc::new(AtomicUsize::new(0));
         let spec = leader_only_spec_for_test();
 
         let supervisor_count = spawn_count.clone();
+        let worker_tick = tick.clone();
+        let worker_tick_count = tick_count.clone();
         let supervisor = tokio::spawn(SupervisedWorkerRegistry::supervise_leader_tokio_worker(
             spec,
             runtime,
             shutdown.clone(),
             move || {
                 let counter = supervisor_count.clone();
+                let tick = worker_tick.clone();
+                let tick_count = worker_tick_count.clone();
                 async move {
                     counter.fetch_add(1, Ordering::Release);
+                    tick.notified().await;
+                    tick_count.fetch_add(1, Ordering::Release);
                     // Park so the supervisor only re-spawns on a leader flip,
                     // not because the worker future returned on its own.
                     std::future::pending::<()>().await;
@@ -777,6 +823,13 @@ mod leader_takeover_tests {
 
         // Lose leadership → supervisor self-fences the worker.
         leader_active.store(false, Ordering::Release);
+        tick.notify_one();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            tick_count.load(Ordering::Acquire),
+            0,
+            "a worker woken after fencing cannot start a tick before the supervisor sees the loss"
+        );
         tokio::time::advance(Duration::from_secs(2)).await;
         tokio::task::yield_now().await;
         assert_eq!(LEADER_ONLY_WORKER_ACTIVE_COUNT.load(Ordering::Acquire), 0);

@@ -2,9 +2,9 @@
 //! Configuration and orchestration administration is composed separately.
 use super::super::{
     ApiRouter, AppState, agents, agents_crud, agents_input_result, agents_turn_deliver, cluster,
-    decisions, dispatched_sessions, dispatches, dm_reply, health_api, hooks, monitoring,
-    prompt_audit, protected_api_domain, provider_cli_api, queue_api, termination_events,
-    transcript_rotation, turn_lease,
+    decision_api, decisions, dispatched_sessions, dispatches, dm_reply, health_api, hooks,
+    monitoring, prompt_audit, protected_api_domain, provider_cli_api, queue_api, queued_inputs_api,
+    termination_events, transcript_rotation, turn_lease,
 };
 use axum::{
     Router,
@@ -102,13 +102,21 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             )
             .route(
                 "/sessions/{id}/output",
-                get(dispatched_sessions::tmux_output),
+                get(dispatched_sessions::session_output),
             )
             .route(
                 "/session-termination-events",
                 get(termination_events::list_termination_events),
             )
             .route("/channels/{id}/queue", get(queue_api::list_channel_queue))
+            .route(
+                "/channels/{id}/queued-inputs",
+                get(queued_inputs_api::list_queued_inputs),
+            )
+            .route(
+                "/channels/{id}/queued-inputs/cancel",
+                post(queued_inputs_api::cancel_queued_inputs),
+            )
             .route(
                 "/channels/{id}/watcher-state",
                 get(queue_api::get_watcher_state),
@@ -147,6 +155,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 get(agents_input_result::input_result),
             )
             .route("/agents/{id}/timeline", get(agents::agent_timeline))
+            .route("/decision", post(decision_api::decide))
             .route("/decisions", post(decisions::ask))
             .route("/decisions/{id}", get(decisions::show))
             .route("/agents/{id}/prompt-audit", get(prompt_audit::prompt))

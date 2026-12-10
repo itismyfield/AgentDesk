@@ -58,7 +58,7 @@ describe("HomePageView stale session cleanup", () => {
     document.body.innerHTML = "";
   });
 
-  it("cleans up a 7+ day idle unlinked session via kill-tmux and refreshes with includeMerged=true", async () => {
+  it("cleans up a 7+ day idle unlinked session via kill-tmux and refreshes live sessions", async () => {
     const agKey = "antigravity/discord_fb5/MacBook-Pro-14:AgentDesk-antigravity-게임-ag";
     mockSessions = [{
       id: "144925",
@@ -87,7 +87,7 @@ describe("HomePageView stale session cleanup", () => {
 
     expect(cleanupStaleIdleSession).toHaveBeenCalledWith(agKey);
     expect(reconcileStaleSessionTurn).not.toHaveBeenCalled();
-    expect(getDispatchedSessions).toHaveBeenCalledWith(true, { suppressErrorToast: true, maxRetries: 0, shareInflight: false });
+    expect(getDispatchedSessions).toHaveBeenCalledWith("live", { suppressErrorToast: true, maxRetries: 0, shareInflight: false });
     await act(async () => root.unmount());
   });
 
@@ -175,7 +175,7 @@ describe("HomePageView stale session cleanup", () => {
         <HomePageView isKo isMobileViewport={false} agents={[]} onOpenAgent={() => undefined} />
       </MemoryRouter>,
     ));
-    const rereads = () => fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/api/dispatched-sessions?includeMerged=1")).length;
+    const rereads = () => fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/api/dispatched-sessions?view=live")).length;
     const cleanups = [...container.querySelectorAll("button")].filter((el) => el.textContent?.trim() === "정리");
     expect(cleanups).toHaveLength(2);
     await act(async () => cleanups[0].click());
@@ -421,5 +421,84 @@ describe("HomePageView stale session cleanup", () => {
     expect(isolated.querySelector(".aui-run-transit")).not.toBeNull();
     expect(vi.getTimerCount()).toBe(0);
     await act(async () => isolatedRoot.unmount());
+  });
+
+  it("uses Campaign task defaultAgent only for campaign transit, not unassigned kanban dispatch", async () => {
+    const unassignedCard = {
+      id: "card-unassigned",
+      title: "Unassigned dispatch",
+      description: null,
+      status: "in_progress" as const,
+      github_repo: "itismyfield/AgentDesk",
+      owner_agent_id: null,
+      requester_agent_id: null,
+      assignee_agent_id: null,
+      priority: "medium" as const,
+      sort_order: 0,
+      latest_dispatch_id: "d-1",
+      latest_dispatch_status: "dispatched" as const,
+      latest_dispatch_title: null,
+      latest_dispatch_type: null,
+      latest_dispatch_result_summary: null,
+      latest_dispatch_chain_depth: null,
+      child_count: 0,
+      github_issue_number: 714,
+      github_issue_url: null,
+      metadata_json: null,
+      pipeline_stage_id: null,
+      review_status: null,
+      parent_card_id: null,
+      depth: 0,
+      blocked_reason: null,
+      review_notes: null,
+      created_at: "2026-11-30T00:00:00Z",
+      updated_at: "2026-11-30T01:00:00Z",
+      started_at: "2026-11-30T00:20:00Z",
+      requested_at: "2026-11-30T00:05:00Z",
+      completed_at: null,
+    };
+    const host = document.createElement("div");
+    const hostRoot = createRoot(host);
+    await act(async () => {
+      hostRoot.render(
+        <MemoryRouter>
+          <HomeActiveWorkCard cards={[unassignedCard]} agents={[]} tr={(ko) => ko} />
+        </MemoryRouter>,
+      );
+    });
+    const dispatchText = host.querySelector('[data-testid="home-run-transit"]')?.textContent ?? "";
+    expect(dispatchText).not.toContain("캠페인 작업");
+    expect(dispatchText).toContain("에이전트");
+
+    await act(async () => {
+      hostRoot.render(
+        <MemoryRouter>
+          <HomeActiveWorkCard
+            cards={[]}
+            campaigns={{
+              summaries: [],
+              documents: [],
+              detailFailed: 0,
+              detailsCut: 0,
+              legacy: [
+                {
+                  id: "camp-1",
+                  title: "Release wave",
+                  status: "active",
+                  updated_at: "2026-12-03T00:00:00Z",
+                  auto_queue: false,
+                  nodes: [{ id: "i6082", title: "Fix transit", status: "running", stage: "build" }],
+                },
+              ],
+            }}
+            agents={[]}
+            tr={(ko) => ko}
+          />
+        </MemoryRouter>,
+      );
+    });
+    const campaignText = host.querySelector('[data-testid="home-run-transit"]')?.textContent ?? "";
+    expect(campaignText).toContain("캠페인 작업");
+    await act(async () => hostRoot.unmount());
   });
 });

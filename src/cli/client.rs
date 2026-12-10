@@ -396,13 +396,6 @@ fn summarize_discord_health(health: &Value) -> String {
     }
 }
 
-fn queue_status_count(entries: &[Value], status: &str) -> usize {
-    entries
-        .iter()
-        .filter(|entry| entry.get("status").and_then(Value::as_str) == Some(status))
-        .count()
-}
-
 fn format_queue_entry_ref(entry: &Value) -> String {
     let entry_id = entry.get("id").and_then(Value::as_str).unwrap_or("-");
     let card_id = entry
@@ -433,11 +426,11 @@ fn format_queue_attention_entries(entries: &[Value], status: &str) -> Option<Str
 }
 
 fn render_auto_queue_status_lines(queue_summary: &str, entries: &[Value]) -> Vec<String> {
-    let pending = queue_status_count(entries, "pending");
-    let dispatched = queue_status_count(entries, "dispatched");
-    let done = queue_status_count(entries, "done");
-    let skipped = queue_status_count(entries, "skipped");
-    let failed = queue_status_count(entries, "failed");
+    let pending = super::json_output::count_status(entries, "pending");
+    let dispatched = super::json_output::count_status(entries, "dispatched");
+    let done = super::json_output::count_status(entries, "done");
+    let skipped = super::json_output::count_status(entries, "skipped");
+    let failed = super::json_output::count_status(entries, "failed");
     let mut lines = vec![format!(
         "  Auto-Queue: {queue_summary} | total={} pending={pending} dispatched={dispatched} done={done} failed={failed} skipped={skipped}",
         entries.len(),
@@ -1940,13 +1933,8 @@ pub fn cmd_config_audit(dry_run: bool) -> Result<(), String> {
     }
 
     let loaded = crate::services::discord_config_audit::load_runtime_config(&root)?;
-    let outcome = crate::services::discord_config_audit::audit_and_reconcile_config_only(
-        &root,
-        loaded.config,
-        loaded.path,
-        loaded.existed,
-        dry_run,
-    )?;
+    let outcome =
+        crate::services::discord_config_audit::audit_runtime_config(&root, loaded, dry_run)?;
     print_json(&serde_json::to_value(outcome.report).map_err(|err| err.to_string())?);
     Ok(())
 }
@@ -1967,20 +1955,8 @@ pub fn cmd_config_sync_mcp() -> Result<(), String> {
             crate::services::mcp_config::sync_codex_mcp_servers(&config),
         ),
         (
-            "opencode",
-            crate::services::mcp_config::sync_opencode_mcp_servers(&config),
-        ),
-        (
-            "qwen",
-            crate::services::mcp_config::sync_qwen_mcp_servers(&config),
-        ),
-        (
             "antigravity",
             crate::services::mcp_config::sync_antigravity_mcp_servers(&config),
-        ),
-        (
-            "retired-gemini",
-            crate::services::mcp_config::retired_gemini_sync(&config),
         ),
     ] {
         match result {

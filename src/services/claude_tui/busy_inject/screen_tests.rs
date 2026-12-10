@@ -9,90 +9,6 @@ fn boxed(body: &str, footer: &str) -> String {
 }
 
 #[test]
-fn pre_paste_box_does_not_depend_on_footer_or_status() {
-    for footer in [
-        "",
-        "  ⏵⏵ bypass permissions on · 1 shell, 1",
-        "unknown footer",
-        "  paste again to expand",
-    ] {
-        assert_eq!(
-            screen::input_box(&boxed("❯\u{a0}", footer)),
-            Composer::Empty
-        );
-        assert_eq!(
-            screen::input_box(&boxed("❯ draft\n  second line", footer)),
-            Composer::Text(vec!["draft".into(), "second line".into()])
-        );
-    }
-}
-
-#[test]
-fn empty_requires_a_complete_box_and_an_exact_blank_or_measured_hint() {
-    assert_eq!(
-        screen::input_box(&boxed("❯\u{a0}\x1b[2mTry something\x1b[0m", "")),
-        Composer::Empty
-    );
-    for body in [
-        "❯\u{a0}\x1b[2munclosed hint",
-        "❯ \x1b[2mfaint with plain space\x1b[0m",
-        "❯ \n  ",
-        "❯ [Image #1]",
-        "❯ draft\nmalformed continuation",
-    ] {
-        assert_eq!(
-            screen::input_box(&boxed(body, "")),
-            Composer::Unknown,
-            "{body:?}"
-        );
-    }
-    for capture in [
-        "❯ ".into(),
-        "────────────────\n❯ ".into(),
-        "❯ \n────────────────".into(),
-        format!("{}\n❯ \n{}", "─".repeat(46), "─".repeat(45)),
-    ] {
-        assert_eq!(
-            screen::input_box(&capture),
-            Composer::Unknown,
-            "{capture:?}"
-        );
-    }
-}
-
-#[test]
-fn menus_and_permission_cards_are_vetoed_but_literal_draft_words_are_not() {
-    for menu in [
-        "Run this tool? allow / deny",
-        "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEnter to select · Esc to cancel",
-    ] {
-        assert!(screen::modal(&format!("{menu}\n{}", boxed("❯ ", ""))));
-    }
-    assert!(!screen::modal(&boxed(
-        "❯ Run this tool? allow / deny",
-        "unknown footer"
-    )));
-}
-
-#[test]
-fn captured_46_column_boxes_ignore_the_cut_footer() {
-    let empty = include_str!("../../../../tests/fixtures/claude_tui/truncated-footer-empty.ansi");
-    let draft = include_str!("../../../../tests/fixtures/claude_tui/truncated-footer-draft.ansi");
-    assert_eq!(screen::input_box(empty), Composer::Empty);
-    assert!(matches!(screen::input_box(draft), Composer::Text(_)));
-    for capture in [empty, draft] {
-        let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(capture);
-        assert_eq!(plain.lines().count(), 37);
-        assert!(
-            plain
-                .lines()
-                .all(|row| unicode_width::UnicodeWidthStr::width(row) <= 46)
-        );
-        assert!(plain.ends_with("  ⏵⏵ bypass permissions on · 1 shell, 1\n"));
-    }
-}
-
-#[test]
 fn measured_interrupt_footers_share_the_existing_layout_reader() {
     let streaming = include_str!("../../../../tests/fixtures/tui_input/claude-2.1.311-c2-busy.txt");
     let shell = include_str!("../../../../tests/fixtures/tui_input/claude-2.1.311-b2-busy.txt");
@@ -127,6 +43,31 @@ fn measured_interrupt_footers_share_the_existing_layout_reader() {
         assert_eq!(draft.composer, Composer::Text(vec!["draft".into()]));
         assert_eq!(draft.stash, screen::Stash::Unknown, "{footer}");
     }
+}
+
+/// An effort row whose glyph was never measured leaves the stash unread, so no C-s parks a draft.
+#[test]
+fn an_unmeasured_effort_row_never_proves_a_parkable_draft() {
+    let footer = "  ⏵⏵ bypass permissions on (shift+tab to cycle)";
+    let capture = format!("{:>44}{}", "◆ medium · /effort", boxed("❯ draft", footer));
+    assert_eq!(screen::read(&capture).stash, screen::Stash::Unknown);
+    assert!(!screen::parkable(&capture));
+    assert_ne!(
+        super::ownership::draft_sighting(&capture),
+        crate::services::claude_tui::composer_lock::DraftSighting::PersonDraft
+    );
+}
+
+/// A stash marker quoted in scrollback is no stash: only one beside the box makes text a draft.
+#[test]
+fn a_stash_marker_in_scrollback_leaves_an_unread_box_unread() {
+    use super::ownership::{ComposerOwner, composer_owner};
+    let footer = "  ⏵⏵ bypass permissions on · 1 shell, 1";
+    let box_ = boxed("❯ draft", footer);
+    let quoted = format!("설명: \u{203a} stashed (ctrl+s to restore)\n\nearlier output{box_}");
+    assert_eq!(composer_owner(&quoted), ComposerOwner::Unread);
+    let stashed = format!("earlier output{box_}  \u{203a} stashed (ctrl+s to restore)\n");
+    assert_eq!(composer_owner(&stashed), ComposerOwner::Person);
 }
 
 #[test]

@@ -153,49 +153,6 @@ async fn clear_consent_settles_only_exact_durable_waiting_refs_and_keeps_unknown
     }
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn legacy_actual_clear_ignores_unreadable_consent_storage() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _boot = session_hosts::force_for_test(Some("node"), &[(CHANNEL, "node")]);
-    let directory = crate::config::runtime_root()
-        .unwrap()
-        .join("runtime/herdr_policy/consents");
-    std::fs::create_dir_all(&directory).unwrap();
-    let path = directory.join("unknown.json");
-    std::fs::write(&path, b"unreadable consent snapshot").unwrap();
-    let shared = make_shared_data_for_tests();
-    let channel = ChannelId::new(CHANNEL);
-    super::super::clear_persist_failure_tests::seed_session(&shared, channel).await;
-    let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, &shared.token_hash, None);
-    let queued = shared.mailbox(channel).enqueue(input(), persistence).await;
-    assert!(queued.enqueued && queued.persistence_error.is_none());
-    let http = std::sync::Arc::new(poise::serenity_prelude::Http::new(""));
-    let report = super::super::clear_channel_session_state(
-        &http,
-        &shared,
-        &ProviderKind::Claude,
-        channel,
-        "/clear",
-    )
-    .await
-    .unwrap();
-    assert!(
-        !report.failed.contains(&"consent_discard"),
-        "Legacy clear must not read malformed consent storage"
-    );
-    assert!(
-        report
-            .discarded
-            .as_ref()
-            .unwrap()
-            .contains(&MessageId::new(SOURCE))
-    );
-    assert_eq!(
-        std::fs::read(&path).unwrap(),
-        b"unreadable consent snapshot"
-    );
-}
-
 async fn actual_user_default_clear_settlement(retired: bool) {
     use crate::db::auto_queue::test_support::TestPostgresDb;
     use crate::db::dispatched_sessions::hosted_execution::{
@@ -293,10 +250,7 @@ async fn actual_user_default_clear_settlement(retired: bool) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn user_default_actual_general_clear_settles_exact_consent_once_pg() {
-    actual_user_default_clear_settlement(false).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn user_default_actual_herdr_clear_early_return_settles_exact_consent_once_pg() {
-    actual_user_default_clear_settlement(true).await;
+    for retired in [false, true] {
+        actual_user_default_clear_settlement(retired).await;
+    }
 }

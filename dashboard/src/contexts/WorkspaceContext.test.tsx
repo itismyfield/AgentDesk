@@ -16,7 +16,6 @@ const session = {
   id: "s1",
   session_key: "mac:session",
   name: "session",
-  department_id: null,
   linked_agent_id: null,
   provider: "codex",
   model: null,
@@ -50,13 +49,13 @@ describe("workspace session bootstrap", () => {
     root = createRoot(container);
     await act(async () => {
       root.render(
-        <WorkspaceProvider initialAgents={[]} initialDepartments={[]} initialSessions={null} pushNotification={() => {}}>
+        <WorkspaceProvider initialAgents={[]} initialSessions={null} pushNotification={() => {}}>
           <Probe />
         </WorkspaceProvider>,
       );
     });
     await act(async () => { await Promise.resolve(); });
-    expect(getDispatchedSessions).toHaveBeenCalledWith(true, { suppressErrorToast: true, maxRetries: 0 });
+    expect(getDispatchedSessions).toHaveBeenCalledWith("live", { suppressErrorToast: true, maxRetries: 0 });
     expect(failed).toBe(false);
     expect(count).toBe(1);
   });

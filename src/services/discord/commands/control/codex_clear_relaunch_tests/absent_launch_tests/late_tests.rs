@@ -8,34 +8,35 @@ use super::*;
 
 #[tokio::test(flavor = "current_thread")]
 async fn same_proof_discovery_after_capture_starts_fresh_once_pg() {
-    if isolated(concat!(
+    let test = concat!(
         module_path!(),
         "::same_proof_discovery_after_capture_starts_fresh_once_pg"
-    )) {
-        restored_head_reaches_provider_with_capture(
-            HistoricalMarker::OwnedMemory,
+    );
+    let cases = [
+        (
+            "same_proof_discovery_after_capture_starts_fresh_once_pg",
             false,
-            true,
-            Some(|fixture| republish_after_capture(fixture, false)),
-        )
-        .await;
+        ),
+        ("cursor_progress_after_capture_starts_fresh_once_pg", true),
+    ];
+    let Some(case) = isolated_case(test, &cases) else {
+        return;
+    };
+    if !isolated(test) {
+        return;
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn cursor_progress_after_capture_starts_fresh_once_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::cursor_progress_after_capture_starts_fresh_once_pg"
-    )) {
-        restored_head_reaches_provider_with_capture(
-            HistoricalMarker::OwnedMemory,
-            false,
-            true,
-            Some(|fixture| republish_after_capture(fixture, true)),
-        )
-        .await;
-    }
+    let capture: CaptureEffect = if case {
+        |fixture| republish_after_capture(fixture, true)
+    } else {
+        |fixture| republish_after_capture(fixture, false)
+    };
+    restored_head_reaches_provider_with_capture(
+        HistoricalMarker::OwnedMemory,
+        false,
+        true,
+        Some(capture),
+    )
+    .await;
 }
 
 fn republish_after_capture(
@@ -112,62 +113,44 @@ enum Boundary {
 
 #[tokio::test(flavor = "current_thread")]
 async fn late_row_nonce_change_holds_before_cleanup_pg() {
-    if isolated(concat!(
+    let test = concat!(
         module_path!(),
         "::late_row_nonce_change_holds_before_cleanup_pg"
-    )) {
-        late_change_holds(LateChange::TurnNonce, Boundary::BeforeCleanup).await;
+    );
+    let cases = [
+        (
+            "late_row_nonce_change_holds_before_cleanup_pg",
+            (LateChange::TurnNonce, Boundary::BeforeCleanup),
+        ),
+        (
+            "late_cancellation_holds_before_cleanup_pg",
+            (LateChange::Cancellation, Boundary::BeforeCleanup),
+        ),
+        (
+            "late_foreign_spawn_nonce_holds_before_cleanup_pg",
+            (LateChange::SpawnNonce, Boundary::BeforeCleanup),
+        ),
+        (
+            "late_pane_appearance_holds_before_cleanup_pg",
+            (LateChange::Pane, Boundary::BeforeCleanup),
+        ),
+        (
+            "late_row_nonce_change_holds_before_create_pg",
+            (LateChange::TurnNonce, Boundary::BeforeCreate),
+        ),
+        (
+            "late_foreign_spawn_nonce_holds_before_create_pg",
+            (LateChange::SpawnNonce, Boundary::BeforeCreate),
+        ),
+    ];
+    let Some(case) = isolated_case(test, &cases) else {
+        return;
+    };
+    if !isolated(test) {
+        return;
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn late_cancellation_holds_before_cleanup_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::late_cancellation_holds_before_cleanup_pg"
-    )) {
-        late_change_holds(LateChange::Cancellation, Boundary::BeforeCleanup).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn late_foreign_spawn_nonce_holds_before_cleanup_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::late_foreign_spawn_nonce_holds_before_cleanup_pg"
-    )) {
-        late_change_holds(LateChange::SpawnNonce, Boundary::BeforeCleanup).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn late_pane_appearance_holds_before_cleanup_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::late_pane_appearance_holds_before_cleanup_pg"
-    )) {
-        late_change_holds(LateChange::Pane, Boundary::BeforeCleanup).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn late_row_nonce_change_holds_before_create_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::late_row_nonce_change_holds_before_create_pg"
-    )) {
-        late_change_holds(LateChange::TurnNonce, Boundary::BeforeCreate).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn late_foreign_spawn_nonce_holds_before_create_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::late_foreign_spawn_nonce_holds_before_create_pg"
-    )) {
-        late_change_holds(LateChange::SpawnNonce, Boundary::BeforeCreate).await;
-    }
+    let (change, boundary) = case;
+    late_change_holds(change, boundary).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -531,21 +514,38 @@ pub(in crate::services::discord) async fn wait_context_after(
     fixture: &CanaryFixture,
     previous: &str,
 ) -> BindingContext {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if let Ok(path) = fs::read_to_string(fixture.root.path().join("fresh-context")) {
-                let context: BindingContext =
-                    serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-                if context.execution_nonce != previous
-                    && dedupe::binding_context::observe_spawn_nonce_marker(CANARY_TMUX)
-                        == SpawnNonceMarker::Known(context.execution_nonce.clone())
-                {
-                    return context;
-                }
+    use crate::test_support::wait::{WAIT_CAP, poll_within};
+
+    let receipt = fixture.root.path().join("fresh-context");
+    poll_within(
+        async || {
+            let marker = dedupe::binding_context::observe_spawn_nonce_marker(CANARY_TMUX);
+            let path = fs::read_to_string(&receipt)
+                .map_err(|error| format!("CLI receipt: {error}; spawn marker: {marker:?}"))?;
+            let bytes = fs::read(&path).map_err(|error| {
+                format!("CLI context {path}: {error}; spawn marker: {marker:?}")
+            })?;
+            let context: BindingContext = serde_json::from_slice(&bytes)
+                .map_err(|error| format!("invalid CLI context {path}: {error}"))?;
+            if context.execution_nonce == previous
+                || marker != SpawnNonceMarker::Known(context.execution_nonce.clone())
+            {
+                return Err(format!(
+                    "previous nonce: {previous}; CLI nonce: {}; spawn marker: {marker:?}",
+                    context.execution_nonce,
+                ));
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
+            Ok(context)
+        },
+        WAIT_CAP,
+        "fresh CLI and production spawn publication",
+    )
     .await
-    .expect("the actual CLI did not publish a different launch nonce")
+    .unwrap_or_else(|error| {
+        let stderr = fs::read_to_string(fixture.root.path().join("codex-fixture.stderr"));
+        panic!(
+            "{error}\nCLI stderr: {stderr:?}\ntmux: {:?}",
+            fixture.fake.take_calls()
+        );
+    })
 }

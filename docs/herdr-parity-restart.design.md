@@ -90,7 +90,7 @@ O-a는 child 활성화 전체가 아니고 S3는 command launch/취소 hook 자�
 | 부팅 큐/actor | `src/services/discord/runtime_bootstrap/queued_recovery.rs:48`, `:65`, `:129`, `:155`, `:189`, `:210` | 큐 먼저 복원, actor dedup·persist 실패는 원본 Held, 그 뒤 inflight |
 | 부팅 intake gate | `src/services/discord/runtime_bootstrap.rs:34`, `:41` | 복원이 끝난 뒤 intake 오픈, installed-owner wake |
 | inflight 재수화 | `src/services/discord/recovery_engine/restore_inflight.rs:136`, `:198`, `:219` | receipt/Herdr settlement, runtime_kind absent legacy 허용, unknown/newer는 추정 복원 금지 |
-| TUI pending 재수화 | `src/services/discord/tui_prompt_relay/synthetic_start.rs:2044`, `:2073` | pending index/worker 복원, prompt 자체 재전송 아님 |
+| TUI pending 재수화 | `src/services/discord/tui_prompt_relay/synthetic_start.rs`, `:2073` | pending index/worker 복원, prompt 자체 재전송 아님 |
 | auto-queue·진단 | `src/services/auto_queue/runtime.rs:485`, `src/services/discord/commands/diagnostics/reports.rs:46` | herdr reset 건너뜀/화면 unsupported. 후속 조각에서 처리 |
 | 루틴 reset·runtime clear | `src/services/routines/session_control.rs:105`, `src/services/discord/health/recovery.rs:267` | 같은 managed guard를 소비. 큐를 clear하는 후처리도 있으므로 restart에서 통째 호출하지 않음 |
 | 에이전트 상태·출력 API | `src/services/agents/turn.rs:321`, `src/server/routes/agents.rs:186`, `src/services/dispatched_sessions/output.rs:171` | row/session-key guard로 tmux capture/probe를 거절하거나 unsupported로 표시. 이후 진단 조각 |
@@ -98,7 +98,7 @@ O-a는 child 활성화 전체가 아니고 S3는 command launch/취소 hook 자�
 | 명시 resume rebind | `src/services/session_resume.rs:404` | herdr 설정이면 transcript 복사·binding·teardown 전에 HostUnsupported. restart 준비의 검증 포트와 구별 |
 | stale/relay 복구 | `src/services/discord/router/intake_gate/stale_turn.rs:191`, `src/services/discord/relay_recovery/apply.rs:100` | turn release 거절 시 token/state 보존. 새 incarnation 때문에 old token을 무조건 삭제하지 않음 |
 | watcher·idle·inflight 복구 | `src/services/discord/tmux_watcher/host_gate.rs:153`, `src/services/discord/session_idle_cleanup.rs:75`, `src/services/discord/inflight/host_recovery_guard.rs:103` | herdr 설정 채널의 이름 기반 teardown/clear 건너뜀. restart activation으로 이 보호를 약화하지 않음 |
-| CLI·provider cleanup·활성 판정 | `src/cli/utils.rs:176`, `src/services/provider_cli/session_guard.rs:199`, `src/services/provider/cancel_token_cleanup/executor.rs:162`, `src/services/session_activity.rs:49` | marker가 다른 host면 이름 기반 kill/probe를 거절/건너뜀. old nonce settlement와 별도 보호 |
+| CLI·provider cleanup·활성 판정 | `src/cli/utils.rs`의 `kill_agentdesk_tmux_sessions_local`(퇴역 전), `src/services/provider_cli/session_guard.rs:199`, `src/services/provider/cancel_token_cleanup/executor.rs:162`, `src/services/session_activity.rs:49` | marker가 다른 host면 이름 기반 kill/probe를 거절/건너뜀. old nonce settlement와 별도 보호 |
 | TUI passthrough | `src/services/discord/commands/tui_passthrough.rs:176` | channel guard로 tmux passthrough 거절. `/model`·`/compact` 후속과 guard를 공유하므로 전역 우회 금지 |
 | I/O 관측의 대기 한계 | `src/services/session_host/herdr/transport.rs:30`, `:84`, `:159`, `src/services/claude/herdr_turn.rs:63`, `src/services/codex/herdr_turn.rs:56` | 기존 socket read/write timeout·read deadline, Claude SessionStart/Codex composer/source wait를 재사용. DB·알림/작업 scheduler의 진행은 별도 liveness 전제 |
 

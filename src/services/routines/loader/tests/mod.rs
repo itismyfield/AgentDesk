@@ -991,6 +991,7 @@ fn executes_tick_and_validates_action() {
                     lease_expires_at: chrono::Utc::now(),
                 },
                 agent: None,
+                trigger: None,
                 checkpoint: None,
                 now: chrono::Utc::now(),
                 observations: None,
@@ -1045,6 +1046,7 @@ fn tick_error_includes_primitive_throw_value() {
                     lease_expires_at: chrono::Utc::now(),
                 },
                 agent: None,
+                trigger: None,
                 checkpoint: None,
                 now: chrono::Utc::now(),
                 observations: None,
@@ -1111,6 +1113,7 @@ fn legacy_automation_executor_v2_ref_resolves_to_canonical_script() {
                     lease_expires_at: chrono::Utc::now(),
                 },
                 agent: None,
+                trigger: None,
                 checkpoint: None,
                 now: chrono::Utc::now(),
                 observations: None,
@@ -1189,6 +1192,7 @@ fn exposes_tick_agent_idle_state_to_js() {
             current_task_id: None,
             current_thread_channel_id: None,
         }),
+        trigger: None,
         checkpoint: None,
         now: chrono::Utc::now(),
         observations: None,
@@ -1267,6 +1271,7 @@ fn rejects_cyclic_action_result_payloads() {
                     lease_expires_at: chrono::Utc::now(),
                 },
                 agent: None,
+                trigger: None,
                 checkpoint: None,
                 now: chrono::Utc::now(),
                 observations: None,
@@ -1318,6 +1323,7 @@ fn bundled_sample_routines_load_and_validate() {
             lease_expires_at: chrono::Utc::now(),
         },
         agent: None,
+        trigger: None,
         checkpoint: None,
         now: chrono::Utc::now(),
         observations: None,
@@ -1425,6 +1431,7 @@ fn family_profile_probe_agent_action_defers_daily_marker_until_delivery() {
                 checkpoint: Some(serde_json::json!({
                     "plan": {"date": "2026-05-30", "hour": 12, "minute": 0}
                 })),
+                trigger: None,
                 now,
                 observations: None,
                 automation_inventory: None,
@@ -1439,7 +1446,7 @@ fn family_profile_probe_agent_action_defers_daily_marker_until_delivery() {
             checkpoint,
             ..
         } => {
-            assert_eq!(dm_user_id.as_deref(), Some("343742347365974026"));
+            assert_eq!(dm_user_id.as_deref(), Some("000000000000847601"));
             let checkpoint = checkpoint.expect("agent checkpoint");
             assert!(
                 checkpoint.get("lastTriggeredDate").is_none(),
@@ -1483,6 +1490,7 @@ fn automation_recommender_context(
         },
         agent: None,
         checkpoint,
+        trigger: None,
         now,
         observations: Some(observations),
         automation_inventory: Some(automation_inventory),

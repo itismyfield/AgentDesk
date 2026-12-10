@@ -13,16 +13,19 @@ use super::o_piece_delivery::{
 /// Slots 0, 1 and 2: the original and at most two further sends.
 pub(crate) const SLOTS: u8 = 3;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AttemptResult {
-    Created,
-    Rejected,
-    Uncertain,
-    /// Refused after the slot was consumed and before any request; the slot stays spent.
-    NotSent,
-    /// Its holder is gone past the deadline; whether it posted is unknown.
-    Abandoned,
-}
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum AttemptResult {
+        Created => "created",
+        Rejected => "rejected",
+        Uncertain => "uncertain",
+        /// Refused after the slot was consumed and before any request; the slot stays spent.
+        NotSent => "not_sent",
+        /// Its holder is gone past the deadline; whether it posted is unknown.
+        Abandoned => "abandoned",
+    }
+    fn as_str(self) -> &'static str
+);
 
 impl AttemptResult {
     const ALL: [Self; 5] = [
@@ -32,16 +35,6 @@ impl AttemptResult {
         Self::NotSent,
         Self::Abandoned,
     ];
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Created => "created",
-            Self::Rejected => "rejected",
-            Self::Uncertain => "uncertain",
-            Self::NotSent => "not_sent",
-            Self::Abandoned => "abandoned",
-        }
-    }
 }
 
 /// Why a further send is asked for.
@@ -51,14 +44,17 @@ pub enum Intent {
     OperatorResume { approval_id: String },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AttemptKind {
-    Original,
-    /// A counted send made before the piece was admitted.
-    PriorRetry,
-    AutoReconfirm,
-    OperatorResume,
-}
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum AttemptKind {
+        Original => "original",
+        /// A counted send made before the piece was admitted.
+        PriorRetry => "prior_retry",
+        AutoReconfirm => "auto_reconfirm",
+        OperatorResume => "operator_resume",
+    }
+    fn as_str(self) -> &'static str
+);
 
 impl AttemptKind {
     const ALL: [Self; 4] = [
@@ -67,15 +63,6 @@ impl AttemptKind {
         Self::AutoReconfirm,
         Self::OperatorResume,
     ];
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Original => "original",
-            Self::PriorRetry => "prior_retry",
-            Self::AutoReconfirm => "auto_reconfirm",
-            Self::OperatorResume => "operator_resume",
-        }
-    }
 }
 
 fn parse<T: Copy>(all: &[T], name: fn(T) -> &'static str, raw: &str) -> Result<T, LedgerError> {

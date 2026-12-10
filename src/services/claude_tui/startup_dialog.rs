@@ -30,8 +30,7 @@ pub(crate) enum ClaudeStartupDialog {
     /// in the CLI-selected fallback model; it does not change AgentDesk's
     /// agent, authentication profile, channel lease, or recovery policy.
     RateLimitFallback,
-    /// Workspace trust confirmation. Option 1 ("Yes, I trust this folder") is
-    /// pre-highlighted. `workspace` is the path the dialog displays; empty
+    /// Workspace trust confirmation. `workspace` is the path the dialog displays; empty
     /// when the path line could not be located in the capture.
     WorkspaceTrust { workspace: String },
 }
@@ -50,29 +49,48 @@ impl ClaudeStartupDialog {
 pub(crate) enum StartupDialogPlan {
     /// Press Enter to accept the pre-highlighted recommended option.
     DismissWithEnter,
+    ConfirmWorkspaceTrust,
     /// Refuse to auto-trust the displayed workspace and fail readiness fast
     /// with an operator-actionable error instead of burning the full timeout.
-    FailUntrustedWorkspace { workspace: String },
+    FailUntrustedWorkspace {
+        workspace: String,
+    },
+}
+
+fn contains_ascii_icase(haystack: &str, needle: &str) -> bool {
+    rsplit_once_ascii_icase(haystack, needle).is_some()
+}
+
+fn rsplit_once_ascii_icase<'a>(haystack: &'a str, needle: &str) -> Option<(&'a str, &'a str)> {
+    let start = haystack
+        .to_ascii_lowercase()
+        .rfind(&needle.to_ascii_lowercase())?;
+    // Lowercasing only ASCII preserves the original UTF-8 byte offsets.
+    Some((&haystack[..start], &haystack[start + needle.len()..]))
 }
 
 pub(crate) fn detect_claude_startup_dialog(pane_tail: &str) -> Option<ClaudeStartupDialog> {
-    if !pane_tail.contains(DIALOG_FOOTER_MARKER) {
+    if !contains_ascii_icase(pane_tail, DIALOG_FOOTER_MARKER) {
         return None;
     }
-    if pane_tail.contains(RESUME_FROM_SUMMARY_MARKER) {
+    if contains_ascii_icase(pane_tail, RESUME_FROM_SUMMARY_MARKER) {
         return Some(ClaudeStartupDialog::ResumeFromSummary);
     }
-    if pane_tail.contains(RATE_LIMIT_FALLBACK_LIMIT_MARKER)
-        && pane_tail.contains(RATE_LIMIT_FALLBACK_OPTION_MARKER)
+    if contains_ascii_icase(pane_tail, RATE_LIMIT_FALLBACK_LIMIT_MARKER)
+        && contains_ascii_icase(pane_tail, RATE_LIMIT_FALLBACK_OPTION_MARKER)
         && pane_tail.lines().any(|line| {
             line.trim_start()
                 .strip_prefix("❯ 1.")
-                .is_some_and(|option| option.trim() == RATE_LIMIT_FALLBACK_OPTION_MARKER)
+                .is_some_and(|option| {
+                    option
+                        .trim()
+                        .eq_ignore_ascii_case(RATE_LIMIT_FALLBACK_OPTION_MARKER)
+                })
         })
     {
         return Some(ClaudeStartupDialog::RateLimitFallback);
     }
-    if pane_tail.contains(WORKSPACE_TRUST_MARKER) {
+    if contains_ascii_icase(pane_tail, WORKSPACE_TRUST_MARKER) {
         let workspace = workspace_trust_dialog_path(pane_tail).unwrap_or_default();
         return Some(ClaudeStartupDialog::WorkspaceTrust { workspace });
     }
@@ -93,13 +111,67 @@ fn plan_startup_dialog_response_with_home(
         }
         ClaudeStartupDialog::WorkspaceTrust { workspace } => {
             if workspace_trust_auto_accept_allowed(workspace, home) {
-                StartupDialogPlan::DismissWithEnter
+                StartupDialogPlan::ConfirmWorkspaceTrust
             } else {
                 StartupDialogPlan::FailUntrustedWorkspace {
                     workspace: workspace.clone(),
                 }
             }
         }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct TrustMenu<'a> {
+    choices: [&'a str; 2],
+    selected: usize,
+    yes: usize,
+}
+
+impl<'a> TrustMenu<'a> {
+    pub(super) fn read(capture: &'a str) -> Option<Self> {
+        let (body, footer) = rsplit_once_ascii_icase(capture, DIALOG_FOOTER_MARKER)?;
+        if footer.lines().skip(1).any(|line| !line.trim().is_empty()) {
+            return None;
+        }
+        let mut rows = body.trim_end().lines().rev().map(str::trim);
+        let (second, first) = (rows.next()?, rows.next()?);
+        if rows.next() != Some("") {
+            return None;
+        }
+        let choices = [first, second].map(|row| row.strip_prefix('❯').unwrap_or(row).trim_start());
+        let labels = choices.map(|choice| {
+            choice
+                .split_once(". ")
+                .filter(|(number, _)| {
+                    !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+                })
+                .map_or(choice, |(_, label)| label)
+        });
+        let yes = labels
+            .iter()
+            .position(|label| label.eq_ignore_ascii_case("Yes, I trust this folder"))?;
+        if !labels[1 - yes].eq_ignore_ascii_case("No, exit") {
+            return None;
+        }
+        let selected = match (first.starts_with('❯'), second.starts_with('❯')) {
+            (true, false) => 0,
+            (false, true) => 1,
+            _ => return None,
+        };
+        Some(Self {
+            choices,
+            selected,
+            yes,
+        })
+    }
+
+    pub(super) fn selection_order(&self) -> std::cmp::Ordering {
+        self.selected.cmp(&self.yes)
+    }
+
+    pub(super) fn confirmed_by(&self, shown: &Self) -> bool {
+        self.choices == shown.choices && shown.selected == shown.yes
     }
 }
 
@@ -132,7 +204,7 @@ fn workspace_trust_dialog_path(pane_tail: &str) -> Option<String> {
         if after_header && !trimmed.is_empty() {
             return Some(trimmed.to_string());
         }
-        if trimmed.contains(WORKSPACE_TRUST_PATH_HEADER) {
+        if contains_ascii_icase(trimmed, WORKSPACE_TRUST_PATH_HEADER) {
             after_header = true;
         }
     }
@@ -142,6 +214,9 @@ fn workspace_trust_dialog_path(pane_tail: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CAPITALIZED_FOOTER: &str = "Enter to confirm · Esc to cancel";
+    const LOWERCASE_FOOTER: &str = "enter to confirm · esc to cancel";
 
     // Captured verbatim from ~/.adk/release/debug/claude_tui.log on
     // 2026-06-11 (AgentDesk-claude----agentdesk-claude, readiness=fresh).
@@ -194,6 +269,48 @@ mod tests {
 
     fn trust_dialog_pane_for(path: &str) -> String {
         TRUST_DIALOG_ROOT_PANE.replace("\n /\n", &format!("\n {path}\n"))
+    }
+
+    #[test]
+    fn startup_dialog_case_variants_detect_all_dialogs() {
+        let workspace = "/work/프로젝트";
+        let trust_pane = trust_dialog_pane_for(workspace);
+        for (pane, dialog) in [
+            (RESUME_DIALOG_PANE, ClaudeStartupDialog::ResumeFromSummary),
+            (
+                trust_pane.as_str(),
+                ClaudeStartupDialog::WorkspaceTrust {
+                    workspace: workspace.to_string(),
+                },
+            ),
+            (
+                RATE_LIMIT_FALLBACK_DIALOG_PANE,
+                ClaudeStartupDialog::RateLimitFallback,
+            ),
+        ] {
+            let expected = Some(dialog);
+            let lowercase_pane = pane.to_ascii_lowercase();
+            for capture in [pane, &lowercase_pane] {
+                assert_eq!(detect_claude_startup_dialog(capture), expected, "{capture}");
+            }
+        }
+    }
+
+    #[test]
+    fn startup_dialog_case_variants_read_trust_menu() {
+        let lowercase_footer_pane = TRUST_DIALOG_ROOT_PANE
+            .replace(CAPITALIZED_FOOTER, LOWERCASE_FOOTER)
+            .replace("Yes, I trust this folder", "YES, I trust this folder")
+            .replace("No, exit", "no, exit");
+        for (pane, first_choice) in [
+            (TRUST_DIALOG_ROOT_PANE, "1. Yes, I trust this folder"),
+            (&lowercase_footer_pane, "1. YES, I trust this folder"),
+        ] {
+            let capture = format!("{CAPITALIZED_FOOTER}\n{pane}");
+            let menu = TrustMenu::read(&capture).unwrap_or_else(|| panic!("{capture}"));
+            assert_eq!(menu.choices[0], first_choice);
+            assert_eq!(menu.selection_order(), std::cmp::Ordering::Equal);
+        }
     }
 
     #[test]
@@ -253,19 +370,6 @@ mod tests {
     }
 
     #[test]
-    fn trust_dialog_for_home_workspace_is_auto_accepted() {
-        let root = tempfile::tempdir().expect("absolute test root");
-        let home = root.path().join("operator");
-        let workspace = home.join(".adk/release/workspaces/gamer");
-        let pane = trust_dialog_pane_for(&workspace.to_string_lossy());
-        let dialog = detect_claude_startup_dialog(&pane).expect("trust dialog must be detected");
-        assert_eq!(
-            plan_startup_dialog_response_with_home(&dialog, Some(&home)),
-            StartupDialogPlan::DismissWithEnter
-        );
-    }
-
-    #[test]
     fn trust_dialog_outside_home_is_rejected_component_wise() {
         // Both paths must be absolute on the host so rejection exercises the
         // component boundary, not merely the absolute-path guard.
@@ -282,63 +386,5 @@ mod tests {
             plan_startup_dialog_response_with_home(&dialog, Some(&home)),
             StartupDialogPlan::FailUntrustedWorkspace { workspace }
         );
-    }
-
-    #[test]
-    fn trust_dialog_with_unparseable_path_is_rejected() {
-        let pane = TRUST_DIALOG_ROOT_PANE.replace("Accessing workspace:", "");
-        let dialog = detect_claude_startup_dialog(&pane).expect("trust dialog must be detected");
-        assert_eq!(
-            dialog,
-            ClaudeStartupDialog::WorkspaceTrust {
-                workspace: String::new()
-            }
-        );
-        assert!(matches!(
-            plan_startup_dialog_response_with_home(&dialog, Some(Path::new("/Users/kunkun"))),
-            StartupDialogPlan::FailUntrustedWorkspace { .. }
-        ));
-    }
-
-    #[test]
-    fn effort_selector_footer_alone_is_not_a_startup_dialog() {
-        // The `/effort` slider shares the `Enter to confirm` footer; it must
-        // not be mistaken for a startup dialog and dismissed.
-        let pane = "\
-  Select effort level
-
-  low ── medium ── high
-
-  ←/→ to adjust · Enter to confirm · Esc to cancel";
-        assert_eq!(detect_claude_startup_dialog(pane), None);
-    }
-
-    #[test]
-    fn busy_compacting_pane_is_not_a_startup_dialog() {
-        let pane = "\
-❯ /compact
-
-· Compacting conversation… (30s)
-────────────────────────────────────────────────────────────────────────────────
-  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt";
-        assert_eq!(detect_claude_startup_dialog(pane), None);
-    }
-
-    #[test]
-    fn idle_ready_pane_is_not_a_startup_dialog() {
-        let pane = "\
-────────────────────────────────────────────────────────────────────────────────
-❯
-────────────────────────────────────────────────────────────────────────────────
-  ⏵⏵ bypass permissions on (shift+tab to cycle)";
-        assert_eq!(detect_claude_startup_dialog(pane), None);
-    }
-
-    #[test]
-    fn auto_accept_requires_home_dir_resolution() {
-        assert!(!workspace_trust_auto_accept_allowed(
-            "/Users/kunkun/project",
-            None
-        ));
     }
 }

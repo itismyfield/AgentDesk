@@ -1,0 +1,33 @@
+stateDiagram-v2
+    state "같은 경로의 record 잠금" as RecordLock {
+        state "잠금 요청" as Opening
+        state "Sidecar를 연 상태" as Opened
+        state "열린 파일에 배타 잠금 보유" as Locked
+        state "오래된 파일을 닫음" as Rejected
+        state "Guard 반환" as Held
+        state "잠금 해제" as Closed
+        state "I/O 오류 반환" as IoError
+        state "상한 오류 반환" as Exhausted
+
+        [*] --> Opening
+        Opening --> Opened: 기존 파일을 열거나 새 파일 생성
+        Opened --> Locked: 같은 inode에 다른 배타 잠금이 없으면 획득
+        Locked --> Held: 경로에서 다시 연 파일의 장치 번호와 inode 일치
+        Locked --> Rejected: 파일이 교체됐거나 경로가 소실됨
+        Rejected --> Opening: 남은 시도가 있음
+        Rejected --> Exhausted: 8회째 확인에서 불일치
+        Opening --> IoError: 부모 경로 준비 또는 파일 열기 실패
+        Opened --> IoError: flock 실패
+        Locked --> IoError: 동일성 확인 중 다른 I/O 오류
+        Held --> Closed: guard를 닫음
+        Closed --> [*]
+        IoError --> [*]
+        Exhausted --> [*]
+        --
+        state "Sidecar 경로 존재" as Present
+        state "Sidecar 경로 소실" as Absent
+
+        [*] --> Present
+        Present --> Absent: 외부에서 경로를 지움
+        Absent --> Present: 호출자나 외부 작업이 새 inode를 경로에 연결
+    }

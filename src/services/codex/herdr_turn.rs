@@ -145,6 +145,11 @@ pub fn execute(
 ) -> Result<(), String> {
     let runtime = Handle::try_current().map_err(|error| format!("herdr turn: {error}"))?;
     let _launching = clear_epoch::Launching::enter(&turn.owner)?;
+    #[cfg(unix)]
+    let attempt = crate::services::codex_tui::execution_end::attempt::begin(
+        Some(turn.channel_id),
+        Some(&turn.owner.logical_key),
+    );
     // The turn takes its stop state before launch, so a stop is recorded whatever the switch says;
     // a stop that cancelled it first, or another turn's state, leaves it to write nothing.
     if (herdr_stop_settlement_available()
@@ -169,6 +174,8 @@ pub fn execute(
         let (nonce, lineage) = match turn.row {
             Some(HostedRecord::Known(record)) if record.state == HostedState::Bound => {
                 not_held(&record.execution_nonce)?;
+                #[cfg(unix)]
+                attempt.finish_spawn();
                 return followup(&turn, ports, record, sender);
             }
             Some(HostedRecord::Known(record)) if record.state == HostedState::Pending => {
@@ -182,6 +189,8 @@ pub fn execute(
             }
             _ => (fresh_launch(&turn, &runtime, ports)?, Lineage::Created),
         };
+        #[cfg(unix)]
+        attempt.finish_spawn();
         first_prompt(&turn, &runtime, ports, &nonce, lineage, sender)
     })();
     let failed = result.is_err();
@@ -254,6 +263,10 @@ fn fresh_launch(
             crate::services::tui_prompt_dedupe::clear_relaunch::herdr_bootstrap::vacant_recheck(
                 logical,
             )?;
+            let channel = crate::services::codex_tui::canary::CANARY_CHANNEL;
+            if let Some(refusal) = super::fresh_start::writer_refusal(channel) {
+                return Err(format!("herdr bootstrap: {refusal}"));
+            }
         }
         pane_command(turn, prepared, (&launchable, &overlay, &home))
     };
@@ -438,12 +451,6 @@ pub fn kept_options(nonce: &str, options: &CodexLaunchOptions) -> String {
     format!("{nonce} {}", codex_tui_launch_options_fingerprint(options))
 }
 
-/// The launch options of `turn`, for tests outside this module.
-#[cfg(any(test, feature = "test-support"))]
-pub fn launch_options_for_test(turn: &CodexHerdrTurn<'_>) -> CodexLaunchOptions {
-    launch_options(turn)
-}
-
 /// The launch of `turn`, for tests outside this module.
 #[cfg(any(test, feature = "test-support"))]
 pub fn launch_of_for_test(
@@ -467,12 +474,6 @@ pub fn pane_command_for_test(
     ),
 ) -> Result<HerdrLaunchCommand, String> {
     pane_command(turn, prepared, launch)
-}
-
-/// What execution `nonce` keeps of `options`, for tests outside this module.
-#[cfg(any(test, feature = "test-support"))]
-pub fn kept_options_for_test(nonce: &str, options: &CodexLaunchOptions) -> String {
-    kept_options(nonce, options)
 }
 
 /// The Source execution `nonce`'s own hook recorded, for tests outside this module.
@@ -555,6 +556,10 @@ fn first_prompt(
     lineage: crate::services::claude_tui::owner_input::Lineage,
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
+    let created = matches!(
+        lineage,
+        crate::services::claude_tui::owner_input::Lineage::Created
+    );
     let submitted = match crate::services::claude_tui::owner_input::launch_hook() {
         // The owner waiting on this thread writes the first prompt as its own effect.
         Some(hook) => {
@@ -566,7 +571,7 @@ fn first_prompt(
     let Some(submitted) = submitted else {
         return Ok(());
     };
-    first_input::observe(turn, runtime, ports, nonce, sender, submitted)
+    first_input::observe(turn, runtime, ports, nonce, created, sender, submitted)
 }
 
 /// One gated write under the token's submission observation, as a stop delivery reads it; a
@@ -624,6 +629,15 @@ fn record_turn_start(cancel: Option<&CancelToken>, start: HerdrTurnStart) -> Res
     }
 }
 
+#[cfg(unix)]
+fn clear_end_effect() -> Option<clear_epoch::EffectPermit> {
+    clear_epoch::current()?
+        .check_epoch()
+        .ok()?
+        .begin_effect()
+        .ok()
+}
+
 /// A later prompt to a Bound execution: its match, source, launch options and an empty ready
 /// composer are confirmed before one gated write. Only a submitted write ends its hold at once.
 fn followup(
@@ -637,6 +651,14 @@ fn followup(
     let plan = plan_prompt_submit(turn.prompt)?;
     let target = gate(record)?;
     ports.confirm_bound(&turn.owner, record, &target)?;
+    #[cfg(unix)]
+    if let Some(_permit) = clear_end_effect() {
+        crate::services::codex_tui::execution_end::herdr::retry_successor(
+            turn.channel_id,
+            &turn.owner,
+            nonce,
+        );
+    }
     let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(logical)
         .filter(|binding| binding.runtime_kind == RuntimeHandoffKind::CodexTui)
         .filter(|binding| !binding.output_path.is_empty());
@@ -898,54 +920,7 @@ mod observed_input_tests {
 #[cfg(unix)]
 mod coldstop_input_tests {
     use super::*;
-    use crate::services::provider::herdr_before_start::{InputPhase, InputRun as HerdrInputRun};
-
-    #[test]
-    fn coldstop_input_boundary_never_calls_write_or_start() {
-        let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let owner = HostedOwner {
-            provider: "codex".into(),
-            discord_token_hash: "hash".into(),
-            channel_id: "908".into(),
-            logical_key: "AgentDesk-codex-coldinput".into(),
-            owner_node: "node".into(),
-            runtime_root: "root".into(),
-        };
-        for row_kind in ["fresh", "pending", "bound"] {
-            let token = CancelToken::new();
-            let state = token.prepare_herdr_interrupt(ProviderKind::Codex, &owner);
-            state
-                .user_stop
-                .store(true, std::sync::atomic::Ordering::Release);
-            let nonce = format!("cold-{row_kind}");
-            hold(&nonce).unwrap();
-            let calls = std::cell::Cell::new(0);
-            let run = observed_input(
-                Some(&token),
-                &nonce,
-                || {
-                    calls.set(calls.get() + 1);
-                    None
-                },
-                || {
-                    calls.set(calls.get() + 1);
-                    PlanRun {
-                        run: InputRun::Applied,
-                        enter_attempted: true,
-                        composer_mutated: true,
-                    }
-                },
-            )
-            .unwrap();
-            assert!(matches!(run, HerdrInputRun::Closed));
-            assert_eq!(calls.get(), 0);
-            assert_eq!(state.submission.lock().unwrap().phase, InputPhase::Closed);
-            assert!(not_held(&nonce).is_err());
-            release_closed_hold(&owner.logical_key, &nonce);
-            assert!(not_held(&nonce).is_ok());
-        }
-    }
+    use crate::services::provider::herdr_before_start::InputPhase;
 
     #[test]
     fn coldstop_actual_typed_outcomes_keep_indeterminate_unsubmitted_held() {

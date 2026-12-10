@@ -31,14 +31,13 @@ fn spawn_agy() -> Result<(), String> {
         system_prompt: None,
         tool_policy: crate::services::stream_json_cli::policy::ConfiguredToolPolicy::for_new_stream_json_provider(),
         model: None,
-        reasoning_effort: None,
         working_directory: current()?.unwrap().root.join("tmp"),
         session: None,
         timeout: std::time::Duration::from_secs(10),
         cancel: None,
         auth_overlay: overlay,
     };
-    let prepared = crate::services::stream_json_cli::dialects::agy::prepare(&request)?;
+    let prepared = crate::services::stream_json_cli::dialects::agy::tests::prepare(&request)?;
     let (sender, _receiver) = std::sync::mpsc::channel();
     crate::services::stream_json_cli::runner::run_prepared(prepared, sender, request.timeout, None)
 }
@@ -133,7 +132,13 @@ fn agy_login_declaration_refuses_foreign_homes_and_profile_mismatch() {
     };
     let (_temp, root, _) = agy_fixture();
     load(&root).unwrap();
-    for case in ["real_home", "symlink_home", "no_login", "tui_live_name"] {
+    for (case, profile) in [
+        ("dedicated_home", "agy-acp"),
+        ("real_home", "agy-acp"),
+        ("symlink_home", "agy-headless"),
+        ("no_login", "agy-acp"),
+        ("dedicated_home", "tui-live"),
+    ] {
         let (_temp, root, home) = agy_fixture();
         if case == "symlink_home" {
             let login = home.join(".adk/dev/agy-login");
@@ -143,16 +148,64 @@ fn agy_login_declaration_refuses_foreign_homes_and_profile_mismatch() {
         for name in ["manifest.json", "receipt.json"] {
             let path = root.join(name);
             let mut value = read_json(&path).unwrap();
+            if name == "manifest.json" {
+                value["profile"]["name"] = json!(profile);
+            }
             match case {
                 "real_home" => value["agy_login"]["login_home"] = json!(home),
                 "no_login" => drop(value.as_object_mut().unwrap().remove("agy_login")),
-                "tui_live_name" if name == "manifest.json" => {
-                    value["profile"]["name"] = json!("tui-live")
-                }
                 _ => {}
             }
             std::fs::write(path, value.to_string()).unwrap();
         }
-        assert!(load(&root).is_err(), "accepted {case}");
+        assert_eq!(
+            load(&root).is_ok(),
+            (case, profile) == ("dedicated_home", "agy-acp"),
+            "{case}/{profile}"
+        );
     }
+}
+
+#[test]
+fn test_slot_binds_only_its_dedicated_directory_and_admits_by_metadata() {
+    let (_temp, root, home) = super::super::login_test_support::claude_login_fixture(false);
+    let slot = super::super::claude_slot::directory(&home, 2);
+    let login = |mode: &str, dir: &std::path::Path| {
+        json!({"mode": mode, "account_slot": 2, "login_home": home, "config_dir": dir,
+               "cli": home.join(".local/bin/claude")})
+    };
+    let loads = |value: serde_json::Value| {
+        let mut manifest = super::super::read_json(&root.join("manifest.json")).unwrap();
+        manifest["claude_login"] = value.clone();
+        let path = root.join("config/org.yaml");
+        let mut org = super::super::read_json(&path).unwrap();
+        org["provider_auth_profiles"]["test-claude"]["home"] = value["config_dir"].clone();
+        std::fs::write(&path, org.to_string()).unwrap();
+        let config = super::super::read_json(&root.join("config/agentdesk.yaml")).unwrap();
+        super::super::environment::load_for_test(&root, &manifest, &config).is_ok()
+    };
+    assert!(loads(login(super::super::claude_slot::MODE, &slot)));
+    for operating in [
+        home.join(".claude"),
+        home.join(".claude-swap-backup"),
+        root.join("home/.adk/profiles/claude/test-claude"),
+        super::super::claude_slot::directory(&home, 3),
+    ] {
+        assert!(
+            !loads(login(super::super::claude_slot::MODE, &operating)),
+            "{operating:?}"
+        );
+    }
+    assert!(!loads(login("default_active", &slot)));
+
+    std::fs::create_dir_all(&slot).unwrap();
+    std::fs::set_permissions(&slot, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!super::super::claude_slot::logged_in(&slot));
+    let credentials = slot.join(".credentials.json");
+    std::fs::write(&credentials, "SYNTHETIC_SLOT_LOGIN").unwrap();
+    // Write-only bytes: admission succeeds without any read of the login material.
+    std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o200)).unwrap();
+    assert!(super::super::claude_slot::logged_in(&slot));
+    std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!super::super::claude_slot::logged_in(&slot));
 }

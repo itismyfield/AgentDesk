@@ -50,39 +50,39 @@ fn startup_update_modal_blocks_readiness_steering_and_submit_without_keys() {
     assert!(snapshot_allows_warm_followup_submit(&stale_composer));
 }
 
-#[test]
-fn startup_update_unknown_screen_without_composer_gets_no_keys() {
-    let guard = SpyGuard::install(SpyState {
-        captures: vec![
-            Some("Unknown startup screen\n› 1. Continue\nenter continue".to_string());
-            3
-        ]
-        .into(),
-        ..SpyState::default()
-    });
-    assert!(matches!(
-        submit_codex_followup_prompt("startup-unknown", "follow-up", None),
-        CodexFollowupPromptSubmitOutcome::NotSubmitted { .. }
-    ));
-    assert_eq!(guard.0.borrow().sends, 0, "{:?}", guard.calls());
-}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn readiness_wait_preserves_visible_user_draft() {
+    use crate::config::{TestEnvVarGuard, test_env_lock::acquire_shared_test_env_lock};
 
-#[test]
-fn final_submit_gate_requires_a_live_empty_canonical_snapshot() {
-    let ready = submit_snapshot(true, true, true, false);
-    assert!(snapshot_allows_warm_followup_submit(&ready));
-
-    for mutate in [
-        |snapshot: &mut PromptReadinessSnapshot| snapshot.tmux_pane_alive = false,
-        |snapshot: &mut PromptReadinessSnapshot| snapshot.capture_available = false,
-        |snapshot: &mut PromptReadinessSnapshot| snapshot.composer_marker_detected = false,
-        |snapshot: &mut PromptReadinessSnapshot| snapshot.prompt_draft_detected = true,
-    ] {
-        let mut rejected = ready.clone();
-        mutate(&mut rejected);
-        assert!(
-            !snapshot_allows_warm_followup_submit(&rejected),
-            "final submit must reject every mutated readiness guard"
+    let _shared = acquire_shared_test_env_lock();
+    let draft = CODEX_TUI_READY_PANE.replace("▌            ", "human draft ▌");
+    for warm_followup in ["0", "1"] {
+        let _mode = TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "AGENTDESK_CODEX_TUI_WARM_FOLLOWUP",
+            warm_followup.as_ref(),
         );
+        for (pane, has_draft) in [(draft.as_str(), true), (CODEX_TUI_READY_PANE, false)] {
+            let session = format!("codex-readiness-draft-{}", uuid::Uuid::new_v4());
+            let spy = SpyGuard::install(SpyState {
+                captures: vec![Some(pane.to_string()); 8].into(),
+                ..SpyState::default()
+            });
+            let snapshot = prompt_readiness_snapshot(&session);
+            assert!(snapshot.capture_available && snapshot.composer_marker_detected);
+            assert_eq!(snapshot.prompt_draft_detected, has_draft);
+            record_rollout_composer_ready(&session);
+            let result = wait_until_codex_tui_input_ready(
+                &session,
+                PromptReadinessKind::PostTurnHandoff,
+                None,
+            );
+            if has_draft {
+                let error = result.expect_err("a visible user draft must block readiness");
+                assert!(is_prompt_ready_timeout_error(&error), "{error}");
+            } else {
+                result.expect("an empty composer must be ready");
+            }
+            assert_eq!(spy.0.borrow().sends, 0, "{:?}", spy.calls());
+        }
     }
 }

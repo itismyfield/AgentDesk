@@ -1,3 +1,4 @@
+use super::retry_state::{merge_catch_up_retry_state, rebase_retry_to_scan_progress};
 use super::*;
 
 // Run unanswered-message recovery after phase one has retained its barriers.
@@ -17,6 +18,7 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
     let current_bot_user_id = context.current_bot_user_id;
     let SweepState {
         consumed_retry_states_this_cycle,
+        unowned_channels,
         incomplete_recent_channels,
         ttl_retired_channels,
         open_barriers,
@@ -40,7 +42,8 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
     for candidate in candidates.values() {
         let channel_id = candidate.channel_id;
 
-        if incomplete_recent_channels.contains(&channel_id)
+        if unowned_channels.contains(&channel_id)
+            || incomplete_recent_channels.contains(&channel_id)
             || ttl_retired_channels.contains(&channel_id)
         {
             continue;
@@ -48,7 +51,12 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
 
         {
             let settings = shared.settings.read().await;
-            if !catch_up_candidate_allowed_for_bot(&settings, provider, candidate) {
+            if !o_threads::candidate_allowed(
+                &settings,
+                provider,
+                candidate,
+                &context.foreign_channels,
+            ) {
                 continue;
             }
         }
@@ -58,14 +66,23 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
         }
         paced_scan_phase2 = true;
 
-        match api.resolve_runtime_channel_binding_status(channel_id).await {
-            RuntimeChannelBindingStatus::Owned => {}
-            RuntimeChannelBindingStatus::Unowned | RuntimeChannelBindingStatus::Unknown => continue,
-        }
-
         let Some(mut channel_scan) = try_channel_scan(shared, channel_id, None) else {
             continue;
         };
+        match api
+            .resolve_runtime_channel_binding_status(provider, channel_id)
+            .await
+        {
+            RuntimeChannelBindingStatus::Owned => {}
+            RuntimeChannelBindingStatus::Unowned => {
+                retire_unowned_candidate(shared, provider, candidate, channel_scan);
+                consumed_retry_states_this_cycle.remove(&channel_id);
+                open_barriers.remove(&channel_id);
+                continue;
+            }
+            RuntimeChannelBindingStatus::Unknown => continue,
+        }
+
         // Fetch last 20 messages (newest first — default Discord order)
         let recent = match api
             .fetch_messages(channel_id, CatchUpFetchRequest::new(20))
@@ -120,6 +137,41 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
         }
         let last_bot_response_id = recent[last_bot_idx].id.get();
         let unanswered_slice = &recent[..slice_end];
+        let scan_after = scan_progress::read(provider, channel_id);
+        let receipt_end = unanswered_slice
+            .partition_point(|msg| scan_after.is_none_or(|after| msg.id.get() > after));
+        let Some(shared_delivered_ids) = settled_ledger_consult::shared_delivered_ids(
+            shared.pg_pool.as_ref(),
+            channel_id,
+            &unanswered_slice[..receipt_end],
+            "phase2",
+        )
+        .await
+        else {
+            // Phase 1 owns its read range, and /clear can advance the scan floor during the query.
+            channel_scan.rearm_after_receipt_failure(provider, |progress| {
+                let read_through = progress
+                    .max(scan_after)
+                    .max(phase1_read_through.get(&channel_id).copied());
+                let first_unread = unanswered_slice[..receipt_end]
+                    .iter()
+                    .rev()
+                    .map(|msg| msg.id.get())
+                    .find(|&id| read_through.is_none_or(|read| id > read))?;
+                let mut retry = CatchUpRetryState::new_at(first_unread - 1, scan_instant);
+                retry.phase2_range = Some((first_unread, recent[0].id.get()));
+                let prior = consumed_retry_states_this_cycle
+                    .get(&channel_id)
+                    .copied()
+                    .filter(|state| !state.is_exhausted_hold())
+                    .map(|prior| {
+                        read_through
+                            .map_or(prior, |after| rebase_retry_to_scan_progress(prior, after))
+                    });
+                Some(merge_catch_up_retry_state(prior, retry))
+            });
+            continue;
+        };
         // Notice replies come from the whole fetched page, as in phase 1, not only the slice.
         let noticed = super::classification::noticed_messages(&recent, current_bot_user_id);
 
@@ -143,7 +195,8 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
         )
         .await;
         let ledger = settled_ledger_consult::read(provider, channel_id);
-        let settled_ids = ledger.settle(&mailbox, &mut known_arms, &mut existing_ids);
+        let mut settled_ids = ledger.settle(&mailbox, &mut known_arms, &mut existing_ids);
+        settled_ids.extend(&shared_delivered_ids);
         let injected = inject_disposition::scan_view(provider);
         injected.merge(&mut known_arms, &mut existing_ids);
         channel_scan.merge_dispatched(&mut known_arms, &mut existing_ids);
@@ -192,11 +245,13 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
                 known_arms: &known_arms,
                 existing_ids: &mut existing_ids,
                 settled_ids: &settled_ids,
+                shared_delivered_ids: &shared_delivered_ids,
                 consumed: &consumed,
                 noticed: &noticed,
                 allowed_bot_ids_phase2: &allowed_bot_ids_phase2,
                 announce_resolution_phase2,
                 notify_resolution_phase2,
+                phase1_read_through: phase1_read_through.get(&channel_id).copied(),
                 consumed_retry_states_this_cycle,
             },
             &mut progress,
@@ -268,11 +323,13 @@ struct MessageEvidence<'a> {
     known_arms: &'a HashMap<u64, RecoveryKnownIdArm>,
     existing_ids: &'a mut HashSet<u64>,
     settled_ids: &'a HashSet<u64>,
+    shared_delivered_ids: &'a HashSet<u64>,
     consumed: &'a consumed_commands::ConsumedCommands,
     noticed: &'a HashSet<u64>,
     allowed_bot_ids_phase2: &'a [u64],
     announce_resolution_phase2: health::UtilityBotUserIdResolution,
     notify_resolution_phase2: health::UtilityBotUserIdResolution,
+    phase1_read_through: Option<u64>,
     consumed_retry_states_this_cycle: &'a HashMap<ChannelId, CatchUpRetryState>,
 }
 
@@ -310,19 +367,26 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             progress.stats.skipped += 1;
             continue;
         }
-        if router::should_skip_human_slash_message(
-            msg.author.bot,
-            &msg.content,
+        let (rejection, deferred_human_rejection) = super::classification::catch_up_turn_rejection(
+            msg,
+            current_bot_user_id,
             shared.known_slash_commands.get(),
-        ) {
-            progress.frontier.recovered(mid);
-            progress.phase2_checkpoint = advance_phase2_checkpoint(progress.phase2_checkpoint, mid);
+            evidence.allowed_bot_ids_phase2,
+            evidence.announce_resolution_phase2,
+            evidence.notify_resolution_phase2,
+        );
+        if let Some(reason) = rejection {
+            use router::TurnMessageRejection::{HumanMention, RegisteredSlash};
+            if matches!(reason, HumanMention { .. } | RegisteredSlash) {
+                progress.frontier.recovered(mid);
+                progress.phase2_checkpoint =
+                    advance_phase2_checkpoint(progress.phase2_checkpoint, mid);
+            }
             progress.stats.skipped += 1;
             continue;
         }
         let age_secs = match phase2_pre_gate(
             msg,
-            current_bot_user_id,
             &*evidence.existing_ids,
             progress.phase2_checkpoint,
             tenure_gate::credited_reference(shared, phase2_age_reference, *msg.id.created_at()),
@@ -340,6 +404,9 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
                 );
                 continue;
             }
+            Phase2PreGate::TooOld { age_secs } if evidence.shared_delivered_ids.contains(&mid) => {
+                age_secs
+            }
             Phase2PreGate::TooOld { age_secs } => {
                 progress.stats.skipped += 1;
                 log_catch_up_phase2_age_out(channel_id, msg.id, age_secs);
@@ -355,27 +422,26 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             message_id: mid,
             author_id: msg.author.id.get(),
             author_is_bot: msg.author.bot,
-            is_processable_kind: true,
+            deferred_human_rejection,
             age_secs,
-            trimmed_text: intervention_text.clone(),
+            trimmed_text: o_threads::classification_text(&intervention_text, msg),
         };
         match classify_catch_up_message_with_utility_resolution(
             &utility_view,
-            current_bot_user_id,
             &*evidence.existing_ids,
             evidence.settled_ids,
-            600,
+            phase2::MAX_AGE_SECS,
             evidence.allowed_bot_ids_phase2,
             hold_utility_resolution(
                 phase2_prior.is_some_and(|state| state.hold_expired_at(scan_instant))
-                    && age_secs > 600,
+                    && age_secs > phase2::MAX_AGE_SECS,
                 evidence.announce_resolution_phase2,
                 (utility_view.author_is_bot && utility_view.trimmed_text.starts_with("DISPATCH:"))
                     .then_some(utility_view.author_id),
             ),
             hold_utility_resolution(
                 phase2_prior.is_some_and(|state| state.hold_expired_at(scan_instant))
-                    && age_secs > 600,
+                    && age_secs > phase2::MAX_AGE_SECS,
                 evidence.notify_resolution_phase2,
                 None,
             ),
@@ -384,16 +450,19 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             CatchUpClassificationDecision::UtilityIdentityUnavailable => {
                 progress.frontier.seal(mid);
                 let retry_after = progress.frontier.retry_cursor(progress.phase2_checkpoint);
-                progress.phase2_retry_after = rearm_catch_up_retry_after_defer(
-                    shared,
-                    channel_id,
-                    retry_after,
-                    evidence
-                        .consumed_retry_states_this_cycle
-                        .get(&channel_id)
-                        .copied(),
-                    clock,
-                );
+                let mut prior = evidence
+                    .consumed_retry_states_this_cycle
+                    .get(&channel_id)
+                    .copied();
+                if evidence.phase1_read_through.is_none_or(|read| mid > read) {
+                    let retry = CatchUpRetryState {
+                        phase2_range: Some((mid, unanswered_slice[0].id.get())),
+                        ..CatchUpRetryState::new_at(retry_after, scan_instant)
+                    };
+                    prior = Some(merge_catch_up_retry_state(prior, retry));
+                }
+                progress.phase2_retry_after =
+                    rearm_catch_up_retry_after_defer(shared, channel_id, retry_after, prior, clock);
                 progress.stats.deferred += 1;
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::warn!(target: "agentdesk::services::discord::catch_up",
@@ -418,8 +487,27 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
                     advance_phase2_checkpoint(progress.phase2_checkpoint, mid);
                 break;
             }
+            CatchUpClassificationDecision::Determinate(CatchUpClassification::NotAllowed)
+                if deferred_human_rejection
+                    != super::classification::DeferredHumanRejection::None =>
+            {
+                progress.frontier.recovered(mid);
+                progress.phase2_checkpoint =
+                    advance_phase2_checkpoint(progress.phase2_checkpoint, mid);
+                progress.stats.skipped += 1;
+                continue;
+            }
             CatchUpClassificationDecision::Determinate(CatchUpClassification::Recover)
                 if !evidence.consumed.settles(&intervention_text, mid) => {}
+            CatchUpClassificationDecision::Determinate(CatchUpClassification::Settled)
+                if evidence.shared_delivered_ids.contains(&mid) =>
+            {
+                progress.frontier.recovered(mid);
+                progress.phase2_checkpoint =
+                    advance_phase2_checkpoint(progress.phase2_checkpoint, mid);
+                progress.stats.skipped += 1;
+                continue;
+            }
             CatchUpClassificationDecision::Determinate(_) => {
                 progress.stats.skipped += 1;
                 continue;
@@ -465,11 +553,12 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             evidence.allowed_bot_ids_phase2,
             evidence.announce_resolution_phase2,
         );
-        let enqueue = A::enqueue_intervention(
+        let enqueue = o_threads::enqueue(
             api,
             shared,
             provider,
             channel_id,
+            msg,
             Intervention {
                 author_id: msg.author.id,
                 author_is_bot: msg.author.bot,

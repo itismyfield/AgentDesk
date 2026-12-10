@@ -140,43 +140,12 @@ pub(crate) fn load_restored_session_cwd(
     None
 }
 
-pub(crate) fn push_transcript_event(
-    events: &mut Vec<SessionTranscriptEvent>,
-    event: SessionTranscriptEvent,
-) {
-    let has_payload = !event.content.trim().is_empty()
-        || event
-            .summary
-            .as_deref()
-            .is_some_and(|value| !value.trim().is_empty())
-        || event
-            .tool_name
-            .as_deref()
-            .is_some_and(|value| !value.trim().is_empty());
-    if has_payload
-        || matches!(
-            event.kind,
-            SessionTranscriptEventKind::Thinking
-                | SessionTranscriptEventKind::Result
-                | SessionTranscriptEventKind::Error
-                | SessionTranscriptEventKind::Task
-                | SessionTranscriptEventKind::System
-        )
-    {
-        events.push(event);
-    }
-}
-
 pub(crate) const REDACTED_THINKING_STATUS_LINE: &str = "💭 Thinking...";
 
 pub(crate) fn redacted_thinking_transcript_event() -> SessionTranscriptEvent {
     SessionTranscriptEvent {
-        kind: SessionTranscriptEventKind::Thinking,
-        tool_name: None,
-        summary: None,
-        content: String::new(),
         status: Some("info".to_string()),
-        is_error: false,
+        ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Thinking)
     }
 }
 

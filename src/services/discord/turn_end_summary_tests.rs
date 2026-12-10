@@ -36,6 +36,7 @@ impl Isolation {
 pub(in crate::services::discord) struct Gateway {
     pub(in crate::services::discord) sent: Mutex<Vec<String>>,
     pub(in crate::services::discord) edited: Mutex<Vec<String>>,
+    silenced: Mutex<Vec<bool>>,
     fail: AtomicBool,
     pending: AtomicBool,
 }
@@ -49,11 +50,14 @@ impl Gateway {
 impl TurnGateway for Gateway {
     fn send_message<'a>(
         &'a self,
-        _: ChannelId,
+        channel: ChannelId,
         content: &'a str,
     ) -> GatewayFuture<'a, Result<MessageId, String>> {
         Box::pin(async move {
             self.sent.lock().unwrap().push(content.into());
+            let silenced =
+                crate::services::discord::outbound::notification_policy::scoped_suppresses;
+            self.silenced.lock().unwrap().push(silenced(channel.get()));
             if self.pending.load(Ordering::SeqCst) {
                 std::future::pending::<()>().await;
             }
@@ -302,6 +306,25 @@ async fn uncertain_or_cancelled_sends_are_consumed_without_a_second_producer_ret
     }
 }
 
+// Antigravity's legacy duration footer pushed on every turn in a secretary channel.
+#[tokio::test(flavor = "current_thread")]
+async fn legacy_duration_footer_posts_silently_in_a_secretary_channel() {
+    let _isolation = Isolation::new();
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let mut config = crate::config::Config::default();
+    config.discord.secretary_channels = vec!["586007".into()];
+    crate::config_live_reload::install(config);
+    let gateway = Gateway::default();
+    post_live(
+        &gateway,
+        &ProviderKind::Antigravity,
+        summary(586_007, 1, "agy"),
+    )
+    .await;
+    assert_eq!(gateway.posts().len(), 1);
+    assert_eq!(*gateway.silenced.lock().unwrap(), [true]);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn o_ownership_and_unknown_identity_suppress_summary_without_consuming_legacy_latch() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
@@ -312,12 +335,44 @@ async fn o_ownership_and_unknown_identity_suppress_summary_without_consuming_leg
             crate::services::tui_o::cutover::test_override::force_channels(&[(586_005, ClaudeTui)]);
         post_live(&gateway, &ProviderKind::Claude, summary.clone()).await;
         let mut unknown = summary.clone();
-        unknown.runtime_kind = None;
+        unknown.output_claim = BodyClaim::new(586_005, None);
         post_live(&gateway, &ProviderKind::Claude, unknown).await;
         assert!(gateway.posts().is_empty());
     }
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     post_live(&gateway, &ProviderKind::Claude, summary).await;
+    assert_eq!(gateway.posts(), ["-# ✅ 완료"]);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn process_thread_summary_reuses_verified_output_scope_without_halting_writer() {
+    use crate::services::tui_o::{
+        alarm::health_reasons,
+        cutover::{record_thread_child, test_override},
+    };
+
+    let _isolation = Isolation::new();
+    let (parent, channel) = (586_008, 586_009);
+    let _boot = test_override::force_channels(&[(parent, RuntimeHandoffKind::CodexTui)]);
+    let thread = serde_json::from_value(serde_json::json!({
+        "id": channel.to_string(), "parent_id": parent.to_string(), "type": 11, "name": "result"
+    }))
+    .unwrap();
+    assert!(record_thread_child(&thread, false));
+    let mut state = row(channel, 1, "verified-process-turn");
+    state.provider = "codex".into();
+    state.pin_process_thread(parent).unwrap();
+    let gateway = Gateway::default();
+    let summary = LiveSummary::bridge(ChannelId::new(channel), &state, 0, Outcome::Completed, None);
+    post_live(&gateway, &ProviderKind::Codex, summary.clone()).await;
+    post_live(&gateway, &ProviderKind::Codex, summary).await;
+    assert_eq!(gateway.posts(), ["-# ✅ 완료"]);
+    assert!(!health_reasons().contains(&format!("tui_o:halted:{channel}")));
+
+    state.turn_nonce = Some("unrelated-turn".into());
+    let summary = LiveSummary::bridge(ChannelId::new(channel), &state, 0, Outcome::Completed, None);
+    post_live(&gateway, &ProviderKind::Codex, summary).await;
     assert_eq!(gateway.posts(), ["-# ✅ 완료"]);
 }
 

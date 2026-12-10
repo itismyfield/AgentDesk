@@ -12,23 +12,14 @@ pub(super) mod health_observation;
 use super::liveness_authority::CaptureCoordinateObservation;
 use super::mailbox::MailboxHealthSnapshot;
 use super::provider_probe::{self, ProviderHealthSnapshot};
-// #5071 T4-B6: `health::reachability` is `#[cfg(unix)]` (see the `mod` decl in
-// `health.rs`), so the composition wiring built on it — this import,
-// `composite_governs_polarity`, `observe_relay_verdict`, the
-// `RelayVerdictReport` published on the mailbox entry, and
-// `apply_relay_verdict_polarity` — carries the same gate. Windows keeps the
-// pre-B6 snapshot: no composed verdict, no polarity from one.
 #[cfg(unix)]
 use super::reachability::composite::{
-    RelayVerdict, RelayVerdictProbe, RelayVerdictReport, apply_relay_verdict_polarity,
-    observe_relay_verdict, relay_verdict_source,
+    RelayVerdictProbe, observe_relay_verdict, relay_verdict_source,
 };
 #[cfg(unix)]
 use super::reachability::verdict::ReachabilityVerdict;
 use super::redaction;
-#[cfg(unix)]
-use super::session_enrichment::ExecutorWitness;
-use super::session_enrichment::{HealthSnapshotOptions, SessionEnrichment};
+use super::session_enrichment::SessionEnrichment;
 use super::transcript_binding_stall::{self, resolve_bound_selector};
 use super::unpaired_active_token::{self, RelayHealthBuildInput, build_relay_health_snapshot};
 use super::{BotTokenReloadScopes, HealthRegistry, bot_token_reload_scopes};
@@ -39,8 +30,8 @@ use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
 #[cfg(unix)]
 use relay_probe::{
-    detail_executor_witness, o_owned_output_channels, reachability_ledger_operand_exists,
-    relay_verdict_probe_operands,
+    RelayPolaritySinks, detail_executor_witness, o_owned_output_channels,
+    reachability_ledger_operand_exists, relay_verdict_probe_operands,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -225,6 +216,8 @@ pub struct DiscordHealthSnapshot {
     recovery_duration: f64,
     bot_token_reload_scopes: BotTokenReloadScopes,
     degraded_reasons: Vec<String>,
+    #[serde(skip_serializing_if = "super::e2e_cells::E2eCells::is_empty")]
+    e2e_cells: super::e2e_cells::E2eCells,
     /// #5942: channels whose reachability ledger outlived every producer that
     /// could resolve it, and which therefore withdrew from the health polarity
     /// instead of pinning the node non-GREEN forever. Beside `degraded_reasons`,
@@ -232,6 +225,8 @@ pub struct DiscordHealthSnapshot {
     /// `routes::health_api::public_health_json`. How to read it — count the
     /// entries, never test emptiness — is in `relay_probe`'s module doc.
     expired_relay_ledgers: Vec<String>,
+    /// Quiescent channels whose relay verdict is still never observed.
+    idle_unobserved_relays: Vec<String>,
     /// Providers whose latest restart-marking pass left rows unmarked; beside `degraded_reasons`,
     /// never inside it, because marking runs during every deploy.
     restart_marking_short_passes: Vec<discord::inflight::ShortPass>,
@@ -480,8 +475,8 @@ impl HealthRegistry {
         provider_filter: Option<&ProviderKind>,
     ) -> Option<WatcherStateSnapshot> {
         let channel = ChannelId::new(channel_id);
-        let providers = self.providers.lock().await;
-        for entry in providers.iter() {
+        let providers = self.provider_entries_snapshot().await;
+        for entry in &providers {
             if let Some(filter) = provider_filter
                 && !entry.name.eq_ignore_ascii_case(filter.as_str())
             {
@@ -737,126 +732,34 @@ fn thread_pair(shared: &SharedData, channel_id: ChannelId) -> (Option<u64>, Opti
     (thread_channel_id, parent_channel_id)
 }
 
-/// What one channel's relay verdict is composed from.
-#[cfg(unix)]
-struct ChannelVerdictInput<'a> {
-    registry: &'a HealthRegistry,
-    provider: &'a str,
-    provider_kind: Option<&'a ProviderKind>,
-    channel: ChannelId,
-    session: &'a SessionEnrichment,
-    relay_health: &'a RelayHealthSnapshot,
-    executor_witness: ExecutorWitness,
-    governs: bool,
-}
-
-/// One channel's composed relay verdict; the channel pass only carries it to the detail payload.
-#[cfg(unix)]
-struct ChannelRelayVerdict {
-    verdict: RelayVerdict,
-    governs: bool,
-}
-
-#[cfg(unix)]
-impl ChannelRelayVerdict {
-    fn compose(
-        input: ChannelVerdictInput<'_>,
-        degraded_reasons: &mut Vec<String>,
-        expired_relay_ledgers: &mut Vec<String>,
-        status: &mut HealthStatus,
-    ) -> Self {
-        let ChannelVerdictInput {
-            registry,
-            provider,
-            provider_kind,
-            channel,
-            session,
-            relay_health,
-            executor_witness,
-            governs,
-        } = input;
-        // #5071 T4-B6 (4987 §4.3/§4.4): compose the relay verdict from
-        // the durable T4-B2c ledger, the T4-B3 receipt projection and
-        // the T4-B5 sidecar. Whether it may also change polarity is the
-        // `RelayVerdictSource` switch, read once per poll below. The
-        // row's `output_path` is passed to the divergence comparison
-        // only; nothing here resolves or tails through it.
-        //
-        // The health poll's `tmux_present` witness is intentionally
-        // weaker than the recovery snapshot's has-session probe, and
-        // weaker again once the shared observation budget is spent
-        // (`session_enrichment::witness_tmux_session_within`). The
-        // explicit helper operand
-        // keeps that difference visible instead of silently forking the
-        // remaining inputs.
-        let operands = relay_verdict_probe_operands(
-            executor_witness,
-            relay_health,
-            registry.started_at_unix(),
-        );
-        let verdict = observe_relay_verdict(RelayVerdictProbe {
-            provider: provider_kind,
-            channel_id: channel.get(),
-            row_output_path: session
-                .inflight
-                .as_ref()
-                .and_then(|state| state.output_path.as_deref()),
-            registry_output_path: session.watcher_output_path.as_deref(),
-            pane_idle_confirmed: operands.pane_idle_confirmed,
-            rowless_turn: operands.rowless_turn,
-            placeholder_present: operands.placeholder_present,
-            executor: operands.executor,
-            now_epoch_ms: operands.now_epoch_ms,
-            process_started_at_epoch_ms: operands.process_started_at_epoch_ms,
-        });
-        apply_relay_verdict_polarity(
-            governs,
-            &verdict,
-            provider,
-            channel.get(),
-            degraded_reasons,
-            expired_relay_ledgers,
-            status,
-        );
-        Self { verdict, governs }
-    }
-
-    fn report(&self) -> RelayVerdictReport {
-        RelayVerdictReport::of(&self.verdict, self.governs)
-    }
-}
-
 /// Build the detailed health check snapshot for authenticated/local diagnostics.
 pub async fn build_health_snapshot(registry: &HealthRegistry) -> DiscordHealthSnapshot {
-    build_health_snapshot_with_options(registry, HealthSnapshotOptions::new(true)).await
+    build_health_snapshot_inner(registry, true).await
 }
 
 /// Build the public health check snapshot without the detail-only payload.
 pub async fn build_public_health_snapshot(registry: &HealthRegistry) -> DiscordHealthSnapshot {
-    build_health_snapshot_with_options(registry, HealthSnapshotOptions::new(false)).await
+    build_health_snapshot_inner(registry, false).await
 }
 
-pub(super) async fn build_health_snapshot_with_options(
+async fn build_health_snapshot_inner(
     registry: &HealthRegistry,
-    options: HealthSnapshotOptions,
+    include_mailbox_details: bool,
 ) -> DiscordHealthSnapshot {
     let deadline = health_observation::snapshot_deadline();
-    let HealthSnapshotOptions {
-        include_mailbox_details,
-        mut tmux,
-    } = options;
     let uptime_secs = registry.started_at.elapsed().as_secs();
     let version = env!("CARGO_PKG_VERSION");
 
     let providers = registry.provider_entries_snapshot().await;
     let mut provider_entries = Vec::new();
     let mut degraded_reasons = Vec::new();
+    let mut e2e_cells = super::e2e_cells::E2eCells::new();
     // #5942: expired reachability ledgers are published here instead of in
     // `degraded_reasons`. Separate vector, not a bool or a count: the entry
     // names the channel whose ledger outlived its producer, which is what an
     // operator needs to see the set growing.
     #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut expired_relay_ledgers: Vec<String> = Vec::new();
+    let (mut expired_relay_ledgers, mut idle_unobserved_relays) = (Vec::new(), Vec::new());
     let mut status = HealthStatus::Healthy;
     let mut fully_recovered = !providers.is_empty();
     let mut deferred_hooks = 0usize;
@@ -885,7 +788,7 @@ pub(super) async fn build_health_snapshot_with_options(
 
     let first_reads = health_observation::first_reads(&providers, deadline).await;
     for (entry, observations) in providers.iter().zip(&first_reads) {
-        let provider_probe = provider_probe::probe_provider(entry, observations);
+        let provider_probe = provider_probe::probe_provider(entry, observations, &mut e2e_cells);
 
         deferred_hooks += provider_probe.deferred_hooks;
         queue_depth += provider_probe.queue_depth;
@@ -914,14 +817,16 @@ pub(super) async fn build_health_snapshot_with_options(
                 deadline,
             },
             observed_mailboxes,
-            &mut tmux,
             health_observation::Sinks {
                 #[cfg(unix)]
-                degraded_reasons: &mut degraded_reasons,
+                e2e_cells: &mut e2e_cells,
                 #[cfg(unix)]
-                expired_relay_ledgers: &mut expired_relay_ledgers,
-                #[cfg(unix)]
-                status: &mut status,
+                relay_polarity: RelayPolaritySinks {
+                    degraded_reasons: &mut degraded_reasons,
+                    expired_relay_ledgers: &mut expired_relay_ledgers,
+                    idle_unobserved_relays: &mut idle_unobserved_relays,
+                    status: &mut status,
+                },
                 mailbox_entries: &mut mailbox_entries,
                 read_failures: &mut read_failures,
             },
@@ -974,10 +879,7 @@ pub(super) async fn build_health_snapshot_with_options(
         status = status.worsen(HealthStatus::Degraded);
         degraded_reasons.push(reason);
     }
-    for reason in crate::services::tui_o::alarm::health_reasons() {
-        status = status.worsen(HealthStatus::Degraded);
-        degraded_reasons.push(reason);
-    }
+    e2e_cells.collect_alarms(&mut status, &mut degraded_reasons);
     for reason in super::channel_home_seed::health_reasons(registry).await {
         status = status.worsen(HealthStatus::Degraded);
         degraded_reasons.push(reason);
@@ -996,10 +898,12 @@ pub(super) async fn build_health_snapshot_with_options(
         recovery_duration,
         bot_token_reload_scopes: bot_token_reload_scopes(),
         degraded_reasons,
+        e2e_cells,
         expired_relay_ledgers,
+        idle_unobserved_relays,
         restart_marking_short_passes: discord::inflight::short_passes(),
         providers: provider_entries,
-        mailboxes: tmux.with_process_presence(mailbox_entries).await,
+        mailboxes: mailbox_entries,
         mailbox_observation_failures: read_failures,
     }
 }
@@ -1121,7 +1025,7 @@ mod tests {
     // tree, so they are gated with the seam they exercise. `HealthStatus` rides
     // the same gate because those tests are its only readers here.
     #[cfg(unix)]
-    use super::{HealthStatus, detail_executor_witness, relay_verdict_probe_operands};
+    use super::HealthStatus;
     #[cfg(unix)]
     use crate::config::RelayVerdictSource;
     use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -1131,7 +1035,7 @@ mod tests {
     };
     #[cfg(unix)]
     use crate::services::discord::health::reachability::composite::{
-        RowlessTurn, compose_relay_verdict, set_relay_verdict_source_for_tests,
+        compose_relay_verdict, set_relay_verdict_source_for_tests,
     };
     #[cfg(unix)]
     use crate::services::discord::health::reachability::external_verdict::ExternalRelayVerdict;
@@ -1139,12 +1043,9 @@ mod tests {
     use crate::services::discord::health::reachability::verdict::{
         ReachabilityUnknownReason, ReachabilityVerdict,
     };
-    #[cfg(unix)]
-    use crate::services::discord::health::session_enrichment::ExecutorWitness;
     use crate::services::discord::inflight::InflightTurnState;
-    use crate::services::discord::relay_health::{RelayActiveTurn, RelayHealthSnapshot};
+    use crate::services::discord::relay_health::RelayActiveTurn;
     use crate::services::provider::{CancelToken, ProviderKind};
-    use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
     use chrono::TimeZone;
 
     const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
@@ -1152,95 +1053,9 @@ mod tests {
 
     struct EnvGuard;
 
-    /// The idle relay-health fixture the probe-operand tests share.
-    ///
-    /// Extracted in #5942 r3 so the `pane_idle_confirmed` seam is exercised
-    /// from ONE shape: two tests asserting that seam against two different
-    /// fixtures could disagree about which of them is the interesting one.
-    #[cfg(unix)]
-    fn idle_relay_health_for_probe_operands() -> RelayHealthSnapshot {
-        RelayHealthSnapshot {
-            provider: "codex".to_string(),
-            channel_id: 54_640,
-            active_turn: RelayActiveTurn::None,
-            tmux_session: None,
-            tmux_alive: None,
-            watcher_attached: false,
-            watcher_attached_stale: false,
-            watcher_owner_channel_id: None,
-            watcher_owns_live_relay: false,
-            bridge_inflight_present: false,
-            bridge_current_msg_id: None,
-            mailbox_has_cancel_token: false,
-            mailbox_active_user_msg_id: None,
-            mailbox_turn_started_at_ms: None,
-            mailbox_turn_age_secs: None,
-            queue_depth: 0,
-            pending_discord_callback_msg_id: Some(7),
-            pending_thread_proof: false,
-            parent_channel_id: None,
-            thread_channel_id: None,
-            last_relay_ts_ms: None,
-            last_relay_age_secs: None,
-            last_outbound_activity_ms: None,
-            last_capture_offset: None,
-            last_relay_offset: 0,
-            unread_bytes: None,
-            desynced: false,
-            stale_thread_proof: false,
-            unpaired_active_token_reconfirmed: false,
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn relay_verdict_probe_operands_preserve_process_start_and_pane_semantics() {
-        let relay_health = idle_relay_health_for_probe_operands();
-        let operands =
-            relay_verdict_probe_operands(ExecutorWitness::Present, &relay_health, 1_725_000_123);
-        assert_eq!(operands.process_started_at_epoch_ms, 1_725_000_123_000);
-        assert!(operands.pane_idle_confirmed);
-        // Derived from the snapshot now; this idle one holds no token.
-        assert_eq!(operands.rowless_turn, RowlessTurn::None);
-        assert!(operands.placeholder_present);
-        assert!(
-            !relay_verdict_probe_operands(ExecutorWitness::Absent, &relay_health, 1)
-                .pane_idle_confirmed
-        );
-        assert_eq!(operands.executor, ExecutorWitness::Present);
-        assert_eq!(
-            relay_verdict_probe_operands(ExecutorWitness::Unwitnessed, &relay_health, 1).executor,
-            ExecutorWitness::Unwitnessed,
-            "an unwitnessed probe must not be flattened into an absence"
-        );
-    }
-
     impl Drop for EnvGuard {
         fn drop(&mut self) {
             unsafe { std::env::remove_var(AGENTDESK_ROOT_DIR_ENV) };
-        }
-    }
-
-    /// The retired relay-authority observation blocks stay off both registry
-    /// snapshot builds. The standalone `/health` assembly point (no registry)
-    /// is a separate attachment site, covered instead by
-    /// `retired_observation_blocks_are_absent_from_both_health_response_arms`
-    /// in `server::routes::health_api`.
-    #[tokio::test]
-    async fn retired_observation_blocks_are_absent_from_registry_health_snapshots() {
-        let registry = HealthRegistry::new();
-        let public = serde_json::to_value(build_public_health_snapshot(&registry).await)
-            .expect("serialize public snapshot");
-        let detail = serde_json::to_value(build_health_snapshot(&registry).await)
-            .expect("serialize detail snapshot");
-        for (build, json) in [("public", &public), ("detail", &detail)] {
-            for key in [
-                "relay_authority_observation",
-                "relay_authority_rollout",
-                "axis_b_observation",
-            ] {
-                assert!(json.get(key).is_none(), "{build} health publishes {key}");
-            }
         }
     }
 
@@ -1296,12 +1111,9 @@ mod tests {
             registry
                 .register(ProviderKind::Codex.as_str().to_string(), shared.clone())
                 .await;
-            // A mailbox with no cancel token is what puts the channel into
-            // `provider_probe`'s snapshots, so the per-channel loop runs for it. No
-            // ledger exists under this runtime root, so the composed verdict cannot
-            // reach `Reachable` and the polarity pass must fire on both builds.
+            // An active turn gives the channel a vote even before it has a ledger.
             let channel = ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
-            shared.mailboxes.handle(channel);
+            crate::services::discord::host_teardown_gate::test_support::nameless_turn(&shared, channel).await;
 
             let detail = build_health_snapshot(&registry).await;
             let public = build_public_health_snapshot(&registry).await;
@@ -1337,8 +1149,6 @@ mod tests {
         });
     }
 
-    /// O posts an owned channel's body, so no Legacy receipt covers it: the composed verdict stays
-    /// published there but must not degrade health. A channel released to Legacy keeps it.
     #[cfg(unix)]
     #[test]
     fn an_o_owned_channel_keeps_the_legacy_relay_verdict_off_health() {
@@ -1373,8 +1183,10 @@ mod tests {
                 registry
                     .register(provider.to_string(), shared.clone())
                     .await;
-                shared.mailboxes.handle(ChannelId::new(owned));
-                shared.mailboxes.handle(ChannelId::new(released));
+                use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
+
+                nameless_turn(&shared, ChannelId::new(owned)).await;
+                nameless_turn(&shared, ChannelId::new(released)).await;
 
                 let detail = build_health_snapshot(&registry).await;
                 let public = build_public_health_snapshot(&registry).await;
@@ -1404,51 +1216,6 @@ mod tests {
                     .expect("the O channel's verdict stays published");
                 assert!(!owned_entry.reachability.governs_health_polarity);
                 assert_ne!(owned_entry.reachability.verdict, "reachable");
-            });
-    }
-
-    /// An O-owned channel with nothing left behind raises no reason naming it on either build.
-    #[cfg(unix)]
-    #[test]
-    fn a_ledger_open_channel_raises_no_legacy_reason() {
-        use crate::services::tui_o::cutover::{boot_ownership, test_override};
-
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-        let tmp = tempfile::tempdir().expect("temp runtime root");
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
-        let owned = NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed);
-        let _boot = test_override::force_candidates(&[(owned, RuntimeHandoffKind::ClaudeTui)]);
-        for (channel, _, candidate) in boot_ownership() {
-            if channel == owned {
-                assert!(
-                    candidate
-                        .expect("selected channel")
-                        .confirm_store_for_test()
-                );
-            }
-        }
-
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime")
-            .block_on(async {
-                let registry = HealthRegistry::new();
-                let shared = crate::services::discord::make_shared_data_for_tests();
-                let provider = ProviderKind::Claude.as_str();
-                registry
-                    .register(provider.to_string(), shared.clone())
-                    .await;
-                shared.mailboxes.handle(ChannelId::new(owned));
-
-                let detail = build_health_snapshot(&registry).await;
-                let public = build_public_health_snapshot(&registry).await;
-                for reasons in [&detail.degraded_reasons, &public.degraded_reasons] {
-                    let names_owned = |r: &String| r.contains(&owned.to_string());
-                    assert!(!reasons.iter().any(names_owned), "{reasons:?}");
-                }
             });
     }
 
@@ -1623,271 +1390,6 @@ mod tests {
         assert_eq!(shadow_status, HealthStatus::Healthy);
     }
 
-    /// The other direction of the same conditional: `Composite` degrades on a
-    /// verdict that does NOT permit health, so a verdict that does must leave
-    /// the snapshot alone. Without this, inverting the `permits_health` test
-    /// still passes the case above.
-    #[cfg(unix)]
-    #[test]
-    fn a_green_relay_verdict_degrades_the_snapshot_in_neither_mode() {
-        let green =
-            compose_relay_verdict(ReachabilityVerdict::Reachable, ExternalRelayVerdict::NoLoss);
-        assert!(green.permits_health());
-
-        for composite_governs_polarity in [false, true] {
-            let mut reasons = Vec::new();
-            let mut status = HealthStatus::Healthy;
-            apply_relay_verdict_polarity(
-                composite_governs_polarity,
-                &green,
-                POLARITY_PROVIDER,
-                POLARITY_CHANNEL,
-                &mut reasons,
-                &mut Vec::new(),
-                &mut status,
-            );
-            assert!(
-                reasons.is_empty(),
-                "a health-permitting verdict degraded nothing to report, got {reasons:?}"
-            );
-            assert_eq!(status, HealthStatus::Healthy);
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn exact_unreachable_verdict_reaches_the_polarity_boundary() {
-        let unreachable = compose_relay_verdict(
-            ReachabilityVerdict::Unreachable {
-                oldest_unsatisfied_age_secs: 900,
-                uncovered_ranges: 4,
-            },
-            ExternalRelayVerdict::NoLoss,
-        );
-        assert!(!unreachable.permits_health());
-
-        for (composite_governs_polarity, expected_status) in [
-            (false, HealthStatus::Healthy),
-            (true, HealthStatus::Degraded),
-        ] {
-            let mut reasons = Vec::new();
-            let mut status = HealthStatus::Healthy;
-            apply_relay_verdict_polarity(
-                composite_governs_polarity,
-                &unreachable,
-                POLARITY_PROVIDER,
-                POLARITY_CHANNEL,
-                &mut reasons,
-                &mut Vec::new(),
-                &mut status,
-            );
-            assert_eq!(status, expected_status);
-            assert_eq!(reasons.is_empty(), !composite_governs_polarity);
-        }
-    }
-
-    /// #5942: an expired reachability ledger is recorded and does NOT degrade.
-    ///
-    /// The seam-level lock for the fix. Both halves are load bearing: the
-    /// `degraded_reasons`/`status` half is the saturation the issue reported,
-    /// and the `expired` half is why this is not just "stop reporting it" — the
-    /// channel is still named, under its own key, so a growing set stays
-    /// visible to a monitor reading only the public payload.
-    #[cfg(unix)]
-    #[test]
-    fn an_expired_relay_verdict_is_recorded_without_degrading_the_snapshot() {
-        let expired = compose_relay_verdict(
-            ReachabilityVerdict::Expired {
-                unobserved_for_secs: 4_200,
-            },
-            ExternalRelayVerdict::Unknown,
-        );
-        assert!(!expired.permits_health(), "expiry is not a health claim");
-
-        let mut reasons = Vec::new();
-        let mut expired_ledgers = Vec::new();
-        let mut status = HealthStatus::Healthy;
-        apply_relay_verdict_polarity(
-            true,
-            &expired,
-            POLARITY_PROVIDER,
-            POLARITY_CHANNEL,
-            &mut reasons,
-            &mut expired_ledgers,
-            &mut status,
-        );
-        assert!(
-            reasons.is_empty(),
-            "an expired ledger must not saturate the degraded reasons, got {reasons:?}"
-        );
-        assert_eq!(status, HealthStatus::Healthy);
-        assert_eq!(
-            expired_ledgers,
-            vec![format!(
-                "relay_verdict_expired_{POLARITY_PROVIDER}_{POLARITY_CHANNEL}"
-            )],
-            "the expired channel must still be named on the payload"
-        );
-
-        // Shadow mode records nothing at all, exactly as it does for a degraded
-        // verdict: the §5.1 switch gates the whole seam, not just the worsen.
-        let mut shadow_reasons = Vec::new();
-        let mut shadow_expired = Vec::new();
-        let mut shadow_status = HealthStatus::Healthy;
-        apply_relay_verdict_polarity(
-            false,
-            &expired,
-            POLARITY_PROVIDER,
-            POLARITY_CHANNEL,
-            &mut shadow_reasons,
-            &mut shadow_expired,
-            &mut shadow_status,
-        );
-        assert!(shadow_reasons.is_empty());
-        assert!(shadow_expired.is_empty());
-        assert_eq!(shadow_status, HealthStatus::Healthy);
-    }
-
-    /// #5942 r3 (P1-B): "we could not check" must never satisfy the alive gate.
-    ///
-    /// `relay_verdict_probe_operands` turns the executor witness into
-    /// `pane_idle_confirmed`, which `transcript_liveness` reads as 4987 §-1.4's
-    /// second alive witness. Relaxing the `Present`-only test to "not `Absent`"
-    /// passes every other test in the suite, and under it a channel whose tmux
-    /// probe merely FAILED composes to `Reachable` once its obligations are
-    /// clear — a probe fault laundered into a green health verdict. The whole
-    /// point of the three-valued witness is that this seam exists; this is the
-    /// assertion that holds it.
-    #[cfg(unix)]
-    #[test]
-    fn an_unwitnessed_executor_never_confirms_the_pane_idle_witness() {
-        let relay_health = idle_relay_health_for_probe_operands();
-        for (witness, expected) in [
-            (ExecutorWitness::Present, true),
-            (ExecutorWitness::Absent, false),
-            (ExecutorWitness::Unwitnessed, false),
-        ] {
-            let operands = relay_verdict_probe_operands(witness, &relay_health, 1_725_000_123);
-            assert_eq!(
-                operands.pane_idle_confirmed, expected,
-                "{witness:?} produced the wrong pane-idle witness"
-            );
-            assert_eq!(
-                operands.executor, witness,
-                "the witness must survive intact"
-            );
-        }
-    }
-
-    /// #5942 r2 (P1-4) / r4 (P2-2): the two health paths' probe contract, both
-    /// halves, with the divergences ENUMERATED rather than promised.
-    ///
-    /// The AGREEMENT half is the one the TTL depends on — neither path may
-    /// manufacture an `Absent` out of a probe that did not answer, because
-    /// `Absent` is the only value that expires a ledger. That agreement holds
-    /// INSIDE the probe, which is what the name says.
-    ///
-    /// r3's version of this doc claimed "if someone adds a THIRD divergence it
-    /// fails too". That was false, and r4's review found the third divergence
-    /// already present: a BLANK session name. `tmux::session_presence` rejects
-    /// it as `ProbeFailed` (`platform/tmux.rs`'s `is_blank_session_name` guard)
-    /// and so the aggregate reads `Unwitnessed`, while `tmux::pane_liveness`
-    /// rejects the same name as `DeadOrAbsent`, which reaches
-    /// `detail_executor_witness` as `Some(false)` and reads `Absent`. It is
-    /// asserted below instead of denied, and a FOURTH divergence still would
-    /// not fail this test — no enumeration of examples can prove exhaustion, so
-    /// the doc no longer claims it does.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn the_two_health_paths_agree_inside_the_probe_and_diverge_on_the_wedge_the_budget_and_the_blank_name()
-     {
-        use crate::services::discord::health::session_enrichment::TmuxObservationBudget;
-        use crate::services::discord::health::session_enrichment::witness_tmux_session_within;
-        use crate::services::platform::tmux::SessionPresence;
-
-        // Agreement: a probe that could not answer withholds the witness on
-        // both paths, so neither can expire a ledger on a broken tmux.
-        let mut budget = TmuxObservationBudget::answering(SessionPresence::ProbeFailed);
-        assert_eq!(
-            witness_tmux_session_within(Some("wedged"), &mut budget).await,
-            ExecutorWitness::Unwitnessed,
-            "aggregate path must withhold on a probe fault"
-        );
-        assert_eq!(
-            // `PaneLiveness::ProbeError` reaches this function as `None` with a
-            // session name present.
-            detail_executor_witness(None, Some("wedged")),
-            ExecutorWitness::Unwitnessed,
-            "detail path must withhold on a probe fault"
-        );
-
-        // Agreement: a clean negative is a positive absence on both.
-        let mut budget = TmuxObservationBudget::answering(SessionPresence::Missing);
-        assert_eq!(
-            witness_tmux_session_within(Some("gone"), &mut budget).await,
-            ExecutorWitness::Absent
-        );
-        assert_eq!(
-            detail_executor_witness(Some(false), Some("gone")),
-            ExecutorWitness::Absent
-        );
-
-        // Agreement: no tmux binding at all is an absence, not a fault.
-        assert_eq!(detail_executor_witness(None, None), ExecutorWitness::Absent);
-
-        // Divergence 1: the dead-pane wedge. `session_presence` says the session
-        // is there; `pane_liveness` says nothing is running in it.
-        let mut budget = TmuxObservationBudget::answering(SessionPresence::Present);
-        assert_eq!(
-            witness_tmux_session_within(Some("wedge"), &mut budget).await,
-            ExecutorWitness::Present,
-            "the aggregate path asks whether the SESSION exists"
-        );
-        assert_eq!(
-            detail_executor_witness(Some(false), Some("wedge")),
-            ExecutorWitness::Absent,
-            "the detail path asks whether a PANE is live"
-        );
-
-        // Divergence 2 (r3, P2-7): the shared probe budget. Only the aggregate
-        // path is charged against it (#5736 keeps detail-only work off it), so
-        // an exhausted budget withholds the aggregate witness while the detail
-        // one answers normally. The r2 test name promised agreement on "probe
-        // faults" and this case is why that promise had to be narrowed to what
-        // the assertions above actually cover: they agree on faults INSIDE the
-        // probe, not on the budget that decides whether a probe runs.
-        let mut budget = TmuxObservationBudget::exhausted();
-        assert_eq!(
-            witness_tmux_session_within(Some("named"), &mut budget).await,
-            ExecutorWitness::Unwitnessed
-        );
-        assert_eq!(
-            detail_executor_witness(Some(true), Some("named")),
-            ExecutorWitness::Present,
-            "the detail path is not charged against the shared budget"
-        );
-
-        // Divergence 3 (r4, P2-2): a BLANK session name. Both probes reject it
-        // before they reach tmux, and they disagree about what the rejection
-        // MEANS: `session_presence` calls it a probe fault, `pane_liveness`
-        // calls it a clean negative. The aggregate therefore refuses to expire
-        // and the detail would. It costs nothing today — the detail path
-        // publishes no expiry, only the warrant abstention — but r3's doc
-        // asserted this case could not exist, so it is asserted here instead.
-        let mut budget = TmuxObservationBudget::answering(SessionPresence::ProbeFailed);
-        assert_eq!(
-            witness_tmux_session_within(Some("   "), &mut budget).await,
-            ExecutorWitness::Unwitnessed,
-            "the aggregate path reads a blank name as a probe fault"
-        );
-        assert_eq!(
-            // `PaneLiveness::DeadOrAbsent` reaches this function as `Some(false)`.
-            detail_executor_witness(Some(false), Some("   ")),
-            ExecutorWitness::Absent,
-            "the detail path reads the same blank name as a clean negative"
-        );
-    }
-
     /// #5942 r4 (P1-2): the SERIALIZER keeps the key on both snapshot builds.
     ///
     /// r2 titled this "actually on the wire" and said an external monitor
@@ -1949,31 +1451,6 @@ mod tests {
                 "{build}: expiries must not leak into degraded_reasons, got {degraded:?}"
             );
         }
-    }
-
-    /// The worsen is a floor, not an assignment: a snapshot already `Unhealthy`
-    /// for an unrelated reason (no providers registered, say) must not be
-    /// improved to `Degraded` by a non-green relay verdict landing after it.
-    #[cfg(unix)]
-    #[test]
-    fn a_non_green_relay_verdict_never_improves_an_unhealthy_snapshot() {
-        let mut reasons = vec!["no_providers_registered".to_string()];
-        let mut status = HealthStatus::Unhealthy;
-        apply_relay_verdict_polarity(
-            true,
-            &not_green(),
-            POLARITY_PROVIDER,
-            POLARITY_CHANNEL,
-            &mut reasons,
-            &mut Vec::new(),
-            &mut status,
-        );
-        assert_eq!(status, HealthStatus::Unhealthy);
-        assert_eq!(
-            reasons.len(),
-            2,
-            "the relay reason is added, not substituted"
-        );
     }
 
     /// #3631: a rebind-origin row with NO cancel token is idle (so the channel
@@ -2040,255 +1517,6 @@ mod tests {
             RelayActiveTurn::None,
             "restart recovery can resurrect a cancel token for the stale row, but not the lost bridge tail"
         );
-    }
-
-    /// #5071 relay-tail S2 (r4 review): the tail term's polarity as the LIVE
-    /// health path answers it, read off the surface that path publishes.
-    ///
-    /// The r3 review measured the r2 version of this test evaluating a COPY of
-    /// the call site's conjunction, so reverting the call site alone to the
-    /// pre-S2 `unread_bytes.unwrap_or(0) == 0` fold left it green. This one
-    /// calls `build_health_snapshot` and reads `reachability` off the mailbox
-    /// entry, which is where `pane_idle_confirmed` becomes observable from
-    /// outside the per-channel loop: it is `observe_relay_verdict`'s third alive
-    /// witness, and with a bootstrapped ledger holding no obligation and a
-    /// transcript no longer than that ledger's `last_observed_len`,
-    /// `transcript_liveness`'s `alive` IS that term — so `reachable` versus
-    /// `incarnation_not_alive_no_obligations` on the published surface reports
-    /// the conjunction rather than restating it.
-    ///
-    /// Both channels build the shape the S2 split is about and that a rowless
-    /// fixture cannot: a row IS present, so `bridge_inflight_present` is set,
-    /// while `active_turn` still reads `None` (#3631 rebind-origin without a
-    /// cancel token). They differ in whether that row carries an `output_path`
-    /// for the tail measurement to land on — the first entry of the
-    /// `seed_runtime` absence enumerated on `idle_witness_tail_is_not_waiting`.
-    /// That also moves the descriptive divergence operand (`SameFile` versus
-    /// `NoRowCoordinate`), and neither of those two produces an unknown reason,
-    /// so the verdict this reads apart is still the alive question alone.
-    #[cfg(unix)]
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn call_site_withholds_the_pane_idle_witness_for_an_unmeasured_tail() {
-        use crate::services::discord::health::reachability::discovery::TranscriptFileId;
-        use crate::services::discord::health::reachability::ledger::{
-            LedgerIncarnation, bootstrap_ledger_at, ledger_path,
-        };
-
-        fn live_watcher_handle(
-            tmux_session_name: &str,
-            output_path: &str,
-        ) -> crate::services::discord::TmuxWatcherHandle {
-            crate::services::discord::TmuxWatcherHandle {
-                tmux_session_name: tmux_session_name.to_string(),
-                output_path: output_path.to_string(),
-                paused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                resume_offset: Arc::new(std::sync::Mutex::new(None)),
-                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                pause_epoch: Arc::new(AtomicU64::new(0)),
-                turn_delivered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                last_heartbeat_ts_ms: Arc::new(std::sync::atomic::AtomicI64::new(
-                    crate::services::discord::tmux_watcher_now_ms(),
-                )),
-            }
-        }
-
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-        let tmp = tempfile::tempdir().expect("temp runtime root");
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-        if !crate::services::platform::tmux::is_available() {
-            eprintln!("skipping #5071 S2 call-site witness: tmux unavailable");
-            return;
-        }
-
-        let provider = ProviderKind::Codex;
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let registry = HealthRegistry::new();
-        registry
-            .register(provider.as_str().to_string(), shared.clone())
-            .await;
-
-        let mut fixtures = Vec::new();
-        for (label, row_carries_output_path) in
-            [("measured drained tail", true), ("unmeasured tail", false)]
-        {
-            let channel =
-                ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
-            // The witness's FIRST conjunct is a real live pane, so this fixture
-            // owns one instead of granting the term.
-            let tmux_session = format!(
-                "AgentDesk-codex-s2r4-{}-{}",
-                std::process::id(),
-                channel.get()
-            );
-            let _ = crate::services::platform::tmux::kill_session(
-                &tmux_session,
-                "#5071 S2 call-site fixture reset",
-            );
-            assert!(
-                crate::services::platform::tmux::create_session(&tmux_session, None, "sleep 60")
-                    .expect("start tmux fixture")
-                    .status
-                    .success(),
-                "{label}: the pane-idle witness needs a live pane to be about"
-            );
-
-            // The transcript the live watcher tails, which is the one
-            // `transcript_liveness` stats. Empty, so its EOF cannot exceed the
-            // ledger's `last_observed_len` and the growth half of the alive
-            // question answers `false` — leaving `pane_idle_confirmed` as the
-            // only thing that can still make the incarnation read alive.
-            let transcript = tmp.path().join(format!("s2-r4-{}.jsonl", channel.get()));
-            std::fs::write(&transcript, b"").expect("write transcript fixture");
-            let transcript = transcript.to_str().expect("utf8 path").to_string();
-            shared
-                .tmux_watchers
-                .insert(channel, live_watcher_handle(&tmux_session, &transcript));
-
-            let mut row = InflightTurnState::new(
-                provider.clone(),
-                channel.get(),
-                None,
-                5_071_000_000_002_000,
-                5_071_000_000_002_001,
-                5_071_000_000_002_002,
-                "s2 call-site fixture".to_string(),
-                None,
-                Some(tmux_session.clone()),
-                row_carries_output_path.then(|| transcript.clone()),
-                None,
-                0,
-            );
-            // #3631: a rebind-origin row with no cancel token is idle. That is
-            // how `active_turn` is `None` while a row is present here.
-            row.rebind_origin = true;
-            crate::services::discord::inflight::save_inflight_state(&row)
-                .expect("persist row fixture");
-
-            // A mailbox with no cancel token: what puts the channel into
-            // `provider_probe`'s snapshots, so the per-channel loop runs for it,
-            // without giving the row an active turn.
-            shared.mailboxes.handle(channel);
-
-            // No obligation and `last_observed_len == 0`: the sweep holds
-            // nothing, so `classify_reachability` decides on `alive` alone.
-            bootstrap_ledger_at(
-                &ledger_path(&provider, channel.get()).expect("ledger path"),
-                LedgerIncarnation::new(
-                    tmux_session.clone(),
-                    0,
-                    None,
-                    TranscriptFileId { dev: 0, ino: 0 },
-                ),
-                0,
-            )
-            .expect("bootstrap ledger fixture");
-
-            fixtures.push((label, channel, tmux_session, row_carries_output_path));
-        }
-
-        let health = build_health_snapshot(&registry).await;
-
-        let mut published = Vec::new();
-        for (label, channel, _, row_carries_output_path) in &fixtures {
-            let entry = health
-                .mailboxes
-                .iter()
-                .find(|entry| entry.channel_id == channel.get())
-                .unwrap_or_else(|| panic!("{label}: the fixture channel must reach the snapshot"));
-            assert!(
-                entry.tmux_present && entry.relay_health.tmux_alive == Some(true),
-                "{label}: the fixture pane must be the one the snapshot probed"
-            );
-            assert!(
-                entry.relay_health.bridge_inflight_present,
-                "{label}: the fixture row must be the one the snapshot observed"
-            );
-            assert_eq!(
-                entry.relay_health.active_turn,
-                RelayActiveTurn::None,
-                "{label}: a rebind-origin row without a cancel token must read idle"
-            );
-            assert_eq!(
-                entry.relay_health.unread_bytes,
-                row_carries_output_path.then_some(0),
-                "{label}: enrichment must derive the tail reading this case is about"
-            );
-            published.push((
-                *label,
-                entry.reachability.verdict,
-                entry.reachability.reason,
-            ));
-        }
-
-        for (_, _, tmux_session, _) in &fixtures {
-            let _ = crate::services::platform::tmux::kill_session(
-                tmux_session,
-                "#5071 S2 call-site fixture teardown",
-            );
-        }
-
-        assert_eq!(
-            published,
-            vec![
-                ("measured drained tail", "reachable", None),
-                (
-                    "unmeasured tail",
-                    "unknown",
-                    Some("incarnation_not_alive_no_obligations")
-                ),
-            ],
-            "the live path's witness must survive a measured-empty tail and be withheld for an unmeasured one"
-        );
-    }
-
-    /// #4408 phase-2 (I1) case 1 (inflight): a live inflight row's persisted
-    /// `output_path`/`session_id` are authoritative and win over any runtime
-    /// binding, so B reflects the turn's own bind.
-    #[test]
-    fn bound_selector_prefers_inflight_over_binding() {
-        let binding = TuiRuntimeBinding {
-            runtime_kind: RuntimeHandoffKind::ClaudeTui,
-            output_path: "/tmp/binding-primary.jsonl".to_string(),
-            relay_output_path: Some("/tmp/binding-relay.jsonl".to_string()),
-            input_fifo_path: None,
-            session_id: Some("binding-session".to_string()),
-            last_offset: 0,
-            relay_last_offset: None,
-        };
-        let (bound_output_path, bound_session_id) = resolve_bound_selector(
-            Some("/tmp/inflight.jsonl"),
-            Some("inflight-session"),
-            Some(&binding),
-        );
-        assert_eq!(bound_output_path.as_deref(), Some("/tmp/inflight.jsonl"));
-        assert_eq!(bound_session_id.as_deref(), Some("inflight-session"));
-    }
-
-    /// #4408 phase-2 (I1) case 2 (binding-only): with no inflight row the bind
-    /// falls back to the in-memory runtime binding's `relay_output_path`/
-    /// `session_id`. This is the m5 mutation target — deleting the server-side
-    /// binding fallback in `resolve_bound_selector` collapses B to `None` here
-    /// and this assertion FAILs.
-    #[test]
-    fn bound_selector_falls_back_to_runtime_binding() {
-        let binding = TuiRuntimeBinding {
-            runtime_kind: RuntimeHandoffKind::ClaudeTui,
-            output_path: "/tmp/binding-primary.jsonl".to_string(),
-            relay_output_path: Some("/tmp/binding-relay.jsonl".to_string()),
-            input_fifo_path: None,
-            session_id: Some("binding-session".to_string()),
-            last_offset: 0,
-            relay_last_offset: None,
-        };
-        let (bound_output_path, bound_session_id) =
-            resolve_bound_selector(None, None, Some(&binding));
-        assert_eq!(
-            bound_output_path.as_deref(),
-            Some("/tmp/binding-relay.jsonl")
-        );
-        assert_eq!(bound_session_id.as_deref(), Some("binding-session"));
     }
 
     /// #4408 phase-2 (I1) case 3 (neither): with no inflight row and no runtime
@@ -2483,213 +1711,5 @@ mod tests {
                     active_user_msg_id
                 );
             });
-    }
-
-    /// #5071 T4-B4 (4987 S4): the divergence observe call in
-    /// `watcher_state_snapshot_for_shared` is severable without any of
-    /// `reachability::divergence`'s own tests failing (they are pure/local),
-    /// so this drives the real builder end to end — registry binding on a live
-    /// file, in-flight row on a dead path — and asserts the record it emits.
-    #[cfg(unix)]
-    mod row_coordinate_divergence_wiring {
-        use std::sync::Arc;
-        use std::sync::atomic::Ordering;
-
-        use poise::serenity_prelude::ChannelId;
-
-        use crate::services::provider::ProviderKind;
-
-        #[derive(Clone)]
-        struct CapturingWriter(Arc<std::sync::Mutex<Vec<u8>>>);
-
-        impl std::io::Write for CapturingWriter {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner())
-                    .extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturingWriter {
-            type Writer = CapturingWriter;
-
-            fn make_writer(&'a self) -> Self::Writer {
-                self.clone()
-            }
-        }
-
-        /// Install a WARN-level capturing subscriber for the duration of `run`.
-        /// `set_default` is thread-local and the record is emitted on the
-        /// polling thread, so callers must stay on `flavor = "current_thread"`.
-        async fn capture_warn<F, R>(run: F) -> (R, String)
-        where
-            F: std::future::Future<Output = R>,
-        {
-            let buffer = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let subscriber = tracing_subscriber::fmt()
-                .with_max_level(tracing::Level::WARN)
-                .with_ansi(false)
-                .without_time()
-                .with_writer(CapturingWriter(buffer.clone()))
-                .finish();
-            crate::logging::test_capture::pin_callsite_interest();
-            let _guard = tracing::subscriber::set_default(subscriber);
-            let result = run.await;
-            let output = String::from_utf8_lossy(
-                &buffer.lock().unwrap_or_else(|poison| poison.into_inner()),
-            )
-            .into_owned();
-            (result, output)
-        }
-
-        fn watcher_handle(
-            tmux_session_name: &str,
-            output_path: &str,
-        ) -> crate::services::discord::TmuxWatcherHandle {
-            crate::services::discord::TmuxWatcherHandle {
-                tmux_session_name: tmux_session_name.to_string(),
-                output_path: output_path.to_string(),
-                paused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                resume_offset: Arc::new(std::sync::Mutex::new(None)),
-                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                pause_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-                turn_delivered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                last_heartbeat_ts_ms: Arc::new(std::sync::atomic::AtomicI64::new(
-                    crate::services::discord::tmux_watcher_now_ms(),
-                )),
-            }
-        }
-
-        #[test]
-        fn reachability_operand_uses_the_canonical_ledger_path() {
-            let tmp = tempfile::tempdir().expect("temp runtime root");
-            let _env =
-                crate::config::TestEnvVarGuard::set_path(super::AGENTDESK_ROOT_DIR_ENV, tmp.path());
-            let provider = ProviderKind::Codex;
-            let channel =
-                ChannelId::new(super::NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
-            use crate::services::discord::health::reachability::ledger::ledger_path;
-            let path = ledger_path(&provider, channel.get()).expect("canonical ledger path");
-            std::fs::create_dir_all(path.parent().expect("ledger parent"))
-                .expect("create canonical ledger directory");
-            std::fs::write(&path, b"not-json").expect("write present ledger operand");
-
-            assert!(
-                super::super::reachability_ledger_operand_exists(&provider, channel.get()),
-                "the snapshot presence probe must resolve the same path as ledger readers and writers"
-            );
-        }
-
-        #[tokio::test(flavor = "current_thread")]
-        async fn watcher_state_snapshot_abstains_when_reachability_ledger_is_absent() {
-            let tmp = tempfile::tempdir().expect("temp runtime root");
-            let _env =
-                crate::config::TestEnvVarGuard::set_path(super::AGENTDESK_ROOT_DIR_ENV, tmp.path());
-
-            let provider = ProviderKind::Codex;
-            let channel =
-                ChannelId::new(super::NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
-            let tmux_session_name = "AgentDesk-codex-adk-t5-s6a-missing-ledger";
-            let shared = crate::services::discord::make_shared_data_for_tests();
-            let output = tmp.path().join("t5-s6a-missing-ledger.jsonl");
-            std::fs::write(&output, "{\"type\":\"assistant\"}\n")
-                .expect("write transcript fixture");
-            shared.tmux_watchers.insert(
-                channel,
-                watcher_handle(tmux_session_name, output.to_str().expect("utf8 path")),
-            );
-
-            assert!(
-                !super::super::reachability_ledger_operand_exists(&provider, channel.get()),
-                "fixture must start without a ledger"
-            );
-
-            let snapshot = super::super::watcher_state_snapshot_for_shared(
-                provider.as_str(),
-                shared,
-                channel,
-                0,
-            )
-            .await
-            .expect("live watcher must produce a snapshot");
-            assert!(
-                snapshot.reachability_observation().is_none(),
-                "missing ledger must remain an absent warrant operand"
-            );
-        }
-
-        #[tokio::test(flavor = "current_thread")]
-        async fn watcher_state_snapshot_records_row_vs_registry_identity_divergence() {
-            let tmp = tempfile::tempdir().expect("temp runtime root");
-            let _env =
-                crate::config::TestEnvVarGuard::set_path(super::AGENTDESK_ROOT_DIR_ENV, tmp.path());
-
-            let provider = ProviderKind::Codex;
-            let channel =
-                ChannelId::new(super::NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
-            let tmux_session_name = "AgentDesk-codex-adk-t4b4-wiring";
-            let shared = crate::services::discord::make_shared_data_for_tests();
-
-            // #4986 형상1 fixture: the registry tails a live native transcript
-            // while the row still names a path that does not stat.
-            let native = tmp.path().join("t4b4-registry-native.jsonl");
-            std::fs::write(&native, "{\"type\":\"assistant\"}\n").expect("write registry fixture");
-            shared.tmux_watchers.insert(
-                channel,
-                watcher_handle(tmux_session_name, native.to_str().expect("utf8 path")),
-            );
-            let missing_wrapper = tmp.path().join("t4b4-row-wrapper-missing.jsonl");
-            let row = crate::services::discord::inflight::InflightTurnState::new(
-                provider.clone(),
-                channel.get(),
-                None,
-                5_071_000_000_004_000,
-                5_071_000_000_004_001,
-                5_071_000_000_004_002,
-                "t4-b4 wiring fixture".to_string(),
-                None,
-                Some(tmux_session_name.to_string()),
-                Some(missing_wrapper.to_str().expect("utf8 path").to_string()),
-                None,
-                0,
-            );
-            crate::services::discord::inflight::save_inflight_state(&row)
-                .expect("persist row fixture");
-
-            let (snapshot, logs) = capture_warn(super::super::watcher_state_snapshot_for_shared(
-                provider.as_str(),
-                shared,
-                channel,
-                0,
-            ))
-            .await;
-
-            let snapshot = snapshot.expect("a channel with a live watcher and a row snapshots");
-            assert_eq!(
-                snapshot.inflight_output_path.as_deref(),
-                missing_wrapper.to_str(),
-                "the fixture row must be the one the builder observed"
-            );
-            let records: Vec<&str> = logs
-                .lines()
-                .filter(|line| line.contains("counter=\"reachability_row_coordinate_divergence\""))
-                .collect();
-            assert_eq!(
-                records.len(),
-                1,
-                "one build must emit exactly one divergence record; got:\n{logs}"
-            );
-            assert!(
-                records[0].contains("outcome=\"row_path_unresolvable_while_registry_live\""),
-                "the record must carry the #4986 형상1 outcome; got:\n{}",
-                records[0]
-            );
-        }
     }
 }

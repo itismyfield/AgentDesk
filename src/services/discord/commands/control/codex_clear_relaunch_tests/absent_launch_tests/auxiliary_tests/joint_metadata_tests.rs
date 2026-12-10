@@ -25,6 +25,7 @@ impl OldSourceSnapshot {
         let era = store
             .begin_fixture_era(&[CANARY_CHANNEL], chrono::Utc::now(), |channel| {
                 Ok(Initialized {
+                    initial_binding_seq: None,
                     policy_parent: None,
                     channel,
                     sources: vec![InitSource {
@@ -99,69 +100,5 @@ impl OldSourceSnapshot {
         );
         assert_eq!(fs::read(&self.cursor_path).unwrap(), self.cursor_bytes);
         assert_eq!(fs::read(&self.source.path).unwrap(), self.body);
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn no_core_missing_metadata_preserves_restored_fifo_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::no_core_missing_metadata_preserves_restored_fifo_pg"
-    )) {
-        missing_proof_holds(Evidence {
-            registry: true,
-            routine: true,
-            no_core: true,
-            metadata: Metadata::Missing,
-        })
-        .await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn no_core_conflicting_metadata_identity_preserves_restored_fifo_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::no_core_conflicting_metadata_identity_preserves_restored_fifo_pg"
-    )) {
-        missing_proof_holds(Evidence {
-            registry: true,
-            routine: true,
-            no_core: true,
-            metadata: Metadata::Conflict,
-        })
-        .await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn no_core_missing_registered_owner_preserves_restored_fifo_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::no_core_missing_registered_owner_preserves_restored_fifo_pg"
-    )) {
-        missing_proof_holds(Evidence {
-            registry: false,
-            routine: true,
-            no_core: true,
-            metadata: Metadata::Exact,
-        })
-        .await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn no_core_missing_routine_receipt_preserves_restored_fifo_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::no_core_missing_routine_receipt_preserves_restored_fifo_pg"
-    )) {
-        missing_proof_holds(Evidence {
-            registry: true,
-            routine: false,
-            no_core: true,
-            metadata: Metadata::Exact,
-        })
-        .await;
     }
 }

@@ -454,10 +454,11 @@ pub(super) fn preserve_native_before_boot_reap(
     provider: &ProviderKind,
 ) -> Result<bool, String> {
     let source = root.join("injected_frames.json");
-    let records = crate::services::tui_input::human_frame::history::v2::native::boot_records(
-        &source,
-        provider.as_str(),
-    )?;
+    let records =
+        crate::services::tui_input::human_frame::history::v2::native_delivery::boot_custody_records(
+            &source,
+            provider.as_str(),
+        )?;
     if records.is_empty() {
         return Ok(false);
     }
@@ -520,7 +521,7 @@ fn before_segment_copy(source: &Path) {
 pub(in crate::services::discord) use native_input_custody::persist_native_boot_record;
 #[cfg(unix)]
 pub(in crate::services::discord) use native_input_custody::{
-    native_boot_records, persist_native_boot_record_off_worker, preserve_native_before_discard,
+    native_boot_records_held, persist_native_boot_record_off_worker, preserve_native_before_discard,
 };
 
 pub fn inflight_runtime_root() -> Option<PathBuf> {

@@ -275,29 +275,6 @@ pub fn record_commit_tombstone_at(
     );
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn record_commit_tombstone_at_with_offset(
-    now_ms: u64,
-    provider: &str,
-    tmux_session_name: &str,
-    channel_id: u64,
-    committed_user_msg_id: u64,
-    committed_started_at: &str,
-    committed_turn_start_offset: Option<u64>,
-) {
-    record_commit_tombstone_at_with_offsets(
-        now_ms,
-        provider,
-        tmux_session_name,
-        channel_id,
-        committed_user_msg_id,
-        committed_started_at,
-        committed_turn_start_offset,
-        false,
-        None,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn record_commit_tombstone_at_with_offsets(
     now_ms: u64,

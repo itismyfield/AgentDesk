@@ -15,12 +15,12 @@ use sqlx::postgres::PgRow;
 use sqlx::{Postgres, QueryBuilder, Row};
 use std::path::{Path as FsPath, PathBuf};
 
-use super::{AppState, agents_setup};
+use super::{AppState, agents_setup, pipeline::pipeline_override_error};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::cluster::{node_registry, session_routing};
 use crate::services::git::{GitCommand, GitCommandError};
 use crate::services::observability::session_inventory::derive_visual_status;
-use crate::services::pipeline_override::{PipelineOverrideError, PipelineOverrideService};
+use crate::services::pipeline_override::PipelineOverrideService;
 use crate::utils::input_validation::validate_agent_id;
 
 // ── Query / Body structs ─────────────────────────────────────────
@@ -143,18 +143,6 @@ fn merged_channel_values(
 
 fn parse_pipeline_config_json(raw: Option<String>) -> Option<serde_json::Value> {
     raw.and_then(|value| serde_json::from_str::<serde_json::Value>(&value).ok())
-}
-
-fn pipeline_override_error(error: PipelineOverrideError) -> AppError {
-    match error {
-        PipelineOverrideError::BadRequest(error) => {
-            AppError::bad_request(format!("invalid pipeline_config: {error}"))
-        }
-        PipelineOverrideError::NotFound(error) => AppError::not_found(error),
-        PipelineOverrideError::Database(error) => {
-            AppError::internal(error).with_code(ErrorCode::Database)
-        }
-    }
 }
 
 fn visual_status_fields(row: &PgRow, agent_status: Option<&str>) -> (String, String, String) {
@@ -401,16 +389,16 @@ async fn write_prompt_at_path_if_changed(
 pub(super) async fn list_agents(
     State(state): State<AppState>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    if let Some(pool) = state.pg_pool_ref() {
-        let agents = list_agents_pg(pool).await.unwrap_or_default();
-        return Ok((StatusCode::OK, Json(json!({ "agents": agents }))));
-    }
-
-    Err(AppError::new(
-        StatusCode::OK,
-        ErrorCode::Database,
-        "postgres pool unavailable",
-    ))
+    let pool = state.pg_pool_ref().ok_or_else(|| {
+        AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Database,
+            "postgres pool unavailable",
+        )
+    })?;
+    let agents = list_agents_pg(pool).await;
+    let agents = agents.map_err(|e| AppError::internal(e).with_code(ErrorCode::Database))?;
+    Ok((StatusCode::OK, Json(json!({ "agents": agents }))))
 }
 
 pub(super) async fn get_agent(
@@ -632,7 +620,7 @@ pub(super) async fn update_agent(
             if pipeline_config.is_null() {
                 let service = PipelineOverrideService::new(pool);
                 if let Err(error) = service.validate_agent_pipeline_config(&id, None).await {
-                    return Err(pipeline_override_error(error));
+                    return Err(pipeline_override_error(error, "invalid pipeline_config: "));
                 }
                 separated.push("pipeline_config = NULL");
             } else {
@@ -642,7 +630,7 @@ pub(super) async fn update_agent(
                     .validate_agent_pipeline_config(&id, Some(pipeline_config))
                     .await
                 {
-                    return Err(pipeline_override_error(error));
+                    return Err(pipeline_override_error(error, "invalid pipeline_config: "));
                 }
                 separated
                     .push("pipeline_config = ")
@@ -973,6 +961,7 @@ pub(super) async fn list_sessions(
                 model, tokens, cwd, to_char(last_heartbeat, 'YYYY-MM-DD HH24:MI:SS') AS last_heartbeat
          FROM sessions
          WHERE status IN ('connected', 'turn_active', 'awaiting_bg', 'awaiting_user', 'idle', 'working')
+           AND closed_at IS NULL
          ORDER BY id",
     )
     .fetch_all(pool)

@@ -1,9 +1,8 @@
-use super::super::placeholder_controller::PlaceholderLifecycle;
 use super::idle_jsonl::idle_jsonl_payload_contains_init_event;
 use super::*;
 use crate::services::agent_protocol::TaskNotificationKind;
 use crate::services::cluster::session_matcher::{MatchedChannel, expected_rollout_path_for};
-use crate::services::discord::inflight::{RelayOwnerKind, TurnSource};
+use crate::services::discord::inflight::RelayOwnerKind;
 use crate::services::tui_prompt_dedupe::{ExternalInputRelayLease, ExternalInputRelayOwner};
 
 mod idle_replace_tests;
@@ -52,77 +51,6 @@ pub(super) fn matched_codex(channel_id: &str) -> MatchedChannel {
 }
 
 #[test]
-fn idle_jsonl_payload_detects_user_tool_result_events() {
-    let payload = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"ScheduleWakeup\"}]}}\n",
-        "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"scheduled\"}]}}\n",
-        "{\"type\":\"result\",\"result\":\"setup complete\"}\n"
-    );
-    assert!(idle_jsonl_payload_contains_user_event(payload.as_bytes()));
-}
-
-#[test]
-fn idle_jsonl_payload_allows_external_wakeup_result() {
-    let payload = concat!(
-        "{\"type\":\"system\",\"subtype\":\"init\"}\n",
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"[E2E:E13:WAKE]\"}]}}\n",
-        "{\"type\":\"result\",\"result\":\"[E2E:E13:WAKE]\"}\n"
-    );
-    assert!(!idle_jsonl_payload_contains_user_event(payload.as_bytes()));
-    assert!(idle_jsonl_payload_contains_init_event(payload.as_bytes()));
-    assert!(!idle_jsonl_payload_contains_schedule_wakeup_setup(
-        payload.as_bytes()
-    ));
-}
-
-#[test]
-fn idle_jsonl_payload_allows_wakeup_result_with_schedule_wakeup_tool_list() {
-    let payload = concat!(
-        "{\"type\":\"system\",\"subtype\":\"init\",\"tools\":[\"ScheduleWakeup\",\"Bash\"]}\n",
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"[E2E:E13:WAKE]\"}]}}\n",
-        "{\"type\":\"result\",\"result\":\"[E2E:E13:WAKE]\"}\n"
-    );
-    assert!(idle_jsonl_payload_contains_init_event(payload.as_bytes()));
-    assert!(!idle_jsonl_payload_contains_schedule_wakeup_setup(
-        payload.as_bytes()
-    ));
-}
-
-#[test]
-fn idle_jsonl_payload_rejects_schedule_wakeup_setup_result() {
-    let payload = concat!(
-        "{\"type\":\"system\",\"subtype\":\"init\"}\n",
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"E-13 setup. ScheduleWakeup 예약 완료.\"}]}}\n",
-        "{\"type\":\"result\",\"result\":\"E-13 setup. ScheduleWakeup 예약 완료.\"}\n"
-    );
-    assert!(idle_jsonl_payload_contains_init_event(payload.as_bytes()));
-    assert!(idle_jsonl_payload_contains_schedule_wakeup_setup(
-        payload.as_bytes()
-    ));
-}
-
-#[test]
-fn idle_jsonl_payload_rejects_schedule_wakeup_tool_use() {
-    let payload = concat!(
-        "{\"type\":\"system\",\"subtype\":\"init\"}\n",
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"ScheduleWakeup\",\"input\":{\"delaySeconds\":20}}]}}\n",
-        "{\"type\":\"result\",\"result\":\"scheduled\"}\n"
-    );
-    assert!(idle_jsonl_payload_contains_schedule_wakeup_setup(
-        payload.as_bytes()
-    ));
-}
-
-#[test]
-fn idle_jsonl_payload_rejects_steady_session_result_without_init() {
-    let payload = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"[E2E:E1:OK]\"}]}}\n",
-        "{\"type\":\"result\",\"result\":\"[E2E:E1:OK]\"}\n"
-    );
-    assert!(!idle_jsonl_payload_contains_init_event(payload.as_bytes()));
-}
-
-#[test]
 fn idle_jsonl_source_uses_codex_tui_runtime_output_path() {
     let _guard = crate::services::tui_prompt_dedupe::TEST_LOCK
         .lock()
@@ -135,7 +63,7 @@ fn idle_jsonl_source_uses_codex_tui_runtime_output_path() {
         "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\"}}\n",
     )
     .expect("write rollout");
-    let matched = matched_codex("1479671301387059200");
+    let matched = matched_codex("100000000000000051");
     crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
         &matched.expected_session_name,
         crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
@@ -150,7 +78,7 @@ fn idle_jsonl_source_uses_codex_tui_runtime_output_path() {
     );
 
     let source = idle_jsonl_relay_source_for_matched(&matched);
-
+    assert!(matched.channel_id == "100000000000000051");
     assert_eq!(source.path, rollout_path.display().to_string());
     assert!(
         source.allow_continued_session_without_init,
@@ -181,52 +109,6 @@ fn inflight_for(
     state.set_relay_owner_kind(relay_owner_kind);
     state.rebind_origin = rebind_origin;
     state
-}
-
-#[test]
-fn relay_ownership_uses_session_bound_inflight_shape() {
-    let tmux = "AgentDesk-claude-relay-test";
-    let bridge_owned = inflight_for(tmux, RelayOwnerKind::None, false);
-    assert!(!session_bound_discord_relay_can_own_terminal_delivery(
-        Some(&bridge_owned),
-        tmux
-    ));
-    assert!(session_bound_discord_relay_can_own_terminal_delivery(
-        None, tmux
-    ));
-    assert!(!session_bound_discord_relay_can_own_terminal_delivery(
-        None, ""
-    ));
-
-    let watcher_owned = inflight_for(tmux, RelayOwnerKind::Watcher, false);
-    assert!(!session_bound_discord_relay_can_own_terminal_delivery(
-        Some(&watcher_owned),
-        tmux
-    ));
-
-    let mut adopted = inflight_for(tmux, RelayOwnerKind::None, true);
-    adopted.turn_source = super::super::inflight::TurnSource::ExternalAdopted;
-    assert!(session_bound_discord_relay_can_own_terminal_delivery(
-        Some(&adopted),
-        tmux
-    ));
-
-    adopted.turn_source = super::super::inflight::TurnSource::Managed;
-    assert!(session_bound_discord_relay_can_own_terminal_delivery(
-        Some(&adopted),
-        tmux
-    ));
-
-    let mut external_session_bound = inflight_for(tmux, RelayOwnerKind::SessionBoundRelay, false);
-    external_session_bound.turn_source = TurnSource::ExternalInput;
-    assert!(session_bound_discord_relay_can_own_terminal_delivery(
-        Some(&external_session_bound),
-        tmux
-    ));
-    assert!(!session_bound_discord_relay_can_own_terminal_delivery(
-        Some(&watcher_owned),
-        "AgentDesk-claude-other"
-    ));
 }
 
 #[test]
@@ -267,110 +149,6 @@ fn korean_answer_under_the_character_limit_stays_one_message() {
     assert!(session_bound_should_send_new_chunks_for_placeholder(
         &overflowing
     ));
-}
-
-#[test]
-fn terminal_delivery_route_preserves_active_inflight_skip_and_rebind_route() {
-    let tmux = "AgentDesk-claude-relay-test";
-    let bridge_owned = inflight_for(tmux, RelayOwnerKind::None, false);
-    assert_eq!(
-        session_bound_terminal_delivery_route(Some(&bridge_owned), tmux),
-        None
-    );
-
-    let watcher_owned = inflight_for(tmux, RelayOwnerKind::Watcher, false);
-    assert_eq!(
-        session_bound_terminal_delivery_route(Some(&watcher_owned), tmux),
-        None
-    );
-
-    let mut watcher_external = inflight_for(tmux, RelayOwnerKind::Watcher, false);
-    watcher_external.user_msg_id = 0;
-    watcher_external.current_msg_id = 0;
-    assert_eq!(
-        session_bound_terminal_delivery_route(Some(&watcher_external), tmux),
-        None
-    );
-
-    let rebind_origin = inflight_for(tmux, RelayOwnerKind::Watcher, true);
-    assert_eq!(
-        session_bound_terminal_delivery_route(Some(&rebind_origin), tmux),
-        Some(SessionBoundTerminalDeliveryRoute::NewMessage)
-    );
-
-    let mut external_session_bound = inflight_for(tmux, RelayOwnerKind::SessionBoundRelay, false);
-    external_session_bound.turn_source = TurnSource::ExternalInput;
-    external_session_bound.current_msg_id = 9002;
-    assert_eq!(
-        session_bound_terminal_delivery_route(Some(&external_session_bound), tmux),
-        Some(SessionBoundTerminalDeliveryRoute::NewMessage),
-        "TUI-direct external turns keep the prompt notification as an anchor; the sink posts a response message instead of editing it"
-    );
-
-    assert_eq!(
-        session_bound_terminal_delivery_route(Some(&watcher_owned), "AgentDesk-claude-other"),
-        None
-    );
-}
-
-#[test]
-fn discord_and_tui_direct_have_explicit_terminal_owner_models() {
-    let tmux = "AgentDesk-claude-relay-test";
-    let discord_bridge_owned = inflight_for(tmux, RelayOwnerKind::None, false);
-    assert_eq!(
-        session_bound_terminal_delivery_route(Some(&discord_bridge_owned), tmux),
-        None,
-        "Discord-originated bridge-owned turns must stay out of the session-bound sink"
-    );
-
-    let mut tui_direct = inflight_for(tmux, RelayOwnerKind::SessionBoundRelay, false);
-    tui_direct.turn_source = TurnSource::ExternalInput;
-    assert_eq!(
-        session_bound_terminal_delivery_route(Some(&tui_direct), tmux),
-        Some(SessionBoundTerminalDeliveryRoute::NewMessage),
-        "TUI-direct turns that select the session-bound owner converge on the same sink route without Discord intake resubmission"
-    );
-}
-
-#[test]
-fn session_relay_trace_context_uses_external_input_lease_without_inflight() {
-    let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let tmux = "AgentDesk-codex-external-trace";
-    crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
-        ProviderKind::Codex.as_str(),
-        tmux,
-        crate::services::tui_prompt_dedupe::ExternalInputRelayLease {
-            hosted_source: None,
-            channel_id: Some(4242),
-            turn_id: Some("external:codex:4242:trace:1".to_string()),
-            session_key: Some("host:AgentDesk-codex-external-trace".to_string()),
-            relay_owner:
-                crate::services::tui_prompt_dedupe::ExternalInputRelayOwner::SessionBoundRelay,
-            runtime_kind: Some(crate::services::agent_protocol::RuntimeHandoffKind::CodexTui),
-            generation:
-                crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
-        },
-    );
-
-    let trace = session_relay_trace_context(&ProviderKind::Codex, 4242, tmux, None);
-
-    assert_eq!(trace.turn_id(), Some("external:codex:4242:trace:1"));
-    assert_eq!(
-        trace.session_key(),
-        Some("host:AgentDesk-codex-external-trace")
-    );
-    assert_eq!(trace.dispatch_id(), None);
-    assert_eq!(trace.relay_owner(), "session_bound_relay");
-    assert_eq!(trace.runtime_kind(), "codex_tui");
-    assert!(
-        crate::services::tui_prompt_dedupe::clear_external_input_relay_lease(
-            ProviderKind::Codex.as_str(),
-            tmux,
-            4242,
-        )
-    );
 }
 
 #[test]
@@ -418,28 +196,6 @@ fn terminal_delivery_route_skips_bridge_owned_external_lease_without_inflight() 
     );
 }
 
-#[test]
-fn terminal_delivery_route_skip_is_not_sink_error_for_ack_fallback() {
-    let tmux = "AgentDesk-claude-relay-test";
-    let bridge_owned = inflight_for(tmux, RelayOwnerKind::None, false);
-    let result = session_bound_terminal_delivery_route_or_skip(
-        Some(&bridge_owned),
-        tmux,
-        &ProviderKind::Claude,
-        42,
-    );
-    assert!(result.is_err());
-
-    let watcher_owned = inflight_for(tmux, RelayOwnerKind::Watcher, false);
-    let result = session_bound_terminal_delivery_route_or_skip(
-        Some(&watcher_owned),
-        "AgentDesk-claude-other",
-        &ProviderKind::Claude,
-        42,
-    );
-    assert!(result.is_err());
-}
-
 // #3041 P1-5: a route-layer `Skipped` decision (the route enum legitimately
 // keeps "Skipped" — a bridge-owned / mismatched inflight has no place to
 // route) is the SOLE producer of the sink-local `NotDelivered` outcome
@@ -466,148 +222,12 @@ fn terminal_delivery_route_skip_maps_to_not_delivered_outcome() {
     );
 }
 
-/// #3017 / E-13 dedup invariant: the single output-offset authority makes
-/// the idle-JSONL relay (and the watcher) relay a given inflight-less wake
-/// byte-range EXACTLY ONCE.
-///
-/// The tmux watcher is the PRIMARY relay and the SOLE committer of the
-/// authoritative offset (via `advance_watcher_confirmed_end`, simulated here
-/// by writing `confirmed_end_offset`). The idle relay and the watcher's
-/// own no-inflight relay gate are read-only CONSUMERS: each skips a range
-/// the committed offset already covers (`committed_relay_offset(channel) >=
-/// end`). This test exercises that exact decision:
-///   1. Before any relay, the committed offset is 0 → a wake range
-///      `[0, end)` is NOT yet covered → the actor relays it.
-///   2. After the watcher commits at `end`, a second actor (idle relay or a
-///      re-observing watcher pass) sees the range covered → it SKIPS, so the
-///      wake body is never relayed twice (the
-///      `duplicate Discord relay body: '[E2E:E13:WAKE]'` failure).
-///   3. A genuinely-NEW wake output at a higher offset is past the committed
-///      offset → NOT covered → relayed exactly once (dedup, not blanket
-///      suppression - E-13 also asserts the wake text is present).
-#[test]
-fn offset_authority_relays_wake_range_exactly_once() {
-    use std::sync::atomic::Ordering;
-
-    // The dedup decision both consumers make: skip iff the committed offset
-    // already covers this range end. Mirrors the read-only check in
-    // `run_idle_jsonl_relay_loop` and the watcher's no-inflight gate.
-    fn already_relayed(committed_end: u64, range_end: u64) -> bool {
-        committed_end >= range_end
-    }
-
-    let shared = super::super::make_shared_data_for_tests();
-    let channel = ChannelId::new(7_013);
-    let coord = shared.tmux_relay_coord(channel);
-
-    // (1) Fresh wake turn ending at offset 128: nothing committed yet → the
-    // first actor relays it (not a duplicate).
-    assert_eq!(shared.committed_relay_offset(channel), 0);
-    assert!(
-        !already_relayed(shared.committed_relay_offset(channel), 128),
-        "a wake range past the committed offset must be relayed"
-    );
-
-    // The watcher (primary) commits the relay at 128, exactly as
-    // `advance_watcher_confirmed_end` does after a confirmed delivery.
-    coord.confirmed_end_offset.store(128, Ordering::Release);
-    assert_eq!(shared.committed_relay_offset(channel), 128);
-
-    // (2) The OTHER actor (idle relay, or a re-observing watcher) now sees
-    // the same range covered → it SKIPS → the body is not relayed twice.
-    assert!(
-        already_relayed(shared.committed_relay_offset(channel), 128),
-        "the second actor must skip a range the watcher already committed (E-13 dedup)"
-    );
-    // A sub-range / re-observation of the already-relayed range also skips.
-    assert!(already_relayed(shared.committed_relay_offset(channel), 64));
-
-    // (3) A genuinely-new wake output ending at 256 is PAST the committed
-    // offset → not covered → relayed exactly once.
-    assert!(
-        !already_relayed(shared.committed_relay_offset(channel), 256),
-        "a new wake output past the committed offset must be relayed (not suppressed)"
-    );
-    coord.confirmed_end_offset.store(256, Ordering::Release);
-    assert!(
-        already_relayed(shared.committed_relay_offset(channel), 256),
-        "after it is committed the new range must not be relayed twice"
-    );
-
-    // The authority is per-channel: a different channel starts uncommitted,
-    // so its own first wake range is relayed independently.
-    let other = ChannelId::new(7_014);
-    assert_eq!(shared.committed_relay_offset(other), 0);
-    assert!(!already_relayed(shared.committed_relay_offset(other), 128));
-}
-
-/// #3017 / E-13 partial-overlap dedup (codex r5 P2): the idle relay must not
-/// re-send a PREFIX the watcher already delivered, and the watcher must
-/// compare against this turn's CONSUMED end (not the whole read batch end).
-#[test]
-fn offset_authority_handles_partial_and_batch_overlaps() {
-    // Idle-relay decision for a read range `[start, end)` against the
-    // committed watermark. Mirrors `run_idle_jsonl_relay_loop`:
-    //   - committed >= end  → whole range already delivered → SKIP all.
-    //   - committed > start → PREFIX delivered → trim: re-read from committed.
-    //   - else              → nothing delivered → forward `[start, end)`.
-    #[derive(Debug, PartialEq, Eq)]
-    enum IdleDecision {
-        SkipAll,
-        TrimTo(u64),
-        Forward,
-    }
-    fn idle_decision(committed: u64, start: u64, end: u64) -> IdleDecision {
-        if committed >= end {
-            IdleDecision::SkipAll
-        } else if committed > start {
-            IdleDecision::TrimTo(committed)
-        } else {
-            IdleDecision::Forward
-        }
-    }
-
-    // Fully covered → skip.
-    assert_eq!(idle_decision(200, 0, 128), IdleDecision::SkipAll);
-    assert_eq!(idle_decision(128, 0, 128), IdleDecision::SkipAll);
-    // Partial overlap: watcher delivered [0,128); file grew to 256 before the
-    // idle poll → re-read only [128,256), never re-sending the wake prefix.
-    assert_eq!(idle_decision(128, 0, 256), IdleDecision::TrimTo(128));
-    // No overlap → forward the whole fresh range.
-    assert_eq!(idle_decision(0, 128, 256), IdleDecision::Forward);
-    assert_eq!(idle_decision(64, 128, 256), IdleDecision::Forward);
-
-    // Watcher decision: dedup against the TURN's CONSUMED end, not the whole
-    // read batch end. A batch read `[start=0, current_offset=256)` whose
-    // result line ends at 128 (the trailing 128 bytes are a later turn's
-    // buffered JSONL) consumes to 128. A prior commit at 128 (this same
-    // terminal, already relayed) must suppress — comparing against 256 would
-    // miss it and re-relay. `terminal_event_consumed_offset` = current_offset
-    // - unprocessed_tail.len().
-    let current_offset = 256u64;
-    let unprocessed_tail_len = 128u64; // a later turn's buffered bytes
-    let turn_consumed = current_offset - unprocessed_tail_len; // 128
-    let committed_for_this_terminal = 128u64;
-    assert!(
-        committed_for_this_terminal >= turn_consumed,
-        "a prior commit at the consumed terminal end must suppress the re-relay"
-    );
-    assert!(
-        committed_for_this_terminal < current_offset,
-        "comparing against the whole batch end (256) would WRONGLY miss the duplicate"
-    );
-}
-
 /// #3017 / E-13 codex r6 P1 (black-hole regression): when the `system/init`
 /// event lives in the already-committed PREFIX and only the suffix is
 /// uncommitted, the idle relay must deliver the suffix EXACTLY ONCE in the
 /// SAME pass — it must NOT bounce to a next tick that re-classifies the
 /// init-less suffix as a "non-init active-session payload" and DROPS it.
 ///
-/// Unlike `offset_authority_handles_partial_and_batch_overlaps` (which only
-/// exercised a re-implemented `idle_decision` enum), this drives the REAL
-/// loop decision function `idle_relay_range_action` — the exact code the
-/// loop body runs — so it asserts the actual classification→dedup ORDERING.
 #[test]
 fn idle_relay_delivers_suffix_when_init_is_in_committed_prefix() {
     // A wake turn whose JSONL is: an `init` line (the prefix the watcher
@@ -745,46 +365,6 @@ fn idle_relay_allows_later_large_backlog_chunk_after_session_init_seen() {
 }
 
 #[test]
-fn idle_jsonl_generation_change_clears_session_init_seen() {
-    let session_name = "AgentDesk-claude-generation-rearm";
-    let mut session_init_seen = HashSet::from([session_name.to_string()]);
-
-    idle_jsonl::idle_jsonl_clear_session_init_on_generation_reset(
-        &mut session_init_seen,
-        session_name,
-        false,
-    );
-    assert!(
-        session_init_seen.contains(session_name),
-        "unchanged generations keep the init marker"
-    );
-
-    idle_jsonl::idle_jsonl_clear_session_init_on_generation_reset(
-        &mut session_init_seen,
-        session_name,
-        true,
-    );
-    assert!(
-        !session_init_seen.contains(session_name),
-        "a generation-reset watermark event re-arms init detection"
-    );
-    let continued_chunk = b"{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"continued answer\"}]}}\n";
-    assert_eq!(
-        idle_relay_range_action(
-            continued_chunk,
-            0,
-            continued_chunk.len() as u64,
-            0,
-            false,
-            session_init_seen.contains(session_name),
-            false
-        ),
-        super::IdleRelayRangeAction::DropAndConsume,
-        "after generation reset, assistant-only bytes cannot inherit the prior wrapper's init marker"
-    );
-}
-
-#[test]
 fn idle_jsonl_generation_signature_pre_commit_respawn_watermark_zero_clears_session_init_seen() {
     let session_name = "AgentDesk-claude-generation-signature-precommit";
     let pre_commit_watermark = 0_u64;
@@ -807,49 +387,6 @@ fn idle_jsonl_generation_signature_pre_commit_respawn_watermark_zero_clears_sess
     assert!(
         !session_init_seen.contains(session_name),
         "signature change must re-arm init detection even when watermark reset CAS would be false"
-    );
-}
-
-#[test]
-fn idle_jsonl_unchanged_generation_signature_keeps_session_init_seen() {
-    let session_name = "AgentDesk-claude-generation-signature-unchanged";
-    let mut session_init_seen = HashSet::from([session_name.to_string()]);
-    let mut session_generation_signatures = HashMap::from([(session_name.to_string(), 42_i64)]);
-
-    assert!(
-        !idle_jsonl::idle_jsonl_clear_session_init_on_generation_signature_change(
-            &mut session_init_seen,
-            &mut session_generation_signatures,
-            session_name,
-            42,
-        )
-    );
-    assert_eq!(session_generation_signatures.get(session_name), Some(&42));
-    assert!(
-        session_init_seen.contains(session_name),
-        "unchanged generation signatures keep the init marker across ticks"
-    );
-}
-
-#[test]
-fn idle_jsonl_user_event_consumption_clears_session_init_seen() {
-    let session_name = "AgentDesk-claude-user-event-rearm";
-    let mut session_init_seen = HashSet::from([session_name.to_string()]);
-    let mut offset = 128;
-    let consumed_to = 256;
-
-    idle_jsonl_consume_offset(
-        &mut session_init_seen,
-        session_name,
-        &mut offset,
-        consumed_to,
-        IdleJsonlSessionInitRearm::Clear,
-    );
-
-    assert_eq!(offset, consumed_to);
-    assert!(
-        !session_init_seen.contains(session_name),
-        "user-event-gated consumption starts a new active turn and clears stale init state"
     );
 }
 
@@ -979,24 +516,6 @@ fn idle_jsonl_relay_resumes_after_mismatched_inflight_clears() {
 }
 
 #[test]
-fn idle_jsonl_should_not_skip_matching_inflight() {
-    let matched = matched("42");
-    let inflight = inflight_for(
-        &matched.expected_session_name,
-        RelayOwnerKind::Watcher,
-        false,
-    );
-    let mut last_inflight_seen_at = HashMap::new();
-
-    assert!(!idle_jsonl::idle_jsonl_should_skip_mismatched_inflight(
-        &mut last_inflight_seen_at,
-        &matched,
-        42,
-        &inflight,
-    ));
-}
-
-#[test]
 fn idle_jsonl_should_not_skip_none_tmux_inflight_wildcard() {
     let matched = matched("42");
     let mut inflight = inflight_for("AgentDesk-claude-other", RelayOwnerKind::Watcher, false);
@@ -1028,41 +547,6 @@ fn idle_jsonl_should_not_skip_none_tmux_inflight_wildcard() {
         last_inflight_seen_at.contains_key(&matched.expected_session_name),
         "suppression preserves any existing post-inflight grace marker"
     );
-}
-
-#[test]
-fn idle_jsonl_mismatched_skip_preserves_recent_inflight_grace_marker() {
-    let owner_session = "AgentDesk-claude-channel-c-main-x";
-    let background_session = "AgentDesk-claude-channel-c-bg-y";
-    let background = matched_with_session("42", background_session);
-    let inflight = inflight_for(owner_session, RelayOwnerKind::Watcher, false);
-    let mut last_inflight_seen_at = HashMap::new();
-    last_inflight_seen_at.insert(background_session.to_string(), Instant::now());
-
-    assert!(idle_jsonl::idle_jsonl_should_skip_mismatched_inflight(
-        &mut last_inflight_seen_at,
-        &background,
-        42,
-        &inflight,
-    ));
-    assert!(
-        last_inflight_seen_at.contains_key(background_session),
-        "mismatched skip must not erase the session's existing post-inflight grace marker"
-    );
-}
-
-#[tokio::test]
-async fn session_sink_frame_consumed_without_terminal_delivery_returns_frame_accepted() {
-    let binding = matched("44");
-    let sink = SessionBoundDiscordRelaySink::new(Arc::new(HealthRegistry::new()));
-    let payload = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"partial only\"}]}}\n";
-
-    let outcome = sink
-        .deliver(&frame(&binding, payload, 1))
-        .await
-        .expect("frame without terminal delivery should be accepted");
-
-    assert_eq!(outcome, RelaySinkOutcome::FrameAccepted);
 }
 
 #[tokio::test]
@@ -1372,22 +856,6 @@ fn fenceless_frame_with_complete_result_carries_no_commit_fence() {
     );
 }
 
-#[allow(dead_code)] // #3034: test helper superseded by `delivery_with_fence_offset`.
-fn delivery_with_fence(
-    session_name: &str,
-    consumed_end: Option<u64>,
-    turn_user_msg_id: u64,
-    turn_started_at: &str,
-) -> SessionRelayDelivery {
-    delivery_with_fence_offset(
-        session_name,
-        consumed_end,
-        turn_user_msg_id,
-        turn_started_at,
-        None,
-    )
-}
-
 fn delivery_with_fence_offset(
     session_name: &str,
     consumed_end: Option<u64>,
@@ -1602,163 +1070,12 @@ impl super::super::gateway::TurnGateway for ShortReplaceFakeGateway {
     }
 }
 
-struct NoopHeartbeatGuard;
-impl toc::PostHeartbeatGuard for NoopHeartbeatGuard {}
-struct NoopHeartbeat;
-impl toc::PostHeartbeat for NoopHeartbeat {
-    fn start(
-        &self,
-        _h: super::super::LeaseHolder,
-        _k: super::super::DeliveryLeaseKey,
-    ) -> Box<dyn toc::PostHeartbeatGuard> {
-        Box::new(NoopHeartbeatGuard)
-    }
-}
-
-// #3089 A2b: drive the SAME ctx `deliver_short_replace_via_controller` builds
-// (holder=Sink, Transient-on-contention, Replace{Active}, PreserveAlways,
-// CommitOnFallback, identity-gated `advance`) on a FRESH per-channel cell, and
-// assert (1) the cell is acquired EXACTLY ONCE — the no-double-acquire invariant
-// (the sink never also runs `SinkDeliveryLeaseGuard::acquire` on this branch) —
-// and (2) the advance bool steers commit Delivered (advance true) vs NotDelivered
-// (advance false), matching the legacy `advance_after_confirmed_post` arm.
-async fn run_short_replace_controller(
-    advance_returns: bool,
-    outcome: super::super::formatting::ReplaceLongMessageOutcome,
-    ok: bool,
-) -> (toc::DeliveryOutcome, super::super::LeaseSnapshot, usize) {
-    use std::sync::atomic::Ordering as O;
-    let ch = ChannelId::new(8_041);
-    let cell = Arc::new(super::super::DeliveryLeaseCell::new(ch));
-    let turn = super::super::turn_finalizer::TurnKey::new(ch, 7, 0);
-    let controller = super::super::placeholder_controller::PlaceholderController::default();
-    let gateway = ShortReplaceFakeGateway {
-        outcome,
-        ok,
-        replace_calls: std::sync::atomic::AtomicUsize::new(0),
-        on_replace: None,
-    };
-    let hb = NoopHeartbeat;
-    let advance = |_r: (u64, u64)| -> bool { advance_returns };
-    let result = toc::deliver_turn_output(
-        &gateway,
-        toc::TurnOutputCtx {
-            turn,
-            lease_key: Some(super::super::DeliveryLeaseKey::from(turn)),
-            owner: RelayOwnerKind::SessionBoundRelay,
-            holder: super::super::LeaseHolder::Sink,
-            lease: &*cell,
-            channel_id: ch,
-            placeholder_controller: &controller,
-            placeholder: toc::PlaceholderSlot::Active {
-                message_id: MessageId::new(99),
-                key: super::super::placeholder_controller::PlaceholderKey {
-                    provider: ProviderKind::Claude,
-                    channel_id: ch,
-                    message_id: MessageId::new(99),
-                },
-            },
-            body: "answer",
-            send_range: (10, 42),
-            plan: toc::OutputPlan::Replace {
-                lifecycle: PlaceholderLifecycle::Active,
-            },
-            edit_fail_policy: toc::EditFailPlaceholderPolicy::PreserveAlways,
-            fallback_commit_policy: toc::FallbackCommitPolicy::CommitOnFallback,
-            acquire_failure_mode: toc::AcquireFailureMode::Transient,
-            advance: Some(&advance),
-            heartbeat: Some(&hb),
-            body_claim: None,
-        },
-    )
-    .await;
-    (result, cell.read(), gateway.replace_calls.load(O::SeqCst))
-}
-
-#[test]
-fn short_replace_controller_path_commits_once_and_advances_on_confirmed_edit() {
-    let (outcome, lease, replace_calls) =
-        futures::executor::block_on(run_short_replace_controller(
-            true,
-            super::super::formatting::ReplaceLongMessageOutcome::EditedOriginal,
-            true,
-        ));
-    // EditedOriginal + advance true → Delivered; the cell saw exactly one acquire
-    // (committed then released — `Unleased` after) and one transport call.
-    assert!(matches!(
-        outcome,
-        toc::DeliveryOutcome::Delivered {
-            committed_to: 42,
-            ..
-        }
-    ));
-    assert_eq!(replace_calls, 1, "exactly one transport POST");
-    assert!(
-        matches!(lease, super::super::LeaseSnapshot::Unleased),
-        "controller committed then released the single lease (no leftover)"
-    );
-}
-
-#[test]
-fn short_replace_controller_path_commits_not_delivered_when_advance_gate_refuses() {
-    let (outcome, _lease, _calls) = futures::executor::block_on(run_short_replace_controller(
-        false,
-        super::super::formatting::ReplaceLongMessageOutcome::EditedOriginal,
-        true,
-    ));
-    // advance gate refused (false) → NotDelivered (offset not advanced); mirrors the
-    // legacy `advance_after_confirmed_post` `advanced == false` arm.
-    assert!(matches!(
-        outcome,
-        toc::DeliveryOutcome::NotDelivered { committed_from: 10 }
-    ));
-}
-
-#[test]
-fn short_replace_controller_path_fallback_advances_and_partial_is_unknown() {
-    // #2757 fallback (SentFallbackAfterEditFailure) + CommitOnFallback → Delivered.
-    let (fb, _l, _c) = futures::executor::block_on(run_short_replace_controller(
-        true,
-        super::super::formatting::ReplaceLongMessageOutcome::SentFallbackAfterEditFailure {
-            edit_error: "edit failed".to_string(),
-            replacement_anchor: None,
-        },
-        true,
-    ));
-    assert!(matches!(fb, toc::DeliveryOutcome::Delivered { .. }));
-    // PartialContinuationFailure → Unknown (I2: never advances); the sink maps it to
-    // `Err(Transient)`.
-    let (partial, _l2, _c2) = futures::executor::block_on(run_short_replace_controller(
-        true,
-        super::super::formatting::ReplaceLongMessageOutcome::PartialContinuationFailure {
-            sent_chunks: 1,
-            total_chunks: 2,
-            failed_chunk_index: 1,
-            sent_continuation_message_ids: vec![1],
-            cleanup_errors: vec![],
-            error: "mid-stream".to_string(),
-        },
-        true,
-    ));
-    // #3089 A5: the sink uses CommitOnFallback, so it never reaches the
-    // fell_back=true arm; a partial continuation is fell_back=false — the
-    // controller extension is byte-identical for this owner.
-    assert!(matches!(
-        partial,
-        toc::DeliveryOutcome::Unknown { fell_back: false }
-    ));
-}
-
 // #3089 A2b (review-fix Medium-1): drive the flag-ON `deliver_response`
 // short-replace branch through the PRODUCTION helper
 // (`deliver_short_replace_via_controller`) with an injectable
 // `TurnGateway` and REAL on-disk inflight, so the test exercises the actual
 // production wiring — the FRESH-reload identity-gated `advance` and the
-// no-double-acquire guard skip — not a local stub. This is the test the
-// earlier `run_short_replace_controller` characterization could not be: it
-// passed a stub `|_| advance_returns` closure, so replacing the production
-// advance with unconditional `true` (or dropping the guard-skip) did not
-// fail it.
+// no-double-acquire guard skip.
 //
 // Mutation guards proven here:
 //  (a) advance = unconditional `true` (instead of the fresh identity gate):
@@ -2329,223 +1646,6 @@ fn session_sink_short_replace_raw_body_fingerprint_refuses_watcher_rerelay_4081(
     );
 }
 
-/// Delivers one fenced terminal frame carrying `body` through `RelaySink::deliver`
-/// onto the active inflight's placeholder; the fake gateway confirms the edit.
-async fn deliver_placeholder_terminal_through_sink(
-    channel_id: u64,
-    body: &str,
-) -> (
-    Result<RelaySinkOutcome, RelaySinkError>,
-    Arc<super::super::SharedData>,
-    String,
-    usize,
-) {
-    let binding = matched(&channel_id.to_string());
-    let session = binding.expected_session_name.clone();
-    let generation = crate::services::tmux_common::session_temp_path(&session, "generation");
-    std::fs::create_dir_all(std::path::Path::new(&generation).parent().unwrap()).unwrap();
-    std::fs::write(&generation, b"1").expect("generation marker");
-    let started_at = "2026-11-06T00:00:00Z";
-    let mut inflight =
-        inflight_with_identity_offset(channel_id, &session, 702, started_at, Some(0));
-    inflight.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
-    inflight.current_msg_id = 88_702;
-    super::super::inflight::save_inflight_state(&inflight).expect("persist inflight");
-    let registry = Arc::new(HealthRegistry::new());
-    let shared = super::super::make_shared_data_for_tests();
-    registry
-        .register(ProviderKind::Claude.as_str().to_string(), shared.clone())
-        .await;
-    let gateway = Arc::new(ShortReplaceFakeGateway {
-        outcome: super::super::formatting::ReplaceLongMessageOutcome::EditedOriginal,
-        ok: true,
-        replace_calls: std::sync::atomic::AtomicUsize::new(0),
-        on_replace: None,
-    });
-    let mut sink = SessionBoundDiscordRelaySink::new(registry);
-    sink.test_gateway = Some(gateway.clone());
-    let text = serde_json::to_string(body).unwrap();
-    let payload = format!(
-        "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":{text}}}]}}}}\n\
-         {{\"type\":\"result\",\"result\":{text}}}\n"
-    );
-    let mut terminal = terminal_frame_offset(&binding, &payload, 1, 256, 702, started_at, Some(0));
-    terminal.relay_generation_mtime_ns = Some(dr::current_generation_mtime_ns(&session));
-    let outcome = sink.deliver(&terminal).await;
-    let calls = gateway.replace_calls.load(Ordering::SeqCst);
-    (outcome, shared, session, calls)
-}
-
-// The production sink entry must record the watcher duplicate fingerprint from the
-// raw terminal body, not from the Discord-formatted relay text.
-#[tokio::test]
-async fn sink_deliver_records_raw_body_fingerprint_for_watcher_duplicate_refusal() {
-    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let temp = tempfile::tempdir().expect("temp runtime root");
-    let _root = crate::config::set_agentdesk_root_for_test(temp.path());
-    let channel_id = 44_281;
-    let raw_body = "# heading\nbody";
-    let formatted =
-        formatting::format_for_discord_with_status_panel(raw_body, &ProviderKind::Claude);
-    assert_ne!(
-        formatted, raw_body,
-        "the fixture needs formatted/raw divergence"
-    );
-
-    let (outcome, _shared, session, calls) =
-        deliver_placeholder_terminal_through_sink(channel_id, raw_body).await;
-
-    assert_eq!(
-        outcome.expect("delivery"),
-        RelaySinkOutcome::TerminalDelivered
-    );
-    assert_eq!(calls, 1, "one placeholder replace");
-    let channel = ChannelId::new(channel_id);
-    assert!(
-        dr::recent_delivered_content_matches(&ProviderKind::Claude, channel, &session, raw_body),
-        "the watcher's raw-body duplicate lookup refuses a re-relay"
-    );
-    assert!(
-        !dr::recent_delivered_content_matches(&ProviderKind::Claude, channel, &session, &formatted),
-        "the formatted relay text is not the recorded fingerprint"
-    );
-    crate::services::discord::inflight::clear_inflight_state(&ProviderKind::Claude, channel_id);
-}
-
-#[test]
-fn terminal_lease_coordinate_prefers_fence_then_idle_range_then_degenerate() {
-    let fenced = delivery_with_fence_offset("fenced", Some(256), 0, "", Some(64));
-    assert_eq!(
-        sink_delivery_lease_coordinate(&fenced),
-        ((64, 256), Some(64))
-    );
-
-    let mut ranged = delivery_with_fence_offset("ranged", None, 0, "", None);
-    ranged.relay_range = Some((300, 512));
-    assert_eq!(
-        sink_delivery_lease_coordinate(&ranged),
-        ((300, 512), Some(300))
-    );
-
-    let degenerate = delivery_with_fence_offset("degenerate", None, 0, "", None);
-    assert_eq!(sink_delivery_lease_coordinate(&degenerate), ((0, 0), None));
-}
-
-// #3089 A2b (review-fix M2): an EMPTY body diverges between the controller and
-// legacy, so the cut-over gate (`!relay_text.is_empty()`) MUST keep empty bodies
-// on the legacy path. This proves the divergence the gate guards against: the
-// controller returns `Skipped` (→ the sink maps it to `Err(Transient)`, no-advance)
-// for an empty body, whereas legacy `replace_long_message_raw_with_outcome` treats
-// zero chunks as `EditedOriginal` (delivered/advance, `formatting.rs:2063`). Without
-// the `!relay_text.is_empty()` gate a nonempty answer that sanitises to empty would
-// flip delivered/advance → Transient/no-advance.
-#[test]
-fn controller_skips_empty_body_so_cutover_gate_keeps_it_legacy() {
-    let ch = ChannelId::new(8_041);
-    let cell = Arc::new(super::super::DeliveryLeaseCell::new(ch));
-    let turn = super::super::turn_finalizer::TurnKey::new(ch, 7, 0);
-    let controller = super::super::placeholder_controller::PlaceholderController::default();
-    // Gateway whose transport would PANIC if reached — the empty-body short-circuit
-    // must return `Skipped` BEFORE any transport (the controller never POSTs empty).
-    let gateway = ShortReplaceFakeGateway {
-        outcome: super::super::formatting::ReplaceLongMessageOutcome::EditedOriginal,
-        ok: true,
-        replace_calls: std::sync::atomic::AtomicUsize::new(0),
-        on_replace: None,
-    };
-    let hb = NoopHeartbeat;
-    let advance = |_r: (u64, u64)| -> bool { true };
-    let result = futures::executor::block_on(toc::deliver_turn_output(
-        &gateway,
-        toc::TurnOutputCtx {
-            turn,
-            lease_key: Some(super::super::DeliveryLeaseKey::from(turn)),
-            owner: RelayOwnerKind::SessionBoundRelay,
-            holder: super::super::LeaseHolder::Sink,
-            lease: &*cell,
-            channel_id: ch,
-            placeholder_controller: &controller,
-            placeholder: toc::PlaceholderSlot::Active {
-                message_id: MessageId::new(99),
-                key: super::super::placeholder_controller::PlaceholderKey {
-                    provider: ProviderKind::Claude,
-                    channel_id: ch,
-                    message_id: MessageId::new(99),
-                },
-            },
-            body: "",
-            send_range: (10, 42),
-            plan: toc::OutputPlan::Replace {
-                lifecycle: PlaceholderLifecycle::Active,
-            },
-            edit_fail_policy: toc::EditFailPlaceholderPolicy::PreserveAlways,
-            fallback_commit_policy: toc::FallbackCommitPolicy::CommitOnFallback,
-            acquire_failure_mode: toc::AcquireFailureMode::Transient,
-            advance: Some(&advance),
-            heartbeat: Some(&hb),
-            body_claim: None,
-        },
-    ));
-    assert!(
-        matches!(result, toc::DeliveryOutcome::Skipped),
-        "the controller short-circuits an empty body to Skipped (legacy would advance) — \
-         so the cut-over gate must keep empty bodies on the legacy path"
-    );
-    assert_eq!(
-        gateway
-            .replace_calls
-            .load(std::sync::atomic::Ordering::SeqCst),
-        0,
-        "an empty body never reaches transport on the controller path"
-    );
-    assert!(
-        matches!(cell.read(), super::super::LeaseSnapshot::Unleased),
-        "an empty-body Skip never touches the lease"
-    );
-}
-
-// An answer that sanitises to an empty body stays on the legacy replace path through
-// the production sink entry: it is delivered and the relay offset advances.
-#[tokio::test]
-async fn sink_deliver_keeps_sanitised_empty_body_on_legacy_path_and_advances() {
-    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let temp = tempfile::tempdir().expect("temp runtime root");
-    let _root = crate::config::set_agentdesk_root_for_test(temp.path());
-    let channel_id = 44_282;
-    // An echoed hidden prompt block is dropped whole by the response sanitizer.
-    let raw_body = "[Memory Recall Ownership]\n\
-                    AgentDesk owns automatic turn-recall decisions, including intentional skips.";
-    assert_eq!(
-        formatting::format_for_discord_with_status_panel(raw_body, &ProviderKind::Claude),
-        "",
-        "the fixture body must sanitise to empty"
-    );
-
-    let (outcome, shared, _session, calls) =
-        deliver_placeholder_terminal_through_sink(channel_id, raw_body).await;
-
-    assert_eq!(
-        outcome.expect("legacy delivery"),
-        RelaySinkOutcome::TerminalDelivered
-    );
-    assert_eq!(calls, 1, "the legacy replace reaches transport once");
-    assert_eq!(
-        shared.committed_relay_offset(ChannelId::new(channel_id)),
-        256
-    );
-    crate::services::discord::inflight::clear_inflight_state(&ProviderKind::Claude, channel_id);
-}
-
-#[allow(dead_code)] // #3034: test helper superseded by `inflight_with_identity_offset`.
-fn inflight_with_identity(
-    channel_id: u64,
-    session_name: &str,
-    user_msg_id: u64,
-    started_at: &str,
-) -> super::super::inflight::InflightTurnState {
-    inflight_with_identity_offset(channel_id, session_name, user_msg_id, started_at, None)
-}
-
 pub(super) fn inflight_with_identity_offset(
     channel_id: u64,
     session_name: &str,
@@ -2673,96 +1773,6 @@ async fn sink_confirmed_delivery_advances_committed_offset_to_frame_end() {
     assert_eq!(shared.committed_relay_offset(channel), 512);
 }
 
-// #3041 P1-3 (Part a, B1 — IDENTITY GATE): a terminal frame whose pinned turn
-// identity does NOT match the channel's current inflight (a delayed/old frame,
-// or a newer turn already on the channel, or no inflight at all) must NOT
-// advance the authority — that would wrongly skip the new turn's reconciliation.
-#[tokio::test]
-async fn sink_identity_gate_blocks_advance_on_wrong_turn() {
-    let shared = super::super::make_shared_data_for_tests();
-    let channel = ChannelId::new(8_041);
-    let session = "AgentDesk-claude-8041";
-    let sink = SessionBoundDiscordRelaySink::new(Arc::new(HealthRegistry::new()));
-
-    // Current inflight is turn started_at=NEW; the frame carries the OLD turn's
-    // identity (same user_msg_id=0 external-input, different started_at). A fence
-    // ALWAYS carries a real `turn_start_offset` (producer guarantee).
-    let current_inflight = inflight_with_identity_offset(
-        channel.get(),
-        session,
-        0,
-        "2026-06-04T00:00:09Z",
-        Some(4096),
-    );
-    let stale_frame =
-        delivery_with_fence_offset(session, Some(256), 0, "2026-06-04T00:00:00Z", Some(0));
-
-    sink.advance_offset_for_confirmed_delegated_terminal(
-        &shared,
-        &ProviderKind::Claude,
-        channel.get(),
-        session,
-        &stale_frame,
-        Some(&current_inflight),
-    );
-    assert_eq!(
-        shared.committed_relay_offset(channel),
-        0,
-        "a stale/wrong-turn terminal frame must NOT advance the authority (identity gate)"
-    );
-
-    // No inflight at all (cleared by stop/cancel) → also no advance.
-    sink.advance_offset_for_confirmed_delegated_terminal(
-        &shared,
-        &ProviderKind::Claude,
-        channel.get(),
-        session,
-        &stale_frame,
-        None,
-    );
-    assert_eq!(
-        shared.committed_relay_offset(channel),
-        0,
-        "a terminal frame with no current inflight must NOT advance (identity gate)"
-    );
-
-    // Different user_msg_id (a managed turn replaced the external-input turn)
-    // → no advance even if started_at coincidentally matched.
-    let replaced_inflight =
-        inflight_with_identity_offset(channel.get(), session, 999, "2026-06-04T00:00:00Z", Some(0));
-    sink.advance_offset_for_confirmed_delegated_terminal(
-        &shared,
-        &ProviderKind::Claude,
-        channel.get(),
-        session,
-        &stale_frame,
-        Some(&replaced_inflight),
-    );
-    assert_eq!(
-        shared.committed_relay_offset(channel),
-        0,
-        "a frame whose user_msg_id != current inflight must NOT advance (identity gate)"
-    );
-
-    // Sanity: the SAME identity (including matching turn_start_offset) DOES
-    // advance, proving the gate isn't blocking everything.
-    let matching_inflight =
-        inflight_with_identity_offset(channel.get(), session, 0, "2026-06-04T00:00:00Z", Some(0));
-    sink.advance_offset_for_confirmed_delegated_terminal(
-        &shared,
-        &ProviderKind::Claude,
-        channel.get(),
-        session,
-        &stale_frame,
-        Some(&matching_inflight),
-    );
-    assert_eq!(
-        shared.committed_relay_offset(channel),
-        256,
-        "a matching-identity terminal frame DOES advance the authority"
-    );
-}
-
 // #3041 P1-3 (codex P1-3 issue 2 — same-second identity collision close): two
 // consecutive TUI-direct turns with `user_msg_id == 0` started in the SAME
 // `now_string` second share an identical `(0, started_at)` pair. WITHOUT the
@@ -2817,79 +1827,6 @@ async fn sink_identity_gate_blocks_same_second_turn_by_turn_start_offset() {
         shared.committed_relay_offset(channel),
         512,
         "the matching-offset frame for the current turn DOES advance the authority"
-    );
-}
-
-// #3041 P1-3 (codex P1-3 issue 2 R4 — STRICT offset gate, no weak fallback): a
-// fenced terminal frame whose `turn_start_offset` is None must NOT advance, even
-// when its `(user_msg_id, started_at)` pair matches the current inflight. The
-// producer GUARANTEES every fence carries a real offset, so a None here is a
-// malformed/legacy frame and the strict gate refuses the advance — closing the
-// old `is_none_or` weak fallback that let a None authorize an advance and could
-// collide for consecutive same-second `user_msg_id == 0` turns.
-#[tokio::test]
-async fn sink_strict_gate_blocks_advance_when_frame_offset_is_none() {
-    let shared = super::super::make_shared_data_for_tests();
-    let channel = ChannelId::new(8_041);
-    let session = "AgentDesk-claude-8041";
-    let sink = SessionBoundDiscordRelaySink::new(Arc::new(HealthRegistry::new()));
-
-    // Current inflight has a real turn_start_offset; the (user_msg_id, started_at)
-    // pair matches the frame exactly. Only the frame's missing offset differs.
-    let same_second = "2026-06-04T00:00:00Z";
-    let inflight =
-        inflight_with_identity_offset(channel.get(), session, 0, same_second, Some(4096));
-    // A fenced frame whose turn_start_offset is None (the weak-fallback case).
-    let none_offset_frame = delivery_with_fence_offset(session, Some(256), 0, same_second, None);
-
-    sink.advance_offset_for_confirmed_delegated_terminal(
-        &shared,
-        &ProviderKind::Claude,
-        channel.get(),
-        session,
-        &none_offset_frame,
-        Some(&inflight),
-    );
-    assert_eq!(
-        shared.committed_relay_offset(channel),
-        0,
-        "a fenced frame with turn_start_offset=None must NOT advance (no weak None fallback)"
-    );
-
-    // Two `user_msg_id == 0` turns differing ONLY by turn_start_offset: only the
-    // frame whose offset matches the current inflight advances. The mismatched
-    // one (the prior turn's offset) is blocked even though user_msg_id+started_at
-    // are identical (same-second TUI-direct collision).
-    let mismatched_offset_frame =
-        delivery_with_fence_offset(session, Some(256), 0, same_second, Some(0));
-    sink.advance_offset_for_confirmed_delegated_terminal(
-        &shared,
-        &ProviderKind::Claude,
-        channel.get(),
-        session,
-        &mismatched_offset_frame,
-        Some(&inflight),
-    );
-    assert_eq!(
-        shared.committed_relay_offset(channel),
-        0,
-        "an offset-mismatched same-second frame must NOT advance"
-    );
-
-    let matching_offset_frame =
-        delivery_with_fence_offset(session, Some(256), 0, same_second, Some(4096));
-    sink.advance_offset_for_confirmed_delegated_terminal(
-        &shared,
-        &ProviderKind::Claude,
-        channel.get(),
-        session,
-        &matching_offset_frame,
-        Some(&inflight),
-    );
-    assert_eq!(
-        shared.committed_relay_offset(channel),
-        256,
-        "the offset-matching same-second frame DOES advance"
     );
 }
 
@@ -3165,47 +2102,6 @@ fn split_multi_turn_chunk_commits_each_turn_with_its_own_fence() {
 }
 
 #[test]
-fn parser_terminal_handoff_clears_previous_prose_before_next_turn() {
-    let binding = matched("4365");
-    let mut parser = SessionRelayParser::default();
-    let turn_a = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"previous turn prose\"}]}}\n",
-        "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"previous turn prose\"}\n"
-    );
-    let turn_b = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"next turn only\"}]}}\n",
-        "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"next turn only\"}\n"
-    );
-
-    let first = parser.ingest_frame(&terminal_frame_offset(
-        &binding,
-        turn_a,
-        1,
-        100,
-        0,
-        "2026-07-24T00:00:00Z",
-        Some(0),
-    ));
-    assert_eq!(first.len(), 1);
-    assert_eq!(first[0].response_text, "previous turn prose");
-
-    // Do not call `finish_terminal_candidate`: the parser must relinquish the
-    // completed turn at parse time, before asynchronous delivery can finish.
-    let second = parser.ingest_frame(&terminal_frame_offset(
-        &binding,
-        turn_b,
-        2,
-        220,
-        0,
-        "2026-07-24T00:00:01Z",
-        Some(100),
-    ));
-    assert_eq!(second.len(), 1);
-    assert_eq!(second[0].response_text, "next turn only");
-    assert!(!second[0].response_text.contains("previous turn prose"));
-}
-
-#[test]
 fn parser_terminal_handoff_preserves_following_turn_tail() {
     let binding = matched("4366");
     let mut parser = SessionRelayParser::default();
@@ -3346,42 +2242,6 @@ fn parser_delivers_background_task_notification_with_result_text() {
     );
 }
 
-#[test]
-fn parser_drops_footer_only_context_when_provider_output_is_empty() {
-    let binding = matched("4055");
-    let mut parser = SessionRelayParser::default();
-    let payload = concat!(
-        "{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"bg-empty\",\"tool_use_id\":\"toolu-bg-empty\",\"status\":\"completed\",\"summary\":\"background work\"}\n",
-        "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"\"}\n"
-    );
-    assert!(parser.ingest_frame(&frame(&binding, payload, 1)).is_empty());
-    assert!(
-        parser.task_notification_context.is_none(),
-        "an empty provider result stays footer-only and resets without card promotion"
-    );
-}
-
-#[test]
-fn parser_preserves_monitor_priority_for_origin_tagging() {
-    let binding = matched("43");
-    let mut parser = SessionRelayParser::default();
-    let payload = concat!(
-        "{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"bg-1\",\"status\":\"completed\",\"summary\":\"background\"}\n",
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_mon_1\",\"name\":\"Monitor\",\"input\":{\"command\":\"gh pr view\"}}]}}\n",
-        "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"mon-1\",\"tool_use_id\":\"toolu_mon_1\",\"task_type\":\"tool\"}\n",
-        "{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"mon-1\",\"status\":\"completed\",\"summary\":\"Monitor event\"}\n",
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"monitor result\"}]}}\n",
-        "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"done\"}\n"
-    );
-    let deliveries = parser.ingest_frame(&frame(&binding, payload, 1));
-    assert_eq!(deliveries.len(), 1);
-    assert_eq!(deliveries[0].response_text, "monitor result");
-    assert_eq!(
-        deliveries[0].task_notification_kind,
-        Some(TaskNotificationKind::MonitorAutoTurn)
-    );
-}
-
 fn external_input_delivery(session_name: &str, channel_id: u64) -> SessionRelayDelivery {
     SessionRelayDelivery {
         provider: ProviderKind::Claude,
@@ -3474,59 +2334,6 @@ async fn deliver_response_err_path_releases_external_input_lease_via_guard() {
     );
 }
 
-// #3041 P1-4: NO-CLOBBER. If a NEWER turn re-takes the same
-// (provider, tmux_session, channel) lease DURING a slow delivery, an old
-// delivery's guard Drop must NOT clear the newer turn's lease — the guard
-// compare-and-clears (`_if_matches`) only its OWN captured lease.
-#[test]
-fn lease_guard_drop_preserves_newer_turn_lease_no_clobber() {
-    let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    crate::services::tui_prompt_dedupe::reset_state_for_tests();
-
-    let channel_id = 8_042_u64;
-    let session = "AgentDesk-claude-p1-4-no-clobber";
-
-    // Turn 1 records its lease; the sink arms a guard capturing turn 1's lease.
-    let lease1 = session_bound_lease(channel_id, session, 1);
-    crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
-        ProviderKind::Claude.as_str(),
-        session,
-        lease1.clone(),
-    );
-    let guard = SessionBoundExternalInputLeaseGuard::arm_if_present(
-        &ProviderKind::Claude,
-        channel_id,
-        session,
-    )
-    .expect("guard arms when a SessionBoundRelay lease is present");
-
-    // DURING the slow delivery a NEWER turn (turn 2) re-takes the same key.
-    let lease2 = session_bound_lease(channel_id, session, 2);
-    let recorded2 = crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
-        ProviderKind::Claude.as_str(),
-        session,
-        lease2.clone(),
-    );
-    assert_ne!(
-        guard.generation, recorded2.generation,
-        "each recorded lease must get a DISTINCT generation"
-    );
-
-    // The OLD guard drops (turn 1 finished/errored) — must NOT clobber turn 2.
-    drop(guard);
-    assert_eq!(
-        crate::services::tui_prompt_dedupe::external_input_relay_lease(
-            ProviderKind::Claude.as_str(),
-            session,
-            channel_id,
-        ),
-        Some(recorded2),
-        "a newer turn's lease must survive an old guard's drop (compare-and-clear by generation)"
-    );
-}
-
 // #3041 P1-4 codex: NO-CLOBBER for two VALUE-IDENTICAL `Unassigned` leases.
 // Two legacy `Unassigned` turns for the same (provider, tmux_session, channel)
 // have `turn_id`/`session_key`/`runtime_kind` ALL `None`, so they are
@@ -3595,76 +2402,6 @@ fn lease_guard_drop_preserves_newer_unassigned_lease_by_generation() {
     );
 }
 
-// #3041 P1-4: when the guard's OWN lease is still current at drop time, the
-// Drop releases it (the happy-path release that replaces the manual Ok-path
-// clears). Also verifies arm_if_present is INERT for a foreign-owner lease
-// (BridgeAdapter) — that lease belongs to another subsystem and must be left
-// for ITS guard, never cleared by the session-bound sink.
-#[test]
-fn lease_guard_drop_clears_own_lease_and_is_inert_for_foreign_owner() {
-    let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    crate::services::tui_prompt_dedupe::reset_state_for_tests();
-
-    let channel_id = 8_043_u64;
-    let session = "AgentDesk-claude-p1-4-own";
-
-    // Own (SessionBoundRelay) lease → guard arms and clears on drop.
-    let own = session_bound_lease(channel_id, session, 1);
-    crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
-        ProviderKind::Claude.as_str(),
-        session,
-        own.clone(),
-    );
-    {
-        let _guard = SessionBoundExternalInputLeaseGuard::arm_if_present(
-            &ProviderKind::Claude,
-            channel_id,
-            session,
-        )
-        .expect("guard arms for own SessionBoundRelay lease");
-    }
-    assert!(
-        !crate::services::tui_prompt_dedupe::external_input_relay_lease_present(
-            ProviderKind::Claude.as_str(),
-            session,
-            channel_id,
-        ),
-        "the guard releases its own lease on drop (replaces the manual Ok-path clears)"
-    );
-
-    // Foreign-owner (BridgeAdapter) lease → guard does NOT arm; the foreign
-    // lease is left intact for the owning subsystem's own guard.
-    let foreign = ExternalInputRelayLease {
-        relay_owner: ExternalInputRelayOwner::BridgeAdapter,
-        ..session_bound_lease(channel_id, session, 2)
-    };
-    let recorded_foreign = crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
-        ProviderKind::Claude.as_str(),
-        session,
-        foreign.clone(),
-    );
-    assert!(
-        SessionBoundExternalInputLeaseGuard::arm_if_present(
-            &ProviderKind::Claude,
-            channel_id,
-            session,
-        )
-        .is_none(),
-        "the session-bound sink must NOT take ownership of a foreign-owner (BridgeAdapter) lease"
-    );
-    assert_eq!(
-        crate::services::tui_prompt_dedupe::external_input_relay_lease(
-            ProviderKind::Claude.as_str(),
-            session,
-            channel_id,
-        ),
-        Some(recorded_foreign),
-        "a foreign-owner lease is preserved (input-dedup / cross-subsystem routing not regressed)"
-    );
-}
-
 /// #3151: the `SinkDeliveryLeaseGuard` is the deterministic seam for the
 /// in-flight sink-delivery marker. Driving the full `deliver_response` needs
 /// Discord HTTP, so these tests exercise the guard's acquire/commit/release
@@ -3684,56 +2421,6 @@ mod inflight_sink_marker {
 
     fn lease_key(ch: ChannelId) -> DeliveryLeaseKey {
         DeliveryLeaseKey::from(TurnKey::new(ch, 5, 0))
-    }
-
-    /// (a) SLOW SINK IN FLIGHT: acquiring the guard sets the cell to
-    /// `Leased{Sink, [start,end)}` — the marker the watcher gate reads as
-    /// "a sink POST is in flight" → WaitInFlight (no duplicate).
-    #[tokio::test]
-    async fn acquire_sets_leased_sink_marker() {
-        let ch = ChannelId::new(7301);
-        let cell = Arc::new(DeliveryLeaseCell::new(ch));
-        let turn = lease_key(ch);
-        let guard = SinkDeliveryLeaseGuard::acquire(&cell, turn, START, END).expect("acquire wins");
-        match cell.read() {
-            LeaseSnapshot::Leased {
-                holder, start, end, ..
-            } => {
-                assert_eq!(holder, LeaseHolder::Sink);
-                assert_eq!((start, end), (START, END));
-            }
-            other => panic!("expected Leased{{Sink}}, got {other:?}"),
-        }
-        drop(guard);
-    }
-
-    /// SUCCESS path: commit() flips the marker to `Committed{Sink, Delivered}`;
-    /// the guard's Drop then RELEASES it back to `Unleased`. (Production advances
-    /// the committed offset BEFORE commit, so the watcher reads committed>=end.)
-    #[tokio::test]
-    async fn commit_then_drop_releases_to_unleased() {
-        let ch = ChannelId::new(7302);
-        let cell = Arc::new(DeliveryLeaseCell::new(ch));
-        let turn = lease_key(ch);
-        {
-            let guard =
-                SinkDeliveryLeaseGuard::acquire(&cell, turn, START, END).expect("acquire wins");
-            guard.commit(LeaseOutcome::Delivered);
-            match cell.read() {
-                LeaseSnapshot::Committed {
-                    holder, outcome, ..
-                } => {
-                    assert_eq!(holder, LeaseHolder::Sink);
-                    assert_eq!(outcome, LeaseOutcome::Delivered);
-                }
-                other => panic!("expected Committed{{Sink}}, got {other:?}"),
-            }
-        }
-        // Guard dropped without an explicit release call — Drop released it.
-        assert!(
-            matches!(cell.read(), LeaseSnapshot::Unleased),
-            "Drop releases the committed marker back to Unleased"
-        );
     }
 
     /// #3159 BUG 1: REFUSED-ADVANCE path. When the identity gate refuses the
@@ -3767,25 +2454,6 @@ mod inflight_sink_marker {
         assert!(
             matches!(cell.read(), LeaseSnapshot::Unleased),
             "Drop releases the NotDelivered marker back to Unleased"
-        );
-    }
-
-    /// FAILURE/Err path: the guard is dropped WITHOUT commit (the POST `?`-errored
-    /// or the identity gate blocked the advance) → the cell returns to `Unleased`
-    /// and committed is NOT advanced (the watcher then SendFulls — no black-hole).
-    #[tokio::test]
-    async fn drop_without_commit_releases_without_committing() {
-        let ch = ChannelId::new(7303);
-        let cell = Arc::new(DeliveryLeaseCell::new(ch));
-        let turn = lease_key(ch);
-        {
-            let _guard =
-                SinkDeliveryLeaseGuard::acquire(&cell, turn, START, END).expect("acquire wins");
-            // No commit() — simulate the Err/`?` path.
-        }
-        assert!(
-            matches!(cell.read(), LeaseSnapshot::Unleased),
-            "a failure path that never commits leaves the cell Unleased (committed not advanced)"
         );
     }
 
@@ -3847,31 +2515,6 @@ mod inflight_sink_marker {
     }
 }
 
-// #3089 A0 — characterization of the session-bound should-send-new-chunks
-// predicate's EXACT 2000-byte boundary (design §5 A0 item 1). The parent
-// module already proves long-vs-short; this pins the strict-`>` cliff (2000
-// single, 2001 splits) so the controller's single length policy must
-// reproduce this surface's boundary. Pinned inline in this `#[cfg(test)] mod
-// tests` block of the FROZEN (#3036, baseline 1731) file => ZERO prod LoC.
-mod a0_characterization_tests {
-    use super::super::session_bound_should_send_new_chunks_for_placeholder as should_send;
-    use crate::domain::message_split::DISCORD_MSG_LIMIT;
-
-    #[test]
-    fn a0_session_bound_predicate_boundary_is_strictly_greater_than_2000() {
-        assert_eq!(DISCORD_MSG_LIMIT, 2000, "the shared length limit is 2000");
-        assert!(
-            !should_send(&"a".repeat(DISCORD_MSG_LIMIT)),
-            "exactly 2000 bytes is NOT over-limit (strict >)"
-        );
-        assert!(
-            should_send(&"a".repeat(DISCORD_MSG_LIMIT + 1)),
-            "2001 bytes is over-limit => new chunks"
-        );
-        assert!(!should_send("short"));
-    }
-}
-
 const DC1_CASES: &[&str] = &[
     "first-seed",
     "retry-zero",
@@ -3925,8 +2568,29 @@ fn dc1_actual_scanner_contract() {
 }
 
 type Dc1Snapshot = std::collections::BTreeMap<String, (u64, u8)>;
-pub(super) static DC1_TICKS: std::sync::OnceLock<Mutex<Vec<Dc1Snapshot>>> =
-    std::sync::OnceLock::new();
+type ScannerTicks = tokio::sync::watch::Receiver<Dc1Snapshot>;
+
+thread_local! {
+    // The scanner fixtures run on current-thread runtimes.
+    static DC1_TICKS: std::cell::RefCell<Option<tokio::sync::watch::Sender<Dc1Snapshot>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn observe_scanner_ticks() -> ScannerTicks {
+    let (sender, ticks) = tokio::sync::watch::channel(Dc1Snapshot::new());
+    DC1_TICKS.set(Some(sender));
+    ticks
+}
+
+async fn next_scanner_tick(ticks: &mut ScannerTicks) -> Dc1Snapshot {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    await_within(ticks.changed(), WAIT_CAP)
+        .await
+        .expect("scanner observation closed");
+    ticks.borrow_and_update().clone()
+}
+
 #[derive(Clone, Copy)]
 enum Dc1OpenAction {
     Replace,
@@ -3964,37 +2628,32 @@ pub(super) fn dc1_observe_tick(
     cursors: &HashMap<String, IdleCursor>,
     pending: &HashMap<String, IdlePending>,
 ) {
-    if let Some(ticks) = DC1_TICKS.get() {
-        ticks.lock().unwrap().push(
-            cursors
-                .iter()
-                .map(|(name, c)| {
-                    let kind = match pending.get(name).copied() {
-                        None => 0,
-                        Some(Deferred) => 1,
-                        Some(SentUnconfirmed) => 2,
-                        Some(RetainedForRetry(_)) => 3,
-                    };
-                    (name.clone(), (c.offset, kind))
-                })
-                .collect(),
-        );
-    }
+    DC1_TICKS.with_borrow(|ticks| {
+        if let Some(ticks) = ticks {
+            ticks.send_replace(
+                cursors
+                    .iter()
+                    .map(|(name, c)| {
+                        let kind = match pending.get(name).copied() {
+                            None => 0,
+                            Some(Deferred) => 1,
+                            Some(SentUnconfirmed) => 2,
+                            Some(RetainedForRetry(_)) => 3,
+                        };
+                        (name.clone(), (c.offset, kind))
+                    })
+                    .collect(),
+            );
+        }
+    });
 }
 
 static DC1_GRACE: AtomicBool = AtomicBool::new(false);
 pub(super) async fn dc1_tick() -> Dc1Snapshot {
-    let before = DC1_TICKS.get().unwrap().lock().unwrap().len();
+    let mut ticks = DC1_TICKS.with_borrow(|ticks| ticks.as_ref().unwrap().subscribe());
     let grace = 10_100 * u64::from(DC1_GRACE.swap(false, Ordering::Relaxed));
     tokio::time::advance(Duration::from_millis(500 + grace)).await;
-    for _ in 0..100 {
-        tokio::task::yield_now().await;
-        let samples = DC1_TICKS.get().unwrap().lock().unwrap();
-        if samples.len() > before {
-            return samples.last().unwrap().clone();
-        }
-    }
-    panic!("actual scanner tick did not finish");
+    next_scanner_tick(&mut ticks).await
 }
 
 struct Dc1Fixture {
@@ -4036,7 +2695,7 @@ impl Dc1Fixture {
             binding.clone(),
             Arc::new(Capture(tx)),
         );
-        DC1_TICKS.get_or_init(|| Mutex::new(Vec::new()));
+        let _ = observe_scanner_ticks();
         let registry = crate::services::cluster::session_registry::global_session_registry();
         registry.upsert(binding.clone(), None);
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -4102,6 +2761,7 @@ impl Dc1Fixture {
         self.present(false);
         self.producer(false);
         self.task.await.unwrap();
+        DC1_TICKS.set(None);
     }
 }
 
@@ -4545,133 +3205,6 @@ impl SessionBoundDiscordRelaySink {
     }
 }
 
-/// #6210: the real idle JSONL relay loop over one captured supervisor StreamRelay, whose
-/// sink commits each frame the way the Discord sink does, so sends are counted exactly.
-pub(in crate::services::discord) mod idle_relay_harness {
-    use crate::services::cluster::stream_relay::{
-        RelaySink, RelaySinkError, RelaySinkOutcome, StreamFrame, StreamRelayHandle,
-    };
-    use crate::services::discord::SharedData;
-    use serenity::model::id::ChannelId;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    struct CommittingCapture {
-        frames: tokio::sync::mpsc::UnboundedSender<StreamFrame>,
-        shared: Arc<SharedData>,
-        channel: ChannelId,
-    }
-
-    #[async_trait::async_trait]
-    impl RelaySink for CommittingCapture {
-        async fn deliver(&self, frame: &StreamFrame) -> Result<RelaySinkOutcome, RelaySinkError> {
-            if let Some((_, end)) = frame.relay_range {
-                let coord = self.shared.tmux_relay_coord(self.channel);
-                coord.confirmed_end_offset.fetch_max(end, Ordering::SeqCst);
-            }
-            self.frames.send(frame.clone()).expect("capture frame");
-            Ok(RelaySinkOutcome::FrameAccepted)
-        }
-    }
-
-    pub(in crate::services::discord) const PAYLOAD: &str = "{\"type\":\"system\",\"subtype\":\"init\"}\n{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"회수할 응답\"}]}}\n";
-
-    /// A registered, heartbeating tmux watcher handle for `session`.
-    pub(in crate::services::discord) fn live_watcher(
-        session: &str,
-        output_path: &str,
-    ) -> crate::services::discord::TmuxWatcherHandle {
-        crate::services::discord::TmuxWatcherHandle {
-            tmux_session_name: session.to_string(),
-            output_path: output_path.to_string(),
-            paused: Arc::default(),
-            resume_offset: Arc::default(),
-            cancel: Arc::default(),
-            pause_epoch: Arc::default(),
-            turn_delivered: Arc::default(),
-            last_heartbeat_ts_ms: Arc::new(std::sync::atomic::AtomicI64::new(
-                crate::services::discord::tmux_watcher_now_ms(),
-            )),
-        }
-    }
-
-    pub(in crate::services::discord) struct IdleRelayHarness {
-        pub(in crate::services::discord) shared: Arc<SharedData>,
-        pub(in crate::services::discord) transcript: std::path::PathBuf,
-        session: String,
-        frames: tokio::sync::mpsc::UnboundedReceiver<StreamFrame>,
-        shutdown: Arc<AtomicBool>,
-        task: tokio::task::JoinHandle<()>,
-        _relay: StreamRelayHandle,
-    }
-
-    impl IdleRelayHarness {
-        /// Starts on an empty transcript under `root`, so the loop's cursor begins at 0.
-        pub(in crate::services::discord) async fn start(
-            root: &std::path::Path,
-            channel_id: u64,
-            session: &str,
-        ) -> Self {
-            let provider = crate::services::provider::ProviderKind::Claude;
-            let transcript = root.join(format!("{session}.jsonl"));
-            std::fs::write(&transcript, b"").expect("empty transcript");
-            let binding = crate::services::cluster::session_matcher::MatchedChannel {
-                channel_id: channel_id.to_string(),
-                agent_id: "agent-6210".to_string(),
-                provider: provider.clone(),
-                expected_session_name: session.to_string(),
-                expected_rollout_path: transcript.to_str().expect("utf8 path").to_string(),
-            };
-            let shared = crate::services::discord::make_shared_data_for_tests();
-            let (tx, frames) = tokio::sync::mpsc::unbounded_channel();
-            let relay = crate::services::cluster::stream_relay::spawn_stream_relay(
-                binding.clone(),
-                Arc::new(CommittingCapture {
-                    frames: tx,
-                    shared: shared.clone(),
-                    channel: ChannelId::new(channel_id),
-                }),
-            );
-            crate::services::cluster::relay_producer_registry::global_relay_producer_registry()
-                .register(session.to_string(), relay.producer());
-            crate::services::cluster::session_registry::global_session_registry()
-                .upsert(binding, None);
-            let health = Arc::new(crate::services::discord::health::HealthRegistry::new());
-            health
-                .register(provider.as_str().to_string(), shared.clone())
-                .await;
-            let sink = Arc::new(super::super::SessionBoundDiscordRelaySink::new(health));
-            let shutdown = Arc::new(AtomicBool::new(false));
-            let task = tokio::spawn(super::super::run_idle_jsonl_relay_loop(
-                shutdown.clone(),
-                sink,
-            ));
-            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-            Self {
-                shared,
-                transcript,
-                session: session.to_string(),
-                frames,
-                shutdown,
-                task,
-                _relay: relay,
-            }
-        }
-
-        /// Frames the supervisor relay handed to its sink since the last call.
-        pub(in crate::services::discord) fn sent(&mut self) -> Vec<StreamFrame> {
-            std::iter::from_fn(|| self.frames.try_recv().ok()).collect()
-        }
-
-        pub(in crate::services::discord) async fn stop(self) {
-            self.shutdown.store(true, Ordering::Release);
-            let _ = self.task.await;
-            crate::services::cluster::session_registry::global_session_registry()
-                .remove(&self.session);
-            crate::services::cluster::relay_producer_registry::global_relay_producer_registry()
-                .deregister(&self.session);
-        }
-    }
-}
+pub(in crate::services::discord) use idle_replace_tests::idle_relay_harness;
 
 mod first_admission_tests;

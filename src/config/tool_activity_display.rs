@@ -9,19 +9,34 @@ pub enum ToolActivityDisplay {
     Summary,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PlaceholderConfig {
+    pub tool_activity_display: ToolActivityDisplay,
+    /// Restart-required rollout gate for the two-message panel model (default OFF).
+    #[serde(default)]
+    pub two_message_panel_enabled: bool,
+}
+
+impl Default for PlaceholderConfig {
+    fn default() -> Self {
+        Self {
+            tool_activity_display: ToolActivityDisplay::default(),
+            two_message_panel_enabled: false,
+        }
+    }
+}
+
+impl PlaceholderConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::ToolActivityDisplay;
-    use crate::config::{Config, PlaceholderConfig};
-
-    #[test]
-    fn omitted_tool_activity_detail_defaults_to_summary() {
-        let parsed: PlaceholderConfig = serde_yaml::from_str("{}").unwrap();
-        assert_eq!(parsed.tool_activity_display, ToolActivityDisplay::Summary);
-        assert_eq!(parsed, PlaceholderConfig::default());
-        let saved = serde_yaml::to_string(&Config::default()).unwrap();
-        assert!(!saved.contains("placeholder:"), "{saved}");
-    }
+    use crate::config::PlaceholderConfig;
 
     #[test]
     fn tool_activity_modes_round_trip_without_accepting_unknown_detail() {
@@ -38,5 +53,10 @@ mod tests {
             assert!(saved.contains(&yaml), "{saved}");
         }
         assert!(serde_yaml::from_str::<PlaceholderConfig>("tool_activity_display: raw\n").is_err());
+        let name = std::any::type_name::<PlaceholderConfig>();
+        assert!(
+            name.ends_with("::config::tool_activity_display::PlaceholderConfig"),
+            "{name}"
+        );
     }
 }

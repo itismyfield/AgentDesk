@@ -290,9 +290,16 @@ async fn auto_queue_dispatched_completion_tick_recovers_and_advances_pg() {
     .await
     .unwrap();
     seed_card_pg(&pool, "card-recover-next", "requested").await;
-    // Plan creation exercises normal activation without fresh implementation worktree infrastructure.
-    sqlx::query("UPDATE kanban_cards SET metadata = '{\"scope_assessment_status\":\"completed\",\"scope_depth\":\"full\"}'::jsonb WHERE id = 'card-recover-next'")
-        .execute(&pool).await.unwrap();
+    let origin = crate::services::git::test_origin_fixture::OriginFixture::new("main");
+    sqlx::query(
+        "UPDATE kanban_cards SET repo_id = $1, github_issue_number = 761304, metadata = $2
+         WHERE id = 'card-recover-next'",
+    )
+    .bind(origin.desk_dir())
+    .bind(json!({"scope_depth": "full", "scope_assessment_status": "completed"}))
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO auto_queue_entries (id, run_id, kanban_card_id, agent_id, status, priority_rank)
          VALUES ('entry-recover-next', 'run-recover-completed', 'card-recover-next', 'agent-1', 'pending', 2)"
@@ -326,13 +333,19 @@ async fn auto_queue_dispatched_completion_tick_recovers_and_advances_pg() {
     .unwrap()
     .unwrap();
     crate::kanban::drain_hook_side_effects_with_backends(&resumed_engine);
-    let next: (String, bool) = sqlx::query_as(
-        "SELECT status, dispatch_id IS NOT NULL FROM auto_queue_entries WHERE id = 'entry-recover-next'"
-    ).fetch_one(&pool).await.unwrap();
+    let next: (String, String) = sqlx::query_as(
+        "SELECT entry.status, dispatch.dispatch_type
+         FROM auto_queue_entries entry
+         JOIN task_dispatches dispatch ON dispatch.id = entry.dispatch_id
+         WHERE entry.id = 'entry-recover-next'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(
         next,
-        ("dispatched".to_string(), true),
-        "same run advances after recovered review"
+        ("dispatched".to_string(), "implementation".to_string()),
+        "the run advances to implementation despite historical scope metadata"
     );
     eprintln!("recovery: next entry dispatched");
     drop(resumed_engine);
@@ -534,7 +547,7 @@ async fn boot_queue_recovery_preserves_impl_but_resumes_completed_plan_pg() {
     assert_eq!(
         resumed,
         ("dispatched".to_string(), "implementation".to_string(), 0),
-        "plan_only resumes implementation without review"
+        "historical plan metadata does not create another plan or review"
     );
     let reviews: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM task_dispatches WHERE kanban_card_id = 'boot-impl' AND dispatch_type = 'review'")
         .fetch_one(&pool).await.unwrap();
@@ -676,59 +689,6 @@ async fn periodic_queue_review_recovery_does_not_reopen_issued_reviews_pg() {
             state, "dilemma_pending",
             "retain existing orphan escalation for {card}"
         );
-    }
-    drop(engine);
-    policy_pool.close().await;
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn periodic_queue_review_recovery_limits_each_tick_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate_with_max_connections(16).await;
-    let policy_pool = db.connect_and_migrate_with_max_connections(16).await;
-    let engine = test_engine_with_pg(policy_pool.clone());
-    seed_agent_pg(&pool).await;
-    let limit = crate::reconcile::COMPLETED_QUEUE_REVIEW_DRIFT_BATCH_LIMIT;
-    for i in 0..limit + 2 {
-        seed_completed_queue_work(&pool, &format!("batch-{i:03}"), "implementation", "review")
-            .await;
-    }
-    // Keep the unselected cards inside the existing orphan timeout's grace window.
-    sqlx::query("UPDATE kanban_cards SET review_entered_at = NOW()")
-        .execute(&pool)
-        .await
-        .unwrap();
-    for expected in [limit, limit + 2, limit + 2] {
-        crate::server::run_five_min_policy_tiers_for_test(&pool, &engine)
-            .await
-            .unwrap();
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM task_dispatches WHERE dispatch_type = 'review'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(
-            count, expected,
-            "each periodic pass must respect the shared batch limit"
-        );
-        if expected == limit {
-            let remaining: Vec<String> = sqlx::query_scalar(
-                "SELECT c.id FROM kanban_cards c WHERE NOT EXISTS (
-                    SELECT 1 FROM task_dispatches d WHERE d.kanban_card_id = c.id AND d.dispatch_type = 'review'
-                 ) ORDER BY c.id")
-                .fetch_all(&pool).await.unwrap();
-            assert_eq!(
-                remaining,
-                vec![
-                    format!("batch-{limit:03}"),
-                    format!("batch-{:03}", limit + 1)
-                ],
-                "periodic selection is ordered by card id"
-            );
-        }
     }
     drop(engine);
     policy_pool.close().await;

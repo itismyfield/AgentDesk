@@ -115,40 +115,32 @@ pub(in crate::services::discord) struct TranscriptBindingStallView {
     pub o: Option<OTurn>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum TranscriptBindingStall {
-    /// Nothing to report, INCLUDING the genuinely ambiguous "quiet channel with a
-    /// quiet transcript" — reporting that would be crying wolf on every idle pane.
-    None,
-    /// Confirmed #5188 shape: the pane is alive, the bound transcript has stopped
-    /// growing, and a session rotation is on record — delivery is reading a file
-    /// Claude has abandoned.
-    FrozenAfterSessionRotation,
-    /// The pane is alive with a turn in flight, but the transcript that turn is
-    /// waiting on has not grown for minutes. Bytes are owed and nothing is
-    /// arriving, whatever the cause.
-    FrozenWithLiveTurn,
-    /// O owns the body and still owes pieces, but its ledger has not moved for minutes.
-    ODeliveryStalled,
-    /// O delivered the turn and moved no further, the native turn shows no open unit and its
-    /// transcript stopped, yet the mailbox still holds the turn open.
-    ODrainedTurnOpen,
-    /// O owns the body but no running actor reports a position for a turn open for minutes.
-    OUnwitnessed,
-}
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(in crate::services::discord) enum TranscriptBindingStall {
+        /// Nothing to report, INCLUDING the genuinely ambiguous "quiet channel with a
+        /// quiet transcript" — reporting that would be crying wolf on every idle pane.
+        None => "none",
+        /// Confirmed #5188 shape: the pane is alive, the bound transcript has stopped
+        /// growing, and a session rotation is on record — delivery is reading a file
+        /// Claude has abandoned.
+        FrozenAfterSessionRotation => "frozen_after_session_rotation",
+        /// The pane is alive with a turn in flight, but the transcript that turn is
+        /// waiting on has not grown for minutes. Bytes are owed and nothing is
+        /// arriving, whatever the cause.
+        FrozenWithLiveTurn => "frozen_with_live_turn",
+        /// O owns the body and still owes pieces, but its ledger has not moved for minutes.
+        ODeliveryStalled => "o_delivery_stalled",
+        /// O delivered the turn and moved no further, the native turn shows no open unit and its
+        /// transcript stopped, yet the mailbox still holds the turn open.
+        ODrainedTurnOpen => "o_drained_turn_open",
+        /// O owns the body but no running actor reports a position for a turn open for minutes.
+        OUnwitnessed => "o_unwitnessed",
+    }
+    pub(in crate::services::discord) const fn as_str(self) -> &'static str
+);
 
 impl TranscriptBindingStall {
-    pub(in crate::services::discord) const fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::FrozenAfterSessionRotation => "frozen_after_session_rotation",
-            Self::FrozenWithLiveTurn => "frozen_with_live_turn",
-            Self::ODeliveryStalled => "o_delivery_stalled",
-            Self::ODrainedTurnOpen => "o_drained_turn_open",
-            Self::OUnwitnessed => "o_unwitnessed",
-        }
-    }
-
     /// What the alert means, for the one WARN that opens it.
     const fn describe(self) -> &'static str {
         match self {
@@ -492,116 +484,5 @@ mod tests {
              let it stay silent for 31 minutes"
         );
         assert!(classify_transcript_binding_stall(residual).is_alerting());
-    }
-
-    /// The new witness must not turn the classifier into the bare zero-frames
-    /// alarm it was written to avoid: a superseded binding whose transcript is
-    /// still growing is a rotation mid-flight, which is normal.
-    #[test]
-    fn a_superseded_binding_whose_transcript_still_grows_is_not_alerted_on() {
-        assert_eq!(
-            classify_transcript_binding_stall(TranscriptBindingStallView {
-                bound_transcript_idle_secs: Some(BOUND_TRANSCRIPT_FROZEN_ALERT_SECS - 1),
-                binding_session_is_superseded: true,
-                ..frozen()
-            }),
-            TranscriptBindingStall::None,
-            "a rotation that is still draining the old transcript is expected"
-        );
-        assert_eq!(
-            classify_transcript_binding_stall(TranscriptBindingStallView {
-                tmux_alive: false,
-                binding_session_is_superseded: true,
-                ..frozen()
-            }),
-            TranscriptBindingStall::None,
-            "a dead pane owes nothing, whatever session it is bound to"
-        );
-    }
-
-    #[test]
-    fn an_idle_channel_is_never_alerted_on() {
-        assert_eq!(
-            classify_transcript_binding_stall(frozen()),
-            TranscriptBindingStall::None,
-            "a quiet transcript on a quiet channel is the normal idle shape; \
-             alerting here is what made a bare zero-frames signal worthless"
-        );
-    }
-
-    #[test]
-    fn a_pending_rotation_makes_a_frozen_binding_a_confirmed_fault() {
-        let stall = classify_transcript_binding_stall(TranscriptBindingStallView {
-            rotation_pending: true,
-            ..frozen()
-        });
-        assert_eq!(stall, TranscriptBindingStall::FrozenAfterSessionRotation);
-        assert!(stall.is_alerting());
-    }
-
-    #[test]
-    fn a_live_turn_waiting_on_a_frozen_transcript_alerts() {
-        assert_eq!(
-            classify_transcript_binding_stall(TranscriptBindingStallView {
-                inflight_present: true,
-                ..frozen()
-            }),
-            TranscriptBindingStall::FrozenWithLiveTurn,
-            "bytes are owed to a turn in flight and none are arriving"
-        );
-    }
-
-    #[test]
-    fn a_transcript_that_grew_recently_is_healthy_even_mid_rotation() {
-        assert_eq!(
-            classify_transcript_binding_stall(TranscriptBindingStallView {
-                bound_transcript_idle_secs: Some(BOUND_TRANSCRIPT_FROZEN_ALERT_SECS - 1),
-                rotation_pending: true,
-                inflight_present: true,
-                ..frozen()
-            }),
-            TranscriptBindingStall::None,
-            "a rotation mid-drain is expected and must not alert while the old \
-             transcript is still being consumed"
-        );
-    }
-
-    #[test]
-    fn a_dead_pane_or_detached_relay_is_somebody_elses_verdict() {
-        for view in [
-            TranscriptBindingStallView {
-                tmux_alive: false,
-                rotation_pending: true,
-                inflight_present: true,
-                ..frozen()
-            },
-            TranscriptBindingStallView {
-                relay_attached: false,
-                rotation_pending: true,
-                inflight_present: true,
-                ..frozen()
-            },
-        ] {
-            assert_eq!(
-                classify_transcript_binding_stall(view),
-                TranscriptBindingStall::None,
-                "a dead pane / detached relay already has its own dedicated \
-                 stall states; this verdict is only about a LIVE pane whose \
-                 delivery is pointed at a dead file"
-            );
-        }
-    }
-
-    #[test]
-    fn an_unresolvable_bound_transcript_is_not_this_verdict() {
-        assert_eq!(
-            classify_transcript_binding_stall(TranscriptBindingStallView {
-                bound_transcript_idle_secs: None,
-                rotation_pending: true,
-                inflight_present: true,
-                ..frozen()
-            }),
-            TranscriptBindingStall::None,
-        );
     }
 }

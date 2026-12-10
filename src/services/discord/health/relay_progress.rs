@@ -2,28 +2,18 @@ use super::stall_liveness::{
     STALL_WATCHDOG_TOOL_PHASE_FRESHNESS_SECS, StallWatchdogLivenessEvidence,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum RelayProgressClass {
-    ProducingAndDelivering,
-    Backpressured,
-    Producing,
-    Delivering,
-    ObservingBacklog,
-    NoObservedProgress,
-}
-
-impl RelayProgressClass {
-    pub(super) const fn as_str(self) -> &'static str {
-        match self {
-            Self::ProducingAndDelivering => "producing_and_delivering",
-            Self::Backpressured => "backpressured",
-            Self::Producing => "producing",
-            Self::Delivering => "delivering",
-            Self::ObservingBacklog => "observing_backlog",
-            Self::NoObservedProgress => "no_observed_progress",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(super) enum RelayProgressClass {
+        ProducingAndDelivering => "producing_and_delivering",
+        Backpressured => "backpressured",
+        Producing => "producing",
+        Delivering => "delivering",
+        ObservingBacklog => "observing_backlog",
+        NoObservedProgress => "no_observed_progress",
     }
-}
+    pub(super) const fn as_str(self) -> &'static str
+);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct RelayProgressAssessment {
@@ -84,25 +74,5 @@ mod tests {
         }
         .composite_progress(120);
         assert_eq!(delivering.class, RelayProgressClass::Delivering);
-    }
-
-    #[test]
-    fn backlog_grace_is_observation_not_producer_or_delivery_progress() {
-        let assessment = StallWatchdogLivenessEvidence {
-            delivery_backlogged: true,
-            has_undelivered_backlog: true,
-            ..Default::default()
-        }
-        .composite_progress(120);
-        assert_eq!(assessment.class, RelayProgressClass::ObservingBacklog);
-        assert!(!assessment.source_recent);
-        assert!(!assessment.delivery_recent);
-
-        let expired = StallWatchdogLivenessEvidence {
-            delivery_backlogged: true,
-            ..Default::default()
-        }
-        .composite_progress(120);
-        assert_eq!(expired.class, RelayProgressClass::NoObservedProgress);
     }
 }

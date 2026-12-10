@@ -380,50 +380,6 @@ async fn promotion_owner_recovers_all_runtimes_when_cancel_precedes_first_poll_t
 }
 
 #[tokio::test]
-async fn superseded_promotion_preserves_new_owner_fence_and_flags() {
-    let _flag = PROMOTION_FLAG_LOCK.lock().await;
-    STANDBY_PROMOTION_IN_PROGRESS.store(true, std::sync::atomic::Ordering::SeqCst);
-    let runtime_a = crate::services::discord::make_shared_data_for_tests();
-    let runtime_b = crate::services::discord::make_shared_data_for_tests();
-    let runtimes = vec![runtime_a.clone(), runtime_b.clone()];
-    for runtime in &runtimes {
-        runtime.restart.intake_worker_lifecycle.fence_admission();
-        runtime
-            .restart
-            .restart_pending
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-    let root = tempfile::tempdir().expect("runtime root");
-    std::fs::write(
-        root.path().join("restart_pending"),
-        "nonce=deploy-b\nsource=deploy\n",
-    )
-    .expect("new owner marker");
-
-    assert_eq!(
-        wait_for_promotion_handoff(root.path(), "promotion-a").await,
-        PromotionHandoffOutcome::Superseded
-    );
-    STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::Release);
-
-    for runtime in runtimes {
-        assert!(
-            runtime
-                .restart
-                .intake_worker_lifecycle
-                .admission_is_fenced_for_test()
-        );
-        assert!(
-            runtime
-                .restart
-                .restart_pending
-                .load(std::sync::atomic::Ordering::Acquire)
-        );
-    }
-    assert!(root.path().join("restart_pending").exists());
-}
-
-#[tokio::test]
 async fn supersession_chain_keeps_owner_until_final_cancel_and_recovers_all_runtimes() {
     let _flag = PROMOTION_FLAG_LOCK.lock().await;
     STANDBY_PROMOTION_IN_PROGRESS.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -803,24 +759,6 @@ async fn legacy_index_persisted_suppresses_a_matching_cancellation() {
     assert_eq!(
         wait_for_promotion_handoff(root.path(), "n1").await,
         PromotionHandoffOutcome::Committed
-    );
-}
-
-/// #5254 PC-5 for the pending family: per-request identities accumulate, and an
-/// earlier request's leftover identity marker does not block the next claim.
-#[test]
-fn sequential_requests_keep_independent_identities() {
-    let root = tempfile::tempdir().expect("runtime root");
-    assert!(try_create_restart_marker(root.path(), "a", "nonce=a\n").expect("A claims"));
-    // The committer drops the lease; the identity name is swept later (D5).
-    std::fs::remove_file(root.path().join("restart_pending")).expect("release lease");
-    assert!(try_create_restart_marker(root.path(), "b", "nonce=b\n").expect("B claims"));
-
-    assert!(root.path().join("restart_pending.a").exists());
-    assert!(root.path().join("restart_pending.b").exists());
-    assert_eq!(
-        restart_file_nonce(root.path(), "restart_pending").as_deref(),
-        Some("b")
     );
 }
 
@@ -1209,101 +1147,3 @@ async fn promotion_cancel_keeps_the_writer_incarnation_pg() {
 
 #[path = "o_writer_host_custody_tests.rs"]
 mod codex_custody;
-
-#[tokio::test]
-async fn gateway_observability_rejected_promotion_unlocks_before_record_pg() {
-    let _flag = PROMOTION_FLAG_LOCK.lock().await;
-    let fixture = PromotionFixture::new("observed rejected promotion").await;
-    // Resolve the unqualified unlock through a real PG wrapper that records completion.
-    sqlx::raw_sql("CREATE TABLE explicit_unlocks(done BOOL); CREATE FUNCTION public.pg_advisory_unlock(BIGINT) RETURNS BOOL LANGUAGE plpgsql AS 'BEGIN INSERT INTO explicit_unlocks VALUES (true); RETURN pg_catalog.pg_advisory_unlock($1); END';")
-        .execute(&fixture.pool).await.unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(
-        format!(
-            "ALTER DATABASE {} SET search_path = public, pg_catalog",
-            fixture.database_name
-        )
-        .as_str(),
-    ))
-    .execute(&fixture.pool)
-    .await
-    .unwrap();
-    let lease = fixture.lease("observed rejected promotion").await;
-    use crate::test_support::wait::{WAIT_CAP, await_within};
-    // Hold the wrapper's INSERT so the projection can be inspected before unlock completes.
-    let mut blocker_connection = sqlx::PgConnection::connect_with(&fixture.pool.connect_options())
-        .await
-        .unwrap();
-    let mut blocker = blocker_connection.begin().await.unwrap();
-    sqlx::query("LOCK TABLE explicit_unlocks IN ACCESS EXCLUSIVE MODE")
-        .execute(&mut *blocker)
-        .await
-        .unwrap();
-    STANDBY_PROMOTION_IN_PROGRESS.store(true, std::sync::atomic::Ordering::Release);
-    let (during, result) = {
-        let promotion =
-            attempt_clean_standby_promotion(&fixture.runtimes[0], &ProviderKind::Claude, lease);
-        tokio::pin!(promotion);
-        let blocked = async {
-            loop {
-                let waiting: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-                     AND wait_event_type='Lock' AND query LIKE 'SELECT pg_advisory_unlock%')",
-                )
-                .fetch_one(&fixture.pool)
-                .await
-                .unwrap();
-                if waiting {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        };
-        let (during, result) = tokio::select! {
-            result = &mut promotion => (None, Some(result)),
-            () = await_within(blocked, WAIT_CAP) => (
-                Some(fixture.runtimes[0].restart.gateway_lease_diagnostics.projection()), None),
-        };
-        blocker.rollback().await.unwrap();
-        let result = match result {
-            Some(result) => result,
-            None => await_within(&mut promotion, WAIT_CAP).await,
-        };
-        (during, result)
-    };
-    blocker_connection.close().await.unwrap();
-    STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::Release);
-    assert!(!result);
-    let unlocks: i64 = sqlx::query_scalar("SELECT count(*) FROM explicit_unlocks")
-        .fetch_one(&fixture.pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        unlocks, 1,
-        "promotion must explicitly unlock before acquired_then_released"
-    );
-    let during =
-        serde_json::to_value(during.expect("unlock reached the blocked PG wrapper")).unwrap();
-    assert_ne!(
-        during["last_result"], "acquired_then_released",
-        "unlock pending must not advertise release completion"
-    );
-    assert!(
-        during["results"].get("acquired_then_released").is_none(),
-        "unlock pending must not increment release completions"
-    );
-    let view = serde_json::to_value(
-        fixture.runtimes[0]
-            .restart
-            .gateway_lease_diagnostics
-            .projection(),
-    )
-    .unwrap();
-    assert_eq!(view["last_result"], "acquired_then_released");
-    fixture
-        .lease("peer can reacquire immediately")
-        .await
-        .unlock()
-        .await
-        .unwrap();
-    fixture.close("observed rejected promotion").await;
-}

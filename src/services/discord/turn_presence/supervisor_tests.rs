@@ -79,22 +79,6 @@ async fn a_send_overtaken_by_idle_counts_nothing_and_schedules_nothing() {
     );
 }
 
-/// A mailbox token's own turn types for itself, so a busy channel holding one gets no presence send.
-#[tokio::test(start_paused = true)]
-async fn a_mailbox_token_keeps_presence_from_typing() {
-    let channel = 6_200_003;
-    let _confirmed = TestConfirmation::new(channel);
-    let fake = Fake::new(&[channel], BUSY);
-    fake.token.store(true, Ordering::SeqCst);
-    let run = supervise(&fake);
-    wait(TYPING_EVERY.as_secs() * 5 + 1).await;
-    assert!(fake.typed_secs(channel).is_empty());
-    fake.token.store(false, Ordering::SeqCst);
-    wait(TYPING_EVERY.as_secs()).await;
-    run.abort();
-    assert_eq!(fake.typed_secs(channel), [TYPING_EVERY.as_secs() * 6]);
-}
-
 /// Waiting input sees one notice after a minute; recovery starts a fresh grace and a
 /// continuous cause then remains suppressed.
 #[tokio::test(start_paused = true)]
@@ -119,8 +103,7 @@ async fn unknown_for_a_minute_notices_once_per_cause_spell() {
     assert!(status(channel).unwrap()["unknown_notice"]["posted_at"].is_string());
 }
 
-/// An unaffected Unknown posts nothing yet still shows in health; waiting input gets the overdue
-/// notice at once, and the same cause stays at one notice while the input leaves and returns.
+/// An unaffected Unknown appears in health and the first waiting input gets its own grace.
 #[tokio::test(start_paused = true)]
 async fn unknown_without_input_notices_only_when_a_waiting_head_is_affected() {
     let channel = 6_200_031;
@@ -143,10 +126,16 @@ async fn unknown_without_input_notices_only_when_a_waiting_head_is_affected() {
 
     *lock(&fake.head) = Some(7);
     tick_settled(&supervisor, channel).await;
-    assert_eq!(fake.notice_secs(), [1801]);
+    assert!(fake.notices().is_empty());
+    tokio::time::advance(Duration::from_secs(59)).await;
+    tick_settled(&supervisor, channel).await;
+    assert!(fake.notices().is_empty());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tick_settled(&supervisor, channel).await;
+    assert_eq!(fake.notice_secs(), [1861]);
     tokio::time::advance(NOTICE_EVERY).await;
     tick_settled(&supervisor, channel).await;
-    assert_eq!(fake.notice_secs(), [1801]);
+    assert_eq!(fake.notice_secs(), [1861]);
 
     let last_notice = lock(&presence).last_notice_at;
     let posted = status(channel).unwrap()["unknown_notice"]["posted_at"].clone();
@@ -155,7 +144,7 @@ async fn unknown_without_input_notices_only_when_a_waiting_head_is_affected() {
     tick_settled(&supervisor, channel).await;
     *lock(&fake.head) = Some(8);
     tick_settled(&supervisor, channel).await;
-    assert_eq!(fake.notice_secs(), [1801], "the same cause is noticed once");
+    assert_eq!(fake.notice_secs(), [1861], "the same cause is noticed once");
     assert_eq!(lock(&presence).last_notice_at, last_notice);
     assert_eq!(
         status(channel).unwrap()["unknown_notice"]["posted_at"],
@@ -287,8 +276,8 @@ async fn a_marker_left_on_disk_alone_is_woken_at_once_and_every_half_minute() {
     assert_eq!(fake.kick_secs(), [12, 42, 72]);
 }
 
-/// A front only an input owner holds is read from that owner: the idle transition wakes the owner
-/// once, and an unchanged Idle at 2, 5, 30 and 60 seconds wakes neither it nor a kickoff.
+/// A front only an input owner holds is read from that owner: the busy spell and the idle transition
+/// each wake the owner once, and an unchanged Idle at 2, 5, 30 and 60 seconds wakes neither.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn an_owned_front_wakes_its_owner_once_at_the_idle_transition_and_never_by_time() {
@@ -324,9 +313,46 @@ async fn an_owned_front_wakes_its_owner_once_at_the_idle_transition_and_never_by
     };
     for at in [5, 2, 30, 60] {
         wait(at).await;
-        assert_eq!(owner_wakes(), [12], "{at}s more");
+        assert_eq!(owner_wakes(), [0, 12], "{at}s more");
     }
     run.abort();
+    assert_eq!(fake.kick_secs(), Vec::<u64>::new());
+}
+
+/// Self-started turns hold no token and leave idle gaps too short to admit an owned front: each
+/// busy spell wakes the owner once so the front joins the running turn instead of starving.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn an_owned_front_joins_consecutive_self_started_turns_at_each_busy_spell() {
+    use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
+    let _root = crate::services::discord::relay_recovery::tests::isolated_agentdesk_root();
+    let channel = 6_200_019;
+    let _confirmed = TestConfirmation::new(channel);
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let mailbox = shared.mailbox(ChannelId::new(channel));
+    let dir = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
+    let file = dir.join(format!("claude/presence-busy/{channel}.json"));
+    mailbox
+        .v2_adopt(file, "presence-busy".into())
+        .await
+        .unwrap();
+    let original = serde_json::from_value(serde_json::json!({"author_id":7,"message_id":62_000_191,
+        "channel_id":channel,"source_message_ids":[62_000_191],"queued_generation":1,"text":"owned"}))
+    .unwrap();
+    let _ = admit(&mailbox, &original, AdmissionTicket::new()).await;
+    let fake = Fake::new(&[channel], IDLE);
+    *lock(&fake.live_mailbox) = Some(shared.clone());
+    let run = supervise(&fake);
+    for (observed, spell) in [(IDLE, 1), (BUSY, 30), (IDLE, 4), (BUSY, 30)] {
+        fake.set(channel, observed);
+        wait(spell).await;
+    }
+    run.abort();
+    let wakes: Vec<u64> = lock(&fake.owner_wakes)
+        .iter()
+        .map(|w| w.1.as_secs())
+        .collect();
+    assert_eq!(wakes, [0, 3, 33, 36], "idle, busy, idle, busy");
     assert_eq!(fake.kick_secs(), Vec::<u64>::new());
 }
 
@@ -402,7 +428,8 @@ async fn the_live_owner_wake_hands_the_queued_front_to_the_owner_drive() {
         "text":"owned"}))
         .unwrap();
     let _ = admit(&mailbox, &original, AdmissionTicket::new()).await;
-    let granted = || mailbox.v2_request(|slot| Ok(slot.as_ref().unwrap().front_outstanding()));
+    let granted =
+        || mailbox.v2_request(|slot| Ok(slot.as_ref().unwrap().last_grant_number_for_test() != 0));
     assert!(!granted().await.unwrap(), "no grant before the wake");
     let effects = LiveEffects {
         shared: shared.clone(),
@@ -420,46 +447,40 @@ async fn the_live_owner_wake_hands_the_queued_front_to_the_owner_drive() {
     assert!(handed, "the owner drive granted its front");
 }
 
-/// A waiting input's notice that takes 30 seconds holds neither another channel's typing nor stop.
+/// A slow effect on one channel leaves another channel's typing cadence intact.
 #[tokio::test(start_paused = true)]
 async fn a_slow_notice_holds_only_its_own_channel() {
-    let (unknown, busy) = (6_200_014, 6_200_015);
-    let _confirmed = (TestConfirmation::new(unknown), TestConfirmation::new(busy));
-    let fake = Fake::new(&[unknown, busy], BUSY);
-    fake.set(unknown, UNKNOWN);
-    *lock(&fake.head) = Some(7);
-    *lock(&fake.notice_delay) = Some(Duration::from_secs(30));
-    let run = supervise(&fake);
-    wait(70).await;
-    fake.set(busy, IDLE);
-    wait(30).await;
-    run.abort();
-    assert_eq!(fake.notice_secs(), [60]);
-    assert_eq!(
-        fake.typed_secs(busy),
-        (0..70)
-            .step_by(TYPING_EVERY.as_secs() as usize)
-            .collect::<Vec<_>>()
-    );
-}
-
-/// One channel's slow send never delays another channel's typing.
-#[tokio::test(start_paused = true)]
-async fn a_slow_send_holds_only_its_own_channel() {
-    let (slow, fast) = (6_200_009, 6_200_010);
-    let _confirmed = (TestConfirmation::new(slow), TestConfirmation::new(fast));
-    let fake = Fake::new(&[slow, fast], BUSY);
-    lock(&fake.typing_delay).insert(slow, Duration::from_secs(100));
-    let run = supervise(&fake);
-    wait(20).await;
-    run.abort();
-    assert_eq!(fake.typed_secs(slow), [0]);
-    assert_eq!(
-        fake.typed_secs(fast),
-        (0..20)
-            .step_by(TYPING_EVERY.as_secs() as usize)
-            .collect::<Vec<_>>()
-    );
+    for (slow, fast, notice, duration) in [
+        (6_200_014, 6_200_015, true, 70),
+        (6_200_009, 6_200_010, false, 20),
+    ] {
+        let _confirmed = (TestConfirmation::new(slow), TestConfirmation::new(fast));
+        let fake = Fake::new(&[slow, fast], BUSY);
+        if notice {
+            fake.set(slow, UNKNOWN);
+            *lock(&fake.head) = Some(7);
+            *lock(&fake.notice_delay) = Some(Duration::from_secs(30));
+        } else {
+            lock(&fake.typing_delay).insert(slow, Duration::from_secs(100));
+        }
+        let run = supervise(&fake);
+        wait(duration).await;
+        if notice {
+            fake.set(fast, IDLE);
+            wait(30).await;
+            assert_eq!(fake.notice_secs(), [60]);
+        } else {
+            assert_eq!(fake.typed_secs(slow), [0]);
+        }
+        run.abort();
+        assert!(run.await.unwrap_err().is_cancelled());
+        assert_eq!(
+            fake.typed_secs(fast),
+            (0..duration)
+                .step_by(TYPING_EVERY.as_secs() as usize)
+                .collect::<Vec<_>>()
+        );
+    }
 }
 
 /// A reading a later poll moved past publishes nothing: no transition, no typing, no wake.

@@ -183,13 +183,13 @@ DrainRestart/HotSwapHandoff는 서버 재시작과 inflight 원본 복원 정책
 
 ## 검증 계획
 
-이 레그의 실행 범위는 정적 읽기와 상태 차트다. 아래는 구현 후 격리 시험 채널에서 에이전트가 직접 수행할 절차이며, 현재 Discord 메시지 전송 금지를 넘어서 실행하지 않았다. agent-desktop와 agent-browser SKILL.md 및 설치 CLI 도움말로 사용 가능한 관측/입력 수단을 확인했다.
+이 레그의 실행 범위는 정적 읽기와 상태 차트다. 아래는 구현 후 격리 시험 채널에서 에이전트가 직접 수행할 절차이며, 현재 Discord 메시지 전송 금지를 넘어서 실행하지 않았다. 시험 전에 macOS 앱 조작은 `cua-driver call get_guide '{}' --text`, 웹 검증은 `ego-browser skill`로 설치 버전의 사용법을 확인한다.
 
 1. 수정 전 새 수용 시험이 실제 old code에서 RED인지 먼저 확인한다. fake tmux/Herdr·임시 runtime root·격리 PG fixture·mock Discord transport만 쓴다. SQL 시험은 격리 pool이 실제 실행됐는지 기록한다. production 15432를 쓰지 않는다.
 2. capability true/false/unknown, active/idle, tmux/Herdr, Claude/Codex, submit 전/후, delayed/duplicate completion, restart failure와 복원, 연속 effort 2회, 새 사용자 2개를 표로 시험한다.
 3. 원인 제거 mutant는 (a) old boundary 소비 제거, (b) continuation barrier 제거, (c) ticket 새로 생성, (d) witness 전 checkpoint, (e) owner wake 제거, (f) ultracode:false 제거, (g) model 지원 무시다. 각 표적 시험이 RED여야 하며 mutant 원복은 byte 동일성을 남긴다.
-4. 사용자에게 시험을 부탁하기 전에 agent-desktop로 Discord 앱을 snapshot하고 시험 채널명이 맞는지 확인한다. 설치 platform/core skill을 읽고 현재 ref의 composer에서 /effort autocomplete를 선택·실행한다. ref가 stale이면 다시 snapshot한다. action 결과가 may-have-delivered면 다시 Enter하지 않고 관측한다. 물리 입력이 필요한 앱이면 사용자 승인 없는 --headed 전환으로 우회하지 않는다.
-5. agent-browser는 같은 시험 채널 웹 UI나 앱 대시보드에서 선택지·ACK·중단 안내 1회·후속 답을 확인한다. 사용 가능한 로그인된 browser를 독립 세션/tab에 연결하고 snapshot/ref로 조작한다. 실제 Herdr/Claude/Codex pane에는 시험 에이전트가 키를 직접 보내지 않으며 입력은 Discord /effort 제품 경로로만 한다.
+4. 사용자에게 시험을 부탁하기 전에 `cua-driver call list_windows '{}'`에서 Discord의 PID와 창 ID를 찾고 `cua-driver call get_window_state`에 `session`, `pid`, `window_id`를 넘겨 시험 채널명을 확인한다. 같은 세션의 최신 `element_token`으로 메시지 입력란을 조작해 `/effort` 자동 완성 항목을 선택·실행한다. 토큰이 만료되면 같은 창의 상태를 다시 읽는다. 전송 여부가 불확실하면 창과 채널 응답만 관측한다. 전면 입력으로 전환하려면 사용자 승인을 받는다. 작업을 마치면 `cua-driver call end_session`으로 세션을 닫는다.
+5. 로그인된 ego lite에서 `ego-browser nodejs`로 시험용 TaskSpace의 탭을 열고, 같은 시험 채널의 웹 UI나 대시보드에서 `page.snapshot()`으로 선택지·ACK·중단 안내 1회·후속 답을 확인한다. 페이지 조작에는 최신 스냅샷의 ref를 쓴다. 시험 입력은 Discord의 `/effort` 제품 경로로만 보낸다.
 6. 긴 진행 작업 A와 컨텍스트 표식 K를 만든 뒤 /effort ultra, 재기동 중 B와 C를 입력한다. A 중단 안내 1, continuation native input 1, B/C FIFO, old body 중복 0, placeholder 고착 0, prompt 원문 재전송 0을 관측한다. idle 상태에서는 continuation 0이어야 한다.
 7. launch 증거는 시험 PID만 지정해 ps의 필요한 argv를 추출하고 credential/env 전체를 기록하지 않는다. Claude는 같은 --resume ID와 hook payload 안의 ultracode:true/false 설정, **실제 get_settings active 값 또는 실제 TUI Ultracode 표시**를 함께 확인한다. statusline effort.level이나 --settings 요청값만으로 GREEN 처리하지 않는다.
 8. Codex는 새 PID의 resume ID와 -c model_reasoning_effort로 launch를 확인한다. C 또는 첫 후속 사용자 입력 뒤 생성된 rollout의 그 turn_context.reasoning_effort로 실제 적용을 비동기 확인한다. idle 재기동이면 입력 0을 유지하고 적용 확인 대기로 표시한다. 오래된 turn_context를 증거로 쓰지 않는다. --model을 전달하지 않은 모델은 rollout의 실제 model과 지원 metadata도 확인한다.
@@ -570,7 +570,7 @@ Codex effort 설정은 `/fast`의 candidate-save·owner·thread scope 계약을 
 | -m 생성 | codex.rs:432-436 | 명시 모델이 있을 때만 -m 전달 |
 | Codex catalog | discord/model_catalog.rs:98-153 | fallback은 과거 gpt-5.x 목록이며 지원 effort 정보 없음 |
 | dynamic catalog | discord/model_catalog.rs:173-185,324-362 | cache schema는 slug/display_name/visibility만 읽어 effort 정보를 버림 |
-| default resolver | discord/model_catalog.rs:554-561 | Codex default model을 해석하지 않고 None |
+| default resolver | `src/domain/provider/value_methods.rs` (`default_model_behavior`) | Codex 기본 동작은 공급자 카탈로그에서 읽는다 |
 
 운영 설정 금지 아래 특정 운영 채널이 Astra/Sol인지 확정할 수 없다. 코드가 모델을 고정하지 않으므로 실제 채널 모델 지원을 `모두 ultra 지원`으로 판정하면 안 된다. 변경 command는 turn과 같은 effective_model_snapshot을 고정하고 해당 모델의 provider-native 지원 목록을 받아 교집합을 만든다. 명시 모델/지원 metadata가 없거나 default alias가 정확히 해석되지 않으면 ultra를 거절하고 현재 모델을 유지한다. 기존 catalog cache parser에 `supported_reasoning_levels`를 보존하는 child helper를 추가하는 방법이 작지만, cache가 해당 launch account의 것인지와 absent metadata 정책은 구현 시험으로 고정해야 한다. 모델 capability를 주어진 slug 목록으로 추측하거나 `max`까지 전 모델 공통이라고 가정하지 않는다.
 
@@ -678,7 +678,7 @@ Codex effort 설정은 `/fast`의 candidate-save·owner·thread scope 계약을 
 | process resume launch | `src/services/claude/tui_session_launch.rs:12`, `:154`, `:166`; `src/services/codex/tui_session_launch.rs` | Claude Herdr prepare는 context.launch_mode=resume 및 expected_native_session_id 일치 요구. 새 native session으로 fallback하는 즉시 restart 성공 보고 금지 |
 | Herdr 최초 launch+첫 입력 | `src/services/claude/herdr_turn.rs:236`, `:590`, `:617`, `:665`; `src/services/codex/herdr_turn.rs:132`, `:180`, `:194` | launch/SessionStart/confirm_bound 뒤 gated 첫 prompt. unclear send는 hold. 재기동을 위해 이 경로를 타더라도 continuation original은 별도 custody를 유지 |
 | 부팅 시 Herdr 재획득 | `src/services/discord/recovery_engine/herdr_reader.rs:220`, `:228`, `:506` | Bound Herdr row read/reconnect→existing source attach. effort pending debt도 attach 성공과 구분해야 함 |
-| 부팅 시 watcher 재획득 | `src/services/discord/watchers/lifecycle/restore_retry.rs:83`, `:93`; `runtime_bootstrap/recovery_flush.rs:55`, `:73` | recovery handled channel skip으로 duplicate watcher 방지. restart local command도 같은 registry fences 보존 |
+| 부팅 시 watcher 재획득 | `src/services/discord/watchers/lifecycle/restore_retry.rs::restore_tmux_watchers`; `runtime_bootstrap/recovery_flush.rs:55`, `:73` | recovery handled channel skip으로 duplicate watcher 방지. restart local command도 같은 registry fences 보존 |
 | stream active inflight 재생성 | `src/services/discord/tmux_watcher/liveness.rs:462`, `:473`, `:486`; `tmux_watcher/loop_poll_prologue.rs:483`; `tmux_watcher/streaming_status_tick.rs:268` | turn-mode 채널은 synthetic reacquire 안 함. legacy active stream은 recovery gate + save-if-absent. old watcher가 restart 후 원치 않는 inflight를 다시 만들지 않도록 exact generation 종료 필요 |
 | watcher 종료 | `src/services/discord/watchers/lifecycle_decision.rs:113`, `:127`; `tmux_watcher/liveness.rs:102` | cancelled/shutdown이면 quiet stop, otherwise pane death로 TmuxDied. watcher instance_id는 successor lease와 구분 |
 | idle 정리 | `src/services/discord/session_idle_cleanup.rs:32`, `:45`, `:73`, `:86`, `:158`, `:179` | watcher 있으면 expire 안 함. configured Herdr/active mailbox/unproven idle 제외. provider resume ID는 DB에 유지. effort 새 책임은 idle clear로 넓히지 않음 |

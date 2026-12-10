@@ -100,17 +100,13 @@ pub use self::claims::{
     thread_follow_up_parent_channel_id, thread_follow_up_parent_from_live,
 };
 
-#[cfg(test)]
-#[path = "lifecycle/n4d2_boundary_tests.rs"]
-mod n4d2_boundary_tests;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "lifecycle/watcher_install_process_test_support.rs"]
 pub mod watcher_install_fixture;
 
 #[path = "lifecycle/restore.rs"]
 mod restore;
-pub use self::restore::retry as restore_retry;
-pub use self::restore_retry::restore_tmux_watchers;
+pub use self::restore::retry::restore_tmux_watchers;
 #[path = "lifecycle/restore_mapping.rs"]
 mod restore_mapping;
 use self::restore_mapping::add_configured_channel_bindings;

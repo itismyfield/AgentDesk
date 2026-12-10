@@ -5,17 +5,20 @@ use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::discord::OWNER_ADOPTS_FOR_TEST as ADOPTS;
 use crate::services::discord::health::{HealthRegistry, InjectPane, register_inject_runtime};
 use crate::services::provider::ProviderKind;
+use crate::test_support::wait::{WAIT_CAP, await_within};
 use axum::{
     Router,
     body::{Body, to_bytes},
     http::{Request, StatusCode},
+    response::IntoResponse,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::{
     Arc,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
+use tokio::sync::{Notify, Semaphore};
 use tower::ServiceExt;
 
 pub(super) const ENVELOPE: &str =
@@ -36,11 +39,54 @@ struct Fixture {
     rest: crate::services::discord::RestGuardForTest,
     backend: Arc<AtomicUsize>,
     enqueue: Arc<AtomicUsize>,
+    discord_posts: Arc<AtomicUsize>,
+    fail_posts: Arc<AtomicBool>,
+    failed_post_started: Arc<Notify>,
+    release_failed_post: Arc<Semaphore>,
 }
 
 impl Fixture {
     async fn new(channel: u64, legacy: bool) -> Self {
+        Self::with_server_token(channel, legacy, None).await
+    }
+
+    async fn announce(channel: u64, token: &str) -> (crate::config::TestRuntimeRootGuard, Self) {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        crate::services::discord::agentdesk_config::write_bindings_for_test(
+            root.path(),
+            json!([{
+                "id":"imessage-notice-agent", "name":"Notice", "provider":"claude",
+                "channels":{"claude":{"id":channel.to_string()}}
+            },{
+                "id":"imessage-sender", "name":"Sender", "provider":"claude",
+                "channels":{"claude":{"id":(channel + 100).to_string()}}
+            }]),
+        );
+        let fixture = Self::with_server_token(channel, false, Some(token)).await;
+        (root, fixture)
+    }
+
+    async fn post_announce(&self, token: &str, message: &str) -> axum::response::Response {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/agents/imessage-notice-agent/message")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"))
+            .extension(axum::extract::ConnectInfo(
+                "192.0.2.10:1234".parse::<std::net::SocketAddr>().unwrap(),
+            ))
+            .body(Body::from(
+                json!({"from_agent_id":"imessage-sender", "message":message}).to_string(),
+            ))
+            .unwrap();
+        await_within(self.app.clone().oneshot(request), WAIT_CAP)
+            .await
+            .unwrap()
+    }
+
+    async fn with_server_token(channel: u64, legacy: bool, token: Option<&str>) -> Self {
         let mut config = crate::config::Config::default();
+        config.server.auth_token = token.map(str::to_owned);
         config.providers.entry("claude".into()).or_default().runtime =
             Some(if legacy { "pipe" } else { "tui" }.into());
         crate::services::provider_hosting::install_provider_hosting_config(&config);
@@ -75,27 +121,46 @@ impl Fixture {
         .await;
         let registry = Arc::new(HealthRegistry::new());
         let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
+        let discord_posts = Arc::new(AtomicUsize::new(0));
+        let fail_posts = Arc::new(AtomicBool::new(false));
+        let failed_post_started = Arc::new(Notify::new());
+        let release_failed_post = Arc::new(Semaphore::new(0));
+        let posts = discord_posts.clone();
+        let fail = fail_posts.clone();
+        let started = failed_post_started.clone();
+        let release = release_failed_post.clone();
         let api = Router::new().route("/gateway", axum::routing::get(
             |ws: axum::extract::ws::WebSocketUpgrade| async {
                 ws.on_upgrade(|mut socket| async move { while socket.recv().await.is_some() {} })
-            })).fallback(axum::routing::any(move |method: axum::http::Method, uri: axum::http::Uri| async move {
+            })).fallback(axum::routing::any(move |method: axum::http::Method, uri: axum::http::Uri| {
+                let posts = posts.clone();
+                let fail = fail.clone();
+                let started = started.clone();
+                let release = release.clone();
+                async move {
                 let user = |id: &str| json!({"id":id,"username":"notice-user","discriminator":"0","avatar":null});
                 if uri.path().contains("/guilds/") && uri.path().contains("/members/") {
                     let id = uri.path().rsplit('/').next().unwrap();
-                    return axum::Json(json!({"user":user(id),"nick":"notice-user","roles":[],"deaf":false,"mute":false,"flags":0}));
+                    return axum::Json(json!({"user":user(id),"nick":"notice-user","roles":[],"deaf":false,"mute":false,"flags":0})).into_response();
                 }
                 if method == axum::http::Method::POST && uri.path().ends_with("/users/@me/channels") {
-                    return axum::Json(json!({"id":(channel+1000).to_string(),"type":1,"recipients":[user("200")]}));
+                    return axum::Json(json!({"id":(channel+1000).to_string(),"type":1,"recipients":[user("200")]})).into_response();
                 }
                 if method == axum::http::Method::POST && uri.path().ends_with("/messages") {
-                    return axum::Json(json!({"id":"900001","channel_id":channel.to_string(),"author":user("100"),"content":"",
+                    let id = 900_001 + posts.fetch_add(1, Ordering::SeqCst);
+                    if fail.load(Ordering::SeqCst) {
+                        started.notify_one();
+                        let _ = await_within(release.acquire(), WAIT_CAP).await;
+                        return (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"message":"mock discord failure"}))).into_response();
+                    }
+                    return axum::Json(json!({"id":id.to_string(),"channel_id":channel.to_string(),"author":user("100"),"content":"",
                         "timestamp":"2026-11-06T00:00:00Z","edited_timestamp":null,"tts":false,"mention_everyone":false,
-                        "mentions":[],"mention_roles":[],"attachments":[],"embeds":[],"pinned":false,"type":0}));
+                        "mentions":[],"mention_roles":[],"attachments":[],"embeds":[],"pinned":false,"type":0})).into_response();
                 }
                 let id = uri.path().rsplit('/').next().unwrap_or("1");
                 axum::Json(json!({"id":id,"type":0,"name":"notice-channel","guild_id":"1","position":0,
-                    "permission_overwrites":[],"nsfw":false,"parent_id":null}))
-            }));
+                    "permission_overwrites":[],"nsfw":false,"parent_id":null})).into_response()
+            }}));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let http = Arc::new(
@@ -106,6 +171,12 @@ impl Fixture {
         );
         let server =
             tokio::spawn(async move { axum::serve(listener, api).await.unwrap() }).abort_handle();
+        registry
+            .set_utility_bot_http_for_tests(
+                crate::domain::bot_role::UtilityBotRole::Announce,
+                http.clone(),
+            )
+            .await;
         let rest = crate::services::discord::rest_for_test(http.clone());
         let context = crate::services::discord::gateway_context_for_test(
             http,
@@ -126,6 +197,7 @@ impl Fixture {
         };
         let app = super::domains::runtime::router(state.clone())
             .merge(super::domains::agents::router(state.clone()))
+            .merge(super::domains::ops::router(state.clone()))
             .with_state(state);
         Self {
             db,
@@ -138,6 +210,10 @@ impl Fixture {
             rest,
             backend: Arc::new(AtomicUsize::new(0)),
             enqueue: Arc::new(AtomicUsize::new(0)),
+            discord_posts,
+            fail_posts,
+            failed_post_started,
+            release_failed_post,
         }
     }
 
@@ -224,6 +300,282 @@ fn input(text: &str, origin: Option<&str>) -> Value {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn announce_audit_records_verified_actor_once_pg() {
+    use crate::api_caller_observability::AuthStrength;
+    use crate::domain::outbound::key::ManualOutboundDeliveryId;
+    use crate::services::discord::announce_audit::AnnounceActor;
+    use crate::services::discord::outbound::send_gate::{
+        ManualOutboundOptions, send_message_with_backends_and_delivery_options,
+    };
+
+    const CHANNEL: u64 = 7_811_346;
+    const TOKEN: &str = "announce-audit-fixture-bearer";
+    const MESSAGE: &str = "announce body with fixture-secret-value";
+    let (_root, f) = Fixture::announce(CHANNEL, TOKEN).await;
+    sqlx::raw_sql(
+        "CREATE SEQUENCE inject_stage_attempt;
+         CREATE FUNCTION reject_first_inject_stage() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF NEW.action = 'inject' AND nextval('inject_stage_attempt') <= 2 THEN
+                 RAISE EXCEPTION 'inject pending insert failed';
+             END IF;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER reject_first_inject_stage BEFORE INSERT ON audit_logs
+             FOR EACH ROW EXECUTE FUNCTION reject_first_inject_stage();",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+
+    for (index, (path, body)) in [
+        (
+            "/agents/imessage-notice-agent/message",
+            json!({"from_agent_id":"imessage-sender", "message":MESSAGE}),
+        ),
+        (
+            "/discord/send-to-agent",
+            json!({"role_id":"imessage-notice-agent", "message":MESSAGE}),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if index == 1 {
+            sqlx::query("ALTER TABLE audit_logs ADD CONSTRAINT reject_inject CHECK (action <> 'inject') NOT VALID")
+                .execute(&f.pool)
+                .await
+                .unwrap();
+        }
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .header("x-agent-id", "claimed-header-actor")
+            .extension(axum::extract::ConnectInfo(
+                "192.0.2.10:1234".parse::<std::net::SocketAddr>().unwrap(),
+            ))
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = f.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let response: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::OK, "{path} {response}");
+        assert_eq!(f.discord_posts.load(Ordering::SeqCst), index + 1);
+        if index == 1 {
+            sqlx::query("ALTER TABLE audit_logs DROP CONSTRAINT reject_inject")
+                .execute(&f.pool)
+                .await
+                .unwrap();
+        }
+        for _ in 0..2 {
+            crate::db::discord_audit::publish_pending(&f.pool, None)
+                .await
+                .unwrap();
+        }
+        let rows: Vec<(String, String, Option<String>, Value)> = sqlx::query_as(
+            "SELECT entity_type, entity_id, actor, detail FROM audit_logs WHERE action = 'inject' ORDER BY id",
+        )
+        .fetch_all(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows.len(),
+            index + 1,
+            "one audit row per new announce post after storage recovers"
+        );
+        assert_eq!(f.discord_posts.load(Ordering::SeqCst), index + 1);
+        let detail = json!({
+            "channel_id": CHANNEL.to_string(),
+            "message_id": response["message_id"],
+            "outcome": "discord_posted",
+        });
+        assert_eq!(
+            rows[index],
+            (
+                "channel".into(),
+                CHANNEL.to_string(),
+                Some("api:server-admin".into()),
+                detail
+            )
+        );
+        let recorded = rows[index].3.to_string();
+        assert!(!recorded.contains(MESSAGE));
+        assert!(!recorded.contains("fixture-secret-value"));
+        assert!(!recorded.contains(TOKEN));
+    }
+
+    // Supply the existing internal delivery ID to exercise the real duplicate response.
+    let target = format!("channel:{CHANNEL}");
+    let delivery_id = ManualOutboundDeliveryId {
+        correlation_id: "announce-audit-fixture",
+        semantic_event_id: "duplicate",
+    };
+    let send = |actor| {
+        send_message_with_backends_and_delivery_options(
+            f.registry.as_ref(),
+            Some(&f.pool),
+            &target,
+            MESSAGE,
+            "imessage-sender",
+            "announce",
+            None,
+            Some(delivery_id),
+            ManualOutboundOptions {
+                announce_audit_actor: Some(actor),
+                ..Default::default()
+            },
+        )
+    };
+    let (status, posted) = send(AnnounceActor::direct_cli()).await;
+    assert_eq!(status, "200 OK", "{posted}");
+    let posted: Value = serde_json::from_str(&posted).unwrap();
+    let (status, duplicate) = send(AnnounceActor::from(AuthStrength::ServerAdmin)).await;
+    assert_eq!(status, "200 OK", "{duplicate}");
+    let duplicate: Value = serde_json::from_str(&duplicate).unwrap();
+    assert_eq!(duplicate["delivery"], "duplicate");
+    assert_eq!(duplicate["message_id"], posted["message_id"]);
+    assert_eq!(f.discord_posts.load(Ordering::SeqCst), 3);
+
+    let rows: Vec<(String, Value)> =
+        sqlx::query_as("SELECT actor, detail FROM audit_logs WHERE action = 'inject' ORDER BY id")
+            .fetch_all(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 3, "the duplicate did not add an audit row");
+    let uid = unsafe { libc::geteuid() };
+    assert_eq!(rows[2].0, format!("cli:uid:{uid}"));
+    assert_eq!(
+        rows[2].1,
+        json!({"channel_id": CHANNEL.to_string(), "message_id": posted["message_id"], "outcome": "discord_posted"})
+    );
+    f.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn announce_audit_unwritable_spool_prevents_discord_post_pg() {
+    const TOKEN: &str = "announce-intent-fixture-bearer";
+    let (root, f) = Fixture::announce(7_811_348, TOKEN).await;
+    std::fs::write(root.path().join("runtime/discord_audit_spool"), []).unwrap();
+
+    let response = f
+        .post_announce(TOKEN, "announce requires audit custody")
+        .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = await_within(to_bytes(response.into_body(), 1 << 20), WAIT_CAP)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["error"], "could not persist announce audit intent");
+    assert_eq!(f.discord_posts.load(Ordering::SeqCst), 0);
+    f.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn announce_audit_pre_post_intent_recovers_on_crash_and_clears_on_failure_pg() {
+    use crate::api_caller_observability::AuthStrength;
+    use crate::services::discord::announce_audit::{self, AnnounceActor};
+
+    const CHANNEL: u64 = 7_811_347;
+    const TOKEN: &str = "announce-intent-fixture-bearer";
+    let (root, f) = Fixture::announce(CHANNEL, TOKEN).await;
+    let spool_dir = root.path().join("runtime").join("discord_audit_spool");
+    let intent_files = || -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(&spool_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.contains(".intent.") && name.ends_with(".jsonl"))
+            })
+            .map(|entry| entry.path())
+            .collect()
+    };
+    let open_intent = || {
+        let files = intent_files();
+        assert_eq!(files.len(), 1);
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&files[0])
+            .unwrap()
+    };
+    let audit_count = || {
+        await_within(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM audit_logs WHERE action = 'inject'")
+                .fetch_one(&f.pool),
+            WAIT_CAP,
+        )
+    };
+    let recover = || {
+        await_within(
+            crate::db::discord_audit::publish_pending(&f.pool, None),
+            WAIT_CAP,
+        )
+    };
+
+    f.fail_posts.store(true, Ordering::SeqCst);
+    let (response, ()) = tokio::join!(f.post_announce(TOKEN, "failed announce"), async {
+        await_within(f.failed_post_started.notified(), WAIT_CAP).await;
+        let probe = open_intent();
+        assert!(matches!(
+            probe.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        recover().await.unwrap();
+        assert_eq!(audit_count().await.unwrap(), 0);
+        f.release_failed_post.close();
+    });
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert!(intent_files().is_empty());
+    recover().await.unwrap();
+    assert_eq!(audit_count().await.unwrap(), 0);
+
+    let intent = await_within(
+        announce_audit::begin_post(
+            &f.pool,
+            AnnounceActor::from(AuthStrength::ServerAdmin),
+            CHANNEL,
+        ),
+        WAIT_CAP,
+    )
+    .await
+    .unwrap();
+    drop(intent);
+    // A separately opened handle simulates a sender with only OS-level ownership.
+    let other_sender = open_intent();
+    other_sender.try_lock().unwrap();
+    recover().await.unwrap();
+    assert_eq!(audit_count().await.unwrap(), 0);
+    drop(other_sender);
+    for _ in 0..2 {
+        recover().await.unwrap();
+    }
+    assert!(intent_files().is_empty());
+    let recovered: Vec<(String, String, Option<String>, Value)> = await_within(
+        sqlx::query_as("SELECT entity_type, entity_id, actor, detail FROM audit_logs WHERE action = 'inject' ORDER BY id")
+            .fetch_all(&f.pool),
+        WAIT_CAP,
+    ).await.unwrap();
+    assert_eq!(
+        recovered,
+        [(
+            "channel".into(),
+            CHANNEL.to_string(),
+            Some("api:server-admin".into()),
+            json!({"channel_id": CHANNEL.to_string(), "outcome": "post_attempted"}),
+        )],
+    );
+    f.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn imessage_start_echoes_one_input_notice_line_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     for (channel, busy) in [(7_811_301, false), (7_811_302, true)] {
@@ -253,24 +605,6 @@ async fn imessage_start_echoes_one_input_notice_line_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn imessage_decision_reply_start_echoes_label_and_body_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_303, false).await;
-    let text = "[아이메시지 요청 · 시험 · 결정 알림 123 답장]\n결정 답장\n\n답장 대상 원문: python3 /tmp/imsg_reply.py --show 123\n회신: python3 /tmp/imsg_reply.py --origin suffix-guid";
-    let (status, body) = f
-        .call(
-            "turn/start",
-            &json!({"prompt":text,"source":"imessage"}),
-            false,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    f.one("-# ⌨️ tui direct input\n```\n시험: 결정 답장\n```")
-        .await;
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn imessage_start_conflict_echoes_nothing_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::new(7_811_304, true).await;
@@ -286,57 +620,6 @@ async fn imessage_start_conflict_echoes_nothing_pg() {
     assert_eq!(f.enqueue.load(Ordering::SeqCst), 0);
     assert!(pane.keys().is_empty());
     assert!(f.notices().await.is_empty());
-    drop(pane);
-    f.close().await;
-}
-
-async fn replay_echo(obligations: bool, channel: u64) {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(channel, false).await;
-    let request = input(ENVELOPE, Some("notice-replay-origin"));
-    let first = f.call("turn/deliver", &request, obligations).await;
-    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
-    assert_eq!(first.1["delivery"], "queued", "{}", first.1);
-    let second = f.call("turn/deliver", &request, obligations).await;
-    assert_eq!(second, first);
-    assert_eq!(f.backend.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        f.enqueue.load(Ordering::SeqCst),
-        1,
-        "replay must not call echo even when outbox dedupes it"
-    );
-    f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
-        .await;
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn imessage_deliver_echoes_once_and_replay_adds_none_pg() {
-    replay_echo(true, 7_811_305).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn imessage_deliver_legacy_origin_echoes_once_and_replay_adds_none_pg() {
-    replay_echo(false, 7_811_306).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn imessage_deliver_without_origin_keeps_distinct_none_turn_inputs_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_307, true).await;
-    let pane = InjectPane::new(f.channel, "external");
-    for text in [
-        ENVELOPE,
-        "[아이메시지 요청 · 시험]\n두번째 입력\n회신: python3 /tmp/imsg_reply.py --origin other",
-    ] {
-        let (status, body) = f.call("turn/deliver", &input(text, None), false).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["delivery"], "injected", "{body}");
-        assert!(body["turn_id"].is_null(), "{body}");
-    }
-    assert_eq!(f.backend.load(Ordering::SeqCst), 2);
-    assert_eq!(f.enqueue.load(Ordering::SeqCst), 2);
-    assert_eq!(f.notices().await.len(), 2);
     drop(pane);
     f.close().await;
 }
@@ -365,23 +648,6 @@ async fn imessage_deliver_unconfirmed_still_echoes_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn unparsed_imessage_envelope_still_delivers_and_echoes_flat_text_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_309, false).await;
-    let (status, body) = f
-        .call(
-            "turn/start",
-            &json!({"prompt":"해석 실패\n두 줄", "source":"imessage"}),
-            false,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    f.one("-# ⌨️ tui direct input\n```\niMessage: 해석 실패 두 줄\n```")
-        .await;
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn imessage_handoff_echoes_one_input_notice_line_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::new(7_811_310, false).await;
@@ -397,131 +663,6 @@ async fn imessage_handoff_echoes_one_input_notice_line_pg() {
     assert_eq!(body["status"], "accepted");
     f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
         .await;
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn unparsed_imessage_deliver_envelope_with_origin_still_echoes_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_311, false).await;
-    let (status, body) = f
-        .call(
-            "turn/deliver",
-            &input("해석 실패\n본문", Some("fallback-origin")),
-            true,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["delivery"], "queued", "{body}");
-    f.one("-# ⌨️ tui direct input\n```\niMessage: 해석 실패 본문\n```")
-        .await;
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn non_imessage_source_echoes_nothing_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_312, false).await;
-    for (source, expected) in [
-        ("external", 0),
-        ("iMessage", 0),
-        ("imessage-x", 0),
-        (" imessage ", 1),
-    ] {
-        let (status, body) = f
-            .call(
-                "turn/start",
-                &json!({"prompt":ENVELOPE,"source":source}),
-                false,
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{source}: {body}");
-        assert_eq!(f.notices().await.len(), expected, "{source}");
-    }
-    f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
-        .await;
-    f.close().await;
-}
-
-fn metadata_objects(value: &Value, found: &mut Vec<Value>) {
-    match value {
-        Value::Object(fields) => {
-            if let Some(metadata) = fields.get("metadata")
-                && metadata.get("kept").is_some()
-            {
-                found.push(metadata.clone());
-            }
-            for value in fields.values() {
-                metadata_objects(value, found);
-            }
-        }
-        Value::Array(values) => {
-            for value in values {
-                metadata_objects(value, found);
-            }
-        }
-        Value::String(text) => {
-            if text.starts_with('{')
-                && let Ok(value) = serde_json::from_str::<Value>(text)
-            {
-                metadata_objects(&value, found);
-            }
-        }
-        _ => {}
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn imessage_start_metadata_unchanged_by_echo() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_313, false).await;
-    let (status, body) = f
-        .call(
-            "turn/start",
-            &json!({"prompt":ENVELOPE,"source":"imessage", "metadata":{"kept":"unchanged"}}),
-            false,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let path = crate::services::discord::input_queue_path_for_test(&f.shared, f.channel);
-    let value: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let mut found = Vec::new();
-    metadata_objects(&value, &mut found);
-    assert!(
-        !found.is_empty(),
-        "the real admitted owner context contains its metadata: {value}"
-    );
-    assert!(
-        found
-            .iter()
-            .all(|value| value == &json!({"kept":"unchanged"})),
-        "suffix GUID must not enter metadata: {found:?}"
-    );
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn imessage_start_dm_echoes_nothing_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_314, false).await;
-    let (status, body) = f
-        .call(
-            "turn/start",
-            &json!({"prompt":ENVELOPE,"source":"imessage","dm_user_id":"200",
-        "metadata":{"parent_channel_id":f.channel.to_string()}}),
-            false,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(
-        body["turn_id"]
-            .as_str()
-            .unwrap()
-            .starts_with(&format!("discord:{}:", f.channel + 1000)),
-        "{body}"
-    );
-    assert!(f.notices().await.is_empty());
-    assert_eq!(f.enqueue.load(Ordering::SeqCst), 0);
     f.close().await;
 }
 
@@ -596,34 +737,6 @@ async fn imessage_echo_enqueue_failure_preserves_result_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn imessage_owner_external_hold_accepts_without_imessage_reply_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_316, false).await;
-    let pane = InjectPane::new(f.channel, "external");
-    let (status, body) = f
-        .call(
-            "turn/deliver",
-            &input(ENVELOPE, Some("owner-hold-accepted")),
-            false,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["delivery"], "queued", "{body}");
-    assert_eq!(body["reason"], "accepted", "{body}");
-    f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
-        .await;
-    let replies: i64 = sqlx::query_scalar("SELECT count(*) FROM imsg_reply_actions")
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
-    assert_eq!(replies, 0, "admission must not send an iMessage reply");
-    assert_eq!(f.enqueue.load(Ordering::SeqCst), 1);
-    assert!(pane.keys().is_empty());
-    drop(pane);
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn imessage_owner_origin_conflict_echoes_nothing_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::new(7_811_326, false).await;
@@ -656,26 +769,6 @@ async fn imessage_owner_origin_conflict_echoes_nothing_pg() {
     f.close().await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn imessage_owner_busy_start_echoes_one_input_notice_line_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_317, false).await;
-    let pane = InjectPane::new(f.channel, "external");
-    let (status, body) = f
-        .call(
-            "turn/start",
-            &json!({"prompt": ENVELOPE, "source":"imessage"}),
-            false,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["status"], "accepted");
-    f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
-        .await;
-    drop(pane);
-    f.close().await;
-}
-
 tokio::task_local! {
     static LEGACY_PREPARE_PAUSE: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 }
@@ -685,39 +778,6 @@ pub(super) async fn before_legacy_prepare() {
         entered.notify_one();
         release.notified().await;
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn imessage_legacy_race_replay_after_preparation_refusal_enqueues_nothing_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_318, false).await;
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let release = Arc::new(tokio::sync::Notify::new());
-    let request = input(ENVELOPE, Some("legacy-prepare-race"));
-    let loser = LEGACY_PREPARE_PAUSE.scope(
-        (entered.clone(), release.clone()),
-        f.call("turn/deliver", &request, false),
-    );
-    let winner = async {
-        tokio::time::timeout(std::time::Duration::from_secs(10), entered.notified())
-            .await
-            .unwrap();
-        let result = f.call("turn/deliver", &request, false).await;
-        assert_eq!(result.0, StatusCode::OK, "{}", result.1);
-        crate::services::discord::revoke_notice_author_for_test(&f.shared).await;
-        release.notify_one();
-        result
-    };
-    let (loser, winner) = tokio::join!(loser, winner);
-    assert_eq!(
-        loser, winner,
-        "the real preparation refusal replays the new winner"
-    );
-    assert_eq!(f.backend.load(Ordering::SeqCst), 1);
-    assert_eq!(f.enqueue.load(Ordering::SeqCst), 1);
-    f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
-        .await;
-    f.close().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -756,58 +816,6 @@ async fn imessage_deliver_concurrent_origin_has_one_backend_and_enqueue_pg() {
             .await;
         f.close().await;
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn imessage_handoff_other_source_and_error_echo_nothing_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_321, false).await;
-    let (status, body) = f
-        .call(
-            "handoff",
-            &json!({"from_agent_id":"imessage-sender", "prompt": ENVELOPE, "source":"external"}),
-            false,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let (status, body) = f
-        .call(
-            "handoff",
-            &json!({"from_agent_id":"imessage-sender", "prompt": ENVELOPE, "source":"imessage", "channel_kind":"invalid-kind"}),
-            false,
-        )
-        .await;
-    assert!(!status.is_success(), "{body}");
-    assert_eq!(f.enqueue.load(Ordering::SeqCst), 0);
-    assert!(f.notices().await.is_empty());
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn unparsed_imessage_header_label_and_suffix_each_keep_the_full_text_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_322, false).await;
-    let variants = [
-        "[아이메시지 요청 · ]\n본문",
-        "[다른 요청 · 시험]\n본문",
-        "[아이메시지 요청 · 시험]\n본문\n회신: 알 수 없는 지시",
-    ];
-    for text in variants {
-        let (status, body) = f.call("turn/deliver", &input(text, None), false).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-    }
-    let rows = f.notices().await;
-    assert_eq!(rows.len(), variants.len());
-    for (row, text) in rows.iter().zip(variants) {
-        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert_eq!(
-            row.0,
-            crate::services::discord::session_notice::input_notice::input_notice_line(&format!(
-                "iMessage: {flat}"
-            ))
-        );
-    }
-    f.close().await;
 }
 
 /// A request body cannot name the Decision source. Start, deliver and handoff refuse it

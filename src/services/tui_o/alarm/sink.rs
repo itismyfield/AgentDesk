@@ -1,9 +1,32 @@
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
 use super::{AlarmRouter, READER_RETENTION_GRACE, locked};
-use crate::services::tui_o::writer::{AlarmSink, WriterAlarm, rotation::MAX_READERS};
+use crate::services::tui_o::store::STORE_DIR_NAME;
+use crate::services::tui_o::writer::{
+    AlarmSink, RetainedReader, RetainedReaderReason, WriterAlarm, rotation::MAX_READERS,
+};
+
+impl AlarmRouter {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn provider_conflict_for_test(&self, channel: u64, runtime_root: &Path) {
+        self.provider_conflict(channel, runtime_root);
+    }
+
+    pub(crate) fn provider_conflict(&self, channel: u64, runtime_root: &Path) {
+        let reason = format!("tui_o:provider_conflict:{channel}");
+        self.health.activate(&reason);
+        if self.health.latch(&reason) {
+            tracing::warn!(
+                channel,
+                path = %runtime_root.join(STORE_DIR_NAME).join(channel.to_string()).display(),
+                "[tui_o] isolated AGY selection with a preserved pane writer store"
+            );
+        }
+    }
+}
 
 impl AlarmSink for AlarmRouter {
     fn raise(&self, channel: u64, alarm: WriterAlarm) {
@@ -16,21 +39,31 @@ impl AlarmSink for AlarmRouter {
         }
     }
 
-    fn reconcile_retained_readers(&self, channel: u64, reading: usize, retained: &[String]) {
+    fn reconcile_retained_readers(
+        &self,
+        channel: u64,
+        reading: usize,
+        retained: &[RetainedReader],
+    ) {
         let reason = format!("tui_o:reader_retention_stalled:{channel}");
         let now = tokio::time::Instant::now();
         let was_stalled = locked(&self.health.active).contains(&reason);
         let pressured = reading >= MAX_READERS || was_stalled;
         let mut since = locked(&self.health.retained_readers);
         let stalled = if pressured && !retained.is_empty() {
-            let current: HashSet<_> = retained.iter().map(String::as_str).collect();
+            let current: HashSet<_> = retained.iter().map(|(key, _)| key.as_str()).collect();
             let readers = since.entry(channel).or_default();
             readers.retain(|key, _| current.contains(key.as_str()));
-            for key in retained {
+            for (key, _) in retained {
                 readers.entry(key.clone()).or_insert(now);
             }
+            // An unfinished scan gets the normal grace period before it can raise an alarm.
+            let resolved = retained
+                .iter()
+                .filter(|(_, reason)| *reason != RetainedReaderReason::AgeScanPending)
+                .count();
             was_stalled
-                || retained.len() > MAX_READERS
+                || resolved > MAX_READERS
                 || readers.values().any(|started| {
                     now.saturating_duration_since(*started) >= READER_RETENTION_GRACE
                 })
@@ -45,6 +78,7 @@ impl AlarmSink for AlarmRouter {
                 WriterAlarm::ReaderRetentionStalled {
                     reading,
                     retained: retained.len(),
+                    sources: retained.to_vec(),
                 },
             );
         } else {
@@ -84,7 +118,12 @@ impl AlarmSink for Arc<AlarmRouter> {
         self.as_ref().reconcile_reader_count(channel, count);
     }
 
-    fn reconcile_retained_readers(&self, channel: u64, reading: usize, retained: &[String]) {
+    fn reconcile_retained_readers(
+        &self,
+        channel: u64,
+        reading: usize,
+        retained: &[RetainedReader],
+    ) {
         self.as_ref()
             .reconcile_retained_readers(channel, reading, retained);
     }

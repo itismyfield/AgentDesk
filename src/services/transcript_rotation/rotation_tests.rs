@@ -19,7 +19,9 @@ use crate::{
             },
             v2_types::{
                 previous_v2,
-                rotation::{RotationIntent, Ticket},
+                rotation::{
+                    Barrier, Control, EffectId, Effects, Execution, RotationIntent, Ticket,
+                },
             },
         },
     },
@@ -78,6 +80,7 @@ fn request(native_session_id: Uuid) -> (RotationIntent, Handoff) {
             revoked: false,
         },
         submission: None,
+        barrier: None,
     };
     let handoff = Handoff {
         op_id,
@@ -481,4 +484,74 @@ fn rotation_previous_owner_reader_discards_optional_field() {
     );
     std::fs::write(&path, old_bytes).unwrap();
     assert!(owner(&path).snapshot.rotation.is_none());
+}
+
+#[test]
+fn rotation_snapshot_restores_exact_effects() {
+    let fixture = QueueFixture::new();
+    let path = fixture.path("queue.json");
+    drop(owner(&path));
+    let idle = std::fs::read(&path).unwrap();
+    let json = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).unwrap();
+    assert!(json(&idle).get("rotation").is_none());
+    drop(owner(&path));
+    assert_eq!(std::fs::read(&path).unwrap(), idle);
+    let (intent, handoff) = request(Uuid::new_v4());
+    let mut active = owner(&path);
+    active.snapshot.rotation = Some(intent.clone());
+    let receipt = active.stage_rotation(1, copy(&handoff), clock()).unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    assert!(json(&saved)["rotation"].get("barrier").is_none());
+    let mut restarted = owner(&path);
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    assert_eq!(
+        restarted
+            .stage_rotation(1, copy(&handoff), clock())
+            .unwrap(),
+        receipt
+    );
+
+    let id = || EffectId(Uuid::new_v4());
+    let barrier = Barrier {
+        old_nonce: "old-nonce-2".into(),
+        new: Execution {
+            session_id: Uuid::new_v4(),
+            nonce: "new-nonce-1".into(),
+        },
+        effects: Effects {
+            exit: id(),
+            launch: id(),
+            seed: id(),
+            publish: id(),
+            cleanup: id(),
+        },
+        control: Control {
+            revision: 3,
+            cancelled: true,
+        },
+        fenced: true,
+        due: true,
+    };
+    let (fresh, fresh_handoff) = request(Uuid::new_v4());
+    let mut fenced = owner(&path);
+    fenced.snapshot.rotation = Some(RotationIntent {
+        barrier: Some(barrier.clone()),
+        ..fresh.clone()
+    });
+    // Staging is the public commit; the barrier rides the same snapshot write.
+    let fresh_receipt = fenced
+        .stage_rotation(1, copy(&fresh_handoff), clock())
+        .unwrap();
+    let written = std::fs::read(&path).unwrap();
+    let mut rebooted = owner(&path);
+    assert_eq!(std::fs::read(&path).unwrap(), written);
+    let restored = rebooted.snapshot.rotation.as_ref().unwrap();
+    assert_eq!(restored.op_id, fresh.op_id);
+    assert_eq!(restored.native_session_id, fresh.native_session_id);
+    assert_eq!(restored.barrier.as_ref(), Some(&barrier));
+    assert_eq!(
+        rebooted.stage_rotation(1, fresh_handoff, clock()).unwrap(),
+        fresh_receipt
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), written);
 }

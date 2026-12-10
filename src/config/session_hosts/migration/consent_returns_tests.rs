@@ -111,7 +111,7 @@ async fn migration_returned_rollback_passes_only_its_binding_and_adopts_after_du
     let user = hosts(EndpointMode::UserDefault, "/adk/herdr/agentdesk.sock");
     let legacy = hosts(EndpointMode::LegacyDedicated, "/adk/herdr/agentdesk.sock");
     let other = hosts(EndpointMode::LegacyDedicated, "/adk/herdr/other.sock");
-    let digest = |hosts: &BootSessionHosts| binding_digest(hosts.config(), 41).unwrap();
+    let digest = |hosts: &BootSessionHosts| binding_digest(hosts, 41).unwrap();
     approvals
         .save(&user)
         .expect("a user-default approval decodes and saves");

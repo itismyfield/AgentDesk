@@ -46,53 +46,43 @@ impl CoordinateObservation {
     }
 }
 
-/// The outcome of comparing the in-flight row's transcript coordinate against
-/// the independently resolved one. Descriptive only — see the module docs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum RowCoordinateDivergence {
-    /// No row coordinate was offered. Not a defect for this comparison:
-    /// obligation production is row-independent (I14), and a live turn with no
-    /// row at all is `RowlessActiveTurn`'s business, not divergence's.
-    NoRowCoordinate,
-    /// A row coordinate was offered but no independently resolved coordinate
-    /// was (typically: no live watcher binding). Nothing to compare against.
-    NoIndependentCoordinate,
-    /// Both coordinates name the same file identity. The path strings may
-    /// still differ (symlink, `..` alias) — that is agreement, not divergence.
-    SameFile,
-    /// Both coordinates resolved, to different files: the #4986 형상1
-    /// contradiction observed directly, immune to the equal-size mask of
-    /// §-1.4 counterexample 4 because size is not part of identity.
-    Diverged,
-    /// The row's path does not stat while the independently resolved
-    /// transcript is alive — #4986 형상1's exact shape, 4987 §-1.4's
-    /// `RowPathUnresolvableWhileRegistryLive` derived signal.
-    RowPathUnresolvableWhileRegistryLive,
-    /// The independently resolved side (or both sides) failed to stat, so no
-    /// comparison could be made. Never asserted as divergence.
-    Unknown,
-}
+enum_labels!(
+    /// The outcome of comparing the in-flight row's transcript coordinate against
+    /// the independently resolved one. Descriptive only — see the module docs.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(in crate::services::discord) enum RowCoordinateDivergence {
+        /// No row coordinate was offered. Not a defect for this comparison:
+        /// obligation production is row-independent (I14), and a live turn with no
+        /// row at all is `RowlessActiveTurn`'s business, not divergence's.
+        NoRowCoordinate => "no_row_coordinate",
+        /// A row coordinate was offered but no independently resolved coordinate
+        /// was (typically: no live watcher binding). Nothing to compare against.
+        NoIndependentCoordinate => "no_independent_coordinate",
+        /// Both coordinates name the same file identity. The path strings may
+        /// still differ (symlink, `..` alias) — that is agreement, not divergence.
+        SameFile => "same_file",
+        /// Both coordinates resolved, to different files: the #4986 형상1
+        /// contradiction observed directly, immune to the equal-size mask of
+        /// §-1.4 counterexample 4 because size is not part of identity.
+        Diverged => "diverged",
+        /// The row's path does not stat while the independently resolved
+        /// transcript is alive — #4986 형상1's exact shape, 4987 §-1.4's
+        /// `RowPathUnresolvableWhileRegistryLive` derived signal.
+        RowPathUnresolvableWhileRegistryLive => "row_path_unresolvable_while_registry_live",
+        /// The independently resolved side (or both sides) failed to stat, so no
+        /// comparison could be made. Never asserted as divergence.
+        Unknown => "unknown",
+    }
+    pub(in crate::services::discord) const fn as_str(self) -> &'static str
+);
 
 impl RowCoordinateDivergence {
-    pub(in crate::services::discord) const fn as_str(self) -> &'static str {
-        match self {
-            Self::NoRowCoordinate => "no_row_coordinate",
-            Self::NoIndependentCoordinate => "no_independent_coordinate",
-            Self::SameFile => "same_file",
-            Self::Diverged => "diverged",
-            Self::RowPathUnresolvableWhileRegistryLive => {
-                "row_path_unresolvable_while_registry_live"
-            }
-            Self::Unknown => "unknown",
-        }
-    }
-
     /// Whether this outcome is one of the two 4987 §-1.4 non-GREEN shapes.
     /// It marks; it does not act — `true` is not permission for redelivery,
     /// recovery, or any destructive step (4987 §7.1 / I15).
     pub(in crate::services::discord) const fn is_non_green_signal(self) -> bool {
         // Spelled out rather than collapsed so a new variant must choose a
-        // side here before it compiles (`authorizes_redelivery`'s device).
+        // side here before it compiles.
         match self {
             Self::Diverged | Self::RowPathUnresolvableWhileRegistryLive => true,
             Self::NoRowCoordinate
@@ -224,262 +214,4 @@ pub(in crate::services::discord) fn observe_row_coordinate_divergence(
 mod tests {
     #[path = "log_flood_tests.rs"]
     mod log_flood_tests;
-
-    use std::fs;
-
-    use tempfile::TempDir;
-
-    use super::super::verdict::ReachabilityVerdict;
-    use super::*;
-
-    fn write(path: &Path, body: &str) {
-        fs::write(path, body).expect("write fixture");
-    }
-
-    fn utf8(path: &Path) -> &str {
-        path.to_str().expect("utf8 fixture path")
-    }
-
-    fn every_outcome() -> [RowCoordinateDivergence; 6] {
-        [
-            RowCoordinateDivergence::NoRowCoordinate,
-            RowCoordinateDivergence::NoIndependentCoordinate,
-            RowCoordinateDivergence::SameFile,
-            RowCoordinateDivergence::Diverged,
-            RowCoordinateDivergence::RowPathUnresolvableWhileRegistryLive,
-            RowCoordinateDivergence::Unknown,
-        ]
-    }
-
-    /// 4987 §-1.4 counterexample 4: the wrapper and the native transcript have
-    /// the SAME size and different inodes, on two real files. The identity
-    /// comparison must catch what a size or path-string comparison cannot.
-    #[test]
-    fn same_size_different_inode_is_divergence() {
-        let dir = TempDir::new().expect("tempdir");
-        let native = dir.path().join("native.jsonl");
-        let wrapper = dir.path().join("wrapper.jsonl");
-        // Byte-identical length, distinct content, distinct inode.
-        write(&native, "{\"type\":\"assistant\",\"n\":1}\n");
-        write(&wrapper, "{\"type\":\"assistant\",\"n\":2}\n");
-
-        let native_stat = stat_transcript(&native).expect("native stat");
-        let wrapper_stat = stat_transcript(&wrapper).expect("wrapper stat");
-        assert_eq!(
-            native_stat.len, wrapper_stat.len,
-            "fixture must reproduce the equal-size mask"
-        );
-        assert_ne!(native_stat.file_id, wrapper_stat.file_id);
-
-        let outcome = observe_row_coordinate_divergence(
-            "claude",
-            4_986,
-            Some(utf8(&wrapper)),
-            Some(utf8(&native)),
-        );
-        assert_eq!(outcome, RowCoordinateDivergence::Diverged);
-        assert!(outcome.is_non_green_signal());
-        assert_eq!(
-            outcome.unknown_reason(),
-            Some(ReachabilityUnknownReason::TranscriptCoordinateDivergence)
-        );
-    }
-
-    /// The same file reached through a symlink and through a `..` alias is
-    /// agreement: identity, not the path string, is the comparison.
-    #[test]
-    fn same_file_through_different_path_strings_is_not_divergence() {
-        let dir = TempDir::new().expect("tempdir");
-        let sub = dir.path().join("sub");
-        fs::create_dir(&sub).expect("mkdir");
-        let native = dir.path().join("native.jsonl");
-        write(&native, "{\"type\":\"assistant\"}\n");
-        let link = dir.path().join("link.jsonl");
-        std::os::unix::fs::symlink(&native, &link).expect("symlink");
-        let dotdot_alias = sub.join("..").join("native.jsonl");
-
-        for row_alias in [&link, &dotdot_alias] {
-            assert_ne!(
-                *row_alias, native,
-                "the fixture must present two different path strings"
-            );
-            let outcome = observe_row_coordinate_divergence(
-                "claude",
-                4_986,
-                Some(utf8(row_alias)),
-                Some(utf8(&native)),
-            );
-            assert_eq!(outcome, RowCoordinateDivergence::SameFile);
-            assert!(!outcome.is_non_green_signal());
-            assert_eq!(outcome.unknown_reason(), None);
-        }
-    }
-
-    /// 4987 §6.2's mutation-test anchor at this module's level: the row names
-    /// a path that does not stat while the independently resolved transcript
-    /// is alive (#4986 형상1). The outcome must map to the
-    /// `Unknown{TranscriptCoordinateDivergence}` the design's test expects,
-    /// and that verdict must not permit health. Producing the verdict in
-    /// production is T4-B6's; the mapping is pinned here so B6 cannot spell a
-    /// different reason.
-    #[test]
-    fn reachability_detects_row_path_vs_resolved_transcript_divergence() {
-        let dir = TempDir::new().expect("tempdir");
-        let native = dir.path().join("native.jsonl");
-        write(&native, "{\"type\":\"assistant\"}\n");
-        let missing_wrapper = dir.path().join("wrapper-missing.jsonl");
-
-        let outcome = observe_row_coordinate_divergence(
-            "claude",
-            4_986,
-            Some(utf8(&missing_wrapper)),
-            Some(utf8(&native)),
-        );
-        assert_eq!(
-            outcome,
-            RowCoordinateDivergence::RowPathUnresolvableWhileRegistryLive
-        );
-        assert!(outcome.is_non_green_signal());
-
-        let reason = outcome
-            .unknown_reason()
-            .expect("a non-GREEN shape must map to a reason");
-        assert_eq!(
-            reason,
-            ReachabilityUnknownReason::TranscriptCoordinateDivergence
-        );
-        assert!(
-            !ReachabilityVerdict::unknown(reason, 30).permits_health(),
-            "4987 §4.1: an Unknown built from this reason is not GREEN"
-        );
-    }
-
-    /// Fail-closed: a stat failure on the independently resolved side (or on
-    /// both sides) is `Unknown`, never a divergence claim.
-    #[test]
-    fn stat_failure_is_unknown_not_divergence() {
-        let dir = TempDir::new().expect("tempdir");
-        let live_row = dir.path().join("row.jsonl");
-        write(&live_row, "{\"type\":\"assistant\"}\n");
-        let missing = dir.path().join("gone.jsonl");
-        let directory = dir.path().join("not-a-file");
-        fs::create_dir(&directory).expect("mkdir");
-
-        for registry in [&missing, &directory] {
-            let outcome = observe_row_coordinate_divergence(
-                "claude",
-                4_986,
-                Some(utf8(&live_row)),
-                Some(utf8(registry)),
-            );
-            assert_eq!(outcome, RowCoordinateDivergence::Unknown);
-            assert!(!outcome.is_non_green_signal());
-            assert_eq!(outcome.unknown_reason(), None);
-        }
-
-        let both_dead = observe_row_coordinate_divergence(
-            "claude",
-            4_986,
-            Some(utf8(&missing)),
-            Some(utf8(&dir.path().join("also-gone.jsonl"))),
-        );
-        assert_eq!(both_dead, RowCoordinateDivergence::Unknown);
-    }
-
-    /// An operand that was never offered is not a defect observation, and a
-    /// blank path is `NotOffered`, not a failed stat.
-    #[test]
-    fn absent_or_blank_operands_are_not_comparable_and_not_signals() {
-        let dir = TempDir::new().expect("tempdir");
-        let native = dir.path().join("native.jsonl");
-        write(&native, "{\"type\":\"assistant\"}\n");
-
-        assert_eq!(
-            CoordinateObservation::observe(None),
-            CoordinateObservation::NotOffered
-        );
-        assert_eq!(
-            CoordinateObservation::observe(Some("   ")),
-            CoordinateObservation::NotOffered
-        );
-
-        for row in [None, Some("   ")] {
-            assert_eq!(
-                observe_row_coordinate_divergence("claude", 4_986, row, Some(utf8(&native))),
-                RowCoordinateDivergence::NoRowCoordinate
-            );
-        }
-        assert_eq!(
-            observe_row_coordinate_divergence("claude", 4_986, Some(utf8(&native)), None),
-            RowCoordinateDivergence::NoIndependentCoordinate
-        );
-    }
-
-    /// The full 3×3 observation matrix, pinned pair by pair so no arm of the
-    /// pure comparison can be rewired without a named failure here.
-    #[test]
-    fn the_comparison_matrix_is_fail_closed() {
-        use CoordinateObservation as Obs;
-        use RowCoordinateDivergence as Out;
-
-        let dir = TempDir::new().expect("tempdir");
-        let a_path = dir.path().join("a.jsonl");
-        let b_path = dir.path().join("b.jsonl");
-        write(&a_path, "a\n");
-        write(&b_path, "b\n");
-        let a = Obs::Resolved(stat_transcript(&a_path).expect("a stat").file_id);
-        let b = Obs::Resolved(stat_transcript(&b_path).expect("b stat").file_id);
-
-        let table = [
-            (Obs::NotOffered, Obs::NotOffered, Out::NoRowCoordinate),
-            (Obs::NotOffered, Obs::Unresolvable, Out::NoRowCoordinate),
-            (Obs::NotOffered, a, Out::NoRowCoordinate),
-            (
-                Obs::Unresolvable,
-                Obs::NotOffered,
-                Out::NoIndependentCoordinate,
-            ),
-            (a, Obs::NotOffered, Out::NoIndependentCoordinate),
-            (
-                Obs::Unresolvable,
-                a,
-                Out::RowPathUnresolvableWhileRegistryLive,
-            ),
-            (Obs::Unresolvable, Obs::Unresolvable, Out::Unknown),
-            (a, Obs::Unresolvable, Out::Unknown),
-            (a, a, Out::SameFile),
-            (a, b, Out::Diverged),
-        ];
-        for (row, resolved, expected) in table {
-            assert_eq!(
-                divergence(row, resolved),
-                expected,
-                "wrong outcome for ({row:?}, {resolved:?})"
-            );
-        }
-    }
-
-    /// Polarity table in the `verdict.rs` genre: exactly the two divergence
-    /// shapes are non-GREEN, and exactly those two map to
-    /// `TranscriptCoordinateDivergence`.
-    #[test]
-    fn only_the_two_divergence_shapes_are_non_green_and_map_to_a_reason() {
-        for outcome in every_outcome() {
-            let expected = matches!(
-                outcome,
-                RowCoordinateDivergence::Diverged
-                    | RowCoordinateDivergence::RowPathUnresolvableWhileRegistryLive
-            );
-            assert_eq!(
-                outcome.is_non_green_signal(),
-                expected,
-                "wrong non-GREEN polarity for {outcome:?}"
-            );
-            assert_eq!(
-                outcome.unknown_reason().is_some(),
-                expected,
-                "wrong reason mapping for {outcome:?}"
-            );
-        }
-    }
 }

@@ -901,7 +901,7 @@ mod axis_b_tests {
                 "if !stale_turn_axis_b_warrants(provider, &proof)",
             ),
             (
-                include_str!("../../server/mod.rs"),
+                include_str!("../../server/policy_tick.rs"),
                 "AxisBSite::PolicyTickStaleSweep",
             ),
             (

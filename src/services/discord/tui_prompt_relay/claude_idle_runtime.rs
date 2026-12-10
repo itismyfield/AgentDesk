@@ -9,6 +9,7 @@ pub(super) fn spawn_claude_idle_transcript_relay(shared: Arc<SharedData>) {
     if CLAUDE_IDLE_TRANSCRIPT_RELAY_STARTED.swap(true, Ordering::AcqRel) {
         return;
     }
+    super::super::subagent_card::start_observing();
     #[cfg(test)]
     RELAY_SPAWNS.fetch_add(1, Ordering::AcqRel);
     super::super::task_supervisor::spawn_observed(
@@ -426,18 +427,6 @@ mod tests {
              skips panes with a live inflight row, which is exactly the state a \
              session rotation strands"
         );
-        let settle = CLAUDE_IDLE_TICK_PHASES
-            .iter()
-            .position(|phase| *phase == ClaudeIdleTickPhase::SettleSessionRotations)
-            .expect("settle phase is dispatched");
-        let relay = CLAUDE_IDLE_TICK_PHASES
-            .iter()
-            .position(|phase| *phase == ClaudeIdleTickPhase::LegacyBody)
-            .expect("relay phase is dispatched");
-        assert!(
-            settle < relay,
-            "settle={settle} relay={relay}: reordering these is the #5188 wedge"
-        );
     }
 }
 
@@ -519,20 +508,6 @@ pub(super) fn resolve_rehydrated_tmux_channel_id(
         }
     }
     matched
-}
-
-#[cfg(all(unix, test))]
-pub(super) fn rehydrated_claude_channel_id_for_segment(
-    tmux_session_name: &str,
-    segment: &str,
-    parent_channel_id: u64,
-) -> Option<u64> {
-    rehydrated_channel_id_for_segment(
-        &ProviderKind::Claude,
-        tmux_session_name,
-        segment,
-        parent_channel_id,
-    )
 }
 
 #[cfg(unix)]

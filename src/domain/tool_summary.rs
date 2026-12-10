@@ -4,6 +4,8 @@ use serde_json::Value;
 use std::sync::LazyLock;
 
 mod code_mode;
+#[cfg(test)]
+mod redact_boundary_tests;
 
 fn tool_key(name: &str) -> String {
     name.trim()
@@ -333,10 +335,12 @@ fn redact_urls(input: &str) -> String {
 
 fn redact_token_prefixes(input: &str) -> String {
     static KNOWN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)(?:gh[pousr]_[a-z0-9_]+|github_pat_[a-z0-9_]+|sk-(?:ant-)?[a-z0-9_-]+|xox[bp]-[a-z0-9-]+|(?:AKIA|ASIA)[a-z0-9]+|AIza[a-z0-9_-]+|eyJ[a-z0-9_-]+(?:\.[a-z0-9_-]+){0,2})").expect("known token prefixes")
+        // Only match at a token boundary (start, or after a char that is not
+        // alphanumeric/'-'/'_') so words like `task-notification` stay intact.
+        Regex::new(r"(?i)(^|[^a-z0-9_-])(?:gh[pousr]_[a-z0-9_]+|github_pat_[a-z0-9_]+|sk-(?:ant-)?[a-z0-9_-]+|xox[bp]-[a-z0-9-]+|(?:AKIA|ASIA)[a-z0-9]+|AIza[a-z0-9_-]+|eyJ[a-z0-9_-]+(?:\.[a-z0-9_-]+){0,2})").expect("known token prefixes")
     });
     let masked = redact_extra_tokens(input);
-    KNOWN.replace_all(&masked, "***").into_owned()
+    KNOWN.replace_all(&masked, "${1}***").into_owned()
 }
 
 fn redact_tokens(input: &str) -> String {

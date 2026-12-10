@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 46
-- Commands including nested subcommands: 90
+- Top-level commands: 45
+- Commands including nested subcommands: 91
 
 ## Global options
 
@@ -57,16 +57,15 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk discord category-create`](#agentdesk-discord-category-create) | Create a guild category. Idempotent (list-then-create): returns the existing category when one with the same name is already present. Not safe under concurrent invocations against the same guild. |  |
 | [`agentdesk discord channel-create`](#agentdesk-discord-channel-create) | Create a text channel (list-then-create, not concurrency safe) or, with `--kind forum`, the category's Decision forum once under a PG lock. |  |
 | [`agentdesk discord thread-create`](#agentdesk-discord-thread-create) | Create a thread under a text/news channel or a post under a forum/media channel. Cross-process safe and idempotent by (parent, normalized name) across active and archived public threads. |  |
+| [`agentdesk discord thread-archive`](#agentdesk-discord-thread-archive) | Archive a thread after verifying its parent channel. |  |
 | [`agentdesk card`](#agentdesk-card) | Kanban utility commands without HTTP server dependency |  |
 | [`agentdesk card create`](#agentdesk-card-create) | Create a card from a GitHub issue |  |
 | [`agentdesk card status`](#agentdesk-card-status) | Inspect a card and connected lifecycle state |  |
 | [`agentdesk cherry-merge`](#agentdesk-cherry-merge) | Cherry-pick a worktree branch into main and optionally close its issue |  |
 | [`agentdesk tmux-wrapper`](#agentdesk-tmux-wrapper) | Claude session wrapper (tmux FIFO on Unix, process pipe on all platforms) |  |
 | [`agentdesk codex-tmux-wrapper`](#agentdesk-codex-tmux-wrapper) | Codex session wrapper (tmux FIFO on Unix, process pipe on all platforms) |  |
-| [`agentdesk qwen-tmux-wrapper`](#agentdesk-qwen-tmux-wrapper) | Qwen session wrapper (tmux FIFO on Unix, process pipe on all platforms) |  |
 | [`agentdesk claude-hook-relay`](#agentdesk-claude-hook-relay) | Relay Claude Code hook stdin JSON to the AgentDesk TUI hook receiver |  |
 | [`agentdesk codex-hook-relay`](#agentdesk-codex-hook-relay) | Relay Codex hook stdin JSON to the AgentDesk TUI hook receiver |  |
-| [`agentdesk reset-tmux`](#agentdesk-reset-tmux) | Kill all AgentDesk-* tmux sessions and clean temp files |  |
 | [`agentdesk ismcptool`](#agentdesk-ismcptool) | Check if MCP tool(s) are registered in .claude/settings.json |  |
 | [`agentdesk addmcptool`](#agentdesk-addmcptool) | Add MCP tool permission(s) to .claude/settings.json |  |
 | [`agentdesk status`](#agentdesk-status) | Show server health, active sessions, and auto-queue status |  |
@@ -116,6 +115,8 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk decision`](#agentdesk-decision) | Ask the operator to decide, and read a Decision request |  |
 | [`agentdesk decision ask`](#agentdesk-decision-ask) | Store a Decision request from a JSON body; nothing is posted until publication is wired |  |
 | [`agentdesk decision get`](#agentdesk-decision-get) | Read one Decision request |  |
+| [`agentdesk o`](#agentdesk-o) | Read-only checks of the O writer against local transcripts |  |
+| [`agentdesk o replay`](#agentdesk-o-replay) | Re-derive recent transcripts through the writer's parser, seals and block rules |  |
 
 ## Commands
 
@@ -184,7 +185,7 @@ Usage: `agentdesk restart-dcserver [OPTIONS]`
 | Argument | Value | Default | Description |
 |---|---|---|---|
 | `--report-channel-id <REPORT_CHANNEL_ID>` | `u64` |  | Discord channel ID for restart completion report |
-| `--report-provider <REPORT_PROVIDER>` | `claude`, `codex`, `opencode`, `qwen` |  | Provider for restart report (claude, codex, opencode, or qwen) |
+| `--report-provider <REPORT_PROVIDER>` | `claude`, `codex` |  | Provider for restart report (claude or codex) |
 | `--report-message-id <REPORT_MESSAGE_ID>` | `u64` |  | Existing message ID to edit for restart report |
 
 ## `agentdesk discord-sendfile`
@@ -246,6 +247,7 @@ Usage: `agentdesk send [OPTIONS]`
 | `--target <TARGET>` (required) | `String` |  | Target must be channel:<id>, channel:<name>, or agent:<roleId>; bare channel IDs/names are accepted for compatibility. |
 | `--source <SOURCE>` | `String` |  | Source label recorded in the send envelope |
 | `--bot <BOT>` | `String` |  | Preferred Discord bot name |
+| `--notice-class <NOTICE_CLASS>` | `NoticeClass` |  | Purpose of the message (answer\|progress\|unrequested\|reminder); without it the source decides |
 | `--content <CONTENT>` (required) | `String` |  | Message body |
 
 ## `agentdesk send-to-agent`
@@ -429,6 +431,7 @@ Subcommands:
 - `category-create` — Create a guild category. Idempotent (list-then-create): returns the existing category when one with the same name is already present. Not safe under concurrent invocations against the same guild.
 - `channel-create` — Create a text channel (list-then-create, not concurrency safe) or, with `--kind forum`, the category's Decision forum once under a PG lock.
 - `thread-create` — Create a thread under a text/news channel or a post under a forum/media channel. Cross-process safe and idempotent by (parent, normalized name) across active and archived public threads.
+- `thread-archive` — Archive a thread after verifying its parent channel.
 
 ### `agentdesk discord read`
 
@@ -481,6 +484,17 @@ Usage: `agentdesk discord thread-create [OPTIONS]`
 | `--message <MESSAGE>` | `String` |  | Starter message required for forum/media parents (alias: --starter-message) (alias `--starter-message`) |
 | `--tag-id <TAG_IDS>...` | `u64` (repeatable) |  | Forum/media tag id to apply (repeat for multiple tags) |
 | `--auto-archive-minutes <AUTO_ARCHIVE_MINUTES>` | `u16` | `1440` | Auto-archive duration in minutes (60, 1440, 4320, 10080) |
+
+### `agentdesk discord thread-archive`
+
+Archive a thread after verifying its parent channel.
+
+Usage: `agentdesk discord thread-archive [OPTIONS] <THREAD>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<THREAD>` | `String` |  | Thread channel id |
+| `--expect-parent <EXPECT_PARENT>` (required) | `String` |  | Expected parent channel id |
 
 ## `agentdesk card`
 
@@ -566,25 +580,6 @@ Usage: `agentdesk codex-tmux-wrapper [OPTIONS]`
 | `--input-mode <INPUT_MODE>` | `fifo`, `pipe` | `default` | Input mode: fifo on Unix or pipe on all platforms |
 | `--compact-token-limit <COMPACT_TOKEN_LIMIT>` | `u64` |  | Auto-compact token limit (absolute token count) |
 
-## `agentdesk qwen-tmux-wrapper`
-
-Qwen session wrapper (tmux FIFO on Unix, process pipe on all platforms)
-
-Usage: `agentdesk qwen-tmux-wrapper [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--output-file <OUTPUT_FILE>` (required) | `String` |  | Path to the output capture file |
-| `--input-fifo <INPUT_FIFO>` (required) | `String` |  | Path to the input FIFO |
-| `--prompt-file <PROMPT_FILE>` (required) | `String` |  | Path to the prompt file |
-| `--qwen-bin <QWEN_BIN>` (required) | `String` |  | Path to qwen binary |
-| `--qwen-model <QWEN_MODEL>` | `String` |  | Optional qwen model override |
-| `--qwen-core-tool <QWEN_CORE_TOOLS>...` | `String` (repeatable) |  | Qwen built-in core tool allowlist entry |
-| `--resume-session-id <RESUME_SESSION_ID>` | `String` |  | Optional resume session id for the first turn |
-| `--fresh-session` | flag |  | Force the first turn to start without reusing provider session state |
-| `--cwd <CWD>` | `String` | `.` | Working directory (defaults to ".") |
-| `--input-mode <INPUT_MODE>` | `fifo`, `pipe` | `default` | Input mode: fifo on Unix or pipe on all platforms |
-
 ## `agentdesk claude-hook-relay`
 
 Relay Claude Code hook stdin JSON to the AgentDesk TUI hook receiver
@@ -610,12 +605,6 @@ Usage: `agentdesk codex-hook-relay [OPTIONS]`
 | `--provider <PROVIDER>` (required) | `String` |  | Provider id, e.g. codex |
 | `--event <EVENT>` (required) | `String` |  | Codex hook event name, e.g. Stop or PreToolUse |
 | `--session-id <SESSION_ID>` (required) | `String` |  | TUI session id assigned by AgentDesk |
-
-## `agentdesk reset-tmux`
-
-Kill all AgentDesk-* tmux sessions and clean temp files
-
-Usage: `agentdesk reset-tmux`
 
 ## `agentdesk ismcptool`
 
@@ -879,7 +868,7 @@ Usage: `agentdesk provider-cli status [OPTIONS] [PROVIDER]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `[PROVIDER]` | `String` |  | Restrict output to a single provider (codex, claude, opencode, qwen) |
+| `[PROVIDER]` | `String` |  | Restrict output to a single provider (codex, claude) |
 | `--json` | flag |  | Output raw JSON instead of the default table |
 
 ### `agentdesk provider-cli plan`
@@ -890,7 +879,7 @@ Usage: `agentdesk provider-cli plan <PROVIDER>`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `<PROVIDER>` | `String` |  | Provider to plan (codex, claude, opencode, qwen) |
+| `<PROVIDER>` | `String` |  | Provider to plan (codex, claude) |
 
 ### `agentdesk provider-cli upgrade`
 
@@ -1117,3 +1106,25 @@ Usage: `agentdesk decision get <ID>`
 | Argument | Value | Default | Description |
 |---|---|---|---|
 | `<ID>` | `String` |  | Request id the ask answered |
+
+## `agentdesk o`
+
+Read-only checks of the O writer against local transcripts
+
+Usage: `agentdesk o <COMMAND>`
+
+Subcommands:
+
+- `replay` — Re-derive recent transcripts through the writer's parser, seals and block rules
+
+### `agentdesk o replay`
+
+Re-derive recent transcripts through the writer's parser, seals and block rules
+
+Usage: `agentdesk o replay [OPTIONS]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `--provider <PROVIDER>` | `claude`, `codex` | `claude` | Transcript provider; picks the default root under the home directory |
+| `--root <ROOT>...` | `PathBuf` (repeatable) |  | Transcript directory inside the home directory (repeatable) |
+| `--days <DAYS>` | `u64` | `7` | Only transcripts modified within this many days |

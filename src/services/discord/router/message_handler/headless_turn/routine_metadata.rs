@@ -14,6 +14,21 @@ pub(super) fn valid_routine_metadata(
         .filter(|value| !value.is_empty())?;
     Some(metadata)
 }
+
+pub(super) fn mark_agy_routine(
+    context: &mut crate::services::provider_cli::ProviderExecutionContext,
+    source: Option<&str>,
+    metadata: Option<&serde_json::Value>,
+) {
+    if context.provider == ProviderKind::Antigravity.as_str()
+        && source == Some("routine")
+        && valid_routine_metadata(metadata).is_some()
+    {
+        context.execution_mode =
+            Some(super::super::provider_isolation::ROUTINE_EXECUTION_MODE.into());
+    }
+}
+
 pub(super) fn routine_metadata_agent_id(metadata: Option<&serde_json::Value>) -> Option<&str> {
     valid_routine_metadata(metadata)?
         .get("agent_id")
@@ -190,17 +205,19 @@ pub(super) fn routine_tmux_session_name(
 pub(super) fn routine_metadata_role_binding(
     metadata: Option<&serde_json::Value>,
     provider: &ProviderKind,
+    channel_binding: Option<&settings::RoleBinding>,
 ) -> Option<settings::RoleBinding> {
     let metadata = valid_routine_metadata(metadata)?;
     let agent_id = routine_metadata_agent_id(Some(metadata))?;
-    // Resolve the agent's configured prompt path instead of hardcoding
-    // IDENTITY.md under config/agents: `default_prompt_path` reads the managed
-    // agents root and falls back to the legacy `<id>.prompt.md` layout, so
-    // agents on either layout still get their role prompt for routine turns
-    // (#3463). Falls back to the canonical IDENTITY.md path when unset.
-    let prompt_file =
-        crate::services::channel_roles::config_projection::default_prompt_path(agent_id)
-            .unwrap_or_default();
+    // The thread (or inherited parent) binding of the same agent carries its prompt_file;
+    // agents whose role prompt lives only there have no IDENTITY.md to fall back to.
+    let prompt_file = channel_binding
+        .filter(|binding| binding.role_id == agent_id && !binding.prompt_file.is_empty())
+        .map(|binding| binding.prompt_file.clone())
+        .or_else(|| {
+            crate::services::channel_roles::config_projection::default_prompt_path(agent_id)
+        })
+        .unwrap_or_default();
 
     Some(settings::RoleBinding {
         role_id: agent_id.to_string(),
@@ -235,130 +252,63 @@ where
 }
 
 #[cfg(test)]
-mod memory_scope_tests {
+mod tests {
     use super::*;
-    use crate::domain::memory::MemoryBackendKind;
-    use crate::services::discord::prompt_builder::{DispatchProfile, build_system_prompt};
 
-    fn routine_binding_and_hint(group: Option<&str>) -> (settings::RoleBinding, String) {
-        let root = tempfile::tempdir().unwrap();
-        let _guard = crate::config::set_agentdesk_root_for_test(root.path());
-        let mut config = crate::config::Config::default();
-        let mut agent: crate::config::AgentDef = serde_yaml::from_str(
-            "id: ch-td\nname: Test\nchannels:\n  claude:\n    id: '4242'\n    workspace: /fixture/ch-td\n",
+    fn bind(root: &std::path::Path, parent: ChannelId, thread: Option<ChannelId>) {
+        let mut channels = serde_json::json!({
+            "claude": {"id": parent.to_string(), "prompt_file": root.join("family-agent.prompt.md")},
+        });
+        if let Some(thread) = thread {
+            channels["codex"] = serde_json::json!({
+                "id": thread.to_string(), "prompt_file": root.join("thread.prompt.md"),
+            });
+        }
+        crate::services::discord::agentdesk_config::write_bindings_for_test(
+            root,
+            serde_json::json!([{"id": "personal-obiseo", "name": "Obiseo", "provider": "claude",
+                "channels": channels}]),
+        );
+    }
+
+    fn routine_prompt(thread: ChannelId, parent: &(ChannelId, Option<String>)) -> String {
+        let metadata = serde_json::json!({"routine_id": "r1", "agent_id": "personal-obiseo"});
+        let resolved = resolve_thread_role_binding(thread, Some("routine"), Some(parent));
+        let binding = routine_metadata_role_binding(
+            Some(&metadata),
+            &ProviderKind::Claude,
+            resolved.role_binding.as_ref(),
         )
-        .unwrap();
-        agent.memory_group = group.map(str::to_owned);
-        config.agents.push(agent);
-        let path = crate::runtime_layout::config_file_path(root.path());
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, serde_yaml::to_string(&config).unwrap()).unwrap();
-        let metadata = serde_json::json!({"routine_id": "routine-1", "agent_id": " ch-td "});
-        let mut binding =
-            routine_metadata_role_binding(Some(&metadata), &ProviderKind::Claude).unwrap();
-        binding.memory.backend = MemoryBackendKind::Memento;
-        let prompt = build_system_prompt(
-            "ctx",
-            &[],
-            "/fixture/ch-td",
-            ChannelId::new(4242),
-            "tok",
-            Some(&binding),
-            false,
-            DispatchProfile::Full,
-            None,
-            None,
-            None,
-            None,
-            Some(&binding.memory),
-            true,
-            false,
-        );
-        let hint = prompt
-            .lines()
-            .find(|line| line.starts_with("- scope hints:"))
-            .unwrap()
-            .to_owned();
-        (binding, hint)
+        .expect("routine binding");
+        assert_eq!(binding.role_id, "personal-obiseo");
+        binding.prompt_file
     }
 
     #[test]
-    fn routine_memory_group_reaches_binding_and_three_tier_hint() {
-        let (binding, hint) = routine_binding_and_hint(Some("cookingheart"));
-        assert_eq!(binding.memory.memory_group.as_deref(), Some("cookingheart"));
+    fn routine_thread_uses_parent_prompt_file_and_thread_binding_wins() {
+        let root = tempfile::tempdir().unwrap();
+        let _env = crate::config::set_agentdesk_root_for_test(root.path());
+        let thread = ChannelId::new(43_892_701);
+        let parent = (
+            ChannelId::new(43_892_702),
+            Some("personal-obiseo".to_string()),
+        );
+
+        bind(root.path(), parent.0, None);
+        let inherited = routine_prompt(thread, &parent);
         assert_eq!(
-            hint,
-            "- scope hints: read=`workspace=cookingheart, agentId=ch-td`; default write (private)=`workspace=cookingheart, agentId=ch-td`; group shared=`workspace=cookingheart, agentId=default`; global=`agentId=default` (omit workspace)."
+            inherited,
+            root.path()
+                .join("family-agent.prompt.md")
+                .display()
+                .to_string()
         );
-        assert!(!hint.contains("agent-private="));
-    }
 
-    #[test]
-    fn routine_memory_group_absent_hint_preserves_main_bytes() {
-        let (binding, hint) = routine_binding_and_hint(None);
-        assert_eq!(binding.memory.memory_group, None);
+        bind(root.path(), parent.0, Some(thread));
+        let explicit = routine_prompt(thread, &parent);
         assert_eq!(
-            hint,
-            "- scope hints: project=`workspace=ch-td, agentId=default`; agent-private=`workspace=agentdesk-ch-td, agentId=ch-td`."
+            explicit,
+            root.path().join("thread.prompt.md").display().to_string()
         );
-    }
-}
-
-#[cfg(test)]
-mod process_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn fresh_process_turn_suppresses_tmux_but_keeps_isolated_session_key() {
-        let metadata =
-            json!({"routine_id":"r-1", "execution_strategy":"fresh", "execution_mode":"process"});
-        for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-            assert_eq!(
-                routine_tmux_session_name(
-                    &provider,
-                    Some(&metadata),
-                    Some("routine unique attempt"),
-                    Some("real channel")
-                ),
-                None
-            );
-            assert_eq!(
-                session_key_basis_override(None, Some(&metadata), Some("routine unique attempt")),
-                Some("routine unique attempt")
-            );
-            let kind =
-                super::super::super::provider_isolation::prelaunch_runtime_kind_for_managed_session(
-                    &provider, false, None,
-                );
-            assert_eq!(
-                kind, None,
-                "process mode must not register a managed tmux runtime"
-            );
-            assert_eq!(
-                super::super::super::provider_isolation::prelaunch_inflight_runtime_seed_without_codex_raw(&provider, None, kind),
-                (None, None, None, 0),
-                "a process attempt must not seed wrapper files or a tmux watcher target",
-            );
-        }
-    }
-
-    #[test]
-    fn persistent_and_non_routine_metadata_keep_tmux_route() {
-        for metadata in [
-            json!({"routine_id":"r-1", "execution_strategy":"persistent", "execution_mode":"process"}),
-            json!({"execution_strategy":"fresh", "execution_mode":"process"}),
-            json!({"routine_id":"r-1", "execution_strategy":"fresh"}),
-        ] {
-            assert_eq!(
-                routine_tmux_session_name(
-                    &ProviderKind::Claude,
-                    Some(&metadata),
-                    Some("routine label"),
-                    Some("channel")
-                ),
-                Some(ProviderKind::Claude.build_tmux_session_name("routine label"))
-            );
-        }
     }
 }

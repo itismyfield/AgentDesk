@@ -21,6 +21,47 @@ use crate::services::tmux_common as tc;
 
 const SESSION: &str = "64860000-0000-4000-8000-000000000001";
 
+#[tokio::test]
+async fn herdr_saved_fast_and_goals_resets_are_consumed_with_one_notice() {
+    use super::super::config::{update_channel_codex_goals, update_channel_fast_mode};
+
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let discord = Recorder::start().await;
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let token = "test-token";
+    shared.http.cached_bot_token.set(token.to_owned()).unwrap();
+    let channel = ChannelId::new(868801);
+    let provider = ProviderKind::Codex;
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let _hosts =
+        crate::config::session_hosts::force_for_test(Some(&local), &[(channel.get(), &local)]);
+    update_channel_fast_mode(&shared, token, channel, &provider, true, channel)
+        .await
+        .unwrap();
+    update_channel_codex_goals(&shared, token, channel, true)
+        .await
+        .unwrap();
+    // The older model writer could leave this marker on the same session.
+    shared.overrides.model_session_reset_pending.insert(channel);
+
+    for _ in 0..3 {
+        reset_provider_session_if_pending(&discord.http, &shared, &provider, channel, channel)
+            .await;
+    }
+
+    let notices = discord.take();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    let notice = &notices[0];
+    assert!(notice.contains("다음 세션"), "{notice}");
+    assert!(!notice.contains("reset pending"), "{notice}");
+    assert!(!shared.overrides.session_reset_pending.contains(&channel));
+    let saved = crate::services::discord::settings::load_bot_settings(token);
+    assert!(saved.channel_fast_mode_reset_pending.is_empty());
+    assert!(saved.channel_codex_goals_reset_pending.is_empty());
+    assert!(saved.channel_fast_modes[&channel.to_string()]);
+    assert!(saved.channel_codex_goals[&channel.to_string()]);
+}
+
 /// A channel whose live tmux pane runs `kind` on `SESSION` under the `work` account, with a legacy
 /// sessions row, a saved fast setting and its pending change.
 struct Fixture {

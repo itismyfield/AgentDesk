@@ -38,6 +38,8 @@ fn finished_turn() -> LedgerEntry {
         #[cfg(unix)]
         native_inputs: HashMap::new(),
         #[cfg(unix)]
+        native_control: None,
+        #[cfg(unix)]
         native_boot_inputs: HashMap::new(),
         recovery_lease: None,
         phase: Phase::Finalized,
@@ -209,6 +211,7 @@ fn init_from_start(
     use crate::services::tui_o::store::{InitSource, Initialized, OStore, StoreConfig};
     let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root);
     let init = Initialized {
+        initial_binding_seq: None,
         policy_parent: None,
         channel: CHANNEL,
         sources: vec![InitSource {
@@ -315,25 +318,4 @@ fn a_restarted_takeover_confirms_on_its_init_source() {
     );
     let _confirmed = TestConfirmation::confirmed(CHANNEL);
     crate::services::tui_prompt_dedupe::binding_events::set_test_root(None);
-}
-
-/// A Fresh init that holds one empty source from its first byte, as a non-late activation over an
-/// empty rollout leaves it, confirms on a restarted late-adopt boot by the boot rule alone.
-#[cfg(unix)]
-#[test]
-fn a_fresh_init_of_one_empty_source_confirms_on_a_restarted_late_adopt_boot() {
-    use super::super::super::tui_direct_pending_start::turn_retirement::codex;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let runtime_root = crate::config::runtime_root().unwrap();
-    let _boot = taken_over(true);
-    let path = runtime_root.join("rollout-empty.jsonl");
-    std::fs::write(&path, b"").unwrap();
-    let source = crate::services::tui_o::shadow::binding_reader::source_id_for("parent", &path);
-    init_from_start(&runtime_root, &source.unwrap(), InitOrigin::Fresh);
-    let turn = crate::services::tui_o::cutover::codex_turn_awaited(CHANNEL).unwrap();
-    assert_eq!(
-        codex::confirm_current(CHANNEL, &turn),
-        codex::Confirmation::Confirmed
-    );
-    let _confirmed = TestConfirmation::confirmed(CHANNEL);
 }

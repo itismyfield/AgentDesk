@@ -77,20 +77,6 @@ fn route_json(status: StatusCode, Json(value): Json<Value>) -> Result<Value, Str
     }
 }
 
-fn parse_health_status_code(status: &str) -> StatusCode {
-    match status {
-        "200 OK" => StatusCode::OK,
-        "400 Bad Request" => StatusCode::BAD_REQUEST,
-        "403 Forbidden" => StatusCode::FORBIDDEN,
-        "404 Not Found" => StatusCode::NOT_FOUND,
-        "422 Unprocessable Entity" => StatusCode::UNPROCESSABLE_ENTITY,
-        "500 Internal Server Error" => StatusCode::INTERNAL_SERVER_ERROR,
-        "502 Bad Gateway" => StatusCode::BAD_GATEWAY,
-        "503 Service Unavailable" => StatusCode::SERVICE_UNAVAILABLE,
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
-    }
-}
-
 fn maybe_infer_repo_from_git() -> Option<String> {
     let repo_dir = crate::services::platform::resolve_repo_dir()?;
     let output = GitCommand::new()
@@ -225,12 +211,6 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
     }
     crate::pipeline::refresh_override_health_report(pg_pool.as_ref()).await;
     crate::services::termination_audit::init_audit_db(pg_pool.clone());
-    // One-shot CLI invocations don't benefit from filesystem-watch policy
-    // hot-reload: the process is gone before any reload could matter. Keep
-    // it disabled so we don't spawn a background watcher thread that holds
-    // a QuickJS Context clone during CLI shutdown.
-    // The engine drop path is now leak-safe regardless, but keeping this off
-    // for the CLI removes an entire class of teardown-ordering hazards.
     config.policies.hot_reload = false;
     let engine = crate::engine::PolicyEngine::new_with_pg(
         &config,
@@ -270,7 +250,13 @@ where
     Fut: Future<Output = Result<Value, String>>,
 {
     let state = build_app_state(with_health_registry).await?;
-    let value = operation(state).await?;
+    let config = Arc::clone(&state.config);
+    let value = crate::services::discord::outbound::notification_policy::pinned(
+        &config,
+        chrono::Utc::now(),
+        operation(state),
+    )
+    .await?;
     print_json(&value);
     Ok(())
 }
@@ -279,14 +265,20 @@ pub(crate) async fn cmd_send(
     target: &str,
     source: Option<&str>,
     bot: Option<&str>,
+    notice_class: Option<crate::services::discord::outbound::notification_policy::NoticeClass>,
     content: &str,
 ) -> Result<(), String> {
     run_command(true, false, |state| async move {
+        use crate::services::discord::health as discord;
         let registry = state
             .health_registry
             .as_deref()
             .ok_or_else(|| "Discord health registry not available".to_string())?;
-        let (status, response) = crate::services::discord::health::send_message_with_backends(
+        let options = discord::ManualOutboundOptions {
+            notice_class,
+            ..Default::default()
+        };
+        let (status, response) = discord::send_message_with_backends_and_delivery_options(
             registry,
             state.pg_pool_ref(),
             target,
@@ -294,12 +286,14 @@ pub(crate) async fn cmd_send(
             source.unwrap_or("system"),
             bot.unwrap_or(crate::domain::bot_role::UtilityBotRole::Announce.alias()),
             None,
+            None,
+            options,
         )
         .await;
         let response = response.to_string();
         let value: Value =
             serde_json::from_str(&response).unwrap_or_else(|_| json!({"error": response}));
-        let status = parse_health_status_code(status);
+        let status = crate::utils::http_status::parse_health_status_code(status);
         if status.is_success() {
             Ok(value)
         } else {
@@ -310,14 +304,8 @@ pub(crate) async fn cmd_send(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn cmd_send_to_agent(
-    from_agent_id: &str,
-    to_agent_id: &str,
-    message: &str,
-    channel_kind: crate::domain::agent_handoff::AgentHandoffChannelKind,
-    prefix: bool,
-    expect_reply: bool,
+    request: crate::services::discord::agent_handoff::AgentAnnounceRequest<'_>,
     start_turn: bool,
 ) -> Result<(), String> {
     run_command(true, false, |state| async move {
@@ -334,13 +322,14 @@ pub(crate) async fn cmd_send_to_agent(
             let response = crate::services::discord::agent_handoff::start_agent_handoff_turn(
                 registry,
                 pool,
-                from_agent_id,
-                to_agent_id,
-                message,
-                channel_kind,
-                prefix,
-                Some(expect_reply),
+                request.from_agent_id,
+                request.to_agent_id,
+                request.message,
+                request.channel_kind,
+                request.prefix,
+                request.expect_reply,
                 Some("cli:send-to-agent".to_string()),
+                None,
                 None,
             )
             .await
@@ -350,12 +339,8 @@ pub(crate) async fn cmd_send_to_agent(
         let response = crate::services::discord::agent_handoff::send_agent_handoff(
             registry,
             pool,
-            from_agent_id,
-            to_agent_id,
-            message,
-            channel_kind,
-            prefix,
-            Some(expect_reply),
+            request,
+            crate::services::discord::announce_audit::AnnounceActor::direct_cli(),
         )
         .await
         .map_err(|error| error.one_line())?;
@@ -650,6 +635,17 @@ pub(crate) async fn cmd_discord_thread_create(
     Ok(())
 }
 
+pub(crate) async fn cmd_discord_thread_archive(
+    thread: &str,
+    expect_parent: &str,
+) -> Result<(), String> {
+    run_command(true, false, |state| async move {
+        let http = announce_http_for_cli(&state).await?;
+        super::discord_thread_archive::archive(&http, thread, expect_parent).await
+    })
+    .await
+}
+
 pub(crate) async fn cmd_discord_read(
     channel_id: &str,
     limit: Option<u32>,
@@ -661,12 +657,10 @@ pub(crate) async fn cmd_discord_read(
         before: before.map(str::to_string),
         after: after.map(str::to_string),
     };
-    let (status, body) = crate::server::routes::discord::channel_messages(
-        Path(channel_id.to_string()),
-        Query(query),
-    )
-    .await
-    .map_err(|error| error.message().to_string())?;
+    let (status, body) =
+        crate::server::routes::discord::read_channel_messages_direct(channel_id, &query)
+            .await
+            .map_err(|error| error.message().to_string())?;
     let value = route_json(status, body)?;
     print_json(&value);
     Ok(())
@@ -1096,14 +1090,6 @@ fn git_output(dir: &str, args: &[&str]) -> Result<String, String> {
         .map_err(|error| format!("git {}: {error}", args.join(" ")))
 }
 
-fn git_status_output(dir: &str, args: &[&str]) -> Result<bool, String> {
-    match GitCommand::new().repo(dir).args(args).run_output() {
-        Ok(_) => Ok(true),
-        Err(error) if error.status_code().is_some() => Ok(false),
-        Err(error) => Err(format!("git {}: {error}", args.join(" "))),
-    }
-}
-
 fn extract_issue_numbers(text: &str) -> Vec<String> {
     static ISSUE_RE: OnceLock<Regex> = OnceLock::new();
     let regex = ISSUE_RE.get_or_init(|| Regex::new(r"#(\d+)").expect("valid issue regex"));
@@ -1246,15 +1232,19 @@ pub(crate) fn cmd_cherry_merge(branch: &str, close_issue: bool) -> Result<(), St
         None
     };
 
-    let worktree_removed = if let Some(source) = source.as_ref() {
-        if source.path != main_worktree.path {
-            git_status_output(&repo_dir, &["worktree", "remove", "--force", &source.path])?
-        } else {
-            false
-        }
-    } else {
-        false
-    };
+    let worktree_removed = source
+        .filter(|source| source.path != main_worktree.path)
+        .is_some_and(|source| {
+            crate::services::git::worktree_cleanup::cleanup(
+                std::path::Path::new(&source.path),
+                crate::services::git::worktree_cleanup::Removal::Git(
+                    std::path::Path::new(&repo_dir),
+                    true,
+                    None,
+                ),
+            )
+            .is_ok()
+        });
 
     let stash_note = maybe_restore_stash(&main_worktree.path, stash_created)?;
     let value = json!({

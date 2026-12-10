@@ -27,16 +27,22 @@ use super::runtime_store::{bot_settings_path, discord_uploads_root};
 use crate::domain::memory::ResolvedMemorySettings;
 pub use crate::services::channel_roles::{memory_settings_for_role, resolve_agent_memory_settings};
 use crate::utils::discord::discord_token_hash;
+pub(super) use content::render_secretary_delegation;
 pub use content::{
     channel_upload_dir, cleanup_channel_uploads, cleanup_old_uploads, load_review_tuning_guidance,
     load_role_prompt, load_shared_prompt_for_profile, read_canon_prompt,
     render_peer_agent_guidance,
 };
-pub use memory::memory_settings_for_binding;
-pub use read::{load_bot_settings, load_last_session_path};
-pub use read::{
-    load_discord_bot_launch_configs, resolve_discord_bot_provider, resolve_discord_token_by_hash,
+pub(in crate::services::discord) use content::{
+    load_review_tuning_guidance_with_status, load_role_prompt_with_status,
+    load_shared_prompt_with_bindings, read_profile_prompt,
 };
+pub use memory::memory_settings_for_binding;
+pub use read::{
+    confirmed_restart_report_candidates, load_discord_bot_launch_configs,
+    resolve_discord_bot_provider, resolve_discord_token_by_hash,
+};
+pub use read::{load_bot_settings, load_last_session_path};
 pub use validation::list_registered_channel_bindings;
 // #2047 Finding 5 — `resolve_role_binding` is exposed crate-wide so the HTTP
 // routes layer (`src/server/routes/discord.rs`) can deny `/api/discord/channels/*`
@@ -64,19 +70,6 @@ fn json_u64(value: &serde_json::Value) -> Option<u64> {
     value
         .as_u64()
         .or_else(|| value.as_str().and_then(|raw| raw.parse::<u64>().ok()))
-}
-
-fn default_allowed_tools_for_provider(provider: &ProviderKind) -> Vec<String> {
-    // Qwen validates `allowed_tools` against its own QWEN_SUPPORTED_ALLOWED_TOOLS list at
-    // session start and errors on unknown entries. The shared DEFAULT_ALLOWED_TOOLS now
-    // includes Claude-only tools (Monitor, BashOutput, KillBash, SlashCommand) that Qwen
-    // does not recognize, so a Qwen bot with an omitted `allowed_tools` field would fail
-    // to launch. Hand Qwen its own supported list instead.
-    let source: &[&str] = match provider {
-        ProviderKind::Qwen => crate::services::qwen::QWEN_SUPPORTED_ALLOWED_TOOLS,
-        _ => DEFAULT_ALLOWED_TOOLS,
-    };
-    source.iter().map(|tool| (*tool).to_string()).collect()
 }
 
 fn find_bot_settings_entry<'a>(
@@ -161,17 +154,8 @@ fn resolved_config_bot_name(config: &crate::config::Config, token: &str) -> Opti
             .discord
             .bots
             .get(name)
-            .and_then(|bot| resolve_bot_token(name, bot))
+            .and_then(|bot| adk_runtime::credential::resolve_bot_token(name, bot.token.as_deref()))
             .as_deref()
             == Some(token)
     })
-}
-
-fn resolve_bot_token(bot_name: &str, bot: &crate::config::BotConfig) -> Option<String> {
-    bot.token
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| crate::credential::read_bot_token(bot_name))
 }

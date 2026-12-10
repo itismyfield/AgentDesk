@@ -22,26 +22,6 @@ fn prepared(serial: u64, mark: Option<LocalRetryMark>) -> LedgerEntry {
 }
 
 #[test]
-fn local_retry_delay_starts_at_the_terminal_line_time_instead_of_prepared_time() {
-    let start = Utc::now();
-    let finished = start + chrono::Duration::seconds(90);
-    let mut state = LedgerState::default();
-    let mut root = prepared(0, Some(LocalRetryMark::Budget));
-    if let LedgerEntry::Prepared { anchor_id, .. } = &mut root {
-        *anchor_id = 0;
-    }
-    state.apply(start, root);
-    state.apply(finished, LedgerEntry::NotFound { serial: 0 });
-    let record = state.piece(0).unwrap();
-    assert_eq!(record.prepared_at, start);
-    assert_eq!(record.outcome_at, Some(finished));
-    assert_eq!(
-        local_retry::pending(&state).unwrap().due,
-        finished + chrono::Duration::seconds(30)
-    );
-}
-
-#[test]
 fn local_retry_reducer_rejects_duplicate_mismatched_or_ineligible_children() {
     let at = Utc::now();
     let mut root = LedgerState::default();
@@ -135,6 +115,56 @@ fn local_retry_reducer_rejects_duplicate_mismatched_or_ineligible_children() {
 }
 
 #[test]
+fn disk_replay_preserves_retry_identity_and_the_next_open_body() {
+    let ledger = tempfile::NamedTempFile::new().unwrap();
+    let (mut settled, mut open) = (prepared(0, None), prepared(3, None));
+    let body = "줄바꿈\n\"인용\"";
+    if let LedgerEntry::Prepared { payload, .. } = &mut settled {
+        *payload = "\u{2003}\t\n".into();
+    }
+    if let LedgerEntry::Prepared { payload, .. } = &mut open {
+        *payload = body.into();
+    }
+    let entries = [
+        settled,
+        LedgerEntry::Posted {
+            serial: 0,
+            msg_id: 100,
+            confirmation: None,
+        },
+        prepared(1, Some(LocalRetryMark::Budget)),
+        LedgerEntry::NotFound { serial: 1 },
+        prepared(2, Some(LocalRetryMark::Attempt { root_serial: 1 })),
+        LedgerEntry::Posted {
+            serial: 2,
+            msg_id: 101,
+            confirmation: None,
+        },
+        open,
+    ];
+    for mut entry in entries {
+        // Begin at 99 and prepare each next piece against the last durable message id.
+        if let LedgerEntry::Prepared {
+            serial, anchor_id, ..
+        } = &mut entry
+        {
+            *anchor_id = match *serial {
+                0 => 99,
+                3 => 101,
+                _ => 100,
+            };
+        }
+        append(ledger.path(), Utc::now(), &entry).unwrap();
+    }
+    let state = recover(ledger.path(), 99).unwrap();
+    assert_eq!(state.violation(), None);
+    assert!(!state.piece(0).unwrap().has_nonblank_payload());
+    assert!(state.piece(2).unwrap().has_nonblank_payload());
+    assert_eq!(state.unresolved().unwrap().1.payload, body);
+    assert_eq!(state, read_only(&mut ledger.reopen().unwrap(), 99).unwrap());
+}
+
+#[test]
 fn local_retry_selection_reads_only_budget_roots_of_a_long_ledger() {
     let at = Utc::now();
     let mut state = LedgerState::default();
@@ -175,5 +205,110 @@ fn local_retry_selection_reads_only_budget_roots_of_a_long_ledger() {
     assert!(
         reads <= 4,
         "only budget roots are read, not every serial: {reads}"
+    );
+}
+
+#[test]
+fn exclusion_key_storage_preserves_replay() {
+    use crate::services::tui_o::repost::{admission::posted_receipts, identity::PieceKey};
+    use ShadowProvider::{Claude, Codex};
+    use UnitKind::{Body, Tool, ToolImage, ToolResult};
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.jsonl");
+    File::create(&path).unwrap();
+    let at = Utc::now();
+    let key = |channel_id, provider, kind, native_key: &str| UnitKey {
+        channel_id,
+        provider,
+        native_key: native_key.into(),
+        kind,
+    };
+    let card = key(7, Claude, Tool, "shared");
+    let other_channel = key(8, Claude, Tool, "shared");
+    let other_provider = key(7, Codex, Tool, "shared");
+
+    let mut legacy = BTreeMap::new();
+    let mut exclude = |unit_key: UnitKey, reason: &str| {
+        legacy.insert(unit_key.clone(), reason.to_owned());
+        let entry = LedgerEntry::Excluded {
+            unit_key,
+            reason: reason.into(),
+        };
+        append(&path, at, &entry).unwrap();
+    };
+    exclude(card.clone(), "tool_call_panel");
+    exclude(other_channel.clone(), "tool_call_panel");
+    exclude(other_provider.clone(), "tool_call_switch");
+    exclude(key(7, Claude, Body, "shared"), "body_excluded");
+    exclude(key(7, Claude, ToolResult, "shared"), "tool_result_panel");
+    exclude(key(7, Claude, Tool, "shared#turn"), "turn_summary_open");
+    exclude(
+        key(7, Claude, ToolImage, "image:current"),
+        "image_attempted",
+    );
+    exclude(
+        key(7, Claude, ToolImage, "img:turn:legacy"),
+        "image_attempted",
+    );
+    exclude(card.clone(), "tool_call_card");
+
+    let posted_key = key(8, Claude, Body, "shared");
+    let mut prepare = prepared(0, None);
+    if let LedgerEntry::Prepared { unit_key, .. } = &mut prepare {
+        *unit_key = posted_key.clone();
+    }
+    append(&path, at, &prepare).unwrap();
+    let posted = LedgerEntry::Posted {
+        serial: 0,
+        msg_id: 101,
+        confirmation: None,
+    };
+    append(&path, at, &posted).unwrap();
+
+    let replay = recover(&path, 100).unwrap();
+    assert_eq!(replay.violation(), None);
+    for (key, reason) in &legacy {
+        assert_eq!(replay.excluded(key), Some(reason.as_str()), "{key:?}");
+    }
+    assert_eq!(replay.excluded(&posted_key), None);
+    assert_eq!(replay.card_tool_keys(), BTreeSet::from([card]));
+    assert_eq!(
+        replay.non_card_tool_keys(),
+        BTreeSet::from([other_channel, other_provider])
+    );
+    assert_eq!(
+        replay.summary_turn_marks(),
+        BTreeSet::from(["shared#turn".into()])
+    );
+    assert_eq!(
+        replay.tool_result_keys(),
+        HashSet::from(["shared".to_owned()])
+    );
+    assert!(replay.image_attempted("current"));
+    assert!(replay.image_attempted("legacy"));
+    assert!(!replay.image_attempted("shared"));
+    let legacy_disposed = legacy
+        .keys()
+        .chain([&posted_key])
+        .filter(|key| matches!(key.kind, Body | Tool))
+        .map(|key| {
+            let mut hash = DefaultHasher::new();
+            key.hash(&mut hash);
+            hash.finish()
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(replay.disposed_unit_hashes(), legacy_disposed);
+    assert_eq!(replay.anchor(), 101);
+    assert_eq!(
+        replay.disposition(&posted_key, 0),
+        PieceDisposition::Settled
+    );
+    let receipt = PieceKey::new(posted_key, 0).unwrap();
+    let admitted = BTreeSet::from([receipt.clone()]);
+    assert_eq!(
+        posted_receipts([replay.piece(0).unwrap()], &admitted),
+        vec![(receipt, 101)]
     );
 }

@@ -1,0 +1,2 @@
+key: tui-o-writer-thread-launch
+| `tui-o-writer` new thread launch (#8118 S1) | `84678bfa2d` | Before: idle held-body row blocks the next turn and the body depends on an unfair rehydrate pass; two guard mutants RED | Reserved thread launch registers its pane before the first input; a body held for the thread writer settles the bridge turn without a row. [Model and limits](tui-o-writer/thread-launch.report.md). |

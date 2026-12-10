@@ -5,9 +5,8 @@ use super::args::{
     CherryMergeArgs, ClaudeHookRelayArgs, CodexHookRelayArgs, CodexTmuxWrapperArgs, Commands,
     ConfigAction, DcserverArgs, DiagArgs, DiscordSenddmArgs, DiscordSendfileArgs,
     DiscordSendmessageArgs, DispatchAction, DocsArgs, DoctorArgs, DoctorProfileArg, ForceKillArgs,
-    IntakeOutboxAction, IsmcptoolArgs, MonitoringAction, QueryAction, QueryArgs,
-    QwenTmuxWrapperArgs, ReportProvider, RestartDcserverArgs, SendArgs, SendToAgentArgs,
-    ShowAction, TmuxWrapperArgs,
+    IntakeOutboxAction, IsmcptoolArgs, MonitoringAction, QueryAction, QueryArgs, ReportProvider,
+    RestartDcserverArgs, SendArgs, SendToAgentArgs, ShowAction, TmuxWrapperArgs,
 };
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
 
@@ -101,17 +100,15 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::IntakeOutbox { .. }
         | Commands::ClaudeHookRelay(_)
         | Commands::CodexHookRelay(_)
-        | Commands::ResetTmux
         | Commands::Ismcptool(_)
         | Commands::Addmcptool(_)
         | Commands::Deploy
         | Commands::ReleaseMigratePostgres
         | Commands::Herdr(..)
+        | Commands::O(..)
         | Commands::Show { .. } => false,
 
-        Commands::TmuxWrapper(_) | Commands::CodexTmuxWrapper(_) | Commands::QwenTmuxWrapper(_) => {
-            false
-        }
+        Commands::TmuxWrapper(_) | Commands::CodexTmuxWrapper(_) => false,
     }
 }
 
@@ -134,8 +131,8 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
         }
         Commands::Dcserver(DcserverArgs { token }) => {
             // SAFETY: Initial CLI dispatch precedes runtime threads, census and child creation.
-            let decision_key = unsafe { crate::services::decision_gate::capture_initial_key() };
-            super::dcserver::decision_boot::stage(decision_key);
+            let decision_keys = unsafe { crate::services::decision_gate::capture_initial_keys() };
+            super::dcserver::decision_boot::stage(decision_keys);
             let token = token.or_else(|| std::env::var("AGENTDESK_TOKEN").ok());
             super::handle_dcserver(token);
             Ok(())
@@ -179,11 +176,13 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             target,
             source,
             bot,
+            notice_class,
             content,
         }) => exit_for_cli(super::direct::run_async(super::direct::cmd_send(
             &target,
             source.as_deref(),
             bot.as_deref(),
+            notice_class,
             &content,
         ))),
         Commands::SendToAgent(SendToAgentArgs {
@@ -195,12 +194,14 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             expect_reply,
             start_turn,
         }) => exit_for_cli(super::direct::run_async(super::direct::cmd_send_to_agent(
-            &from_agent_id,
-            &to_agent_id,
-            &message,
-            agent_handoff_channel_kind(channel_kind),
-            !no_prefix,
-            expect_reply,
+            crate::services::discord::agent_handoff::AgentAnnounceRequest {
+                from_agent_id: &from_agent_id,
+                to_agent_id: &to_agent_id,
+                message: &message,
+                channel_kind: agent_handoff_channel_kind(channel_kind),
+                prefix: !no_prefix,
+                expect_reply: Some(expect_reply),
+            },
             start_turn,
         ))),
         Commands::Docs(DocsArgs { category, flat }) => exit_for_cli(super::direct::run_async(
@@ -289,6 +290,13 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 message.as_deref(),
                 &tag_ids,
                 auto_archive_minutes,
+            )),
+            super::args::DiscordAction::ThreadArchive {
+                thread,
+                expect_parent,
+            } => super::direct::run_async(super::direct::cmd_discord_thread_archive(
+                &thread,
+                &expect_parent,
             )),
         }),
         Commands::Card { action } => exit_for_cli(match action {
@@ -381,37 +389,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             );
             Ok(())
         }
-        Commands::QwenTmuxWrapper(QwenTmuxWrapperArgs {
-            output_file,
-            input_fifo,
-            prompt_file,
-            qwen_bin,
-            qwen_model,
-            qwen_core_tools,
-            resume_session_id,
-            fresh_session,
-            cwd,
-            input_mode,
-        }) => {
-            let mode = match input_mode {
-                super::args::InputModeArg::Pipe => crate::services::tmux_wrapper::InputMode::Pipe,
-                #[cfg(unix)]
-                super::args::InputModeArg::Fifo => crate::services::tmux_wrapper::InputMode::Fifo,
-            };
-            crate::services::qwen_tmux_wrapper::run(
-                &output_file,
-                &input_fifo,
-                &prompt_file,
-                &cwd,
-                &qwen_bin,
-                qwen_model.as_deref(),
-                &qwen_core_tools,
-                resume_session_id.as_deref(),
-                fresh_session,
-                mode,
-            );
-            Ok(())
-        }
         Commands::ClaudeHookRelay(ClaudeHookRelayArgs {
             endpoint,
             provider,
@@ -434,10 +411,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             &event,
             &session_id,
         )),
-        Commands::ResetTmux => {
-            super::utils::handle_reset_tmux();
-            Ok(())
-        }
         Commands::Ismcptool(IsmcptoolArgs { tools }) => {
             super::utils::handle_ismcptool(&tools);
             Ok(())
@@ -557,6 +530,7 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
         Commands::Show { action } => exit_for_cli(handle_show(action)),
         Commands::Herdr(command) => exit_for_cli(super::herdr::run(command)),
         Commands::Decision(command) => exit_for_cli(super::decision::run(command)),
+        Commands::O(command) => exit_for_cli(super::o::run(command)),
         Commands::Health => exit_for_cli(super::client::cmd_health(json)),
         Commands::MachineCompare => exit_for_cli(super::client::cmd_machine_compare(json)),
         Commands::Activity(ActivityArgs {
@@ -649,8 +623,6 @@ fn build_restart_report_context(
             let provider = match provider_arg {
                 ReportProvider::Claude => ProviderKind::Claude,
                 ReportProvider::Codex => ProviderKind::Codex,
-                ReportProvider::OpenCode => ProviderKind::OpenCode,
-                ReportProvider::Qwen => ProviderKind::Qwen,
             };
             Ok(Some(RestartReportContext {
                 provider,
@@ -704,6 +676,6 @@ mod exit_json_tests {
             },
         }));
         assert!(!command_supports_json(&Commands::Deploy));
-        assert!(!command_supports_json(&Commands::ResetTmux));
+        assert!(!command_supports_json(&Commands::Init));
     }
 }

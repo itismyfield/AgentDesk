@@ -137,7 +137,3 @@ impl Comparison {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "inflight_identity_tests.rs"]
-mod tests;

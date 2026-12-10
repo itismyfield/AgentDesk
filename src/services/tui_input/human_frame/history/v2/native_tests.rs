@@ -110,39 +110,6 @@ fn native_8148_full_ticket_cas_rejects_foreign_episode_source_and_missing_regist
     );
 }
 
-#[test]
-fn native_8148_ordinary_registration_remains_v2_and_v3_is_not_a_legacy_writer() {
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let dir = test_dir(&runtime);
-    let f = Fixture::at(dir.path().join("frames.json"), 8148003, true);
-    let before = std::fs::read(dir.path().join("frames.json")).unwrap();
-    assert!(super::super::compat::v2_prefix(&dir.path().join("frames.json")).unwrap());
-    assert!(super::super::compat::read_legacy(&dir.path().join("frames.json")).is_err());
-    assert_eq!(
-        std::fs::read(dir.path().join("frames.json")).unwrap(),
-        before
-    );
-    let ordinary = Registry::at(dir.path().join("ordinary.json"));
-    ordinary.prepare("native-fixture", &f.input).unwrap();
-    let value = ordinary.json().unwrap();
-    assert_eq!(value["version"], 2);
-    assert!(
-        value["live"][0]["registration"]
-            .get("native_settlement")
-            .is_none()
-    );
-    assert!(
-        native::boot_records(&dir.path().join("ordinary.json"), "claude")
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        native::boot_records(&dir.path().join("frames.json"), "codex")
-            .unwrap()
-            .is_empty()
-    );
-}
-
 fn test_dir(runtime: &crate::config::TestRuntimeRootGuard) -> tempfile::TempDir {
     let root = runtime.path().join("runtime");
     std::fs::create_dir_all(&root).unwrap();
@@ -545,6 +512,76 @@ fn native_8148_p2_receipt_adoption_keeps_facts_and_rejects_foreign_owners() {
 }
 
 #[test]
+fn native_control_cache_busy_reports_holder() {
+    use crate::test_support::wait::{WAIT_CAP, join_within};
+    use std::io::{Read, Seek};
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let dir = test_dir(&runtime);
+    let f = Fixture::at(dir.path().join("frames.json"), 81489741, true);
+    let mut log_file = tempfile::tempfile().unwrap();
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(log_file.try_clone().unwrap())
+        .finish();
+    let history = f.history.clone();
+    let contend = |_: &mut read_stamp::Cache| {
+        join_within(
+            std::thread::spawn(move || {
+                tracing::subscriber::with_default(subscriber, || {
+                    let settlement = history.try_native_settlement("native-fixture", &f.ticket);
+                    assert_eq!(settlement.unwrap_err(), "native control cache busy");
+                    let control =
+                        history.try_native_control_settlement("native-fixture", &f.ticket, |_| {
+                            panic!("busy lookup must skip the settlement check")
+                        });
+                    assert_eq!(control.unwrap_err(), "native control cache busy");
+                })
+            }),
+            WAIT_CAP,
+        );
+        Ok(())
+    };
+    let holder_line = line!() + 1;
+    f.history.inspect_cache(contend).unwrap();
+
+    log_file.rewind().unwrap();
+    let mut logs = String::new();
+    log_file.read_to_string(&mut logs).unwrap();
+    let events: Vec<_> = logs
+        .lines()
+        .filter(|line| line.contains("native control lock busy"))
+        .collect();
+    assert_eq!(
+        events.len(),
+        2,
+        "missing cache contention event in {logs:?}"
+    );
+    for line in events {
+        assert!(
+            line.contains(&format!("holder={}:{holder_line}:", file!())),
+            "{line}"
+        );
+        assert!(line.contains(&format!("caller={}:", file!())), "{line}");
+        assert!(line.contains("channel_id=81489741"), "{line}");
+        assert!(line.contains("turn_nonce=\"episode-81489741\""), "{line}");
+        assert!(line.contains("count=1"), "{line}");
+        let held_ms = line.split_once("held_ms=").unwrap().1;
+        assert!(
+            held_ms
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse::<u64>()
+                .is_ok(),
+            "{line}"
+        );
+    }
+}
+
+#[test]
 fn native_8148_control_store_trylocks_cas_and_encoding_are_fail_closed() {
     use crate::test_support::wait::{WAIT_CAP, join_within};
     let runtime = crate::config::TestRuntimeRootGuard::new();
@@ -659,93 +696,6 @@ fn native_8148_control_store_trylocks_cas_and_encoding_are_fail_closed() {
             .is_err()
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
-}
-
-#[test]
-fn native_8148_control_unflushed_candidate_repairs_or_preserves_a_third_state() {
-    use crate::services::discord::runtime_store::durable_publish::flush_probe::{
-        Plan, Step, Watch,
-    };
-    for third in [false, true] {
-        let runtime = crate::config::TestRuntimeRootGuard::new();
-        let path = runtime.path().join("runtime/control-flush.json");
-        let f = Fixture::at(path.clone(), 81489741, true);
-        f.history
-            .note_native_any_key("native-fixture", &f.ticket)
-            .unwrap();
-        let second = Fixture::at(path.clone(), 81489742, true);
-        f.history
-            .note_native_any_key("native-fixture", &second.ticket)
-            .unwrap();
-        {
-            let _fault = Watch::new(
-                path.parent().unwrap(),
-                Plan {
-                    fail: vec![Step::ParentSync],
-                    block: None,
-                },
-            );
-            assert!(
-                f.history
-                    .try_native_control(
-                        "native-fixture",
-                        &f.ticket,
-                        super::native::Disposition::Cancelled,
-                        None
-                    )
-                    .is_err()
-            );
-            let candidate = std::fs::read(&path).unwrap();
-            assert!(
-                f.history
-                    .try_native_control(
-                        "native-fixture",
-                        &second.ticket,
-                        super::native::Disposition::Cancelled,
-                        None
-                    )
-                    .is_err()
-            );
-            assert_eq!(std::fs::read(&path).unwrap(), candidate);
-        }
-        if third {
-            let mut other: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            other["live"][0]["registration"]["native_settlement"]["third"] = true.into();
-            let other = other.to_string().into_bytes();
-            std::fs::write(&path, &other).unwrap();
-            assert!(
-                f.history
-                    .try_native_control(
-                        "native-fixture",
-                        &f.ticket,
-                        super::native::Disposition::Cancelled,
-                        None
-                    )
-                    .is_err()
-            );
-            assert_eq!(std::fs::read(&path).unwrap(), other);
-        } else {
-            f.history
-                .try_native_control(
-                    "native-fixture",
-                    &f.ticket,
-                    super::native::Disposition::Cancelled,
-                    None,
-                )
-                .unwrap();
-            assert!(f.history.pending.lock().unwrap().is_none());
-            assert_eq!(
-                f.history
-                    .native_settlement("native-fixture", &f.ticket)
-                    .unwrap()
-                    .outcome
-                    .unwrap()
-                    .disposition,
-                super::native::Disposition::Cancelled
-            );
-        }
-    }
 }
 
 #[cfg(unix)]

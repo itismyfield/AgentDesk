@@ -1,6 +1,7 @@
-//! Complete, bounded transcript evidence; shared turn-state classification stays unchanged.
+//! Bounded transcript evidence, including the terminal and activity before a completed compact.
 use crate::services::tui_turn_state::{
     CompactionStep, IdleCompaction, claude_completed_reply, claude_idle_metadata,
+    claude_measured_turn_duration, claude_quiet_stop_summary, claude_sidechain_record,
 };
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -17,7 +18,7 @@ impl Stamp {
     pub(super) fn read(path: &Path) -> Option<Self> {
         Self::of(&std::fs::metadata(path).ok()?)
     }
-    fn of(meta: &std::fs::Metadata) -> Option<Self> {
+    pub(super) fn of(meta: &std::fs::Metadata) -> Option<Self> {
         if !meta.is_file() {
             return None;
         }
@@ -46,6 +47,7 @@ pub(super) enum End {
 pub(super) struct Tail {
     pub stamp: Stamp,
     pub end: End,
+    completed_reply: bool,
     pub terminal: u64,
     pub activity: u64,
     pub activity_start: u64,
@@ -58,8 +60,17 @@ pub(super) struct Tail {
     pub barrier: u64,
     /// The newest record that cleared an end, logged when an unproven wait retains its input.
     pub cleared_by: Option<String>,
+    /// The newest Stop summary handed the turn more context: Claude continues it.
+    continues: bool,
 }
 impl Tail {
+    fn unlisted(&mut self, record: &Value) {
+        self.empty = false;
+        if !IdleCompaction::bookkeeping(record) {
+            self.end = End::None;
+        }
+    }
+
     /// A resumed start stays open while nothing after `floor` is a turn record or a barrier:
     /// exit and resume metadata is not activity, and history older than `launched` is not ours.
     pub(super) fn quiet_from(&self, floor: u64, launched: chrono::DateTime<chrono::Utc>) -> bool {
@@ -68,11 +79,21 @@ impl Tail {
             && self.barrier <= floor
             && self.activity_at.is_none_or(|seen| seen < launched)
     }
+
+    /// The transcript ends on a Stop summary that continues its turn, even when no hook latch
+    /// survived to say so.
+    pub(super) fn continuing(&self) -> bool {
+        self.end == End::Summary && self.continues
+    }
 }
 pub(super) fn read(path: &Path) -> Option<Tail> {
+    read_window(path, 256 * 1024)
+}
+
+fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
     let mut file = std::fs::File::open(path).ok()?;
     let stamp = Stamp::of(&file.metadata().ok()?)?;
-    let start = stamp.len.saturating_sub(256 * 1024);
+    let start = stamp.len.saturating_sub(bytes);
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
@@ -84,6 +105,7 @@ pub(super) fn read(path: &Path) -> Option<Tail> {
     let mut tail = Tail {
         stamp,
         end: End::None,
+        completed_reply: false,
         terminal: 0,
         activity: 0,
         activity_start: 0,
@@ -94,6 +116,7 @@ pub(super) fn read(path: &Path) -> Option<Tail> {
         from: offset,
         barrier: 0,
         cleared_by: None,
+        continues: false,
     };
     let mut after_mode = false;
     let (mut compaction, mut before) = (IdleCompaction::default(), None);
@@ -104,17 +127,9 @@ pub(super) fn read(path: &Path) -> Option<Tail> {
             return None;
         }
         let record: Value = serde_json::from_slice(&line).ok()?;
-        // A compaction its idle notice closes leaves the tail as it was before the boundary.
-        match compaction.step(&record) {
-            CompactionStep::Open => before = Some(tail.clone()),
-            CompactionStep::Closed => {
-                // Only the turn state goes back; a session id read inside still binds the notice.
-                let native = tail.native.take();
-                tail = before.take().unwrap_or(tail);
-                tail.native = native;
-            }
-            CompactionStep::Broken => before = None,
-            CompactionStep::Outside | CompactionStep::Inside => {}
+        if claude_sidechain_record(&record) {
+            line.clear();
+            continue;
         }
         if let Some(native) = record["sessionId"]
             .as_str()
@@ -125,7 +140,41 @@ pub(super) fn read(path: &Path) -> Option<Tail> {
             }
             tail.native = Some(native.into());
         }
+        let step = compaction.step(&record);
+        if start > 0
+            && bytes == 256 * 1024
+            && tail.terminal == 0
+            && (step == CompactionStep::Open
+                || (step == CompactionStep::Outside && IdleCompaction::fragment(&record)))
+        {
+            let wider = read_window(path, 1024 * 1024)?;
+            return (wider.stamp == tail.stamp).then_some(wider);
+        }
+        match step {
+            CompactionStep::Open => before = Some(tail.clone()),
+            CompactionStep::Closed | CompactionStep::ManualClosed => {
+                let native = tail.native.take();
+                tail = before.take()?;
+                tail.native = native;
+                after_mode = false;
+                line.clear();
+                continue;
+            }
+            CompactionStep::Quiet if record["type"] != "permission-mode" => {
+                after_mode = record["type"] == "mode";
+                line.clear();
+                continue;
+            }
+            CompactionStep::Broken => before = None,
+            _ => {}
+        }
         let ended = tail.end != End::None;
+        let completed_reply = claude_completed_reply(&record);
+        tail.completed_reply = completed_reply
+            || (tail.completed_reply
+                && (claude_idle_metadata(&record)
+                    || claude_measured_turn_duration(&record)
+                    || claude_quiet_stop_summary(&record).is_some()));
         match record["type"].as_str()? {
             "result" => {
                 tail.end = End::Hard;
@@ -139,6 +188,9 @@ pub(super) fn read(path: &Path) -> Option<Tail> {
                     tail.empty = false;
                 }
                 Some("stop_hook_summary") => {
+                    tail.continues = record["preventedContinuation"] == false
+                        && (record["hookAdditionalContext"].as_array())
+                            .is_some_and(|context| !context.is_empty());
                     tail.end = End::Summary;
                     tail.terminal = offset;
                     tail.empty = false;
@@ -147,10 +199,7 @@ pub(super) fn read(path: &Path) -> Option<Tail> {
                     tail.end = End::None;
                 }
                 _ if claude_idle_metadata(&record) => {}
-                _ => {
-                    tail.end = End::None;
-                    tail.empty = false;
-                }
+                _ => tail.unlisted(&record),
             },
             kind if kind != "permission-mode" && claude_idle_metadata(&record) => {}
             "user" | "assistant" => {
@@ -170,7 +219,7 @@ pub(super) fn read(path: &Path) -> Option<Tail> {
                     }
                     Some(text)
                 });
-                tail.end = if claude_completed_reply(&record) {
+                tail.end = if completed_reply {
                     tail.terminal = offset;
                     End::Reply
                 } else if record["type"] == "user"
@@ -194,7 +243,9 @@ pub(super) fn read(path: &Path) -> Option<Tail> {
             // Claude writes it right after `mode` in its session-state block; only a resume start
             // reads that as a turn starting. Alone it is unread and ends what came before.
             "permission-mode" => {
-                if !after_mode && tail.end != End::Reply {
+                let completed =
+                    tail.end == End::Reply || (tail.end == End::Hard && tail.completed_reply);
+                if !after_mode && !completed {
                     tail.end = End::None;
                     tail.terminal = 0;
                 }
@@ -208,10 +259,7 @@ pub(super) fn read(path: &Path) -> Option<Tail> {
                 tail.activity_at = timestamp(&record);
                 tail.end = End::None;
             }
-            _ => {
-                tail.end = End::None;
-                tail.empty = false;
-            }
+            _ => tail.unlisted(&record),
         }
         if ended && tail.end == End::None {
             let kind = |key: &str| record[key].as_str().unwrap_or("-").to_owned();
@@ -258,6 +306,10 @@ pub(super) fn activity_after(
             return None;
         }
         let record: Value = serde_json::from_slice(&line).ok()?;
+        if claude_sidechain_record(&record) {
+            line.clear();
+            continue;
+        }
         if record["sessionId"]
             .as_str()
             .or_else(|| record["session_id"].as_str())

@@ -118,8 +118,7 @@ impl Request<'_> {
         state.silent_turn = metadata_silent_flag(self.metadata);
         // An exact retry starts again with this request's metadata, so it keeps the origin.
         state.input_origin_ids =
-            crate::services::agents::input_result::metadata_origin_id(self.metadata)
-                .into_iter()
+            crate::services::agents::input_result::metadata_receipt_origins(self.metadata)
                 .collect();
     }
 

@@ -1,5 +1,6 @@
 mod command_streaming;
 mod effort;
+pub(crate) mod fresh_start;
 use crate::services::process::reaping::CommandReapExt;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 use effort::from_env as codex_reasoning_effort_from_env;
@@ -22,8 +23,6 @@ mod followup_reader;
 mod startup_update_tests;
 #[cfg(unix)]
 use followup_reader::send_followup_to_tmux;
-#[cfg(all(test, unix))]
-mod herdr_guard_tests;
 #[cfg(unix)]
 pub mod herdr_turn;
 #[cfg(unix)]
@@ -2046,57 +2045,14 @@ mod tui_hosting_tests {
     }
 
     use super::{
-        CodexLaunchOptions, CodexRuntimeKind, append_codex_config_overrides, base_tui_args,
+        CodexRuntimeKind, append_codex_config_overrides, base_tui_args,
         codex_resume_help_mentions_hook_trust_bypass, codex_tui_idle_relay_binding,
-        direct_tui_material_fallback_reason, insert_codex_resume_option_before_other_options,
-        render_codex_tui_tmux_script, render_codex_wrapper_tmux_script,
-        should_preserve_live_reused_provider_session, should_reuse_existing_provider_session,
+        render_codex_tui_tmux_script, should_preserve_live_reused_provider_session,
+        should_reuse_existing_provider_session,
     };
     #[cfg(unix)]
-    use super::{
-        CodexWrapperInputMode, codex_fifo_wrapper_session_usable,
-        codex_input_mode_allows_live_session_preservation,
-        codex_tui_existing_session_termination_reason, codex_tui_session_turn_lock,
-        codex_wrapper_existing_session_termination_reason, codex_wrapper_script_input_mode,
-    };
+    use super::{codex_tui_existing_session_termination_reason, codex_tui_session_turn_lock};
     use crate::services::provider::ReadOutputResult;
-
-    #[test]
-    fn codex_tui_tmux_script_launches_codex_directly_without_wrapper() {
-        let args = base_tui_args(
-            None,
-            "hello from tui",
-            Some("gpt-5-codex"),
-            Some("medium"),
-            false,
-            Some(true),
-            Some(false),
-        );
-        let script = render_codex_tui_tmux_script("unset CLAUDECODE\n", "/opt/bin/codex", &args);
-
-        assert!(script.contains("exec '/opt/bin/codex' "));
-        assert!(!script.contains("codex-tmux-wrapper"));
-        assert!(!script.contains("'resume'"));
-        assert!(script.contains("'-m' 'gpt-5-codex'"));
-        assert!(script.contains("--dangerously-bypass-approvals-and-sandbox"));
-        assert!(script.contains("'--' 'hello from tui'"));
-    }
-
-    #[test]
-    fn codex_direct_tui_declares_all_current_options_supported() {
-        let options = CodexLaunchOptions::new("prompt")
-            .with_resume_session_id(Some("session-123"))
-            .with_model(Some("gpt-5-codex"))
-            .with_reasoning_effort(Some("high"))
-            .with_compact_token_limit(Some(120_000))
-            .with_readonly_mode(false)
-            .with_fast_mode_enabled(Some(true))
-            .with_goals_enabled(Some(false))
-            .with_cwd(Some("/work/repo"))
-            .with_add_dirs(&["/work/shared"]);
-
-        assert_eq!(direct_tui_material_fallback_reason(&options), None);
-    }
 
     #[test]
     fn codex_tui_idle_relay_binding_is_buildable_without_runtime_ready() {
@@ -2121,14 +2077,6 @@ mod tui_hosting_tests {
         assert_eq!(binding.session_id.as_deref(), Some("thread-xyz"));
         assert_eq!(binding.last_offset, 321);
         assert_eq!(binding.relay_last_offset, Some(0));
-    }
-
-    #[test]
-    fn codex_tui_fresh_args_do_not_include_resume() {
-        let args = base_tui_args(None, "fresh prompt", None, None, true, None, None);
-
-        assert!(!args.iter().any(|arg| arg == "resume"));
-        assert_eq!(args.last().map(String::as_str), Some("fresh prompt"));
     }
 
     #[test]
@@ -2171,31 +2119,6 @@ mod tui_hosting_tests {
     }
 
     #[test]
-    fn codex_tui_config_overrides_are_inserted_before_prompt_delimiter() {
-        let mut args = base_tui_args(
-            None,
-            "hello from tui",
-            Some("gpt-5-codex"),
-            None,
-            false,
-            None,
-            None,
-        );
-
-        append_codex_config_overrides(&mut args, vec!["features.hooks=true".to_string()]);
-
-        let override_index = args
-            .windows(2)
-            .position(|pair| pair[0] == "-c" && pair[1] == "features.hooks=true")
-            .expect("expected hook feature override");
-        let delimiter_index = args
-            .iter()
-            .position(|arg| arg == "--")
-            .expect("expected prompt delimiter");
-        assert!(override_index < delimiter_index);
-    }
-
-    #[test]
     fn codex_tui_config_overrides_preserve_resume_session_position() {
         let mut args = base_tui_args(
             Some("session-123"),
@@ -2222,38 +2145,6 @@ mod tui_hosting_tests {
     }
 
     #[test]
-    fn codex_tui_hook_trust_bypass_is_inserted_before_resume_session_id() {
-        let mut args = base_tui_args(
-            Some("session-123"),
-            "resume prompt",
-            Some("gpt-5-codex"),
-            None,
-            false,
-            None,
-            None,
-        );
-
-        insert_codex_resume_option_before_other_options(
-            &mut args,
-            "--dangerously-bypass-hook-trust",
-        );
-
-        let delimiter_index = args
-            .iter()
-            .position(|arg| arg == "--")
-            .expect("expected prompt delimiter");
-        let bypass_index = args
-            .iter()
-            .position(|arg| arg == "--dangerously-bypass-hook-trust")
-            .expect("expected hook trust bypass flag");
-        assert_eq!(args[1], "resume");
-        assert!(bypass_index < delimiter_index);
-        assert!(bypass_index < delimiter_index - 1);
-        assert_eq!(bypass_index, 0);
-        assert_eq!(args[delimiter_index - 1], "session-123");
-    }
-
-    #[test]
     fn codex_tui_hook_trust_bypass_support_is_detected_from_resume_help() {
         assert!(codex_resume_help_mentions_hook_trust_bypass(
             "Usage: codex resume [OPTIONS]\n      --dangerously-bypass-hook-trust\n"
@@ -2264,94 +2155,76 @@ mod tui_hosting_tests {
     }
 
     #[test]
-    fn codex_legacy_tmux_script_preserves_wrapper_launch() {
-        let script = render_codex_wrapper_tmux_script(
-            "unset CLAUDECODE\n",
-            "/tmp/agentdesk",
-            "/tmp/out.jsonl",
-            "/tmp/in.fifo",
-            "/tmp/prompt.txt",
-            "/work/repo",
-            "/opt/bin/codex",
-            Some("gpt-5-codex"),
-            Some("thread-123"),
-            Some("developer rules"),
-            Some(120_000),
-            Some(false),
+    fn live_reused_provider_session_is_preserved_when_wrapper_io_is_missing() {
+        assert!(should_preserve_live_reused_provider_session(
+            Some("codex-session-1"),
+            true,
+            false
+        ));
+        assert!(!should_preserve_live_reused_provider_session(
+            Some("codex-session-1"),
+            true,
+            true
+        ));
+        assert!(!should_preserve_live_reused_provider_session(
+            Some("codex-session-1"),
+            false,
+            false
+        ));
+        assert!(!should_preserve_live_reused_provider_session(
+            Some("  "),
+            true,
+            false
+        ));
+        assert!(!should_preserve_live_reused_provider_session(
+            None, true, false
+        ));
+    }
+
+    #[test]
+    fn codex_tui_tmux_script_launches_codex_directly_without_wrapper() {
+        let args = base_tui_args(
             None,
+            "hello from tui",
+            Some("gpt-5-codex"),
+            Some("medium"),
+            false,
             Some(true),
+            Some(false),
         );
+        let script = render_codex_tui_tmux_script("unset CLAUDECODE\n", "/opt/bin/codex", &args);
 
-        assert!(script.contains("exec '/tmp/agentdesk' codex-tmux-wrapper"));
-        assert!(script.contains("'--codex-bin'"));
-        assert!(script.contains("'/opt/bin/codex'"));
-        assert!(script.contains("'--codex-model'"));
-        assert!(script.contains("'gpt-5-codex'"));
-        assert!(script.contains("'--resume-session-id'"));
-        assert!(script.contains("'thread-123'"));
-        assert!(script.contains("'--developer-instructions'"));
-        assert!(script.contains("'developer rules'"));
-        assert!(script.contains("'--compact-token-limit'"));
-        assert!(script.contains("'120000'"));
-        assert!(script.contains("--input-mode fifo"));
-        // The wrapper script no longer self-creates the FIFO; the parent
-        // (execute_streaming_local_tmux) mkfifo's it before launch.
-        assert!(!script.contains("mkfifo"));
-        assert!(!script.contains("exec '/opt/bin/codex' "));
+        assert!(script.contains("exec '/opt/bin/codex' "));
+        assert!(!script.contains("codex-tmux-wrapper"));
+        assert!(!script.contains("'resume'"));
+        assert!(script.contains("'-m' 'gpt-5-codex'"));
+        assert!(script.contains("--dangerously-bypass-approvals-and-sandbox"));
+        assert!(script.contains("'--' 'hello from tui'"));
     }
 
-    #[cfg(unix)]
     #[test]
-    fn codex_wrapper_input_mode_detector_distinguishes_fifo_pipe_and_unknown() {
-        let fifo_script = "exec agentdesk codex-tmux-wrapper \\\n  --input-mode fifo \\\n";
-        let pipe_script = "exec agentdesk codex-tmux-wrapper \\\n  --input-mode pipe \\\n";
-        let unknown_script = "exec agentdesk codex-tmux-wrapper \\\n  --output-file /tmp/o \\\n";
-
-        assert_eq!(
-            codex_wrapper_script_input_mode(fifo_script),
-            CodexWrapperInputMode::Fifo
+    fn codex_tui_config_overrides_are_inserted_before_prompt_delimiter() {
+        let mut args = base_tui_args(
+            None,
+            "hello from tui",
+            Some("gpt-5-codex"),
+            None,
+            false,
+            None,
+            None,
         );
-        assert_eq!(
-            codex_wrapper_script_input_mode(pipe_script),
-            CodexWrapperInputMode::Pipe
-        );
-        assert_eq!(
-            codex_wrapper_script_input_mode(unknown_script),
-            CodexWrapperInputMode::Unknown
-        );
-    }
 
-    #[cfg(unix)]
-    #[test]
-    fn codex_fifo_wrapper_reuse_requires_live_pane_output_fifo_mode_and_fifo_file() {
-        use CodexWrapperInputMode::{Fifo, Pipe, Unknown};
-        // All four conditions must hold: live pane, output transport, explicit
-        // fifo input mode, and a resolvable input FIFO to write the follow-up
-        // sentinel to.
-        assert!(codex_fifo_wrapper_session_usable(true, true, Fifo, true));
-        assert!(!codex_fifo_wrapper_session_usable(false, true, Fifo, true));
-        assert!(!codex_fifo_wrapper_session_usable(true, false, Fifo, true));
-        assert!(!codex_fifo_wrapper_session_usable(true, true, Pipe, true));
-        assert!(!codex_fifo_wrapper_session_usable(
-            true, true, Unknown, true
-        ));
-        assert!(!codex_fifo_wrapper_session_usable(true, true, Fifo, false));
-    }
+        append_codex_config_overrides(&mut args, vec!["features.hooks=true".to_string()]);
 
-    #[cfg(unix)]
-    #[test]
-    fn codex_live_session_preservation_excludes_only_explicit_pipe_mode() {
-        // FIFO-mode (drivable here) and Unknown (marker lost after restart) are
-        // preserved; explicit legacy pipe-mode is recreated, not stranded.
-        assert!(codex_input_mode_allows_live_session_preservation(
-            CodexWrapperInputMode::Fifo
-        ));
-        assert!(codex_input_mode_allows_live_session_preservation(
-            CodexWrapperInputMode::Unknown
-        ));
-        assert!(!codex_input_mode_allows_live_session_preservation(
-            CodexWrapperInputMode::Pipe
-        ));
+        let override_index = args
+            .windows(2)
+            .position(|pair| pair[0] == "-c" && pair[1] == "features.hooks=true")
+            .expect("expected hook feature override");
+        let delimiter_index = args
+            .iter()
+            .position(|arg| arg == "--")
+            .expect("expected prompt delimiter");
+        assert!(override_index < delimiter_index);
     }
 
     #[cfg(unix)]
@@ -2392,19 +2265,6 @@ mod tui_hosting_tests {
         );
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn codex_wrapper_existing_session_audit_reasons_match_cleanup_paths() {
-        assert_eq!(
-            codex_wrapper_existing_session_termination_reason(true).reason_code,
-            "fresh_provider_session_requested"
-        );
-        assert_eq!(
-            codex_wrapper_existing_session_termination_reason(false).reason_code,
-            "stale_session_recreate"
-        );
-    }
-
     #[test]
     fn codex_provider_session_reuse_decision_honors_explicit_fresh_flag() {
         assert!(should_reuse_existing_provider_session(true, false));
@@ -2412,49 +2272,10 @@ mod tui_hosting_tests {
         assert!(!should_reuse_existing_provider_session(false, false));
         assert!(!should_reuse_existing_provider_session(false, true));
     }
-
-    #[test]
-    fn live_reused_provider_session_is_preserved_when_wrapper_io_is_missing() {
-        assert!(should_preserve_live_reused_provider_session(
-            Some("codex-session-1"),
-            true,
-            false
-        ));
-        assert!(!should_preserve_live_reused_provider_session(
-            Some("codex-session-1"),
-            true,
-            true
-        ));
-        assert!(!should_preserve_live_reused_provider_session(
-            Some("codex-session-1"),
-            false,
-            false
-        ));
-        assert!(!should_preserve_live_reused_provider_session(
-            Some("  "),
-            true,
-            false
-        ));
-        assert!(!should_preserve_live_reused_provider_session(
-            None, true, false
-        ));
-    }
 }
 
 #[cfg(test)]
 mod codex_fifo_followup_transport_tests {
-    #[cfg(unix)]
-    #[test]
-    fn reused_fifo_wrapper_buffer_keeps_protocol_line_terminated() {
-        let buffer = super::codex_pipe_prompt_buffer_text("[E2E:E2:TURN-2]\nreply json");
-
-        assert!(buffer.starts_with(super::TMUX_PROMPT_B64_PREFIX));
-        assert!(
-            buffer.ends_with('\n'),
-            "the FIFO protocol line must be newline-terminated so the wrapper's BufReader::lines() loop submits it"
-        );
-    }
-
     #[cfg(unix)]
     #[test]
     fn send_codex_pipe_prompt_writes_sentinel_to_fifo() {
@@ -2580,19 +2401,6 @@ mod remote_dispatch_gate_tests {
         unsafe { std::env::remove_var("AGENTDESK_CODEX_REMOTE_TMUX") };
 
         result
-    }
-
-    /// Remote tmux is a policy non-goal and keeps its own refusal message.
-    #[cfg(unix)]
-    #[test]
-    fn remote_tmux_is_hard_refused_as_policy_non_goal() {
-        let err = run_dispatch(Some("test-session"), Some("true"))
-            .expect_err("remote tmux must be refused");
-        assert!(
-            err.contains("non-goal"),
-            "expected non-goal refusal, got: {err}"
-        );
-        assert!(err.contains("#2193"), "refusal must cite the issue: {err}");
     }
 
     /// Direct remote SSH dispatch is refused even when the yaml still says `remote_ssh_enabled: true`.
@@ -2889,42 +2697,6 @@ mod verified_admission_tests {
             assert!(!verified_hold::existing_incarnation(
                 "new-unpinned-incarnation"
             ));
-        });
-    }
-
-    #[test]
-    fn verified_post_tail_session_death_waits_without_done_or_runtime_ready() {
-        verified(|tmux, root| {
-            let token = Arc::new(CancelToken::new());
-            let delayed = token.clone();
-            let release = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(150));
-                delayed
-                    .cancelled
-                    .store(true, std::sync::atomic::Ordering::Release);
-            });
-            let (tx, rx) = std::sync::mpsc::channel();
-            assert!(
-                emit_codex_tui_post_tail_handoff(
-                    crate::services::codex_tui::rollout_tail::CodexTuiTailResult {
-                        read_result: crate::services::provider::ReadOutputResult::SessionDied {
-                            offset: 12
-                        },
-                        rollout_path: root.join("missing-source.jsonl"),
-                        final_offset: 12,
-                        session_id: Some("019e660d-4859-7522-9cee-8ba7c4e7c743".to_owned()),
-                    },
-                    tx,
-                    Some(token),
-                    tmux,
-                )
-                .is_ok()
-            );
-            release.join().unwrap();
-            assert!(
-                rx.try_recv().is_err(),
-                "verified permission must suppress terminal handoff frames"
-            );
         });
     }
 

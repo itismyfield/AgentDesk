@@ -42,6 +42,8 @@ pub struct Candidates {
     pub names: Vec<Candidate>,
     pub conflict: bool,
     pub inflight: bool,
+    /// Every tmux name this channel's binding log ever named, earlier bindings included.
+    pub bound_history: Vec<String>,
 }
 
 pub fn observe_candidates(
@@ -147,6 +149,7 @@ fn unbound_candidates(
         names,
         conflict,
         inflight: row.is_some(),
+        bound_history: events.iter().map(|e| e.tmux_session.clone()).collect(),
     })
 }
 
@@ -154,6 +157,9 @@ fn unbound_candidates(
 pub enum Scope {
     LocalInventory,
     LocalNameless,
+    HistoricalInventory,
+    /// A Herdr channel's disconnected Legacy history: only its own candidates can be its tmux.
+    HerdrHistorical,
     HerdrFirstCreate,
     HerdrRetired,
     Hold(&'static str),
@@ -316,6 +322,10 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
         }
         return match reads.exact {
             HostedLookup::Missing if clean => Scope::HerdrFirstCreate,
+            // A disconnected pre-hosting row never held an execution; the first turn installs one.
+            HostedLookup::Found(found) if clean && found.legacy_disconnected() => {
+                Scope::HerdrFirstCreate
+            }
             HostedLookup::Found(found)
                 if quiet
                     && retired_marker
@@ -393,6 +403,7 @@ pub enum Absence {
     LocalInventory,
     HerdrFirstCreate,
     HerdrRetired,
+    HerdrHistorical,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -425,13 +436,23 @@ pub fn decide_unbound(
             .current
             .as_ref()
             .is_some_and(|name| name != &scope.name)
+        || (matches!(
+            scope.result,
+            Scope::HistoricalInventory | Scope::HerdrHistorical
+        ) && !candidates
+            .names
+            .iter()
+            .any(|candidate| candidate.name == scope.name))
     {
         return Verdict::Hold("scope_mismatch");
     }
     if candidates.current.is_none()
         && !matches!(
             scope.result,
-            Scope::LocalInventory | Scope::LocalNameless | Scope::Hold(_)
+            Scope::LocalInventory
+                | Scope::LocalNameless
+                | Scope::HistoricalInventory
+                | Scope::Hold(_)
         )
     {
         return Verdict::Hold("hosted_candidate_unresolved");
@@ -443,7 +464,8 @@ pub fn decide_unbound(
         Scope::Hold(reason) => return Verdict::Hold(reason),
         Scope::HerdrFirstCreate => Some(Absence::HerdrFirstCreate),
         Scope::HerdrRetired => Some(Absence::HerdrRetired),
-        Scope::LocalInventory | Scope::LocalNameless => None,
+        Scope::HerdrHistorical => Some(Absence::HerdrHistorical),
+        Scope::LocalInventory | Scope::LocalNameless | Scope::HistoricalInventory => None,
     };
     let names = match inventory {
         Inventory::Sessions(names) => names.as_slice(),
@@ -453,8 +475,11 @@ pub fn decide_unbound(
                 matches!(c.origin, Origin::Binding(_) | Origin::Inflight)
                     || owners.get(&c.name).is_some_and(Option::is_some)
             });
+            // A Legacy history may still run its own candidate in tmux; only a listing shows it gone.
             return match (hosted, trace) {
-                (Some(absence), false) => Verdict::Absent(absence),
+                (Some(absence), false) if absence != Absence::HerdrHistorical => {
+                    Verdict::Absent(absence)
+                }
                 _ => Verdict::Hold("probe_failed"),
             };
         }
@@ -464,6 +489,17 @@ pub fn decide_unbound(
             || owners.get(name) == Some(&Some(candidates.channel))
     }) {
         return Verdict::Hold("watcher_unbound");
+    }
+    // A Legacy history may still run the tmux an earlier binding of this channel named.
+    if hosted == Some(Absence::HerdrHistorical)
+        && names
+            .iter()
+            .any(|name| candidates.bound_history.contains(name))
+    {
+        return Verdict::Hold("owner_unresolved");
+    }
+    if let Some(absence) = hosted {
+        return Verdict::Absent(absence);
     }
     // Only a name in AgentDesk's tmux namespace can be this channel's session under a name its
     // own evidence lacks; a session it names or owns already held above.
@@ -477,10 +513,8 @@ pub fn decide_unbound(
     }) {
         return Verdict::Hold("owner_unresolved");
     }
-    if let Some(absence) = hosted {
-        return Verdict::Absent(absence);
-    }
     if candidates.current.is_none()
+        && !matches!(scope.result, Scope::HistoricalInventory)
         && !(matches!(scope.result, Scope::LocalNameless)
             && candidates.names.is_empty()
             && names.is_empty())
@@ -516,13 +550,46 @@ fn raw_evidence(
         ..SessionTargetEvidence::unread()
     }
 }
-fn local_registration(config: &Config, channel: u64, provider: &ProviderKind) -> bool {
-    let bindings: Vec<_> = config
-        .agents
-        .iter()
-        .flat_map(|a| a.channels.iter())
-        .filter(|(_, b)| b.channel_id().and_then(|id| id.parse::<u64>().ok()) == Some(channel))
-        .collect();
+fn read_optional(path: Option<std::path::PathBuf>) -> Result<Option<Vec<u8>>, String> {
+    let path = path.ok_or("runtime path unavailable")?;
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+fn bound_to(config: &Config, channel: u64) -> Vec<(&str, &crate::config::AgentChannel)> {
+    let id = |b: &crate::config::AgentChannel| b.channel_id().and_then(|id| id.parse().ok());
+    let all = config.agents.iter().flat_map(|a| a.channels.iter());
+    all.filter(|(_, b)| id(b) == Some(channel)).collect()
+}
+/// The channel whose registration speaks for `channel` without a Discord read: itself when
+/// registered, else a thread's parent this process already knows.
+fn known_registration(config: &Config, channel: poise::serenity_prelude::ChannelId) -> Option<u64> {
+    if !bound_to(config, channel.get()).is_empty() {
+        return Some(channel.get());
+    }
+    crate::services::discord::session_runtime::known_thread_parent(channel)
+}
+/// [`known_registration`], else a thread's parent read once; an unread parent leaves the thread,
+/// which registers nothing.
+async fn registration_channel(
+    shared: &crate::services::discord::SharedData,
+    config: &Config,
+    channel: poise::serenity_prelude::ChannelId,
+) -> u64 {
+    if let Some(registration) = known_registration(config, channel) {
+        return registration;
+    }
+    let Some(http) = shared.serenity_http_or_token_fallback() else {
+        return channel.get();
+    };
+    let checked = crate::services::discord::session_runtime::checked_thread_parent;
+    let parent = checked(&http, channel).await.ok().flatten();
+    parent.map_or(channel.get(), |parent| parent.get())
+}
+fn registered_tui(config: &Config, channel: u64, provider: &ProviderKind) -> bool {
+    let bindings = bound_to(config, channel);
     !bindings.is_empty()
         && bindings.iter().all(|(name, binding)| {
             let name = binding
@@ -532,7 +599,18 @@ fn local_registration(config: &Config, channel: u64, provider: &ProviderKind) ->
                 .to_ascii_lowercase();
             name == provider.as_str() && channel_effective_tui_request(config, binding, &name)
         })
-        && crate::config::session_hosts::herdr_endpoint(channel).is_none()
+}
+/// `registration` is what [`registration_channel`] read for `channel`; neither may be Herdr's.
+fn local_registration(
+    config: &Config,
+    channel: u64,
+    registration: u64,
+    provider: &ProviderKind,
+) -> bool {
+    use crate::config::session_hosts::has_herdr_endpoint;
+    registered_tui(config, registration, provider)
+        && !has_herdr_endpoint(channel)
+        && !has_herdr_endpoint(registration)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -543,6 +621,7 @@ mod tests;
 
 mod binding_metadata;
 pub mod cross_runtime_owners;
+pub mod exact_bound;
 pub(super) mod herdr_bound;
 pub(super) mod hold_leaf;
 pub mod live;

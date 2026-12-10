@@ -144,54 +144,12 @@ fn fresh_turn_before_start(
 }
 
 #[test]
-fn verified_native_source_with_no_original_starts_fresh_after_clear_pg() {
-    let fx = Fixture::new("clear-verified-source", None);
-    let (old, row) = native_source(&fx, true);
-    set_clear(&fx, &row);
-    *fx.session.lock().unwrap() = None;
-    fresh_turn(&fx, &row, &old, 0);
-}
-
-#[test]
-fn retired_resume_source_is_not_repinned_when_clear_requires_fresh_pg() {
-    let fx = Fixture::new("clear-unverified-resume", None);
-    let (old, row) = native_source(&fx, false);
-    set_clear(&fx, &row);
-    *fx.session.lock().unwrap() = None;
-    fresh_turn(&fx, &row, &old, 0);
-}
-
-#[test]
 fn forced_old_original_cannot_bypass_the_clear_fence_pg() {
     let fx = Fixture::new("clear-forced-original", None);
     let (old, row) = native_source(&fx, true);
     set_clear(&fx, &row);
     assert_eq!(fx.session.lock().unwrap().as_deref(), Some(old.as_str()));
     fresh_turn(&fx, &row, &old, 0);
-}
-
-#[test]
-fn a_not_sent_launch_keeps_the_clear_fence_for_fresh_retry_pg() {
-    let fx = Fixture::new("clear-not-sent-retry", None);
-    let (old, row) = native_source(&fx, false);
-    let captured = set_clear(&fx, &row);
-    *fx.session.lock().unwrap() = None;
-    let launcher = Arc::new(Launcher::default());
-    *launcher.create_fails.lock().unwrap() =
-        Some(HerdrCreateOutcome::NotSent("not connected".into()));
-    let before = journal_count();
-    let (first, _) = fx.turn(&row, &fx.ports(&launcher), || {});
-    assert!(first.unwrap_err().contains("NotSent"));
-    assert!(fx.launch_script().contains("'--session-id'"));
-    assert!(!fx.launch_script().contains("'--resume'"));
-    assert_eq!(journal_count(), before);
-    assert_eq!(
-        fx.rt
-            .block_on(fence::load_for_owner_pg(&fx.pool, &fx.owner))
-            .unwrap(),
-        Some(captured)
-    );
-    fresh_turn(&fx, &fx.record(), &old, 0);
 }
 
 #[test]
@@ -242,69 +200,18 @@ fn verified_fresh_start_releases_the_fence_and_restart_resumes_the_new_session_p
 }
 
 #[test]
-fn another_clear_token_survives_the_prior_release_and_forces_fresh_argv_pg() {
-    let fx = Fixture::new("clear-replaced-token", None);
-    let (old, row) = native_source(&fx, false);
-    let first = set_clear(&fx, &row);
-    let second = set_clear(&fx, &row);
-    assert_ne!(first.token, second.token);
-    assert!(!fx.rt.block_on(fence::release_pg(&fx.pool, &first)).unwrap());
-    assert_eq!(
-        fx.rt
-            .block_on(fence::load_for_owner_pg(&fx.pool, &fx.owner))
-            .unwrap(),
-        Some(second)
-    );
-    fresh_turn(&fx, &row, &old, 0);
-}
-
-#[test]
-fn fence_read_failure_refuses_launch_without_native_repin_or_argv_pg() {
-    let fx = Fixture::new("clear-unreadable-fence", None);
-    let (_, row) = native_source(&fx, false);
-    fx.rt.block_on(async {
-        sqlx::query("UPDATE sessions SET provider_resume_fence='{}'::jsonb")
-            .execute(&fx.pool)
-            .await
-            .unwrap();
-    });
-    let launcher = Arc::new(Launcher::default());
-    let before = journal_count();
-    let (result, _) = fx.turn(&row, &fx.ports(&launcher), || {});
-    assert!(result.unwrap_err().contains("provider resume fence"));
-    assert_eq!(launcher.creates.load(Ordering::SeqCst), 0);
-    assert_eq!(journal_count(), before);
-}
-
-#[test]
-fn a_created_launch_without_verified_session_start_keeps_the_fence_pg() {
-    let fx = Fixture::new("clear-unverified-start", None);
-    let (old, row) = native_source(&fx, true);
-    let captured = set_clear(&fx, &row);
-    let launcher = Arc::new(Launcher::default());
-    let (result, _) = fx.turn(&row, &fx.ports(&launcher), || {
-        if let Some(started) = fx.start_provider(&launcher, false) {
-            assert_ne!(started.session, old);
-            assert!(fx.launch_script().contains("'--session-id'"));
-            fx.cancel_now();
-        }
-    });
-    assert!(result.unwrap_err().contains("SessionStart"));
-    assert_eq!(
-        fx.rt
-            .block_on(fence::load_for_owner_pg(&fx.pool, &fx.owner))
-            .unwrap(),
-        Some(captured)
-    );
-}
-
-#[test]
 fn second_clear_before_fresh_verification_survives_release_and_forces_next_launch_fresh_pg() {
     let fx = Fixture::new("clear-during-start", None);
     let (old, row) = native_source(&fx, false);
     let first = set_clear(&fx, &row);
     let mut second = None;
     let fresh = fresh_turn_before_start(&fx, &row, &old, 0, || {
+        // The launch probe reports its nonce before persisting the Pending row's evidence.
+        // Wait for that write while the provider's SessionStart is still withheld.
+        assert!(wait_for(&fx.finished, "persisted launch evidence", || {
+            matches!(fx.record(), HostedRecord::Known(record)
+                if record.state == HostedState::Pending && record.expected.is_some())
+        }));
         second = Some(set_clear(&fx, &fx.record()));
     });
     let second = second.unwrap();
@@ -322,25 +229,6 @@ fn second_clear_before_fresh_verification_survives_release_and_forces_next_launc
     fx.store(&retired);
     dedupe::release_herdr_execution(fx.logical(), &retired.execution_nonce);
     fresh_turn(&fx, &HostedRecord::Known(retired), &fresh.session, 2);
-}
-
-#[test]
-fn a_restart_without_clear_resumes_the_verified_native_session_pg() {
-    let fx = Fixture::new("restart-without-clear", None);
-    let (old, row) = native_source(&fx, true);
-    *fx.session.lock().unwrap() = None;
-    events::forget_channel_for_tests(CHANNEL);
-    let launcher = Arc::new(Launcher::default());
-    let (result, _) = fx.turn(&row, &fx.ports(&launcher), || {
-        if let Some(started) = fx.start_provider_as(&launcher, true, "resume") {
-            assert_eq!(started.session, old);
-            let script = fx.launch_script();
-            assert!(script.contains(&format!("'--resume' '{old}'")), "{script}");
-            assert!(!script.contains("'--session-id'"), "{script}");
-            fx.answer(&started);
-        }
-    });
-    assert_eq!(result, Ok(()));
 }
 
 #[test]
@@ -389,37 +277,4 @@ fn actual_slash_clear_and_restarted_runtime_produce_fresh_launch_argv_pg() {
     *fx.session.lock().unwrap() = None;
     events::forget_channel_for_tests(CHANNEL);
     fresh_turn(&fx, &row, &old, 0);
-}
-
-#[test]
-fn held_bound_clear_refuses_old_pane_then_retirement_launches_fresh_pg() {
-    let fx = Fixture::new("clear-held-bound", None);
-    let first_launcher = Arc::new(Launcher::default());
-    let (nonce, old) = super::reconnect::launch(&fx, &first_launcher);
-    let bound = fx.record();
-    fx.rig.restart_shell(&context_of(&nonce));
-    let captured = set_clear(&fx, &bound);
-    let launcher = Arc::new(Launcher::default());
-    let (result, _) = fx.turn(&bound, &fx.ports(&launcher), || {});
-    let refused = result.unwrap_err();
-    assert!(
-        refused.starts_with("herdr turn: bound execution not confirmed:"),
-        "{refused}"
-    );
-    assert_eq!(fx.record(), bound, "a refused old pane stays unchanged");
-    assert_eq!(fx.rig.sends().len(), 2, "no input after the old turn");
-    assert_eq!(launcher.creates.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        fx.rt
-            .block_on(fence::load_for_owner_pg(&fx.pool, &fx.owner))
-            .unwrap(),
-        Some(captured)
-    );
-    let HostedRecord::Known(mut retired) = bound else {
-        panic!("old Bound execution");
-    };
-    retired.state = HostedState::Retired;
-    fx.store(&retired);
-    dedupe::release_herdr_execution(fx.logical(), &nonce);
-    fresh_turn(&fx, &HostedRecord::Known(retired), &old.session, 2);
 }

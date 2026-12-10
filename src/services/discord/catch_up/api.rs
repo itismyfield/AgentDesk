@@ -62,10 +62,15 @@ impl CatchUpFetchRequest {
 
 #[async_trait::async_trait]
 pub(super) trait CatchUpDiscordApi: Sync {
+    fn discord_http(&self) -> Option<&Arc<serenity::Http>> {
+        None
+    }
+
     async fn current_user_id(&self) -> Result<Option<u64>, String>;
 
     async fn resolve_runtime_channel_binding_status(
         &self,
+        provider: &ProviderKind,
         channel_id: ChannelId,
     ) -> RuntimeChannelBindingStatus;
 
@@ -140,6 +145,10 @@ pub(super) struct SerenityCatchUpDiscordApi<'a> {
 
 #[async_trait::async_trait]
 impl CatchUpDiscordApi for SerenityCatchUpDiscordApi<'_> {
+    fn discord_http(&self) -> Option<&Arc<serenity::Http>> {
+        Some(self.http)
+    }
+
     async fn current_user_id(&self) -> Result<Option<u64>, String> {
         self.http
             .get_current_user()
@@ -150,9 +159,10 @@ impl CatchUpDiscordApi for SerenityCatchUpDiscordApi<'_> {
 
     async fn resolve_runtime_channel_binding_status(
         &self,
+        provider: &ProviderKind,
         channel_id: ChannelId,
     ) -> RuntimeChannelBindingStatus {
-        resolve_runtime_channel_binding_status(self.http, channel_id).await
+        resolve_runtime_channel_binding_status(self.http, provider, channel_id).await
     }
 
     async fn fetch_messages(

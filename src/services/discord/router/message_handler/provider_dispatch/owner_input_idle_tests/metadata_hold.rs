@@ -29,28 +29,41 @@ fn notice_drive(
             answer.await.map_err(|e| e.to_string())?
         })
     });
-    let mut pump = owner_drive(
+    let pump = owner_drive(
         (rig.mailbox.clone(), Some(pool)),
         (ProviderKind::Claude, rig.channel),
         idle,
         None,
     );
-    let driver = Arc::get_mut(&mut pump).unwrap();
-    let drain = driver
-        .settled
-        .take()
+    pump.settled
+        .as_ref()
         .expect("owner attaches its actual notice drain");
+    let (pump, passes) = observe_pass(pump);
+    (pump, inbox, passes)
+}
+
+pub(super) fn observe_pass(mut pump: Arc<Drive>) -> (Arc<Drive>, std::sync::mpsc::Receiver<()>) {
+    let driver = Arc::get_mut(&mut pump).unwrap();
+    let drain = driver.settled.take();
     let (passed, passes) = std::sync::mpsc::channel();
     driver.settled = Some(Arc::new(move || {
-        let pending = drain();
+        let pending = drain.as_ref().map(|drain| drain());
         let passed = passed.clone();
         Box::pin(async move {
-            pending.await;
+            if let Some(pending) = pending {
+                pending.await;
+            }
             let _ = passed.send(());
         })
     }));
+    (pump, passes)
+}
 
-    (pump, inbox, passes)
+pub(super) fn assert_finished_pass(passes: &std::sync::mpsc::Receiver<()>, inbox: &Handoffs) {
+    let started = std::time::Instant::now();
+    crate::test_support::wait::recv_within(passes, Duration::from_secs(3));
+    assert!(inbox.try_recv().is_err(), "nothing more is handed on");
+    eprintln!("idle two-front observation: {:?}", started.elapsed());
 }
 
 #[test]

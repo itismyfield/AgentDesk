@@ -8,150 +8,167 @@ fn successes(fake: &Fake, channel: u64) -> Vec<Duration> {
         .collect()
 }
 
+/// The same mailbox token can outlive the transcript's closed boundary.
 #[tokio::test(start_paused = true)]
-async fn slow_activity_reads_do_not_starve_successful_typing_deadlines() {
-    let channel = 6_200_017;
+async fn busy_with_a_mailbox_token_refreshes_until_idle() {
+    let channel = 6_200_003;
     let _confirmed = TestConfirmation::new(channel);
     let fake = Fake::new(&[channel], BUSY);
+    fake.token.store(true, Ordering::SeqCst);
     let run = supervise(&fake);
-    wait(1).await;
-    lock(&fake.read_delay).insert(channel, Duration::from_secs(20));
-    wait(TYPING_EVERY.as_secs() * 2).await;
+    let interval = TYPING_EVERY.as_secs();
+    wait(interval * 2 + 1).await;
+    assert_eq!(fake.typed_secs(channel), [0, interval, interval * 2]);
+
+    fake.set(channel, IDLE);
+    wait(TICK.as_secs()).await;
+    assert_eq!(status(channel).unwrap()["activity"], "idle");
+    wait(interval * 5).await;
+    assert!(fake.token.load(Ordering::SeqCst));
+    assert_eq!(fake.typed_secs(channel), [0, interval, interval * 2]);
     run.abort();
-    assert_eq!(
-        successes(&fake, channel),
-        [0, 1, 2].map(|n| TYPING_EVERY * n)
-    );
-    assert_eq!(typing_counts(channel), (3, 0));
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_slow_channel_does_not_delay_another_channels_idle_or_generation() {
-    let (slow, fast) = (6_200_018, 6_200_019);
-    let _confirmed = (TestConfirmation::new(slow), TestConfirmation::new(fast));
-    let fake = Fake::new(&[slow, fast], BUSY);
-    let run = supervise(&fake);
-    wait(1).await;
-    lock(&fake.read_delay).insert(slow, Duration::from_secs(20));
-    wait(9).await;
-    fake.set(fast, IDLE);
-    wait(3).await;
-    assert_eq!(status(fast).unwrap()["activity"], "idle");
-    fake.set(fast, BUSY);
-    wait(TYPING_EVERY.as_secs() * 2 + 1).await;
-    run.abort();
-    assert_eq!(
-        successes(&fake, slow),
-        (0..=fake.since().as_secs() / TYPING_EVERY.as_secs())
-            .map(|n| Duration::from_secs(TYPING_EVERY.as_secs() * n))
-            .collect::<Vec<_>>()
-    );
-    assert_eq!(
-        successes(&fake, fast),
-        [
-            Duration::ZERO,
-            TYPING_EVERY,
-            Duration::from_secs(15),
-            Duration::from_secs(15) + TYPING_EVERY
-        ]
-    );
-    assert_eq!(status(fast).unwrap()["generation"], 3);
-    assert_eq!(typing_counts(fast), (4, 0));
-}
-
-#[tokio::test(start_paused = true)]
-async fn exactly_ten_seconds_between_successes_is_accepted_without_overlapping_sends() {
-    let channel = 6_200_020;
-    let _confirmed = TestConfirmation::new(channel);
-    let fake = Fake::new(&[channel], BUSY);
-    let run = supervise(&fake);
-    wait(1).await;
-    lock(&fake.typing_delay).insert(channel, Duration::from_secs(10) - TYPING_EVERY);
-    wait(8).await;
-    assert_eq!(typing_counts(channel), (1, 0));
-    wait(2).await;
-    run.abort();
-    let times = successes(&fake, channel);
-    assert_eq!(times, [0, 10].map(Duration::from_secs));
-    assert!(
-        times
-            .windows(2)
-            .all(|p| p[1] - p[0] <= Duration::from_secs(10))
-    );
-    assert_eq!(fake.typed_secs(channel), [0, TYPING_EVERY.as_secs()]);
-    assert_eq!(typing_counts(channel), (2, 0));
+    for (slow, fast) in [(6_200_017, None), (6_200_018, Some(6_200_019))] {
+        let channels: Vec<_> = std::iter::once(slow).chain(fast).collect();
+        let _confirmed: Vec<_> = channels
+            .iter()
+            .copied()
+            .map(TestConfirmation::new)
+            .collect();
+        let fake = Fake::new(&channels, BUSY);
+        let run = supervise(&fake);
+        wait(1).await;
+        lock(&fake.read_delay).insert(slow, Duration::from_secs(20));
+        wait(9).await;
+        if let Some(fast) = fast {
+            fake.set(fast, IDLE);
+        }
+        wait(3).await;
+        assert_eq!(successes(&fake, slow), [0, 1, 2].map(|n| TYPING_EVERY * n));
+        assert_eq!(typing_counts(slow), (3, 0));
+        if let Some(fast) = fast {
+            assert_eq!(status(fast).unwrap()["activity"], "idle");
+            fake.set(fast, BUSY);
+            wait(TYPING_EVERY.as_secs() * 2 + 1).await;
+            assert_eq!(
+                successes(&fake, fast),
+                [
+                    Duration::ZERO,
+                    TYPING_EVERY,
+                    Duration::from_secs(15),
+                    Duration::from_secs(15) + TYPING_EVERY,
+                ]
+            );
+            assert_eq!(status(fast).unwrap()["generation"], 3);
+            assert_eq!(typing_counts(fast), (4, 0));
+        }
+        run.abort();
+        assert!(run.await.unwrap_err().is_cancelled());
+        let ticks = fake.since().as_secs() / TYPING_EVERY.as_secs();
+        assert_eq!(
+            successes(&fake, slow),
+            (0..=ticks)
+                .map(|n| Duration::from_secs(TYPING_EVERY.as_secs() * n))
+                .collect::<Vec<_>>()
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]
 async fn three_second_http_delay_keeps_same_busy_generation_success_gaps_within_ten_seconds() {
-    let channel = 6_200_024;
-    let _confirmed = TestConfirmation::new(channel);
-    let fake = Fake::new(&[channel], BUSY);
-    let run = supervise(&fake);
-    wait(1).await;
-    assert_eq!(successes(&fake, channel), [Duration::ZERO]);
-    let generation = status(channel).unwrap()["generation"].clone();
-    lock(&fake.typing_delay).insert(channel, Duration::from_secs(3));
-    wait(30).await;
-    let times = successes(&fake, channel);
-    assert!(
-        times.len() >= 3,
-        "must observe consecutive HTTP completions"
-    );
-    assert_eq!(status(channel).unwrap()["activity"], "busy");
-    assert_eq!(status(channel).unwrap()["generation"], generation);
-    assert!(
-        times
-            .windows(2)
-            .all(|p| p[1] - p[0] <= Duration::from_secs(10)),
-        "HTTP completion gaps exceed ten seconds: {times:?}"
-    );
-    assert_eq!(times[1], TYPING_EVERY + Duration::from_secs(3));
-    fake.set(channel, IDLE);
-    wait(4).await;
-    assert_eq!(status(channel).unwrap()["activity"], "idle");
-    let stopped = (fake.typed_secs(channel), successes(&fake, channel));
-    wait(30).await;
-    run.abort();
-    assert_eq!(
-        (fake.typed_secs(channel), successes(&fake, channel)),
-        stopped
-    );
-    assert_eq!(typing_counts(channel), (stopped.1.len() as u64, 0));
+    for (channel, delay) in [
+        (6_200_020, Duration::from_secs(4)),
+        (6_200_024, Duration::from_secs(3)),
+    ] {
+        let _confirmed = TestConfirmation::new(channel);
+        let fake = Fake::new(&[channel], BUSY);
+        let run = supervise(&fake);
+        wait(1).await;
+        assert_eq!(successes(&fake, channel), [Duration::ZERO]);
+        let generation = status(channel).unwrap()["generation"].clone();
+        lock(&fake.typing_delay).insert(channel, delay);
+        if delay == Duration::from_secs(4) {
+            wait(8).await;
+            assert_eq!(typing_counts(channel), (1, 0));
+            wait(2).await;
+            run.abort();
+            let times = successes(&fake, channel);
+            assert_eq!(times, [0, 10].map(Duration::from_secs));
+            assert!(
+                times
+                    .windows(2)
+                    .all(|p| p[1] - p[0] <= Duration::from_secs(10))
+            );
+            assert_eq!(fake.typed_secs(channel), [0, TYPING_EVERY.as_secs()]);
+            assert_eq!(typing_counts(channel), (2, 0));
+            assert!(run.await.unwrap_err().is_cancelled());
+            continue;
+        }
+        wait(30).await;
+        let times = successes(&fake, channel);
+        assert!(
+            times.len() >= 3,
+            "must observe consecutive HTTP completions"
+        );
+        assert_eq!(status(channel).unwrap()["activity"], "busy");
+        assert_eq!(status(channel).unwrap()["generation"], generation);
+        assert!(
+            times
+                .windows(2)
+                .all(|p| p[1] - p[0] <= Duration::from_secs(10)),
+            "HTTP completion gaps exceed ten seconds: {times:?}"
+        );
+        assert_eq!(times[1], TYPING_EVERY + delay);
+        fake.set(channel, IDLE);
+        wait(4).await;
+        assert_eq!(status(channel).unwrap()["activity"], "idle");
+        let stopped = (fake.typed_secs(channel), successes(&fake, channel));
+        wait(30).await;
+        run.abort();
+        assert!(run.await.unwrap_err().is_cancelled());
+        assert_eq!(
+            (fake.typed_secs(channel), successes(&fake, channel)),
+            stopped
+        );
+        assert_eq!(typing_counts(channel), (stopped.1.len() as u64, 0));
+    }
 }
 
 #[tokio::test(start_paused = true)]
-async fn idle_fences_a_due_mailbox_wait_and_old_generation_cannot_restart_typing() {
+async fn old_generation_cannot_restart_typing_after_idle_or_a_new_busy_turn() {
     let channel = 6_200_021;
     let _confirmed = TestConfirmation::new(channel);
     let fake = Fake::new(&[channel], BUSY);
     let mut supervisor = Supervisor::new(fake.clone());
     let presence = supervisor.presence(channel);
-    let supervisor = Arc::new(supervisor);
     supervisor.tick(Instant::now()).await;
     wait(TYPING_EVERY.as_secs()).await;
-    lock(&fake.mailbox_delay).insert(channel, Duration::from_secs(5));
-    let due = tokio::spawn({
-        let supervisor = supervisor.clone();
-        async move { supervisor.send_due(Instant::now()).await }
-    });
-    tokio::task::yield_now().await;
-    assert!(!lock(&fake.mailbox_delay).contains_key(&channel));
+    let old_generation = lock(&presence).generation;
     fake.set(channel, IDLE);
     supervisor.tick(Instant::now()).await;
+    supervisor
+        .act(channel, &presence, Action::Typing(old_generation))
+        .await;
+    tokio::task::yield_now().await;
     assert_eq!(status(channel).unwrap()["activity"], "idle");
     assert_eq!(successes(&fake, channel), [Duration::ZERO]);
     fake.set(channel, BUSY);
     supervisor.tick(Instant::now()).await;
     wait(5).await;
-    due.await.unwrap();
+    supervisor
+        .act(channel, &presence, Action::Typing(old_generation))
+        .await;
+    tokio::task::yield_now().await;
     assert_eq!(successes(&fake, channel), [Duration::ZERO, TYPING_EVERY]);
     assert_eq!(
         lock(&presence).next_typing_at,
         Some(fake.start + TYPING_EVERY * 2)
     );
     wait(TYPING_EVERY.as_secs() - 5).await;
-    supervisor.send_due(Instant::now()).await;
+    supervisor.send_due(Instant::now());
     wait(1).await;
     assert_eq!(
         successes(&fake, channel),

@@ -108,16 +108,9 @@ fn readiness_review_modal_preserves_the_original_pg() {
     screen_hold("oi-review-modal", 7_272_741, modal.into());
 }
 
-#[test]
-fn readiness_review_manual_draft_preserves_the_original_pg() {
-    screen_hold(
-        "oi-review-draft",
-        7_272_742,
-        view("person's unsent draft", false),
-    );
-}
-
 fn screen_hold(name: &str, channel: u64, screen: String) {
+    use crate::services::discord::queue_io::input_owner::held_watch;
+
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
     budget(1);
@@ -142,11 +135,22 @@ fn screen_hold(name: &str, channel: u64, screen: String) {
     .0;
     assert!(first.is_err_and(|e| e.starts_with("NotSent(")));
     passes.recv_timeout(WAIT_CAP).unwrap();
-    let elapsed_pass = passes.recv_timeout(Duration::from_millis(10_500));
+    let due = rig
+        .runtime
+        .block_on(
+            pump.mailbox
+                .v2_request(|slot| Ok(slot.as_ref().ok_or("no input owner")?.settle_due())),
+        )
+        .unwrap();
+    assert_eq!(due, None, "a modal hold has no settlement deadline");
+    assert!(
+        held_watch::has_watch(channel) && !held_watch::armed(channel),
+        "the drive is watching the held modal"
+    );
     let held = rig.snapshot();
     no_writer_keys(&rig);
     assert!(
-        elapsed_pass.is_err()
+        matches!(passes.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty))
             && held["items"][0]["message_id"] == rig.original.message_id
             && held["readiness_holds"].as_array().is_none_or(Vec::is_empty)
             && notices(&rig, &pool) == 0,

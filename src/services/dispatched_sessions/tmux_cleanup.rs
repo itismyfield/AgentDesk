@@ -5,11 +5,17 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use serde_json::json;
+use std::sync::LazyLock;
 
 use crate::app_state::AppState;
 use crate::db::dispatched_sessions as dispatched_sessions_db;
 use crate::domain::session_identity::tmux_name_from_session_key;
+use crate::logging::observation::{Change, Observations};
+use crate::services::session_forwarding::ForwardCallerContext;
 use crate::services::tmux_common::runtime_activity::latest_runtime_activity_unix_nanos;
+use crate::services::tmux_turn_liveness::cleanup_host::{
+    CleanupHostRefusal, confirm_idle_cleanup_key_pg,
+};
 
 use super::{
     ProviderOutputEvidence, RawProviderTranscriptObservationMode,
@@ -25,6 +31,23 @@ pub async fn kill_tmux_session_impl<R>(
     reason: &str,
     minimum_idle_minutes: Option<u64>,
 ) -> (StatusCode, Json<serde_json::Value>) {
+    kill_tmux_with_context(
+        &ForwardCallerContext::from(state),
+        headers,
+        session_key,
+        reason,
+        minimum_idle_minutes,
+    )
+    .await
+}
+
+pub(super) async fn kill_tmux_with_context(
+    forward_context: &ForwardCallerContext,
+    headers: &HeaderMap,
+    session_key: &str,
+    reason: &str,
+    minimum_idle_minutes: Option<u64>,
+) -> (StatusCode, Json<serde_json::Value>) {
     let malformed = || {
         let error = "invalid session_key format — expected legacy host:tmux or namespaced provider/token/host:tmux";
         (StatusCode::BAD_REQUEST, Json(json!({"error": error})))
@@ -33,7 +56,7 @@ pub async fn kill_tmux_session_impl<R>(
         return malformed();
     }
 
-    let Some(pool) = state.pg_pool_ref() else {
+    let Some(pool) = forward_context.pg_pool.as_ref() else {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error": "postgres pool unavailable"})),
@@ -68,7 +91,6 @@ pub async fn kill_tmux_session_impl<R>(
         &tmux_name,
     );
 
-    let forward_context = crate::services::session_forwarding::ForwardCallerContext::from(state);
     if let Err(response) = crate::services::session_forwarding::enforce_receiver_fence(
         headers,
         owner_instance_id.as_deref(),
@@ -78,7 +100,7 @@ pub async fn kill_tmux_session_impl<R>(
     }
     if !crate::services::session_forwarding::is_forwarded_request(headers) {
         match crate::services::session_forwarding::resolve_forward_target(
-            &forward_context,
+            forward_context,
             owner_instance_id.as_deref(),
             pool,
         )
@@ -87,7 +109,7 @@ pub async fn kill_tmux_session_impl<R>(
             crate::services::session_forwarding::ForwardResolution::Local => {}
             crate::services::session_forwarding::ForwardResolution::Forward(target) => {
                 return crate::services::session_forwarding::forward_kill_tmux(
-                    &forward_context,
+                    forward_context,
                     &target,
                     session_key,
                     reason,
@@ -107,38 +129,40 @@ pub async fn kill_tmux_session_impl<R>(
         (provider.as_ref().map(|provider| provider.as_str())).or(session_provider.as_deref());
 
     // The owner checks the host before its first probe or write, whatever the reason.
-    let host = crate::services::tmux_turn_liveness::cleanup_host::confirm_idle_cleanup_key_pg(
-        pool,
-        session_key,
-    )
-    .await;
+    let host = confirm_idle_cleanup_key_pg(pool, session_key).await;
+    static OBSERVATIONS: LazyLock<Observations<String, Option<CleanupHostRefusal>>> =
+        LazyLock::new(Observations::default);
+    let change = OBSERVATIONS.record(session_key.to_owned(), host.as_ref().err().copied());
     if let Err(refusal) = host {
-        // Non-legacy hosts (herdr, hosted E2E) have no idle-cleanup path in this route;
-        // the host owns teardown. One WARN per session key, then debug.
-        if host_refusal_first_sighting(session_key) {
-            tracing::warn!(
-                session_key,
-                preserved_reason = refusal.reason(),
-                reason,
-                "kill-tmux: not a legacy tmux session; tmux, row and selectors left untouched"
-            );
-        } else {
-            tracing::debug!(
-                session_key,
-                preserved_reason = refusal.reason(),
-                reason,
-                "kill-tmux: not a legacy tmux session; tmux, row and selectors left untouched (repeat)"
-            );
-        }
+        adk_runtime::log_observation!(
+            change,
+            WARN,
+            target: module_path!(),
+            session_key,
+            preserved_reason = refusal.reason(),
+            reason,
+            "kill-tmux: not a legacy tmux session; tmux, row and selectors left untouched"
+        );
         return preserved_without_probe(pool, session_key, &tmux_name, refusal.reason()).await;
     }
+    if change == Change::Changed {
+        tracing::info!(
+            session_key,
+            reason,
+            "kill-tmux: host check admitted cleanup"
+        );
+    }
     let reason_is_idle_cleanup = reason_is_idle_cleanup_reason(reason);
-    let tmux_presence = crate::services::platform::tmux::session_presence(&tmux_name);
+    use crate::services::platform::tmux::{SessionPresence, session_presence};
+    let probe_name = tmux_name.clone();
+    let tmux_presence = tokio::task::spawn_blocking(move || session_presence(&probe_name))
+        .await
+        .unwrap_or(SessionPresence::ProbeFailed);
     // A failed probe is not a missing session: no kill and no disconnected row.
-    if tmux_presence == crate::services::platform::tmux::SessionPresence::ProbeFailed {
+    if tmux_presence == SessionPresence::ProbeFailed {
         return preserved_without_probe(pool, session_key, &tmux_name, "tmux_probe_failed").await;
     }
-    let tmux_was_alive = tmux_presence == crate::services::platform::tmux::SessionPresence::Present;
+    let tmux_was_alive = tmux_presence == SessionPresence::Present;
     let mut idle_decision_last_seen_nanos = None;
     let mut idle_decision_runtime_activity_nanos = None;
     let mut idle_decision_runtime_activity_age_minutes = None;
@@ -412,7 +436,7 @@ pub async fn kill_tmux_session_impl<R>(
                 session_key
             );
             crate::services::termination_audit::record_termination_with_handles(
-                state.pg_pool_ref(),
+                Some(pool),
                 session_key,
                 None,
                 "kill_tmux_api",
@@ -428,7 +452,7 @@ pub async fn kill_tmux_session_impl<R>(
     if tmux_killed {
         let termination_reason_code = classify_session_termination_reason(reason);
         crate::services::termination_audit::record_termination_with_handles(
-            state.pg_pool_ref(),
+            Some(pool),
             session_key,
             active_dispatch_id.as_deref(),
             "kill_tmux_api",
@@ -589,16 +613,6 @@ pub(super) fn idle_kill_skip_decision(
         minimum_idle_minutes,
     )
     .then_some("skip_live_output")
-}
-
-/// True the first time this process refuses a session key for its host, false on repeats.
-fn host_refusal_first_sighting(session_key: &str) -> bool {
-    static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-        std::sync::OnceLock::new();
-    SEEN.get_or_init(Default::default)
-        .lock()
-        .map(|mut seen| seen.insert(session_key.to_string()))
-        .unwrap_or(true)
 }
 
 pub(super) fn should_skip_idle_cleanup_for_active_dispatch(

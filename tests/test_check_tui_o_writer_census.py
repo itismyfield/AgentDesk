@@ -133,11 +133,16 @@ class CensusGateTests(unittest.TestCase):
         self.write("src/services/discord/sink.rs", CUT_FILE + "fn probe() -> bool { o_owns_tui_output_for_channel(k, None) }\n")
         self.assert_fails_with("has ['deliver:claim', 'probe:claim'], expected ['deliver:claim', 'probe:peek']")
 
-    def test_a_quiet_capture_peek_keeps_the_same_gate_pin(self) -> None:
-        self.write("src/services/discord/sink.rs", CUT_FILE + "fn probe() -> bool { peek_o_owns_tui_output_for_channel_quiet(k, None) }\n")
+    def test_quiet_and_scoped_peeks_keep_the_same_gate_pin(self) -> None:
         self.maps["EXPECTED_GATES"]["src/services/discord/sink.rs"] = ("deliver:claim", "probe:peek")
-        ok, message = self.run_gate()
-        self.assertTrue(ok, message)
+        for peek in (
+            "peek_o_owns_tui_output_for_channel_quiet(k, None)",
+            "claim.peek_o_owns_tui_output_for_channel()",
+        ):
+            with self.subTest(peek=peek):
+                self.write("src/services/discord/sink.rs", CUT_FILE + f"fn probe() -> bool {{ {peek} }}\n")
+                ok, message = self.run_gate()
+                self.assertTrue(ok, message)
         self.write("src/services/discord/sink.rs", CUT_FILE + "fn probe() -> bool { false }\n")
         self.assert_fails_with("has ['deliver:claim'], expected ['deliver:claim', 'probe:peek']")
 

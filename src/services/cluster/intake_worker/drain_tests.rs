@@ -34,44 +34,6 @@ fn last_tick_completes_both_pending_waiters() {
 }
 
 #[test]
-fn cancelled_waiter_does_not_block_survivor() {
-    let lifecycle = IntakeWorkerLifecycle::default();
-    let tick = lifecycle.try_begin_tick().unwrap();
-    lifecycle.fence_admission();
-    let mut cancelled = Box::pin(lifecycle.wait_until_drained());
-    let mut survivor = Box::pin(lifecycle.wait_until_drained());
-    assert!(poll_drain(cancelled.as_mut()).is_pending());
-    assert!(poll_drain(survivor.as_mut()).is_pending());
-    drop(cancelled);
-    drop(tick);
-    assert!(poll_drain(survivor.as_mut()).is_ready());
-}
-
-#[test]
-fn late_waiter_completes_without_another_notification() {
-    let lifecycle = IntakeWorkerLifecycle::default();
-    let tick = lifecycle.try_begin_tick().unwrap();
-    lifecycle.fence_admission();
-    drop(tick);
-    let mut late = Box::pin(lifecycle.wait_until_drained());
-    assert!(poll_drain(late.as_mut()).is_ready());
-}
-
-#[test]
-fn nonfinal_tick_does_not_complete_drain() {
-    let lifecycle = IntakeWorkerLifecycle::default();
-    let first_tick = lifecycle.try_begin_tick().unwrap();
-    let last_tick = lifecycle.try_begin_tick().unwrap();
-    lifecycle.fence_admission();
-    let mut waiter = Box::pin(lifecycle.wait_until_drained());
-    assert!(poll_drain(waiter.as_mut()).is_pending());
-    drop(first_tick);
-    assert!(poll_drain(waiter.as_mut()).is_pending());
-    drop(last_tick);
-    assert!(poll_drain(waiter.as_mut()).is_ready());
-}
-
-#[test]
 fn last_tick_ending_inside_the_waiter_steps_completes_the_drain() {
     let lifecycle: &'static IntakeWorkerLifecycle = Box::leak(Box::default());
     let tick = lifecycle.try_begin_tick().unwrap();

@@ -1,4 +1,4 @@
-//! Stale thread cleanup snapshots and conditional deletes; observations belong to services.
+//! Candidate reads and conditional writes for stale session cleanup.
 
 use sqlx::PgPool;
 
@@ -116,4 +116,66 @@ pub async fn delete_stale_thread_cleanup_row_pg(
         .execute(pool)
         .await
         .map(|result| result.rows_affected() > 0)
+}
+
+#[derive(sqlx::FromRow)]
+pub struct StaleFixedWorkingSession {
+    pub session_key: String,
+    pub active_dispatch_id: Option<String>,
+    pub provider: Option<String>,
+}
+
+pub async fn load_stale_fixed_working_sessions_pg(pool: &PgPool) -> Vec<StaleFixedWorkingSession> {
+    sqlx::query_as::<_, StaleFixedWorkingSession>(
+        "SELECT session_key, active_dispatch_id, provider FROM sessions \
+         WHERE thread_channel_id IS NULL AND hosted_execution IS NULL AND COALESCE(active_children, 0) = 0 \
+           AND status IN ('working', 'turn_active') AND COALESCE(last_heartbeat, created_at) < NOW() - INTERVAL '6 hours'",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!("[dispatched-sessions] gc_stale_fixed_working_sessions: {error}");
+        Vec::new()
+    })
+}
+
+/// Recheck and disconnect the stale row using the candidate's session key and active dispatch ID, then fail its dispatch.
+/// First confirm local host ownership, cleared caller occupancy, session death, and that any provider in the key matches the row.
+pub async fn disconnect_stale_fixed_working_session_pg(
+    pool: &PgPool,
+    key: &str,
+    dispatch_id: Option<&str>,
+) -> usize {
+    let Ok(result) = sqlx::query(
+        "UPDATE sessions SET status = 'disconnected', active_dispatch_id = NULL \
+         WHERE session_key = $1 AND thread_channel_id IS NULL AND hosted_execution IS NULL \
+           AND COALESCE(active_children, 0) = 0 AND status IN ('working', 'turn_active') \
+           AND active_dispatch_id IS NOT DISTINCT FROM $2 AND COALESCE(last_heartbeat, created_at) < NOW() - INTERVAL '6 hours'",
+    )
+    .bind(key)
+    .bind(dispatch_id)
+    .execute(pool)
+    .await
+    .inspect_err(|error| tracing::warn!("[dispatched-sessions] gc disconnect {key}: {error}"))
+    else {
+        return 0;
+    };
+    let cleared = result.rows_affected() as usize;
+    if cleared == 0 {
+        return 0;
+    }
+    if let Some(id) = dispatch_id {
+        let _ = sqlx::query(
+            "UPDATE task_dispatches SET status = 'failed', updated_at = NOW(), \
+             last_stuck_alert_at = NULL, completed_at = COALESCE(completed_at, NOW()) \
+             WHERE id = $1 AND status IN ('pending', 'dispatched')",
+        )
+        .bind(id)
+        .execute(pool)
+        .await
+        .inspect_err(|error| {
+            tracing::warn!("[dispatched-sessions] gc fail dispatch {id}: {error}")
+        });
+    }
+    cleared
 }

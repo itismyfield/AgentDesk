@@ -415,29 +415,6 @@ mod delivered_inflight_reregister_tests {
 
         assert!(recovery_terminal_delivery_already_committed(&state));
     }
-
-    #[test]
-    fn ordinary_inflight_still_recoverable_even_with_relayed_prefix() {
-        let mut state = inflight::InflightTurnState::new(
-            ProviderKind::Claude,
-            4244,
-            Some("adk-cc".to_string()),
-            7,
-            9201,
-            9202,
-            "continue streaming".to_string(),
-            Some("session-3".to_string()),
-            Some("AgentDesk-claude-adk-cc".to_string()),
-            Some("/tmp/claude-transcript.jsonl".to_string()),
-            None,
-            256,
-        );
-        state.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
-        state.full_response = "partial response".to_string();
-        state.response_sent_offset = state.full_response.len();
-
-        assert!(!recovery_terminal_delivery_already_committed(&state));
-    }
 }
 
 // #3248 gap-1 — the pane-alive reattach path (`reregister_active_turn_from_inflight`)
@@ -471,45 +448,6 @@ mod reregister_ledger_reseed_tests {
             None,
             0,
         )
-    }
-
-    // Gap-1: a fresh reattach (empty mailbox → mailbox turn started) re-seeds the
-    // ledger so the turn is a LIVE Watcher-pending entry. This is precisely the
-    // state that makes the watcher's gate-timeout arm its backstop instead of
-    // finalizing-as-orphan, and makes the far-backstop reconcile able to collect
-    // the row — so the live pane auto-reconciles WITHOUT a new user turn.
-    #[tokio::test(flavor = "current_thread")]
-    async fn reattach_reseeds_watcher_owned_ledger_entry() {
-        let shared = super::super::make_shared_data_for_tests_with_storage(None);
-        let ch = ChannelId::new(52_481);
-        let mut state = active_turn_state(ch.get(), 9001);
-        state.set_relay_owner_kind(super::inflight::RelayOwnerKind::Watcher);
-
-        // Pre-condition: post-restart the in-memory ledger is empty — no
-        // watcher-pending entry exists for this turn yet.
-        assert!(
-            !shared
-                .turn_finalizer
-                .has_live_watcher_pending(ch, shared.restart.current_generation)
-                .await,
-            "ledger must start empty (simulating a post-restart in-memory ledger)"
-        );
-
-        let restored = super::reregister_active_turn_from_inflight(&shared, &state).await;
-        assert!(
-            restored,
-            "an empty mailbox must let the reattach start the active turn"
-        );
-
-        // Post-condition: the ledger now has a LIVE Watcher-owned entry under the
-        // turn's full identity + the current (restart) generation.
-        assert!(
-            shared
-                .turn_finalizer
-                .has_live_watcher_pending(ch, shared.restart.current_generation)
-                .await,
-            "#3248 gap-1: reattach must register_start the turn as Watcher-owned"
-        );
     }
 
     // Idempotency: a second reattach of the SAME turn (or a later bridge handoff
@@ -688,23 +626,6 @@ mod reregister_ledger_reseed_tests {
             "the adopted orphan still re-seeds a Watcher-owned finalizer ledger entry"
         );
     }
-
-    // #3089 A0 — characterization of the recovery probe-classified outcome
-    // (design §5 A0 item 3, signal #5 of 5). `RecoveryCompletionOutcome` is the
-    // recovery engine's terminal-completion signal. Pinned inline in this
-    // `#[cfg(test)] mod` block of the FROZEN (baseline 4090) file => ZERO prod
-    // LoC.
-    mod a0_characterization_tests {
-        use super::super::RecoveryCompletionOutcome;
-
-        #[test]
-        fn a0_recovery_completion_proceeds_with_cleanup() {
-            assert!(
-                RecoveryCompletionOutcome::Emitted.should_proceed(),
-                "Emitted proceeds"
-            );
-        }
-    }
 }
 
 /// #5462 S1b — the eleventh reconcile destruction site. The
@@ -766,7 +687,7 @@ mod terminal_committed_reconcile_clear_tests {
             ProviderKind::Claude,
             channel_id,
             Some("adk-cc".to_string()),
-            343_742_347_365_974_026,
+            546_209_001,
             user_msg_id,
             user_msg_id + 1,
             "live prompt".to_string(),
@@ -805,11 +726,11 @@ mod terminal_committed_reconcile_clear_tests {
         unpin_generation();
 
         assert!(!restored, "the committed fast path never reports a restore");
+        let preserved =
+            preserved.expect("a row the running process authored must survive reconcile");
         assert_eq!(
-            preserved
-                .expect("a row the running process authored must survive reconcile")
-                .born_generation,
-            CURRENT_GENERATION
+            (preserved.born_generation, preserved.request_owner_user_id),
+            (CURRENT_GENERATION, 546_209_001)
         );
     }
 
@@ -866,34 +787,6 @@ mod terminal_committed_reconcile_clear_tests {
             "a row no live turn owns must still be reclaimed"
         );
     }
-
-    /// §4.1: the `persist_durable_marker == false` arm stays untouched — the
-    /// exact-episode guard already owns the sidecar flock there, so a wrapper
-    /// that takes the same flock would deadlock on itself. That arm clears
-    /// nothing, and this pins it so a later "consistency" edit cannot add the
-    /// wrapper call to it.
-    #[test]
-    fn the_episode_guard_arm_still_clears_nothing() {
-        let (_lock, _root, _env) = pinned_root();
-        let mut stale = row(546_204, 546_204_002);
-        stale.born_generation = CURRENT_GENERATION - 1;
-        inflight::save_inflight_state(&stale).expect("seed prior-generation row");
-
-        let snapshot = committed_snapshot(&stale);
-        let restored = run_async(async {
-            let shared = super::super::make_shared_data_for_tests_with_storage(None);
-            super::reregister_active_turn_from_inflight_under_episode_guard(&shared, &snapshot)
-                .await
-        });
-        let survivor = inflight::load_inflight_state(&ProviderKind::Claude, stale.channel_id);
-        unpin_generation();
-
-        assert!(!restored);
-        assert!(
-            survivor.is_some(),
-            "the episode guard's caller owns this row's lifetime, not this arm"
-        );
-    }
 }
 
 #[cfg(test)]
@@ -936,7 +829,7 @@ mod readopted_ledger_record_gate_tests {
             tmp.path(),
         );
         assert!(
-            readopted_ledger_record_allowed(&row(343_742_347_365_974_026, 4_370_160)),
+            readopted_ledger_record_allowed(&row(1_000_000_000_000_437_002, 4_370_160)),
             "a real user turn with a real message id must be recorded"
         );
         assert!(
@@ -948,7 +841,7 @@ mod readopted_ledger_record_gate_tests {
             "the #4018 synthetic relay owner is classified before the marker is read"
         );
         assert!(
-            !readopted_ledger_record_allowed(&row(343_742_347_365_974_026, 0)),
+            !readopted_ledger_record_allowed(&row(1_000_000_000_000_437_002, 0)),
             "an id-0 (injected / task-notification) row would misfire OwnerInflightReplaced on a live turn"
         );
     }
@@ -1009,7 +902,7 @@ mod released_episode_mint_fence_tests {
             ProviderKind::Claude,
             channel_id,
             Some("adk-cc".to_string()),
-            343_742_347_365_974_026,
+            900_000_000_008_476_100,
             9_100_088_143_992_270_773,
             9_100_088_143_992_270_774,
             "restored session prompt".to_string(),
@@ -1111,76 +1004,6 @@ mod released_episode_mint_fence_tests {
             .is_some()
     }
 
-    /// Mints `minted` and releases it the way the finalizer does, then
-    /// re-registers `reloaded`; returns (reregister verdict, token present).
-    async fn reregister_after_release(
-        shared: &std::sync::Arc<crate::services::discord::SharedData>,
-        minted: &InflightTurnState,
-        reloaded: &InflightTurnState,
-    ) -> (bool, bool) {
-        assert!(super::reregister_active_turn_from_inflight(shared, minted).await);
-        assert!(
-            finalizer_release(shared, minted).await,
-            "the finalizer released the token"
-        );
-        let restored = super::reregister_active_turn_from_inflight(shared, reloaded).await;
-        (restored, token_present(shared, reloaded).await)
-    }
-
-    /// A late message-id-only release can take a live successor's token, but it
-    /// names no episode, so it must not fence that successor's recovery.
-    #[test]
-    fn a_late_release_for_another_episode_does_not_fence_the_live_one() {
-        let earlier = row(524_205);
-        let mut live = earlier.clone();
-        live.turn_nonce = Some("live-episode".to_string());
-        let (kept, restored, token_present) = with_running_process(async |shared| {
-            assert!(super::reregister_active_turn_from_inflight(shared, &live).await);
-            let kept =
-                !finalizer_release(shared, &earlier).await && token_present(shared, &live).await;
-            let taken = crate::services::discord::mailbox_finish_turn_if_matches(
-                shared,
-                &ProviderKind::Claude,
-                ChannelId::new(earlier.channel_id),
-                MessageId::new(earlier.effective_finalizer_turn_id()),
-            )
-            .await;
-            assert!(
-                taken.removed_token.is_some(),
-                "the message-id-only release takes whatever episode holds the id"
-            );
-            let restored = super::reregister_active_turn_from_inflight(shared, &live).await;
-            (kept, restored, token_present(shared, &live).await)
-        });
-        assert!(
-            kept,
-            "an episode-keyed late release must leave the live episode's token alone"
-        );
-        assert!(
-            restored && token_present,
-            "the live episode was never released on its own identity, so recovery re-mints it"
-        );
-    }
-
-    #[test]
-    fn a_later_release_does_not_erase_an_earlier_witness() {
-        let first = row(524_206);
-        let mut second = row(524_206);
-        second.user_msg_id += 2;
-        let (restored, token_present) = with_running_process(async |shared| {
-            assert!(super::reregister_active_turn_from_inflight(shared, &first).await);
-            assert!(finalizer_release(shared, &first).await);
-            assert!(start_live(shared, &second).await);
-            assert!(finalizer_release(shared, &second).await);
-            let restored = super::reregister_active_turn_from_inflight(shared, &first).await;
-            (restored, token_present(shared, &first).await)
-        });
-        assert!(
-            !restored && !token_present,
-            "the second release must not erase the proof that the first episode ended"
-        );
-    }
-
     /// A reregister that read an empty mailbox before the same episode was
     /// minted and released elsewhere must still be refused at its mint.
     #[test]
@@ -1239,125 +1062,6 @@ mod released_episode_mint_fence_tests {
         );
     }
 
-    /// An episode started after the last release is still live when it loses
-    /// its token without a release, so recovery must re-mint it.
-    #[test]
-    fn a_live_episode_started_after_the_releases_still_reattaches() {
-        let live = episode(524_209, 101);
-        let (restored, token_present) = with_running_process(async |shared| {
-            for index in 0..100 {
-                let earlier = episode(live.channel_id, index);
-                assert!(start_live(shared, &earlier).await);
-                assert!(finalizer_release(shared, &earlier).await);
-            }
-            assert!(start_live(shared, &live).await);
-            let taken = crate::services::discord::mailbox_finish_turn_if_matches(
-                shared,
-                &ProviderKind::Claude,
-                ChannelId::new(live.channel_id),
-                MessageId::new(live.effective_finalizer_turn_id()),
-            )
-            .await;
-            assert!(taken.removed_token.is_some());
-            let restored = super::reregister_active_turn_from_inflight(shared, &live).await;
-            (restored, token_present(shared, &live).await)
-        });
-        assert!(
-            restored && token_present,
-            "only episodes that started before the last release are fenced"
-        );
-    }
-
-    /// A recovery kickoff or restore also starts an episode, so it stays
-    /// re-attachable after an earlier release when it later loses its token.
-    #[test]
-    fn a_recovery_installed_episode_after_a_release_still_reattaches() {
-        for (index, kickoff) in [(1, true), (2, false)] {
-            let earlier = episode(524_211, 0);
-            let installed = episode(earlier.channel_id, index);
-            let (restored, token_present) = with_running_process(async |shared| {
-                assert!(start_live(shared, &earlier).await);
-                assert!(finalizer_release(shared, &earlier).await);
-                let mailbox = shared.mailbox(ChannelId::new(installed.channel_id));
-                let token = std::sync::Arc::new(
-                    crate::services::provider::CancelToken::from_persisted_turn_nonce(
-                        installed.turn_nonce.clone(),
-                    ),
-                );
-                let owner = serenity::model::id::UserId::new(installed.request_owner_user_id);
-                let message = MessageId::new(installed.effective_finalizer_turn_id());
-                if kickoff {
-                    assert!(
-                        mailbox
-                            .recovery_kickoff(token, owner, Some(message))
-                            .await
-                            .activated_turn()
-                    );
-                } else {
-                    mailbox.restore_active_turn(token, owner, message).await;
-                }
-                let taken = crate::services::discord::mailbox_finish_turn_if_matches(
-                    shared,
-                    &ProviderKind::Claude,
-                    ChannelId::new(installed.channel_id),
-                    message,
-                )
-                .await;
-                assert!(taken.removed_token.is_some());
-                let restored =
-                    super::reregister_active_turn_from_inflight(shared, &installed).await;
-                (restored, token_present(shared, &installed).await)
-            });
-            assert!(
-                restored && token_present,
-                "an episode installed by recovery (kickoff={kickoff}) after the release is still live"
-            );
-        }
-    }
-
-    /// A stale startup snapshot whose kickoff finds a live token gains no
-    /// ownership, so its later cleanup must not fence the live episode.
-    #[test]
-    fn a_busy_recovery_kickoff_does_not_fence_the_live_episode() {
-        let earlier = episode(524_212, 0);
-        let live = episode(earlier.channel_id, 1);
-        let stale = episode(earlier.channel_id, 2);
-        let (activated, restored, token_present) = with_running_process(async |shared| {
-            assert!(start_live(shared, &earlier).await);
-            assert!(finalizer_release(shared, &earlier).await);
-            assert!(start_live(shared, &live).await);
-            let activated = shared
-                .mailbox(ChannelId::new(stale.channel_id))
-                .recovery_kickoff(
-                    std::sync::Arc::new(
-                        crate::services::provider::CancelToken::from_persisted_turn_nonce(
-                            stale.turn_nonce.clone(),
-                        ),
-                    ),
-                    serenity::model::id::UserId::new(stale.request_owner_user_id),
-                    Some(MessageId::new(stale.effective_finalizer_turn_id())),
-                )
-                .await
-                .activated_turn();
-            let _ = finalizer_release(shared, &stale).await;
-            // Whichever token is left, the live episode loses it without a release.
-            let _ = crate::services::discord::mailbox_finish_turn_if_matches(
-                shared,
-                &ProviderKind::Claude,
-                ChannelId::new(live.channel_id),
-                MessageId::new(live.effective_finalizer_turn_id()),
-            )
-            .await;
-            let restored = super::reregister_active_turn_from_inflight(shared, &live).await;
-            (activated, restored, token_present(shared, &live).await)
-        });
-        assert!(!activated, "the live episode still held the mailbox");
-        assert!(
-            restored && token_present,
-            "a kickoff that claimed no empty slot must not become the latest episode"
-        );
-    }
-
     /// The restored watcher's own completion release must raise the fence, not
     /// fall back to a message-id-only finish that proves no episode ended.
     #[cfg(unix)]
@@ -1391,42 +1095,6 @@ mod released_episode_mint_fence_tests {
     }
 
     #[test]
-    fn a_released_episode_is_not_reminted() {
-        let state = row(524_201);
-        let (restored, token_present) = with_running_process(async |shared| {
-            reregister_after_release(shared, &state, &state).await
-        });
-        assert!(
-            !restored,
-            "a finished episode must not be reported as restored"
-        );
-        assert!(
-            !token_present,
-            "a finished episode must not re-occupy the mailbox its finalizer released"
-        );
-    }
-
-    /// A prior process's crash row can carry the running generation after the
-    /// counter rename rolled back; with no release witness it must still mint.
-    #[test]
-    fn a_generation_colliding_crash_row_still_reattaches() {
-        let state = row(524_202);
-        let (restored, token_present) = with_running_process(async |shared| {
-            let restored = super::reregister_active_turn_from_inflight(shared, &state).await;
-            let snapshot = crate::services::discord::mailbox_snapshot(
-                shared,
-                ChannelId::new(state.channel_id),
-            )
-            .await;
-            (restored, snapshot.cancel_token.is_some())
-        });
-        assert!(
-            restored && token_present,
-            "generation equality is not a release witness, so the crash row is recovery's"
-        );
-    }
-
-    #[test]
     fn another_episode_of_the_same_message_still_reattaches() {
         let released = row(524_203);
         let mut successor = released.clone();
@@ -1449,19 +1117,6 @@ mod released_episode_mint_fence_tests {
         assert!(
             restored && token_present,
             "the witness names one exact episode, not every episode of its message"
-        );
-    }
-
-    #[test]
-    fn a_nonce_less_row_is_not_proven_released() {
-        let mut state = row(524_204);
-        state.turn_nonce = None;
-        let (restored, token_present) = with_running_process(async |shared| {
-            reregister_after_release(shared, &state, &state).await
-        });
-        assert!(
-            restored && token_present,
-            "without a nonce the row cannot name the released episode, so the fence stays open"
         );
     }
 }

@@ -34,13 +34,14 @@ mod tests {
 
     #[test]
     fn rejects_non_uuid() {
-        assert!(parse_strict_uuid("latest", "grok").is_err());
+        assert!(parse_strict_uuid("latest", "antigravity").is_err());
         assert!(parse_strict_uuid("not-a-uuid", "antigravity").is_err());
     }
 
     #[test]
     fn accepts_uuid() {
-        let token = parse_strict_uuid("01234567-89ab-cdef-0123-456789abcdef", "grok").unwrap();
+        let token =
+            parse_strict_uuid("01234567-89ab-cdef-0123-456789abcdef", "antigravity").unwrap();
         assert_eq!(token.as_str(), "01234567-89ab-cdef-0123-456789abcdef");
     }
 }

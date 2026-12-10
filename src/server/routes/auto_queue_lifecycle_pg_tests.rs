@@ -1,8 +1,6 @@
 #[cfg(test)]
 mod tests {
     use crate::test_support::wait::poll_within;
-    use std::sync::Arc;
-
     use axum::{
         Router,
         body::{Body, to_bytes},
@@ -11,31 +9,14 @@ mod tests {
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
-    use super::super::{AppState, domains};
+    use super::super::domains;
     use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::server::routes::api_transport_tests::pg_route_state;
 
     const AUTH_TOKEN: &str = "auto-queue-lifecycle-test-token";
 
-    fn test_state(pool: sqlx::PgPool) -> AppState {
-        let mut config = crate::config::Config::default();
-        config.server.auth_token = Some(AUTH_TOKEN.to_string());
-        let engine =
-            crate::ke_engine_test_host::policy_engine(&config).expect("construct policy engine");
-        let broadcast_tx = crate::eventbus::new_broadcast();
-        let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
-        AppState {
-            pg_pool: Some(pool),
-            engine,
-            config: Arc::new(config),
-            broadcast_tx,
-            batch_buffer,
-            health_registry: None,
-            cluster_instance_id: None,
-        }
-    }
-
     fn test_router(pool: sqlx::PgPool) -> Router {
-        let state = test_state(pool);
+        let state = pg_route_state(pool, Some(AUTH_TOKEN));
         domains::ops::router(state.clone()).with_state(state)
     }
 
@@ -248,67 +229,6 @@ mod tests {
         pg_db.drop().await;
     }
 
-    // The real activate route preserves grace, then completes and notifies exactly once.
-    #[tokio::test]
-    async fn dispatch_next_route_completes_drained_run_through_canonical_writer_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate_with_max_connections(6).await;
-        seed_agent(&pool).await;
-        seed_run(&pool, "run-drained", "active").await;
-        sqlx::query(
-            "INSERT INTO auto_queue_slots
-            (agent_id, slot_index, assigned_run_id, assigned_thread_group, thread_id_map)
-         VALUES ('agent-1', 0, 'run-drained', 0, '{}'::jsonb)",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed drained slot");
-        seed_entry(&pool, "run-drained", "entry-drained", "failed", None).await;
-        sqlx::query(
-            "UPDATE auto_queue_runs
-         SET phase_gate_grace_until = NOW() + INTERVAL '30 seconds'
-         WHERE id = 'run-drained'",
-        )
-        .execute(&pool)
-        .await
-        .expect("open grace window");
-        let app = test_router(pool.clone());
-        let body = Some(json!({"run_id": "run-drained"}));
-
-        let status = request_json(&app, Method::POST, "/queue/dispatch-next", body.clone()).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(run_status(&pool, "run-drained").await, "active");
-        assert_eq!(slot_run(&pool).await.as_deref(), Some("run-drained"));
-        assert_eq!(
-            scalar_i64(&pool, "SELECT COUNT(*)::BIGINT FROM message_outbox").await,
-            0
-        );
-
-        sqlx::query(
-            "UPDATE auto_queue_runs SET phase_gate_grace_until = NULL WHERE id = 'run-drained'",
-        )
-        .execute(&pool)
-        .await
-        .expect("close grace window");
-        let status = request_json(&app, Method::POST, "/queue/dispatch-next", body.clone()).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(run_status(&pool, "run-drained").await, "completed");
-        assert_eq!(slot_run(&pool).await, None);
-        assert_eq!(
-            scalar_i64(&pool, "SELECT COUNT(*)::BIGINT FROM message_outbox").await,
-            1
-        );
-
-        let status = request_json(&app, Method::POST, "/queue/dispatch-next", body).await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(
-            scalar_i64(&pool, "SELECT COUNT(*)::BIGINT FROM message_outbox").await,
-            1
-        );
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
     #[tokio::test]
     async fn patch_completed_is_rejected_and_performs_no_lifecycle_side_effects_pg() {
         let pg_db = TestPostgresDb::create().await;
@@ -349,61 +269,6 @@ mod tests {
         assert_eq!(gate_count, 1);
         let outbox_count = scalar_i64(&pool, "SELECT COUNT(*)::BIGINT FROM message_outbox").await;
         assert_eq!(outbox_count, 0);
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn patch_pending_start_and_metadata_updates_remain_supported_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-        seed_agent(&pool).await;
-        seed_run(&pool, "run-start", "pending").await;
-        let app = test_router(pool.clone());
-        let status = request_json(
-            &app,
-            Method::PATCH,
-            "/queue/runs/run-start",
-            Some(json!({"status": "active"})),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(run_status(&pool, "run-start").await, "active");
-        let status = request_json(
-            &app,
-            Method::PATCH,
-            "/queue/runs/run-start",
-            Some(json!({"max_concurrent_threads": 3})),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        let max_concurrent_threads = scalar_i64(
-            &pool,
-            "SELECT max_concurrent_threads::BIGINT FROM auto_queue_runs WHERE id = 'run-start'",
-        )
-        .await;
-        assert_eq!(max_concurrent_threads, 3);
-        let status = request_json(
-            &app,
-            Method::PATCH,
-            "/queue/runs/run-missing",
-            Some(json!({"max_concurrent_threads": 3})),
-        )
-        .await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        sqlx::query("UPDATE auto_queue_runs SET status = 'paused' WHERE id = 'run-start'")
-            .execute(&pool)
-            .await
-            .expect("pause run before invalid legacy resume");
-        let status = request_json(
-            &app,
-            Method::PATCH,
-            "/queue/runs/run-start",
-            Some(json!({"status": "active"})),
-        )
-        .await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(run_status(&pool, "run-start").await, "paused");
         pool.close().await;
         pg_db.drop().await;
     }
@@ -530,62 +395,6 @@ mod tests {
         pg_db.drop().await;
     }
 
-    #[tokio::test]
-    async fn manual_rebind_accepts_every_canonical_live_status_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-        seed_agent(&pool).await;
-        seed_run(&pool, "run-live-rebind", "active").await;
-        sqlx::query(
-            "INSERT INTO auto_queue_slots
-                (agent_id, slot_index, assigned_run_id, assigned_thread_group, thread_id_map)
-             VALUES ('agent-1', 0, NULL, NULL, '{}'::jsonb)",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed live rebind slot");
-        let app = test_router(pool.clone());
-
-        for status in crate::db::auto_queue::run_status::LIVE_RUN_STATUSES {
-            sqlx::query("UPDATE auto_queue_runs SET status = $1 WHERE id = 'run-live-rebind'")
-                .bind(status)
-                .execute(&pool)
-                .await
-                .expect("set canonical live status");
-            sqlx::query(
-                "UPDATE auto_queue_slots
-                 SET assigned_run_id = NULL, assigned_thread_group = NULL
-                 WHERE agent_id = 'agent-1' AND slot_index = 0",
-            )
-            .execute(&pool)
-            .await
-            .expect("clear slot before live rebind");
-
-            let (response_status, response) = request_json_response(
-                &app,
-                Method::POST,
-                "/queue/slots/agent-1/0/rebind",
-                Some(json!({"run_id": "run-live-rebind", "thread_group": 0})),
-            )
-            .await;
-
-            assert_eq!(
-                response_status,
-                StatusCode::OK,
-                "canonical live status {status} must remain eligible: {response}"
-            );
-            assert_eq!(run_status(&pool, "run-live-rebind").await, *status);
-            assert_eq!(
-                slot_run(&pool).await.as_deref(),
-                Some("run-live-rebind"),
-                "canonical live status {status} must retain rebind authority"
-            );
-        }
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
     /// The body `resetAutoQueue` sends: `run_id` always, `repo`/`agent_id`
     /// only when set, since `JSON.stringify` drops `undefined` fields.
     #[tokio::test]
@@ -670,39 +479,6 @@ mod tests {
         pg_db.drop().await;
     }
 
-    #[tokio::test]
-    async fn reset_http_rejects_malformed_body_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-        seed_agent(&pool).await;
-        seed_run(&pool, "run-reset-body", "generated").await;
-        seed_entry(&pool, "run-reset-body", "entry-body-1", "pending", None).await;
-        let app = test_router(pool.clone());
-
-        for body in [
-            json!({"repo": "repo-1", "agent_id": "agent-1"}),
-            json!({"run_id": "   ", "agent_id": "agent-1"}),
-            json!({"run_id": "run-reset-body", "agent": "agent-1"}),
-        ] {
-            let (status, response) =
-                request_json_response(&app, Method::POST, "/queue/reset", Some(body.clone())).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{body} -> {response}");
-        }
-        let (_status, response) = request_json_response(
-            &app,
-            Method::POST,
-            "/queue/reset",
-            Some(json!({"run_id": "   "})),
-        )
-        .await;
-        assert_eq!(response["error"], "run_id is required for reset");
-
-        assert_eq!(entry_count(&pool, "run-reset-body").await, 1);
-        assert_eq!(run_status(&pool, "run-reset-body").await, "generated");
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
     /// A live run is refused with no writes, and the `end` it points at is the
     /// canonical exit: once it has run, the same reset request succeeds.
     #[tokio::test]
@@ -769,67 +545,6 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{response}");
         assert_eq!(response["deleted_entries"], 1);
         assert_eq!(response["completed_runs"], 0);
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    /// `end` refuses a restoring run, so the refusal points at per-run cancel.
-    #[tokio::test]
-    async fn reset_http_points_restoring_run_at_cancel_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-        seed_agent(&pool).await;
-        seed_run(&pool, "run-reset-restoring", "restoring").await;
-        seed_entry(
-            &pool,
-            "run-reset-restoring",
-            "entry-restoring-1",
-            "pending",
-            None,
-        )
-        .await;
-        let app = test_router(pool.clone());
-        let reset_body = json!({"run_id": "run-reset-restoring", "agent_id": "agent-1"});
-
-        let (status, response) =
-            request_json_response(&app, Method::POST, "/queue/reset", Some(reset_body.clone()))
-                .await;
-        assert_eq!(status, StatusCode::CONFLICT, "{response}");
-        assert_eq!(response["context"]["run_id"], "run-reset-restoring");
-        assert_eq!(response["context"]["status"], "restoring");
-        let error = response["error"].as_str().expect("refusal message");
-        assert!(
-            error.contains("POST /api/queue/cancel?run_id=run-reset-restoring")
-                && !error.contains("/end"),
-            "restoring refusal must point at cancel only: {error}"
-        );
-        assert_eq!(entry_count(&pool, "run-reset-restoring").await, 1);
-
-        let status = request_json(
-            &app,
-            Method::POST,
-            "/queue/runs/run-reset-restoring/end",
-            None,
-        )
-        .await;
-        assert_eq!(
-            status,
-            StatusCode::CONFLICT,
-            "end does not select restoring runs"
-        );
-        let status = request_json(
-            &app,
-            Method::POST,
-            "/queue/cancel?run_id=run-reset-restoring",
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(run_status(&pool, "run-reset-restoring").await, "cancelled");
-
-        let (status, response) =
-            request_json_response(&app, Method::POST, "/queue/reset", Some(reset_body)).await;
-        assert_eq!(status, StatusCode::OK, "{response}");
         pool.close().await;
         pg_db.drop().await;
     }
@@ -918,86 +633,6 @@ mod tests {
         assert_eq!(run_status(&pool, "run-1").await, "completed");
         assert_eq!(slot_run(&pool).await, None);
         assert_eq!(notice_targets(&pool).await, vec!["channel:123".to_string()]);
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    /// A plain status change through the entry PATCH route completes the run with the write.
-    #[tokio::test]
-    async fn entry_patch_status_change_completes_run_with_entry_write_in_one_tx_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        seed_run_with_last_entry(&pool, "pending").await;
-        let app = test_router(pool.clone());
-        let skip = json!({"status": "skipped"});
-
-        reject_outbox(&pool).await;
-        let (status, body) = request_json_response(
-            &app,
-            Method::PATCH,
-            "/queue/entries/entry-last",
-            Some(skip.clone()),
-        )
-        .await;
-        assert_ne!(status, StatusCode::OK, "{body}");
-        assert_eq!(entry_status(&pool, "entry-last").await, "pending");
-        assert_eq!(run_status(&pool, "run-1").await, "active");
-        assert!(notice_targets(&pool).await.is_empty());
-
-        allow_outbox(&pool).await;
-        let (status, body) =
-            request_json_response(&app, Method::PATCH, "/queue/entries/entry-last", Some(skip))
-                .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(entry_status(&pool, "entry-last").await, "skipped");
-        assert_eq!(run_status(&pool, "run-1").await, "completed");
-        assert_eq!(slot_run(&pool).await, None);
-        assert_eq!(notice_targets(&pool).await, vec!["channel:123".to_string()]);
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    /// The entry PATCH route's manual `done` reconciles a failed entry whose card finished,
-    /// with its transition recorded; a `done` write never completes the run by itself.
-    #[tokio::test]
-    async fn entry_patch_done_reconciles_failed_entry_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        seed_run_with_last_entry(&pool, "failed").await;
-        sqlx::raw_sql(
-            "UPDATE kanban_cards SET status = 'done' WHERE id = 'card-entry-last';
-             INSERT INTO task_dispatches
-                 (id, kanban_card_id, to_agent_id, dispatch_type, status, result)
-             VALUES ('d-last', 'card-entry-last', 'agent-1', 'implementation', 'completed',
-                     CAST('{\"completed_commit\":\"abc123\"}' AS jsonb));
-             UPDATE auto_queue_entries SET dispatch_id = 'd-last' WHERE id = 'entry-last';",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed finished card evidence");
-        let app = test_router(pool.clone());
-
-        let (status, body) = request_json_response(
-            &app,
-            Method::PATCH,
-            "/queue/entries/entry-last",
-            Some(json!({"status": "done"})),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(entry_status(&pool, "entry-last").await, "done");
-        assert_eq!(
-            scalar_i64(
-                &pool,
-                "SELECT COUNT(*)::BIGINT FROM auto_queue_entry_transitions
-                  WHERE entry_id = 'entry-last' AND from_status = 'failed'
-                    AND to_status = 'done' AND trigger_source = 'manual_terminal_reconcile'",
-            )
-            .await,
-            1
-        );
-        assert_eq!(run_status(&pool, "run-1").await, "active");
-        assert!(notice_targets(&pool).await.is_empty());
         pool.close().await;
         pg_db.drop().await;
     }

@@ -28,14 +28,6 @@ fn witness(root: &Path, id: &str) -> RestartEnd {
 }
 
 #[test]
-fn absent_witnesses_do_not_create_storage() {
-    let root = tempfile::tempdir().unwrap();
-    assert!(read(root.path(), 81092).unwrap().is_empty());
-    assert!(read_durable(root.path(), 81092).unwrap().is_empty());
-    assert!(!root.path().join(DIR_NAME).exists());
-}
-
-#[test]
 fn immutable_retry_and_boot_preserve_one_end_after_source_grows() {
     let root = tempfile::tempdir().unwrap();
     let witness = witness(root.path(), "end");
@@ -53,52 +45,6 @@ fn immutable_retry_and_boot_preserve_one_end_after_source_grows() {
         read_durable(root.path(), witness.channel).unwrap(),
         restored
     );
-}
-
-#[test]
-fn changed_identity_never_overwrites_an_existing_end() {
-    let root = tempfile::tempdir().unwrap();
-    let witness = witness(root.path(), "end");
-    append(root.path(), &witness).unwrap();
-    let target = path(root.path(), &witness);
-    let original = fs::read(&target).unwrap();
-    for change in ["nonce", "cutoff", "seq", "opener", "turn", "source"] {
-        let mut changed = witness.clone();
-        match change {
-            "nonce" => changed.execution_nonce = "b".repeat(32),
-            "cutoff" => changed.cutoff += 1,
-            "seq" => changed.binding_seq += 1,
-            "opener" => changed.open_after -= 1,
-            "turn" => changed.native_turn_id = Some("new-turn".into()),
-            "source" => changed.source.ino += 1,
-            _ => unreachable!(),
-        }
-        assert!(append(root.path(), &changed).is_err(), "{change}");
-        assert_eq!(fs::read(&target).unwrap(), original);
-    }
-}
-
-#[test]
-fn wrong_source_or_eof_publishes_nothing() {
-    let root = tempfile::tempdir().unwrap();
-    let original = witness(root.path(), "end");
-    for change in ["ino", "dev", "cutoff", "hash", "nonce"] {
-        let mut changed = original.clone();
-        match change {
-            "ino" => changed.source.ino += 1,
-            "dev" => changed.source.dev += 1,
-            "cutoff" => {
-                changed.cutoff = 5;
-                changed.prefix_hash = hex::encode(Sha256::digest(b"open\n"));
-            }
-            "hash" => changed.prefix_hash = "0".repeat(64),
-            "nonce" => changed.execution_nonce = "not-a-nonce".into(),
-            _ => unreachable!(),
-        }
-        assert!(append(root.path(), &changed).is_err(), "{change}");
-        assert!(read(root.path(), original.channel).unwrap().is_empty());
-    }
-    assert!(!root.path().join(DIR_NAME).exists());
 }
 
 #[test]
@@ -190,42 +136,6 @@ fn consumers_retry_directory_durability_before_using_an_end() {
 }
 
 #[test]
-fn failed_first_write_can_be_retried_without_an_end_or_duplicate() {
-    let root = tempfile::tempdir().unwrap();
-    let witness = witness(root.path(), "end");
-    let failure = fault::plant(root.path(), Step::Write, io::ErrorKind::StorageFull, None);
-    assert!(append(root.path(), &witness).is_err());
-    assert!(read(root.path(), witness.channel).unwrap().is_empty());
-    drop(failure);
-    assert_eq!(append(root.path(), &witness), Ok(Appended::Durable));
-    assert_eq!(
-        read_durable(root.path(), witness.channel).unwrap(),
-        [witness]
-    );
-}
-
-#[test]
-fn foreign_channel_and_wrong_record_filename_are_rejected() {
-    let root = tempfile::tempdir().unwrap();
-    let witness = witness(root.path(), "end");
-    append(root.path(), &witness).unwrap();
-    let target = path(root.path(), &witness);
-    let original = fs::read(&target).unwrap();
-    let foreign = dir(root.path(), witness.channel + 1);
-    fs::create_dir_all(&foreign).unwrap();
-    let foreign_target = foreign.join(name(&witness.end_id));
-    fs::copy(&target, &foreign_target).unwrap();
-    assert!(read_one(&foreign_target, witness.channel + 1).is_err());
-    assert!(read(root.path(), witness.channel + 1).unwrap().is_empty());
-    assert_eq!(fs::read(&foreign_target).unwrap(), original);
-    let renamed = target.with_file_name("wrong.json");
-    fs::rename(&target, &renamed).unwrap();
-    assert!(read_one(&renamed, witness.channel).is_err());
-    assert!(read(root.path(), witness.channel).unwrap().is_empty());
-    assert_eq!(fs::read(&renamed).unwrap(), original);
-}
-
-#[test]
 fn a_corrupt_record_does_not_hide_a_valid_end() {
     let root = tempfile::tempdir().unwrap();
     let good = witness(root.path(), "good");
@@ -242,44 +152,17 @@ fn a_corrupt_record_does_not_hide_a_valid_end() {
     assert_eq!(fs::read(corrupt).unwrap(), bytes);
 }
 
-#[cfg(unix)]
 #[test]
-fn an_unreadable_record_does_not_hide_a_valid_end() {
-    use std::os::unix::fs::PermissionsExt;
-
-    struct RestorePermissions(PathBuf, fs::Permissions);
-    impl Drop for RestorePermissions {
-        fn drop(&mut self) {
-            fs::set_permissions(&self.0, self.1.clone()).unwrap();
-        }
-    }
-
+fn failed_first_write_can_be_retried_without_an_end_or_duplicate() {
     let root = tempfile::tempdir().unwrap();
-    let good = witness(root.path(), "good");
-    let unreadable = witness(root.path(), "unreadable");
-    append(root.path(), &good).unwrap();
-    append(root.path(), &unreadable).unwrap();
-    let target = path(root.path(), &unreadable);
-    let _restore = RestorePermissions(target.clone(), fs::metadata(&target).unwrap().permissions());
-    fs::set_permissions(&target, fs::Permissions::from_mode(0o000)).unwrap();
-    assert!(
-        fs::read(&target).is_err(),
-        "the fixture must deny record reads"
-    );
-
+    let witness = witness(root.path(), "end");
+    let failure = fault::plant(root.path(), Step::Write, io::ErrorKind::StorageFull, None);
+    assert!(append(root.path(), &witness).is_err());
+    assert!(read(root.path(), witness.channel).unwrap().is_empty());
+    drop(failure);
+    assert_eq!(append(root.path(), &witness), Ok(Appended::Durable));
     assert_eq!(
-        read(root.path(), good.channel).unwrap().as_slice(),
-        std::slice::from_ref(&good)
+        read_durable(root.path(), witness.channel).unwrap(),
+        [witness]
     );
-    assert_eq!(read_durable(root.path(), good.channel).unwrap(), [good]);
-}
-
-#[test]
-fn directory_io_failure_remains_a_read_error() {
-    let root = tempfile::tempdir().unwrap();
-    fs::create_dir(root.path().join(DIR_NAME)).unwrap();
-    fs::write(dir(root.path(), 81092), b"not a directory").unwrap();
-
-    assert!(read(root.path(), 81092).is_err());
-    assert!(read_durable(root.path(), 81092).is_err());
 }

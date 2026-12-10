@@ -99,14 +99,9 @@ pub(in crate::services::discord) async fn handle_text_command(
         TextCommand::Stop => native_stop::handle(ctx, msg, data, channel_id).await,
         TextCommand::Clear => {
             let cleared = async {
-                let report = super::clear_channel_session_state(
-                    &ctx.http,
-                    &data.shared,
-                    &data.provider,
-                    channel_id,
-                    "!clear",
-                )
-                .await?;
+                let report = super::control::clear_audit::ClearCommand::Text
+                    .run(&ctx.http, data, channel_id, msg.author.id)
+                    .await?;
                 let _ = msg.reply(&ctx.http, report.excluding(msg.id).reply()).await;
                 anyhow::Ok(())
             };

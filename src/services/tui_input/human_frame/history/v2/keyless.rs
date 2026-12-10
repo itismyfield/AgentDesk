@@ -96,6 +96,7 @@ fn keyless(entry: Entry) -> Passive {
         .into(),
         entry: Some(entry),
         encoded: None,
+        retired_at: None,
     }
 }
 

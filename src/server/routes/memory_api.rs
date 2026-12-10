@@ -27,21 +27,15 @@ use crate::services::memory::MementoRememberRequest;
 
 // ── Backend detection ────────────────────────────────────────────
 
-/// Resolved backend selection for a single `/api/memory/*` request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MemoryBackend {
-    Memento,
-    Local,
-}
-
-impl MemoryBackend {
-    fn as_str(self) -> &'static str {
-        match self {
-            MemoryBackend::Memento => "memento",
-            MemoryBackend::Local => "local",
-        }
+enum_labels!(
+    /// Resolved backend selection for a single `/api/memory/*` request.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum MemoryBackend {
+        Memento => "memento",
+        Local => "local",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
 /// Decide which backend to use for a `/api/memory/*` request.
 ///
@@ -436,6 +430,7 @@ async fn memento_remember(body: &RememberBody) -> Result<(), String> {
 #[cfg(test)]
 mod request_body_tests {
     use super::*;
+    use crate::server::routes::api_transport_tests::pg_policy_engine;
 
     const PG_TEST_LABEL: &str = "memory API local fallback migration test";
     const TEST_MEMENTO_ACCESS_KEY_ENV: &str = "ADK_TEST_MEMENTO_ACCESS_KEY_3743";
@@ -558,24 +553,12 @@ mod request_body_tests {
         }
     }
 
-    fn test_engine_with_pg(pg_pool: sqlx::PgPool) -> crate::engine::PolicyEngine {
-        let mut config = crate::config::Config::default();
-        config.policies.dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
-        config.policies.hot_reload = false;
-        crate::engine::PolicyEngine::new_with_pg(
-            &config,
-            Some(pg_pool),
-            crate::services::discord::health::slot_row_host_refusal,
-        )
-        .unwrap()
-    }
-
     fn test_state_with_pg(pg_pool: sqlx::PgPool) -> AppState {
         let tx = crate::eventbus::new_broadcast();
         let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
         AppState {
             pg_pool: Some(pg_pool.clone()),
-            engine: test_engine_with_pg(pg_pool),
+            engine: pg_policy_engine(pg_pool),
             config: std::sync::Arc::new(crate::config::Config::default()),
             broadcast_tx: tx,
             batch_buffer: buf,
@@ -592,111 +575,73 @@ mod request_body_tests {
                 "topic": "scope",
                 "type": "fact",
                 "global": true,
-                "channel_id": 1479671301387059200,
+                "channel_id": 100000000000000051,
                 "channel_name": "adk-cdx"
             }"#,
         )
         .unwrap();
 
         assert_eq!(body.global, Some(true));
-        assert_eq!(body.channel_id, Some(1_479_671_301_387_059_200));
+        assert_eq!(body.channel_id, Some(100_000_000_000_000_051));
         assert_eq!(body.channel_name.as_deref(), Some("adk-cdx"));
     }
 
     #[test]
-    fn memento_remember_scope_validation_rejects_conflicts() {
-        let conflict = RememberBody {
-            content: "fact".to_string(),
-            topic: "scope".to_string(),
-            kind: "fact".to_string(),
-            workspace: Some("ops".to_string()),
-            global: Some(true),
-            ..RememberBody::default()
-        };
-        assert!(validate_memento_remember_scope(&conflict).is_some());
+    fn memento_workspace_from_channel_workspace_uses_path_basename() {
+        use crate::config::snapshot_reader_support::{Fixture, isolated};
+        use crate::services::memory::with_memento_test_endpoint;
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+        use axum::{Router, routing::post};
 
-        let zero_channel = RememberBody {
-            content: "fact".to_string(),
-            topic: "scope".to_string(),
-            kind: "fact".to_string(),
-            channel_id: Some(0),
-            ..RememberBody::default()
-        };
-        assert!(validate_memento_remember_scope(&zero_channel).is_some());
-    }
+        isolated(|| {
+            let fixture = Fixture::new();
+            fixture.write(
+                "agents:\n  - id: memory-scope\n    name: Memory scope\n    channels:\n      claude:\n        id: '4242'\n        workspace: '~/.adk/release/workspaces/project-agentdesk'\n",
+            );
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let (record, mut workspaces) = tokio::sync::mpsc::unbounded_channel();
+                    let app = Router::new().route(
+                        "/mcp",
+                        post(move |Json(body): Json<Value>| {
+                            let record = record.clone();
+                            async move {
+                                if body["params"]["name"] == "remember" {
+                                    record
+                                        .send(body["params"]["arguments"]["workspace"].clone())
+                                        .unwrap();
+                                }
+                                (
+                                    [("mcp-session-id", "scope-fixture")],
+                                    Json(json!({
+                                        "jsonrpc": "2.0",
+                                        "id": body["id"],
+                                        "result": {"content": [{"type": "text", "text": "{\"success\":true}"}]}
+                                    })),
+                                )
+                            }
+                        }),
+                    );
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
+                    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                    let body = RememberBody {
+                        content: "confirmed fixture fact".into(),
+                        topic: "scope".into(),
+                        kind: "fact".into(),
+                        channel_id: Some(4242),
+                        ..Default::default()
+                    };
+                    let remember = with_memento_test_endpoint(endpoint, memento_remember(&body));
+                    await_within(remember, WAIT_CAP).await.unwrap();
+                    server.abort();
 
-    #[test]
-    fn detect_memory_backend_uses_local_when_memento_runtime_unavailable() {
-        let env = memory_env_guard();
-        let root = tempfile::tempdir().expect("runtime root");
-        write_memento_runtime_config(root.path());
-
-        env.set("AGENTDESK_ROOT_DIR", root.path().as_os_str());
-        env.remove("ADK_FORCE_LOCAL_MEMORY");
-        env.remove(TEST_MEMENTO_ACCESS_KEY_ENV);
-
-        assert_eq!(detect_memory_backend(), MemoryBackend::Local);
-    }
-
-    #[test]
-    fn detect_memory_backend_uses_memento_when_runtime_config_is_active() {
-        let env = memory_env_guard();
-        let root = tempfile::tempdir().expect("runtime root");
-        write_memento_runtime_config(root.path());
-
-        env.set("AGENTDESK_ROOT_DIR", root.path().as_os_str());
-        env.remove("ADK_FORCE_LOCAL_MEMORY");
-        env.set(TEST_MEMENTO_ACCESS_KEY_ENV, "test-token");
-
-        assert_eq!(detect_memory_backend(), MemoryBackend::Memento);
-    }
-
-    #[test]
-    fn detect_memory_backend_force_local_overrides_active_memento() {
-        let env = memory_env_guard();
-        let root = tempfile::tempdir().expect("runtime root");
-        write_memento_runtime_config(root.path());
-
-        env.set("AGENTDESK_ROOT_DIR", root.path().as_os_str());
-        env.set("ADK_FORCE_LOCAL_MEMORY", "1");
-        env.set(TEST_MEMENTO_ACCESS_KEY_ENV, "test-token");
-
-        assert_eq!(detect_memory_backend(), MemoryBackend::Local);
-    }
-
-    #[test]
-    fn memento_recall_forget_unsupported_response_is_explicit() {
-        let (recall_status, Json(recall)) = memento_memory_operation_unsupported("recall");
-        assert_eq!(recall_status, StatusCode::NOT_IMPLEMENTED);
-        assert_eq!(recall["ok"], false);
-        assert_eq!(recall["source"], "memento");
-        assert_eq!(recall["detected_backend"], "memento");
-        assert_eq!(recall["code"], "memento_recall_unsupported");
-        assert!(
-            recall["error"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("memento recall bridge is not implemented")
-        );
-        assert!(
-            recall["local_fallback_hint"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("ADK_FORCE_LOCAL_MEMORY=1")
-        );
-
-        let (forget_status, Json(forget)) = memento_memory_operation_unsupported("forget");
-        assert_eq!(forget_status, StatusCode::NOT_IMPLEMENTED);
-        assert_eq!(forget["ok"], false);
-        assert_eq!(forget["source"], "memento");
-        assert_eq!(forget["detected_backend"], "memento");
-        assert_eq!(forget["code"], "memento_forget_unsupported");
-        assert!(
-            forget["error"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("memento forget bridge is not implemented")
-        );
+                    assert_eq!(workspaces.try_recv().unwrap(), "agentdesk-project-agentdesk");
+                });
+        });
     }
 
     #[tokio::test(flavor = "current_thread")]

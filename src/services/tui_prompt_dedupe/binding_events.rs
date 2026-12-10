@@ -266,6 +266,57 @@ pub fn log_path(channel_id: u64) -> io::Result<Option<PathBuf>> {
     Ok(events_dir()?.map(|dir| dir.join(format!("{channel_id}.log"))))
 }
 
+fn channel_files(dir: &Path, extension: &str) -> io::Result<Vec<PathBuf>> {
+    let files = match fs::read_dir(dir) {
+        Ok(files) => files,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut paths = Vec::new();
+    for file in files {
+        let path = file?.path();
+        if path.extension().is_some_and(|ext| ext == extension)
+            && path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| stem.parse::<u64>().is_ok())
+        {
+            paths.push(path);
+        }
+    }
+    Ok(paths)
+}
+
+/// Collects pending and reserved resume sources without taking a writer lock.
+pub(crate) fn resume_transcript_paths() -> io::Result<Vec<PathBuf>> {
+    let mut paths = claude_fold::thread_resume_transcript_paths()?;
+    if let Some(dir) = events_dir()? {
+        for path in channel_files(&dir, "log")? {
+            let read = parse_log::<Logged>(&path)?;
+            if read.lines != read.records.len() as u64
+                || read
+                    .records
+                    .iter()
+                    .zip(1..)
+                    .any(|(logged, seq)| logged.event.seq != seq)
+            {
+                return Err(io::Error::other("incomplete binding history"));
+            }
+            let writer = Writer::replay(&read);
+            for pane in writer.panes.into_values() {
+                if let Some(BindingTarget::Pending {
+                    payload_transcript_path: Some(path),
+                    ..
+                }) = pane.pending.map(|event| event.new)
+                {
+                    paths.push(PathBuf::from(path));
+                }
+            }
+        }
+    }
+    Ok(paths)
+}
+
 #[derive(Clone)]
 struct LogRead<T = BindingEvent> {
     records: Vec<T>,
@@ -342,13 +393,17 @@ pub fn records_strict(channel_id: u64) -> io::Result<Result<Vec<BindingEvent>, C
     let Some(path) = log_path(channel_id)? else {
         return Ok(Ok(Vec::new()));
     };
+    records_strict_at(&path)
+}
+
+pub(crate) fn records_strict_at(path: &Path) -> io::Result<Result<Vec<BindingEvent>, Corrupt>> {
     let _logs = lock_logs();
-    let bytes = match fs::read(&path) {
+    let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error),
     };
-    let strict = crate::utils::parsed_bytes::reuse(&path, bytes, |bytes| Ok(strict_records(bytes)));
+    let strict = crate::utils::parsed_bytes::reuse(path, bytes, |bytes| Ok(strict_records(bytes)));
     Ok(strict.map_err(io::Error::other)?.as_ref().clone())
 }
 
@@ -669,6 +724,10 @@ impl Writer {
             fsync_parent_dir(path)?;
             fsync_parent_dir(dir)?;
         }
+        Ok(Self::replay(&read))
+    }
+
+    fn replay(read: &LogRead<Logged>) -> Self {
         let mut writer = Self {
             last_seq: read.lines,
             panes: HashMap::new(),
@@ -690,7 +749,7 @@ impl Writer {
                 .for_each(|pane| pane.claude.taint());
             writer.tainted = true;
         }
-        Ok(writer)
+        writer
     }
 
     fn apply(
@@ -1027,7 +1086,7 @@ impl Writer {
         };
         let mut line = serde_json::to_vec(&logged).map_err(io::Error::other)?;
         line.push(b'\n');
-        let mut file = OpenOptions::new().write(true).create(true).open(path)?;
+        let mut file = log_record::open_for_append(path)?;
         let start = file.seek(SeekFrom::End(0))?;
         let parents_synced = self.parents_synced;
         let mut write = || -> io::Result<()> {

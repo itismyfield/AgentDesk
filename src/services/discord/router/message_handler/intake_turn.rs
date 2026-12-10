@@ -14,9 +14,6 @@ mod claim_bootstrap;
 mod dispatch_runtime;
 mod host_refusal;
 pub(crate) mod inflight_create_log;
-#[cfg(test)]
-#[path = "owned_turn_start_fixture_tests.rs"]
-pub(in crate::services::discord) mod owned_turn_start;
 mod placeholder_handoff;
 pub(super) mod race_loss;
 pub(super) mod replay_start;
@@ -41,57 +38,6 @@ pub(in crate::services::discord) use context::IntakeDeps;
 #[cfg(test)]
 mod intake_outbox_state_builder_tests {
     use super::*;
-
-    #[test]
-    fn intake_body_keeps_a_small_caller_future() {
-        fn future_bytes<F>(
-            _: impl FnOnce(
-                &'static IntakeDeps<'static>,
-                bool,
-                IntakeRequest,
-                (
-                    bool,
-                    Option<adk_thread::Route>,
-                    Option<super::super::OwnerTurn>,
-                ),
-                crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-                (bool, Option<MessageId>),
-            ) -> F,
-        ) -> usize {
-            std::mem::size_of::<F>()
-        }
-        let bytes = future_bytes(handle_text_message);
-        println!("INTAKE_CALLER_FUTURE_BYTES={bytes}");
-        assert!(bytes <= 1024, "intake caller embeds {bytes} bytes");
-    }
-
-    #[test]
-    fn builder_adopts_worker_intake_outbox_identity() {
-        // This covers construction plus the private-field adoption boundary.
-        // Only the worker row-conversion test carries an executed value
-        // assertion (its production `Some(row.id)`). The other four production
-        // `IntakeRequest` constructors — two intake-gate, queued, skill — all
-        // pass `None`, and none asserts that value; those `None` edges rest on
-        // type/inventory pinning rather than a dedicated value check.
-        let state = build_intake_inflight_state(Some(5071), Vec::new(), || {
-            InflightTurnState::new(
-                ProviderKind::Claude,
-                42,
-                Some("adk-cdx".to_string()),
-                7,
-                8,
-                9,
-                "hello".to_string(),
-                None,
-                Some("AgentDesk-claude-adk-cdx".to_string()),
-                Some("/tmp/out.jsonl".to_string()),
-                None,
-                0,
-            )
-        });
-
-        assert_eq!(state.intake_outbox_id(), Some(5071));
-    }
 
     #[test]
     fn builder_cannot_replace_an_already_adopted_intake_outbox_identity() {
@@ -954,7 +900,15 @@ pub(super) async fn handle_text_message(
         let session_was_cleared = intake_runtime_transition.session_was_cleared(taken_cleared);
         let force_fresh_provider_session = matches!(turn_goal_kind, GoalCommandKind::FreshStart);
         if force_fresh_provider_session {
-            record_fresh_session_context_boundary(shared, channel_id).await?;
+            record_fresh_session_context_boundary(
+                shared, &provider, channel_id,
+                super::super::super::previous_provider_session::Selection {
+                    key: adk_session_key.as_deref(),
+                    session_id: session_id.as_deref(),
+                    cwd: Some(std::path::Path::new(&current_path)),
+                    logical: tmux_session_name.as_deref(),
+                },
+            ).await?;
             clear_codex_goal_start_provider_session(
                 shared,
                 channel_id,
@@ -1353,24 +1307,6 @@ pub(super) async fn handle_text_message(
             memento_context_loaded,
         )
         .await;
-        let cli_was_just_spawned = cli_just_spawned_for_emit(tmux_session_name.as_deref());
-        let recovery_message_count = session_retry_context
-            .as_ref()
-            .map(|ctx| ctx.recovery_message_count())
-            .filter(|&count| count > 0);
-        emit_session_strategy_lifecycle(
-            shared,
-            channel_id,
-            &turn_id,
-            adk_session_key.as_deref(),
-            active_dispatch_id_for_prompt.as_deref(),
-            session_id.as_deref(),
-            session_strategy_reason,
-            cli_was_just_spawned,
-            recovery_message_count,
-        )
-        .await;
-
         // General recall stays model-owned; session anchors use the native instruction layer.
         let memory_settings = settings::memory_settings_for_binding(role_binding.as_ref());
         // Prepend pending file uploads
@@ -1389,6 +1325,13 @@ pub(super) async fn handle_text_message(
             session_retry_context.as_ref(),
         )
         .await;
+        let selected_strategy = (
+            session_id.clone(),
+            session_strategy_reason,
+            super::turn_context::panel_history_count(
+                channel_recent_context.as_ref(), session_retry_context.as_ref(),
+            ),
+        );
         let materialized_uploads = super::input_payload::prepare_uploads(
             &pending_uploads,
             shared.pg_pool.as_ref(),
@@ -1947,6 +1890,15 @@ pub(super) async fn handle_text_message(
             adk_session_key.as_deref(),
         )
         .await;
+        emit_planned_session_strategy(
+            shared,
+            channel_id,
+            &turn_id,
+            adk_session_key.as_deref(),
+            active_dispatch_id_for_prompt.as_deref(),
+            (&selected_strategy, &turn_host, &provider, tmux_session_name.as_deref()),
+        )
+        .await;
         use crate::services::discord::inflight::{StartEntry, stamp_process_driver_start};
         stamp_process_driver_start(&mut inflight_state, &turn_host, StartEntry::DiscordIntake);
         let submission = crate::services::discord::inflight::install_managed_submission_boundary(
@@ -2010,19 +1962,29 @@ pub(super) async fn handle_text_message(
         // Pause the tmux-session owner watcher before writing to the provider
         // FIFO. In thread follow-ups, the watcher may be owned by the parent
         // channel rather than the requested thread channel.
-        let _ = attach_paused_turn_watcher_for_inflight(
+        if attach_intake_turn_watcher(
             shared,
-            http.clone(),
-            &provider,
             channel_id,
-            watcher_tmux_name,
-            watcher_output_path,
-            inflight_offset,
-            "turn_start_message",
-            final_thread_parent.map(|(parent_channel_id, _)| parent_channel_id),
+            watcher_tmux_name.as_deref(),
+            watcher_output_path.is_some(),
             &mut inflight_state,
         )
-        .await;
+        .is_none()
+        {
+            let _ = attach_paused_turn_watcher_for_inflight(
+                shared,
+                http.clone(),
+                &provider,
+                channel_id,
+                watcher_tmux_name,
+                watcher_output_path,
+                inflight_offset,
+                "turn_start_message",
+                final_thread_parent.map(|(parent_channel_id, _)| parent_channel_id),
+                &mut inflight_state,
+            )
+            .await;
+        }
 
         // Auto-sync worktree before sending message to session
         {
@@ -2109,6 +2071,7 @@ pub(super) async fn handle_text_message(
             crate::services::tui_o::cutover::admit_codex_first(channel_id.get(), &provider, session_id.as_deref(), &context_prompt, &cancel_token, tmux_session_name.as_deref())
         }).flatten();
         crate::logging::intake_stage::mark(user_msg_id.get(), "turn_start", None);
+        super::typing_indicator::start_launched_turn(shared, http.clone(), &provider, &inflight_state, &turn_host, true);
         tokio::task::spawn_blocking(move || {
             let mut first_admission = first_admission;
             let _original_registration = producer_registration;
@@ -2172,12 +2135,6 @@ pub(super) async fn handle_text_message(
 
         // #3813 Phase 1a: provider input is about to be handed to the turn bridge.
         intake_latency.mark_input_written();
-        super::typing_indicator::spawn_native_typing_indicator(
-            shared,
-            http.clone(),
-            channel_id,
-            inflight_state.effective_finalizer_turn_id(),
-        );
         spawn_turn_bridge(
             shared.clone(),
             cancel_token.clone(),

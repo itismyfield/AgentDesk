@@ -19,6 +19,16 @@ use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
 
 type Coordinate = (SourceId, Range<u64>);
 
+/// Capacity an emptied work queue keeps for reuse; a larger restart backlog is given back.
+const KEEP_WORK_CAPACITY: usize = 64;
+
+/// Drops the allocation of a drained queue that grew past the reusable size.
+fn release_drained(work: &mut Vec<OwedWork>) {
+    if work.is_empty() && work.capacity() > KEEP_WORK_CAPACITY {
+        *work = Vec::new();
+    }
+}
+
 pub(crate) struct OwedLog {
     #[cfg(test)]
     replay_metadata: Option<ReplayMetadata>,
@@ -79,6 +89,7 @@ impl Owe for OwedLog {
         }
         let summary =
             super::replay::filter(ledger, |keep| self.work.retain(|work| keep(&work.derived)));
+        release_drained(&mut self.work);
         self.replay_deferred = summary.deferred;
         summary
     }
@@ -264,7 +275,7 @@ fn demote(work: &mut [OwedWork], outcome: Reevaluation) -> Reevaluation {
 
 fn unit_key(derived: &Derived) -> Option<&UnitKey> {
     match derived {
-        Derived::Piece(piece) => Some(&piece.unit_key),
+        Derived::Piece(piece) | Derived::Image(piece, _) => Some(&piece.unit_key),
         Derived::Excluded { unit_key, .. } => Some(unit_key),
         Derived::Blocked { .. } => None,
     }
@@ -273,7 +284,7 @@ fn unit_key(derived: &Derived) -> Option<&UnitKey> {
 /// Only a recorded Posted or a legitimate Excluded settles work; any other outcome is kept debt.
 pub(super) fn acked(ledger: &LedgerState, derived: &Derived) -> bool {
     match derived {
-        Derived::Piece(piece) => {
+        Derived::Piece(piece) | Derived::Image(piece, _) => {
             let latest = ledger.latest_piece(&piece.unit_key, piece.index);
             let posted =
                 latest.is_some_and(|(_, p)| matches!(p.outcome, Some(PieceOutcome::Posted(_))));
@@ -331,8 +342,10 @@ pub(crate) async fn deliver_owed<P: DiscordPort, L: DeliveryLease, A: AlarmSink>
             || episode.as_ref().is_some_and(|e| held_episodes.contains(e));
         let record = match (&work.derived, &work.origin) {
             _ if behind => Err("held_behind_earlier_work"),
-            (Derived::Piece(_), None) => return,
-            (Derived::Piece(_), Some(origin)) => admission::lookup(origin).map(Some),
+            (Derived::Piece(_) | Derived::Image(..), None) => return,
+            (Derived::Piece(_) | Derived::Image(..), Some(origin)) => {
+                admission::lookup(origin).map(Some)
+            }
             _ => Ok(None),
         };
         let step = match &record {
@@ -358,6 +371,7 @@ pub(crate) async fn deliver_owed<P: DiscordPort, L: DeliveryLease, A: AlarmSink>
                     log.card_members.remove(key);
                 }
                 log.work.remove(at);
+                release_drained(&mut log.work);
                 delivered(writer, log);
                 budget.yield_if_due().await;
                 continue;

@@ -54,21 +54,20 @@ impl Adapter {
         if let Err(reason) = owner_input::bind_writer(writer) {
             return Err(BusyReport::refused(reason));
         }
-        let Some(capture) = self.target.capture_ansi(-80) else {
+        if !self.target.present() || !self.target.execution_alive() {
             return Err(BusyReport::not_sent(
                 Veto::PaneUnavailable,
                 self.observation.as_ref().map(BusyObservation::probe),
             ));
-        };
-        if busy_inject::modal(&capture) {
-            if let Some(observation) = self.observation.as_ref() {
-                return Err(BusyReport::not_sent(Veto::Modal, Some(observation.probe())));
-            }
+        }
+        let capture = self.target.capture_ansi(-80);
+        if capture.as_deref().is_some_and(busy_inject::modal) {
+            // The watch wakes only once the modal is gone, as the retry re-reads it.
+            let mut ready = self.observation.as_ref().map(BusyObservation::probe);
             let target = self.target.clone();
             let probe = move || match target.capture_ansi(-80) {
-                Some(capture) if !busy_inject::modal(&capture) => Screen::Ready,
-                Some(_) => Screen::Blocked,
-                None => Screen::Unknown,
+                Some(capture) if busy_inject::modal(&capture) => Screen::Blocked,
+                _ => ready.as_mut().map_or(Screen::Ready, |ready| ready()),
             };
             return Err(BusyReport::not_sent(Veto::Modal, Some(Box::new(probe))));
         }
@@ -92,13 +91,14 @@ impl Adapter {
         if owner_input::ready_payload().is_err() {
             return Err(withdrawn(request));
         }
-        let park = busy_inject::draft_sighting(&capture) == DraftSighting::PersonDraft;
+        let park =
+            capture.as_deref().map(busy_inject::draft_sighting) == Some(DraftSighting::PersonDraft);
         if let Some(observation) = self.observation.as_ref()
             && !observation.admits(request)
         {
             history::withdraw(request.nonce, request.transcript);
-            owner_input::first_key_held("busy_source_unavailable");
-            return Err(observation.held());
+            owner_input::first_key_held(super::TARGET_CHANGED);
+            return Err(observation.target_changed());
         }
         Ok(Prepared {
             frame,
@@ -141,8 +141,8 @@ impl Adapter {
                 return BusyReport::outcome(BusyOutcome::Uncertain("source_changed"));
             }
             history::withdraw(request.nonce, request.transcript);
-            owner_input::first_key_held("busy_source_unavailable");
-            return observation.held();
+            owner_input::first_key_held(super::TARGET_CHANGED);
+            return observation.target_changed();
         }
         owner_input::keyed();
         let plan = [
@@ -340,15 +340,63 @@ pub fn observe(
         output_ready,
     ));
     let read = context.read();
+    let source = if !context.accepts_output() {
+        None
+    } else if read.state == BusyState::Idle {
+        read.source
+            .or_else(|| {
+                (!context.cleared())
+                    .then(|| context.bound_source())
+                    .flatten()
+            })
+            .filter(|source| context.background_parent_completed(&source.id.path))
+    } else {
+        read.source
+    };
     BusyObservation {
         context: Some(context),
         state: read.state,
         held_reason: read.held_reason,
-        source: read.source,
+        source,
     }
 }
 
 impl Context {
+    pub(super) fn accepts_output(&self) -> bool {
+        (self.output_ready)(self.channel)
+    }
+
+    fn background_parent_completed(&self, path: &std::path::Path) -> bool {
+        crate::services::tui_turn_state::recent_background_activity(path)
+            && crate::services::claude_tui::readiness::observe_terminal_completion(
+                &self.logical,
+                path,
+            )
+    }
+
+    pub(super) fn bound_source(&self) -> Option<Source> {
+        if !self.target.execution_alive() {
+            return None;
+        }
+        crate::services::tmux_common::try_with_tmux_source_authority(&self.logical, |authority| {
+            self.current_source(authority)
+        })
+        .flatten()
+    }
+
+    pub(super) fn source_matches_before_key(&self, expected: &Source) -> bool {
+        // A source refresh in progress is not evidence that the target changed.
+        self.target.execution_alive()
+            && crate::services::tmux_common::with_tmux_source_authority(
+                &self.logical,
+                |authority| {
+                    self.current_source(authority)
+                        .is_some_and(|source| source.id == expected.id)
+                },
+            )
+            && self.accepts_output()
+    }
+
     fn new(
         (channel, logical, nonce): (u64, &str, &str),
         (target, writer, attempt_target): (HerdrTarget, String, serde_json::Value),

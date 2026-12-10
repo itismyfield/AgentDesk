@@ -385,7 +385,7 @@ pub struct NativePrepared {
     namespace: String,
     pub ticket: crate::services::tui_input::human_frame::history::v2::native::Ticket,
     key: TurnKey,
-    actor: Option<Arc<CancelToken>>,
+    pub(super) actor: Option<Arc<CancelToken>>,
     pub started_before: std::time::Instant,
     row_witness: Option<super::super::inflight::InflightTurnState>,
 }
@@ -462,6 +462,14 @@ impl NativePrepared {
         history: &crate::services::tui_input::human_frame::history::v2::Registry,
     ) -> Result<crate::services::tui_input::human_frame::history::v2::native::Ticket, String> {
         let current = history.native_ticket(&self.namespace, &self.ticket.key)?;
+        self.check_bound_ticket(&current)?;
+        Ok(current)
+    }
+
+    fn check_bound_ticket(
+        &self,
+        current: &crate::services::tui_input::human_frame::history::v2::native::Ticket,
+    ) -> Result<(), String> {
         if current.channel_id != self.ticket.channel_id
             || current.owning_episode != self.ticket.owning_episode
             || current.extra != self.ticket.extra
@@ -469,7 +477,7 @@ impl NativePrepared {
         {
             return Err("native prepared ticket changed".into());
         }
-        Ok(current)
+        Ok(())
     }
 
     pub fn any_key(
@@ -567,12 +575,18 @@ pub(in crate::services::discord::turn_finalizer) async fn record_native_terminal
     row: &super::super::inflight::InflightTurnState,
     disposition: &crate::services::tui_input::human_frame::history::v2::native::Disposition,
 ) -> Option<bool> {
-    crate::services::discord::receipt_settle::settle_terminal(
+    use tracing::Instrument;
+    let committed = crate::services::discord::receipt_settle::settle_terminal(
         shared.pg_pool.as_ref(),
         row,
         native_terminal_outcome(disposition),
     )
-    .await
+    .instrument(crate::logging::pg_census::path("native_completion.receipt"))
+    .await;
+    if committed.is_none() {
+        native_supply::native_resubmit::note_db_failure(row.channel_id);
+    }
+    committed
 }
 
 /// A captured native result retains its row debt until the snapshot CAS succeeds.
@@ -836,6 +850,9 @@ pub(super) async fn prepare_saved_notice(
     shared: &Arc<SharedData>,
 ) -> Result<Settlement, String> {
     use crate::services::tui_input::human_frame::history::v2::native::Disposition;
+    #[cfg(any(test, feature = "test-support"))]
+    let _ = native_supply::native_completion::hook_tests::HOLD_SETTLEMENT_LOCK
+        .try_with(|lock| lock.try_lock().unwrap());
     let mut settlement = history.try_native_settlement(namespace, ticket)?;
     if settlement.cleanup_complete {
         return Ok(settlement);
@@ -852,7 +869,7 @@ pub(super) async fn prepare_saved_notice(
             .ok_or("native withdrawal outbox unavailable")?;
         let stable = serde_json::to_vec(&(namespace, ticket)).map_err(|e| e.to_string())?;
         let dedupe = format!("native-withdrawal:{}", blake3::hash(&stable));
-        tokio::time::timeout(
+        let enqueued = tokio::time::timeout(
             std::time::Duration::from_secs(2),
             crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe(
                 pool,
@@ -866,9 +883,13 @@ pub(super) async fn prepare_saved_notice(
                 },
             ),
         )
-        .await
-        .map_err(|_| "native withdrawal outbox timed out")?
-        .map_err(|e| e.to_string())?;
+        .await;
+        if !matches!(enqueued, Ok(Ok(_))) {
+            native_supply::native_resubmit::note_db_failure(ticket.channel_id);
+        }
+        enqueued
+            .map_err(|_| "native withdrawal outbox timed out")?
+            .map_err(|e| e.to_string())?;
         history.ack_native_withdrawal_notice(namespace, ticket)?;
         settlement.withdrawal_notice = true;
     }

@@ -54,13 +54,25 @@ pub(crate) struct Discord {
 
 impl Discord {
     pub(crate) async fn new() -> Self {
+        Self::for_channels(&[CHANNEL]).await
+    }
+
+    pub(crate) async fn for_channels(channels: &[u64]) -> Self {
         use axum::body::Body;
         use axum::http::{Method, Request, StatusCode};
         use axum::response::IntoResponse;
+        let channels = channels.to_vec();
         let seen = Seen::default();
         let recorded = seen.clone();
         let app = axum::Router::new().fallback(move |request: Request<Body>| {
             let recorded = recorded.clone();
+            let channel = request
+                .uri()
+                .path()
+                .strip_prefix("/api/v10/channels/")
+                .and_then(|rest| rest.split('/').next())
+                .and_then(|id| id.parse::<u64>().ok())
+                .filter(|id| channels.contains(id));
             async move {
                 let method = request.method().clone();
                 let path = request.uri().path().to_string();
@@ -69,16 +81,19 @@ impl Discord {
                 let body = axum::body::to_bytes(request.into_body(), 1024 * 1024).await.unwrap();
                 let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
                 recorded.lock().unwrap().push((method.to_string(), authorization, body.clone()));
-                let channel = format!("/api/v10/channels/{CHANNEL}");
-                if method == Method::GET && path == channel {
+                let Some(channel) = channel else {
+                    return StatusCode::NOT_FOUND.into_response();
+                };
+                let channel_path = format!("/api/v10/channels/{channel}");
+                if method == Method::GET && path == channel_path {
                     axum::Json(serde_json::json!({
-                        "id": CHANNEL.to_string(), "type": 0, "name": "notify-inline-fixture",
+                        "id": channel.to_string(), "type": 0, "name": "notify-inline-fixture",
                         "guild_id": "72280701", "position": 0, "permission_overwrites": [],
                         "nsfw": false, "parent_id": null
                     })).into_response()
-                } else if method == Method::POST && path == format!("{channel}/messages") {
+                } else if method == Method::POST && path == format!("{channel_path}/messages") {
                     axum::Json(serde_json::json!({
-                        "id": "72280799", "channel_id": CHANNEL.to_string(),
+                        "id": (channel + 99).to_string(), "channel_id": channel.to_string(),
                         "author": { "id":"72280798", "username":"fixture", "discriminator":"0001", "avatar":null, "bot":true },
                         "content": body["content"], "timestamp":"2026-10-23T00:00:00+00:00",
                         "edited_timestamp":null, "tts":false, "mention_everyone":false,
@@ -332,7 +347,7 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
         &pool,
         OutboxMessage {
             target: TARGET,
-            content: "⚠️ 스톨 의심: 요청자 <@343742347365974026>",
+            content: "⚠️ 스톨 의심: 요청자 <@100000000000000021>",
             bot: "notify",
             source: "stall_watchdog",
             reason_code: Some("stall_watchdog_suspected_stall"),
@@ -352,7 +367,7 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
     let content = posts[1].1["content"].as_str().unwrap();
     assert_inline(content);
     assert!(
-        content.contains("<@343742347365974026>"),
+        content.contains("<@100000000000000021>"),
         "stall provider POST must preserve the requester user mention"
     );
     assert!(
@@ -597,7 +612,7 @@ async fn user_content_ops_and_unlisted_sources_remain_sql_null_display_pg() {
             &pool,
             OutboxMessage {
                 target: TARGET,
-                content: "⚠️ requester <@343742347365974026> · <@!343742347365974026> · <@&343742347365974026> · <@123>\nmore",
+                content: "⚠️ requester <@100000000000000021> · <@!100000000000000021> · <@&100000000000000021> · <@123>\nmore",
                 bot: "notify",
                 source,
                 reason_code: Some(reason),
@@ -622,7 +637,7 @@ async fn user_content_ops_and_unlisted_sources_remain_sql_null_display_pg() {
             "matrix preview preserves omitted-line count: {source}/{reason}"
         );
         assert_eq!(
-            content.contains("<@343742347365974026>"),
+            content.contains("<@100000000000000021>"),
             source == "stall_watchdog",
             "only stall source may preserve strict requester mentions"
         );

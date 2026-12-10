@@ -13,7 +13,7 @@ use super::stream_tick::{
 use super::streaming_edit_text::bridge_claude_tui_followup_busy_readiness_timeout;
 use super::{streaming_edit_text::TuiErrorClassification, *};
 use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
-use crate::services::tui_o::cutover::BodySite;
+use crate::services::tui_o::cutover::{self, BodySite};
 use busy_followup_retry::{apply_busy_requeue_if_pending, handle_empty_response_and_busy_requeue};
 use cancel_prompt_replace::{
     CancelPromptReplaceContext, CancelPromptReplaceMessage, CancelPromptReplaceOutcome,
@@ -66,6 +66,7 @@ use crate::services::discord::session_banner::DiscordTurnSessionBanner;
 use terminal_controller_cutover::{bridge_body_claim, bridge_o_body_peek_decision};
 
 const TERMINAL_DELIVERY_LOG_TARGET: &str = module_path!();
+const ANCHORLESS_RECOVERY_NOTICE: &str = "↻ 세션 복구 중... 잠시 후 자동으로 이어갑니다.";
 
 fn record_delivered_input(provider: &ProviderKind, channel: ChannelId, input: &InflightTurnState) {
     if input.user_msg_id == 0
@@ -110,6 +111,7 @@ pub async fn run_terminal_outcome_delivery(
             state.inflight_state.runtime_kind,
             ctx.tui_error_classification,
         ) || completion_proof::waiting(&state.inflight_state).is_some();
+    let mut body_held_for_child_writer = false;
     let (receipt_disposition, mut preserve_inflight_for_cleanup_retry, mut terminal_outcome) =
         foreign_terminal_handoff::prepare_receipt_disposition(
             &ctx,
@@ -218,7 +220,7 @@ pub async fn run_terminal_outcome_delivery(
             channel_id,
             user_msg_id,
             inflight_generation,
-            "clear",
+            "bridge_spinner_cleanup",
         )
         .await;
     }
@@ -312,8 +314,11 @@ pub async fn run_terminal_outcome_delivery(
         && !resume_failure_detected
         && !recovery_retry
         && !ctx.transcript_terminal_error
-        && inflight_state.routine_presentation.terminal_presentation()
-            == crate::services::discord::routine_presentation::TerminalPresentation::NoVisibleResult
+        && inflight_state.routine_presentation.quiet(&full_response)
+        // A body that was not held is hidden only where nothing streamed and O does not own it.
+        && (inflight_state.routine_presentation.holds_body()
+            || (!can_deliver_directly
+                && bridge_o_body_peek_decision(channel_id, &inflight_state, false) == Ok(false)))
     {
         terminal_delivery_committed = delivery_epilogue::settle_no_visible_result(
             &shared_owned,
@@ -422,7 +427,7 @@ pub async fn run_terminal_outcome_delivery(
         if auto_retry.queued()
             && current_message_anchor::turn_mode_anchorless(channel_id, current_msg_id)
         {
-            let notice = "↻ 세션 복구 중... 잠시 후 자동으로 이어갑니다.".to_string();
+            let notice = ANCHORLESS_RECOVERY_NOTICE.to_string();
             (terminal_empty_response_notice, delivery_response) = (Some(notice.clone()), notice);
         }
         // Recovery wrote `claude_tui_busy_requeue_pending` back through its state
@@ -471,7 +476,12 @@ pub async fn run_terminal_outcome_delivery(
         if preparation_wait {
             // The non-turn outbox owns the waiting notice; it commits no answer or footer.
         } else if o_body_cut.is_err() || silent_turn_handled {
-            preserve_inflight_for_cleanup_retry |= o_body_cut.is_err();
+            // The reserved thread writer posts the held body. Keeping an inflight row
+            // would block its next input, and the bridge records no delivery here.
+            body_held_for_child_writer =
+                o_body_cut == Err(cutover::IdentityError::ChildDeliveryHeld);
+            preserve_inflight_for_cleanup_retry |=
+                o_body_cut.is_err() && !body_held_for_child_writer;
         } else if delivery_response.trim().is_empty() {
             if empty_sink_commits_fully_consumed_response(&full_response, response_sent_offset) {
                 if o_body_cut == Ok(true)
@@ -579,8 +589,15 @@ pub async fn run_terminal_outcome_delivery(
                 let mut pinned_handled = false;
                 #[cfg(unix)]
                 stream_loop::types::dispatch_pinned_terminal!(shared_owned gateway provider watcher_owner_channel_id inflight_state pinned_range_end admitted channel_id current_msg_id delivery_response bridge_start dispatch_id adk_session_key turn_id long full_response single_message_panel_footer_mode terminal_delivery_committed terminal_body_visible response_sent_offset completion_footer_terminal_text preserve_inflight_for_cleanup_retry bridge_skip_holder_owns_inflight pinned_handled terminal_outcome body_claim);
-                if !pinned_handled && long {
-                    let bridge_start = inflight_state.turn_start_offset.unwrap_or(0);
+                if !pinned_handled
+                    && long
+                    && !(answerless || provider_failure || terminal_empty_response_notice.is_some())
+                    && inflight_state.is_confirmed_claude_or_codex_tui(channel_id.get())
+                {
+                    // The O-owned branch above handles writer custody. Keep this
+                    // answer for recovery while neither terminal path owns it.
+                    preserve_inflight_for_cleanup_retry = true;
+                } else if !pinned_handled && long {
                     let bridge_end = tmux_last_offset.unwrap_or(0);
                     if terminal_controller_cutover::bridge_long_chunks_cutover_decision(
                         can_deliver_directly,
@@ -692,7 +709,6 @@ pub async fn run_terminal_outcome_delivery(
                     // #3089 A5/#3998 S1-f2: route structurally eligible
                     // short-replace through the controller
                     // (`terminal_controller_cutover`).
-                    let bridge_start = inflight_state.turn_start_offset.unwrap_or(0);
                     let ordered_range = tmux_last_offset.is_some_and(|e| e > bridge_start);
                     let cutover_short_replace =
                         terminal_controller_cutover::bridge_short_replace_cutover_decision(
@@ -1021,7 +1037,7 @@ pub async fn run_terminal_outcome_delivery(
                 || claude_tui_busy_requeue_pending,
         )
     {
-        let done = super::super::outbound::completed_turn_ledger::o_pending::mark_done;
+        let done = super::super::outbound::completed_turn_ledger::o_pending::mark_o_done;
         done(&shared_owned, &inflight_state, user_msg_id).await;
     }
     // A terminal answer without a busy requeue unties the card so no later turn edits it; any
@@ -1055,6 +1071,7 @@ pub async fn run_terminal_outcome_delivery(
         completion_footer_terminal_text,
         busy_requeue_outcome,
         preserve_inflight_for_cleanup_retry,
+        body_held_for_child_writer,
         bridge_skip_holder_owns_inflight,
         terminal_delivery_committed,
         resume_failure_detected,

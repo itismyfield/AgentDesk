@@ -23,6 +23,7 @@ from typing import Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rust_test_sources  # noqa: E402
+import workspace_deps  # noqa: E402
 
 # Classifier false positives: exact test ID -> reason. An entry the classifier no longer reports is stale.
 EXEMPT = {
@@ -186,6 +187,7 @@ class ModuleRange:
     end: int
     name: str
     is_test: bool
+    directory: str
 
 
 _ATTR_MOD = re.compile(
@@ -443,22 +445,34 @@ def _transitive_closure(
 def _module_ranges(
     source: str, clean: str, counter: list[int] | None = None
 ) -> list[ModuleRange]:
-    attrs = {match.start("name"): match.group("attrs") for match in _ATTR_MOD.finditer(clean)}
+    attrs = {match.start("name"): match for match in _ATTR_MOD.finditer(clean)}
     ranges: list[ModuleRange] = []
     for match in _MOD.finditer(clean):
         if match.group("term") != "{":
             continue
         opening = match.end() - 1
+        attributed = attrs.get(match.start("name"))
+        name = match.group("name")
         ranges.append(ModuleRange(
-            opening, _matching_brace(clean, opening, counter), match.group("name"),
-            bool(_CFG_TEST.search(attrs.get(match.start("name"), ""))),
+            opening, _matching_brace(clean, opening, counter), name,
+            bool(attributed and _CFG_TEST.search(attributed.group("attrs"))),
+            _module_path_attr(source, attributed) or name,
         ))
     return ranges
 
 
+def _module_path_attr(source: str, attributed: re.Match[str] | None) -> str | None:
+    if attributed is None:
+        return None
+    path_attr = re.search(r"#\s*\[\s*path\s*=", attributed.group("attrs"))
+    if path_attr is None:
+        return None
+    redirect = _PATH_ATTR.match(source, attributed.start("attrs") + path_attr.start(), attributed.end("attrs"))
+    return redirect.group("path") if redirect else None
+
+
 def _scope_at(offset: int, ranges: Iterable[ModuleRange]) -> tuple[str, ...]:
-    containing = [item for item in ranges if item.start < offset < item.end]
-    return tuple(item.name for item in sorted(containing, key=lambda item: item.start))
+    return tuple(item.name for item in ranges if item.start < offset < item.end)
 
 
 def _inside_test_region(offset: int, ranges: Iterable[ModuleRange], external: bool) -> bool:
@@ -484,15 +498,14 @@ def _external_test_files(repo_root: Path, inventory: rust_test_sources.Inventory
             attributed = attributes.get(match.start("name"))
             attrs = attributed.group("attrs") if attributed else ""
             is_test = bool(_CFG_TEST.search(attrs)) or _inside_test_region(match.start(), ranges, False)
-            path_attr = re.search(r"#\s*\[\s*path\s*=", attrs)
-            redirect = _PATH_ATTR.match(source, attributed.start("attrs") + path_attr.start(), attributed.end("attrs")) if path_attr else None
-            parents = _scope_at(match.start(), ranges)
+            redirect = _module_path_attr(source, attributed)
+            parents = tuple(item.directory for item in ranges if item.start < match.start() < item.end)
             location = attributed.start() if attributed else match.start()
             line = source.count("\n", 0, location) + 1
             for directory in sorted(directories):
                 base = directory.joinpath(*parents)
                 if redirect:
-                    candidates = ((base if parents else path.parent) / redirect.group("path"),)
+                    candidates = ((base if parents else path.parent) / redirect,)
                 else:
                     name = match.group("name")
                     candidates = (base / f"{name}.rs", base / name / "mod.rs")
@@ -547,30 +560,6 @@ def _use_tree_entries(raw: str) -> list[str]:
             full = prefix if path == "self" else f"{prefix}::{path}" if prefix else path
             entries.append(f"{full} as {alias.strip()}" if separator else full)
     return entries
-
-
-def workspace_dependencies(
-    repo_root: Path, binary: str, libraries: dict[str, tuple[Path, rust_test_sources.Inventory]]
-) -> dict[str, rust_test_sources.Inventory]:
-    """Crate name -> inventory of every workspace library ``binary`` can name, re-exports followed transitively.
-
-    The name is the Cargo dependency key, as Rust code names it; the package name only links the inventory."""
-    names = {}
-    for manifest, cargo in rust_test_sources.workspace_packages(repo_root.resolve()):
-        tables = [cargo, *cargo.get("target", {}).values()]
-        names[cargo.get("package", {}).get("name", "agentdesk")] = {
-            (key, dep.get("package", key)) for table in tables
-            for kind in ("dependencies", "dev-dependencies")
-            for key, dep in table.get(kind, {}).items() if isinstance(dep, dict) and "path" in dep}
-    seen, pending = {}, [*names.get(binary, ())]
-    while pending:
-        key, name = pending.pop()
-        if key in seen and seen[key] != name:
-            raise ValueError(f"dependency key {key} names both {seen[key]} and {name}; crate-local aliases are not modelled")
-        if name in libraries and name != binary and key not in seen:
-            seen[key] = name
-            pending.extend(names.get(name, ()))
-    return {key.replace("-", "_"): libraries[name][1] for key, name in sorted(seen.items())}
 
 
 def discover_pg_inventory(
@@ -981,7 +970,7 @@ def discover_pg_inventory(
             target
             for mention in _BARE_REFERENCE.finditer(body)
             if not any(start <= mention.start() < end for start, end in occupied)
-            for target in resolve(module, mention.group("name"), local_aliases, local_wildcards)
+            for target in resolve(module, mention.group("name"), local_aliases, local_wildcards, scoped_import=scoped_imports.get(mention.group("name"), False))
         )
         return targets
 
@@ -1201,14 +1190,16 @@ def classify(repo_root: Path, exempt: dict[str, str] | None = None, *,
     exempt = EXEMPT if exempt is None else exempt
     findings: list[Finding] = []
     libraries = rust_test_sources.lib_tests_by_binary(repo_root) if inventory is None or workspace_crates is None else {}
+    table = workspace_deps.dependency_table(repo_root) if libraries else {}
     if workspace_crates is None:
         workspace_crates = {name.replace("-", "_") for name in libraries}
-        workspace_crates |= {key for binary in libraries for key in workspace_dependencies(repo_root, binary, libraries)}
+        workspace_crates |= {key for binary in libraries
+                             for key in workspace_deps.library_dependencies(table, binary, libraries)}
     if inventory is None:
         primary = next(iter(libraries), None)
         inventory = libraries[primary][1] if primary else None
         if dependencies is None and primary:
-            dependencies = workspace_dependencies(repo_root, primary, libraries)
+            dependencies = workspace_deps.library_dependencies(table, primary, libraries)
     inventory = discover_pg_inventory(repo_root, findings, inventory=inventory, dependencies=dependencies,
                                       workspace_crates=workspace_crates)
     problems = [f"{f.kind}: {f.source}: {f.detail}" for f in findings if f.kind in UNANALYZABLE]
@@ -1237,15 +1228,15 @@ def main(argv=None):
     primary = next(iter(libraries))
     pg_by_binary = {}
     try:
-        crates = {name.replace("-", "_") for name in libraries}
-        crates |= {key for binary in libraries for key in workspace_dependencies(repo_root, binary, libraries)}
+        table = workspace_deps.dependency_table(repo_root)
+        dependencies = {binary: workspace_deps.library_dependencies(table, binary, libraries) for binary in libraries}
     except ValueError as exc:
         print(f"ERROR {exc}", file=sys.stderr)
         return 1
+    crates = {name.replace("-", "_") for name in libraries} | {key for deps in dependencies.values() for key in deps}
     for binary, (_, inventory) in libraries.items():
         pg, errors = classify(repo_root, EXEMPT if binary == primary else {}, inventory=inventory,
-                              dependencies=workspace_dependencies(repo_root, binary, libraries),
-                              workspace_crates=crates)
+                              dependencies=dependencies[binary], workspace_crates=crates)
         pg_by_binary[binary] = dict(sorted(pg.items()))
         problems.extend(f"{binary}: {error}" if len(libraries) > 1 else error for error in errors)
     result = {"pg": pg_by_binary[primary], "pg_by_binary": pg_by_binary,

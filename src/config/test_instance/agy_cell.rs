@@ -1,4 +1,4 @@
-//! Profile table and the dedicated agy login home for the `agy-headless` test cell.
+//! Profile table and the dedicated agy login home for the Antigravity test cells.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -34,7 +34,7 @@ const TUI_LIVE: Profile = Profile {
     provider_credentials: &[],
 };
 
-const AGY_HEADLESS: Profile = Profile {
+static AGY: Profile = Profile {
     providers: &["antigravity"],
     #[cfg(unix)]
     credentials: &[
@@ -46,12 +46,11 @@ const AGY_HEADLESS: Profile = Profile {
     provider_credentials: &[GEMINI_API_KEY],
 };
 
-/// Declarations without the agy profile name keep the original two-provider contract.
+/// Both Antigravity test profiles share the provider and credential contract.
 pub(super) fn profile(manifest: &Value) -> &'static Profile {
-    if manifest["profile"]["name"] == "agy-headless" {
-        &AGY_HEADLESS
-    } else {
-        &TUI_LIVE
+    match manifest["profile"]["name"].as_str() {
+        Some("agy-headless" | "agy-acp") => &AGY,
+        _ => &TUI_LIVE,
     }
 }
 
@@ -63,9 +62,9 @@ pub(super) struct AgyLogin {
 }
 
 impl AgyLogin {
-    /// The agy profile requires `<instances parent>/agy-login`; every other profile forbids it.
+    /// Both Antigravity profiles require `<instances parent>/agy-login`.
     pub(super) fn load(root: &Path, manifest: &Value) -> Result<Option<Self>, String> {
-        let agy = std::ptr::eq(profile(manifest), &AGY_HEADLESS);
+        let agy = std::ptr::eq(profile(manifest), &AGY);
         let Some(value) = manifest.get("agy_login") else {
             return if agy { Err(rejected()) } else { Ok(None) };
         };

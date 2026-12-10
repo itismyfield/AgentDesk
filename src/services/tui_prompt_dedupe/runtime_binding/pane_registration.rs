@@ -85,6 +85,76 @@ pub fn register_judged_claude_pane(
         .is_some_and(Persisted::published)
 }
 
+/// A new launch may replace the mirror of a prior execution. The mirror and the
+/// binding log are checked together under source authority before publishing.
+pub fn register_owned_claude_launch(
+    tmux: &str,
+    channel: u64,
+    nonce: &str,
+    binding: TuiRuntimeBinding,
+    context_path: &std::path::Path,
+) -> Result<bool, String> {
+    use binding_events::BindingTarget;
+
+    crate::services::tmux_common::with_tmux_source_authority(tmux, |authority| {
+        if launch_cause(authority, channel, &binding, Some(context_path))
+            != Some(CauseSource::Launch)
+            || binding_context::observe_spawn_nonce_marker(tmux)
+                != SpawnNonceMarker::Known(nonce.to_owned())
+        {
+            return Err("launch identity changed".into());
+        }
+        if let Some(existing) = runtime_binding_for_tmux_session_under_source_authority(authority) {
+            let events = binding_events::binding_events_since(channel, 0)
+                .map_err(|error| error.to_string())?;
+            let prior = events
+                .iter()
+                .rev()
+                .filter(|event| event.tmux_session == tmux && event.provider == "claude")
+                .find_map(|event| {
+                    let path = match &event.new {
+                        BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => {
+                            source.path.to_str()
+                        }
+                        BindingTarget::Pending {
+                            payload_transcript_path,
+                            ..
+                        } => payload_transcript_path.as_deref(),
+                        BindingTarget::Rejected { .. } => return None,
+                    };
+                    Some((event.execution_nonce.as_deref(), path))
+                });
+            if prior.is_some_and(|(execution, _)| execution == Some(nonce)) {
+                return Ok(false);
+            }
+            if existing.runtime_kind != RuntimeHandoffKind::ClaudeTui
+                || !prior.is_some_and(|(execution, path)| {
+                    execution.is_some() && path == Some(existing.output_path.as_str())
+                })
+            {
+                return Err("runtime binding provenance unavailable".into());
+            }
+        }
+        let key = pane_key(tmux);
+        begin_pane_registration(&key, &binding);
+        let published = register_rehydrated_under_source_authority(
+            authority,
+            "claude",
+            channel,
+            binding,
+            Record::Stat,
+            CauseSource::Launch,
+        )
+        .is_some_and(Persisted::published);
+        finish_under_authority(&key, published);
+        if published {
+            Ok(true)
+        } else {
+            Err("launch binding publication refused".into())
+        }
+    })
+}
+
 pub fn register_rehydrated_tmux_runtime_binding_under_source_authority(
     authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
     provider: &str,

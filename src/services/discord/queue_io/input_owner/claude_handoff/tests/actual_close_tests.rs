@@ -6,7 +6,8 @@ mod left_herdr_tests;
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 use crate::services::claude::session_handoff::pinned_tmux;
 use crate::services::discord::queue_io::input_owner::claude_handoff::hook_tests::{
-    close_attempts, force_host, herdr_host, install_forced, refuse_host, retry_waiting,
+    close_attempts, herdr_host, install_forced, refuse_host, retry_waiting,
+    schedule_with_lookup_fault,
 };
 use crate::services::discord::queue_io::input_owner::claude_handoff::{
     HELD, now_ms, recover, schedule,
@@ -172,6 +173,115 @@ async fn active_legacy_first_message_begins_before_busy_registration_and_two_inp
     db.drop().await;
     drop(root_guard);
 }
+
+#[tokio::test]
+async fn handoff_retry_notice_enqueue_failure_warns_pg() {
+    use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use crate::services::discord::queue_io::input_owner::drive::Handoff;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use tracing::instrument::WithSubscriber;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION reject_handoff_retry_notice() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN RAISE EXCEPTION 'forced handoff retry notice insert failure'; END;
+         $$;
+         CREATE TRIGGER reject_handoff_retry_notice BEFORE INSERT ON message_outbox
+         FOR EACH ROW WHEN (NEW.reason_code = 'lifecycle.handoff_retry')
+         EXECUTE FUNCTION reject_handoff_retry_notice();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    shared.restart.reconcile_done.store(true, Ordering::Release);
+    let channel = Channel::new(8516001);
+    let key = format!("claude/{}/test-node:retry-notice-test", shared.token_hash);
+    let row = seeded(&pool, &key, &shared.token_hash, channel.get(), None).await;
+    let _forced = install_forced(channel.get(), key, row, false, None);
+    let _wake = WakeGuard(channel);
+    assert!(set_owner_wake_for_tests(channel, Some(Arc::new(|| {}))).is_none());
+
+    let mailbox = shared.mailbox(channel);
+    let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, &shared.token_hash, None);
+    let (path, namespace) =
+        crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
+    mailbox.v2_adopt(path, namespace).await.unwrap();
+    mailbox
+        .v2_request(move |slot| {
+            let item = original(channel.get(), 8_000_000_008_516_001);
+            assert!(slot.as_mut().unwrap().enqueue_fixture(&item).unwrap());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let idle: Handoff = Arc::new(|_| Box::pin(async { panic!("close failed before launch") }));
+    let drive = crate::services::discord::router::message_handler::owner_drive_for_test(
+        (mailbox.clone(), Some(pool.clone())),
+        (ProviderKind::Claude, channel.get()),
+        idle,
+        Some(shared),
+    );
+
+    let log = tempfile::NamedTempFile::new().unwrap();
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    await_within(
+        async {
+            for _ in 0..2 {
+                let front = mailbox
+                    .v2_request(|slot| {
+                        let owner = slot.as_mut().unwrap();
+                        let front = owner.front().unwrap();
+                        owner.grant_front(&front)?;
+                        Ok(front)
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!((drive.handoff)(front).await.unwrap_err(), HELD);
+            }
+        }
+        .with_subscriber(subscriber),
+        WAIT_CAP,
+    )
+    .await;
+    let journal = mailbox
+        .v2_request(|slot| Ok(slot.as_ref().unwrap().handoff().unwrap()))
+        .await
+        .unwrap();
+    pool.close().await;
+    db.drop().await;
+
+    assert_eq!(close_attempts(channel.get()), 2);
+    assert!(!journal.notice_acked);
+    let logs = std::fs::read_to_string(log.path()).unwrap();
+    let channel_field = format!("channel_id={}", channel.get());
+    let warnings: Vec<_> = logs
+        .lines()
+        .filter(|line| {
+            let mut fields = line.split_whitespace();
+            fields.next() == Some("WARN") && fields.any(|field| field == channel_field)
+        })
+        .collect();
+    assert_eq!(
+        warnings.len(),
+        1,
+        "expected one WARN for {channel_field}: {logs}"
+    );
+    assert!(warnings[0].contains("reason_code=\"lifecycle.handoff_retry\""));
+    assert!(warnings[0].contains("error_kind=\"database\""));
+}
+
 #[tokio::test]
 async fn journal_only_boot_census_selects_actor_and_real_owner_recovery_finishes_it_pg() {
     input_free_journal_recovers(false).await;
@@ -480,4 +590,99 @@ async fn exact_close_interleaves_with_idle_keep_without_closing_the_remaining_pe
         "idle Keep must preserve the surviving peer"
     );
     old.assert_no_input();
+}
+
+/// A reply resets the count. After five consecutive failed wake or deadline lookups, the timer logs one WARN
+/// and stops looking, preserving held input and journal. With neither journal nor front, it clears at DEBUG.
+#[tokio::test(start_paused = true)]
+async fn handoff_mailbox_retry_stops_at_lookup_cap() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+    let channel = Channel::new(8516002);
+    let mailbox = shared.mailbox(channel);
+    let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, &shared.token_hash, None);
+    let (path, namespace) =
+        crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
+    mailbox.v2_adopt(path, namespace).await.unwrap();
+    let (journal, before) = mailbox
+        .v2_request(move |slot| {
+            let owner = slot.as_mut().unwrap();
+            owner.enqueue_fixture(&original(channel.get(), 8_000_000_008_516_002))?;
+            let front = owner.front().unwrap();
+            owner.grant_front(&front)?;
+            let journal = owner.begin_handoff(&front, "cap".into(), "claude/t/h:cap".into())?;
+            Ok((journal.id, owner.json()?))
+        })
+        .await
+        .unwrap();
+
+    let log = tempfile::NamedTempFile::new().unwrap();
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    let _log = tracing::subscriber::set_default(subscriber);
+    let hour = std::time::Duration::from_secs(3_600);
+    // Six rounds whose deadline look answers and wake look fails never reach two in a row; then
+    // every look fails, and the fifth in a row (counting the sixth wake) is a wake look.
+    let script = [false, true].repeat(6);
+    let attempts = schedule_with_lookup_fault(shared.clone(), channel, journal.clone(), script);
+    tokio::time::sleep(hour).await;
+    let tried = attempts.load(Ordering::Relaxed);
+    tokio::time::sleep(hour).await;
+    assert_eq!(
+        attempts.load(Ordering::Relaxed),
+        tried,
+        "timer re-armed after the cap"
+    );
+    assert_eq!(
+        tried,
+        12 + 4,
+        "reset on each answer, stop at the fifth failure"
+    );
+    assert!(!retry_waiting(channel.get(), &journal));
+    // The stopped key is free: a fresh chain whose every look fails stops at its fifth, a
+    // deadline look, without sleeping toward another.
+    let attempts = schedule_with_lookup_fault(shared.clone(), channel, journal.clone(), Vec::new());
+    tokio::time::sleep(hour).await;
+    let tried = attempts.load(Ordering::Relaxed);
+    tokio::time::sleep(hour).await;
+    assert_eq!(
+        (tried, attempts.load(Ordering::Relaxed)),
+        (5, 5),
+        "deadline, wake, deadline, wake, deadline"
+    );
+    assert!(!retry_waiting(channel.get(), &journal));
+
+    // Neither a journal nor a front carries this key: an answered look clears it quietly.
+    let gone = "front:0:0".to_string();
+    schedule(shared.clone(), channel, gone.clone(), 0);
+    tokio::time::sleep(hour).await;
+    assert!(!retry_waiting(channel.get(), &gone));
+
+    let after = mailbox
+        .v2_request(|slot| slot.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    assert_eq!(after, before);
+    let logs = std::fs::read_to_string(log.path()).unwrap();
+    let warnings: Vec<_> = logs
+        .lines()
+        .filter(|line| line.contains("WARN") && line.contains("8516002"))
+        .collect();
+    assert_eq!(warnings.len(), 2, "one WARN per stopped chain: {logs}");
+    for warning in warnings {
+        assert!(warning.contains("lookup_failures=5"), "{logs}");
+        assert!(warning.contains("mailbox unreachable"), "{logs}");
+    }
+    let cleared: Vec<_> = logs
+        .lines()
+        .filter(|line| line.contains("journal and front gone"))
+        .collect();
+    assert_eq!(cleared.len(), 1, "{logs}");
+    assert!(cleared[0].trim_start().starts_with("DEBUG"), "{logs}");
 }

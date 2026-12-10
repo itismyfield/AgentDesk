@@ -73,6 +73,9 @@ fn one_line_per_message_follows_the_trace_across_tasks_and_threads() {
         for stage in [Stage::Route, Stage::Claim, Stage::Strategy, Stage::Prep] {
             mark(stage);
         }
+        // A held front's later grant re-marks it while its trace is open; the first stage stays.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        mark_message(MESSAGE, Stage::Front);
         let carried = carry();
         let dispatch = dispatch.clone();
         let driver = std::thread::spawn(move || {
@@ -104,6 +107,11 @@ fn one_line_per_message_follows_the_trace_across_tasks_and_threads() {
     for name in SLOTS {
         assert_ne!(field(line, &format!("{name}_ms")), "null", "{name}: {line}");
     }
+    let ms = |name: &str| field(line, &format!("{name}_ms")).parse::<u64>().unwrap();
+    assert!(
+        ms("front") <= ms("claim"),
+        "the first grant's front stage: {line}"
+    );
     assert_eq!(field(line, "db_ops"), "2", "{line}");
     assert_eq!(field(line, "tx_controls"), "1", "{line}");
     assert_eq!(field(line, "acquires"), "1", "{line}");

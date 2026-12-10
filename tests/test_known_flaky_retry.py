@@ -126,7 +126,8 @@ sys.stdout.write((p / file).read_text())
         scripts = self.path / "repo/scripts"
         (scripts / "ci").mkdir(parents=True, exist_ok=True)
         for name in ("ci/infra-failure-rerun.sh", "ci/real-failure-predicate.sh", "ci/pr_head_current.py",
-                     "ci/nextest_ci.py", "ci/nextest_required.py", "ci/nextest_removal.py", "ci/pr_nextest.py"):
+                     "ci/nextest_ci.py", "ci/nextest_required.py", "ci/nextest_removal.py", "ci/pr_nextest.py",
+                     "ci/nextest_archives.py"):
             (scripts / name).write_bytes((ROOT / "scripts" / name).read_bytes())
         # The worker died before uploading; the run's plan artifact still lets classify-worker decide.
         self.write("list.json", {"test-count": 1, "rust-suites": {"agentdesk": {
@@ -295,7 +296,11 @@ sys.stdout.write((p / file).read_text())
 
     def test_judge_links_each_failed_job_to_its_exact_source(self):
         # lint fails two contexts at once; each failed context must name a classified source.
-        for failed, source in (({"lint"}, "Lint runner"), ({"relay_authority_mutations"}, "Relay authority mutations (2)")):
+        for failed, source in (
+            ({"lint"}, "Lint runner"),
+            ({"relay_authority_mutations"}, "Relay authority mutations (2)"),
+            ({"scripts_contracts2"}, "Script checks runner (contracts2)"),
+        ):
             with self.subTest(failed=failed):
                 self.mirrored_failure()
                 jobs = json.loads((self.path / "jobs.json").read_text())["jobs"]

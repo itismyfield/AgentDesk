@@ -54,22 +54,15 @@ pub fn durable_inflight_liveness_sql() -> String {
     )
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum AbsentBasis {
-    NoSessionRow,
-    NoTurnActiveRow,
-    StaleHeartbeat,
-}
-
-impl AbsentBasis {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::NoSessionRow => "no_session_row",
-            Self::NoTurnActiveRow => "no_turn_active_row",
-            Self::StaleHeartbeat => "stale_heartbeat",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum AbsentBasis {
+        NoSessionRow => "no_session_row",
+        NoTurnActiveRow => "no_turn_active_row",
+        StaleHeartbeat => "stale_heartbeat",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
 #[derive(Clone, Copy, Debug)]
 pub struct DurableInflightLiveness {

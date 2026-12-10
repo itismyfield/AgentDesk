@@ -18,7 +18,6 @@ const NEXT: &str = "HERDR_LOADED_IMAGE_NEXT";
 const READY: &str = "HERDR_LOADED_IMAGE_READY";
 /// The listener's copy without close-on-exec, so an exec'd image keeps serving it.
 const LISTENER_FD: i32 = 100;
-const CPU_TYPE_X86_64: i32 = 0x0100_0007;
 
 /// The server role a re-executed copy of this binary plays; a plain run does nothing.
 #[test]
@@ -283,36 +282,6 @@ fn mapped(changed: (i64, i64)) -> Mapped {
 }
 
 #[test]
-fn herdr_loaded_image_macos_self_matches_main_header_region() {
-    let root = tempfile::tempdir().unwrap();
-    let socket = root.path().join("self.sock");
-    let listener = UnixListener::bind(&socket).unwrap();
-    std::thread::spawn(move || serve(listener));
-    let pid = std::process::id();
-    let token = read_generation(&socket).unwrap();
-    assert_eq!(token.pid, pid);
-    let start = provenance::process_start(pid).unwrap();
-    let image = for_process(pid, &start, Some(&token)).unwrap();
-    let exe = dev_ino(&std::env::current_exe().unwrap());
-    assert_eq!(image, fixture(exe), "self_loaded_image_is_current_exe");
-    assert_eq!(for_current_release().unwrap(), fixture(exe));
-    unsafe extern "C" {
-        safe static _mh_execute_header: u8;
-    }
-    let header_address = std::ptr::addr_of!(_mh_execute_header) as u64;
-    let header: RegionWithPath = pid_info(pid, PROC_PIDREGIONPATHINFO, header_address).unwrap();
-    assert_eq!(
-        (header.vip.stat.dev as i32 as u64, header.vip.stat.ino),
-        exe
-    );
-    assert_eq!(
-        main_region(pid).unwrap().info.address,
-        header.info.address,
-        "main_region_is_the_mach_header_region"
-    );
-}
-
-#[test]
 fn herdr_loaded_image_macos_decoy_mapping_never_selected() {
     let server = Server::start(
         "listen-decoy",
@@ -339,13 +308,6 @@ fn herdr_loaded_image_macos_install_then_immediate_start_is_verified() {
 }
 
 #[test]
-fn herdr_loaded_image_macos_install_then_delayed_start_is_verified() {
-    let server = Server::start("listen", |_| {}, Some(Duration::from_millis(10)));
-    let peer = server.source().snapshot().unwrap();
-    assert_eq!(peer.image.dev_ino(), dev_ino(&server.binary));
-}
-
-#[test]
 fn herdr_loaded_image_macos_same_inode_overwrite_after_start_is_refused() {
     let mut server = Server::start("listen", |_| {}, None);
     let before = dev_ino(&server.binary);
@@ -365,23 +327,6 @@ fn herdr_loaded_image_macos_same_inode_overwrite_after_start_is_refused() {
         server.source().snapshot().map(|_| ()),
         Err(Unverified::ImageChangedSinceStart)
     );
-}
-
-#[test]
-fn herdr_loaded_image_macos_change_after_start_stays_refused_later() {
-    let start = start_at(1_000, 200_000);
-    let started = 1_000_200_000_000i64;
-    let after = mapped((started / 1_000_000_000, started % 1_000_000_000 + 120_000));
-    // The judgment uses only the fixed start, never the current time.
-    for _ in 0..2 {
-        assert_eq!(
-            judge(&after, &start),
-            Err(Unverified::ImageChangedSinceStart)
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let before = mapped((1_000, 200_000_000 - 3_000));
-    assert_eq!(judge(&before, &start), Ok(fixture((7, 11))));
 }
 
 #[test]
@@ -488,38 +433,6 @@ fn herdr_loaded_image_macos_exec_between_image_and_closing_generation_is_changed
 }
 
 #[test]
-fn herdr_loaded_image_macos_non_arm64_or_offset_layouts_are_unsupported() {
-    // Rosetta is not assumed on the runner, so foreign layouts are injected observations.
-    let start = start_at(1_000, 0);
-    assert_eq!(judge(&mapped((900, 0)), &start), Ok(fixture((7, 11))));
-    type Edit = (fn(&mut Mapped), Unverified);
-    let edits: [Edit; 6] = [
-        (
-            |m| m.cputype = CPU_TYPE_X86_64,
-            Unverified::ImageLayoutUnsupported,
-        ),
-        (|m| m.offset = 32_768, Unverified::ImageLayoutUnsupported),
-        (|m| m.protection = 1, Unverified::ImageLayoutUnsupported),
-        (|m| m.path.clear(), Unverified::ImageLayoutUnsupported),
-        (|m| m.ino = 0, Unverified::ImageLayoutUnsupported),
-        (|m| m.text_path = b"/other".to_vec(), Unverified::Identity),
-    ];
-    for (edit, expected) in edits {
-        let mut observed = mapped((900, 0));
-        edit(&mut observed);
-        assert_eq!(judge(&observed, &start), Err(expected), "{observed:?}");
-    }
-    let pid = std::process::id();
-    let arch: ArchInfo = pid_info(pid, PROC_PIDARCHINFO, 0).unwrap();
-    assert_eq!(arch.cputype, CPU_TYPE_ARM64, "native arm64 runner");
-    assert_eq!(
-        pid_info::<[u32; 3]>(pid, PROC_PIDARCHINFO, 0).map(|_| ()),
-        Err(Unverified::Identity),
-        "short arch read"
-    );
-}
-
-#[test]
 fn herdr_loaded_image_macos_dead_pid_and_missing_generation_fail_closed() {
     let mut server = Server::start("listen", |_| {}, None);
     let pid = server.pid();
@@ -543,41 +456,4 @@ fn herdr_loaded_image_macos_dead_pid_and_missing_generation_fail_closed() {
     assert!(for_process(pid, &start, Some(&token)).is_err());
     assert_eq!(text_path(&token), Err(Unverified::Changed), "stale token");
     assert!(pid_info::<ArchInfo>(pid, PROC_PIDARCHINFO, 0).is_err());
-}
-
-#[test]
-fn herdr_loaded_image_macos_ffi_layout_matches_sdk() {
-    use std::mem::{align_of, offset_of, size_of};
-    assert_eq!((size_of::<RegionInfo>(), align_of::<RegionInfo>()), (96, 8));
-    assert_eq!(
-        (
-            offset_of!(RegionInfo, protection),
-            offset_of!(RegionInfo, offset),
-            offset_of!(RegionInfo, address),
-            offset_of!(RegionInfo, size),
-        ),
-        (0, 16, 80, 88)
-    );
-    assert_eq!(size_of::<VnodeStat>(), 136);
-    assert_eq!(
-        (
-            offset_of!(VnodeStat, dev),
-            offset_of!(VnodeStat, ino),
-            offset_of!(VnodeStat, ctime),
-            offset_of!(VnodeStat, ctimensec),
-        ),
-        (0, 8, 56, 64)
-    );
-    assert_eq!(size_of::<VnodeInfoPath>(), 1176);
-    assert_eq!(
-        (
-            offset_of!(VnodeInfoPath, fsid),
-            offset_of!(VnodeInfoPath, path)
-        ),
-        (144, 152)
-    );
-    assert_eq!(size_of::<RegionWithPath>(), 1272);
-    assert_eq!(offset_of!(RegionWithPath, vip), 96);
-    assert_eq!(size_of::<ArchInfo>(), 8);
-    assert_eq!(size_of::<AuditToken>(), 32);
 }

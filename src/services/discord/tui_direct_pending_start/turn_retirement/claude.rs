@@ -127,7 +127,9 @@ pub(in crate::services::discord) fn confirm_takeover(
     takeover: &SourceBinding,
     herdr_retired: impl FnOnce(&str) -> bool,
 ) -> Confirmation {
-    if !config.selects(crate::services::tui_o::cutover::policy_channel(channel)) {
+    if !config.selects(crate::services::tui_o::cutover::writer_policy_channel(
+        channel,
+    )) {
         return Confirmation::Unselected;
     }
     let provider = ProviderKind::Claude;

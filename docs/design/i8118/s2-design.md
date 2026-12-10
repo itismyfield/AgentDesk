@@ -6,7 +6,6 @@
 - 리뷰의 P1 8건은 모두 코드로 확인했고(반증 0), 개선 방향을 채택했다. 그중 P1-3·P1-4·P1-6은 범위나 조각 배정을 고쳐서 채택했다.
 - w2가 바꾼 곳은 맨 앞 `## w2 변경` 표에 모았고, 본문 해당 자리에는 `[w2-P1-n]` 표시를 달았다. 표시가 없는 본문은 w1 그대로다.
 
-<!-- doc-path-refs: proposed src/services/session_host/thread_launch.rs -->
 <!-- doc-path-refs: proposed src/services/discord/recovery_engine/herdr_reader/thread_lifecycle.rs -->
 <!-- doc-path-refs: proposed src/services/discord/herdr_terminate/idle.rs -->
 
@@ -151,7 +150,7 @@ Legacy의 selector: 기존 tmux 연속성. 있으면 Tmux.
 Herdr Retired의 native ID: 기존 Herdr 실행 계열의 연속성. Herdr 후속 실행에 사용한다.
 FreshSubstitution: 이미 Tmux로 선택된 실행의 transcript가 없어 새 UUID를 쓰는 처리. 호스트를 다시 선택하지 않는다.
 
-현재 selector 삭제도 hosted_execution IS NULL인 행을 대상으로 하므로 두 출처를 구별할 근거가 있다(src/db/dispatched_sessions.rs:2093–2126). FreshSubstitution 자체는 claude/tui_session_launch/prepared.rs:119–151이다. 
+현재 selector 삭제도 hosted_execution IS NULL인 행을 대상으로 하므로 두 출처를 구별할 근거가 있다(src/db/dispatched_sessions.rs). FreshSubstitution 자체는 claude/tui_session_launch/prepared.rs:119–151이다. 
 
 S3를 다시 여는 두 경로도 닫는다.
 
@@ -536,7 +535,7 @@ tab 배치만 먼저 착지시키지 않는다. S2a·S2b는 기존 생산 소비
 
 | ID | 확정 계약 | 코드 대응 |
 |---|---|---|
-| C1 | 다음 정책·현재 실행·명령 대상은 구별한다. fresh plan은 현재 Bound 증거가 아니다. | thread_host.rs:63–164, turn_host.rs:157–187, host_decision.rs:183–205 |
+| C1 | 다음 정책·현재 실행·명령 대상은 구별한다. fresh plan은 현재 Bound 증거가 아니다. | thread_host.rs, turn_host.rs:157–187, host_decision.rs:183–205 |
 | C2 | Legacy의 live tmux 또는 selector가 있으면 Tmux 유지. FreshSubstitution으로 호스트를 바꾸지 않는다. | host_decision.rs:263–290, prepared.rs:119–151 |
 | C3 | ChildFresh는 기존 tmux 종료·native resume·handoff journal 신규 개시를 하지 않는다. | 두 claude_handoff 경로, Q2 좌표 — [w2-P1-2] 공통 `first_input` write의 예약 강제로 exact retry도 같은 경계를 지난다. |
 | C4 | 신규 자식 owner는 자식이며 배치는 검증된 부모 workspace의 tab이다. | herdr_launch.rs:224–235,548–603, launch_host.rs:594–655 |
@@ -569,8 +568,8 @@ E1~E31 — 판정·입력·생성
 | E1 | thread_host.rs:24 | 바꿈(공통). O와 독립된 확인 관계를 소비. children.rs·`cutover.rs` 소유 |
 | E2 | thread_host.rs:48 | 남김. 미확인 관계를 Herdr 이탈로 해석하지 않음 |
 | E3 | thread_host.rs:87–117 | 바꿈. 검증된 현재 실행 기록, boot seed·retire 무효화 — [w2-P1-8] 캐시·seed·무효화 키는 (channel, provider, 정규 owner). 해당 nonce 변경만 반영. |
-| E4 | thread_host.rs:137–159 | 바꿈. provider·selector·실행 증거에 따른 다음 호스트 |
-| E5 | thread_host.rs:163 | 남김. 현재 실행만 읽음. E3·boot gate 소비 |
+| E4 | thread_host.rs | 바꿈. provider·selector·실행 증거에 따른 다음 호스트 |
+| E5 | thread_host.rs | 남김. 현재 실행만 읽음. E3·boot gate 소비 |
 | E6 | turn_host.rs:157–187 | 바꿈. verified_bound와 다음 계획 구분 |
 | E7 | turn_host.rs:191 | 바꿈(공통). 동일 관측, 기록·허가 소비 없음 |
 | E8 | turn_host.rs:200–252 | 바꿈. Q1 상태표와 Pending 보류 |
@@ -652,7 +651,7 @@ E65~E93 — 정리·복구·출력·배치
 | E74 | herdr_server_replaced.rs:27–44 | 바꿈(공통). 자식의 부모 서버 demand/hold |
 | E75 | hosted_provider 소비자 | 남김. provider switch 의미 유지 |
 | E76 | hosted thread GC·migration 0131 | 남김. Legacy/Retired만 삭제, live Pending/Bound 보존 |
-| E77 | src/db/dispatched_sessions.rs:2086,2123 | 남김. 기존 Legacy selector 삭제 의미; 조회 정본은 Q2에서 확장 |
+| E77 | src/db/dispatched_sessions.rs (`clear_session_id_by_key_pg`) | 남김. 기존 Legacy selector 삭제 의미; 조회 정본은 Q2에서 확장 |
 | E78 | auto_queue/runtime.rs:498–507 | 바꿈. future-host가 아닌 actual-release clearance — [w2-P1-6] 해제 판정 뒤 archive. |
 | E79 | 같은 파일 :555–590 | 바꿈. Retired 전용 exact 정산, Legacy gate 유지 — [w2-P1-6] `managed_reset_verdict` 분기 포함. |
 | E80 | tui_prompt_relay.rs:754 | 남김. boot seed 이후 current 소비 — [w2-P1-8] provider·source identity를 넘겨 provider별 현재 실행 조회. |

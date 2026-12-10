@@ -280,6 +280,41 @@ class AuditRepoCase(unittest.TestCase):
         self.assertEqual(rc, 0, output)
 
 
+class UnwrapPanicAuditTests(AuditRepoCase):
+    def test_unwrap_panic_respects_inherited_module_cfg(self) -> None:
+        directory = "services/discord/outbound"
+        parent = f'#[path = "{directory}/parent.rs"]\nmod parent;\n'
+        child = f"src/{directory}/probes.rs"
+        source = (
+            "fn probe() {\n"
+            "    Some(()).unwrap();\n"
+            '    Some(()).expect("fixture");\n'
+            '    panic!("fixture");\n'
+            "}\n"
+        )
+        cases = (
+            ("test ancestor", "#[cfg(test)]\n" + parent, "", 0),
+            ("production ancestor", parent, "", 1),
+            ("mixed ancestors", "#[cfg(test)]\n" + parent, parent, 1),
+            ("unreached child", "", "", 1),
+        )
+        for name, lib_parent, main_parent, expected_rc in cases:
+            with self.subTest(name=name):
+                rc, output = self.run_audit(
+                    {child: source},
+                    base_files={
+                        "src/lib.rs": lib_parent,
+                        "src/main.rs": main_parent + "fn main() {}\n",
+                        f"src/{directory}/parent.rs": "mod probes;\n",
+                    },
+                )
+                self.assertEqual(rc, expected_rc, output)
+                if expected_rc:
+                    self.assertIn(f"{child}:2: new production unwrap/expect", output)
+                    self.assertIn(f"{child}:3: new production unwrap/expect", output)
+                    self.assertIn(f"{child}:4: new production panic!", output)
+
+
 class MutantHookAuditTests(AuditRepoCase):
     def test_mutant_env_in_production_code_fails(self) -> None:
         self.assert_flagged(

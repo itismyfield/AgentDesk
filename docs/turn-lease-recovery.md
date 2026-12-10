@@ -1,10 +1,11 @@
 # Release a stuck turn lease
 
 After independently confirming that the provider finished its turn, capture the
-lease from the dcserver that owns the channel:
+lease from the dcserver that owns the channel. Set `CHANNEL_ID` to the confirmed
+channel's nonzero numeric ID before running these commands.
 
 ```sh
-agentdesk turn-lease inspect --provider codex --channel-id 1479671301387059200
+agentdesk turn-lease inspect --provider codex --channel-id "$CHANNEL_ID"
 agentdesk turn-lease release --expected '<exact JSON object from inspect>' --reason 'Operator verified the provider finished this turn'
 ```
 

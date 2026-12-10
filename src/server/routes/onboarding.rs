@@ -32,17 +32,15 @@ pub async fn validate_token(body: Json<service::ValidateTokenBody>) -> (StatusCo
 }
 
 pub async fn channels(
-    state: State<AppState>,
     Query(query): Query<service::ChannelsQuery>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
-    service::channels(&state, query).await
+    service::channels(query).await
 }
 
 pub async fn channels_post(
-    state: State<AppState>,
     body: Json<service::ChannelsBody>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
-    service::channels_post(&state, body.0).await
+    service::channels_post(body.0).await
 }
 
 pub async fn complete(

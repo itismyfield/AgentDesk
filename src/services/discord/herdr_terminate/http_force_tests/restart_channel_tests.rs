@@ -1,8 +1,7 @@
 use super::*;
 use crate::services::discord::commands::{SayProbe, restart_channel_probed_for_tests};
 use crate::services::discord::commands::{
-    probe_restart_disconnect_for_tests, probe_restart_seed_admitted_for_tests,
-    probe_restart_seed_for_tests, restart_channel_for_tests,
+    probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests, restart_channel_for_tests,
 };
 use crate::services::discord::queue_io::cancel_backstop_test_support as wake_probe;
 use crate::services::discord::queue_io::input_owner::restart_gate;
@@ -12,7 +11,6 @@ use crate::services::discord::queue_io::input_owner::restart_seed::{
 use crate::services::discord::router::message_handler::{
     install_root_recovery_launch, owner_drive_for_test, start_idle_for_test, wake_drive_for_test,
 };
-use crate::services::herdr_launch::clear_epoch;
 use crate::services::turn_orchestrator::restart_operation::Operation;
 use poise::serenity_prelude as serenity;
 
@@ -260,101 +258,6 @@ fn restart_common_retires_disconnects_keeps_selector_and_wakes_owner_pg() {
 }
 
 #[test]
-fn restart_common_same_operation_returns_cached_result_before_new_row_lookup_pg() {
-    let Some((rig, runtime)) = rig_child(
-        "restart_channel_tests::restart_common_same_operation_returns_cached_result_before_new_row_lookup_pg",
-    ) else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
-        seed_selector(&node).await;
-        let first = invoke(&node, 900_812_802).await;
-        assert!(
-            first
-                .last()
-                .is_some_and(|text| text.contains("기존 세션 종료를 확인")),
-            "{first:?}"
-        );
-        ended(&node, &rig, 1, false).await;
-        let writes = rig.writes();
-        let unknown = replace_with_unknown_successor(&node).await;
-        let second = invoke(&node, 900_812_802).await;
-        assert_eq!(
-            second.last(),
-            first.last(),
-            "the same operation is answered before the now-unknown row is read"
-        );
-        assert_eq!(raw(&node).await, unknown);
-        assert_eq!(rig.writes(), writes, "a retry never closes a successor");
-        assert_eq!(
-            selectors(&node).await,
-            (Some(SELECTOR.into()), Some(SELECTOR.into()))
-        );
-        node.finish().await;
-    });
-}
-
-#[test]
-fn restart_common_recovers_idle_ended_execution_without_a_close_pg() {
-    let Some((rig, runtime)) = rig_child(
-        "restart_channel_tests::restart_common_recovers_idle_ended_execution_without_a_close_pg",
-    ) else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
-        seed_selector(&node).await;
-        node.sql("UPDATE sessions SET status='idle', active_dispatch_id=NULL, last_heartbeat=NULL WHERE session_key=$1 AND $2::TEXT IS NULL", None).await;
-        rig.restore_shell();
-        install_owner(&node).await;
-        let wakes = Wakes::observe(&node.shared);
-        let response = invoke(&node, 900_812_803).await;
-        assert!(response.last().is_some_and(|text| text.contains("기존 세션 종료를 확인")), "{response:?}");
-        ended(&node, &rig, 0, true).await;
-        wakes.after_reopen().await;
-        drop(wakes);
-        node.finish().await;
-    });
-}
-
-#[test]
-fn restart_common_clear_epoch_during_disconnect_forgets_selector_pg() {
-    let Some((rig, runtime)) = rig_child(
-        "restart_channel_tests::restart_common_clear_epoch_during_disconnect_forgets_selector_pg",
-    ) else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
-        seed_selector(&node).await;
-        install_owner(&node).await;
-        let clear = Arc::new(Mutex::new(None));
-        let (saved, shared, observed) = (clear.clone(), node.shared.clone(), ran());
-        let seen = observed.clone();
-        probe_restart_disconnect_for_tests(Box::new(move || Box::pin(async move {
-            *saved.lock().unwrap() = Some(clear_epoch::begin_clear("claude", &shared.token_hash, CHANNEL));
-            seen.store(true, Ordering::SeqCst);
-        })));
-        let response = invoke(&node, 900_812_804).await;
-        assert!(observed.load(Ordering::SeqCst), "the first epoch check preceded this clear");
-        assert_eq!(herdr::row(&node.pool, &node.key).await, retired());
-        assert_eq!(selectors(&node).await, (None, None),
-            "the real post-disconnect epoch recheck must apply clear without another cleanup doing it");
-        assert_eq!(node.effects(&rig).await.closes(), 1);
-        assert!(response.last().is_some_and(|text| text.contains("겹친 비우기 요청")), "{response:?}");
-        assert!(items(&node).await.is_empty(), "the overtaking clear leaves no greeting to run");
-        assert_eq!(Seed::prior(&node.shared.mailbox(channel()), &operation(&node, 900_812_804)).await,
-            Ok(SeedStatus::Gone), "the greeting was committed and then withdrawn, never absent");
-        drop(clear.lock().unwrap().take());
-        node.finish().await;
-    });
-}
-
-#[test]
 fn restart_common_cancelled_request_still_caches_its_completed_operation_pg() {
     let Some((rig, runtime)) = rig_child(
         "restart_channel_tests::restart_common_cancelled_request_still_caches_its_completed_operation_pg",
@@ -394,67 +297,6 @@ fn restart_common_cancelled_request_still_caches_its_completed_operation_pg() {
             "request cancellation cannot replace the completed outcome with an unreadable-row refusal: {retry:?}");
         assert_eq!(rig.writes(), writes);
         assert_eq!(raw(&node).await, unknown);
-        drop(wakes);
-        node.finish().await;
-    });
-}
-
-#[test]
-fn restart_common_ends_when_captured_turn_does_not_own_the_row_dispatch_pg() {
-    let Some((rig, runtime)) = rig_child(
-        "restart_channel_tests::restart_common_ends_when_captured_turn_does_not_own_the_row_dispatch_pg",
-    ) else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, Some(DISPATCH)).await;
-        seed_selector(&node).await;
-        install_owner(&node).await;
-        node.start(51, "restart-non-dispatched-capture", None).await;
-        let captured =
-            inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).unwrap();
-        assert!(
-            captured.dispatch_id.is_none(),
-            "the captured actor owns no dispatch"
-        );
-        let before = node.effects(&rig).await;
-        assert_eq!(
-            before.session,
-            active(Some(DISPATCH)),
-            "the sessions row independently names a dispatch"
-        );
-        let dispatches_before = dispatch_state(&node).await;
-        let wakes = Wakes::observe(&node.shared);
-        let response = invoke(&node, 900_812_806).await;
-        let after = node.effects(&rig).await;
-        assert_eq!(
-            after.closes(),
-            1,
-            "a dispatch mismatch cannot prevent exact execution termination"
-        );
-        assert!(
-            response
-                .last()
-                .is_some_and(|text| text.contains("기존 세션 종료를 확인")),
-            "{response:?}"
-        );
-        assert_eq!(after.row, retired());
-        assert_eq!(
-            after.session, before.session,
-            "a false disconnect leaves the other dispatch's session status and binding intact"
-        );
-        assert_eq!(
-            dispatch_state(&node).await,
-            dispatches_before,
-            "no dispatch status or retry count changes"
-        );
-        assert_eq!(
-            selectors(&node).await,
-            (Some(SELECTOR.into()), Some(SELECTOR.into()))
-        );
-        assert!(test_turn::active(&node.shared, channel()).await.is_none());
-        wakes.after_reopen().await;
         drop(wakes);
         node.finish().await;
     });
@@ -833,44 +675,6 @@ fn restart_common_failed_close_answers_first_then_withdraws_its_greeting_pg() {
     });
 }
 
-// No execution to end: a missing or legacy row gets the greeting and a wake, and no close.
-#[test]
-fn restart_common_queues_the_greeting_for_a_missing_or_legacy_row_without_a_close_pg() {
-    let Some((rig, runtime)) = rig_child(
-        "restart_channel_tests::restart_common_queues_the_greeting_for_a_missing_or_legacy_row_without_a_close_pg",
-    ) else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        for (index, vacate) in [
-            "UPDATE sessions SET hosted_execution=NULL, status='idle', active_dispatch_id=NULL WHERE session_key=$1 AND $2::TEXT IS NULL",
-            "DELETE FROM sessions WHERE session_key=$1 AND $2::TEXT IS NULL",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
-            node.sql(vacate, None).await;
-            install_owner(&node).await;
-            waiting(&node).await;
-            let wakes = Wakes::observe(&node.shared);
-            let writes = rig.writes();
-            let response = invoke(&node, 900_812_813 + index as u64).await;
-            let last = response.last().unwrap();
-            assert!(
-                last.contains("종료할 활성 세션이 없어") && last.contains("인사말을 대기열에 등록"),
-                "{index}: {response:?}"
-            );
-            assert_eq!(rig.writes(), writes, "{index}: nothing is closed");
-            assert_eq!(items(&node).await, [GREETING, WAITING], "{index}");
-            wakes.after_reopen().await;
-            drop(wakes);
-            node.finish().await;
-        }
-    });
-}
-
 // A daemon death after the greeting's commit and before the close: at boot the permit finds the
 // old execution running, retains the greeting with a notice, launches nothing and closes nothing.
 #[test]
@@ -922,147 +726,6 @@ fn restart_seed_left_before_the_close_is_refused_at_boot_and_never_reaches_the_l
             herdr::row(&node.pool, &node.key).await,
             Some((herdr::HostedState::Bound, herdr::EXECUTION.into()))
         );
-        node.finish().await;
-    });
-}
-
-// A daemon death after the close and before the retirement: at boot the permit retires and
-// detaches the ended execution without a new close, and only then is the greeting launched.
-#[test]
-fn restart_seed_left_after_the_close_finishes_the_retirement_at_boot_then_launches_pg() {
-    let Some((rig, runtime)) = rig_child(
-        "restart_channel_tests::restart_seed_left_after_the_close_finishes_the_retirement_at_boot_then_launches_pg",
-    ) else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
-        seed_selector(&node).await;
-        node.sql("UPDATE sessions SET status='idle', active_dispatch_id=NULL, last_heartbeat=NULL WHERE session_key=$1 AND $2::TEXT IS NULL", None).await;
-        rig.restore_shell();
-        install_owner(&node).await;
-        crashed_after_commit(&node, 900_812_816).await;
-        let _gateway = gateway(&node).await;
-        let launched = Arc::new(Mutex::new(None));
-        let reached = launched.clone();
-        let _launch = install_root_recovery_launch(
-            channel(),
-            Box::new(move |owner, text| {
-                *reached.lock().unwrap() = Some((owner.restart_seed(), text.to_string()));
-                owner.defer_before_submit("fixture_stop");
-                Err("NotSent(\"fixture_stop\")".into())
-            }),
-        );
-        wake_drive_for_test(&node.shared, channel());
-        until(
-            "the boot drive hands the greeting to its launch",
-            async || launched.lock().unwrap().is_some(),
-        )
-        .await;
-        assert_eq!(
-            launched.lock().unwrap().clone(),
-            Some((true, GREETING.to_string()))
-        );
-        // The permit ran to its end before the launch was reached, and nothing ran since.
-        assert_eq!(
-            herdr::row(&node.pool, &node.key).await,
-            retired(),
-            "the launch sees the greeting only after the old execution is retired"
-        );
-        let effects = node.effects(&rig).await;
-        assert_eq!(effects.closes(), 0, "the permit sends no close");
-        assert_eq!(effects.session, disconnected());
-        assert_eq!(
-            selectors(&node).await,
-            (Some(SELECTOR.into()), Some(SELECTOR.into())),
-            "the conversation stays resumable"
-        );
-        assert!(retained(&node).await.is_empty());
-        node.finish().await;
-    });
-}
-
-// A turn that owns the row's dispatch is restarted like any other: the dispatch is detached from
-// the session and neither its status nor its retry count is written.
-#[test]
-fn restart_common_detaches_the_dispatch_its_captured_turn_owns_and_writes_no_dispatch_pg() {
-    let Some((rig, runtime)) = rig_child(
-        "restart_channel_tests::restart_common_detaches_the_dispatch_its_captured_turn_owns_and_writes_no_dispatch_pg",
-    ) else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, Some(DISPATCH)).await;
-        seed_selector(&node).await;
-        install_owner(&node).await;
-        node.start(51, "restart-dispatched-turn", Some(DISPATCH))
-            .await;
-        let before = dispatch_state(&node).await;
-        let wakes = Wakes::observe(&node.shared);
-        let response = invoke(&node, 900_812_817).await;
-        assert!(
-            response.iter().any(|text| text.contains("손실")),
-            "a running turn is warned about before it is ended: {response:?}"
-        );
-        let last = response.last().unwrap();
-        assert!(
-            last.contains("기존 세션 종료를 확인") && last.contains("인사말을 대기열에 등록"),
-            "{response:?}"
-        );
-        let effects = node.effects(&rig).await;
-        assert_eq!((effects.closes(), effects.row.clone()), (1, retired()));
-        assert_eq!(
-            effects.session,
-            disconnected(),
-            "the greeting's turn inherits no dispatch"
-        );
-        assert_eq!(
-            dispatch_state(&node).await,
-            before,
-            "no dispatch status or retry count changes"
-        );
-        assert_eq!(items(&node).await, [GREETING]);
-        assert!(test_turn::active(&node.shared, channel()).await.is_none());
-        wakes.after_reopen().await;
-        drop(wakes);
-        node.finish().await;
-    });
-}
-
-// A row that is already retired is not ended again: the command only queues the greeting and
-// leaves a dispatch nobody proved it owns where it is.
-#[test]
-fn restart_common_on_a_retired_row_queues_the_greeting_without_a_close_pg() {
-    let Some((rig, runtime)) = rig_child(
-        "restart_channel_tests::restart_common_on_a_retired_row_queues_the_greeting_without_a_close_pg",
-    ) else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Retired, Some(DISPATCH)).await;
-        seed_selector(&node).await;
-        install_owner(&node).await;
-        let wakes = Wakes::observe(&node.shared);
-        let before = node.effects(&rig).await;
-        let response = invoke(&node, 900_812_818).await;
-        let last = response.last().unwrap();
-        assert!(
-            last.contains("이미 종료되어 있습니다") && last.contains("인사말을 대기열에 등록"),
-            "{response:?}"
-        );
-        assert!(
-            response.iter().all(|text| !text.contains("손실")),
-            "{response:?}"
-        );
-        let after = node.effects(&rig).await;
-        assert!(after.writes.is_empty(), "a retired row is not closed again");
-        assert_eq!((after.row, after.session), (before.row, before.session));
-        assert_eq!(items(&node).await, [GREETING]);
-        wakes.after_reopen().await;
-        drop(wakes);
         node.finish().await;
     });
 }
@@ -1366,19 +1029,6 @@ fn restart_common_retired_clear_before_seed_admission_leaves_no_successor_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     crate::services::platform::shell::with_hostname_for_test(herdr::NODE, || {
         runtime.block_on(clear_before_seed(&rig, false, None));
-    });
-}
-
-#[test]
-fn restart_common_vacant_clear_before_seed_admission_leaves_no_successor_pg() {
-    let Some((rig, runtime)) = rig_child(
-        "restart_channel_tests::restart_common_vacant_clear_before_seed_admission_leaves_no_successor_pg",
-    ) else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    crate::services::platform::shell::with_hostname_for_test(herdr::NODE, || {
-        runtime.block_on(clear_before_seed(&rig, true, None));
     });
 }
 

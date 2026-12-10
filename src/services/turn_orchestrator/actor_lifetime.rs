@@ -59,6 +59,17 @@ impl RecoveryDoneSignal {
         }
     }
 
+    #[cfg(unix)]
+    pub fn is_retired(&self) -> bool {
+        self.retirement.retired.borrow().is_some()
+    }
+
+    #[cfg(unix)]
+    pub async fn wait_for_retirement(&self) {
+        let mut retired = self.retirement.retired.subscribe();
+        let _ = retired.wait_for(Option::is_some).await;
+    }
+
     /// Mark recovery as finished. Wakes all current waiters and latches the
     /// signal so subsequent `wait()` calls return immediately until `reset()`.
     pub fn mark_done(&self) {
@@ -89,50 +100,5 @@ impl RecoveryDoneSignal {
             return;
         }
         notified.await;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
-    use poise::serenity_prelude::ChannelId;
-
-    impl Retirement {
-        pub(in crate::services::turn_orchestrator) fn epoch(&self) -> ActorEpoch {
-            self.epoch
-        }
-
-        fn subscribe(&self) -> watch::Receiver<Option<Retired>> {
-            self.retired.subscribe()
-        }
-    }
-
-    #[tokio::test]
-    async fn drive_foundation_retirement_is_latched_on_the_exact_actor() {
-        let registry = ChannelMailboxRegistry::default();
-        let channel = ChannelId::new(7_272_845);
-        let old = registry.handle(channel);
-        let signal = &old.recovery_done().retirement;
-        let epoch = signal.epoch();
-        assert_eq!(old.clone().recovery_done().retirement.epoch(), epoch);
-        let mut subscribed = signal.subscribe();
-        assert!(subscribed.borrow().is_none());
-
-        registry.remove_idle_entry(channel).await;
-
-        assert!(!old.is_closed(), "the old sender is still held");
-        assert!(subscribed.has_changed().unwrap());
-        assert_eq!(*subscribed.borrow_and_update(), Some(Retired(epoch)));
-        assert_eq!(*signal.subscribe().borrow(), Some(Retired(epoch)));
-
-        let successor = registry.handle(channel);
-        let next = &successor.recovery_done().retirement;
-        assert!(!old.same_actor(&successor));
-        assert_ne!(next.epoch(), epoch);
-        assert!(next.subscribe().borrow().is_none());
-        signal.retire();
-        assert!(!subscribed.has_changed().unwrap());
-        assert!(next.subscribe().borrow().is_none());
     }
 }

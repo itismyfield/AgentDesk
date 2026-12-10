@@ -2,7 +2,10 @@
 pub mod config_projection;
 mod memory_policy;
 
+use std::collections::{BTreeMap, HashSet};
+
 use crate::domain::memory::{MemoryBackendKind, MemoryConfigOverride, ResolvedMemorySettings};
+use crate::services::discord::org_schema;
 use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::ChannelId;
 
@@ -22,6 +25,63 @@ pub struct RegisteredChannelBinding {
     pub channel_id: u64,
     pub owner_provider: ProviderKind,
     pub fallback_name: Option<String>,
+}
+
+pub fn list_registered_channel_bindings() -> Vec<RegisteredChannelBinding> {
+    let mut bindings = BTreeMap::new();
+    if org_schema::org_schema_exists() {
+        for binding in org_schema::list_registered_channel_bindings() {
+            bindings.insert(binding.channel_id, binding);
+        }
+    }
+
+    let Some(config) = crate::config::runtime_config_optional() else {
+        return bindings.into_values().collect();
+    };
+    for agent in &config.agents {
+        for (provider_key, channel) in agent.channels.iter() {
+            let Some(provider_key) = crate::services::provider::intern_provider_id(provider_key)
+            else {
+                continue;
+            };
+            let Some(channel_id) = channel
+                .channel_id()
+                .and_then(|value| value.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            let Some(owner_provider) =
+                config_projection::binding_provider(agent, provider_key, channel)
+                    .filter(ProviderKind::is_supported)
+            else {
+                continue;
+            };
+            let fallback_name = channel
+                .channel_name()
+                .or_else(|| channel.aliases().into_iter().next());
+            bindings.insert(
+                channel_id,
+                RegisteredChannelBinding {
+                    channel_id,
+                    owner_provider,
+                    fallback_name,
+                },
+            );
+        }
+    }
+
+    bindings.into_values().collect()
+}
+
+pub fn channels_owned_by_other_providers(
+    bindings: &[RegisteredChannelBinding],
+    provider: &str,
+) -> HashSet<u64> {
+    bindings
+        .iter()
+        .filter(|binding| binding.owner_provider.as_str() != provider)
+        .map(|binding| binding.channel_id)
+        .collect()
 }
 
 fn org_schema_path() -> Option<std::path::PathBuf> {
@@ -118,6 +178,20 @@ mod tests {
     use crate::config::snapshot_reader_support::{Fixture, isolated};
 
     #[test]
+    fn binding_provider_uses_channel_key_before_agent_default() {
+        let agent: crate::config::AgentDef = serde_yaml::from_str(
+            "id: test-agent\nname: Test\nprovider: claude\nchannels:\n  codex: {id: '9041'}\n",
+        )
+        .unwrap();
+        let channel = agent.channels.get("codex").unwrap();
+
+        assert_eq!(
+            config_projection::binding_provider(&agent, "codex", channel),
+            Some(ProviderKind::Codex)
+        );
+    }
+
+    #[test]
     fn config_snapshot_precedes_org_then_reload_exposes_org_overrides() {
         isolated(|| {
             let fixture = Fixture::new();
@@ -143,7 +217,7 @@ channels:
   by_id:
     '9041':
       agent: org-agent
-      provider: qwen
+      provider: codex
       model: channel-model
       workspace: ~/r04-channel
       peer_agents: false
@@ -168,7 +242,7 @@ channels:
             fixture.reload();
             let binding = resolve_role_binding(channel, Some("org-alias")).unwrap();
             assert_eq!(binding.role_id, "org-agent");
-            assert_eq!(binding.provider, Some(ProviderKind::Qwen));
+            assert_eq!(binding.provider, Some(ProviderKind::Codex));
             assert_eq!(binding.model.as_deref(), Some("channel-model"));
             assert!(!binding.peer_agents_enabled);
             assert_eq!(

@@ -33,6 +33,7 @@ pub trait InteractiveSessionHost: Send + Sync {
             .map_err(|reason| (reason, None))?;
         super::idle_cleanup::cleanup(self.kind(), request)
     }
+    fn sweep_idle_workspaces(&self, _request: &super::IdleWorkspaceSweep<'_>) {}
     fn presence(&self, session: HostSessionRef<'_>) -> HostPresence;
     fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness;
     fn send_text(&self, session: HostSessionRef<'_>, text: &str)
@@ -66,4 +67,10 @@ pub trait InteractiveSessionHost: Send + Sync {
         session: HostSessionRef<'_>,
     ) -> Result<Option<PathBuf>, HostError>;
     fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError>;
+
+    /// Checks that the pinned hosted execution still owns its provider process.
+    #[cfg(unix)]
+    fn verify_stale_turn_execution(&self, _target: &super::HerdrTarget) -> bool {
+        false
+    }
 }

@@ -24,3 +24,53 @@ FinalCheckAndPublish checks a publication event against its sampled inputs, incl
 - Current Main configuration: reproduces the strict admission/final-files comparison defects, but shares S1 recollection and the projected publication-pair control flow.
 
 In the shared Main/M1 abstraction, repeating the failed two-pair cycle reaches the notice threshold and defeats stable Busy. M2: admit the same execution, read open, pass publication pair, then Progress before FinalCheckAndPublish; the strict final compare at base live.rs:606 can fail every cycle. M3: change a non-session identity between collections or after pinning; name equality accepts a different turn, matching the need for turn_nonce and owner/source axes in both comparison paths.
+
+## Restart with historical session evidence
+
+Base `9d60fd0b33ef`, Refs #8591 #8328. The restart configuration models the two Unbound holds that precede inventory inspection. `hosted_active_or_unknown` is reached with matching exact and canonical Legacy rows on a hosted channel (`activity/unbound.rs:302–326`). `current_unresolved` is reached with no current name or canonical target and only a binding candidate (`activity/unbound/live.rs:374–395, 823–849`). A Legacy row here has SQL NULL hosted execution and status `disconnected`.
+
+| Entry point at base | Evidence entering the model |
+|---|---|
+| Boot and turn-mode reconfirmation (`runtime_bootstrap.rs:311`, `runtime_bootstrap/o_writer_host.rs:435`, `recovery_engine/herdr_before_start_restart.rs:28`, `router/intake_dispatch.rs`) | The supervisor observes the registered provider and channel after confirmation. |
+| Queued and inflight restore (`runtime_bootstrap/recovery_flush.rs:43`, `runtime_bootstrap/queued_recovery.rs:190`) | An inflight owner holds absence even when a historical candidate is missing from inventory. |
+| Watcher restore and retry after source rediscovery (`watchers/lifecycle/restore.rs:17`, `watchers/lifecycle/restore_retry.rs::restore_tmux_watchers`) | A live session or watcher claim blocks absence. |
+| Claude and Codex source discovery and Herdr reconnect (`tui_prompt_relay/source_tick.rs:27,115`, `recovery_engine/herdr_reader.rs:162`, `tui_prompt_relay/herdr_source.rs:296`) | The same admitted execution reaches transcript reading. |
+| First input and subsequent source binding (`router/message_handler/intake_turn/session_preparation.rs:46`, `tui_prompt_relay/hook_observer.rs:86`) | Input can arrive while Unknown or after `Idle/no_session`. A restored provider conversation ID supplies resume context. |
+| #7513 local Legacy idle expiry and scheduled snapshot completion (`session_idle_cleanup.rs:212`, `services/scheduled_messages/turn_completion.rs:107`, `activity/unbound/live.rs:565`) | The canonical Legacy row is `disconnected`. The latest binding points to a completed scheduled pane still in tmux. `LocalInventory` excludes that pane when terminal evidence, ownership and the binding incarnation agree. |
+| Ordered presence read and final publication (`activity.rs:459`, `activity/unbound/live.rs:453,1023`, `supervisor.rs:433,669`) | Watcher, admitted hosted execution, verified inflight, then Unbound. The Unbound evidence and inventory are checked again before publication. |
+
+`TurnPresenceRestart.cfg` explores one evidence change during the two reads or before publication. `RestartNoUnsafeAbsence` requires stable matching evidence, absent inventory, clear ownership, and no inflight row. `RestartAbsentInputStarts` checks progress when absence and an input persist. `RestartReconnectedReadsTranscript` checks that an admitted current execution gets a transcript read. `RestartNoticeAfterWaiting` checks that the grace begins with a waiting input and `session_identity_unresolved` stays in health and logs. Two model ticks stand for the 60-second notice grace. The earlier configurations at the top of this report retain their watcherless identity assumptions for their historical comparisons.
+
+`RestartLocalScheduledInputStarts` checks progress with a stable local Legacy row and a verified completed pane left in inventory. The model treats that pane as the only relevant remaining pane and also explores conflicting ownership and inflight reservations. Test category ⑥ covers this model.
+
+TLC 1.7.4 checked 9,542 generated states and 5,216 distinct states for `TurnPresenceRestart.cfg`. Both invariants and all three temporal properties passed.
+
+The existing PG canonical-lookup test now expects `Idle/no_session` when both locators miss and inventory is empty. A deleted row and a row outside the requested tuple at an unrelated key both leave only binding history in scope. A live historical pane still yields `watcher_unbound`. The tuple-mismatch cases also attach the historical key to the foreign row and assert `session_identity_unresolved` when that mismatch is visible. The invalid primary keys, ambiguous result, and failed read retain their Hold assertions.
+
+The disconnected Legacy row can select `HistoricalInventory` only on a channel with a configured Herdr endpoint (`activity/unbound/live.rs:413`, `activity/unbound/live_scope.rs:80`). The local path retains the completed-scheduled exclusion. On `02d2583c159b`, the new PG regression selected one test and failed with `Unknown/watcher_unbound` instead of `Idle/no_session` after idle cleanup and scheduled completion.
+
+## Watchdog legacy watcher retry over a native TUI episode (#7651 D14)
+
+Base `68695a5794`, Refs #7651. The periodic watchdog pinned the current inflight row and re-entered the legacy watcher rebind even when that row explicitly recorded a Claude or Codex TUI runtime. tui_o relays such episodes. The `Watchdog*` scenario models one channel's absence entry, a pinned episode, one optional successor, one restart, owner settlement and the next input.
+
+| Model transition | Code coordinate |
+|---|---|
+| `WatchdogPin` | `health/watcher_respawn.rs:581` due gate, `:650` load and pin the current row |
+| `WatchdogDecide("fixed")` retire | `health/watcher_respawn.rs:656` → `health/watcher_respawn/native_tui_retire.rs:18` exact pin lock, `:22` explicit `ClaudeTui`/`CodexTui`, `:31` clear the absence entry |
+| `WatchdogDecide` rebind | `health/watcher_respawn.rs:659` → `health.rs:747` (`legacy_rebind_enter`, `watcher_respawn.rs:364`); a mismatched pin is refused, so only a verified pin attaches |
+| `WatchdogOwnerSettle` | tui_o row end (`tui_prompt_relay/claude_idle_runtime.rs:8-50`, `recovery_engine/herdr_row_end.rs:34-72`) |
+| `WatchdogStart` | `queue_io/input_owner/closed.rs:11-34`, `queue_dispatch.rs:218-243` |
+| `WatchdogSweep` | `health/watcher_respawn.rs:171` re-arms an unwatched open turn on every tick, including after boot |
+| `WatchdogRestart`/`WatchdogBoot` | The absence map and watchers are process memory; the row survives |
+
+Entry census into the legacy rebind from the watchdog retry: W1 `retry_pending_watcher_respawns` in `health/watcher_respawn.rs` calls `retry_pending_watcher_respawn` in `health/watcher_respawn/live_bridge_guard.rs`, which admits `retry_pending_watcher_respawn_admitted` in `health/watcher_respawn.rs`. W2 `sweep_and_retry_absences` in `health/watcher_respawn.rs` reaches W1. W3 `respawn_watcher_after_force_clean` in `health/watcher_respawn.rs` calls `rebind_inflight_after_force_clean` in `health.rs`. The fix gates W3 at its only watchdog caller. The kind comes only from the row's explicit `runtime_kind`. An unset kind, a changed row or a failed lock keeps the existing path.
+
+The model has one assumption. A legacy watcher attached to a native episode suppresses tui_o settlement, so the turn's owner never ends while it holds the channel.
+
+| Config | Result |
+|---|---|
+| `TurnPresenceWatchdogRebindBefore.cfg` | `WatchdogNoNativeLegacyRebind` violated (verified native pin enters the rebind) |
+| `TurnPresenceWatchdogRebindBeforeLiveness.cfg` | `WatchdogNextInputStarts` violated (1,315 generated / 613 distinct); `WatchdogLegacyControlReaches` holds |
+| `TurnPresenceWatchdogRebindFixed.cfg` | Both invariants (`WatchdogNoNativeLegacyRebind`, `WatchdogNoOtherEpisodeChange`) and both properties (`WatchdogNextInputStarts`, `WatchdogLegacyControlReaches`) pass (1,121 generated / 493 distinct) |
+
+Test category ② covers the code: `watchdog_does_not_rebind_native_tui` drives a due retry on a pinned `ClaudeTui` row. It asserts zero `legacy_rebind_enter`, a retired absence entry, the row byte-identical, the mailbox active turn kept, and no re-entry on a later sweep. The same provider's explicit `LegacyTmuxWrapper` control reaches the rebind once.

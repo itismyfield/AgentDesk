@@ -12,9 +12,11 @@ use super::inflight::{
     self, GuardedClearOutcome, GuardedSaveOutcome, InflightTurnIdentity, InflightTurnState,
     TerminalReceiptStamp,
 };
+use super::outbound::completed_turn_ledger;
 use super::turn_finalizer::{FinalizeContext, TerminalEvent};
 use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
 use crate::services::provider::ProviderKind;
+use crate::services::tui_input::input_key::is_discord_key;
 
 #[cfg(test)]
 #[path = "receipt_settle_tests.rs"]
@@ -81,7 +83,7 @@ async fn commit_terminal(
         provider: provider.as_str(),
         session_key: state.session_key.as_deref(),
         started_at: Some(state.started_at.as_str()),
-        consumed_origin_ids: &state.input_origin_ids,
+        consumed_origin_ids: &receipt_origins(state, &provider, outcome),
         outcome,
         confirmed_at,
     };
@@ -89,9 +91,63 @@ async fn commit_terminal(
 }
 
 fn execution_key(state: &InflightTurnState) -> (String, String) {
-    let turn_id = format!("discord:{}:{}", state.channel_id, state.user_msg_id);
+    let turn_id = crate::db::turns::discord_turn_id(state.channel_id, state.user_msg_id);
     let channel = state.logical_channel_id.unwrap_or(state.channel_id);
     (turn_id, channel.to_string())
+}
+
+/// Publish delivery proof from the local ledger. Merged inputs require the same episode.
+/// An O restart marker can close an execution without delivering its answer.
+pub(in crate::services::discord) fn receipt_origins(
+    state: &InflightTurnState,
+    provider: &ProviderKind,
+    outcome: TerminalOutcome,
+) -> Vec<String> {
+    let mut origins = state.input_origin_ids.clone();
+    if outcome != TerminalOutcome::Completed || !is_discord_key(state.user_msg_id) {
+        return origins;
+    }
+    let Some(ledger) = completed_turn_ledger::read_ledger(provider, state.channel_id) else {
+        return origins;
+    };
+    let mut entries = ledger
+        .entries
+        .iter()
+        .filter(|entry| entry.user_msg_id == state.user_msg_id)
+        .peekable();
+    if entries.peek().is_none() {
+        return origins;
+    }
+    let nonce = state
+        .turn_nonce
+        .as_deref()
+        .filter(|nonce| !nonce.is_empty());
+    let mut sources = Vec::new();
+    if let Some(nonce) =
+        nonce.filter(|&nonce| entries.any(|entry| entry.turn_nonce.as_deref() == Some(nonce)))
+    {
+        sources = ledger.absorbed_by_episode(state.user_msg_id, nonce);
+        sources.extend(&state.source_message_ids);
+        sources.sort_unstable();
+        sources.dedup();
+    }
+    origins.extend(delivery_origins(
+        state.channel_id,
+        state.user_msg_id,
+        &sources,
+    ));
+    origins
+}
+
+pub(in crate::services::discord) fn delivery_origins(
+    channel_id: u64,
+    primary: u64,
+    sources: &[u64],
+) -> impl Iterator<Item = String> {
+    std::iter::once(primary)
+        .chain(sources.iter().copied().filter(move |&id| id != primary))
+        .filter(|&id| is_discord_key(id))
+        .map(move |id| crate::db::turns::discord_delivery_origin(channel_id, id))
 }
 
 async fn commit(pool: &PgPool, receipt: &TurnReceipt<'_>) -> bool {
@@ -178,7 +234,7 @@ pub(in crate::services::discord) async fn retry_refused(
 }
 
 /// Records the terminal before the caller removes the row. False when the row must stay: the
-/// commit failed and the row still owes an origin its receipt, marked when the mark was written.
+/// commit failed and the row still owes a receipt, marked when the mark was written.
 pub async fn record_or_stamp(
     pool: Option<&PgPool>,
     state: &InflightTurnState,
@@ -205,7 +261,7 @@ pub(in crate::services::discord) async fn settle_terminal(
 }
 
 /// After a failed commit: marks the row so it stays until its receipt is recorded. True keeps
-/// the row, even unmarked when the mark cannot be written; a row naming no origin may go.
+/// the row, even unmarked when the mark cannot be written.
 pub(in crate::services::discord) fn keep_marked(
     state: &InflightTurnState,
     stamp: TerminalReceiptStamp,
@@ -213,14 +269,14 @@ pub(in crate::services::discord) fn keep_marked(
     if state.terminal_receipt.is_some() {
         return true;
     }
-    let Some(provider) = state
-        .provider_kind()
-        .filter(|_| state.owes_origin_receipt())
-    else {
+    let Some(provider) = state.provider_kind().filter(|_| {
+        state.owes_origin_receipt()
+            || (stamp.outcome == TerminalOutcome::Completed && is_discord_key(state.user_msg_id))
+    }) else {
         tracing::warn!(
             channel_id = state.channel_id,
             user_msg_id = state.user_msg_id,
-            "turn receipt lost; the row names no origin to keep it for"
+            "turn receipt lost; the row owes no origin or Discord completion"
         );
         return false;
     };

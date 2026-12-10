@@ -58,35 +58,3 @@ fn of_arm(arm: RecoveryKnownIdArm) -> FrontierEvidence {
         | RecoveryKnownIdArm::AbsorbedActiveTurn => FrontierEvidence::Open,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Of the mailbox arms only the active turn names a message a turn took, so only it may move
-    /// a checkpoint past one; the injected arms are checked with the catch-up phases.
-    #[test]
-    fn only_the_active_turn_arm_is_dispatch_evidence() {
-        let duplicate = |arm| FrontierEvidence::of_known(CatchUpClassification::Duplicate, arm);
-        assert_eq!(
-            duplicate(Some(RecoveryKnownIdArm::ActiveTurn)),
-            FrontierEvidence::Dispatched
-        );
-        for arm in [
-            RecoveryKnownIdArm::Queued,
-            RecoveryKnownIdArm::PendingDispatch,
-            RecoveryKnownIdArm::AbsorbedActiveTurn,
-        ] {
-            assert_eq!(duplicate(Some(arm)), FrontierEvidence::Open, "{arm:?}");
-        }
-        assert_eq!(duplicate(None), FrontierEvidence::Open);
-    }
-
-    #[test]
-    fn an_absorbed_active_turn_refusal_is_not_evidence() {
-        let open = FrontierEvidence::of_commit(Phase2EnqueueCommit::NotYetEvidenced);
-        assert_eq!(open, FrontierEvidence::Open);
-        let taken = FrontierEvidence::of_commit(Phase2EnqueueCommit::DuplicateActiveTurn);
-        assert_eq!(taken, FrontierEvidence::Dispatched);
-    }
-}

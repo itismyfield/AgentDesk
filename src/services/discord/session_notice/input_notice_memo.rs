@@ -1,8 +1,7 @@
-//! An input notice is classified once per prompt and injection history state: the history file
-//! is the only outside state the classifier reads, so an unchanged one gives the same answer.
-use crate::services::tui_input::human_frame::history::{KnownToken, known_token};
+//! An input notice keeps the frame ownership answers it used during classification.
+use crate::services::tui_input::human_frame::opens_inject;
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 /// A few hundred pending notices at most; a full memo starts over rather than growing.
 const ENTRY_LIMIT: usize = 512;
@@ -10,8 +9,14 @@ const BYTE_LIMIT: usize = 8 << 20;
 
 #[derive(Default)]
 struct Memo {
-    answers: HashMap<String, (KnownToken, Option<String>)>,
+    answers: HashMap<String, Arc<Answer>>,
     bytes: usize,
+}
+
+struct Answer {
+    dependencies: Vec<(String, bool)>,
+    content: Option<String>,
+    size: usize,
 }
 
 static MEMO: LazyLock<Mutex<Memo>> = LazyLock::new(Mutex::default);
@@ -22,37 +27,49 @@ thread_local! {
     pub static RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// `classify`'s answer for `prompt`, reused while the history keeps the state it was made under.
+/// Reuse a classification while each frame ownership decision it consulted still holds.
 pub(in crate::services::discord) fn content(
     prompt: &str,
-    classify: impl FnOnce(&str) -> Option<String>,
+    classify: impl FnOnce(&str, &mut dyn FnMut(&str) -> bool) -> Option<String>,
 ) -> Option<String> {
     let memo = || MEMO.lock().unwrap_or_else(PoisonError::into_inner);
-    let before = known_token();
-    if let Some(token) = &before
-        && let Some((_, answer)) = memo().answers.get(prompt).filter(|(at, _)| at == token)
+    let previous = memo().answers.get(prompt).cloned();
+    if let Some(previous) = previous
+        && previous
+            .dependencies
+            .iter()
+            .all(|(text, known)| opens_inject(text) == *known)
     {
-        return answer.clone();
+        return previous.content.clone();
     }
     #[cfg(any(test, feature = "test-support"))]
     RUNS.with(|runs| runs.set(runs.get() + 1));
-    let answer = classify(prompt);
-    let size = prompt.len() + answer.as_ref().map_or(0, String::len);
-    if let Some(token) = before
-        && size <= BYTE_LIMIT / 16
-        && known_token().as_ref() == Some(&token)
-    {
+    let mut dependencies = Vec::new();
+    let content = classify(prompt, &mut |text| {
+        let known = opens_inject(text);
+        dependencies.push((text.to_owned(), known));
+        known
+    });
+    let size = prompt.len()
+        + content.as_ref().map_or(0, String::len)
+        + dependencies
+            .iter()
+            .map(|(text, _)| text.len())
+            .sum::<usize>();
+    if size <= BYTE_LIMIT / 16 {
+        let answer = Arc::new(Answer {
+            dependencies,
+            content: content.clone(),
+            size,
+        });
         let mut memo = memo();
         if memo.answers.len() >= ENTRY_LIMIT || memo.bytes + size > BYTE_LIMIT {
             *memo = Memo::default();
         }
         memo.bytes += size;
-        if let Some((_, old)) = memo
-            .answers
-            .insert(prompt.to_owned(), (token, answer.clone()))
-        {
-            memo.bytes -= prompt.len() + old.map_or(0, |old| old.len());
+        if let Some(old) = memo.answers.insert(prompt.to_owned(), answer) {
+            memo.bytes -= old.size;
         }
     }
-    answer
+    content
 }

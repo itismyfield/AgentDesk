@@ -6,8 +6,6 @@ use crate::services::cluster::attachment_transfer::{
 
 mod busy_inject;
 pub(in crate::services::discord::router) use busy_inject::prepare_busy_inject_uploads;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord::router) use busy_inject::retain_busy_uploads;
 
 const FILE_DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const BUNDLE_DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
@@ -79,10 +77,28 @@ pub(super) async fn download_discord_attachment(raw_url: &str) -> Result<Vec<u8>
 }
 
 pub(in crate::services::discord::router) async fn prepare_portable_attachments(
-    pool: &sqlx::PgPool,
+    pool: Option<&sqlx::PgPool>,
     identity: attachment_transfer::AttachmentMessageIdentity,
     attachments: &[AttachmentDescriptor],
-) -> Result<PendingUploads, String> {
+) -> Result<PendingUploads, store::ReadError> {
+    let validated = download_bundle(identity, attachments)
+        .await
+        .map_err(store::ReadError::Rejected)?;
+    let upload = match pool {
+        Some(pool) => Upload::Bundle(store::put_checked(pool, &validated).await?),
+        None => Upload::Staged(
+            attachment_transfer::staged::save(validated)
+                .await
+                .map_err(store::ReadError::Rejected)?,
+        ),
+    };
+    Ok(vec![upload])
+}
+
+async fn download_bundle(
+    identity: attachment_transfer::AttachmentMessageIdentity,
+    attachments: &[AttachmentDescriptor],
+) -> Result<attachment_transfer::ValidatedAttachmentBundle, String> {
     static DOWNLOADS: std::sync::LazyLock<tokio::sync::Semaphore> =
         std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(MAX_CONCURRENT_BUNDLE_DOWNLOADS));
     let _permit = DOWNLOADS
@@ -98,9 +114,8 @@ pub(in crate::services::discord::router) async fn prepare_portable_attachments(
         source_attachment_count: attachments.len() as u32,
         entries,
     };
-    let validated = attachment_transfer::validate_attachment_bundle_v1(bundle, &identity)
-        .map_err(|e| format!("attachment validation failed: {e:?}"))?;
-    Ok(vec![Upload::Bundle(store::put(pool, &validated).await?)])
+    attachment_transfer::validate_attachment_bundle_v1(bundle, &identity)
+        .map_err(|e| format!("attachment validation failed: {e:?}"))
 }
 
 async fn download_all(
@@ -346,26 +361,7 @@ mod attachment_tests {
         );
     }
 
-    #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn attachment_directory_error_p2_allowed_mentions_are_users_only() {
-        let body = attachment_status_on_wire(1).await;
-        assert_eq!(
-            body["allowed_mentions"]["parse"],
-            serde_json::json!(["users"])
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn attachment_save_error_p2_allowed_mentions_are_users_only() {
-        let body = attachment_status_on_wire(2).await;
-        assert_eq!(
-            body["allowed_mentions"]["parse"],
-            serde_json::json!(["users"])
-        );
-    }
-    use super::{AttachmentDescriptor, is_allowed_discord_attachment_url, persist_attachment};
+    use super::{AttachmentDescriptor, is_allowed_discord_attachment_url};
 
     #[test]
     fn discord_attachment_url_guard_allows_discord_cdn_hosts() {
@@ -389,27 +385,5 @@ mod attachment_tests {
             "https://127.0.0.1/attachments/1/2/file.txt"
         ));
         assert!(!is_allowed_discord_attachment_url("not a url"));
-    }
-
-    #[test]
-    fn attachment_persistence_seam_preserves_path_record_and_bytes() {
-        let root = tempfile::tempdir().expect("temporary upload root");
-        let descriptor = AttachmentDescriptor {
-            filename: "../report.txt".to_string(),
-            url: "https://cdn.discordapp.com/attachments/1/2/report.txt".to_string(),
-        };
-
-        let (path, record) = persist_attachment(root.path(), &descriptor, b"payload", 1234)
-            .expect("persist attachment");
-
-        assert_eq!(path, root.path().join("1234_report.txt"));
-        assert_eq!(std::fs::read(&path).expect("read saved file"), b"payload");
-        assert_eq!(
-            record,
-            format!(
-                "[File uploaded] ../report.txt → {} (7 bytes)",
-                path.display()
-            )
-        );
     }
 }

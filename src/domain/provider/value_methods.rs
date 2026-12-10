@@ -100,9 +100,6 @@ impl ProviderKind {
         match self {
             Self::Claude => LegacyDispatchKind::Claude,
             Self::Codex => LegacyDispatchKind::Codex,
-            Self::OpenCode => LegacyDispatchKind::OpenCode,
-            Self::Grok => LegacyDispatchKind::StreamJsonCli(StreamJsonDialectId::Grok),
-            Self::Qwen => LegacyDispatchKind::Qwen,
             Self::Antigravity => LegacyDispatchKind::StreamJsonCli(StreamJsonDialectId::Agy),
             Self::Unsupported(name) => LegacyDispatchKind::Unsupported(name.clone()),
         }
@@ -112,6 +109,13 @@ impl ProviderKind {
         provider_catalog()
             .get(index)
             .and_then(|entry| Self::from_str(entry.id))
+    }
+
+    /// A known provider, or `Unsupported` keeping a removed provider's id so a stored value
+    /// never reads as another provider; `None` for any other value.
+    pub fn from_str_or_retired(raw: &str) -> Option<Self> {
+        Self::from_str(raw)
+            .or_else(|| super::retired_provider_id(raw).map(|id| Self::Unsupported(id.to_string())))
     }
 
     /// Parse a provider string, returning Unsupported for unknown providers.
@@ -135,8 +139,6 @@ impl ProviderKind {
                 Vec::new()
             }
             ProviderCompactionAdapter::CodexCli
-            | ProviderCompactionAdapter::OpenCodeDisabled
-            | ProviderCompactionAdapter::QwenDisabled
             | ProviderCompactionAdapter::StreamJsonDisabled(_) => Vec::new(),
         }
     }
@@ -163,8 +165,6 @@ impl ProviderKind {
                 )]
             }
             ProviderCompactionAdapter::ClaudeEnvironment
-            | ProviderCompactionAdapter::OpenCodeDisabled
-            | ProviderCompactionAdapter::QwenDisabled
             | ProviderCompactionAdapter::StreamJsonDisabled(_) => Vec::new(),
         }
     }

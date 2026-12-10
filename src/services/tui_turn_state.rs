@@ -9,9 +9,13 @@ const TURN_STATE_TAIL_BYTES: u64 = 64 * 1024;
 
 #[path = "tui_turn_state/claude_meta.rs"]
 mod claude_meta;
+pub use claude_meta::native_notification_turn_open;
+pub(crate) use claude_meta::recent_background_activity;
 pub(crate) use claude_meta::{
     CompactionStep, IdleCompaction, closed_compactions as claude_closed_compactions,
     completed_reply as claude_completed_reply, idle_metadata as claude_idle_metadata,
+    measured_turn_duration as claude_measured_turn_duration,
+    quiet_stop_summary as claude_quiet_stop_summary,
 };
 #[path = "tui_turn_state/completion_scan.rs"]
 mod completion_scan;
@@ -30,24 +34,18 @@ pub use self::tool_open::{
     ToolCalls, latest_provider_record_unix_nanos_widening, provider_tool_calls,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TuiTurnState {
-    Idle,
-    Streaming,
-    UserSubmitted,
-    Unknown,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TuiTurnState {
+        Idle => "idle",
+        Streaming => "streaming",
+        UserSubmitted => "user_submitted",
+        Unknown => "unknown",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl TuiTurnState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Idle => "idle",
-            Self::Streaming => "streaming",
-            Self::UserSubmitted => "user_submitted",
-            Self::Unknown => "unknown",
-        }
-    }
-
     pub fn is_busy(self) -> bool {
         matches!(self, Self::Streaming | Self::UserSubmitted)
     }
@@ -354,12 +352,12 @@ pub fn runtime_binding_turn_state(
 }
 
 pub fn observe_claude_jsonl_turn_state(path: &Path) -> TuiTurnState {
-    claude_meta::observe(path)
+    crate::services::claude::herdr_unanswered_stop::or_idle(path, claude_meta::observe)
 }
 
 /// The busy writer's reading of the same transcript; see [`claude_meta::observe_running`].
 pub fn observe_claude_jsonl_running_turn_state(path: &Path) -> TuiTurnState {
-    claude_meta::observe_running(path)
+    crate::services::claude::herdr_unanswered_stop::or_idle(path, claude_meta::observe_running)
 }
 
 pub fn observe_codex_jsonl_turn_state(path: &Path) -> TuiTurnState {
@@ -461,9 +459,8 @@ fn observe_jsonl_window_turn_state(
     }
 }
 
-/// Result of a bounded tail read: the parsed lines plus whether the window
-/// reached the start of the file. `window_covers_file` is `false` when bytes
-/// precede the window — i.e. there may be an older terminator we did not read.
+/// Bounded tail read: parsed lines, and `window_covers_file` = false when bytes
+/// precede the window (an older terminator may be unread).
 struct JsonlTailWindow {
     lines: Vec<String>,
     window_covers_file: bool,
@@ -575,6 +572,9 @@ fn claude_user_envelope_is_interrupt_marker(json: &Value) -> bool {
 }
 
 fn claude_envelope_turn_state(json: &Value) -> Option<TuiTurnState> {
+    if claude_sidechain_record(json) {
+        return None;
+    }
     match json.get("type").and_then(Value::as_str)? {
         "result" => Some(TuiTurnState::Idle),
         "assistant" => Some(TuiTurnState::Streaming),
@@ -619,6 +619,10 @@ fn claude_envelope_turn_state(json: &Value) -> Option<TuiTurnState> {
         },
         _ => None,
     }
+}
+
+pub(crate) fn claude_sidechain_record(record: &Value) -> bool {
+    record["isSidechain"] == true
 }
 
 fn claude_partial_turn_state(line: &str) -> Option<TuiTurnState> {
@@ -1794,7 +1798,10 @@ mod tests {
             &ProviderKind::Claude,
             Some(RuntimeHandoffKind::LegacyTmuxWrapper)
         ));
-        assert!(pane_ready_fallback_allowed(&ProviderKind::Qwen, None));
+        assert!(pane_ready_fallback_allowed(
+            &ProviderKind::Antigravity,
+            None
+        ));
     }
 
     #[test]

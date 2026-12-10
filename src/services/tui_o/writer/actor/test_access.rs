@@ -7,6 +7,17 @@ use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 
 pub const WAIT_LIMIT_FOR_TEST: Duration = WAIT_LIMIT;
 
+/// The receipt boundary settlement derives from `events`, with the binding events it visited.
+pub fn notice_boundary_for_test(
+    events: &[super::super::binding::BindingEvent],
+    origin: &NoticeOrigin,
+) -> (Option<u64>, usize) {
+    use super::notice_settlement::{HISTORY_VISITS, boundary};
+    HISTORY_VISITS.with(|v| v.set(0));
+    let seq = boundary(events, origin);
+    (seq, HISTORY_VISITS.with(|v| v.get()))
+}
+
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
     /// An actor over `writer` with nothing owed, no transition receiver and no verified log.
     pub fn new_for_test(
@@ -32,17 +43,28 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         }
     }
 
-    /// The writer and bindings a fresh `run_channel_at` takes over; the rest of the actor drops.
-    pub fn into_writer_and_bindings_for_test(self) -> (ChannelWriter<P, L, A>, Arc<B>) {
-        (self.writer, self.bindings)
-    }
-
     pub fn writer_for_test(&self) -> &ChannelWriter<P, L, A> {
         &self.writer
     }
 
     pub fn writer_mut_for_test(&mut self) -> &mut ChannelWriter<P, L, A> {
         &mut self.writer
+    }
+
+    /// Shares a native anchor view of `source` analysed through `through`; the returned call settles
+    /// it `by` bytes further, under the same key when `by` repeats as a stopped native reader does.
+    pub fn stalled_native_anchors_for_test(
+        &mut self,
+        source: &SourceId,
+        through: u64,
+    ) -> Box<dyn Fn(u64)> {
+        let anchors = super::super::reply_anchor::Anchors::default();
+        anchors.track(source);
+        let key = move |by: u64| (through + by, "stalled".to_owned());
+        assert!(anchors.settle(source, key(0), || Ok(Vec::new())));
+        self.writer.attach_reply_anchors(anchors.clone());
+        let source = source.clone();
+        Box::new(move |by| assert!(anchors.settle(&source, key(by), || Ok(Vec::new()))))
     }
 
     pub fn deriver_mut_for_test(&mut self) -> &mut UnitDeriver {
@@ -81,27 +103,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         &mut self.owed
     }
 
-    pub fn sources_for_test(&self) -> &Sources<B> {
-        &self.sources
-    }
-
-    #[cfg(unix)]
-    pub fn sources_mut_for_test(&mut self) -> &mut Sources<B> {
-        &mut self.sources
-    }
-
-    pub fn bindings_for_test(&self) -> &Arc<B> {
-        &self.bindings
-    }
-
-    pub fn replay_deferred_for_test(&self) -> bool {
-        self.replay_deferred
-    }
-
-    pub fn set_replay_deferred_for_test(&mut self, deferred: bool) {
-        self.replay_deferred = deferred;
-    }
-
     pub fn waiting_ready_for_test(&self) -> &HashMap<(UnitKey, u32), tokio::time::Instant> {
         &self.waiting.ready
     }
@@ -128,19 +129,24 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 
     pub async fn deliver_owed_for_test(&mut self, progress: &super::super::progress::Publisher) {
-        self.deliver_owed(progress).await;
-    }
-
-    pub fn collect_settled_for_test(&mut self) {
-        self.collect_settled();
+        self.deliver_owed(progress, false).await;
     }
 
     pub fn progress_for_test(&mut self) -> super::super::progress::ChannelProgress {
         self.progress()
     }
 
+    /// The debt term of the idle poll's skip decision.
+    pub fn debt_waits_for_test(&mut self) -> bool {
+        self.debt_waits()
+    }
+
     pub fn undelivered_for_test(&mut self, asked: u64) -> Option<Undelivered> {
         self.undelivered(asked)
+    }
+
+    pub fn transition_queue_debt_for_test(&mut self) -> usize {
+        self.obligations().unwrap().owed
     }
 
     pub fn read_sources_for_test(&mut self) -> Vec<UnitKey> {

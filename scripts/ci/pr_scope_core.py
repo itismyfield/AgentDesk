@@ -58,11 +58,14 @@ def _relay(path):
             continue
         command = lane["command"]
         floor = lane["minimum"]
+        # A lane outside the root package names it as --package=<name> before the filter.
+        package = (isinstance(command, list) and len(command) == 5 and isinstance(command[3], str)
+                   and command[3].startswith("--package=adk-"))
         if (lane["status"] != "active" or not isinstance(command, list)
-                or command[:3] != ["cargo", "test", "--lib"] or len(command) != 4
+                or command[:3] != ["cargo", "test", "--lib"] or len(command) != 4 + package
                 or type(floor) is not int or floor < 1):
             raise ValueError(f"unsupported relay lane {lane['name']}")
-        needle = _test_name(command[3])
+        needle = _test_name(command[-1])
         if needle.startswith("-"):
             raise ValueError(f"unsupported relay lane option {needle!r}")
         lanes.append((needle, floor))
@@ -129,8 +132,9 @@ def select_core_ids(repo: Path, universe: set[tuple[str, str]]) -> set[tuple[str
     """Keep all matches as binary-qualified IDs. A missing contract cannot pass."""
     targeted, owner_contracts = _load_core(repo)
     selected, missing = _match(universe, *targeted)
-    # Owner proofs and census evidence are defined against the root, Discord, engine and runtime lib binaries.
-    owner_ids = {test_id for test_id in universe if test_id[0] in ("agentdesk", "adk-discord", "adk-engine", "adk-runtime")}
+    # Owner proofs and census evidence are defined against the root, Discord, engine, runtime and upper test binaries.
+    owner_ids = {test_id for test_id in universe
+                 if test_id[0] in ("agentdesk", "adk-discord", "adk-engine", "adk-runtime") or test_id[0].startswith("adk-upper-")}
     owners, owner_missing = _match(owner_ids, *owner_contracts)
     missing.extend(owner_missing)
     if missing:

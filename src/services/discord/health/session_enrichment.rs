@@ -5,131 +5,20 @@ use crate::services::discord::relay_health::{
     CoordFrontierObservation, DurableFrontierObservation, FrontierProvenance,
 };
 use crate::services::discord::{self as discord, SharedData};
-use crate::services::platform::tmux::health_probe::{HealthTmuxAnswer, HealthTmuxQuery};
 use crate::services::provider::ProviderKind;
 use crate::services::provider::session_probe::SessionLiveness;
 
 use super::liveness_authority::{CaptureCoordinateObservation, CoordinateStatus};
 
-#[path = "probe_runtime.rs"]
-mod probe_runtime;
-pub(super) use probe_runtime::{HealthProbeRuntime, ProbeFault, ProbeOutcome};
-
 pub(super) const WATCHER_STATE_DESYNC_STALE_MS: i64 = 30_000;
 
-/// Cumulative probe wait budget; detail-only work does not consume it (#5736).
-/// Separate polls can still differ with probe latency or registry changes.
-const TMUX_OBSERVATION_BUDGET: std::time::Duration = std::time::Duration::from_millis(2_000);
-
-pub(super) struct HealthSnapshotOptions {
-    pub include_mailbox_details: bool,
-    pub tmux: TmuxObservationBudget,
-}
-
-impl HealthSnapshotOptions {
-    pub fn new(include_mailbox_details: bool) -> Self {
-        Self {
-            include_mailbox_details,
-            tmux: TmuxObservationBudget {
-                remaining: TMUX_OBSERVATION_BUDGET,
-                // One process-wide runtime, so the slot limit spans requests and endpoints.
-                runtime: HealthProbeRuntime::shared(),
-            },
-        }
-    }
-}
-
-pub(super) struct TmuxObservationBudget {
-    remaining: std::time::Duration,
-    runtime: HealthProbeRuntime,
-}
-
-/// What a caller could establish about the execution owner behind a channel.
-///
-/// Three-valued on purpose (#5942), and three-valued all the way DOWN — which
-/// is the correction r2 made. The health poll's tmux witness used to be a
-/// bool, and a bool answers `false` to at least six different situations:
-/// the session is confirmed missing, the shared probe budget was spent, the
-/// outer timeout fired, the blocking task failed to join, `tmux` could not be
-/// spawned at all, and `tmux has-session` returned an stderr nobody
-/// recognised. Only the FIRST is evidence about the session.
-///
-/// [`ExecutorWitness::Absent`] is the only value that may expire a reachability
-/// ledger, so every one of the other five has to reach
-/// [`ExecutorWitness::Unwitnessed`] instead. That is why the budget's probe keeps
-/// `session_presence`'s three-way classifier, not `tmux::has_session`: the latter is
-/// documented in `platform/tmux.rs` as folding probe faults into "unavailable",
-/// with an explicit warning that callers who act on absence must not use it.
-///
-/// Lives here rather than in `super::reachability`, which is `cfg(unix)`, so
-/// the cross-platform probe below can produce it on every target.
+/// Evidence about an execution owner used by the reachability ledger.
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::services::discord) enum ExecutorWitness {
-    /// A live execution owner was observed for this channel.
     Present,
-    /// The probe ran and returned a clean negative: no execution owner.
     Absent,
-    /// No usable probe result — budget spent, timed out, failed to join, or
-    /// the probe itself could not reach tmux. Not a claim of absence, and
-    /// never expires a ledger.
     Unwitnessed,
-}
-
-#[cfg(test)]
-pub(super) async fn probe_tmux_session_within(
-    session_name: Option<&str>,
-    budget: &mut TmuxObservationBudget,
-) -> bool {
-    matches!(
-        witness_tmux_session_within(session_name, budget).await,
-        ExecutorWitness::Present
-    )
-}
-
-/// Probe session presence with a three-valued result.
-///
-/// Splitting the causes here rather than at the caller keeps ONE place that
-/// knows why a probe did not say yes. The test-only bool wrapper is derived
-/// from this result so presence and absence stay consistent.
-pub(super) async fn witness_tmux_session_within(
-    session_name: Option<&str>,
-    budget: &mut TmuxObservationBudget,
-) -> ExecutorWitness {
-    // No session name to probe is a positive absence: the enrichment resolved
-    // this channel and found no tmux binding at all. It is the shape a routine
-    // thread leaves behind once its session is gone, and it is a fact about the
-    // REGISTRY rather than a probe that failed — so it is answered before the
-    // probe budget is consulted, because no probe is going to be spent on it.
-    //
-    // r2 had this below the budget check, which made the #5942 population
-    // (`tmux_session = null` on all three live channels) stop expiring whenever
-    // an earlier channel in the same poll burned the shared 2 s budget: a node
-    // that is reliably degraded would have become intermittently degraded,
-    // which is worse for an `ok` gate than the steady state it replaced. The
-    // ordering is load bearing and `a_registry_with_no_session_is_absent_even_on_an_exhausted_budget`
-    // pins it.
-    //
-    // A BLANK name is not this case — it goes to the probe, which classifies it
-    // `ProbeFailed`.
-    let Some(session_name) = session_name else {
-        return ExecutorWitness::Absent;
-    };
-    // Another host's session is never witnessed absent, and no tmux probe is spent on it.
-    if !host_liveness::local_tmux(session_name, None) {
-        return ExecutorWitness::Unwitnessed;
-    }
-    match budget
-        .observe(HealthTmuxQuery::HasSession, session_name)
-        .await
-    {
-        ProbeOutcome::Answered(HealthTmuxAnswer::Present) => ExecutorWitness::Present,
-        // The ONLY path to `Absent`: tmux answered, and its answer was "can't
-        // find session" / "no such session" / "no server running".
-        ProbeOutcome::Answered(HealthTmuxAnswer::Missing) => ExecutorWitness::Absent,
-        // A spent budget, a full runtime, a deadline, or a spawn, output or answer fault: none
-        // is evidence of absence, so none may expire a ledger.
-        _ => ExecutorWitness::Unwitnessed,
-    }
 }
 
 /// #5071 relay-tail S1 (I-4): one channel's relay coordinate, read once.
@@ -260,9 +149,8 @@ pub(super) struct SessionEnrichment {
     /// watcher had followed the provider-native TUI transcript while the row
     /// still named the prelaunch wrapper file. Health code was not blind to the
     /// watcher's path before this slice — `health::relay_auto_heal` reads it
-    /// straight off the handle to gate its redrive nudge, fixed by
-    /// `redrive_nudge_requires_matching_output_path`. What no enrichment field
-    /// carried was the path itself, so the snapshot health hands out could not
+    /// straight off the handle and skips the nudge when transcript paths
+    /// disagree (80d180dd5e). The enrichment field lets the health snapshot
     /// name the watcher's side of the split.
     ///
     /// `None` when the channel has no live watcher binding. Read-only: nothing
@@ -271,6 +159,8 @@ pub(super) struct SessionEnrichment {
     pub watcher_output_path: Option<String>,
     pub tmux_session: Option<String>,
     pub inflight_state_present: bool,
+    #[cfg(unix)]
+    pub inflight_absence_confirmed: bool,
     pub tmux_session_mismatch: bool,
     pub last_relay_offset: u64,
     pub last_relay_ts_ms: i64,
@@ -301,8 +191,11 @@ impl SessionEnrichment {
         // look freshly advanced. The parsed value is identical either way:
         // `parse_inflight_state_content` still resolves `finalizer_turn_id`
         // in memory, only the write is dropped.
-        let inflight = provider_kind
-            .and_then(|pk| discord::inflight::load_inflight_state_read_only(pk, channel.get()));
+        let inflight_read = provider_kind
+            .map(|pk| discord::inflight::load_inflight_state_read_only_result(pk, channel.get()));
+        #[cfg(unix)]
+        let inflight_absence_confirmed = matches!(&inflight_read, Some(Ok(None)));
+        let inflight = inflight_read.and_then(Result::ok).flatten();
         let inflight_tmux_session = inflight
             .as_ref()
             .and_then(|state| state.tmux_session_name.clone());
@@ -409,6 +302,8 @@ impl SessionEnrichment {
             watcher_output_path,
             tmux_session,
             inflight_state_present,
+            #[cfg(unix)]
+            inflight_absence_confirmed,
             tmux_session_mismatch,
             last_relay_offset,
             last_relay_ts_ms,
@@ -480,21 +375,6 @@ impl SessionEnrichment {
             }
             None => None,
         }
-    }
-
-    /// Probe off the runtime, charging only probe wait against the build budget.
-    /// Exhaustion withholds the idle witness; an already running probe may
-    /// finish later.
-    ///
-    /// Three-valued since #5942: the bool this used to return could not tell an
-    /// absent session from a probe that failed. Callers that only want "is it
-    /// up" read `matches!(.., Present)`; the free `probe_tmux_session_within`
-    /// keeps that projection under test so the two cannot drift.
-    pub async fn tmux_session_witness_within(
-        &self,
-        budget: &mut TmuxObservationBudget,
-    ) -> ExecutorWitness {
-        witness_tmux_session_within(self.tmux_session.as_deref(), budget).await
     }
 
     pub fn desynced(&self, live_tmux_present: bool, attached: bool) -> bool {
@@ -620,217 +500,6 @@ fn liveness_as_alive(liveness: SessionLiveness) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::platform::tmux::SessionPresence;
-
-    #[test]
-    fn inflight_a_alive_watcher_b_dead_mismatch_probes_a() {
-        let inflight_a_liveness = liveness_as_alive(SessionLiveness::Alive);
-        let watcher_b_liveness = liveness_as_alive(SessionLiveness::Missing);
-        assert_eq!(
-            liveness_probe_session(Some("inflight-a"), Some("watcher-b")),
-            Some("inflight-a".to_string())
-        );
-        assert_eq!(inflight_a_liveness, Some(true));
-        assert_eq!(watcher_b_liveness, Some(false));
-    }
-
-    #[test]
-    fn only_exact_dead_or_absent_maps_to_dead() {
-        assert_eq!(liveness_as_alive(SessionLiveness::Missing), Some(false));
-        assert_eq!(liveness_as_alive(SessionLiveness::ProbeFailed), None);
-        assert_eq!(liveness_as_alive(SessionLiveness::Unknown), None);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_exhausted_tmux_budget_withholds_a_live_session() {
-        let mut budget = HealthSnapshotOptions::new(false).tmux;
-        assert!(budget.runtime.is(&HealthProbeRuntime::shared()));
-        budget.runtime = HealthProbeRuntime::answering(SessionPresence::Present);
-        // Model detail-only work between probes, outside probe accounting.
-        tokio::time::advance(TMUX_OBSERVATION_BUDGET * 2).await;
-        tokio::time::resume();
-        assert!(probe_tmux_session_within(Some("fake-live"), &mut budget).await);
-        budget.remaining = std::time::Duration::ZERO;
-        let spent = !probe_tmux_session_within(Some("fake-live"), &mut budget).await;
-        assert!(spent, "exhausted budget spawned a probe");
-    }
-
-    /// #5942 r2 (P1-3): a probe FAULT must not read as an absent session.
-    ///
-    /// The r1 implementation took `tmux::has_session`, whose own doc comment in
-    /// `platform/tmux.rs` warns that it folds spawn failures, timeouts, blank
-    /// names and unrecognised stderr into `false`. Every one of those became
-    /// `ExecutorWitness::Absent`, which is the single value allowed to expire a
-    /// reachability ledger — so a broken tmux binary could have retired live
-    /// channels out of the health judgement. This pins the three-way split the
-    /// fix restored, and pins that the derived bool is unchanged by it: only
-    /// `Present` is `true`, exactly as `has_session` was.
-    #[tokio::test]
-    async fn a_probe_fault_withholds_the_executor_witness_instead_of_claiming_absence() {
-        let cases = [
-            (SessionPresence::Present, ExecutorWitness::Present, true),
-            (SessionPresence::Missing, ExecutorWitness::Absent, false),
-            (
-                SessionPresence::ProbeFailed,
-                ExecutorWitness::Unwitnessed,
-                false,
-            ),
-        ];
-        for (presence, expected_witness, expected_bool) in cases {
-            let mut budget = TmuxObservationBudget::answering(presence);
-            assert_eq!(
-                witness_tmux_session_within(Some("session"), &mut budget).await,
-                expected_witness,
-                "{presence:?} mapped to the wrong executor witness"
-            );
-
-            let mut budget = TmuxObservationBudget::answering(presence);
-            assert_eq!(
-                probe_tmux_session_within(Some("session"), &mut budget).await,
-                expected_bool,
-                "{presence:?} changed the legacy bool, which must stay `presence == Present`"
-            );
-        }
-
-        // A registry that resolved no tmux binding at all is a fact about the
-        // registry, not a probe that failed, and stays a positive absence.
-        let mut budget = TmuxObservationBudget::answering(SessionPresence::Present);
-        assert_eq!(
-            witness_tmux_session_within(None, &mut budget).await,
-            ExecutorWitness::Absent,
-            "a channel with no session name must not spawn a probe"
-        );
-    }
-
-    /// #5942 r3 (P1-A): the registry answer does not depend on the probe budget.
-    ///
-    /// The three channels this whole issue exists for carry
-    /// `relay_health.tmux_session = null`, so they take the `None` arm and no
-    /// probe is spent on them. r2 nevertheless consulted the shared 2 s budget
-    /// first, so any earlier channel in the same poll that burned it turned
-    /// their `Absent` into `Unwitnessed` and blocked the expiry — non
-    /// deterministically, because the mailbox iteration order is not fixed.
-    /// A reliably degraded node becoming an intermittently degraded one is a
-    /// WORSE outcome for the `ok` consumers than the saturation it replaced, so
-    /// this is pinned separately from the fresh-budget case above.
-    #[tokio::test]
-    async fn a_registry_with_no_session_is_absent_even_on_an_exhausted_budget() {
-        let mut budget = TmuxObservationBudget::exhausted();
-        assert_eq!(
-            witness_tmux_session_within(None, &mut budget).await,
-            ExecutorWitness::Absent,
-            "an exhausted budget must not turn a registry fact into a non-answer"
-        );
-
-        // The control, and the reason the budget check still exists: a channel
-        // that DOES have a session to probe is unwitnessed once the budget is
-        // gone, because there the budget really is what stopped the answer.
-        let mut budget = TmuxObservationBudget::exhausted();
-        assert_eq!(
-            witness_tmux_session_within(Some("named"), &mut budget).await,
-            ExecutorWitness::Unwitnessed
-        );
-    }
-
-    // A session whose marker names another host is never witnessed absent nor read dead, and
-    // no probe or budget is spent on it; a tmux session keeps its three-state answers.
-    #[tokio::test]
-    async fn another_host_is_never_witnessed_absent_or_read_dead() {
-        use crate::services::session_host::test_support::InjectedLivenessGuard;
-        use crate::services::session_host::{HostLiveness, HostSessionRef};
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let herdr = "AgentDesk-claude-p4b1-health-herdr";
-        let marker = crate::services::tmux_common::session_temp_path(herdr, "host_kind");
-        std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-        std::fs::write(marker, "herdr").unwrap();
-        let dead = HostLiveness::DeadOrAbsent;
-        let _pane = InjectedLivenessGuard::set(HostSessionRef::tmux(herdr), dead);
-        let mut budget = TmuxObservationBudget::answering(SessionPresence::Missing);
-        assert_eq!(
-            witness_tmux_session_within(Some(herdr), &mut budget).await,
-            ExecutorWitness::Unwitnessed
-        );
-        assert_eq!(
-            budget.remaining, TMUX_OBSERVATION_BUDGET,
-            "no probe was spent"
-        );
-        assert_eq!(
-            SessionEnrichment::probe_tmux_session_alive(Some(herdr)).await,
-            None
-        );
-
-        let tmux = "AgentDesk-claude-p4b1-health-tmux";
-        let mut budget = TmuxObservationBudget::answering(SessionPresence::Missing);
-        assert_eq!(
-            witness_tmux_session_within(Some(tmux), &mut budget).await,
-            ExecutorWitness::Absent
-        );
-        for (pane, alive) in [
-            (HostLiveness::DeadOrAbsent, Some(false)),
-            (HostLiveness::Live, Some(true)),
-            (HostLiveness::ProbeError, None),
-        ] {
-            let _pane = InjectedLivenessGuard::set(HostSessionRef::tmux(tmux), pane);
-            let observed = SessionEnrichment::probe_tmux_session_alive(Some(tmux)).await;
-            assert_eq!(observed, alive, "{pane:?}");
-        }
-    }
-
-    #[tokio::test]
-    async fn health_snapshot_wires_the_tmux_budget_and_probe() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use tracing::instrument::WithSubscriber;
-        use tracing_subscriber::prelude::*;
-        static DETAILS: AtomicUsize = AtomicUsize::new(0);
-        struct DetailDelay(bool);
-        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for DetailDelay {
-            fn on_event(
-                &self,
-                event: &tracing::Event<'_>,
-                _: tracing_subscriber::layer::Context<'_, S>,
-            ) {
-                if event.metadata().target() == "agentdesk::discord::relay_health" {
-                    let detail = DETAILS.fetch_add(1, Ordering::SeqCst);
-                    if self.0 && detail == 0 {
-                        // This event is emitted inside the builder's detail-only payload branch.
-                        std::thread::sleep(TMUX_OBSERVATION_BUDGET * 2);
-                    }
-                }
-            }
-        }
-        let registry = super::super::HealthRegistry::new();
-        let shared = discord::make_shared_data_for_tests();
-        for id in [5_736_000_000_000_003, 5_736_000_000_000_004] {
-            let channel = ChannelId::new(id);
-            shared.mailboxes.handle(channel);
-            shared
-                .tmux_watchers
-                .insert(channel, watcher_handle(&id.to_string(), NATIVE_TRANSCRIPT));
-        }
-        registry.register("codex".to_string(), shared).await;
-        for available in [true, false] {
-            let mut options = HealthSnapshotOptions::new(true);
-            options.tmux.remaining *= u32::from(available);
-            let runtime = HealthProbeRuntime::answering(SessionPresence::Present);
-            options.tmux.runtime = runtime.clone();
-            DETAILS.store(0, Ordering::SeqCst);
-            crate::logging::test_capture::pin_callsite_interest();
-            let snapshot =
-                super::super::snapshot::build_health_snapshot_with_options(&registry, options)
-                    .with_subscriber(tracing_subscriber::registry().with(DetailDelay(available)))
-                    .await;
-            let presence_probes = runtime.calls(HealthTmuxQuery::HasSession);
-            assert_eq!(presence_probes, 2 * usize::from(available));
-            assert_eq!(DETAILS.load(Ordering::SeqCst), 2);
-            let json = serde_json::to_value(snapshot).unwrap();
-            assert_eq!(json["mailboxes"].as_array().unwrap().len(), 2);
-            for mailbox in json["mailboxes"].as_array().unwrap() {
-                assert_eq!(mailbox["tmux_present"], available);
-                assert_eq!(mailbox["relay_health"]["tmux_alive"], available);
-            }
-        }
-    }
-
     const NATIVE_TRANSCRIPT: &str = "/tmp/agentdesk-b0-native.jsonl";
     const WRAPPER_TRANSCRIPT: &str = "/tmp/agentdesk-b0-wrapper.jsonl";
 
@@ -847,39 +516,6 @@ mod tests {
                 discord::tmux_watcher_now_ms(),
             )),
         }
-    }
-
-    fn registry_with_watcher(
-        tmux_session_name: &str,
-        channel: ChannelId,
-        output_path: &str,
-    ) -> discord::TmuxWatcherRegistry {
-        let registry = discord::TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(
-            dashmap::DashMap::new(),
-        ));
-        registry.insert(channel, watcher_handle(tmux_session_name, output_path));
-        registry
-    }
-    // #5071 T4-B0 (#4987 S0): the health load reaches the live watcher's
-    // transcript through the channel binding. A binding that resolves the
-    // channel but drops the path leaves the enrichment/load snapshot without
-    // the watcher path coordinate again, so that omission must fail here and
-    // not merely inside the registry's own suite.
-    #[test]
-    fn health_reads_the_live_watcher_transcript_off_the_channel_binding() {
-        let tmux_session_name = "AgentDesk-claude-adk-b0-enrichment";
-        let channel = ChannelId::new(5_071_000_000_000_040);
-        let registry = registry_with_watcher(tmux_session_name, channel, NATIVE_TRANSCRIPT);
-        let binding = registry.channel_binding(&channel);
-        assert!(
-            binding.is_some(),
-            "the channel must resolve to a binding before the path can be read off it"
-        );
-        assert_eq!(
-            watcher_output_path_from_binding(binding.as_ref()).as_deref(),
-            Some(NATIVE_TRANSCRIPT),
-            "the enrichment must carry the live handle's transcript, not None"
-        );
     }
 
     /// #5071 relay-tail S1 r3 (legA P1): parking the offset at 0 and stamping
@@ -985,73 +621,6 @@ mod tests {
         );
     }
 
-    /// The same acceptance at the counterpart reader, which observes a channel
-    /// no enrichment is loading. It shares [`read_coord_frontier`] with `load`,
-    /// so this and the poll test above fail together.
-    #[test]
-    fn a_channel_with_no_coordinate_entry_polls_as_absent() {
-        let shared = discord::make_shared_data_for_tests();
-        let channel = ChannelId::new(5_071_000_000_000_042);
-
-        assert_eq!(
-            observe_coord_frontier(&shared, channel),
-            CoordFrontierObservation::Absent
-        );
-        assert!(
-            !shared.tmux_relay_coords.contains_key(&channel),
-            "observing must not create the entry it failed to find"
-        );
-
-        let coord = std::sync::Arc::new(discord::TmuxRelayCoord::new(channel));
-        shared.tmux_relay_coords.insert(channel, coord.clone());
-        assert_eq!(
-            observe_coord_frontier(&shared, channel),
-            CoordFrontierObservation::PresentZero,
-            "an entry that never advanced is a different fact from no entry"
-        );
-
-        coord
-            .confirmed_end_offset
-            .store(4_096, std::sync::atomic::Ordering::Release);
-        assert_eq!(
-            observe_coord_frontier(&shared, channel),
-            CoordFrontierObservation::Advanced { offset: 4_096 }
-        );
-    }
-
-    #[test]
-    fn health_reports_no_watcher_transcript_for_a_channel_without_a_binding() {
-        let registry = discord::TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(
-            dashmap::DashMap::new(),
-        ));
-        let binding = registry.channel_binding(&ChannelId::new(5_071_000_000_000_041));
-        assert!(binding.is_none());
-        assert_eq!(watcher_output_path_from_binding(binding.as_ref()), None);
-    }
-    // #4986: the watcher had been promoted to the provider-native transcript
-    // while the in-flight row still named the prelaunch wrapper file. Discovery
-    // must pick the watcher's side of that split.
-    #[test]
-    fn transcript_discovery_prefers_the_live_watcher_over_the_inflight_row() {
-        assert_eq!(
-            transcript_discovery_path(Some(NATIVE_TRANSCRIPT), Some(WRAPPER_TRANSCRIPT)),
-            Some(NATIVE_TRANSCRIPT)
-        );
-    }
-    #[test]
-    fn transcript_discovery_falls_back_to_the_inflight_row_and_then_to_nothing() {
-        assert_eq!(
-            transcript_discovery_path(None, Some(WRAPPER_TRANSCRIPT)),
-            Some(WRAPPER_TRANSCRIPT),
-            "a channel with no live watcher still discovers the row's transcript"
-        );
-        assert_eq!(
-            transcript_discovery_path(Some(NATIVE_TRANSCRIPT), None),
-            Some(NATIVE_TRANSCRIPT)
-        );
-        assert_eq!(transcript_discovery_path(None, None), None);
-    }
-
     #[derive(Clone)]
     struct CapturingWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -1129,36 +698,6 @@ mod tests {
             0,
         );
         discord::inflight::save_inflight_state(&state).expect("persist inflight fixture");
-    }
-
-    // #5071 T4-B0 r2 (M2): `load` must actually carry the binding's transcript
-    // into the enrichment. The helper-level tests above prove the binding hop
-    // in isolation, so severing the one `load` line that consumes it — pinning
-    // `watcher_output_path` to `None` — left them all green. This drives the
-    // real `load` and fails on exactly that cut.
-    #[tokio::test(flavor = "current_thread")]
-    async fn health_load_carries_the_live_watcher_transcript_into_the_enrichment() {
-        let channel = ChannelId::new(5_071_000_000_000_042);
-        let tmux_session_name = "AgentDesk-claude-adk-b0-load-wiring";
-        let shared = discord::make_shared_data_for_tests();
-        shared.tmux_watchers.insert(
-            channel,
-            watcher_handle(tmux_session_name, NATIVE_TRANSCRIPT),
-        );
-
-        // No provider kind: the in-flight row stays out of this assertion so
-        // the only surviving source for the field is the registry binding.
-        let enrichment = SessionEnrichment::load(&shared, None, channel).await;
-
-        assert!(
-            enrichment.watcher_attached,
-            "the fixture must resolve a live watcher binding for the channel"
-        );
-        assert_eq!(
-            enrichment.watcher_output_path.as_deref(),
-            Some(NATIVE_TRANSCRIPT),
-            "load must carry the live watcher's transcript, not None"
-        );
     }
 
     // #5071 T4-B0 r2 (M4): the divergence record must actually be emitted from

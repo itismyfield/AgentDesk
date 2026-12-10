@@ -116,8 +116,7 @@ pub(super) async fn handle_delivery_epilogue(
     let terminal_delivery_committed = ctx.terminal_delivery_committed;
     let terminal_body_visible = ctx.terminal_body_visible;
     let no_visible_result = ctx.terminal_delivery_committed && !terminal_body_visible
-        && state.inflight_state.routine_presentation.terminal_presentation()
-            == crate::services::discord::routine_presentation::TerminalPresentation::NoVisibleResult;
+        && state.inflight_state.routine_presentation.quiet(&full_response);
     let preserve_inflight_for_cleanup_retry = ctx.preserve_inflight_for_cleanup_retry;
     // A protected request settles its dispatch only after an ordinary classification.
     let pool = shared_owned.pg_pool.as_ref();
@@ -332,7 +331,7 @@ pub(super) async fn handle_delivery_epilogue(
             if ctx.provider_failure {
                 *state.input_marked = tv_fail(&shared_owned, channel_id, user_msg_id, inflight_generation, "fail").await;
             } else if input_confirmed {
-                *state.input_marked = tv_done(&shared_owned, channel_id, user_msg_id, inflight_generation, "done").await;
+                *state.input_marked = tv_done(&shared_owned, channel_id, user_msg_id, inflight_generation, "bridge_terminal_delivery").await;
             }
         }
 

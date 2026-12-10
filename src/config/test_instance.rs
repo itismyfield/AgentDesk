@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 mod agy_cell;
+pub(crate) mod claude_slot;
 pub mod environment;
 pub mod lifecycle;
 
@@ -453,6 +454,12 @@ mod owner {
 
         pub(crate) fn contains_pane(&self, pane: &str) -> bool {
             self.workspaces.iter().any(|owned| owned.pane_id == pane)
+        }
+
+        pub(crate) fn contains_workspace(&self, workspace: &str) -> bool {
+            self.workspaces
+                .iter()
+                .any(|owned| owned.workspace_id == workspace)
         }
 
         fn valid(&self, instance: &TestInstance) -> bool {

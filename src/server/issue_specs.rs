@@ -3,6 +3,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 
+use super::validation::normalize_required;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParsedIssueSpec {
     pub acceptance_criteria: Vec<String>,
@@ -264,17 +266,6 @@ fn sha256_hex(value: &str) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-fn normalize_required(field: &str, value: &str) -> Result<String, String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Err(format!("{field} is required"));
-    }
-    if trimmed.len() > 256 {
-        return Err(format!("{field} is too long"));
-    }
-    Ok(trimmed.to_string())
-}
-
 fn clean_optional(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
@@ -327,7 +318,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
 /// Split out of `tests` so the two parser tests above keep running in every
 /// lane while the Postgres-backed test below is scheduled only where a server
 /// exists. The module name carries the `_pg_` lane token deliberately: the PR
@@ -336,8 +326,49 @@ mod tests {
 /// trailing `_pg` suffix satisfies the first and slips through the second, so
 /// the token has to sit *inside* the path. Inside a bare `tests` module this
 /// test carried no token at all and ran in every PG-less lane (#5218).
+#[cfg(test)]
 mod issue_specs_pg_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn campaign_required_text_trims_and_limits_utf8_bytes() {
+        use crate::dispatch::test_support::DispatchPostgresTestDb;
+        use crate::server::{task_dispatch_claims, test_phase_runs};
+
+        let db = DispatchPostgresTestDb::create("agentdesk_required_text", "required text").await;
+        let pool = db.connect_and_migrate().await;
+        let boundary = "é".repeat(128);
+        for (input, error) in [
+            (" \t\u{2003}\n".to_string(), Some("is required")),
+            (format!(" {boundary}\t"), None),
+            (format!("{boundary}a"), Some("is too long")),
+        ] {
+            let expected = |field| error.map_or(Ok(()), |reason| Err(format!("{field} {reason}")));
+            let spec = serde_json::from_value(json!({"issue_id": input, "body": ""}))
+                .expect("issue spec request");
+            let claim = serde_json::from_value(json!({"claim_owner": input}))
+                .expect("dispatch claim request");
+            let run = serde_json::from_value(json!({"phase_key": "smoke", "head_sha": input}))
+                .expect("test phase run request");
+
+            let spec = upsert_issue_spec(&pool, &spec).await.map(|spec| {
+                assert_eq!(spec.issue_id, boundary);
+            });
+            assert_eq!(spec, expected("issue_id"));
+            assert_eq!(
+                task_dispatch_claims::claim_task_dispatches(&pool, &claim)
+                    .await
+                    .map(|_| ()),
+                expected("claim_owner"),
+            );
+            let run = test_phase_runs::upsert_test_phase_run(&pool, &run)
+                .await
+                .map(|run| assert_eq!(run.head_sha, boundary));
+            assert_eq!(run, expected("head_sha"));
+        }
+        pool.close().await;
+        db.drop().await;
+    }
 
     /// A missing fixture base fails the test instead of passing silently, and
     /// every call below panics on error, so a broken server fails too.

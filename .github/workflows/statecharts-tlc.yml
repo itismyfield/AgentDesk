@@ -30,12 +30,12 @@ env:
 jobs:
   tlc:
     name: Statecharts TLC (${{ matrix.shard }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -82,6 +82,7 @@ jobs:
           key: tla2tools-${{ env.TLA2TOOLS_VERSION }}-${{ env.TLA2TOOLS_SHA256 }}
 
       - name: Checker self-tests
+        if: ${{ matrix.shard == 0 }}
         run: python3 -m unittest tests.test_statecharts_tlc
 
       - name: Check models against expected.tsv
@@ -93,7 +94,7 @@ jobs:
         run: |
           set -euo pipefail
           args=(--java java --timeout 300 --jobs 2)
-          args+=(--shard-index "$SHARD_INDEX" --shard-count 4)
+          args+=(--shard-index "$SHARD_INDEX" --shard-count 8)
           args+=(--report-json "$RUNNER_TEMP/tlc-${SHARD_INDEX}.json" --summary "$GITHUB_STEP_SUMMARY")
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             args+=(--base "$BASE_SHA" --head "$HEAD_SHA")
@@ -113,7 +114,7 @@ jobs:
     name: Statecharts TLC coverage and timings
     needs: tlc
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -140,7 +141,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          args=(--aggregate-reports "$RUNNER_TEMP/tlc-reports" --shard-count 4 --summary "$GITHUB_STEP_SUMMARY")
+          args=(--aggregate-reports "$RUNNER_TEMP/tlc-reports" --shard-count 8 --summary "$GITHUB_STEP_SUMMARY")
           args+=(--upstream-result "$TLC_RESULT")
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             args+=(--base "$BASE_SHA" --head "$HEAD_SHA")
@@ -153,7 +154,7 @@ jobs:
     if: >-
       always() && github.event_name == 'schedule' &&
       (needs.tlc.result != 'success' || needs.summary.result != 'success')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       issues: write

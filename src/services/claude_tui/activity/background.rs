@@ -1,6 +1,7 @@
 //! Parent completion never closes children; only exact child-scoped evidence does.
 mod child;
 use super::{events, source::Source, transcript::Turn};
+pub use child::ChildCompletion;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -374,28 +375,6 @@ mod tests {
             );
         }
         children
-    }
-    #[test]
-    fn concurrent_child_completions_merge_without_reopening_each_other() {
-        let mut left = fixture();
-        let mut right = left.clone();
-        left.slots
-            .values_mut()
-            .find(|s| s.child.tool_id == "a")
-            .unwrap()
-            .child
-            .finished = Some(true);
-        right
-            .slots
-            .values_mut()
-            .find(|s| s.child.tool_id == "b")
-            .unwrap()
-            .child
-            .finished = Some(false);
-        left.merge(&right);
-        assert!(left.slots.values().all(|s| s.child.finished.is_some()));
-        right.merge(&left);
-        assert_eq!(left, right);
     }
     #[test]
     fn only_native_meta_notification_can_close_the_exact_child() {

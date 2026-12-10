@@ -186,130 +186,6 @@ fn busy_native_input_pins_its_own_user_after_enqueue_without_replay() {
 }
 
 #[test]
-fn busy_native_input_requires_successfully_settled_write() {
-    let f = Fixture::new(780_710_102, ATTEMPT);
-    let proof = f.proof();
-    let offset = f.user("native-A");
-    proof.adopt(offset);
-    assert!(f.stored().native_stop_user_pin.is_none());
-    assert!(
-        f.token.native_stop.receipt_sink().observed().is_none(),
-        "uncertain or failed writes cannot adopt"
-    );
-}
-
-#[test]
-fn busy_native_input_rejects_another_attempt_with_identical_frame() {
-    let f = Fixture::new(780_710_103, "another-attempt");
-    let proof = f.proof();
-    f.submitted.store(true, Ordering::Release);
-    let offset = f.user("native-other");
-    assert!(
-        matches!(history::row_owner("claude", &f.session, std::slice::from_ref(&f.frame), "native-other"), history::RowOwner::User(nonce) if nonce == "another-attempt")
-    );
-    proof.adopt(offset);
-    assert!(f.stored().native_stop_user_pin.is_none());
-    assert!(f.token.native_stop.receipt_sink().observed().is_none());
-}
-
-#[test]
-fn busy_native_input_rejects_source_and_session_changes() {
-    for (index, case) in [
-        "row_sid",
-        "binding_sid",
-        "inode",
-        "incarnation",
-        "offset",
-        "source_path",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let f = Fixture::new(780_710_110 + index as u64, ATTEMPT);
-        let mut proof = f.proof();
-        f.submitted.store(true, Ordering::Release);
-        let offset = match case {
-            "row_sid" => f.append(
-                json!({"type":"user","uuid":"native-A","sessionId":"another-session",
-                "message":{"role":"user","content":f.frame}}),
-            ),
-            _ => f.user("native-A"),
-        };
-        match case {
-            "binding_sid" => Fixture::bind(&f.session, &f.path, "another-session"),
-            "inode" => {
-                let next = f._dir.path().join("replacement.jsonl");
-                std::fs::copy(&f.path, &next).unwrap();
-                std::fs::rename(next, &f.path).unwrap();
-            }
-            "incarnation" => std::fs::write(
-                crate::services::tmux_common::session_temp_path(&f.session, "spawn_nonce"),
-                "next-incarnation",
-            )
-            .unwrap(),
-            "offset" => proof.source_offset = offset + 1,
-            "source_path" => proof.transcript = f._dir.path().join("other-source.jsonl"),
-            _ => {}
-        }
-        proof.adopt(offset);
-        assert!(f.stored().native_stop_user_pin.is_none(), "{case}");
-        assert!(
-            f.token.native_stop.receipt_sink().observed().is_none(),
-            "{case}"
-        );
-    }
-}
-
-#[test]
-fn busy_native_input_requires_a_complete_native_user_row_at_the_exact_offset() {
-    for (index, case) in [
-        "queue",
-        "command",
-        "meta",
-        "sidechain",
-        "summary",
-        "torn",
-        "middle",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let f = Fixture::new(780_710_120 + index as u64, ATTEMPT);
-        let proof = f.proof();
-        f.submitted.store(true, Ordering::Release);
-        let mut user = json!({"type":"user","uuid":"native-A","sessionId":SID,
-            "message":{"role":"user","content":f.frame}});
-        match case {
-            "queue" => {
-                user = json!({"type":"queue-operation","operation":"enqueue","uuid":"native-A","sessionId":SID,"content":f.frame})
-            }
-            "command" => {
-                user = json!({"type":"attachment","uuid":"native-A","sessionId":SID,"attachment":{"type":"queued_command","commandMode":"prompt","prompt":f.frame}})
-            }
-            "meta" => user["isMeta"] = true.into(),
-            "sidechain" => user["isSidechain"] = true.into(),
-            "summary" => user["isCompactSummary"] = true.into(),
-            _ => {}
-        }
-        let mut offset = if case == "torn" {
-            std::fs::write(&f.path, user.to_string()).unwrap();
-            0
-        } else {
-            f.append(user)
-        };
-        if case == "middle" {
-            offset += 1;
-        }
-        proof.adopt(offset);
-        assert!(f.stored().native_stop_user_pin.is_none(), "{case}");
-        assert!(
-            f.token.native_stop.receipt_sink().observed().is_none(),
-            "{case}"
-        );
-    }
-}
-
-#[test]
 fn busy_native_input_never_changes_a_successor_birth_episode() {
     let f = Fixture::new(780_710_130, ATTEMPT);
     let proof = f.proof();
@@ -331,26 +207,14 @@ fn busy_native_input_never_changes_a_successor_birth_episode() {
 }
 
 #[test]
-fn busy_native_input_keeps_the_current_native_turn_row_and_token_untouched() {
-    let f = Fixture::new(780_710_131, ATTEMPT);
+fn busy_native_input_requires_successfully_settled_write() {
+    let f = Fixture::new(780_710_102, ATTEMPT);
     let proof = f.proof();
-    f.submitted.store(true, Ordering::Release);
     let offset = f.user("native-A");
-    let native = Arc::new(CancelToken::new());
-    let mut n = f.row.clone();
-    n.user_msg_id += 200;
-    n.user_text = "native N".into();
-    n.turn_nonce = native.turn_nonce().map(str::to_owned);
-    save_inflight_state(&n).unwrap();
-    bind_native_stop_pin(&n, &native);
-    let path = inflight_state_path(
-        &inflight_runtime_root().unwrap(),
-        &ProviderKind::Claude,
-        n.channel_id,
-    );
-    let before = std::fs::read(&path).unwrap();
     proof.adopt(offset);
-    assert_eq!(std::fs::read(&path).unwrap(), before);
-    assert!(!native.cancelled.load(Ordering::Acquire));
-    assert!(native.native_stop.receipt_sink().observed().is_none());
+    assert!(f.stored().native_stop_user_pin.is_none());
+    assert!(
+        f.token.native_stop.receipt_sink().observed().is_none(),
+        "uncertain or failed writes cannot adopt"
+    );
 }

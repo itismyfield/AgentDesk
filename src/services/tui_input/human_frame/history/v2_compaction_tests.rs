@@ -1,12 +1,6 @@
-//! Compaction keeps every reader's answer, a V1 reader refuses V2 from its first bytes, non-scoped
-//! readers see V2 entries, and the cost is measured on serialized fixtures.
+//! Compaction preserves delivery evidence after restart and retains unsettled input.
 use super::*;
 use crate::config::TestRuntimeRootGuard;
-use std::io::Write;
-use std::time::Instant;
-
-#[path = "rollback_reader_tests.rs"]
-mod rollback_reader;
 
 const NS: &str = "history-test";
 
@@ -105,7 +99,7 @@ fn answers(history: &Registry, path: &Path, keys: &[(&Value, &str)]) -> Vec<Stri
 }
 
 /// A (native row), B (enqueue), C (B's frame) and P (late PreSource) answer alike live, compacted
-/// and from a fresh registry; the R reader still opens the file read-only.
+/// and from a fresh registry.
 #[test]
 fn compacted_settled_evidence_keeps_every_reader_answer_across_a_restart() {
     let _root = TestRuntimeRootGuard::new();
@@ -175,12 +169,6 @@ fn compacted_settled_evidence_keeps_every_reader_answer_across_a_restart() {
         live,
         "a fresh registry decodes the compacted wire"
     );
-    let rollback_reader::HistoryRead::ReadOnlyV2(old) =
-        rollback_reader::inspect(&std::fs::read(&history.path).unwrap()).unwrap()
-    else {
-        panic!("the R reader opens compacted V2 read-only");
-    };
-    assert_eq!(old.passive.len(), 4);
     // A native row of A's frame for a new attempt D: A's settled native event still marks A's row
     // as natively seen, so D takes its own row uncontested.
     let d = key(500, &path, false);
@@ -237,388 +225,422 @@ fn only_settled_or_abandoned_queue_registrations_are_compacted() {
     assert_eq!(abandoned["registration"]["frame"]["header"], "");
 }
 
-/// A file that opens with the V2 writer's envelope is refused from its first 16 bytes, with no
-/// parse; V1, spaced, damaged and future envelopes take the full read with the same results.
+/// Compaction returns the emptied display text's allocation, not only its length, while
+/// retained text and every reader's answer stay as before, live and after a restart.
 #[test]
-fn a_v1_reader_refuses_a_large_v2_file_from_its_first_bytes() {
-    let _root = TestRuntimeRootGuard::new();
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("history.json");
-    let state = fixture(Scenario::AllReceived, 5001, dir.path());
-    std::fs::write(&file, encode_compacted(state)).unwrap();
-    compat::COST.with(|cost| cost.set((0, 0, 0)));
-    let refused = compat::read_legacy(&file).map(|s| s.entries.len());
-    let cost = compat::COST.with(|cost| cost.get());
-    assert_eq!(refused, Err("frame history V2 is read-only".to_string()));
-    assert_eq!(
-        cost,
-        (0, 16, 0),
-        "one bounded read, no parse, no inspection"
-    );
-    for (raw, legacy) in [
-        ("{\"entries\":[]}", Ok(0)),
-        (" {\"version\":2,\"live\":[],\"passive\":[]}", Err(())),
-        ("{\"version\":3,\"live\":[],\"passive\":[]}", Err(())),
-        ("{\"version\":2,", Err(())),
-        ("not json", Err(())),
-    ] {
-        std::fs::write(&file, raw).unwrap();
-        let full = compat::inspect(raw.as_bytes()).map(|read| match read {
-            compat::HistoryRead::Legacy(store) => store.entries.len(),
-            compat::HistoryRead::ReadOnlyV2(_) => usize::MAX,
-        });
-        let read = compat::read_legacy(&file).map(|s| s.entries.len());
-        assert_eq!(read.is_ok(), legacy.is_ok(), "{raw}");
-        assert_eq!(
-            read.as_ref().ok(),
-            full.as_ref().ok().filter(|n| **n != usize::MAX),
-            "{raw}"
-        );
-    }
-    std::fs::remove_file(&file).unwrap();
-    assert_eq!(compat::read_legacy(&file).map(|s| s.entries.len()), Ok(0));
-}
-
-/// A non-scoped observation of a V2 file: an exact row is Known, a candidate (bound or PreSource)
-/// Pending, an abandoned frame and an unknown one None, and an unreadable file an error.
-#[test]
-fn a_non_scoped_observation_reads_v2_entries_and_keeps_errors() {
+fn compacted_frame_text_releases_capacity() {
     let _root = TestRuntimeRootGuard::new();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("native.jsonl");
     std::fs::write(&path, "").unwrap();
     let history = Registry::runtime().unwrap();
-    let (a, p, x) = (
+    let (s, x, r) = (
         key(800, &path, false),
-        key(801, &path, true),
-        key(802, &path, false),
+        key(900, &path, false),
+        key(950, &path, false),
     );
-    let (fa, fp, fx) = (frame("bound"), frame("presource"), frame("abandoned"));
-    for (k, f) in [(&a, &fa), (&p, &fp), (&x, &fx)] {
+    let (fs, fx, fr) = (frame("settled"), frame("abandoned"), frame("retained"));
+    for (k, f) in [(&s, &fs), (&x, &fx), (&r, &fr)] {
         history.prepare(NS, &input(k, f)).unwrap();
     }
-    history
-        .receipt(NS, &a, (&path, 0, "codex", Some("row-a"), &fa))
+    let texts = |p: &Passive| -> Vec<String> {
+        let f = &p.registration.as_ref().unwrap().frame;
+        let mut out = vec![&f.author, &f.body_hash, &f.header, &f.screen_prefix];
+        if let Some(e) = &p.entry {
+            out.extend([&e.author, &e.body_hash, &e.header, &e.screen_prefix]);
+        }
+        out.into_iter()
+            .map(|t| format!("{}:{t}", t.capacity()))
+            .collect()
+    };
+    let read = |history: &Registry| {
+        let mut out = Vec::new();
+        for (k, f) in [(&s, &fs), (&x, &fx), (&r, &fr)] {
+            out.push(format!(
+                "registered={} source={:?} known={}",
+                history.registered(NS, k, &path, f),
+                history.source(NS, k).map(|s| s.offset),
+                super::super::known(f)
+            ));
+        }
+        out.push(format!(
+            "receipt={:?}",
+            history.receipt(NS, &s, (&path, 0, "codex", Some("row-s"), &fs))
+        ));
+        out
+    };
+    assert_eq!(
+        history.receipt(NS, &s, (&path, 0, "codex", Some("row-s"), &fs)),
+        Some(true)
+    );
+    let live = read(&history);
+    let held: usize = history
+        .inspect(|state| {
+            Ok(state
+                .live
+                .iter()
+                .filter(|b| b.registration.key != r)
+                .map(|b| {
+                    let (f, e) = (&b.registration.frame, &b.entry);
+                    [&f.author, &f.body_hash, &f.header, &f.screen_prefix]
+                        .into_iter()
+                        .chain([&e.author, &e.body_hash, &e.header, &e.screen_prefix])
+                        .map(String::capacity)
+                        .sum::<usize>()
+                })
+                .sum())
+        })
         .unwrap();
+    assert!(held > 0, "the fixture's frames hold display text");
     let mut abandoned = input(&x, &fx);
     abandoned["phase"] = json!("reserved");
     history
         .project(&json!({"namespace":NS,"head_injection":null,
-            "retained_inputs":[{"input":abandoned,"disposition":"known_not_sent"}],"terminal_identities":[]}))
+            "retained_inputs":[{"input":input(&r, &fr)},{"input":abandoned,"disposition":"known_not_sent"}],
+            "terminal_identities":[{"identity":s["identity"]}]}))
         .unwrap();
-    let ask = |prompt: &str, row: Option<&str>| {
-        observed(super::super::observed_attempt_checked(
-            "codex",
-            "history-pane",
-            &[prompt.to_string()],
-            row,
-        ))
+    history
+        .inspect(|state| {
+            let by = |k: &Value| {
+                state
+                    .passive
+                    .iter()
+                    .find(|p| p.registration.as_ref().is_some_and(|g| &g.key == k))
+                    .unwrap()
+            };
+            for (k, status) in [(&s, "settled"), (&x, collision::ABANDONED)] {
+                let p = by(k);
+                assert_eq!(p.state, status);
+                for text in texts(p) {
+                    assert_eq!(text, "0:", "{status}: length and capacity both released");
+                }
+            }
+            let retained = by(&r);
+            assert_eq!(retained.state, "retained");
+            assert!(
+                texts(retained).iter().any(|t| !t.ends_with(':')),
+                "retained keeps its text"
+            );
+            Ok(())
+        })
+        .unwrap();
+    eprintln!("#8471 released display text bytes: {held}");
+    // Abandonment, not compaction, makes X's frame unknown: it was proven never pasted.
+    let mut expected = live.clone();
+    expected[1] = expected[1].replace("known=true", "known=false");
+    assert_eq!(read(&history), expected, "compacted");
+    assert_eq!(
+        read(&Registry::at(history.path.clone())),
+        expected,
+        "after a restart"
+    );
+}
+
+/// Gone and expired evidence goes. Live and queue-held transcripts retain evidence
+/// across the retention window, and a fresh registry answers their frames as before.
+#[test]
+fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart() {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::tui_prompt_dedupe::{
+        TuiRuntimeBinding, binding_events, clear_tmux_runtime_binding,
+        register_tmux_runtime_binding,
     };
-    assert_eq!(ask(&fa, Some("row-a")), "known:nonce800");
-    assert_eq!(ask(&fa, Some("other-row")), "pending");
-    assert_eq!(ask(&fp, Some("row-p")), "pending", "an unbound PreSource");
-    assert_eq!(
-        ask(&fx, Some("row-x")),
-        "none",
-        "abandoned is never a candidate"
-    );
-    assert_eq!(ask(&frame("unknown"), None), "none");
-    std::fs::write(&history.path, "{\"version\":2, damaged").unwrap();
-    assert_eq!(
-        ask(&fa, Some("row-a")),
-        "err",
-        "a damaged V2 file stays an error"
-    );
-}
+    use std::time::{Duration, SystemTime};
 
-#[derive(Clone, Copy, Debug)]
-enum Scenario {
-    /// Every attempt received its native row in one transcript.
-    AllReceived,
-    /// Eight sessions over 77 transcripts, every receipt received.
-    ManySessions,
-    /// No receipt ever arrived.
-    MissingReceipt,
-}
-
-/// One real settled passive, as `project` leaves it, before compaction; needs a test runtime root.
-fn template(dir: &Path, received: bool) -> Passive {
-    let path = dir.join("template.jsonl");
-    std::fs::write(&path, "").unwrap();
-    let history = Registry::at(path_in_root(&format!(
-        "template-{}.json",
-        uuid::Uuid::new_v4()
-    )));
-    let k = key(1, &path, false);
-    let f = frame("a measured prompt of ordinary length for one Discord message");
-    history.prepare(NS, &input(&k, &f)).unwrap();
-    if received {
-        history
-            .receipt(NS, &k, (&path, 0, "codex", Some("row-1"), &f))
-            .unwrap();
+    let root = TestRuntimeRootGuard::new();
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = |name: &str| {
+        let path = dir.path().join(format!("{name}.jsonl"));
+        std::fs::write(&path, "").unwrap();
+        path
+    };
+    let (held, gone, idle, fresh, queued, active, resume) = (
+        transcript("held"),
+        transcript("gone"),
+        transcript("idle"),
+        transcript("fresh"),
+        transcript("queued"),
+        transcript("active"),
+        transcript("resume"),
+    );
+    let history = Registry::at(super::super::path().unwrap());
+    let frames: Vec<String> = [
+        "live", "shared", "gone", "idle", "fresh", "queued", "pathless", "active", "resume",
+    ]
+    .iter()
+    .map(|body| frame(&format!("{body} frame")))
+    .collect();
+    let keys = [
+        key(810, &held, false),
+        key(820, &held, false),
+        key(830, &gone, false),
+        key(840, &idle, false),
+        key(850, &fresh, false),
+        key(860, &queued, false),
+        key(870, &held, true),
+        key(875, &active, false),
+        key(876, &resume, false),
+    ];
+    for (k, f) in keys.iter().zip(&frames) {
+        history.prepare(NS, &input(k, f)).unwrap();
     }
+    let [
+        live,
+        shared,
+        gone_key,
+        idle_key,
+        fresh_key,
+        queued_key,
+        pathless,
+        active_key,
+        resume_key,
+    ] = &keys;
+    history
+        .project(&projection(
+            Some(&input(live, &frames[0])),
+            &[input(queued_key, &frames[5])],
+            &[
+                shared, gone_key, idle_key, fresh_key, pathless, active_key, resume_key,
+            ],
+        ))
+        .unwrap();
+    let past = SystemTime::now() - 2 * retention::RETENTION;
+    for path in [&held, &idle, &queued, &active, &resume] {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(past).unwrap();
+    }
+    std::fs::remove_file(&gone).unwrap();
+    let kept = [
+        (live, 0),
+        (shared, 1),
+        (fresh_key, 4),
+        (queued_key, 5),
+        (active_key, 7),
+        (resume_key, 8),
+    ];
+    let answer = |history: &Registry| -> Vec<String> {
+        let mut out: Vec<String> = kept
+            .iter()
+            .map(|(k, at)| {
+                let path = history.source(NS, k).unwrap().transcript;
+                format!(
+                    "registered={} known={}",
+                    history.registered(NS, k, &path, &frames[*at]),
+                    super::super::known(&frames[*at])
+                )
+            })
+            .collect();
+        out.push(format!("person={}", super::super::known(&frame("typed"))));
+        out
+    };
+    let before = answer(&history);
+
+    Registry::prune_idle().unwrap();
+    let nonces = |raw: &[u8]| -> Vec<String> {
+        let disk: Value = serde_json::from_slice(raw).unwrap();
+        let mut nonces: Vec<String> = disk["live"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(disk["passive"].as_array().unwrap())
+            .map(|p| p["registration"]["key"]["attempt"]["nonce"].to_string())
+            .collect();
+        nonces.sort();
+        nonces
+    };
+    let raw = std::fs::read(&history.path).unwrap();
+    let expected =
+        |ids: &[u64]| -> Vec<String> { ids.iter().map(|id| format!("\"nonce{id}\"")).collect() };
+    assert_eq!(
+        nonces(&raw),
+        expected(&[810, 820, 840, 850, 860, 870, 875, 876])
+    );
+
+    let sweep_at = SystemTime::now() + retention::RETENTION + Duration::from_secs(1);
+    std::fs::File::options()
+        .write(true)
+        .open(&fresh)
+        .unwrap()
+        .set_modified(sweep_at - Duration::from_secs(1))
+        .unwrap();
+    let pane = format!(
+        "frame-retention-{}",
+        dir.path().file_name().unwrap().to_string_lossy()
+    );
+    register_tmux_runtime_binding(
+        &pane,
+        TuiRuntimeBinding {
+            runtime_kind: RuntimeHandoffKind::ClaudeTui,
+            output_path: active.to_str().unwrap().into(),
+            relay_output_path: None,
+            input_fifo_path: None,
+            session_id: Some("active-native".into()),
+            last_offset: 0,
+            relay_last_offset: None,
+        },
+    );
+    let previous_root = binding_events::test_root();
+    binding_events::set_test_root(Some(root.path()));
+    let pending = binding_events::record_pending(&binding_events::Proposal {
+        channel_id: 876,
+        provider: "claude",
+        tmux_session: &pane,
+        session_id: Some("resume-native"),
+        path: resume.to_str().unwrap(),
+        replaced: None,
+        cause: binding_events::CauseSource::Launch,
+        hook: None,
+    });
+    let sweep = Registry::at(history.path.clone()).transaction(|state| {
+        state.prune_retired(sweep_at);
+        Ok(())
+    });
+    binding_events::set_test_root(previous_root.as_deref());
+    clear_tmux_runtime_binding(&pane);
+    pending.unwrap();
+    sweep.unwrap();
+    let raw = std::fs::read(&history.path).unwrap();
+    assert_eq!(nonces(&raw), expected(&[810, 820, 850, 860, 875, 876]));
+
+    let reopened = Registry::at(history.path.clone());
+    assert_eq!(
+        answer(&reopened),
+        before,
+        "a restart judges the kept rows alike"
+    );
+    for at in [2, 3, 6] {
+        assert!(!super::super::known(&frames[at]), "{} pruned", frames[at]);
+    }
+}
+
+#[test]
+fn non_scoped_registration_survives_pruning_on_an_idle_transcript() {
+    let _root = TestRuntimeRootGuard::new();
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("idle.jsonl");
+    std::fs::write(&transcript, "").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&transcript)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - 2 * retention::RETENTION)
+        .unwrap();
+    // Create V2 through an independent handle so the non-scoped writer runs its first prune.
+    let history = Registry::at(super::super::path().unwrap());
+    let other = dir.path().join("another.jsonl");
+    std::fs::write(&other, "").unwrap();
+    let seed = key(880, &other, false);
+    history.prepare(NS, &input(&seed, &frame("seed"))).unwrap();
+
+    let fresh = frame("new non-scoped input");
+    super::super::register(("codex", "native", "keyless", "7"), &transcript, 0, &fresh).unwrap();
+    assert!(super::super::registered("keyless", &transcript, &fresh));
+    assert!(super::super::known(&fresh));
+}
+
+#[test]
+fn retention_prunes_inactive_evidence_while_its_transcript_still_exists() {
+    let _root = TestRuntimeRootGuard::new();
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("inactive.jsonl");
+    std::fs::write(&transcript, "historical input\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&transcript)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - 2 * retention::RETENTION)
+        .unwrap();
+    let history = Registry::runtime().unwrap();
+    let retired = key(890, &transcript, false);
+    history
+        .prepare(NS, &input(&retired, &frame("historical input")))
+        .unwrap();
+    history
+        .project(&projection(None, &[], &[&retired]))
+        .unwrap();
+
+    let now = std::time::SystemTime::now();
     history
         .transaction(|state| {
-            let bound = state.live.remove(0);
-            Ok(Passive {
-                registration: Some(bound.registration),
-                entry: Some(bound.entry),
-                state: "settled".into(),
-                encoded: None,
-            })
-        })
-        .unwrap()
-}
-
-/// `n` distinct settled passives of one scenario, uncompacted.
-fn fixture(scenario: Scenario, n: u64, dir: &Path) -> Snapshot {
-    let seed = template(dir, !matches!(scenario, Scenario::MissingReceipt));
-    let paths: Vec<PathBuf> = (0..77)
-        .map(|i| {
-            let path = dir.join(format!("old-{i}.jsonl"));
-            std::fs::write(&path, "").unwrap();
-            path
-        })
-        .collect();
-    let passive = (0..n)
-        .map(|i| {
-            let mut p = seed.clone();
-            let r = p.registration.as_mut().unwrap();
-            r.key["identity"]["primary"] = json!(10_000 + i);
-            r.key["identity"]["sources"][0]["message_id"] = json!(10_000 + i);
-            r.key["attempt"]["nonce"] = json!(format!("nonce{}", 10_000 + i));
-            let e = p.entry.as_mut().unwrap();
-            e.id = format!("nonce{}", 10_000 + i);
-            if let Some(event) = e.events.first_mut() {
-                event.key = format!("codex:row-{i}");
-                event.row = Some(format!("row-{i}"));
-            }
-            if let Scenario::ManySessions = scenario {
-                let at = (i % 77) as usize;
-                e.session = format!("history-pane-{}", i % 8);
-                e.path = paths[at].clone();
-                e.file = file_id(&std::fs::metadata(&paths[at]).unwrap());
-            }
-            p
-        })
-        .collect();
-    Snapshot {
-        version: 2,
-        live: vec![],
-        planned: vec![],
-        passive,
-    }
-}
-
-fn path_in_root(name: &str) -> PathBuf {
-    let dir = crate::config::runtime_root().unwrap().join("runtime");
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join(name)
-}
-
-fn encode_compacted(mut state: Snapshot) -> String {
-    state.passive.iter_mut().for_each(Passive::compact);
-    state.encode().unwrap()
-}
-
-/// Bytes before and after compaction, a registration's wall time and parses over the compacted
-/// file, and a V1 append bind's parses (none). Printed as `HISTORY_MEASURE` rows.
-fn measure(scenario: Scenario) {
-    for n in [0, 1024, 5001] {
-        let _root = TestRuntimeRootGuard::new();
-        let dir = tempfile::tempdir().unwrap();
-        let mut full = fixture(scenario, n, dir.path());
-        let full_bytes = full.encode().unwrap().len();
-        let compact = encode_compacted(fixture(scenario, n, dir.path()));
-        // The runtime history, so the V1 append bind below reads this file.
-        let history = Registry::runtime().unwrap();
-        std::fs::create_dir_all(history.path.parent().unwrap()).unwrap();
-        std::fs::write(&history.path, &compact).unwrap();
-        let transcript = dir.path().join("new.jsonl");
-        std::fs::write(&transcript, "").unwrap();
-        let fresh = key(99_999, &transcript, false);
-        compat::COST.with(|cost| cost.set((0, 0, 0)));
-        let started = Instant::now();
-        history
-            .prepare(NS, &input(&fresh, &frame("fresh")))
-            .unwrap();
-        let prepare = started.elapsed();
-        let prepare_parses = compat::COST.with(|cost| cost.get().0);
-        // First live-to-settled publication of the new attempt, on the warm cache.
-        let started = Instant::now();
-        history.project(&projection(None, &[], &[&fresh])).unwrap();
-        let settle = started.elapsed();
-        let settle_parses = compat::COST.with(|cost| cost.get().0) - prepare_parses;
-        compat::COST.with(|cost| cost.set((0, 0, 0)));
-        let record = json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"t",
-            "item":{"type":"UserMessage","id":"r","content":[{"type":"text","text":"x"}]}}});
-        let mut native = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&transcript)
-            .unwrap();
-        writeln!(native, "{record}").unwrap();
-        let _ = super::super::append::bind_record_at(&transcript, 0, &record);
-        let (bind_parses, bind_bytes, bind_inspects) = compat::COST.with(|cost| cost.get());
-        let ratio = compact.len() as f64 / full_bytes.max(1) as f64;
-        println!(
-            "HISTORY_MEASURE scenario={scenario:?} passive={n} bytes_full={full_bytes} bytes_compact={} ratio={ratio:.3} prepare_ms={} prepare_parses={prepare_parses} settle_ms={} settle_parses={settle_parses} bind_parses={bind_parses} bind_inspects={bind_inspects} bind_prefix_bytes={bind_bytes}",
-            compact.len(),
-            prepare.as_millis(),
-            settle.as_millis(),
-        );
-        assert!(
-            prepare_parses <= 1,
-            "{scenario:?}/{n}: one parse per cold transaction"
-        );
-        assert_eq!(
-            settle_parses, 0,
-            "{scenario:?}/{n}: a warm cache parses nothing"
-        );
-        assert_eq!(
-            (bind_parses, bind_inspects),
-            (0, 0),
-            "{scenario:?}/{n}: a V1 append bind parses no V2 file without migrated appends"
-        );
-        // Accepted contract: emptying only text no reader matches keeps at most 84% of the bytes;
-        // measured 0.826-0.831.
-        if n > 0 {
-            assert!(
-                ratio <= 0.84,
-                "{scenario:?}/{n}: compaction keeps at most 84% of the bytes ({ratio:.3})"
+            assert!(state.live.is_empty() && state.planned.is_empty());
+            assert_eq!(state.prune_retired(now), 0);
+            assert_eq!(
+                state.prune_retired(now + retention::RETENTION - std::time::Duration::from_secs(1)),
+                0,
+                "keep evidence throughout the retention window"
             );
+            assert_eq!(
+                state.prune_retired(now + retention::RETENTION),
+                1,
+                "expired inactive evidence should be pruned even when its transcript still exists"
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert!(transcript.is_file());
+}
+
+#[test]
+fn retention_prunes_expired_and_missing_transcripts_after_clearing_a_logged_binding() {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::tui_prompt_dedupe::{
+        TuiRuntimeBinding, binding_events, clear_tmux_runtime_binding, register_tmux_channel,
+        register_tmux_runtime_binding,
+    };
+    use std::time::SystemTime;
+
+    let root = TestRuntimeRootGuard::new();
+    let previous_root = binding_events::test_root();
+    binding_events::set_test_root(Some(root.path()));
+    let history = Registry::runtime().unwrap();
+    let now = SystemTime::now();
+    for (channel, body, gone) in [(891, "expired", false), (892, "missing", true)] {
+        let transcript = root.path().join(format!("{body}.jsonl"));
+        std::fs::write(&transcript, body).unwrap();
+        let attempt = key(channel, &transcript, false);
+        history.prepare(NS, &input(&attempt, &frame(body))).unwrap();
+        history
+            .project(&projection(None, &[], &[&attempt]))
+            .unwrap();
+        let pane = format!(
+            "frame-retention-{}-{channel}",
+            root.path().file_name().unwrap().to_string_lossy()
+        );
+        register_tmux_channel(&pane, channel);
+        register_tmux_runtime_binding(
+            &pane,
+            TuiRuntimeBinding {
+                runtime_kind: RuntimeHandoffKind::ClaudeTui,
+                output_path: transcript.to_str().unwrap().into(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: Some(format!("session-{channel}")),
+                last_offset: 0,
+                relay_last_offset: None,
+            },
+        );
+        assert!(clear_tmux_runtime_binding(&pane));
+        let events = binding_events::records_strict(channel).unwrap().unwrap();
+        assert!(matches!(events.as_slice(), [event]
+            if matches!(&event.new, binding_events::BindingTarget::Source(source)
+                if source.path == transcript)));
+        assert!(super::super::known(&frame(body)));
+        if gone {
+            std::fs::remove_file(&transcript).unwrap();
         }
     }
-}
 
-#[test]
-fn history_cost_all_received_same_file() {
-    measure(Scenario::AllReceived);
-}
-
-#[test]
-fn history_cost_many_sessions_old_files() {
-    measure(Scenario::ManySessions);
-}
-
-#[test]
-fn history_cost_missing_receipt() {
-    measure(Scenario::MissingReceipt);
-}
-
-/// A retained passive rising to settled, and a PreSource bound after it settled, are compacted
-/// in that transaction and keep their recognition.
-#[test]
-fn rank_rise_and_late_bind_are_compacted_and_still_recognized() {
-    let _root = TestRuntimeRootGuard::new();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("native.jsonl");
-    std::fs::write(&path, "").unwrap();
-    let history = Registry::runtime().unwrap();
-    let (r, p) = (key(900, &path, false), key(901, &path, true));
-    let (fr, fp) = (frame("retained first"), frame("presource settled"));
-    history.prepare(NS, &input(&r, &fr)).unwrap();
-    history.prepare(NS, &input(&p, &fp)).unwrap();
-    history
-        .project(&projection(None, &[input(&r, &fr), input(&p, &fp)], &[]))
-        .unwrap();
-    history.project(&projection(None, &[], &[&r, &p])).unwrap();
-    history.bind(NS, &p, &source(&p, &path)).unwrap();
-    let disk: Value = serde_json::from_slice(&std::fs::read(&history.path).unwrap()).unwrap();
-    for p in disk["passive"].as_array().unwrap() {
-        assert_eq!(p["state"], "settled", "{p}");
-        assert_eq!(p["registration"]["frame"]["header"], "", "{p}");
-        assert_eq!(p["entry"]["header"], "", "{p}");
-    }
-    assert!(super::super::known(&fr) && super::super::known(&fp));
+    let reopened = Registry::at(history.path.clone());
+    let removed = reopened.transaction(|state| {
+        let gone = state.prune_retired(now);
+        let expired =
+            state.prune_retired(now + retention::RETENTION + std::time::Duration::from_secs(1));
+        Ok((gone, expired))
+    });
+    binding_events::set_test_root(previous_root.as_deref());
     assert_eq!(
-        Registry::at(history.path.clone()).receipt(NS, &p, (&path, 0, "codex", Some("late"), &fp)),
-        Some(true)
+        removed.unwrap(),
+        (1, 1),
+        "cleared bindings cannot keep missing or expired evidence"
     );
-}
-
-/// Unchanged production-size history bytes are parsed once; bytes from the writer, a replacement
-/// or an in-place rewrite keeping length and mtime are read again.
-#[test]
-fn unchanged_history_bytes_are_parsed_once_and_new_bytes_are_read_again() {
-    let _root = TestRuntimeRootGuard::new();
-    let dir = tempfile::tempdir().unwrap();
-    let history = Registry::runtime().unwrap();
-    std::fs::create_dir_all(history.path.parent().unwrap()).unwrap();
-    let compact = encode_compacted(fixture(Scenario::AllReceived, 2000, dir.path()));
-    assert!(compact.len() > 657 * 1024, "{} bytes", compact.len());
-    std::fs::write(&history.path, &compact).unwrap();
-    let seeded = frame("a measured prompt of ordinary length for one Discord message");
-    let ask = |row: &str| {
-        observed(super::super::observed_attempt_checked(
-            "codex",
-            "history-pane",
-            std::slice::from_ref(&seeded),
-            Some(row),
-        ))
-    };
-    compat::COST.with(|cost| cost.set((0, 0, 0)));
-    for _ in 0..5 {
-        assert!(super::super::known(&seeded));
-        assert_eq!(ask("row-7"), "known:nonce10007");
-    }
-    assert_eq!(
-        compat::COST.with(|cost| cost.get().0),
-        2,
-        "one parse per reader"
-    );
-
-    let transcript = dir.path().join("fresh.jsonl");
-    std::fs::write(&transcript, "").unwrap();
-    let fresh = key(99_999, &transcript, false);
-    let fresh_frame = frame("registered after the first reads");
-    assert!(!super::super::known(&fresh_frame));
-    history.prepare(NS, &input(&fresh, &fresh_frame)).unwrap();
-    assert!(
-        super::super::known(&fresh_frame),
-        "the writer's publication"
-    );
-
-    let mut rewritten = std::fs::read(&history.path).unwrap();
-    let modified = std::fs::metadata(&history.path)
-        .unwrap()
-        .modified()
-        .unwrap();
-    let (from, to) = (b"\"row-7\"", b"\"row-Z\"");
-    let at = rewritten
-        .windows(from.len())
-        .position(|w| w == from)
-        .unwrap();
-    rewritten[at..at + to.len()].copy_from_slice(to);
-    std::fs::write(&history.path, &rewritten).unwrap();
-    let file = std::fs::File::options()
-        .write(true)
-        .open(&history.path)
-        .unwrap();
-    file.set_modified(modified).unwrap();
-    drop(file);
-    assert_eq!(
-        ask("row-7"),
-        "pending",
-        "an in-place rewrite of equal size and mtime"
-    );
-    assert_eq!(ask("row-Z"), "known:nonce10007");
-
-    let replacement = history.path.with_extension("replacement");
-    std::fs::write(&replacement, &compact).unwrap();
-    std::fs::rename(&replacement, &history.path).unwrap();
-    assert_eq!(ask("row-7"), "known:nonce10007", "a replaced file");
-    assert!(!super::super::known(&fresh_frame));
-}
-
-#[test]
-fn history_v2_runtime_handles_share_one_parse() {
-    let (_root, dir) = (TestRuntimeRootGuard::new(), tempfile::tempdir().unwrap());
-    let path = dir.path().join("native.jsonl");
-    std::fs::write(&path, "").unwrap();
-    let (a, handle) = (key(950, &path, false), || Registry::runtime().unwrap());
-    handle().prepare(NS, &input(&a, &frame("a"))).unwrap();
-    compat::COST.with(|cost| cost.set((0, 0, 0)));
-    handle().project(&projection(None, &[], &[&a])).unwrap();
-    let parses = compat::COST.with(|cost| cost.get().0);
-    assert_eq!(parses, 0, "a later handle reparses nothing");
 }

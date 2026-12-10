@@ -1,4 +1,3 @@
-//! #5808 C2: allocation identity only; no full-watcher or delivery-arrival claim.
 use super::super::pre_emit_guard::*;
 pub(in crate::services::discord) use super::continuation_marker_test_support::{
     guard_with_stale, handle,
@@ -6,6 +5,8 @@ pub(in crate::services::discord) use super::continuation_marker_test_support::{
 use super::*;
 use crate::services::discord::{TmuxWatcherHandle, make_shared_data_for_tests};
 
+// PATH is replaced only in the child, never in the parallel test runner. The fake tmux
+// confirms the session is gone; a silent failure would be an unanswered probe, not a death.
 async fn stop(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
@@ -73,8 +74,6 @@ async fn guard(
     guard_with_stale(shared, channel_id, h, buffer, false).await
 }
 
-// PATH is replaced only in the child, never in the parallel test runner. The fake tmux
-// confirms the session is gone; a silent failure would be an unanswered probe, not a death.
 #[cfg(unix)]
 fn isolated(name: &str) {
     use std::os::unix::fs::PermissionsExt;
@@ -187,30 +186,6 @@ async fn exercise(name: &str, same: bool, committed: bool, paused: bool) {
         stopped,
         "actual liveness probe"
     );
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn late_a_preserves_successor_b() {
-    exercise("late_a_preserves_successor_b", false, true, false).await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn same_a_suppresses_duplicate() {
-    exercise("same_a_suppresses_duplicate", true, true, false).await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn pending_preserves_markers() {
-    exercise("pending_preserves_markers", false, false, false).await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn paused_preserves_markers() {
-    exercise("paused_preserves_markers", false, true, true).await;
 }
 
 #[cfg(unix)]
@@ -365,6 +340,6 @@ async fn newer_zero_id_row_survives_old_terminal() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn current_zero_id_row_can_complete() {
-    exercise_zero_id_cleanup("current_zero_id_row_can_complete", false).await;
+async fn late_a_preserves_successor_b() {
+    exercise("late_a_preserves_successor_b", false, true, false).await;
 }

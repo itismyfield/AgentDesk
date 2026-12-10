@@ -21,7 +21,7 @@ relevant 99, sha256 약 300, pane_liveness 314+207, legacy-body-census-writer 73
 |---|---|---|
 | native census 캐시 (#8112 A, `4e0db0cccd` 포함) | `src/services/tui_input/human_frame/history/notice_owner/census.rs:45`, `:56`, `:119` | cursor/전체 fingerprint 검증과 128 source/8MiB 한도를 재구현하지 않음 |
 | same-source resume의 서로 다른 실행 nonce | `src/services/tui_input/human_frame/history/notice_owner.rs:277`; `src/services/tui_o/writer/actor/notice_resume_tests.rs:98` | immutable resume context로 기존 source를 증명하는 경로 유지 |
-| known Discord 입력은 새 notice evidence를 만들지 않음 | `src/services/tui_o/writer/input_notices.rs:129`, `:151`; `src/services/tui_o/writer/actor/notice_owner_tests.rs:615` | 이 빠른 경로 유지 |
+| known Discord 입력은 새 notice evidence를 만들지 않음 | `src/services/tui_o/writer/input_notices.rs`의 `Projection::project` | 이 빠른 경로 유지 |
 | UUID/내용 충돌·원본 변경 거절 | `src/services/tui_o/store/ledger/input_notices.rs:217`, `:234` | terminal 뒤에도 유지 |
 | Prepared → 첫 POST poll의 동기 admission, 불확실 POST 복구 | `src/services/tui_o/writer/deliver.rs:614`, `:643`, `:850` | 새 정착 판정이 이 게시 경계를 우회하지 않음 |
 | confirmed clear의 기존 제외 정책 | `src/services/tui_o/writer/input_notices/admission.rs:177`, `:207`, `:216` | 넓히지 않음; 일반 incarnation 변경을 Clear로 취급하지 않음 |
@@ -209,7 +209,7 @@ PROPERTY: `EveryPendingTerminates`는 pending → eventually Posted/Excluded/Exp
 
 **불변식과 무조건 liveness를 동시에 만족한다고 선언할 수 없는 경우가 있다.**
 direct인지 injected인지 구별하는 유일한 증거가 영구 소실됐으면 정착/게시/만료 어느 쪽도 안전하게
-선택할 수 없다. 기존 main도 `notice_owner_tests.rs:639`에서 이 보존을 요구한다.
+선택할 수 없다.
 GREEN의 환경 전제는 필요한 원본/귀속 증거가 결국 확보되고, 기존 actor/권한/전송 확인이 공정하게
 진행하며, 재시작이 유한하다는 것이다. 영구 증거 부재를 모델에서 빼지 않았고 Unavailable은 의도적 RED이다.
 이 경우는 실제 남은 pending 수에 포함해 보고한다. 이름을 바꾼 격리 상태나 hidden debt=0으로 위장하지 않는다.

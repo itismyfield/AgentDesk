@@ -361,12 +361,10 @@ fn string_array_field(payload: &Value, keys: &[&str]) -> Vec<String> {
 
 pub(super) fn reminder_transcript_event(content: String) -> SessionTranscriptEvent {
     SessionTranscriptEvent {
-        kind: SessionTranscriptEventKind::System,
-        tool_name: None,
         summary: Some("memento voluntary tool_feedback reminder".to_string()),
         content,
         status: Some("info".to_string()),
-        is_error: false,
+        ..SessionTranscriptEvent::new(SessionTranscriptEventKind::System)
     }
 }
 
@@ -380,12 +378,9 @@ mod recall_feedback_reminder_tests {
         content: &str,
     ) -> SessionTranscriptEvent {
         SessionTranscriptEvent {
-            kind,
             tool_name: Some(tool_name.to_string()),
-            summary: None,
             content: content.to_string(),
-            status: None,
-            is_error: false,
+            ..SessionTranscriptEvent::new(kind)
         }
     }
 

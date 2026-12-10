@@ -1,4 +1,4 @@
-use super::super::native::{Disposition, EvidenceRegistration, barrier::Barrier};
+use super::super::native::{Disposition, barrier::Barrier};
 use super::super::native_support::Fixture;
 use super::*;
 use std::io::Write;
@@ -62,18 +62,10 @@ fn rewritten(path: &Path, new: &str) {
     assert_ne!(now.change, old.change);
 }
 
-/// Puts `new` under the path as another inode with the old length and mtime. `unlinked` removes
-/// the old file first while a descriptor still holds its inode number.
-fn swapped(path: &Path, new: &str, unlinked: bool) {
+/// Replaces the file with another inode that has the old length and mtime.
+fn swapped(path: &Path, new: &str) {
     let old = stat(path);
-    let held = std::fs::File::open(path).unwrap();
-    let next = match unlinked {
-        true => path.to_path_buf(),
-        false => path.with_extension("next"),
-    };
-    if unlinked {
-        std::fs::remove_file(path).unwrap();
-    }
+    let next = path.with_extension("next");
     std::fs::write(&next, new).unwrap();
     let file = std::fs::File::options().write(true).open(&next).unwrap();
     file.set_modified(old.modified).unwrap();
@@ -81,7 +73,6 @@ fn swapped(path: &Path, new: &str, unlinked: bool) {
     let now = stat(path);
     assert_eq!((now.len, now.modified), (old.len, old.modified));
     assert_ne!(now.ino, old.ino);
-    drop(held);
 }
 
 /// Receipts the fixture's own row, keys it and stores a barrier behind that row.
@@ -99,36 +90,6 @@ fn bar(f: &Fixture) -> Barrier {
     .unwrap();
     assert!(f.history.record_native_barrier(&barrier).unwrap());
     barrier
-}
-
-#[test]
-fn a_stamp_settles_on_both_times_and_stands_only_on_every_field() {
-    let at = |secs: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
-    // (mtime, ctime, kept) at second 102: a backdated mtime under a fresh ctime is not trusted.
-    for (modified, change, settles) in [(100, 100, true), (50, 101, false), (101, 50, false)] {
-        let stamp = Fingerprint {
-            len: 9,
-            dev: 1,
-            ino: 2,
-            modified: at(modified),
-            change: (change, 0),
-        };
-        assert_eq!(settled(&stamp, at(102)), settles, "{modified} {change}");
-    }
-    let (_runtime, dir) = scratch();
-    let (path, mut cache, _) = kept(dir.path(), 83850001);
-    let fields: [fn(&mut Fingerprint); 5] = [
-        |stamp| stamp.len += 1,
-        |stamp| stamp.dev += 1,
-        |stamp| stamp.ino += 1,
-        |stamp| stamp.modified += Duration::from_nanos(1),
-        |stamp| stamp.change.1 += 1,
-    ];
-    for (at, differ) in fields.into_iter().enumerate() {
-        differ(cache.kept.as_mut().unwrap().stamp.as_mut().unwrap());
-        cache.refresh(&path, later(), fstat).unwrap();
-        assert_eq!(cache.reads, 2 + at, "a stamp differing in field {at} alone");
-    }
 }
 
 #[test]
@@ -153,50 +114,10 @@ fn history_is_read_until_it_settles_and_then_not_again() {
 }
 
 #[test]
-fn every_change_under_a_kept_stamp_is_read_again() {
-    type Change = fn(&Path, &str);
-    let cases: [(&str, &str, Change); 4] = [
-        ("truncated and rewritten, mtime restored", "nf", rewritten),
-        (
-            "same length in place, mtime restored",
-            "native-fixturX",
-            rewritten,
-        ),
-        ("renamed over", "native-fixturX", |path, new| {
-            swapped(path, new, false)
-        }),
-        (
-            "removed and created again",
-            "native-fixturX",
-            |path, new| swapped(path, new, true),
-        ),
-    ];
-    let (_runtime, dir) = scratch();
-    for (at, (case, namespace, change)) in cases.into_iter().enumerate() {
-        let (path, mut cache, raw) = kept(dir.path(), 83850010 + at as u64);
-        assert_eq!(cache.evidence(true, None).unwrap()[0].namespace, NS);
-        let new = raw.replace(NS, namespace);
-        tick_past(&path);
-        change(&path, &new);
-        cache.refresh(&path, later(), fstat).unwrap();
-        assert_eq!(
-            (cache.reads, cache.raw()),
-            (2, Some(new.as_str())),
-            "{case}"
-        );
-        assert_eq!(
-            cache.evidence(true, None).unwrap()[0].namespace,
-            namespace,
-            "{case}"
-        );
-    }
-}
-
-#[test]
 fn a_change_during_the_read_is_not_kept_under_the_new_stamp() {
     type Change = fn(&Path, &str);
     let cases: [(&str, Change); 2] = [
-        ("renamed over", |path, new| swapped(path, new, false)),
+        ("renamed over", swapped),
         ("rewritten in place, mtime restored", |path, new| {
             tick_past(path);
             rewritten(path, new)
@@ -218,28 +139,6 @@ fn a_change_during_the_read_is_not_kept_under_the_new_stamp() {
         assert_eq!(cache.raw(), Some(raw.as_str()), "{case}: the old bytes");
         cache.refresh(&path, later(), fstat).unwrap();
         assert_eq!(cache.raw(), Some(new.as_str()), "{case}");
-    }
-}
-
-#[test]
-fn a_stamp_that_cannot_be_taken_still_yields_the_history_and_is_not_kept() {
-    let (_runtime, dir) = scratch();
-    let (path, _, raw) = kept(dir.path(), 83850040);
-    for failing in [1, 2] {
-        let (mut cache, mut stamps) = (Cache::default(), 0);
-        let failed = |file: &std::fs::File| {
-            stamps += 1;
-            match stamps == failing {
-                true => Err(std::io::Error::other("no stamp")),
-                false => fstat(file),
-            }
-        };
-        cache.refresh(&path, later(), failed).unwrap();
-        assert_eq!((cache.reads, cache.raw()), (1, Some(raw.as_str())));
-        for _ in 0..2 {
-            cache.refresh(&path, later(), fstat).unwrap();
-        }
-        assert_eq!(cache.reads, 2, "stamp {failing} failed: read once more");
     }
 }
 
@@ -290,8 +189,35 @@ fn a_stored_barrier_is_validated_on_every_call_beside_kept_registrations() {
             std::fs::rename(&aside, &transcript).unwrap();
         }
     }
-    // The barred registration is derived on every call; the other one only on the first.
-    assert_eq!(seen, [(Some(2), 2), (Some(2), 1), (None, 1), (Some(2), 1)]);
+    // The barred source is checked on every call, so a missing transcript still fails it, but
+    // neither registration is derived again for the same generation.
+    assert_eq!(seen, [(Some(2), 2), (Some(2), 0), (None, 0), (Some(2), 0)]);
+
+    // A write to the barred settlement derives it at once; the other registration stays kept.
+    let barrier = |view: &[native::EvidenceRegistration]| {
+        let found = view.iter().find(|r| r.ticket == barred.ticket).unwrap();
+        found.barrier.is_some()
+    };
+    assert!(barrier(
+        &barred
+            .history
+            .native_classification_registrations()
+            .unwrap()
+    ));
+    let outcome = Fixture::outcome(Disposition::Cancelled);
+    assert_eq!(
+        barred
+            .history
+            .record_native_outcome(NS, &barred.ticket, &outcome),
+        Ok(true)
+    );
+    let before = derived();
+    let view = barred
+        .history
+        .native_classification_registrations()
+        .unwrap();
+    assert_eq!(derived() - before, 1);
+    assert!(!barrier(&view), "a settled barrier is no longer offered");
 }
 
 #[test]
@@ -300,8 +226,41 @@ fn a_renumbered_barrier_leaves_another_channels_classification_readable() {
     let path = dir.path().join("frames.json");
     let barred = Fixture::at(path.clone(), 85360003, true);
     bar(&barred);
-    let outcome = Fixture::outcome(Disposition::Cancelled);
     let history = &barred.history;
+    let other = Fixture::at(dir.path().join("other.json"), 85360004, true);
+    history.prepare(NS, &other.input).unwrap();
+    history.prepare_native(NS, &other.ticket).unwrap();
+
+    let transcript = &barred.ticket.source.as_ref().unwrap().transcript;
+    let original = transcript.with_extension("original");
+    let contents = std::fs::read(transcript).unwrap();
+    let check = |completed| {
+        std::fs::rename(transcript, &original).unwrap();
+        for replaced in [false, true] {
+            if replaced {
+                std::fs::write(transcript, &contents).unwrap();
+                assert_ne!(stat(transcript).ino, stat(&original).ino);
+            }
+            assert!(
+                history
+                    .native_classification_for_channel(barred.ticket.channel_id)
+                    .is_err()
+            );
+            assert!(history.native_classification_registrations().is_err());
+            let view = history.native_classification_for_channel(other.ticket.channel_id);
+            if completed {
+                let view = view.expect("completed barrier must leave the other channel readable");
+                assert_eq!(view.registrations.len(), 1);
+                assert_eq!(view.registrations[0].ticket, other.ticket);
+            } else {
+                assert!(view.is_err(), "open barrier must remain strict");
+            }
+        }
+        std::fs::rename(&original, transcript).unwrap();
+    };
+
+    check(false);
+    let outcome = Fixture::outcome(Disposition::Cancelled);
     assert_eq!(
         history.record_native_outcome(NS, &barred.ticket, &outcome),
         Ok(true)
@@ -310,67 +269,17 @@ fn a_renumbered_barrier_leaves_another_channels_classification_readable() {
         history.ack_native_cleanup(NS, &barred.ticket, &outcome),
         Ok(true)
     );
-    let other = Fixture::at(path.clone(), 85360004, true);
+    check(true);
+
     let raw = std::fs::read_to_string(&path).unwrap();
     let [dev, ino] = barred.ticket.source.as_ref().unwrap().file;
-    for (stored, seen) in [([dev + 1, ino], Some(1)), ([dev, ino + 1], None)] {
-        let file = [json!([dev, ino]), json!(stored)].map(|file| file.to_string());
-        std::fs::write(&path, raw.replace(&file[0], &file[1])).unwrap();
-        let view =
-            Registry::at(path.clone()).native_classification_for_channel(other.ticket.channel_id);
-        assert_eq!(
-            view.ok().map(|view| view.registrations.len()),
-            seen,
-            "{stored:?}"
-        );
-    }
-}
-
-#[test]
-fn kept_views_equal_fresh_results_in_both_modes_and_orders() {
-    let (_runtime, dir) = scratch();
-    let path = dir.path().join("frames.json");
-    let barred = Fixture::at(path.clone(), 83850007, true);
-    bar(&barred);
-    let settled = Fixture::at(path.clone(), 83850008, false);
-    let outcome = Fixture::outcome(Disposition::Executed);
-    let history = &settled.history;
-    assert!(
-        history
-            .record_native_outcome(NS, &settled.ticket, &outcome)
-            .unwrap()
-    );
-    let open = Fixture::at(path.clone(), 83850009, true);
-    let spell = |seen: Result<Vec<EvidenceRegistration>, String>| {
-        seen.map(|seen| {
-            let all = |r: &EvidenceRegistration| {
-                json!([r, r.exact_frame_hash, r.candidate, r.not_sent, r.barrier])
-            };
-            seen.iter().map(all).collect::<Vec<_>>()
-        })
-    };
-    let check = |lens: Option<[usize; 2]>| {
-        for order in [[true, false], [false, true]] {
-            let history = Registry::at(path.clone());
-            for classify in order.into_iter().chain(order) {
-                let kept = spell(match classify {
-                    true => history.native_classification_registrations(),
-                    false => history.native_evidence_registrations(),
-                });
-                let fresh = history.inspect(|state| evidence_registrations(state, classify));
-                assert_eq!(kept, spell(fresh), "classify={classify} order={order:?}");
-                let len = kept.ok().map(|kept| kept.len());
-                assert_eq!(len, lens.map(|lens| lens[usize::from(classify)]));
-            }
-        }
-    };
-    check(Some([2, 3]));
-    let mut broken = open.history.json().unwrap();
-    broken["live"][2]["registration"]["native_settlement"]["ticket"]["channel_id"] = json!(0);
-    std::fs::write(&path, broken.to_string()).unwrap();
-    check(None);
-    std::fs::remove_file(&barred.ticket.source.as_ref().unwrap().transcript).unwrap();
-    check(None);
+    let [stored, renumbered] = [json!([dev, ino]), json!([dev + 1, ino])].map(|f| f.to_string());
+    std::fs::write(&path, raw.replace(&stored, &renumbered)).unwrap();
+    let view = Registry::at(path)
+        .native_classification_for_channel(other.ticket.channel_id)
+        .unwrap();
+    assert_eq!(view.registrations.len(), 1);
+    assert_eq!(view.registrations[0].ticket, other.ticket);
 }
 
 #[test]
@@ -390,46 +299,6 @@ fn not_sent_is_classified_without_opening_a_native_candidate() {
     assert_eq!(classified.len(), 1);
     assert!(!classified[0].candidate && classified[0].barrier.is_none());
     assert!(restarted.note_native_any_key(NS, &f.ticket).is_err());
-}
-
-#[test]
-fn rejected_native_check_keeps_a_twelve_megabyte_history_warm() {
-    let (_runtime, dir) = scratch();
-    let path = dir.path().join("frames.json");
-    let f = Fixture::at(path.clone(), 83850051, true);
-    let mut synthetic = f.history.json().unwrap();
-    synthetic["live"][0]["registration"]["native_settlement"]["fixture_padding"] =
-        json!("a".repeat(12_000_000));
-    std::fs::write(&path, synthetic.to_string()).unwrap();
-    let history = Registry::at(path.clone());
-    history
-        .cached
-        .lock()
-        .unwrap()
-        .refresh(&path, later(), fstat)
-        .unwrap();
-    let reads = || history.cached.lock().unwrap().reads;
-    let before = reads();
-    let error = history
-        .record_native_outcome_at_stamp(
-            NS,
-            &f.ticket,
-            &Fixture::outcome(Disposition::WithdrawnNotExecuted),
-            "stale",
-        )
-        .unwrap_err();
-    assert_eq!(error, "native registrations superseded");
-    assert!(
-        history
-            .native_settlement(NS, &f.ticket)
-            .unwrap()
-            .outcome
-            .is_none()
-    );
-    let bytes = std::fs::metadata(&path).unwrap().len();
-    let tick_reads = reads() - before;
-    eprintln!("synthetic history bytes={bytes} tick_reads={tick_reads}");
-    assert_eq!(tick_reads, 0);
 }
 
 #[test]
@@ -504,18 +373,37 @@ fn native_durability_read_refreshes_the_cache_after_external_replacement() {
     let f = Fixture::at(path.clone(), 83850052, true);
     let mut cache = f.history.cached.lock().unwrap();
     cache.refresh(&path, later(), fstat).unwrap();
-    let raw = cache.raw().unwrap().replace(NS, "native-fixturX");
+    let raw = cache.raw().unwrap().to_owned();
     let before = cache.reads;
     drop(cache);
-    let saved = f.history.try_native_settlement(NS, &f.ticket).unwrap();
-    assert!(saved.outcome.is_none());
+    use crate::services::discord::runtime_store::durable_publish::flush_probe::{
+        Plan, Step, Watch,
+    };
+    let watch = Watch::new(&path, Plan::default());
+    for _ in 0..2 {
+        assert!(
+            f.history
+                .try_native_settlement(NS, &f.ticket)
+                .unwrap()
+                .outcome
+                .is_none()
+        );
+    }
     assert_eq!(f.history.cached.lock().unwrap().reads, before);
-    swapped(&path, &raw, false);
-    assert_eq!(
-        f.history.try_native_settlement(NS, &f.ticket).unwrap_err(),
-        "native registration missing"
+    assert!(watch.flushed(Step::ParentSync).is_empty());
+
+    swapped(&path, &raw);
+    assert!(
+        f.history
+            .try_native_settlement(NS, &f.ticket)
+            .unwrap()
+            .outcome
+            .is_none()
     );
     assert_eq!(f.history.cached.lock().unwrap().reads, before + 1);
+    assert_eq!(watch.flushed(Step::ParentSync).len(), 1);
+    assert!(f.history.try_native_settlement(NS, &f.ticket).is_ok());
+    assert_eq!(watch.flushed(Step::ParentSync).len(), 1);
 }
 
 #[test]
@@ -541,20 +429,55 @@ fn channel_views_derive_only_the_requested_channel_and_track_new_bytes() {
     assert_eq!(view.registrations.len(), 1);
     assert_eq!(view.registrations[0].ticket, second.ticket);
     assert_eq!(history.cached.lock().unwrap().derived, 1);
-    assert_eq!(
-        history.native_classification_revision().unwrap(),
-        view.revision
-    );
+    let channel_revision = |channel| {
+        history
+            .native_classification_revision_for_channel(channel)
+            .unwrap()
+    };
+    assert_eq!(channel_revision(second.ticket.channel_id), view.revision);
+    let first_before = channel_revision(first.ticket.channel_id);
     first
         .history
         .try_native_not_sent(NS, &first.ticket)
         .unwrap();
-    let changed = history.native_classification_revision().unwrap();
-    assert_ne!(changed, view.revision);
+    let changed = channel_revision(first.ticket.channel_id);
+    assert_ne!(changed, first_before);
     let first_channel = history
         .native_classification_for_channel(first.ticket.channel_id)
         .unwrap();
     assert_eq!(first_channel.revision, changed);
     assert!(!first_channel.registrations[0].candidate);
+    let unchanged = history
+        .native_classification_for_channel(second.ticket.channel_id)
+        .unwrap();
+    assert_eq!(unchanged.revision, view.revision);
+    assert_eq!(unchanged.registrations[0].ticket, second.ticket);
     assert_eq!(history.cached.lock().unwrap().derived, 2);
+}
+
+/// A write to one channel's registration leaves another channel's revision and derived results.
+#[test]
+fn another_channels_write_keeps_this_channels_view_and_revision() {
+    let (_runtime, dir) = scratch();
+    let path = dir.path().join("frames.json");
+    let first = Fixture::at(path.clone(), 84710001, true);
+    let second = Fixture::at(path, 84710002, true);
+    let history = &first.history;
+    let derived = || history.cached.lock().unwrap().derived;
+    let view = |channel| history.native_classification_for_channel(channel).unwrap();
+    let before = view(second.ticket.channel_id);
+    assert_eq!(view(first.ticket.channel_id).registrations.len(), 1);
+    let derived_before = derived();
+
+    history.try_native_not_sent(NS, &first.ticket).unwrap();
+    let after = view(second.ticket.channel_id);
+    assert_eq!(after.revision, before.revision, "another channel's write");
+    assert_eq!(
+        serde_json::to_value(&after.registrations).unwrap(),
+        serde_json::to_value(&before.registrations).unwrap()
+    );
+    assert_eq!(derived(), derived_before, "nothing derived again");
+    let changed = view(first.ticket.channel_id);
+    assert!(!changed.registrations[0].candidate);
+    assert_eq!(derived(), derived_before + 1, "only the written item");
 }

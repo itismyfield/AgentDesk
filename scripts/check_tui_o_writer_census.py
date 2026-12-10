@@ -28,6 +28,8 @@ keeps that cut honest on every intermediate head:
   (e) TURN_MARK_SITES pins fresh-turn admission and Candidate publication.
       TURN_ADMISSION_ORDER keeps the live admission guard ahead of provider
       spawn, submission and bridge spawn along the production intake path.
+  (f) CODEX_IDLE_PRODUCERS pins the ownerless inflight recovery call. The
+      ordinary Codex scan has no body producer.
 
 Census PASS is not flip readiness. `flip_ready` is reported on its own line and
 is true only when no census row is deferred and every FLIP_READY_TESTS funnel
@@ -56,6 +58,10 @@ from collections import Counter
 from pathlib import Path
 
 PRIMITIVE_ROOT = "src/services/discord/"
+CODEX_IDLE_ROLLOUT = PRIMITIVE_ROOT + "tui_prompt_relay/codex_idle_rollout.rs"
+CODEX_IDLE_PRODUCERS = {
+    "run_codex_idle_response_tail": "ownerless_inflight_recovery",
+}
 PRIMITIVES: dict[str, str] = {
     "send_channel_message*": r"\bsend_channel_message\w*\s*\(",
     "dispatch_channel_message": r"\bdispatch_channel_message\s*\(",
@@ -121,7 +127,7 @@ O_TUI_WRITER_FILES = {
 # or primitive owner, cut at its callers. DEFER_*: ungated for now; census passes
 # but flip_ready stays false.
 TARGETS = {
-    "CUT_D", "CUT_T", "KEEP_36", "KEEP_NONBODY", "KEEP_TRANSPORT", "UNREACH_G",
+    "CUT_D", "CUT_T", "KEEP_36", "KEEP_MIXED", "KEEP_NONBODY", "KEEP_TRANSPORT", "UNREACH_G",
 }
 DEFER_RE = re.compile(r"DEFER_[A-Z0-9_]+")
 R_EVID = (
@@ -157,7 +163,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "commands/session.rs": {".say": 5, "send_long_message*": 1},
     "commands/skill.rs": {".say": 7, "send_long_message*": 3},
     "commands/system_prompt.rs": {".say": 3},
-    "commands/tui_passthrough.rs": {".say": 8},
+    "commands/tui_passthrough.rs": {".say": 4},
     "commands/tool_call.rs": {".say": 1},
     "delegation_card.rs": {"send_channel_message*": 1},
     "discord_io.rs": {"dispatch_channel_message": 1},
@@ -165,6 +171,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "formatting/delivery.rs": {".say": 2, "dispatch_channel_message": 1, "send_channel_message*": 6, "send_long_message*": 2},
     "formatting/long_send_rollback.rs": {"send_channel_message*": 6, "send_long_message*": 3},
     "formatting/replace_long_message.rs": {"edit_channel_message*": 1, "replace_long_message*": 5, "send_channel_message*": 1, "send_long_message*": 1},
+    "formatting/restart_marker.rs": {"edit_channel_message*": 1, "send_channel_message*": 1},
     "gateway.rs": {".edit_message": 1, ".send_message": 2, "TurnGateway::send_message": 2, "send_terminal_notice_http_once": 1, "replace_long_message*": 2, "replace_message_with_outcome": 1, "send_long_message*": 1, "send_outbound_message": 1},
     "gateway/headless_exact.rs": {"TurnGateway::send_message": 1, "TurnGateway::edit_message": 1, "replace_message_with_outcome": 1, "send_long_message*": 1},
     "health/recovery.rs": {"edit_channel_message*": 1, "send_channel_message*": 1},
@@ -190,6 +197,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "recovery_engine/completion_delivery.rs": {"relay_recovered_body_to_placeholder": 3},
     "recovery_engine/herdr_before_start_restart.rs": {"replace_message_with_outcome": 1},
     "recovery_engine/herdr_row_end.rs": {"relay_recovered_terminal_text_to_placeholder": 2},
+    "recovery_engine/restart_notice.rs": {"send_terminal_notice_http_once": 1},
     "recovery_engine/restore_inflight.rs": {"relay_recovered_terminal_text_to_placeholder": 2},
     "recovery_engine/terminal_text_idempotency.rs": {"replace_long_message*": 2, "send_long_message*": 2},
     "recovery_paths/controller_cutover.rs": {"deliver_turn_output*": 1},
@@ -197,7 +205,8 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "router/herdr_consent.rs": {"send_channel_message*": 1},
     "router/herdr_consent/return_input.rs": {"send_channel_message*": 1},
     "router/herdr_consent/transport.rs": {"edit_channel_message*": 2, "send_channel_message*": 1},
-    "router/intake_dispatch/notice.rs": {"send_channel_message*": 1},
+    "router/intake_dispatch/boot_custody.rs": {"dispatch_channel_message": 1},
+    "router/intake_dispatch/notice.rs": {"dispatch_channel_message": 1, "send_channel_message*": 1},
     "router/intake_gate.rs": {".say": 3},
     "router/intake_gate/busy_inject.rs": {".say": 1},
     "router/message_handler/attachments.rs": {"dispatch_channel_message": 4},
@@ -210,8 +219,8 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "session_relay_sink/journal.rs": {"send_long_message*": 2},
     "session_relay_sink/short_controller.rs": {"deliver_turn_output*": 1},
     "session_relay_sink/task_notification_context.rs": {"send_long_message*": 1, "send_task_response_chunks_with_card_repair": 1},
-    "standby_relay.rs": {"deliver_turn_output*": 1, "replace_long_message*": 1, "send_long_message*": 2},
     "startup_reclaim.rs": {"edit_outbound_message": 1},
+    "subagent_card.rs": {"edit_channel_message*": 1, "send_channel_message*": 1},
     "task_notification_delivery/response_chunks.rs": {"send_channel_message*": 2},
     "tmux_placeholder_suppression/ops.rs": {"edit_channel_message*": 1},
     "tmux_restart_handoff.rs": {"replace_long_message*": 1},
@@ -219,15 +228,16 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "tmux_watcher/no_result_exits.rs": {"edit_channel_message*": 2, "send_channel_message*": 2},
     "tmux_watcher/pre_emit_guard.rs": {"edit_channel_message*": 1},
     "tmux_watcher/provider_output_guard.rs": {"edit_channel_message*": 1},
-    "tmux_watcher/streaming_status_tick.rs": {"edit_channel_message*": 3, "send_channel_message*": 3},
+    "tmux_watcher/streaming_status_tick.rs": {"edit_channel_message*": 3, "send_channel_message*": 2},
     "tmux_watcher/streaming_status_tick/existing_panel_update.rs": {"edit_channel_message*": 1},
+    # W01g still sends for headless, agy and unconfirmed runtime identities.
     "tmux_watcher/task_response_authority.rs": {"send_task_response_chunks_with_card_repair": 1},
     "tmux_watcher/terminal_abort_exits.rs": {"edit_channel_message*": 1, "send_channel_message*": 1},
     "tmux_watcher/terminal_direct_fallback.rs": {"send_long_message*": 1},
     "tmux_watcher/terminal_direct_fallback_edit.rs": {"replace_long_message*": 1, "send_long_message*": 1},
+    # W01e-f sends remain for runtimes outside the confirmed Claude/Codex TUI cut.
     "tmux_watcher/terminal_long_chunks.rs": {"deliver_turn_output*": 1, "send_long_message*": 1},
     "tmux_watcher/terminal_send.rs": {"deliver_turn_output*": 1},
-    "tmux_watcher/two_message_panel.rs": {"send_channel_message*": 1},
     "tui_prompt_relay.rs": {"dispatch_channel_message": 2},
     "tui_prompt_relay/bridge_gateway.rs": {"send_terminal_notice_http_once": 1, "edit_outbound_message": 1, "replace_long_message*": 1, "send_long_message*": 1, "send_outbound_message": 1},
     "tui_prompt_relay/synthetic_start_wiring.rs": {"dispatch_channel_message": 3},
@@ -238,7 +248,6 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "turn_bridge/current_message_anchor.rs": {"TurnGateway::edit_message": 1, "TurnGateway::send_message": 1},
     "turn_bridge/headless_delivery.rs": {"edit_channel_message*": 1, "send_long_message*": 1},
     "turn_bridge/mod.rs": {"TurnGateway::edit_message": 1},
-    "turn_bridge/single_message_footer.rs": {".send_message": 1},
     "turn_bridge/status_panel.rs": {".edit_message": 1, "TurnGateway::edit_message": 1, "edit_channel_message*": 2},
     "turn_bridge/stream_loop/types.rs": {"replace_message_with_outcome": 1},
     "turn_bridge/stream_tick/o_panel.rs": {"TurnGateway::edit_message": 1},
@@ -250,7 +259,6 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs": {"replace_message_with_outcome": 2},
     "turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs": {"TurnGateway::send_message": 1},
     "turn_bridge/terminal_outcome_delivery/recovery_retry.rs": {".edit_message": 1},
-    "turn_bridge/two_message_panel.rs": {".send_message": 2},
     "turn_presence/supervisor.rs": {".say": 1},
 }
 # file (relative to PRIMITIVE_ROOT): (census rows, target[, gate file]).
@@ -277,10 +285,12 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "commands/tui_passthrough.rs": ("CMD", "KEEP_NONBODY"),
     "delegation_card.rs": ("DELEGATION-CARD", "KEEP_NONBODY"),
     "discord_io.rs": ("W19", "KEEP_TRANSPORT"),
-    "footer_view_reconciler/mod.rs": ("1-B-panel", "KEEP_NONBODY"),
+    # W04 still edits bodyless panels and body-bearing targets outside confirmed Claude/Codex TUI.
+    "footer_view_reconciler/mod.rs": ("1-B-panel/W04", "KEEP_MIXED"),
     "formatting/delivery.rs": ("W19", "KEEP_TRANSPORT"),
     "formatting/long_send_rollback.rs": ("W19", "KEEP_TRANSPORT"),
     "formatting/replace_long_message.rs": ("W19", "KEEP_TRANSPORT"),
+    "formatting/restart_marker.rs": ("W34", "KEEP_NONBODY"),
     "gateway.rs": ("W19", "KEEP_TRANSPORT"),
     "gateway/headless_exact.rs": ("W19", "KEEP_TRANSPORT"),
     "health/recovery.rs": ("W33", "CUT_D"),
@@ -301,11 +311,13 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "placeholder_sweeper.rs": ("1-D-notice", "KEEP_NONBODY"),
     # Control Notice via the reference helper; no O body authority or original/body text.
     "queue_io/turn_admission.rs": ("INPUT-FENCE-notice", "KEEP_NONBODY"),
+    # W30 confirmed TUI exits before these shared funnels. Keep non-target W30 and W31 coverage.
     "recovery_engine/completion_delivery.rs": ("W30,W31", "CUT_D"),
     # Dormant restart stop notice on the turn's own message, sent only when O peek is Ok(false).
     "recovery_engine/herdr_before_start_restart.rs": ("1-D-notice", "KEEP_NONBODY"),
     # Neutral restart notice on the turn's own card or a new message: no body, claim or context.
     "recovery_engine/herdr_row_end.rs": ("1-D-notice", "KEEP_NONBODY"),
+    "recovery_engine/restart_notice.rs": ("W30-notice", "KEEP_NONBODY"),
     "recovery_engine/restore_inflight.rs": ("1-D-notice", "KEEP_NONBODY"),
     "recovery_engine/terminal_text_idempotency.rs": ("W32", "COV:W32"),
     "recovery_paths/controller_cutover.rs": ("W30a", "COV:W30"),
@@ -313,6 +325,7 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "router/herdr_consent.rs": ("HERDR-CONSENT", "KEEP_NONBODY"),
     "router/herdr_consent/return_input.rs": ("HERDR-CONSENT", "KEEP_NONBODY"),
     "router/herdr_consent/transport.rs": ("HERDR-CONSENT", "KEEP_NONBODY"),
+    "router/intake_dispatch/boot_custody.rs": ("INTAKE", "KEEP_NONBODY"),
     "router/intake_dispatch/notice.rs": ("INTAKE", "KEEP_NONBODY"),
     "router/intake_gate.rs": ("INTAKE", "KEEP_NONBODY"),
     # Injection notices (unconfirmed paste, unknown handback); no body text.
@@ -326,10 +339,12 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "session_relay_sink.rs": ("W20", "CUT_D"),
     "session_relay_sink/journal.rs": ("W20b", "COV:W20"),
     "session_relay_sink/short_controller.rs": ("W20a", "COV:W20"),
-    "session_relay_sink/task_notification_context.rs": ("W20d,W21", "COV:W20"),
-    "standby_relay.rs": ("W06", "CUT_D"),
+    # W21 confirmed TUI responses bypass this sink's claim and POST; W20d and non-TUI sends remain gated.
+    "session_relay_sink/task_notification_context.rs": ("W20d,W21", "CUT_D"),
     "startup_reclaim.rs": ("1-D-notice", "KEEP_NONBODY"),
-    "task_notification_delivery/response_chunks.rs": ("W21", "COV:W20"),
+    "subagent_card.rs": ("SUBAGENT-CARD", "KEEP_NONBODY"),
+    # Shared transport still called by the watcher and non-TUI delivery routes.
+    "task_notification_delivery/response_chunks.rs": ("W21", "CUT_D"),
     "tmux_placeholder_suppression/ops.rs": ("W05", "KEEP_NONBODY"),
     "tmux_restart_handoff.rs": ("W34", "CUT_D"),
     "tmux_watcher.rs": ("W01,W03", "CUT_D", "tmux_watcher/terminal_direct_fallback.rs"),
@@ -338,13 +353,13 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "tmux_watcher/provider_output_guard.rs": ("W02b", "COV:W02"),
     "tmux_watcher/streaming_status_tick.rs": ("W02", "CUT_D"),
     "tmux_watcher/streaming_status_tick/existing_panel_update.rs": ("1-A-panel", "KEEP_NONBODY"),
+    # The typed Claude/Codex TUI arm can promote cards and settle receipts only.
     "tmux_watcher/task_response_authority.rs": ("W01g", "CUT_D"),
     "tmux_watcher/terminal_abort_exits.rs": ("1-A-notice", "KEEP_NONBODY"),
     "tmux_watcher/terminal_direct_fallback.rs": ("W01a-c", "COV:W01"),
     "tmux_watcher/terminal_direct_fallback_edit.rs": ("W01a-c", "COV:W01"),
-    "tmux_watcher/terminal_long_chunks.rs": ("W01e-f", "COV:W01"),
+    "tmux_watcher/terminal_long_chunks.rs": ("W01e-f", "KEEP_36"),
     "tmux_watcher/terminal_send.rs": ("W01d", "COV:W01"),
-    "tmux_watcher/two_message_panel.rs": ("1-A-panel", "KEEP_NONBODY"),
     "tui_prompt_relay.rs": ("W24", "KEEP_NONBODY"),
     "tui_prompt_relay/bridge_gateway.rs": ("W23", "COV:W10"),
     "tui_prompt_relay/synthetic_start_wiring.rs": ("W24", "KEEP_NONBODY"),
@@ -355,12 +370,12 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "turn_bridge/headless_delivery.rs": ("W17", "KEEP_36"),
     "turn_bridge/mod.rs": ("W18", "KEEP_NONBODY"),
     "turn_end_summary.rs": ("TURN-END", "KEEP_NONBODY"),
-    "turn_bridge/single_message_footer.rs": ("W16", "KEEP_NONBODY"),
     "turn_bridge/status_panel.rs": ("1-B-panel", "KEEP_NONBODY"),
     "turn_bridge/stream_loop/types.rs": ("W10e", "COV:W10"),
     "turn_bridge/stream_tick/o_panel.rs": ("1-B-panel", "KEEP_NONBODY"),
     "turn_bridge/stream_tick/output.rs": ("W14", "CUT_D"),
     "turn_bridge/stream_tick/rollover_guard.rs": ("W14a", "COV:W14"),
+    # W10c/W10d skip confirmed Claude/Codex TUI long answers; live callers are non-TUI/agy and notices.
     "turn_bridge/terminal_controller_cutover.rs": ("W10b-c", "COV:W10"),
     "turn_bridge/terminal_delivery.rs": ("W10d", "COV:W10"),
     "turn_bridge/terminal_outcome_delivery.rs": (
@@ -368,17 +383,18 @@ CENSUS: dict[str, tuple[str, ...]] = {
         "CUT_D",
         "turn_bridge/terminal_controller_cutover/o_body.rs",
     ),
-    "turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs": ("W11", "CUT_D"),
-    "turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs": ("W13", "CUT_D"),
+    "turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs": ("W11", "KEEP_36"),
+    "turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs": ("W13", "KEEP_36"),
     "turn_bridge/terminal_outcome_delivery/recovery_retry.rs": ("W18", "KEEP_NONBODY"),
-    "turn_bridge/two_message_panel.rs": ("1-B-panel", "KEEP_NONBODY"),
     "turn_presence/supervisor.rs": ("1-D-notice", "KEEP_NONBODY"),
 }
 # Each file's cutover gates as `enclosing fn:kind`, in source order.
 # claim: a body is sent here (`claim_then_send`, or a RAW_CLAIM_SITES claim). peek: only read.
 EXPECTED_GATES: dict[str, tuple[str, ...]] = {
     "src/services/discord/queue_io/input_owner/claude_handoff.rs": ("busy_output_ready:peek",),
-    "src/services/discord/tmux_watcher/terminal_relay_plan.rs": ("run_terminal_relay_plan:peek",),
+    "src/services/discord/tmux_watcher/terminal_relay_plan.rs": (
+        "run_terminal_relay_plan_with_evidence_budget:peek",
+    ),
     "src/services/discord/inflight/clear_store/herdr_row_end.rs": ("o_still_owns:peek",),
     "src/services/discord/turn_end_summary.rs": ("post_live:peek",),
     "src/services/discord/footer_view_reconciler/mod.rs": (
@@ -411,19 +427,19 @@ EXPECTED_GATES: dict[str, tuple[str, ...]] = {
     "src/services/discord/recovery_paths/restart.rs": (
         "try_recover_anchor_repost:peek",
     ),
+    "src/services/discord/router/message_handler/watchdog.rs": (
+        "attach_intake_turn_watcher:peek",
+    ),
     "src/services/discord/session_relay_sink.rs": (
-        "deliver_response:peek",
         "deliver_response:peek",
         "deliver_response:claim",
         "deliver_response:claim",
     ),
     "src/services/discord/session_relay_sink/task_notification_context.rs": (
-        "task_response_claim_for_card:peek",
+        # A confirmed Claude/Codex TUI task response is O's: W21 takes no Legacy claim (#7651).
+        "o_answer:peek",
         "deliver_new_message_with_task_authority:claim",
         "deliver_new_message_with_task_authority:claim",
-    ),
-    "src/services/discord/standby_relay.rs": (
-        "run_standby_relay:claim",
     ),
     "src/services/discord/task_notification_delivery/response_chunks.rs": (
         "post_chunk:claim",
@@ -447,7 +463,7 @@ EXPECTED_GATES: dict[str, tuple[str, ...]] = {
         "update_streaming_status_tick:claim",
     ),
     "src/services/discord/tmux_watcher/task_response_authority.rs": (
-        "apply_watcher_task_response:claim",
+        "apply_watcher_task_response:claim",  # Remaining fallback, including unknown runtime.
     ),
     "src/services/discord/tmux_watcher/terminal_direct_fallback.rs": (
         "apply_watcher_direct_fallback_send:claim",
@@ -456,15 +472,13 @@ EXPECTED_GATES: dict[str, tuple[str, ...]] = {
         "replace_or_post_after_edit_failure:claim",
     ),
     "src/services/discord/tmux_watcher/terminal_long_chunks.rs": (
+        # The remaining claim is behind the runtime exclusion in terminal_direct_fallback.rs.
         "apply_watcher_long_chunks_legacy:claim",
     ),
     "src/services/discord/tui_prompt_relay/claude_idle_bridge.rs": ("idle_tail_tool_opens:peek",),
     "src/services/discord/turn_bridge/before_start_stop.rs": ("o_owns_body:peek",),
     "src/services/discord/turn_bridge/headless_delivery.rs": (
         "enqueue_claimed_headless_delivery:claim",
-    ),
-    "src/services/discord/turn_bridge/runtime_handoff_loop/watcher_handoff.rs": (
-        "handle_watcher_runtime_handoff:peek",
     ),
     "src/services/discord/turn_bridge/response_delivery.rs": ("stream_body_ownership_peek:peek",),
     "src/services/discord/turn_bridge/stream_loop/types.rs": (
@@ -487,9 +501,11 @@ EXPECTED_GATES: dict[str, tuple[str, ...]] = {
     ),
     "src/services/discord/turn_bridge/terminal_outcome_delivery.rs": (
         "run_terminal_outcome_delivery:peek",
+        "run_terminal_outcome_delivery:peek",
     ),
     "src/services/discord/turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs": (
         "handle_cancel_prompt_replace:peek",
+        # The remaining body claim is reachable only outside Claude/Codex TUI.
         "handle_cancel_prompt_replace:claim",
     ),
     "src/services/discord/turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs": (
@@ -702,7 +718,7 @@ TRANSPORT_PROBES = {
     'O_REPOST_CREATED_ACK': {'id': 'O_REPOST_CREATED_ACK', 'path': 'src/services/discord/outbound/o_writer_repost_io.rs', 'entrypoint': 'create', 'op': 'POST', 'guard': 'O_CREATED_ACK_ONCE'},
 }
 
-CLAIM_PROBES = {'CLAIM_GATE_REASON': {'id': 'CLAIM_GATE_REASON', 'path': 'src/services/tui_o/cutover/channel_gate.rs', 'entrypoint': 'decide_with_snapshot', 'guard': 'CLAIM_REASON_AT_DECISION'}, 'CLAIM_ADOPTION_REASON': {'id': 'CLAIM_ADOPTION_REASON', 'path': 'src/services/tui_o/channel_policy/adoption.rs', 'entrypoint': 'claim_body_from', 'guard': 'CLAIM_REASON_UNDER_STATE_LOCK'}, 'CLAIM_SITE_NONE_HELD': {'id': 'CLAIM_SITE_NONE_HELD', 'path': 'src/services/tui_o/cutover/channel_gate.rs', 'entrypoint': 'claim_then_send_at/claim_then_send_held_at', 'consumer_path': 'src/services/discord/standby_relay.rs', 'consumer_function': 'run_standby_relay', 'site': 'W06', 'guard': 'SITE_NONE_HELD_INHERITED_ONLY'}}
+CLAIM_PROBES = {'CLAIM_GATE_REASON': {'id': 'CLAIM_GATE_REASON', 'path': 'src/services/tui_o/cutover/channel_gate.rs', 'entrypoint': 'decide_with_snapshot', 'guard': 'CLAIM_REASON_AT_DECISION'}, 'CLAIM_ADOPTION_REASON': {'id': 'CLAIM_ADOPTION_REASON', 'path': 'src/services/tui_o/channel_policy/adoption.rs', 'entrypoint': 'claim_body_from', 'guard': 'CLAIM_REASON_UNDER_STATE_LOCK'}, 'CLAIM_SITE_NONE_HELD': {'id': 'CLAIM_SITE_NONE_HELD', 'path': 'src/services/tui_o/cutover/channel_gate.rs', 'entrypoint': 'claim_then_send_at/claim_then_send_held_at', 'guard': 'SITE_NONE_HELD_INHERITED_ONLY'}}
 
 
 def _claim_guard_problems(root: Path) -> list[str]:
@@ -716,7 +732,7 @@ def _claim_guard_problems(root: Path) -> list[str]:
     classifier = _load_classifier()
     gate_path = "src/services/tui_o/cutover/channel_gate.rs"
     adoption_path = "src/services/tui_o/channel_policy/adoption.rs"
-    paths = {gate_path, adoption_path, "src/services/discord/standby_relay.rs"}
+    paths = {gate_path, adoption_path}
     texts = {path: classifier._production_text(root / path) if (root / path).is_file() else "" for path in paths}
 
     def body(path, name):
@@ -767,7 +783,6 @@ def _claim_guard_problems(root: Path) -> list[str]:
     scoped = scoped and "claim_then_send_held_at(site,claim,send).await?" in body(gate_path, "claim_then_send_at")
     legacy = body(gate_path, "claim_then_send_held")
     scoped = scoped and "reserve_body(claim)?" in legacy and "BodySend::Sent(send().await)" in legacy and "census_scope" not in legacy
-    scoped = scoped and "claim_then_send_at(BodySite::StandbyRelay,claim,send).await" in body("src/services/discord/standby_relay.rs", "run_standby_relay")
     scoped = scoped and not re.search(r"\b(?:tokio|task_supervisor|thread)\s*::\s*spawn|\bspawn_blocking\s*\(", texts[gate_path])
     if "CLAIM_SITE_NONE_HELD" in active and not scoped:
         problems.append("claim guard: site/None/held must preserve inherited metadata across the full transport")
@@ -978,6 +993,13 @@ def measure(root: Path, pinned_test_only_files=None):
         rel = path.relative_to(root).as_posix()
         text = classifier._production_text(path)
         seen.add(rel)
+        if rel == CODEX_IDLE_ROLLOUT:
+            names = (*CODEX_IDLE_PRODUCERS, "recover_idle_partial_response")
+            calls = {name: re.compile(rf"\b{name}\s*\(") for name in names}
+            have = _gate_sites(text, calls)
+            want = [f"replay_and_relay_codex_sources:{name}" for name in CODEX_IDLE_PRODUCERS]
+            if have != want:
+                admission_problems.append(f"Codex idle producers: {rel} has {have}, expected {want}")
         if transport_enabled:
             sites, errors = _transport_requests(rel, text)
             transport_sites.update(sites)
@@ -1200,6 +1222,7 @@ def body_probe_snapshot(root: Path, evidence=None, identity=None) -> dict:
     try:
         data = json.loads(raw)
         require(type(data["schema_version"]) is int and data["schema_version"] == 1)
+        require(data["codex_idle_producers"] == CODEX_IDLE_PRODUCERS)
         rows = data["probes"]
         require(isinstance(rows, list) and bool(rows))
         seen, measured = set(), Counter()
@@ -1221,8 +1244,8 @@ def body_probe_snapshot(root: Path, evidence=None, identity=None) -> dict:
         expected = Counter({
             (PRIMITIVE_ROOT + path, primitive): count
             for path, census in CENSUS.items()
-            if census[1] == "CUT_D" or census[1].startswith("COV:")
-            or path in ("footer_view_reconciler/mod.rs", "turn_bridge/headless_delivery.rs")
+            if census[1] in {"CUT_D", "KEEP_36"} or census[1].startswith("COV:")
+            or path == "footer_view_reconciler/mod.rs"
             for primitive, count in EXPECTED_PRIMITIVES[path].items()
         })
         require(measured == expected)

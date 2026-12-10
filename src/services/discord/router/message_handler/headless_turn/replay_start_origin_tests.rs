@@ -89,42 +89,88 @@ fn p7340_start_route_origin_reaches_the_started_execution_pg() {
     });
 }
 
-/// A human input that starts a turn puts its origin on the execution it starts, through the
-/// same headless start whose end the exact-retry case below follows to the receipt.
 #[test]
-fn p7340_delivered_start_origin_reaches_the_started_execution_pg() {
+fn refused_delegation_releases_the_caller_origin_for_another_worker_pg() {
     let name = concat!(
         module_path!(),
-        "::p7340_delivered_start_origin_reaches_the_started_execution_pg"
+        "::refused_delegation_releases_the_caller_origin_for_another_worker_pg"
     );
     if !child(name) {
         return;
     }
     intake_replay_rt().block_on(async {
+        use crate::server::routes::agents::{AgentHandoffBody, agent_handoff};
+        use axum::{
+            Json,
+            extract::{Path, State},
+            http::StatusCode,
+        };
+
         let channel = ChannelId::new(7_340_403);
-        let host = Host::new(&[channel]).await;
-        host.shared.settings.write().await.owner_user_id = Some(42);
-        let request = health::HumanInputRequest {
-            channel_id: channel,
-            provider: ProviderKind::Claude,
-            text: "caller rendered original".into(),
-            author_id: 42,
-            source: "imessage".into(),
-            metadata: Some(serde_json::json!({"human_input": {"origin_id": "G-deliver"}})),
-            channel_name_hint: None,
+        let requester_channel = ChannelId::new(7_340_404);
+        let host = Host::new(&[channel, requester_channel]).await;
+        for (agent, cc) in [
+            (AGENT, Some(channel.to_string())),
+            ("delegation-requester", Some(requester_channel.to_string())),
+            ("worker-without-mailbox", None),
+        ] {
+            crate::db::agents::insert_agent_channels_for_tests(
+                &host.pool,
+                agent,
+                cc.as_deref(),
+                None,
+            )
+            .await;
+        }
+        let config = crate::config::Config::default();
+        let broadcast_tx = crate::eventbus::new_broadcast();
+        let state = crate::app_state::AppState {
+            pg_pool: Some(host.pool.clone()),
+            engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
+            config: Arc::new(config),
+            batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
+            broadcast_tx,
+            health_registry: Some(host.registry.clone()),
+            cluster_instance_id: None,
         };
-        let delivered = health::deliver_human_input(&host.registry, request).await;
-        let Ok(health::HumanInputDelivery::Started { turn_id }) = delivered else {
-            panic!("an idle channel starts the input: {delivered:?}");
+        let origin = "G-handoff-retry";
+        let send = |target: &str| {
+            agent_handoff(
+                State(state.clone()),
+                Path(target.to_string()),
+                Json(AgentHandoffBody {
+                    from_agent_id: "delegation-requester".into(),
+                    prompt: "caller rendered original".into(),
+                    channel_kind: None,
+                    prefix: None,
+                    expect_reply: None,
+                    source: Some("imessage".into()),
+                    metadata: None,
+                    origin_id: Some(origin.into()),
+                    delegation: Some(true),
+                }),
+            )
         };
+        for (target, expected) in [
+            ("missing-worker", StatusCode::NOT_FOUND),
+            ("worker-without-mailbox", StatusCode::UNPROCESSABLE_ENTITY),
+        ] {
+            let (status, Json(answer)) = send(target).await;
+            assert_eq!(status, expected, "{answer}");
+        }
+        let (status, Json(answer)) = send(AGENT).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["origin_id"], origin);
         assert_eq!(
-            running_lookup(&host, channel, "G-deliver").await,
+            running_lookup(&host, channel, origin).await,
             Some(InputResult::Running {
                 channel_id: channel.get(),
-                execution_id: turn_id,
+                execution_id: answer["turn_id"].as_str().unwrap().into(),
             }),
-            "the started execution's own row names the delivered origin"
         );
+        let (status, Json(answer)) = send("missing-worker").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        assert_eq!(answer["error"], "origin_id_conflict");
         host.close().await;
     });
 }
@@ -151,24 +197,39 @@ fn p7340_exact_retry_keeps_the_origin_on_the_same_execution_pg() {
         let metadata = serde_json::json!({
             "routine_id": "origin-routine", "routine_run_id": "origin-run", "turn_id": turn_id,
             "execution_strategy": "fresh", "execution_mode": "process", "delivery_bot": "claude",
-            "silent": false, "human_input": {"origin_id": "G-exact"}
+            "silent": false
         });
+        crate::db::agents::insert_agent_channels_for_tests(
+            &host.pool,
+            "delegation-requester",
+            Some("7340406"),
+            None,
+        )
+        .await;
+        use crate::services::agents::delegation::{handoff_origin, publish_result_cards};
+        let prepared = handoff_origin(
+            &host.pool,
+            "delegation-requester",
+            AGENT,
+            true,
+            Some("G-exact"),
+            Some(metadata),
+        )
+        .await
+        .unwrap();
+        prepared.route.unwrap().commit().await.unwrap();
         let outcome = host
-            .start(channel, "imessage", Some(metadata), reservation)
+            .start(channel, "imessage", prepared.metadata, reservation)
             .await;
         assert_eq!(outcome.unwrap().turn_id, turn_id);
         host.disposition("classified_normal").await;
         host.settled(channel).await;
         assert_eq!(host.starts(), 2, "one exact retry, same headless path");
-        assert_eq!(
-            receipts_naming(&host.pool, "G-exact").await,
-            vec![(
-                turn_id.clone(),
-                vec!["G-exact".to_string()],
-                Some("completed".to_string())
-            )],
-            "the retried attempt ends the one execution, still naming the origin"
-        );
+        let receipts = receipts_naming(&host.pool, "G-exact").await;
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].0, turn_id);
+        assert_eq!(receipts[0].2.as_deref(), Some("completed"));
+        assert_eq!(publish_result_cards(&host.pool).await.unwrap(), 1);
         host.close().await;
     });
 }

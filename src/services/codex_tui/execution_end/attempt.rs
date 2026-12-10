@@ -5,8 +5,9 @@ use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
+use super::herdr::PendingPublication;
 use super::producer::Candidate;
 use crate::services::tmux_common as tc;
 
@@ -51,6 +52,7 @@ impl AttemptId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Phase {
     MaySpawn,
+    SpawnFinished,
     Bound { nonce: String },
     Done,
 }
@@ -62,6 +64,8 @@ struct CandidateSlot {
     value: Candidate,
 }
 
+type HerdrPending = Arc<Mutex<Option<PendingPublication>>>;
+
 #[derive(Default)]
 struct Entry {
     epoch: u64,
@@ -71,9 +75,19 @@ struct Entry {
     candidate: Option<CandidateSlot>,
     bound: Option<(u64, String)>,
     done: Option<u64>,
+    herdr_pending: Option<HerdrPending>,
 }
 
 impl Entry {
+    fn evictable(&self) -> bool {
+        self.active.is_empty()
+            && self.herdr_pending.as_ref().is_none_or(|pending| {
+                // A publisher holding this slot can still take the registry lock.
+                Arc::strong_count(pending) == 1
+                    && pending.try_lock().is_ok_and(|value| value.is_none())
+            })
+    }
+
     fn valid(&self, id: &AttemptId) -> bool {
         self.epoch == id.token
             && (self.active.contains_key(&id.token)
@@ -122,7 +136,7 @@ impl Registry {
             let oldest = self
                 .scopes
                 .iter()
-                .filter(|(_, e)| e.active.is_empty())
+                .filter(|(_, entry)| entry.evictable())
                 .min_by_key(|(_, e)| e.epoch)
                 .map(|(s, _)| s.clone())?;
             self.scopes.remove(&oldest);
@@ -143,6 +157,24 @@ pub struct AttemptGuard {
 }
 
 impl AttemptGuard {
+    /// The turn can still bind or seal its source, but cannot create another pane.
+    pub(crate) fn finish_spawn(&self) {
+        let Some((id, true)) = &self.observed else {
+            return;
+        };
+        tc::with_tmux_source_authority(id.pane(), |_| {
+            let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(phase) = registry
+                .scopes
+                .get_mut(&id.scope)
+                .and_then(|entry| entry.active.get_mut(&id.token))
+                && *phase == Phase::MaySpawn
+            {
+                *phase = Phase::SpawnFinished;
+            }
+        });
+    }
+
     fn new(observed: Option<(AttemptId, bool)>) -> Self {
         let current = observed
             .as_ref()
@@ -243,21 +275,26 @@ pub(crate) fn bound_candidate_pending(channel: u64, pane: &str) -> bool {
 }
 
 pub fn take_ticket(id: &AttemptId) -> Option<String> {
-    tc::with_tmux_source_authority(id.pane(), |authority| {
-        if !id.matches(authority) {
-            return None;
-        }
-        let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
-        if registry.untracked != 0 {
-            return None;
-        }
-        let entry = registry.scopes.get_mut(&id.scope)?;
-        entry
-            .valid(id)
-            .then(|| entry.claims.remove(&id.token))
-            .flatten()
-            .map(|ticket| ticket.0)
-    })
+    tc::with_tmux_source_authority(id.pane(), |authority| take_ticket_under(id, authority))
+}
+
+pub(super) fn take_ticket_under(
+    id: &AttemptId,
+    authority: &tc::TmuxSourceAuthority<'_>,
+) -> Option<String> {
+    if !id.matches(authority) {
+        return None;
+    }
+    let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+    if registry.untracked != 0 {
+        return None;
+    }
+    let entry = registry.scopes.get_mut(&id.scope)?;
+    entry
+        .valid(id)
+        .then(|| entry.claims.remove(&id.token))
+        .flatten()
+        .map(|ticket| ticket.0)
 }
 
 pub(crate) fn bound_under(
@@ -454,6 +491,37 @@ pub fn install_ticket(
     true
 }
 
+pub(super) fn revoke_ticket(channel: u64, authority: &tc::TmuxSourceAuthority<'_>) {
+    let Some(scope) = Scope::new(channel, authority.session()) else {
+        return;
+    };
+    let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(entry) = registry.scopes.get_mut(&scope) {
+        entry.ticket = None;
+        entry.claims.clear();
+    }
+}
+
+pub(super) fn herdr_pending(
+    channel: u64,
+    authority: &tc::TmuxSourceAuthority<'_>,
+    create: bool,
+) -> Option<HerdrPending> {
+    let scope = Scope::new(channel, authority.session())?;
+    let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+    if create {
+        let entry = registry.entry(&scope)?;
+        Some(
+            entry
+                .herdr_pending
+                .get_or_insert_with(Default::default)
+                .clone(),
+        )
+    } else {
+        registry.scopes.get(&scope)?.herdr_pending.clone()
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub fn ticket(channel: u64, pane: &str) -> Option<String> {
     let scope = Scope::new(channel, pane)?;
@@ -464,18 +532,6 @@ pub fn ticket(channel: u64, pane: &str) -> Option<String> {
         .get(&scope)?
         .ticket
         .as_ref()
-        .map(|ticket| ticket.0.clone())
-}
-
-#[cfg(test)]
-pub(crate) fn claim_for_tests(id: &AttemptId) -> Option<String> {
-    REGISTRY
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .scopes
-        .get(&id.scope)?
-        .claims
-        .get(&id.token)
         .map(|ticket| ticket.0.clone())
 }
 

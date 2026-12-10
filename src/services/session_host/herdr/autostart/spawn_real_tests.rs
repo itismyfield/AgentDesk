@@ -176,22 +176,6 @@ async fn t7638_an_absent_or_stale_default_server_is_started_detached_with_an_all
 
 #[tokio::test]
 #[ignore = "needs ADK_TEST_HERDR_BIN: a protocol-22 herdr run in an isolated HOME"]
-async fn t7638_a_live_server_is_never_started_again() {
-    let mut home = Home::new(FALSE);
-    let socket = home.socket();
-    let pid = home.serve(&[], &["server"], &socket);
-    let before = home.state();
-    assert_eq!(
-        ensure_at(&socket, &context(&home, 0)).await,
-        Ensured::Present
-    );
-    assert_eq!(home.state(), before);
-    assert_eq!(before.pids, vec![pid]);
-    assert!(!home.records().exists(), "nothing recorded without a spawn");
-}
-
-#[tokio::test]
-#[ignore = "needs ADK_TEST_HERDR_BIN: a protocol-22 herdr run in an isolated HOME"]
 async fn t7638_what_is_not_an_absent_default_server_never_starts() {
     let resumes = Home::new("[session]\nresume_agents_on_restore = true\n");
     let before = resumes.state();

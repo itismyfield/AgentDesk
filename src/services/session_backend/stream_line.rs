@@ -23,7 +23,7 @@ pub struct StreamLineState {
     pub accum_output_tokens: u64,
     /// True once any per-message `usage` block has been observed in the
     /// stream. Lets the result-event handler fall back to `result.usage`
-    /// only for providers (e.g. Qwen) that emit token counts solely on the
+    /// only for providers that emit token counts solely on the
     /// terminal result event.
     pub saw_per_message_usage: bool,
     pub final_result: Option<String>,
@@ -280,12 +280,6 @@ pub fn emit_status_events_from_stream_json(json: &Value, sender: &Sender<StreamM
         return true;
     }
     sender.send(StreamMessage::StatusEvents { events }).is_ok()
-}
-
-pub fn parse_stream_message(json: &Value) -> Option<StreamMessage> {
-    let mut state = StreamLineState::new();
-    observe_stream_context(json, &mut state);
-    parse_stream_message_with_state(json, &state)
 }
 
 fn json_str<'a>(json: &'a Value, key: &str) -> Option<&'a str> {

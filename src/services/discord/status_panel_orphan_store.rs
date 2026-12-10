@@ -25,7 +25,7 @@
 //! temp root instead of mutating the global `AGENTDESK_ROOT_DIR` env var.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use poise::serenity_prelude as serenity;
@@ -33,6 +33,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::services::discord::inflight::{InflightTurnIdentity, InflightTurnState};
 use crate::services::discord::runtime_store;
+use crate::services::discord::runtime_store::channel_store_path::{
+    channel_file_path_in_root, provider_dir_in_root,
+};
 use crate::services::provider::ProviderKind;
 
 /// Serializes the read-modify-write of `enqueue`/`remove` across the watcher
@@ -52,6 +55,7 @@ enum StatusPanelOrphanKind {
     #[default]
     Stranded,
     PendingBind,
+    SubagentCard,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,15 +75,6 @@ impl StatusPanelOrphanEntry {
             id,
             kind: StatusPanelOrphanKind::Stranded,
             turn_identity: None,
-            pending_bind_drain_cycles: 0,
-        }
-    }
-
-    fn pending_bind(id: u64, turn_identity: Option<InflightTurnIdentity>) -> Self {
-        Self {
-            id,
-            kind: StatusPanelOrphanKind::PendingBind,
-            turn_identity,
             pending_bind_drain_cycles: 0,
         }
     }
@@ -119,19 +114,6 @@ fn identity_matches_state(identity: &InflightTurnIdentity, state: &InflightTurnS
         && identity.started_at == state.started_at
         && identity.tmux_session_name == state.tmux_session_name
         && identity.turn_start_offset == state.turn_start_offset
-}
-
-fn provider_dir_in_root(root: &Path, provider: &ProviderKind, token_hash: &str) -> PathBuf {
-    root.join(provider.as_str()).join(token_hash)
-}
-
-fn channel_file_path_in_root(
-    root: &Path,
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-) -> PathBuf {
-    provider_dir_in_root(root, provider, token_hash).join(format!("{channel_id}.json"))
 }
 
 fn load_channel_in_root(
@@ -180,6 +162,8 @@ fn upsert_entry_in_root(
     let mut entries = load_channel_in_root(root, provider, token_hash, channel_id);
     if let Some(existing) = entries.iter_mut().find(|existing| existing.id == entry.id) {
         match (existing.kind, entry.kind) {
+            (StatusPanelOrphanKind::SubagentCard, _) => {}
+            (_, StatusPanelOrphanKind::SubagentCard) => *existing = entry,
             // A duplicate panel that failed to bind/delete must become an ordinary
             // stranded orphan immediately; otherwise the pending-bind live-panel
             // protection would delay self-heal for a panel no inflight row owns.
@@ -218,23 +202,6 @@ fn enqueue_in_root(
     );
 }
 
-fn enqueue_pending_bind_in_root(
-    root: &Path,
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    panel_msg_id: u64,
-    turn_identity: Option<InflightTurnIdentity>,
-) {
-    upsert_entry_in_root(
-        root,
-        provider,
-        token_hash,
-        channel_id,
-        StatusPanelOrphanEntry::pending_bind(panel_msg_id, turn_identity),
-    );
-}
-
 fn remove_in_root(
     root: &Path,
     provider: &ProviderKind,
@@ -265,97 +232,6 @@ fn remove_pending_bind_in_root(
     if entries.len() != before {
         save_channel_in_root(root, provider, token_hash, channel_id, &entries);
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum PendingBindOwnedRemovalOutcome {
-    OwnershipMismatch,
-    OwnedRecordRemoved,
-    OwnedRecordMissing,
-}
-
-fn ensure_pending_bind_protection_in_root(
-    root: &Path,
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    panel_msg_id: u64,
-    identity: &InflightTurnIdentity,
-) {
-    let _store_guard = STORE_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut entries = load_channel_in_root(root, provider, token_hash, channel_id);
-    if entries.iter().any(|entry| entry.id == panel_msg_id) {
-        return;
-    }
-    entries.push(StatusPanelOrphanEntry::pending_bind(
-        panel_msg_id,
-        Some(identity.clone()),
-    ));
-    save_channel_in_root(root, provider, token_hash, channel_id, &entries);
-}
-
-fn remove_pending_bind_if_owned_in_root(
-    root: &Path,
-    inflight_root: &Path,
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    panel_msg_id: u64,
-    identity: &InflightTurnIdentity,
-) -> PendingBindOwnedRemovalOutcome {
-    let inflight_path = crate::services::discord::inflight::inflight_state_path(
-        inflight_root,
-        provider,
-        channel_id,
-    );
-    let Ok(_inflight_guard) =
-        crate::services::discord::inflight::lock_inflight_state_path(&inflight_path)
-    else {
-        ensure_pending_bind_protection_in_root(
-            root,
-            provider,
-            token_hash,
-            channel_id,
-            panel_msg_id,
-            identity,
-        );
-        return PendingBindOwnedRemovalOutcome::OwnershipMismatch;
-    };
-    let Some(inflight) = fs::read_to_string(&inflight_path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<InflightTurnState>(&raw).ok())
-    else {
-        ensure_pending_bind_protection_in_root(
-            root,
-            provider,
-            token_hash,
-            channel_id,
-            panel_msg_id,
-            identity,
-        );
-        return PendingBindOwnedRemovalOutcome::OwnershipMismatch;
-    };
-    if !identity.matches_state(&inflight) || inflight.status_message_id != Some(panel_msg_id) {
-        ensure_pending_bind_protection_in_root(
-            root,
-            provider,
-            token_hash,
-            channel_id,
-            panel_msg_id,
-            identity,
-        );
-        return PendingBindOwnedRemovalOutcome::OwnershipMismatch;
-    }
-
-    let _store_guard = STORE_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut entries = load_channel_in_root(root, provider, token_hash, channel_id);
-    let before = entries.len();
-    entries.retain(|entry| !(entry.id == panel_msg_id && entry.is_pending_bind()));
-    if entries.len() == before {
-        return PendingBindOwnedRemovalOutcome::OwnedRecordMissing;
-    }
-    save_channel_in_root(root, provider, token_hash, channel_id, &entries);
-    PendingBindOwnedRemovalOutcome::OwnedRecordRemoved
 }
 
 /// Why the store cannot prove a panel free of pending-bind and delete records.
@@ -409,45 +285,6 @@ fn save_channel_checked_in_root(
     saved.map_err(|_| PendingBindCheckError::Write)
 }
 
-/// Like `remove_pending_bind_if_owned_in_root`, but `Removed`/`Missing` only on a proven
-/// store state, and a mismatch never writes delete protection for the panel.
-#[cfg(test)]
-fn remove_pending_bind_if_owned_checked_in_root(
-    root: &Path,
-    inflight_root: &Path,
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    panel_msg_id: u64,
-    identity: &InflightTurnIdentity,
-) -> Result<PendingBindOwnedRemovalOutcome, PendingBindCheckError> {
-    use crate::services::discord::inflight::{inflight_state_path, lock_inflight_state_path};
-    let inflight_path = inflight_state_path(inflight_root, provider, channel_id);
-    let _inflight_guard =
-        lock_inflight_state_path(&inflight_path).map_err(|_| PendingBindCheckError::Read)?;
-    let owned = fs::read_to_string(&inflight_path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<InflightTurnState>(&raw).ok())
-        .is_some_and(|inflight| {
-            identity.matches_state(&inflight) && inflight.status_message_id == Some(panel_msg_id)
-        });
-    if !owned {
-        return Ok(PendingBindOwnedRemovalOutcome::OwnershipMismatch);
-    }
-    let _store_guard = STORE_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut entries = load_channel_checked_in_root(root, provider, token_hash, channel_id)?;
-    let before = entries.len();
-    entries.retain(|entry| !(entry.id == panel_msg_id && entry.is_pending_bind()));
-    if entries.iter().any(|entry| entry.id == panel_msg_id) {
-        return Err(PendingBindCheckError::DeleteQueued);
-    }
-    if entries.len() == before {
-        return Ok(PendingBindOwnedRemovalOutcome::OwnedRecordMissing);
-    }
-    save_channel_checked_in_root(root, provider, token_hash, channel_id, &entries)?;
-    Ok(PendingBindOwnedRemovalOutcome::OwnedRecordRemoved)
-}
-
 fn is_queued_in_root(
     root: &Path,
     provider: &ProviderKind,
@@ -490,27 +327,77 @@ pub fn enqueue(provider: &ProviderKind, token_hash: &str, channel_id: u64, panel
     enqueue_in_root(&root, provider, token_hash, channel_id, panel_msg_id);
 }
 
-/// Record a just-sent panel id as a pending bind: it is live-protected until the
-/// inflight bind either lands, the same turn is still in the bind window, or the
-/// record ages past the unclaimed grace and becomes an ordinary stranded delete.
-pub(in crate::services::discord) fn enqueue_pending_bind(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    panel_msg_id: u64,
-    turn_identity: Option<InflightTurnIdentity>,
-) {
-    let Some(root) = runtime_store::discord_status_panel_orphans_root() else {
-        return;
+pub const SUBAGENT_RUNNING_TITLE: &str = "**백그라운드 서브에이전트 · 진행 중**";
+
+async fn reclaim_subagent_card(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<crate::services::discord::SharedData>,
+    channel: serenity::ChannelId,
+    id: serenity::MessageId,
+) -> bool {
+    let boot = adk_runtime::services::process_boot::initialize()
+        .started_at_ms
+        .div_euclid(1000);
+    if id.created_at().unix_timestamp() >= boot {
+        return false;
+    }
+    let msg = match channel.message(http, id).await {
+        Ok(msg) => msg,
+        Err(error) => return super::http::is_unknown_message(&error),
     };
-    enqueue_pending_bind_in_root(
-        &root,
-        provider,
-        token_hash,
-        channel_id,
-        panel_msg_id,
-        turn_identity,
-    );
+    if !http
+        .get_current_user()
+        .await
+        .is_ok_and(|bot| bot.id == msg.author.id)
+    {
+        return false;
+    }
+    if msg.content.lines().next() != Some(SUBAGENT_RUNNING_TITLE) {
+        return true;
+    }
+    if msg
+        .edited_timestamp
+        .unwrap_or(msg.timestamp)
+        .unix_timestamp()
+        >= boot
+    {
+        return false;
+    }
+    matches!(
+        super::gateway::edit_outbound_message_classified(
+            http.clone(),
+            shared.clone(),
+            channel,
+            id,
+            &msg.content.replacen("진행 중", "알 수 없음", 1),
+        )
+        .await,
+        Ok(()) | Err(super::gateway::ClassifiedOutboundEditError::ConfirmedMissing(_))
+    )
+}
+
+/// Track a live status card for restart finalization through the orphan store.
+pub fn record_subagent_card(token_hash: &str, channel: u64, message: u64) {
+    if let Some(root) = runtime_store::discord_status_panel_orphans_root() {
+        let mut entry = StatusPanelOrphanEntry::stranded(message);
+        entry.kind = StatusPanelOrphanKind::SubagentCard;
+        upsert_entry_in_root(&root, &ProviderKind::Claude, token_hash, channel, entry);
+    }
+}
+
+pub fn subagent_cards(token_hash: &str) -> Vec<(u64, u64)> {
+    runtime_store::discord_status_panel_orphans_root().map_or_else(Vec::new, |root| {
+        load_pending_entries_in_root(&root, &ProviderKind::Claude, token_hash)
+            .into_iter()
+            .filter_map(|(channel, entry)| {
+                (entry.kind == StatusPanelOrphanKind::SubagentCard).then_some((channel, entry.id))
+            })
+            .collect()
+    })
+}
+
+pub fn forget_subagent_card(token_hash: &str, channel: u64, message: u64) {
+    remove(&ProviderKind::Claude, token_hash, channel, message);
 }
 
 fn should_record_separate_status_panel_orphan_for_flags(
@@ -596,59 +483,6 @@ pub(in crate::services::discord) fn remove_pending_bind(
         return;
     };
     remove_pending_bind_in_root(&root, provider, token_hash, channel_id, panel_msg_id);
-}
-
-/// Drop a pending-bind record only while the same durable turn still owns the
-/// exact panel. The inflight flock stays held through the orphan-store removal,
-/// so a replacement owner cannot land between the ownership check and removal.
-pub(in crate::services::discord) fn remove_pending_bind_if_owned(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    panel_msg_id: u64,
-    identity: &InflightTurnIdentity,
-) -> PendingBindOwnedRemovalOutcome {
-    let (Some(root), Some(inflight_root)) = (
-        runtime_store::discord_status_panel_orphans_root(),
-        runtime_store::discord_inflight_root(),
-    ) else {
-        return PendingBindOwnedRemovalOutcome::OwnershipMismatch;
-    };
-    remove_pending_bind_if_owned_in_root(
-        &root,
-        &inflight_root,
-        provider,
-        token_hash,
-        channel_id,
-        panel_msg_id,
-        identity,
-    )
-}
-
-/// Checked counterpart of [`remove_pending_bind_if_owned`] for releasing a binding.
-#[cfg(test)]
-pub(in crate::services::discord) fn remove_pending_bind_if_owned_checked(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    panel_msg_id: u64,
-    identity: &InflightTurnIdentity,
-) -> Result<PendingBindOwnedRemovalOutcome, PendingBindCheckError> {
-    let (Some(root), Some(inflight_root)) = (
-        runtime_store::discord_status_panel_orphans_root(),
-        runtime_store::discord_inflight_root(),
-    ) else {
-        return Err(PendingBindCheckError::Read);
-    };
-    remove_pending_bind_if_owned_checked_in_root(
-        &root,
-        &inflight_root,
-        provider,
-        token_hash,
-        channel_id,
-        panel_msg_id,
-        identity,
-    )
 }
 
 /// Is this panel still queued for deletion? Used by [`drain`] to re-validate a
@@ -829,6 +663,13 @@ async fn drain_with(
     let mut cleared = 0usize;
     for (channel_id, entry) in pending {
         let panel_msg_id = entry.id;
+        if entry.kind == StatusPanelOrphanKind::SubagentCard {
+            if reclaim_subagent_card(http, shared, channel_id.into(), panel_msg_id.into()).await {
+                forget_subagent_card(token_hash, channel_id, panel_msg_id);
+                cleared += 1;
+            }
+            continue;
+        }
         // #3003 (codex P2 r26): re-validate against the live store immediately
         // before deleting. Between `load_pending` and here, the completion path may
         // have removed this record (the panel was completed and is now valid);
@@ -926,4 +767,4 @@ async fn drain_with(
 
 #[cfg(test)]
 #[path = "status_panel_orphan_store_tests.rs"]
-mod tests;
+pub(in crate::services::discord) mod tests;

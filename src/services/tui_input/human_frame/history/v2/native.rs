@@ -10,6 +10,8 @@ pub mod control;
 #[cfg(unix)]
 #[path = "native_receipt.rs"]
 mod receipt;
+#[path = "native_validation.rs"]
+mod validation;
 
 #[cfg(unix)]
 #[derive(Clone, serde::Serialize)]
@@ -65,11 +67,10 @@ fn scoped_registrations(
 }
 
 #[cfg(unix)]
-pub fn registrations_fingerprint(registrations: &[EvidenceRegistration]) -> Result<String, String> {
-    serde_json::to_vec(registrations)
-        .map(|bytes| blake3::hash(&bytes).to_hex().to_string())
-        .map_err(|e| e.to_string())
-}
+#[path = "native_fingerprint.rs"]
+mod fingerprint;
+#[cfg(unix)]
+pub use fingerprint::*;
 
 #[cfg(unix)]
 pub fn frame_hashes(text: &str) -> Vec<String> {
@@ -151,7 +152,7 @@ impl Outcome {
 
 impl Settlement {
     #[cfg(unix)]
-    pub(super) fn not_sent(&self) -> bool {
+    pub fn not_sent(&self) -> bool {
         self.extra.get("not_sent") == Some(&Value::Bool(true))
     }
 
@@ -163,30 +164,6 @@ impl Settlement {
             && current.owning_episode == captured.owning_episode
             && current.extra == captured.extra
             && (captured.source.is_none() || current.source == captured.source)
-    }
-
-    /// Reads the snapshot alone unless a barrier is stored, which stats its transcript;
-    /// `read_stamp` keeps the result on that.
-    pub(super) fn validate(&self, registration: &Registration) -> Result<(), String> {
-        let ticket = &self.ticket;
-        if ticket.key != registration.key
-            || ticket.source != registration.source
-            || ticket.channel_id == 0
-            || ticket.owning_episode.as_ref().is_some_and(|episode| {
-                episode.user_message_id == 0
-                    || episode.turn_nonce.is_empty()
-                    || ticket.key["identity"]["primary"] != episode.user_message_id
-            })
-            || self
-                .outcome
-                .as_ref()
-                .is_some_and(|outcome| !outcome.valid())
-        {
-            return Err("native input ticket does not match registration".into());
-        }
-        #[cfg(unix)]
-        self.barrier(&registration.namespace)?;
-        Ok(())
     }
 }
 
@@ -239,12 +216,16 @@ impl RestoredRecord {
 
 /// Returns no work for historical envelopes; a v3 read must succeed before any boot deletion.
 pub fn boot_records(path: &Path, provider: &str) -> Result<Vec<Value>, String> {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(error) => return Err(error.to_string()),
-    };
-    let snapshot = match migration::decode(&raw)? {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => boot_records_in(&raw, provider),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// `boot_records` over registry text the caller already read.
+pub(super) fn boot_records_in(raw: &str, provider: &str) -> Result<Vec<Value>, String> {
+    let snapshot = match migration::decode(raw)? {
         migration::Decoded::Legacy(_) => return Ok(vec![]),
         migration::Decoded::V2(snapshot) => snapshot,
     };
@@ -288,7 +269,7 @@ pub fn boot_records(path: &Path, provider: &str) -> Result<Vec<Value>, String> {
 }
 
 #[cfg(unix)]
-use super::read_stamp::evidence_registrations;
+use super::channel_views::evidence_registrations;
 
 #[cfg(unix)]
 pub struct ChannelClassification {
@@ -472,6 +453,7 @@ impl Registry {
                             entry: recovered_entry(),
                             state: "retained".into(),
                             encoded: None,
+                            retired_at: None,
                         });
                     }
                 } else if let Some(passive) = snapshot.passive.iter_mut().find(|p| {
@@ -497,6 +479,7 @@ impl Registry {
                         }
                         .into(),
                         encoded: None,
+                        retired_at: None,
                     });
                 }
                 adopted.push(RestoredRecord {
@@ -534,23 +517,33 @@ impl Registry {
     }
 
     #[cfg(unix)]
+    #[track_caller]
     pub fn native_classification_registrations(&self) -> Result<Vec<EvidenceRegistration>, String> {
         self.inspect_cache(|cache| cache.evidence(true, None))
     }
 
     #[cfg(unix)]
+    #[track_caller]
     pub fn native_classification_revision(&self) -> Result<u64, String> {
         self.inspect_cache(|cache| cache.revision())
     }
 
+    /// The revision `native_classification_for_channel` reports for `channel`.
     #[cfg(unix)]
+    #[track_caller]
+    pub fn native_classification_revision_for_channel(&self, channel: u64) -> Result<u64, String> {
+        self.inspect_cache(|cache| cache.channel_revision(channel))
+    }
+
+    #[cfg(unix)]
+    #[track_caller]
     pub fn native_classification_for_channel(
         &self,
         channel: u64,
     ) -> Result<ChannelClassification, String> {
         self.inspect_cache(|cache| {
             Ok(ChannelClassification {
-                revision: cache.revision()?,
+                revision: cache.channel_revision(channel)?,
                 has_open_barrier: cache.has_open_barrier(channel)?,
                 registrations: cache.evidence(true, Some(channel))?,
             })
@@ -830,6 +823,7 @@ impl Registry {
         })
     }
 
+    #[track_caller]
     fn native_transaction<T>(
         &self,
         namespace: &str,
@@ -839,6 +833,7 @@ impl Registry {
         self.native_transaction_checked(namespace, key, |_| Ok(()), apply)
     }
 
+    #[track_caller]
     fn native_transaction_checked<T>(
         &self,
         namespace: &str,

@@ -104,18 +104,13 @@ pub mod footer_activity_test_support {
 #[cfg(test)]
 pub(in crate::services::discord) mod footer_activity_tests;
 
-pub(in crate::services::discord) use background_task_events::{
-    notification_is_error, notification_is_terminal,
-};
+pub use background_task_events::{notification_is_error, notification_is_terminal};
 use common::CHANNEL_EVENT_CAPACITY;
 pub(in crate::services::discord) use completion_footer::TerminalSlotId;
 use completion_footer::{CompletionFooterRender, render_completion_footer};
 use context_panel::ContextPanelSnapshot;
 use recent_events::render_compact_events;
-#[cfg(any(test, feature = "test-support"))]
-use recent_events::render_events;
 use session_panel::SessionPanelSnapshot;
-#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use session_panel::is_session_panel_banner;
 #[cfg(test)]
 use status_panel::{CompletedKind, DerivedStatus};
@@ -130,14 +125,6 @@ pub(in crate::services::discord) use probe_fixtures_tests::{
 };
 pub(in crate::services::discord) use task_panel::TaskPanelInfo;
 use task_panel::{TaskPanelSnapshot, clean_task_panel_value};
-
-#[cfg(test)]
-use common::{
-    STATUS_PANEL_SUBAGENT_LIMIT, STATUS_PANEL_TODO_LIMIT, STATUS_PANEL_WORKFLOW_AGENT_LIMIT,
-    STATUS_PANEL_WORKFLOW_LIMIT, STATUS_PANEL_WORKFLOW_PHASE_LIMIT,
-};
-#[cfg(test)]
-use status_panel::{format_and_truncate_status_panel_sections, truncate_status_panel_sections};
 
 pub(in crate::services::discord) use recent_events::RecentPlaceholderEvent;
 pub use status_events::{
@@ -156,7 +143,8 @@ pub(in crate::services::discord) use status_events::{
 };
 
 pub(in crate::services::discord) use recent_events::events_from_json;
-pub(in crate::services::discord) use status_events::status_events_from_json;
+pub use status_events::status_events_from_json;
+pub use subagent_summary::render_subagent_done_summary;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskCompletionDisplayPolicy {
@@ -286,15 +274,6 @@ impl PlaceholderLiveEvents {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         render_compact_events(guard.iter())
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn render_raw_block_for_tests(&self, channel_id: ChannelId) -> Option<String> {
-        let entry = self.by_channel.get(&channel_id)?;
-        let guard = entry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        render_events(guard.iter())
     }
 
     pub(in crate::services::discord) fn context_panel_snapshot(

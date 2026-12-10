@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use poise::serenity_prelude::ChannelId;
@@ -7,7 +7,6 @@ use super::DispatchProfile;
 use super::settings::{PeerAgentInfo, RoleBinding, resolve_agent_memory_settings};
 use crate::config::{AgentChannel, AgentChannelConfig, AgentChannels, AgentDef, Config};
 use crate::services::agent_identity::{identity_from_parts, identity_label};
-use crate::services::channel_roles::RegisteredChannelBinding;
 use crate::services::channel_roles::config_projection::default_prompt_path;
 use crate::services::channel_roles::config_projection::{
     binding_provider, default_workspace, find_channel_binding, role_projection_from_channel,
@@ -87,6 +86,7 @@ pub fn ensure_agent_setup_config(
         avatar_emoji: None,
         preferred_intake_node_labels: None,
         memory_group: None,
+        claude: Default::default(),
     });
 
     config.agents = next_agents;
@@ -96,13 +96,13 @@ pub fn ensure_agent_setup_config(
 
 fn agent_channel_for_setup(input: &AgentSetupConfigInput) -> Option<AgentChannel> {
     ProviderKind::from_str(&input.provider)?;
-    Some(AgentChannel::Detailed(AgentChannelConfig {
+    Some(AgentChannel::Detailed(Box::new(AgentChannelConfig {
         id: Some(input.channel_id.clone()),
         prompt_file: Some(input.prompt_file.clone()),
         workspace: Some(input.workspace.clone()),
         provider: Some(input.provider.clone()),
         ..AgentChannelConfig::default()
-    }))
+    })))
 }
 
 fn agent_setup_config_matches(agent: &AgentDef, input: &AgentSetupConfigInput) -> bool {
@@ -141,15 +141,6 @@ pub struct ResolvedDmDefaultAgent {
     pub workspace: String,
 }
 
-fn resolve_bot_token(bot_name: &str, bot: &crate::config::BotConfig) -> Option<String> {
-    bot.token
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| crate::credential::read_bot_token(bot_name))
-}
-
 pub(super) fn shared_prompt_fallback_path() -> Option<String> {
     let root = crate::config::runtime_root()?;
     let canonical = crate::runtime_layout::shared_prompt_path(&root);
@@ -180,6 +171,16 @@ pub fn thread_inheritance_enabled(channel_id: ChannelId, channel_name: Option<&s
             AgentChannel::Legacy(_) => true,
         })
         .unwrap_or(true)
+}
+
+pub fn channel_a2ui_enabled(channel_id: ChannelId, channel_name: Option<&str>) -> bool {
+    let Some(config) = load_agentdesk_config() else {
+        return false;
+    };
+    match find_channel_binding(&config, channel_id, channel_name) {
+        Some((_, _, AgentChannel::Detailed(channel))) => channel.a2ui_enabled,
+        _ => false,
+    }
 }
 
 fn effective_channel_provider(provider_key: &str, channel: &AgentChannel) -> Option<ProviderKind> {
@@ -375,27 +376,30 @@ pub(super) fn load_shared_prompt_path() -> Option<String> {
 }
 
 pub(super) fn load_discord_bot_configs() -> Vec<ResolvedDiscordBotConfig> {
-    let Some(config) = load_agentdesk_config() else {
-        return Vec::new();
-    };
+    load_agentdesk_config()
+        .as_ref()
+        .map(resolve_discord_bot_configs)
+        .unwrap_or_default()
+}
 
+pub(super) fn resolve_discord_bot_configs(config: &Config) -> Vec<ResolvedDiscordBotConfig> {
     let owner_id = config.discord.owner_id;
     let mut bots = config
         .discord
         .bots
-        .into_iter()
+        .iter()
         .filter_map(|(name, bot)| {
-            let token = resolve_bot_token(&name, &bot)?;
+            let token = adk_runtime::credential::resolve_bot_token(name, bot.token.as_deref())?;
             Some(ResolvedDiscordBotConfig {
-                name,
+                name: name.clone(),
                 token,
                 provider: bot
                     .provider
                     .as_deref()
                     .and_then(crate::services::provider::ProviderKind::from_str),
-                agent: bot.agent,
-                auth: bot.auth,
-                description: bot.description,
+                agent: bot.agent.clone(),
+                auth: bot.auth.clone(),
+                description: bot.description.clone(),
                 owner_id,
             })
         })
@@ -421,10 +425,13 @@ pub fn find_discord_bot_by_token(token: &str) -> Option<ResolvedDiscordBotConfig
 /// - bots explicitly scoped to agent channel IDs
 /// - bots explicitly pinned to a concrete agent id
 pub fn collect_agent_bot_names() -> HashSet<String> {
-    let Some(config) = load_agentdesk_config() else {
-        return HashSet::new();
-    };
+    load_agentdesk_config()
+        .as_ref()
+        .map(agent_bot_names)
+        .unwrap_or_default()
+}
 
+pub(super) fn agent_bot_names(config: &Config) -> HashSet<String> {
     let mut provider_keys = HashSet::new();
     let mut agent_ids = HashSet::new();
     let mut concrete_channel_ids = HashSet::new();
@@ -522,46 +529,6 @@ pub(super) fn peer_agents_from_config(config: &Config) -> Vec<PeerAgentInfo> {
         .collect::<Vec<_>>();
     peers.sort_by(|left, right| left.role_id.cmp(&right.role_id));
     peers
-}
-
-pub(super) fn list_registered_channel_bindings() -> Vec<RegisteredChannelBinding> {
-    let Some(config) = load_agentdesk_config() else {
-        return Vec::new();
-    };
-
-    let mut bindings = BTreeMap::<u64, RegisteredChannelBinding>::new();
-    for agent in &config.agents {
-        for (provider_key, channel) in agent.channels.iter() {
-            let Some(provider_key) = crate::services::provider::intern_provider_id(provider_key)
-            else {
-                continue;
-            };
-            let Some(channel_id) = channel
-                .channel_id()
-                .and_then(|value| value.parse::<u64>().ok())
-            else {
-                continue;
-            };
-            let Some(owner_provider) =
-                binding_provider(agent, provider_key, channel).filter(ProviderKind::is_supported)
-            else {
-                continue;
-            };
-            let fallback_name = channel
-                .channel_name()
-                .or_else(|| channel.aliases().into_iter().next());
-            bindings.insert(
-                channel_id,
-                RegisteredChannelBinding {
-                    channel_id,
-                    owner_provider,
-                    fallback_name,
-                },
-            );
-        }
-    }
-
-    bindings.into_values().collect()
 }
 
 pub fn configured_workspaces() -> Vec<String> {
@@ -820,13 +787,13 @@ agents:
     provider: claude
     channels:
       codex:
-        id: "1479671301387059200"
+        id: "100000000000000051"
         name: "adk-cdx"
 "#,
             );
 
             let policy = resolve_worktree_isolation_policy(
-                ChannelId::new(1479671301387059200),
+                ChannelId::new(100000000000000051),
                 Some("adk-cdx"),
             )
             .expect("policy");
@@ -852,20 +819,25 @@ agents:
     provider: claude
     channels:
       codex:
-        id: "1479671301387059200"
+        id: "100000000000000051"
         name: "adk-cdx"
         isolate_override: false
 "#,
             );
 
             let policy = resolve_worktree_isolation_policy(
-                ChannelId::new(1479671301387059200),
+                ChannelId::new(100000000000000051),
                 Some("adk-cdx"),
             )
             .expect("policy");
 
             assert!(policy.non_main_provider_channel);
             assert_eq!(policy.isolate_override, Some(false));
+            assert_eq!(
+                resolve_worktree_isolation_policy(ChannelId::new(100000000000000051), None)
+                    .and_then(|policy| policy.isolate_override),
+                Some(false)
+            );
         });
     }
 }

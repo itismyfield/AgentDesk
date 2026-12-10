@@ -20,6 +20,9 @@ pub(super) fn read_to_provider_terminal(
     let tail = std::cell::RefCell::new(None);
     // A buffer's raw end is sent only once a later read shows all its records were processed.
     let pending = std::cell::Cell::new(None::<u64>);
+    // A stop delivered before any reply leaves no record to end on; its quiet turn ends here.
+    let state = token.herdr_interrupt_state();
+    let unanswered = std::cell::Cell::new(false);
     let (offsets, relay) = (sender.clone(), sender.clone());
     let (local, local_rx) = std::sync::mpsc::channel();
     let mut process = |line: &str, lines: &mut HerdrTurnLines| {
@@ -41,7 +44,14 @@ pub(super) fn read_to_provider_terminal(
             let at = (pending.get().unwrap_or(start), opened.get());
             let mut tail = tail.borrow_mut();
             *tail = ended(at).map(|found| (at.0, found));
-            tail.is_none()
+            let stopped = || {
+                use crate::services::claude::herdr_unanswered_stop::settles;
+                state
+                    .as_deref()
+                    .is_some_and(|state| settles(state, transcript, start, at.0))
+            };
+            unanswered.set(tail.is_none() && stopped());
+            tail.is_none() && !unanswered.get()
         },
         || false,
         |raw_end| {
@@ -75,8 +85,18 @@ pub(super) fn read_to_provider_terminal(
             offset: raw_end.min(end),
         });
     }
-    let (ReadOutputResult::Completed { .. }, Some(kind)) = (read, lines.terminal()) else {
-        return Ok(None);
+    let kind = match (read, lines.terminal()) {
+        (ReadOutputResult::Completed { .. }, Some(kind)) => kind,
+        (ReadOutputResult::SessionDied { .. }, None)
+            if unanswered.get()
+                && state.as_deref().is_some_and(|state| {
+                    let range = *state.unanswered_stop.get_or_init(|| (start, end));
+                    range == (start, end)
+                }) =>
+        {
+            NativeTerminalKind::Aborted
+        }
+        _ => return Ok(None),
     };
     let (result, session_id) = lines.result();
     let file = crate::services::provider::cancel_token_claude_interrupt::opened_file_identity(

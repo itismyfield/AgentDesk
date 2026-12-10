@@ -415,7 +415,7 @@ pub async fn tmux_output_watcher_with_restore(
                         data_start_offset,
                         epoch_snapshot,
                         source_authority,
-                    } => (data, data_start_offset, epoch_snapshot, source_authority),
+                    } => (data, data_start_offset, epoch_snapshot, *source_authority),
                     PollOutcome::ContinueWatcherLoop => continue,
                     PollOutcome::DiscardPendingBufferAndContinue => {
                         discard_watcher_pending_buffer_after_suppressed_turn(
@@ -707,6 +707,10 @@ pub async fn tmux_output_watcher_with_restore(
                 host: &host,
             };
             let terminal_preflight_locals = TerminalPreflightLocals {
+                source_authority: authority_for_decoded_text(
+                    source_authority,
+                    mixed_read_provenance,
+                ),
                 current_offset,
                 single_message_panel_footer_mode,
                 all_data: &all_data,
@@ -836,6 +840,7 @@ pub async fn tmux_output_watcher_with_restore(
             let evidence_source = o_evidence_source(source_authority, mixed_read_provenance);
             let terminal_relay_plan_context = TerminalRelayPlanContext {
                 evidence_source,
+                source_epoch: Some(source_authority.relay_epoch()),
                 http: &http,
                 shared: &shared,
                 channel_id,
@@ -1346,6 +1351,7 @@ pub async fn tmux_output_watcher_with_restore(
                     finish_mailbox_on_completion,
                     restored_injected_prompt_message_id,
                     &watcher_streaming_rollover_frozen_msg_ids,
+                    inflight_before_relay.as_ref(),
                 );
                 // #3041 P1-1 / #4169: a non-committing terminal delivery path
                 // (partial send failure or WaitInFlight defer) must retry the SAME range
@@ -2264,15 +2270,18 @@ pub async fn tmux_output_watcher_with_restore(
         {
             let state = record.state;
             let user_msg_id = serenity::MessageId::new(state.user_msg_id);
-            crate::services::discord::turn_view_reconciler::note_intake_turn_completed(
-                &shared,
-                &http,
-                channel_id,
-                user_msg_id,
-                state.born_generation,
-                "tmux_watcher_terminal_commit",
-            )
-            .await;
+            // The native settlement owns completion for this exact row.
+            if !record.native_owned((pin_held, late_held)) {
+                crate::services::discord::turn_view_reconciler::note_intake_turn_completed(
+                    &shared,
+                    &http,
+                    channel_id,
+                    user_msg_id,
+                    state.born_generation,
+                    "tmux_watcher_terminal_commit",
+                )
+                .await;
+            }
 
             if has_assistant_response && shared.pg_pool.is_some() {
                 let role_binding = resolve_role_binding(channel_id, state.channel_name.as_deref());

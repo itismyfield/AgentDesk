@@ -1,202 +1,24 @@
-use super::dto::{
-    AnalyticsResponse, AuditLogsParams, AuditLogsResponse, InvariantsResponse,
-    ObservabilityResponse, PolicyHooksParams, PolicyHooksResponse, SkillsTrendResponse,
-};
-use serde_json::{Value, json};
+use super::dto::{AuditLogDailyCount, AuditLogsParams, AuditLogsResponse};
+use serde_json::json;
 use sqlx::{PgPool, QueryBuilder, Row};
-use std::collections::BTreeMap;
 
-pub async fn query_analytics_pg(
+pub async fn audit_logs_pg(
     pool: &PgPool,
-    filters: &crate::services::observability::AnalyticsFilters,
-) -> Result<AnalyticsResponse, sqlx::Error> {
-    let limit = filters.event_limit.min(1000) as i64;
-    let counters = crate::services::observability::live_analytics_counter_values(
-        filters,
-        filters.counter_limit,
-    );
-    let mut events_query = QueryBuilder::new(
-        "SELECT id::TEXT AS id,
-                provider,
-                channel_id,
-                event_type::TEXT AS event_type,
-                payload::TEXT AS payload,
-                created_at::TEXT AS created_at
-           FROM agent_quality_event WHERE 1=1",
-    );
-    if let Some(provider) = filters.provider.as_deref() {
-        events_query.push(" AND provider = ").push_bind(provider);
-    }
-    if let Some(channel_id) = filters.channel_id.as_deref() {
-        events_query
-            .push(" AND channel_id = ")
-            .push_bind(channel_id);
-    }
-    if let Some(event_type) = filters.event_type.as_deref() {
-        events_query
-            .push(" AND event_type::TEXT = ")
-            .push_bind(event_type);
-    }
-    events_query
-        .push(" ORDER BY created_at DESC LIMIT ")
-        .push_bind(limit);
-
-    let events = events_query
-        .build()
-        .fetch_all(pool)
-        .await?
-        .into_iter()
-        .map(|row| {
-            json!({
-                "id": row.try_get::<String, _>("id").unwrap_or_default(),
-                "provider": row.try_get::<Option<String>, _>("provider").ok().flatten(),
-                "channel_id": row.try_get::<Option<String>, _>("channel_id").ok().flatten(),
-                "event_type": row.try_get::<String, _>("event_type").unwrap_or_default(),
-                "payload": row.try_get::<Option<String>, _>("payload").ok().flatten(),
-                "created_at": row.try_get::<String, _>("created_at").unwrap_or_default(),
-            })
-        })
-        .collect::<Vec<_>>();
-
-    Ok(AnalyticsResponse {
-        generated_at: chrono::Utc::now().to_rfc3339(),
-        counters,
-        events,
-    })
-}
-
-pub async fn query_invariants_pg(
-    pool: &PgPool,
-    filters: &crate::services::observability::InvariantAnalyticsFilters,
-) -> Result<InvariantsResponse, sqlx::Error> {
-    let limit = filters.limit.min(1000) as i64;
-    let mut query = QueryBuilder::new(
-        "SELECT provider,
-                channel_id,
-                event_type::TEXT AS invariant,
-                COUNT(*)::BIGINT AS count
-           FROM agent_quality_event
-          WHERE event_type::TEXT LIKE '%invariant%'",
-    );
-    if let Some(provider) = filters.provider.as_deref() {
-        query.push(" AND provider = ").push_bind(provider);
-    }
-    if let Some(channel_id) = filters.channel_id.as_deref() {
-        query.push(" AND channel_id = ").push_bind(channel_id);
-    }
-    if let Some(invariant) = filters.invariant.as_deref() {
-        query.push(" AND event_type::TEXT = ").push_bind(invariant);
-    }
-    query.push(" GROUP BY provider, channel_id, event_type ORDER BY count DESC LIMIT ");
-    query.push_bind(limit);
-
-    let counts = query
-        .build()
-        .fetch_all(pool)
-        .await?
-        .into_iter()
-        .map(|row| {
-            json!({
-                "provider": row.try_get::<Option<String>, _>("provider").ok().flatten(),
-                "channel_id": row.try_get::<Option<String>, _>("channel_id").ok().flatten(),
-                "invariant": row.try_get::<String, _>("invariant").unwrap_or_default(),
-                "count": row.try_get::<i64, _>("count").unwrap_or(0),
-            })
-        })
-        .collect::<Vec<_>>();
-    let total_violations = counts
-        .iter()
-        .filter_map(|row| row["count"].as_i64())
-        .sum::<i64>();
-
-    Ok(InvariantsResponse {
-        generated_at: chrono::Utc::now().to_rfc3339(),
-        total_violations,
-        counts,
-        recent: Vec::new(),
-    })
-}
-
-pub fn observability_response(recent_limit: usize) -> ObservabilityResponse {
-    let limit = recent_limit.min(1000);
-    let counters = crate::services::observability::metrics::snapshot();
-    let recent_events = crate::services::observability::events::recent(limit);
-    let watcher_first_relay = crate::services::observability::watcher_latency::snapshot();
-    ObservabilityResponse {
-        counters: serde_json::to_value(counters).unwrap_or(Value::Null),
-        recent_events: serde_json::to_value(recent_events).unwrap_or(Value::Null),
-        watcher_first_relay: serde_json::to_value(watcher_first_relay).unwrap_or(Value::Null),
-        generated_at_ms: chrono::Utc::now().timestamp_millis(),
-    }
-}
-
-pub fn policy_hooks_response(params: PolicyHooksParams) -> PolicyHooksResponse {
-    let pool = crate::services::observability::events::recent(
-        crate::services::observability::events::MAX_EVENTS,
-    );
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    let window_ms = params.last_minutes.map(|m| m.saturating_mul(60_000));
-
-    let mut matched: Vec<Value> = Vec::new();
-    for ev in pool.into_iter().rev() {
-        if ev.event_type != "policy_hook_executed" {
-            continue;
+    params: AuditLogsParams<'_>,
+) -> Result<AuditLogsResponse, sqlx::Error> {
+    let session_logs = params.entity_type == Some("session");
+    let mut response = AuditLogsResponse::default();
+    let limit = params.limit.max(0);
+    response.logs = if session_logs
+        || sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM audit_logs)")
+            .fetch_one(pool)
+            .await?
+    {
+        let mut query = QueryBuilder::new("");
+        if session_logs {
+            query.push("WITH filtered AS (");
         }
-        if let Some(window) = window_ms {
-            if now_ms.saturating_sub(ev.timestamp_ms) > window {
-                continue;
-            }
-        }
-        if let Some(ref needed) = params.policy_name {
-            let ok = ev
-                .payload
-                .get("policy_name")
-                .and_then(|v| v.as_str())
-                .map(|s| s == needed.as_str())
-                .unwrap_or(false);
-            if !ok {
-                continue;
-            }
-        }
-        if let Some(ref needed) = params.hook_name {
-            let ok = ev
-                .payload
-                .get("hook_name")
-                .and_then(|v| v.as_str())
-                .map(|s| s == needed.as_str())
-                .unwrap_or(false);
-            if !ok {
-                continue;
-            }
-        }
-        matched.push(json!({
-            "timestamp_ms": ev.timestamp_ms,
-            "policy_name": ev.payload.get("policy_name").cloned().unwrap_or(Value::Null),
-            "hook_name": ev.payload.get("hook_name").cloned().unwrap_or(Value::Null),
-            "policy_version": ev.payload.get("policy_version").cloned().unwrap_or(Value::Null),
-            "duration_ms": ev.payload.get("duration_ms").cloned().unwrap_or(Value::Null),
-            "result": ev.payload.get("result").cloned().unwrap_or(Value::Null),
-            "effects_count": ev.payload.get("effects_count").cloned().unwrap_or(Value::Null),
-        }));
-        if matched.len() >= params.limit {
-            break;
-        }
-    }
-
-    PolicyHooksResponse {
-        events: matched,
-        generated_at_ms: now_ms,
-    }
-}
-
-pub async fn audit_logs_pg(pool: &PgPool, params: AuditLogsParams<'_>) -> AuditLogsResponse {
-    let audit_count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*)::BIGINT FROM audit_logs")
-        .fetch_one(pool)
-        .await
-        .unwrap_or(0);
-
-    let logs = if audit_count > 0 {
-        let mut query = QueryBuilder::new(
+        query.push(
             "SELECT a.id, a.entity_type, a.entity_id, a.action, a.timestamp, a.actor,
                     c.title AS card_title,
                     c.github_issue_number AS card_issue_number,
@@ -218,16 +40,50 @@ pub async fn audit_logs_pg(pool: &PgPool, params: AuditLogsParams<'_>) -> AuditL
                 .push(" AND a.entity_type = 'kanban_card' AND c.assigned_agent_id = ")
                 .push_bind(agent_id);
         }
-        query
-            .push(" ORDER BY a.timestamp DESC LIMIT ")
-            .push_bind(params.limit);
+        if let Some(since) = params.since {
+            query.push(" AND a.timestamp >= ").push_bind(since);
+        }
+        if let Some(actor) = params.actor {
+            query.push(" AND a.actor = ").push_bind(actor);
+        }
+        if session_logs {
+            // Keep the counts and limited page on the same database snapshot.
+            query.push(
+                ")
+                 SELECT page.*, daily.daily_counts
+                 FROM (
+                     SELECT COALESCE(jsonb_agg(to_jsonb(day_count) ORDER BY day_count.date), '[]')
+                         AS daily_counts
+                     FROM (
+                         SELECT (timestamp AT TIME ZONE 'Asia/Seoul')::date AS date,
+                                COUNT(*) AS count
+                         FROM filtered
+                         WHERE timestamp IS NOT NULL
+                         GROUP BY 1
+                     ) day_count
+                 ) daily
+                 LEFT JOIN (
+                     SELECT * FROM filtered ORDER BY timestamp DESC, id DESC LIMIT ",
+            );
+            query.push_bind(limit);
+            query.push(") page ON true ORDER BY page.timestamp DESC, page.id DESC");
+        } else {
+            query
+                .push(" ORDER BY a.timestamp DESC LIMIT ")
+                .push_bind(limit);
+        }
 
-        query
-            .build()
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default()
-            .into_iter()
+        let mut rows = query.build().fetch_all(pool).await?;
+        if session_logs {
+            // The LEFT JOIN provides a row even when the page is empty.
+            let counts: sqlx::types::Json<Vec<AuditLogDailyCount>> =
+                rows[0].try_get("daily_counts")?;
+            response.daily_counts = Some(counts.0);
+            if rows[0].try_get::<Option<i64>, _>("id")?.is_none() {
+                rows.clear();
+            }
+        }
+        rows.into_iter()
             .map(|row| {
                 let entity_type = row
                     .try_get::<Option<String>, _>("entity_type")
@@ -294,7 +150,7 @@ pub async fn audit_logs_pg(pool: &PgPool, params: AuditLogsParams<'_>) -> AuditL
     } else {
         if let Some(entity_type) = params.entity_type {
             if entity_type != "kanban_card" {
-                return AuditLogsResponse { logs: Vec::new() };
+                return Ok(response);
             }
         }
 
@@ -316,15 +172,20 @@ pub async fn audit_logs_pg(pool: &PgPool, params: AuditLogsParams<'_>) -> AuditL
                 .push(" AND c.assigned_agent_id = ")
                 .push_bind(agent_id);
         }
+        if let Some(since) = params.since {
+            query.push(" AND k.created_at >= ").push_bind(since);
+        }
+        if let Some(actor) = params.actor {
+            query.push(" AND k.source = ").push_bind(actor);
+        }
         query
             .push(" ORDER BY k.created_at DESC LIMIT ")
-            .push_bind(params.limit);
+            .push_bind(limit);
 
         query
             .build()
             .fetch_all(pool)
-            .await
-            .unwrap_or_default()
+            .await?
             .into_iter()
             .map(|row| {
                 let card_id = row.try_get::<String, _>("card_id").unwrap_or_default();
@@ -393,7 +254,7 @@ pub async fn audit_logs_pg(pool: &PgPool, params: AuditLogsParams<'_>) -> AuditL
             .collect::<Vec<_>>()
     };
 
-    AuditLogsResponse { logs }
+    Ok(response)
 }
 
 fn build_audit_summary(
@@ -418,41 +279,5 @@ fn build_audit_summary(
         format!("{entity_type} {action}")
     } else {
         format!("{entity_type}:{entity_id} {action}")
-    }
-}
-
-pub fn skills_trend_from_days(days: impl IntoIterator<Item = String>) -> SkillsTrendResponse {
-    let mut by_day = BTreeMap::<String, i64>::new();
-    for day in days {
-        *by_day.entry(day).or_default() += 1;
-    }
-
-    let trend = by_day
-        .into_iter()
-        .map(|(day, count)| json!({ "day": day, "count": count }))
-        .collect();
-
-    SkillsTrendResponse { trend }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn skills_trend_from_days_counts_days_in_order() {
-        let response = skills_trend_from_days([
-            "2026-05-02".to_string(),
-            "2026-05-01".to_string(),
-            "2026-05-02".to_string(),
-        ]);
-
-        assert_eq!(
-            response.trend,
-            vec![
-                json!({"day": "2026-05-01", "count": 1}),
-                json!({"day": "2026-05-02", "count": 2}),
-            ]
-        );
     }
 }

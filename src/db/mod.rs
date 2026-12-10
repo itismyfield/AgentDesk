@@ -3,7 +3,6 @@ pub mod agents;
 pub mod auto_queue;
 pub(crate) mod automation_candidate_card_program;
 pub mod automation_candidates;
-pub mod calendar_sync;
 pub mod campaigns;
 pub use adk_store::cancel_tombstones;
 pub(crate) mod channel_custody_lock;
@@ -12,6 +11,7 @@ pub mod decision_forums;
 pub mod decisions;
 #[cfg(test)]
 mod discarded_tx_result_scan_tests;
+pub mod discord_audit;
 pub mod dispatch_semaphores;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "dispatch_test_db_tests.rs"]
@@ -47,6 +47,7 @@ pub use adk_store::provider_session_prompts;
 pub mod relay_dead_letter;
 pub mod replay_disposition;
 pub mod scheduled_messages;
+pub mod search;
 pub mod server_campaigns;
 pub mod session_agent_resolution;
 pub mod session_evidence;
@@ -59,3 +60,20 @@ pub mod status_check_test_support;
 pub(crate) mod timestamps;
 pub mod transcript_rotation_requests;
 pub mod turns;
+
+/// A PostgreSQL observation can be repeated after pool, transport, or timeout failures.
+pub fn retryable_pg_read(error: &sqlx::Error) -> bool {
+    matches!(
+        error,
+        sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed
+    ) || error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .is_some_and(|code| {
+            code.starts_with("08")
+                || matches!(
+                    code.as_ref(),
+                    "55P03" | "57014" | "57P01" | "57P02" | "57P03"
+                )
+        })
+}

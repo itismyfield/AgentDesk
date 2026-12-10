@@ -2,29 +2,24 @@
 //! loopback and Tailscale ranges.
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PeerFilterMode {
-    /// No filter layer at all.
-    Off,
-    /// Warn about such peers but serve them unchanged.
-    Log,
-    /// Answer such peers, private LAN included, with 403.
-    /// `enforce` is its former name and is still accepted.
-    #[default]
-    #[serde(alias = "enforce")]
-    TailnetOnly,
-}
+enum_labels!(
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum PeerFilterMode {
+        /// No filter layer at all.
+        Off => "off",
+        /// Warn about such peers but serve them unchanged.
+        Log => "log",
+        /// Answer such peers, private LAN included, with 403.
+        /// `enforce` is its former name and is still accepted.
+        #[default]
+        #[serde(alias = "enforce")]
+        TailnetOnly => "tailnet_only",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl PeerFilterMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Log => "log",
-            Self::TailnetOnly => "tailnet_only",
-        }
-    }
-
     /// Keeps the default out of saved YAML so a later default change still applies.
     pub(crate) fn is_default(&self) -> bool {
         *self == Self::default()

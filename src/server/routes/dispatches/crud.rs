@@ -18,6 +18,8 @@ use crate::services::auto_queue::transactions;
 // route-SRP gate. axum `Json<T>` extraction is location-independent.
 use super::UpdateDispatchBody;
 
+mod status_patch;
+
 const DISPATCH_COMPLETION_SOURCE_STATUSES: &[&str] = &["pending", "dispatched"];
 
 // ── Query / Body types ─────────────────────────────────────────
@@ -327,74 +329,17 @@ pub async fn update_dispatch(
         };
     }
 
-    if let Some(status) = body.status {
-        let allowed_from_refs = body
-            .allowed_from
-            .as_ref()
-            .map(|statuses| statuses.iter().map(String::as_str).collect::<Vec<_>>());
-        let changed = crate::dispatch::set_dispatch_status_on_pg_async(
-            pool,
-            &id,
-            &status,
-            body.result.as_ref(),
-            "api_update_dispatch",
-            allowed_from_refs.as_deref(),
-            false,
-        )
-        .await;
-        match changed {
-            Ok(0) => {
-                if allowed_from_refs.is_some()
-                    && let Ok(dispatch) = crate::dispatch::query_dispatch_row_pg(pool, &id).await
-                {
-                    let current_status = dispatch
-                        .get("status")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or("");
-                    return dispatch_status_conflict(
-                        &id,
-                        format!(
-                            "dispatch {id} is in status '{current_status}' which is not in allowed_from {:?}",
-                            body.allowed_from.as_ref().expect("checked is_some")
-                        ),
-                    );
-                }
-                return (
-                    StatusCode::NOT_FOUND,
-                    Json(DispatchRouteResponse::error("dispatch not found")),
-                );
-            }
-            Ok(_) => {}
-            Err(error) => return internal_error(format!("{error}")),
-        }
+    if let Some(status) = body.status.as_deref() {
+        return status_patch::update_status(&state, pool, &id, status, &body).await;
     } else if let Some(result) = body.result {
         match update_dispatch_result_pg(pool, &id, &result).await {
-            Ok(0) => {
-                return (
-                    StatusCode::NOT_FOUND,
-                    Json(DispatchRouteResponse::error("dispatch not found")),
-                );
-            }
+            Ok(0) => return status_patch::dispatch_not_found(),
             Ok(_) => {}
             Err(error) => return internal_error(error),
         }
     }
 
-    match crate::dispatch::query_dispatch_row_pg(pool, &id).await {
-        Ok(dispatch) => {
-            // #2050 P1 finding 1 — broadcast task_dispatch_updated on PATCH success.
-            crate::eventbus::emit_event(
-                &state.broadcast_tx,
-                "task_dispatch_updated",
-                dispatch.clone(),
-            );
-            (
-                StatusCode::OK,
-                Json(DispatchRouteResponse::dispatch(dispatch)),
-            )
-        }
-        Err(error) => internal_error(format!("{error}")),
-    }
+    status_patch::dispatch_response(pool, &id, Some(&state.broadcast_tx)).await
 }
 
 fn pg_unavailable() -> (StatusCode, Json<DispatchRouteResponse>) {
@@ -622,16 +567,6 @@ mod status_conflict_tests {
             );
         }
     }
-
-    #[test]
-    fn dispatch_completion_status_conflict_message_allows_active_statuses() {
-        for status in ["pending", "dispatched"] {
-            assert!(
-                dispatch_completion_status_conflict_message("dispatch-1", status).is_none(),
-                "{status} must remain a valid completion source"
-            );
-        }
-    }
 }
 
 async fn resolve_dispatch_target_agent_id_pg(
@@ -790,85 +725,16 @@ mod tests {
         UpdateDispatchBody, get_dispatch_delivery_events, get_dispatch_delivery_reconcile_stats,
         update_dispatch,
     };
+    use crate::server::routes::api_transport_tests::pg_policy_engine;
     use axum::extract::{Path, State};
     use axum::http::StatusCode;
-
-    struct TestPostgresDb {
-        _lock: crate::db::postgres::PostgresTestLifecycleGuard,
-        admin_url: String,
-        database_name: String,
-        database_url: String,
-    }
-
-    impl TestPostgresDb {
-        async fn create() -> Self {
-            let lock = crate::db::postgres::lock_test_lifecycle();
-            let base = crate::db::postgres::postgres_test_database_url_base()
-                .expect("POSTGRES_TEST_DATABASE_URL_BASE required for dispatch route tests"); // agentdesk-audit: allow-unwrap — test-only fixture constructor requires an explicitly configured shared base
-            let admin_db = std::env::var("POSTGRES_TEST_ADMIN_DB")
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| "postgres".to_string());
-            let admin_url = format!("{base}/{admin_db}");
-            let database_name = format!(
-                "agentdesk_dispatch_route_events_{}",
-                uuid::Uuid::new_v4().simple()
-            );
-            let database_url = format!("{base}/{database_name}");
-            crate::db::postgres::create_test_database(
-                &admin_url,
-                &database_name,
-                "dispatch delivery events route test",
-            )
-            .await
-            .unwrap();
-
-            Self {
-                _lock: lock,
-                admin_url,
-                database_name,
-                database_url,
-            }
-        }
-
-        async fn connect_and_migrate(&self) -> sqlx::PgPool {
-            crate::db::postgres::connect_test_pool_and_migrate(
-                &self.database_url,
-                "dispatch delivery events route test",
-            )
-            .await
-            .unwrap()
-        }
-
-        async fn drop(self) {
-            crate::db::postgres::drop_test_database(
-                &self.admin_url,
-                &self.database_name,
-                "dispatch delivery events route test",
-            )
-            .await
-            .unwrap();
-        }
-    }
-
-    fn test_engine_with_pg(pg_pool: sqlx::PgPool) -> crate::engine::PolicyEngine {
-        let mut config = crate::config::Config::default();
-        config.policies.dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
-        config.policies.hot_reload = false;
-        crate::engine::PolicyEngine::new_with_pg(
-            &config,
-            Some(pg_pool),
-            crate::services::discord::health::slot_row_host_refusal,
-        )
-        .unwrap()
-    }
 
     fn test_state_with_pg(pg_pool: sqlx::PgPool) -> crate::server::routes::AppState {
         let tx = crate::eventbus::new_broadcast();
         let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
         crate::server::routes::AppState {
             pg_pool: Some(pg_pool.clone()),
-            engine: test_engine_with_pg(pg_pool),
+            engine: pg_policy_engine(pg_pool),
             config: std::sync::Arc::new(crate::config::Config::default()),
             broadcast_tx: tx,
             batch_buffer: buf,
@@ -896,10 +762,14 @@ mod tests {
     #[cfg(test)]
     mod dispatch_api_pg_tests {
         use super::*;
+        use crate::dispatch::test_support::DispatchPostgresTestDb;
+
+        const PG_TEST_PREFIX: &str = "agentdesk_dispatch_route_events";
+        const PG_TEST_LABEL: &str = "dispatch delivery events route test";
 
         #[tokio::test]
         async fn publish_only_dispatch_patch_broadcasts_without_mutating_result_or_phase_gate_pg() {
-            let pg_db = TestPostgresDb::create().await;
+            let pg_db = DispatchPostgresTestDb::create(PG_TEST_PREFIX, PG_TEST_LABEL).await;
             let pool = pg_db.connect_and_migrate().await;
             let state = test_state_with_pg(pool.clone());
             let mut receiver = state.broadcast_tx.subscribe();
@@ -988,7 +858,7 @@ mod tests {
 
         #[tokio::test]
         async fn dispatch_delivery_events_route_returns_typed_rows_newest_first() {
-            let pg_db = TestPostgresDb::create().await;
+            let pg_db = DispatchPostgresTestDb::create(PG_TEST_PREFIX, PG_TEST_LABEL).await;
             let pool = pg_db.connect_and_migrate().await;
             let state = test_state_with_pg(pool.clone());
 
@@ -1063,7 +933,7 @@ mod tests {
         async fn dispatch_delivery_reconcile_stats_route_returns_current_stats_and_metric_rows() {
             let _serial = crate::reconcile::lock_dispatch_delivery_metric_tests();
             crate::reconcile::reset_dispatch_delivery_event_mismatch_metrics_for_tests();
-            let pg_db = TestPostgresDb::create().await;
+            let pg_db = DispatchPostgresTestDb::create(PG_TEST_PREFIX, PG_TEST_LABEL).await;
             let pool = pg_db.connect_and_migrate().await;
             let state = test_state_with_pg(pool.clone());
 

@@ -1,3 +1,4 @@
+use adk_runtime::services::discord_http::{HttpOutbound, discord_api_base_url};
 use anyhow::{Result, anyhow};
 use serde::Serialize;
 use serde_json::Value;
@@ -9,7 +10,6 @@ use crate::domain::outbound::{
     DeliveryResult, DiscordOutboundPolicy, OutboundDelivery, OutboundIntent, OutboundMessageId,
     OutboundOperationKey, OutboundTargetKey, first_raw_message_id,
 };
-use crate::services::dispatches::http_outbound::HttpOutbound;
 
 use super::discord_port::{RoutineBotHttpPort, resolve_routine_thread_http};
 use super::provider_choice::AgentProviderChannels;
@@ -414,11 +414,7 @@ impl RoutineDiscordLogger {
                     target.bot
                 )
             })?;
-        let client = HttpOutbound::new(
-            reqwest::Client::new(),
-            token,
-            crate::services::dispatches::discord_delivery::discord_api_base_url(),
-        );
+        let client = HttpOutbound::new(reqwest::Client::new(), token, discord_api_base_url());
         let channel = channel_id.parse::<u64>().map_err(|error| {
             format!("invalid routine run Discord summary channel id {channel_id}: {error}")
         })?;
@@ -547,15 +543,13 @@ impl RoutineDiscordLogger {
             .await?
             .route(agent_id, &choice)?;
         let (provider, primary_channel) = (route.provider, route.channel);
-        let parent_channel_id = crate::services::dispatches::outbox_route::resolve_channel_alias_pub(
-            &primary_channel,
-        )
-        .or_else(|| primary_channel.parse::<u64>().ok())
-        .ok_or_else(|| {
-            anyhow!(
-                "agent {agent_id} primary channel is invalid for routine log: {primary_channel}"
-            )
-        })?;
+        let parent_channel_id = crate::config::resolve_channel_alias(&primary_channel)
+            .or_else(|| primary_channel.parse::<u64>().ok())
+            .ok_or_else(|| {
+                anyhow!(
+                    "agent {agent_id} primary channel is invalid for routine log: {primary_channel}"
+                )
+            })?;
         let title = routine_thread_title(routine_name, agent_id);
         let (thread_id, bot) = create_routine_thread(
             bot_http,
@@ -858,14 +852,13 @@ async fn resolve_agent_channel_target(pool: &PgPool, agent_id: &str) -> Result<S
     let primary_channel = bindings
         .primary_channel()
         .ok_or_else(|| format!("agent {agent_id} has no primary channel for routine log"))?;
-    let channel_id =
-        crate::services::dispatches::outbox_route::resolve_channel_alias_pub(&primary_channel)
-            .or_else(|| primary_channel.parse::<u64>().ok())
-            .ok_or_else(|| {
-                format!(
-                    "agent {agent_id} primary channel is invalid for routine log: {primary_channel}"
-                )
-            })?;
+    let channel_id = crate::config::resolve_channel_alias(&primary_channel)
+        .or_else(|| primary_channel.parse::<u64>().ok())
+        .ok_or_else(|| {
+            format!(
+                "agent {agent_id} primary channel is invalid for routine log: {primary_channel}"
+            )
+        })?;
     Ok(format!("channel:{channel_id}"))
 }
 
@@ -1149,7 +1142,7 @@ mod tests {
         assert!(message.contains("일시정지가"));
         assert!(message.contains("family-profile-probe-obujang"));
         assert!(message.contains("1d 6h"));
-        assert!(message.contains("/routines"));
+        assert!(message.contains("대시보드의 ‘루틴’ 화면"));
         assert!(!message.contains("routine agent turn timed out after 900 seconds"));
         assert!(message.contains("수동 resume"));
     }
@@ -1160,7 +1153,7 @@ mod tests {
         routine.last_result = None;
         let message = stale_paused_message(&routine, 2_700);
         assert!(message.contains("45m"));
-        assert!(message.contains("/routines"));
+        assert!(message.contains("대시보드의 ‘루틴’ 화면"));
         assert!(!message.contains("last:"));
     }
 

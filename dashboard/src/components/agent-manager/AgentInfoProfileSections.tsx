@@ -8,7 +8,7 @@ import { formatLoopSummary, formatPromptCacheLabel, type PromptCacheStatus } fro
 import { Badge, type BadgeTone } from "../../kit/free/badge-clean";
 import { Button } from "../../kit/free/button-clean";
 import { AgentMonitor, type AgentMonitorStep } from "../../kit/pro/agent-monitor";
-import type { Agent, Department, DispatchedSession } from "../../types";
+import type { Agent, DispatchedSession } from "../../types";
 import { Select } from "../../kit/free/select-clean";
 import { Cap, Chip } from "../common/KitPrimitives";
 import { monitorLabels } from "../home/HomeSummaryCards";
@@ -209,8 +209,7 @@ export function AgentRunSettingsSection({
   selectedProvider, providerOptions, providerLabels, providerSelectDisabled, providerNotice, savingProvider, onSaveProvider,
   selectedAuthProfile, authProfileOptions, savingAuthProfile, onSaveAuthProfile, children,
 }: {
-  tr: Translator; locale?: string; fold: DetailFold; summary: string; departments?: Department[];
-  selectedDeptId?: string; savingDept?: boolean; onSaveDepartment?: (nextDeptId: string) => void;
+  tr: Translator; locale?: string; fold: DetailFold; summary: string;
   selectedProvider: string; providerOptions: string[]; providerLabels?: Record<string, string>;
   providerSelectDisabled?: boolean; providerNotice?: string | null; savingProvider: boolean; onSaveProvider: (nextProvider: string) => void;
   selectedAuthProfile: string; authProfileOptions: string[]; savingAuthProfile: boolean; onSaveAuthProfile: (profileId: string) => void;

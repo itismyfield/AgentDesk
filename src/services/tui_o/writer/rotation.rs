@@ -19,7 +19,7 @@ use super::renumbered::{self, Logged, Names, Reopen, reopen};
 use super::{AlarmSink, DeliveryLease, DiscordPort, ReaderConfig, WriterAlarm};
 use crate::services::claude_tui::hook_server::HookEventKind;
 use crate::services::tui_o::shadow::SourceAnomalyKind;
-use crate::services::tui_o::shadow::capture::{Fingerprint, SourceCapture};
+use crate::services::tui_o::shadow::capture::{Fingerprint, SourceCapture, same_file};
 use crate::services::tui_o::shadow::identity::{RecordFact, classify};
 use crate::services::tui_o::shadow::{
     CaptureBatch, CaptureOutcome, CaptureSource, MAX_READ_BYTES, ShadowProvider, SourceId, UnitKind,
@@ -67,6 +67,7 @@ pub(crate) mod provenance;
 mod reader_count;
 #[path = "rotation/readers.rs"]
 mod readers;
+mod replay_order;
 mod scoped;
 pub(crate) mod transition;
 use fork_lineage::Lineage;
@@ -158,13 +159,12 @@ fn halt(detail: impl Into<String>) -> WriterAlarm {
 }
 
 /// Native keys a record would seal or announce; `None` when it cannot be read as units.
-fn record_keys(provider: ShadowProvider, line: &[u8]) -> Option<Vec<(String, UnitKind, Seen)>> {
-    if line.iter().all(u8::is_ascii_whitespace) {
-        return Some(Vec::new());
-    }
-    let value = serde_json::from_slice(line).ok()?;
+fn record_keys(
+    provider: ShadowProvider,
+    value: &serde_json::Value,
+) -> Option<Vec<(String, UnitKind, Seen)>> {
     let mut keys = Vec::new();
-    for fact in classify(provider, &value) {
+    for fact in classify(provider, value) {
         match fact {
             RecordFact::Unit(key, kind, _) => keys.push((key, kind, Seen::Sealed)),
             RecordFact::Announced(key, kind) => keys.push((key, kind, Seen::Announced)),
@@ -173,22 +173,6 @@ fn record_keys(provider: ShadowProvider, line: &[u8]) -> Option<Vec<(String, Uni
         }
     }
     Some(keys)
-}
-
-/// How many successor links lead back from a source; a predecessor's spool replays before it.
-fn predecessors(rotation: &Rotation, source: &SourceId) -> usize {
-    let (mut key, mut count) = (source_key(source), 0);
-    while count < rotation.successors.len() {
-        let Some(prev) = rotation
-            .successors
-            .iter()
-            .find(|(_, next)| source_key(&next.source) == key)
-        else {
-            break;
-        };
-        (key, count) = (prev.0.clone(), count + 1);
-    }
-    count
 }
 
 /// The session a provider record moves its pane to, when the provider sends that record only on
@@ -637,7 +621,8 @@ impl<B: BindingEvents> Sources<B> {
         if let Some(r) = self.readers.iter_mut().find(|r| r.source == new) {
             (r.rotated_at, r.quiet, r.drain_to, r.growth_alarmed) = (None, None, None, false);
         }
-        if let Some(old) = old.filter(|old| **old != new) {
+        let settled = old.is_some_and(|old| self.prelaunch_predecessor(writer.store(), old, &new));
+        if let Some(old) = old.filter(|old| **old != new && !settled) {
             let through = writer
                 .store()
                 .cursor(old)
@@ -692,6 +677,22 @@ impl<B: BindingEvents> Sources<B> {
             }
             Some(_) => Ok(()),
         }
+    }
+
+    /// A predecessor a prelaunch init settled: unread, bound at least once and only at or below the
+    /// init's own floor, which later checkpoints never raise, and not `new`'s file.
+    fn prelaunch_predecessor(&self, store: &ChannelStore, old: &SourceId, new: &SourceId) -> bool {
+        let Some(floor) = store.init().binding_floor(None) else {
+            return false;
+        };
+        let log = self.bindings.binding_events_since(self.channel, 0);
+        // A source the log never bound was never settled below the floor: its cursor stays owed.
+        let only_settled = log.is_ok_and(|events| {
+            let binds = events.iter().filter(|e| bound_source(e) == Some(old));
+            let mut binds = binds.peekable();
+            binds.peek().is_some() && binds.all(|event| event.seq <= floor)
+        });
+        old != new && !same_file(old, new) && store.cursor(old).is_none() && only_settled
     }
 
     /// A parked predecessor may use only the alias its applied prefix already confirmed.

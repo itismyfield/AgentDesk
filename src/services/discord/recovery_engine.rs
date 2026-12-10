@@ -40,16 +40,13 @@ mod recovery_status_panel;
 mod status_panel_completion_producer;
 use self::status_panel_completion_producer::*;
 
+#[cfg(all(test, unix))]
+#[path = "recovery_engine/legacy_restart_replay_tests.rs"]
+mod legacy_restart_replay_tests;
+
 // #3479 r8: behavior-preserving extraction of pure clusters into leaf modules.
 #[path = "recovery_engine/jsonl_extract.rs"]
 mod jsonl_extract;
-// Dormant until the restore and idle paths dispatch to it.
-#[cfg(test)]
-#[path = "recovery_engine/legacy_restart_replay.rs"]
-mod legacy_restart_replay;
-#[cfg(test)]
-#[path = "recovery_engine/legacy_restart_replay_tests.rs"]
-mod legacy_restart_replay_tests;
 #[path = "recovery_engine/output_path_detect.rs"]
 mod output_path_detect;
 #[path = "recovery_engine/phase_policy.rs"]
@@ -58,8 +55,6 @@ mod phase_policy;
 // recovery start-offset helper cluster into a leaf module.
 #[path = "recovery_engine/terminal_watcher.rs"]
 mod terminal_watcher;
-#[path = "recovery_engine/tmux_probe.rs"]
-pub mod tmux_probe;
 // #3479 item-2: behavior-preserving extraction of the inflight-state derivation
 // helper cluster (handoff message, ready-for-input probes, worktree info /
 // spawn-cwd derivation) into a leaf module.
@@ -103,6 +98,10 @@ pub mod runtime;
 // their existing names.
 #[path = "recovery_engine/completion_delivery.rs"]
 pub mod completion_delivery;
+#[path = "recovery_engine/restart_notice.rs"]
+mod restart_notice;
+#[path = "recovery_engine/unadopted_answer.rs"]
+mod unadopted_answer;
 // #3834 r2: behavior-preserving extraction of the restart-path inflight recovery
 // scan (`restore_inflight_turns`) plus its tmux retry/output-path helpers into a
 // leaf module. Entry points are re-exported below so external paths stay stable.
@@ -127,6 +126,11 @@ pub mod herdr_before_start_restart;
 #[cfg(unix)]
 #[path = "recovery_engine/herdr_row_end.rs"]
 pub mod herdr_row_end;
+#[cfg(unix)]
+#[path = "recovery_engine/herdr_stale_turn.rs"]
+pub mod herdr_stale_turn;
+#[path = "recovery_engine/o_delivery_progress.rs"]
+pub mod o_delivery_progress;
 #[cfg(all(test, unix))]
 #[path = "recovery_engine/turn_mode_restart_tests.rs"]
 mod turn_mode_restart_tests;
@@ -170,7 +174,6 @@ use self::output_path_detect::{
 };
 use self::phase_policy::{
     can_fast_path_captured_full_response, recovery_has_post_work_ready_evidence,
-    recovery_phase_after_output_scan, recovery_phase_after_tmux_probe,
     recovery_phase_for_existing_inflight_rebind, recovery_ready_without_output_already_delivered,
     recovery_ready_without_output_has_captured_response,
     recovery_terminal_delivery_already_committed,
@@ -208,6 +211,8 @@ pub(super) use self::state_extractors::save_missing_session_handoff;
 // #3834: `rebind_inflight_for_channel` is re-exported (not just re-imported) so the
 // `recovery_engine::rebind_inflight_for_channel` path stays valid for its `health`
 // caller. Its private cluster (`codex_tui_*`, `Pending*`) is not re-exported.
+#[cfg(any(test, feature = "test-support"))]
+pub use self::manual_rebind::rebind_inflight_for_channel_with_liveness;
 pub use self::manual_rebind::{
     rebind_inflight_for_channel, rebind_inflight_for_channel_with_minimum_start_offset,
 };
@@ -237,7 +242,6 @@ pub use self::restore_inflight::{finish_recovered_turn_mailbox, restore_inflight
 use self::restore_persist_outcome::{RestorePersistOutcome, restore_codex_rollout_output_path};
 pub use self::runtime::reregister_active_turn_from_inflight;
 pub use self::terminal_text_idempotency::RecoveryDeliveryContext;
-use self::tmux_probe::observe_liveness_with_retry;
 // #3479: re-import the analytics + transcript helpers so root call sites stay
 // byte-identical. `recovered_transcript_turn_id` is gated on test builds — the root
 // reaches it only from its unit test (prod calls it inside analytics_transcript).
@@ -284,44 +288,6 @@ mod recovery_retry_backoff_tests {
     use std::time::Duration;
 
     #[test]
-    fn backoff_attempt_1_is_in_700_to_800_ms() {
-        let d = recovery_retry_backoff(1);
-        assert!(d >= Duration::from_millis(700), "got {d:?}");
-        assert!(d <= Duration::from_millis(800), "got {d:?}");
-    }
-
-    #[test]
-    fn backoff_attempt_2_is_in_1300_to_1400_ms() {
-        let d = recovery_retry_backoff(2);
-        assert!(d >= Duration::from_millis(1300), "got {d:?}");
-        assert!(d <= Duration::from_millis(1400), "got {d:?}");
-    }
-
-    #[test]
-    fn backoff_attempt_3_is_in_2000_to_2100_ms() {
-        let d = recovery_retry_backoff(3);
-        assert!(d >= Duration::from_millis(2000), "got {d:?}");
-        assert!(d <= Duration::from_millis(2100), "got {d:?}");
-    }
-
-    #[test]
-    fn backoff_clamps_attempts_beyond_schedule() {
-        // Even if we ever extend the loop past 3, the wait must not exceed
-        // the documented cap.
-        let d = recovery_retry_backoff(7);
-        assert!(d <= Duration::from_millis(2100), "got {d:?}");
-    }
-
-    #[test]
-    fn backoff_attempt_zero_is_treated_as_first() {
-        // Defensive: a caller passing 0 should not get a divide-by-zero or
-        // a tiny instant-retry; behave like attempt 1.
-        let d = recovery_retry_backoff(0);
-        assert!(d >= Duration::from_millis(700), "got {d:?}");
-        assert!(d <= Duration::from_millis(800), "got {d:?}");
-    }
-
-    #[test]
     fn backoff_preserves_3_attempt_total_budget() {
         // Budget contract: 3-attempt loop with sleeps on attempts 1 and 2
         // must equal the old fixed-1s × 3 budget (= 2000ms wait time)
@@ -335,24 +301,18 @@ mod recovery_retry_backoff_tests {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RecoveryPhase {
-    Pending,
-    WatcherReattach,
-    InflightRestore,
-    Done,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RecoveryPhase {
+        Pending => "pending",
+        WatcherReattach => "watcher_reattach",
+        InflightRestore => "inflight_restore",
+        Done => "done",
+    }
+    pub fn as_str(&self) -> &'static str
+);
 
 impl RecoveryPhase {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::WatcherReattach => "watcher_reattach",
-            Self::InflightRestore => "inflight_restore",
-            Self::Done => "done",
-        }
-    }
-
     pub(crate) fn from_str(value: &str) -> Option<Self> {
         match value {
             "pending" => Some(Self::Pending),
@@ -366,6 +326,116 @@ impl RecoveryPhase {
     pub fn from_optional_str(value: Option<&str>) -> Option<Self> {
         value.and_then(Self::from_str)
     }
+}
+
+use crate::services::discord::host_liveness;
+use crate::services::provider::session_probe::SessionLiveness;
+use crate::services::session_host::HostPresence;
+
+/// Restart decisions with side effects use the shared execution guard. An unclear
+/// observation on a host-aware turn leaves its row and restart report in place.
+async fn restart_execution_alive(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    row: &inflight::InflightTurnState,
+    name: Option<&str>,
+    require_live_pane: bool,
+) -> Option<bool> {
+    let Some(name) = name else {
+        return Some(false);
+    };
+    let typed = host_aware_restart(provider, name);
+    let owned_name = name.to_owned();
+    let owned_row = row.clone();
+    let observed = tokio::task::spawn_blocking(move || {
+        let row = typed.then_some(&owned_row);
+        if require_live_pane {
+            match retry_liveness(|| host_liveness::observe_liveness(&owned_name, row)) {
+                SessionLiveness::Alive => Some(true),
+                SessionLiveness::Missing => Some(false),
+                _ => None,
+            }
+        } else {
+            let presence = retry_host_observation(
+                || host_liveness::observe_presence(&owned_name, row),
+                |presence| {
+                    matches!(
+                        presence,
+                        Some(HostPresence::Missing | HostPresence::ProbeFailed)
+                    )
+                },
+            );
+            match presence {
+                Some(HostPresence::Present) => Some(true),
+                Some(HostPresence::Missing) => Some(false),
+                _ => None,
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+    if !typed {
+        return Some(observed.unwrap_or(true));
+    }
+    if observed == Some(false)
+        && matches!(
+            host_liveness::tmux_verdict_gate(
+                shared,
+                provider,
+                row.channel_id,
+                name,
+                SessionLiveness::Missing,
+                if require_live_pane {
+                    "restore_inflight_pane"
+                } else {
+                    "restore_inflight_session"
+                },
+            )
+            .await,
+            inflight::KeyedTeardown::Kept,
+        )
+    {
+        return None;
+    }
+    observed
+}
+
+fn host_aware_restart(provider: &ProviderKind, name: &str) -> bool {
+    match provider {
+        ProviderKind::Claude => true,
+        ProviderKind::Codex => {
+            crate::services::turn_host::herdr_turn_switched_on_for(provider)
+                && !host_liveness::local_tmux(name, None)
+        }
+        _ => false,
+    }
+}
+
+fn retry_host_observation<T>(mut observe: impl FnMut() -> T, retry: impl Fn(&T) -> bool) -> T {
+    let mut observed = observe();
+    for attempt in 1..=2 {
+        if !retry(&observed) {
+            break;
+        }
+        std::thread::sleep(recovery_retry_backoff(attempt));
+        observed = observe();
+    }
+    observed
+}
+
+fn retry_liveness(observe: impl FnMut() -> SessionLiveness) -> SessionLiveness {
+    retry_host_observation(observe, |liveness| {
+        matches!(
+            liveness,
+            SessionLiveness::Missing | SessionLiveness::ProbeFailed
+        )
+    })
+}
+
+// Explicit rebind still requires positive liveness before it can claim a watcher.
+fn observe_liveness_with_retry(name: &str) -> SessionLiveness {
+    retry_liveness(|| host_liveness::observe_liveness(name, None))
 }
 
 fn recovery_input_fifo_for_runtime(

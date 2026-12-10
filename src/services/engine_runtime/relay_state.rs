@@ -942,8 +942,4 @@ impl FrontierResetState {
             self.certificate.is_some(),
         )
     }
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    pub fn certificate_for_tests(&self) -> Option<SourceCertificate> {
-        self.certificate.clone()
-    }
 }

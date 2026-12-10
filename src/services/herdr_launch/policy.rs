@@ -11,6 +11,7 @@ pub type PermitFuture<'a> = Pin<Box<dyn Future<Output = Result<CreatePermit, Str
 pub struct UserDefaultCreateRequest {
     pub endpoint: HerdrLaunchEndpoint,
     pub label: String,
+    pub nonce: String,
     pub cwd: std::path::PathBuf,
     pub command: String,
     pub permit: CreatePermit,

@@ -435,12 +435,172 @@ mod scheduled_turn_restart_tests {
     }
 }
 
-#[path = "tui_direct_pending_start/retirement_recheck_tests.rs"]
-mod retirement_recheck_tests;
-
 #[cfg(unix)]
 #[path = "../tui_o/writer/executed_resume_tests.rs"]
 mod tui_o_executed_resume_tests;
 
 #[path = "../tui_prompt_dedupe/runtime_binding/codex_verified_tests.rs"]
 mod codex_verified_tests;
+
+#[cfg(test)]
+mod o_recovery_cut_tests {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::discord::inflight;
+    use crate::services::discord::recovery_engine::o_cut_recorder::start;
+    use crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root;
+    use crate::services::provider::ProviderKind;
+    use crate::services::tui_o::cutover::test_override::force_channels;
+    use poise::serenity_prelude as serenity;
+    use std::sync::Arc;
+
+    const BODY: &str = "ADK-A14B-recovered-body";
+
+    /// Contract: a restart posts a routine's stored body once, on a thread O adopted too, and its run
+    /// never succeeds by that. The post says it was cut, and no completion evidence is written.
+    #[tokio::test(flavor = "current_thread")]
+    async fn routine_process_restored_body_posts_on_an_adopted_thread_pg() {
+        use crate::services::discord::health::routine_ports::build_routine_agent_executor;
+        use crate::services::discord::recovery_engine::restore_inflight::restore_inflight_turns;
+        use crate::services::routines::{NewRoutine, RoutineStore};
+        use crate::services::tui_o::channel_policy::Adoption;
+        use crate::services::tui_o::cutover::{
+            boot_snapshot, install_channel_lookup, record_thread_child,
+            test_override::force_channel_lookups,
+        };
+
+        with_isolated_runtime_root(|| async move {
+            const PARENT: u64 = 8_372_621;
+            const CHILD: u64 = 8_372_622;
+            let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+                "i8372_restored",
+                "routine process restored delivery",
+            )
+            .await;
+            let pool = db.connect_and_migrate().await;
+            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
+            let recorder = start(CHILD).await;
+            let mut state = inflight::InflightTurnState::new(
+                ProviderKind::Claude,
+                CHILD,
+                None,
+                7,
+                CHILD + 1,
+                0,
+                "prompt".into(),
+                None,
+                None,
+                None,
+                None,
+                64,
+            );
+            state.full_response = BODY.into();
+            state.turn_nonce = Some("restored".into());
+            state.born_generation = 41;
+            let mut wire = serde_json::to_value(&state).unwrap();
+            wire["runtime_kind"] = serde_json::json!("process_backend");
+            wire["routine_presentation"] = serde_json::json!({"isolation": "per_run",
+                "process_thread": {"parent_channel_id": PARENT, "channel_id": CHILD,
+                    "provider": "claude", "turn_nonce": "restored"}});
+            let state = serde_json::from_value(wire).unwrap();
+            inflight::save_inflight_state(&state).unwrap();
+
+            let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
+                Arc::new(pool.clone()),
+                "UTC",
+                1024,
+            );
+            let routine = NewRoutine {
+                agent_id: None,
+                fallback_agent_id: None,
+                max_retries: None,
+                script_ref: "fixture".into(),
+                name: "fixture".into(),
+                status: None,
+                execution_strategy: "fresh".into(),
+                schedule: None,
+                next_due_at: None,
+                checkpoint: None,
+                discord_thread_id: None,
+                timeout_secs: None,
+            };
+            let routine = store.attach_routine(routine).await.unwrap();
+            let run = store.claim_run_now(&routine.id).await.unwrap().unwrap();
+            let turn = format!("discord:{CHILD}:{}", state.user_msg_id);
+            let thread = CHILD.to_string();
+            let launched = serde_json::json!({"channel_id": thread, "discord_thread_id": thread});
+            let started = store.mark_agent_turn_started(
+                &run.run_id,
+                &turn,
+                Some(launched),
+                "fixture",
+                "fresh",
+            );
+            assert!(started.await.unwrap());
+
+            let thread: serenity::GuildChannel = serde_json::from_value(serde_json::json!({
+                "id": CHILD.to_string(), "parent_id": PARENT.to_string(),
+                "type": 11, "name": "routine results",
+            }))
+            .unwrap();
+            let _lookups = force_channel_lookups();
+            let found = thread.clone();
+            install_channel_lookup(
+                "claude",
+                Arc::new(move |_| {
+                    let found = found.clone();
+                    Box::pin(async move { Ok(Some(found)) })
+                }),
+            );
+            let _boot = force_channels(&[(PARENT, RuntimeHandoffKind::ClaudeTui)]);
+            assert!(record_thread_child(&thread, false));
+            let child = || boot_snapshot().unwrap().child(CHILD).unwrap().unwrap();
+            assert!(child().candidate.confirm_store_for_test());
+
+            // Stands in for the delivery worker while the restore waits for its post to show.
+            let worker = async {
+                let sent = "UPDATE message_outbox SET status='sent', sent_at=NOW()
+                            WHERE status='pending' AND source='headless_turn'";
+                loop {
+                    sqlx::query(sent).execute(&pool).await.unwrap();
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            };
+            tokio::select! {
+                _ = restore_inflight_turns(&recorder.http, &shared, &ProviderKind::Claude) => {},
+                _ = worker => unreachable!(),
+            }
+
+            let posts: Vec<(String, String)> =
+                sqlx::query_as("SELECT target, content FROM message_outbox")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(posts.len(), 1, "{posts:?}");
+            assert_eq!(posts[0].0, format!("channel:{CHILD}"));
+            assert!(posts[0].1.contains(BODY), "{posts:?}");
+            let direct = recorder.contents();
+            assert!(direct.iter().all(|text| !text.contains(BODY)), "{direct:?}");
+            assert!(inflight::load_inflight_state(&ProviderKind::Claude, CHILD).is_none());
+            assert_eq!(child().candidate.peek(), Adoption::Committed);
+
+            let polled = build_routine_agent_executor(Arc::new(pool.clone()), None, 1800)
+                .poll_agent_runs(&store, 10, false)
+                .await
+                .unwrap();
+            assert!(polled.is_empty(), "{polled:?}");
+            let (status, transcripts): (String, i64) = sqlx::query_as(
+                "SELECT status, (SELECT COUNT(*) FROM session_transcripts) FROM routine_runs
+                 WHERE id = $1",
+            )
+            .bind(&run.run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!((status.as_str(), transcripts), ("running", 0));
+            db.drop().await;
+        })
+        .await;
+    }
+}

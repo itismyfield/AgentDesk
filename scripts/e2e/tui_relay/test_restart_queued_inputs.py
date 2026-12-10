@@ -15,7 +15,7 @@ from tui_relay import assertions  # noqa: E402
 from tui_relay.discord import DiscordClient  # noqa: E402
 from tui_relay.test_discord_client import _Response  # noqa: E402
 
-TARGET, OTHER = "99", 1475086789696946196
+TARGET, OTHER = "99", 199
 QUEUED_2 = "provider:claude:pending_queue_depth:2"
 
 
@@ -58,6 +58,7 @@ class RestartQueuedInputs(_OutcomeFixture, unittest.TestCase):
         self.assertEqual(len(kicked), 1)
         return report["scenarios"][0]
 
+    @patch.dict("os.environ", {"AGENTDESK_E2E_RELAY_POLICY": '{"allowed_degraded_reasons":[]}'})
     def test_restart_passes_only_target_mailbox_queue_within_declared_bound(self):
         e63, e9 = restart_options("E-63-input-order-across-restart"), restart_options("E-9-restart-mid-stream")
         cases = (

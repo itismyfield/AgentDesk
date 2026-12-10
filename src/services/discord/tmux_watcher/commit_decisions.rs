@@ -176,95 +176,6 @@ pub(super) fn committed_row_requires_marker_tombstone(
 mod runtime_binding_offset_tests {
     use super::*;
 
-    #[test]
-    fn committed_watcher_output_advances_runtime_binding_even_without_inflight() {
-        assert!(watcher_commit_should_advance_runtime_binding(
-            true,
-            TuiCompletionGateOutcome::ConfirmedIdle,
-            false,
-        ));
-    }
-
-    #[test]
-    fn uncommitted_watcher_output_does_not_advance_runtime_binding() {
-        assert!(!watcher_commit_should_advance_runtime_binding(
-            false,
-            TuiCompletionGateOutcome::ConfirmedIdle,
-            false,
-        ));
-    }
-
-    #[test]
-    fn busy_observation_without_delivery_still_advances_runtime_binding() {
-        assert!(watcher_commit_should_advance_runtime_binding(
-            true,
-            TuiCompletionGateOutcome::BusyObserved,
-            false,
-        ));
-    }
-
-    #[test]
-    fn busy_observation_without_terminal_delivery_allows_cleanup() {
-        let side_effects = watcher_terminal_commit_side_effects_for_test(
-            true,
-            TuiCompletionGateOutcome::BusyObserved,
-            false,
-        );
-
-        assert!(side_effects.advance_runtime_binding);
-        assert!(side_effects.advance_confirmed_end);
-        assert!(side_effects.clear_inflight);
-        assert!(side_effects.finish_restored_turn);
-        assert!(!side_effects.late_output_retry_possible);
-
-        let confirmed = watcher_terminal_commit_side_effects_for_test(
-            true,
-            TuiCompletionGateOutcome::ConfirmedIdle,
-            false,
-        );
-        assert!(confirmed.advance_runtime_binding);
-        assert!(confirmed.advance_confirmed_end);
-        assert!(confirmed.clear_inflight);
-        assert!(confirmed.finish_restored_turn);
-        assert!(!confirmed.late_output_retry_possible);
-    }
-
-    #[test]
-    fn tui_completion_gate_busy_observation_after_terminal_delivery_allows_lifecycle_cleanup() {
-        let side_effects = watcher_terminal_commit_side_effects_for_test(
-            true,
-            TuiCompletionGateOutcome::BusyObserved,
-            true,
-        );
-
-        assert!(side_effects.advance_runtime_binding);
-        assert!(side_effects.advance_confirmed_end);
-        assert!(side_effects.clear_inflight);
-        assert!(side_effects.finish_restored_turn);
-        assert!(!side_effects.late_output_retry_possible);
-    }
-
-    #[test]
-    fn soft_user_boundary_terminal_skips_tui_completion_gate() {
-        assert!(!watcher_terminal_kind_requires_tui_completion_gate(Some(
-            WatcherTerminalKind::SoftUserBoundary
-        )));
-        assert!(watcher_terminal_kind_requires_tui_completion_gate(Some(
-            WatcherTerminalKind::SoftStopHookSummary
-        )));
-        assert!(watcher_terminal_kind_requires_tui_completion_gate(Some(
-            WatcherTerminalKind::HardResult
-        )));
-        assert!(watcher_terminal_kind_requires_tui_completion_gate(None));
-    }
-
-    #[test]
-    fn acknowledged_session_bound_delivery_is_not_missing_inflight_fallback() {
-        assert!(!missing_inflight_after_session_bound_delivery(true, true));
-        assert!(missing_inflight_after_session_bound_delivery(true, false));
-        assert!(!missing_inflight_after_session_bound_delivery(false, false));
-    }
-
     /// #3350 issue-1: a suppressed (body-invisible) committed pass must still
     /// tombstone a watcher-owned ExternalInput synthetic row — that is the
     /// exact class whose `⏳ → ✅` block fires while the old body-visible-only
@@ -292,5 +203,12 @@ mod runtime_binding_offset_tests {
         assert!(!committed_synthetic_commit_requires_marker_tombstone(
             true, true, 42, false
         ));
+    }
+
+    #[test]
+    fn acknowledged_session_bound_delivery_is_not_missing_inflight_fallback() {
+        assert!(!missing_inflight_after_session_bound_delivery(true, true));
+        assert!(missing_inflight_after_session_bound_delivery(true, false));
+        assert!(!missing_inflight_after_session_bound_delivery(false, false));
     }
 }

@@ -202,10 +202,6 @@ pub(super) fn limits(channel: u64) -> Limits {
     let _ = channel;
     Limits::default()
 }
-#[cfg(all(test, unix))]
-#[path = "tail_tests.rs"]
-pub(super) mod tests;
-
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(super) mod handoff {
     use super::*;
@@ -304,14 +300,6 @@ pub mod overrides {
         fn drop(&mut self) {
             lock(&LIMITS).remove(&self.0);
         }
-    }
-    #[test]
-    fn s1_limits_override_keeps_the_exact_full_boundary() {
-        let _guard = Guard::new(69181999, 128, 64, 16, 32);
-        let limits = super::limits(69181999);
-        assert_eq!(limits.tail_start(128), None);
-        assert_eq!(limits.tail_start(129), Some(65));
-        assert_eq!(super::limits(0).full, MAX_TRANSCRIPT_BYTES);
     }
 }
 

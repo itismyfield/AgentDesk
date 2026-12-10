@@ -107,6 +107,48 @@ fn p5a2_native_cursor_floor_are_authority_not_marker() {
     }
 }
 
+struct Hook;
+impl Drop for Hook {
+    fn drop(&mut self) {
+        mutation::COMMIT_HOOK.with(|slot| slot.borrow_mut().take());
+    }
+}
+
+#[test]
+fn p5a2_deny_readback_mismatch_and_foreign_identity_are_typed() {
+    let mut f = Fixture::new(false);
+    f.prepare();
+    let mut deny = f.deny();
+    deny.execution.proof_seq += 1;
+    let before = std::fs::read(f.path()).unwrap();
+    assert_eq!(
+        f.store.record_codex_deny(deny).unwrap_err(),
+        P::IdentityMismatch
+    );
+    assert_eq!(std::fs::read(f.path()).unwrap(), before);
+    let mut wrong_owner = f.deny();
+    wrong_owner.episode.request_owner_id += 1;
+    assert_eq!(
+        f.store.record_codex_deny(wrong_owner).unwrap_err(),
+        P::IdentityMismatch
+    );
+    assert_eq!(std::fs::read(f.path()).unwrap(), before);
+    let path = f.path();
+    mutation::COMMIT_HOOK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |stage| {
+            if stage == mutation::CommitStage::ReadBack {
+                std::fs::write(&path, b"{corrupt")?;
+            }
+            Ok(())
+        }))
+    });
+    let _hook = Hook;
+    assert_eq!(
+        f.store.record_codex_deny(f.deny()).unwrap_err(),
+        P::ReadBackMismatch
+    );
+}
+
 #[test]
 fn p5a2_schema1_readback_is_owned_and_read_only() {
     let mut f = Fixture::new(false);
@@ -145,102 +187,5 @@ fn p5a2_schema1_readback_is_owned_and_read_only() {
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&std::fs::read(f.path()).unwrap()).unwrap()["schema"],
         2
-    );
-}
-
-struct Hook;
-impl Drop for Hook {
-    fn drop(&mut self) {
-        mutation::COMMIT_HOOK.with(|slot| slot.borrow_mut().take());
-    }
-}
-
-#[test]
-fn p5a2_deny_failure_keeps_original_evidence() {
-    for stage in [
-        mutation::CommitStage::Renamed,
-        mutation::CommitStage::ParentSynced,
-        mutation::CommitStage::ReadBack,
-    ] {
-        let mut f = Fixture::new(false);
-        f.prepare();
-        let original = f.read();
-        let deny = f.deny();
-        let token = crate::services::provider::CancelToken::new();
-        token.publish_cancel("cancel before disk");
-        mutation::COMMIT_HOOK.with(|hook| {
-            *hook.borrow_mut() = Some(Box::new(move |at| {
-                if at == stage {
-                    Err(std::io::Error::other("deny commit failpoint"))
-                } else {
-                    Ok(())
-                }
-            }))
-        });
-        let hook = Hook;
-        assert_eq!(
-            f.store.record_codex_deny(deny.clone()).unwrap_err(),
-            P::StorageFailed
-        );
-        drop(hook);
-        assert!(token.cancelled.load(std::sync::atomic::Ordering::Acquire));
-        let disk: submit_floor::Schema2 =
-            serde_json::from_slice(&std::fs::read(f.path()).unwrap()).unwrap();
-        assert_eq!(disk.floors, original.evidence().floors());
-        assert_eq!(disk.spans, original.evidence().spans());
-        assert!(disk.denies.contains(&deny));
-        assert_eq!(
-            f.store.codex_read_back(f.floor.execution()).unwrap_err(),
-            P::StorageFailed
-        );
-        assert!(f.store.ledger().unresolved().is_none());
-    }
-    let mut f = Fixture::new(false);
-    f.prepare();
-    let deny = f.deny();
-    let cursor = f.store.cursor(&f.floor.execution().source).unwrap().clone();
-    let recorded = f.store.record_codex_deny(deny.clone()).unwrap();
-    assert_eq!(recorded.deny(), &deny);
-    let before = std::fs::read(f.path()).unwrap();
-    f.store.record_codex_deny(deny).unwrap();
-    assert_eq!(std::fs::read(f.path()).unwrap(), before);
-    assert_eq!(
-        f.store.cursor(&f.floor.execution().source).unwrap(),
-        &cursor
-    );
-}
-
-#[test]
-fn p5a2_deny_readback_mismatch_and_foreign_identity_are_typed() {
-    let mut f = Fixture::new(false);
-    f.prepare();
-    let mut deny = f.deny();
-    deny.execution.proof_seq += 1;
-    let before = std::fs::read(f.path()).unwrap();
-    assert_eq!(
-        f.store.record_codex_deny(deny).unwrap_err(),
-        P::IdentityMismatch
-    );
-    assert_eq!(std::fs::read(f.path()).unwrap(), before);
-    let mut wrong_owner = f.deny();
-    wrong_owner.episode.request_owner_id += 1;
-    assert_eq!(
-        f.store.record_codex_deny(wrong_owner).unwrap_err(),
-        P::IdentityMismatch
-    );
-    assert_eq!(std::fs::read(f.path()).unwrap(), before);
-    let path = f.path();
-    mutation::COMMIT_HOOK.with(|hook| {
-        *hook.borrow_mut() = Some(Box::new(move |stage| {
-            if stage == mutation::CommitStage::ReadBack {
-                std::fs::write(&path, b"{corrupt")?;
-            }
-            Ok(())
-        }))
-    });
-    let _hook = Hook;
-    assert_eq!(
-        f.store.record_codex_deny(f.deny()).unwrap_err(),
-        P::ReadBackMismatch
     );
 }

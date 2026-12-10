@@ -16,12 +16,12 @@ use serenity::ChannelId;
 use super::super::super::formatting::truncate_str;
 use super::super::super::inflight::{InflightTurnState, load_inflight_states};
 use super::super::super::runtime_store;
-use super::super::super::{
-    Intervention, PendingQueueItem, SharedData, mailbox_queue_snapshots, mailbox_snapshot,
-};
+use super::super::super::{Intervention, SharedData, mailbox_queue_snapshots, mailbox_snapshot};
 use crate::services::provider::ProviderKind;
 #[cfg(unix)]
 use crate::services::tmux_diagnostics::{tmux_session_exists, tmux_session_has_live_pane};
+use crate::services::turn_orchestrator::queued_head::compat::{self, SnapshotRead};
+use crate::utils::format::safe_prefix;
 
 #[cfg(not(unix))]
 fn tmux_session_has_live_pane(_name: &str) -> bool {
@@ -32,35 +32,43 @@ fn tmux_session_exists(_name: &str) -> bool {
     false
 }
 
-/// The channel session's tmux pane state; a session the host check keeps off a by-name
-/// probe reads `unsupported-host`, never `missing`.
+/// The pane state, from the stored execution when the host check refuses the by-name tmux probe
+/// (an unanswered read is never `missing`); the flag marks a live pane that probe found.
 async fn tmux_state_label(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
     tmux_session_name: Option<&str>,
-) -> &'static str {
+) -> (&'static str, bool) {
     let Some(session_name) = tmux_session_name else {
-        return "unknown";
+        return ("unknown", false);
     };
-    let refusal = super::super::super::admin_host_guard::channel_refusal;
-    if refusal(shared, provider, channel_id.get(), session_name)
+    use super::super::super::admin_host_guard::{channel_refusal, stored_presence};
+    use crate::services::session_host::model::HostPresence;
+    let channel_id = channel_id.get();
+    if channel_refusal(shared, provider, channel_id, session_name)
         .await
         .is_some()
     {
-        "unsupported-host"
+        let label = match stored_presence(shared, provider, channel_id, session_name).await {
+            Some(HostPresence::Present) => "alive",
+            Some(HostPresence::Missing) => "missing",
+            Some(HostPresence::ProbeFailed) => "probe-failed",
+            None => "unsupported-host",
+        };
+        (label, false)
     } else if tmux_session_has_live_pane(session_name) {
-        "alive"
+        ("alive", true)
     } else if tmux_session_exists(session_name) {
-        "dead-pane"
+        ("dead-pane", false)
     } else {
-        "missing"
+        ("missing", false)
     }
 }
 
 fn shorten_session_identifier(value: &str) -> String {
     if value.len() > 24 {
-        format!("{}...", &value[..24])
+        format!("{}...", safe_prefix(value, 24))
     } else {
         value.to_string()
     }
@@ -221,7 +229,7 @@ pub(in crate::services::discord) async fn build_health_report(
     let raw_provider_session_id_text =
         raw_provider_session_id.unwrap_or_else(|| "(none)".to_string());
     let raw_provider_session_id_short = shorten_session_identifier(&raw_provider_session_id_text);
-    let tmux_alive =
+    let (tmux_alive, _) =
         tmux_state_label(shared, provider, channel_id, tmux_session_name.as_deref()).await;
     let channel_state = if channel_recovering {
         "recovering"
@@ -324,7 +332,7 @@ pub(in crate::services::discord) async fn build_status_report(
     let raw_provider_session_id =
         fetch_raw_provider_session_id(session_key.as_deref(), provider).await;
     let raw_provider_session_id_text = raw_provider_session_id.as_deref().unwrap_or("없음");
-    let tmux_alive =
+    let (tmux_alive, tmux_pane_live) =
         tmux_state_label(shared, provider, channel_id, tmux_session_name.as_deref()).await;
     let channel_watcher = shared.tmux_watchers.contains_key(&channel_id);
     let channel_recovering = channel_snapshot.recovery_started_at.is_some();
@@ -349,7 +357,7 @@ pub(in crate::services::discord) async fn build_status_report(
         .unwrap_or("none");
     let details = super::session_details::build_session_details(
         tmux_session_name.as_deref(),
-        tmux_alive == "alive",
+        tmux_pane_live,
         session_path.as_deref(),
         session_id.as_deref(),
         raw_provider_session_id.as_deref(),
@@ -410,15 +418,8 @@ pub(in crate::services::discord) async fn build_inflight_report(
     let channel_status = channel_inflight.map(|_| "saved").unwrap_or("none");
 
     let current_section = if let Some(state) = channel_inflight {
-        let session_id = state
-            .session_id
-            .clone()
-            .unwrap_or_else(|| "(none)".to_string());
-        let session_id_short = if session_id.len() > 24 {
-            format!("{}...", &session_id[..24])
-        } else {
-            session_id
-        };
+        let session_id = state.session_id.as_deref().unwrap_or("(none)");
+        let session_id_short = shorten_session_identifier(session_id);
         let tmux_name = state
             .tmux_session_name
             .clone()
@@ -622,7 +623,11 @@ fn build_queue_report_sync(
             };
             for path in &paths {
                 if let Ok(contents) = std::fs::read_to_string(path) {
-                    if let Ok(items) = serde_json::from_str::<Vec<PendingQueueItem>>(&contents) {
+                    if let Ok(snapshot) = compat::inspect(&contents) {
+                        let items = match snapshot {
+                            SnapshotRead::Legacy(items, _) => items,
+                            SnapshotRead::ReadOnlyV2(snapshot) => snapshot.items,
+                        };
                         if !items.is_empty() {
                             let ch_name = path
                                 .file_stem()
@@ -745,6 +750,63 @@ mod queue_report_tests {
         assert!(
             report.len() <= 2_000,
             "a maximum-size queue report must fit Discord's message limit"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn queue_report_shows_waiting_v2_items_in_memory_and_on_disk() {
+        use crate::services::turn_orchestrator::QueuePersistenceContext;
+        use serde_json::json;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let provider = ProviderKind::Claude;
+        let channel = ChannelId::new(7_273_091);
+        let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+        let handle = shared.mailbox(channel);
+        handle
+            .v2_ensure_channel(&persistence, channel)
+            .await
+            .unwrap();
+        fs::create_dir_all(
+            runtime_store::discord_pending_queue_root()
+                .unwrap()
+                .join(provider.as_str())
+                .join(&shared.token_hash),
+        )
+        .unwrap();
+
+        let empty = build_queue_report(&shared, &provider, channel, false).await;
+        assert!(empty.contains("In-memory: (empty)"), "{empty}");
+        assert!(empty.contains("Disk: (empty)"), "{empty}");
+
+        let item: crate::services::turn_orchestrator::PendingQueueItem =
+            serde_json::from_value(json!({
+                "author_id": 2, "message_id": 1234, "channel_id": channel.get(),
+                "queued_generation": 1, "text": "waiting V2 prompt"
+            }))
+            .unwrap();
+        assert!(
+            handle
+                .v2_request(move |owner| {
+                    Ok(owner.as_mut().unwrap().enqueue_fixture(&item).unwrap())
+                })
+                .await
+                .unwrap()
+        );
+        let snapshot = handle.snapshot().await;
+        assert_eq!(snapshot.queue_depth(), 1);
+        assert!(snapshot.intervention_queue.is_empty());
+
+        let report = build_queue_report(&shared, &provider, channel, false).await;
+        assert_eq!(
+            (
+                report.contains("In-memory: 1 item(s)") && report.contains("message_id `1234`"),
+                report.contains("Disk total: 1 item(s)")
+                    && report.contains("`<@2>`: waiting V2 prompt"),
+            ),
+            (true, true),
+            "{report}"
         );
     }
 }

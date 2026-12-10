@@ -21,6 +21,7 @@ use super::{
 };
 
 const DIRECTORY: &str = "discord_terminal_delivery_custody";
+const ARCHIVE_DIRECTORY: &str = "archived";
 const BATCH_SIZE: usize = 10;
 static NEXT_ENTRY: AtomicUsize = AtomicUsize::new(0);
 
@@ -290,7 +291,21 @@ impl CustodyCheckpoint {
         let mut state = self.state.lock().map_err(|error| error.to_string())?;
         if matches!(result, Ok(true)) {
             self.verify_current(&state)?;
-            fs::remove_file(&self.path).map_err(|error| error.to_string())?;
+            if payload.get("archive_on_settle") == Some(&Value::Bool(true)) {
+                // Settled evidence moves out of the drained directory instead of vanishing.
+                self.persist_locked(&mut state, payload)?;
+                let archive = self.path.with_file_name(ARCHIVE_DIRECTORY);
+                fs::create_dir_all(&archive).map_err(|error| error.to_string())?;
+                let name = self
+                    .path
+                    .file_name()
+                    .ok_or("terminal custody path has no name")?;
+                fs::rename(&self.path, archive.join(name)).map_err(|error| error.to_string())?;
+                runtime_store::fsync_parent_dir(&archive.join(name))
+                    .map_err(|error| error.to_string())?;
+            } else {
+                fs::remove_file(&self.path).map_err(|error| error.to_string())?;
+            }
             runtime_store::fsync_parent_dir(&self.path).map_err(|error| error.to_string())?;
             Ok(true)
         } else {

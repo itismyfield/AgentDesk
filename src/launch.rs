@@ -6,6 +6,7 @@ pub(crate) fn run(state: crate::bootstrap::BootstrapState) -> Result<()> {
 }
 
 async fn launch_server(state: crate::bootstrap::BootstrapState) -> Result<()> {
+    crate::services::process_boot::schedule_memory_sample();
     let crate::bootstrap::BootstrapState { mut config } = state;
 
     let pipeline_path = config.policies.dir.join("default-pipeline.yaml");

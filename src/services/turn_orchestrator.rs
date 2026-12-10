@@ -81,8 +81,8 @@ use dispatch_reservation::{
     reconcile_pending_dispatch_marker_before_take_next, record_valve_cleared_pending_dispatch,
     set_pending_user_dispatch, settle_pending_dispatch_on_claim,
 };
-pub use episode_identity::TokenFinish;
-use episode_identity::{TurnNonceGuard, matching_cancel_token, persist_queue_or_restore};
+pub use episode_identity::{ReleaseCommit, TokenFinish};
+use episode_identity::{matching_cancel_token, persist_queue_or_restore};
 use front_requeue::requeue_intervention_front;
 pub use headless_start::{
     HeadlessTurnStartError, HeadlessTurnStartOutcome, HeadlessTurnStartStatus,
@@ -91,6 +91,8 @@ pub use headless_start::{
 use inbound_order::INBOUND_ORDER_FAIL_OPEN_AFTER;
 pub use inbound_order::TurnAdmissionOrder;
 use inbound_order::{claim_yields, pause_inbound_stall_for_turn};
+#[cfg(any(test, feature = "test-support"))]
+pub use injected_inputs::SettleOutcome;
 pub use injected_inputs::{
     ExpectedClaim, HANDBACK_NOT_WRITTEN, InjectionSettlement, ReserveOutcome,
 };
@@ -351,6 +353,8 @@ pub struct ChannelMailboxSnapshot {
     pub pending_user_dispatch_source_ids: Vec<MessageId>,
     /// #6035 — see the same-named field on `ChannelMailboxState`.
     pub active_absorbed_source_ids: Vec<MessageId>,
+    /// Whether a `Preserve` clear would discard the busy-injection reservation, judged in the actor.
+    pub clear_takes_injection_reservation: bool,
     pub claim_observation: ClaimObservation,
     pub pending_user_dispatch_since: Option<Instant>,
     pub pending_user_dispatch_lease_held_by_caller: bool,
@@ -392,6 +396,8 @@ pub struct ClearChannelResult {
     pub discarded_message_ids: Vec<MessageId>,
     /// The writes that needed their retry or never landed; the clear itself always commits.
     pub persistence: clear_channel::ClearPersistence,
+    /// The waiting inputs this clear removed, for a full cancel's own 🚫 and audit rows.
+    pub removed_inputs: Vec<Intervention>,
 }
 
 pub struct CancelActiveTurnResult {
@@ -399,56 +405,43 @@ pub struct CancelActiveTurnResult {
     pub already_stopping: bool,
 }
 
-/// #2728: identifies which guard in `enqueue_intervention` produced an
-/// `enqueued = false` outcome. Callers surface this through the producer-exit
-/// diagnostic JSON so the next adk-cc-style incident is one log line away from
-/// path A / B / C classification instead of code-only inference.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EnqueueRefusalReason {
-    /// The incoming source message is already the mailbox's active user turn.
-    /// Re-enqueuing it would let the deferred drain dispatch the same user input
-    /// again after the active turn finishes.
-    AlreadyActiveTurn,
-    /// #6035 — the active turn's merged head absorbed every source; not dispatch evidence.
-    AbsorbedByActiveTurn,
-    /// A claim since the classifying snapshot may speak for a source.
-    ClaimedSinceObservation,
-    /// The incoming `message_id` is already present in some queued entry's
-    /// `source_message_ids` — duplicate insert from a re-entry or rehydrated
-    /// queue.
-    SourceIdAlreadyQueued,
-    /// A front-restored source is already reserved for dispatch or active.
-    /// Re-inserting it would execute the same message again after that turn.
-    SourceIdPendingOrActive,
-    /// An explicit clear discarded at least one of this input's original sources.
-    SupersededByClear,
-    /// The queue's last entry matches the incoming intervention on
-    /// `(author_id, text, reply_context, has_reply_boundary)` within
-    /// `INTERVENTION_DEDUP_WINDOW` — rapid-resend dedup.
-    LastItemDedup,
-    /// The `ChannelMailboxHandle` could not reach the mailbox actor (mpsc
-    /// closed or oneshot dropped). Surfaced only at the handle layer.
-    ActorUnreachable,
-    /// #3297 r3 — the resolved actor is purge-tombstoned (`closed`). The
-    /// registry's `enqueue_with_closed_retry` re-resolves a fresh actor.
-    MailboxClosed,
-}
-
-impl EnqueueRefusalReason {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            EnqueueRefusalReason::AlreadyActiveTurn => "already_active_turn",
-            EnqueueRefusalReason::AbsorbedByActiveTurn => "absorbed_by_active_turn",
-            EnqueueRefusalReason::ClaimedSinceObservation => "claimed_since_observation",
-            EnqueueRefusalReason::SourceIdAlreadyQueued => "source_id_already_queued",
-            EnqueueRefusalReason::SourceIdPendingOrActive => "source_id_pending_or_active",
-            EnqueueRefusalReason::SupersededByClear => "superseded_by_clear",
-            EnqueueRefusalReason::LastItemDedup => "last_item_dedup",
-            EnqueueRefusalReason::ActorUnreachable => "actor_unreachable",
-            EnqueueRefusalReason::MailboxClosed => "mailbox_closed",
-        }
+enum_labels!(
+    /// #2728: identifies which guard in `enqueue_intervention` produced an
+    /// `enqueued = false` outcome. Callers surface this through the producer-exit
+    /// diagnostic JSON so the next adk-cc-style incident is one log line away from
+    /// path A / B / C classification instead of code-only inference.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum EnqueueRefusalReason {
+        /// The incoming source message is already the mailbox's active user turn.
+        /// Re-enqueuing it would let the deferred drain dispatch the same user input
+        /// again after the active turn finishes.
+        AlreadyActiveTurn => "already_active_turn",
+        /// #6035 — the active turn's merged head absorbed every source; not dispatch evidence.
+        AbsorbedByActiveTurn => "absorbed_by_active_turn",
+        /// A claim since the classifying snapshot may speak for a source.
+        ClaimedSinceObservation => "claimed_since_observation",
+        /// The incoming `message_id` is already present in some queued entry's
+        /// `source_message_ids` — duplicate insert from a re-entry or rehydrated
+        /// queue.
+        SourceIdAlreadyQueued => "source_id_already_queued",
+        /// A front-restored source is already reserved for dispatch or active.
+        /// Re-inserting it would execute the same message again after that turn.
+        SourceIdPendingOrActive => "source_id_pending_or_active",
+        /// An explicit clear discarded at least one of this input's original sources.
+        SupersededByClear => "superseded_by_clear",
+        /// The queue's last entry matches the incoming intervention on
+        /// `(author_id, text, reply_context, has_reply_boundary)` within
+        /// `INTERVENTION_DEDUP_WINDOW` — rapid-resend dedup.
+        LastItemDedup => "last_item_dedup",
+        /// The `ChannelMailboxHandle` could not reach the mailbox actor (mpsc
+        /// closed or oneshot dropped). Surfaced only at the handle layer.
+        ActorUnreachable => "actor_unreachable",
+        /// #3297 r3 — the resolved actor is purge-tombstoned (`closed`). The
+        /// registry's `enqueue_with_closed_retry` re-resolves a fresh actor.
+        MailboxClosed => "mailbox_closed",
     }
-}
+    pub fn as_str(self) -> &'static str
+);
 
 pub struct EnqueueInterventionResult {
     pub enqueued: bool,
@@ -969,14 +962,7 @@ impl ChannelMailboxHandle {
 
     #[cfg(any(test, feature = "test-support"))]
     pub async fn clear(&self, persistence: QueuePersistenceContext) -> ClearChannelResult {
-        self.clear_or_refused(persistence)
-            .await
-            .unwrap_or(ClearChannelResult {
-                removed_token: None,
-                queue_exit_events: Vec::new(),
-                discarded_message_ids: Vec::new(),
-                persistence: Default::default(),
-            })
+        self.clear_or_refused(persistence).await.unwrap_or_default()
     }
 
     /// #2706: queue-only purge. Drains the intervention queue without
@@ -1340,12 +1326,7 @@ enum ChannelMailboxMsg {
     /// NEWER turn's token or decrement `global_active`. On mismatch this is a
     /// no-op that returns `removed_token = None`, leaving the live turn intact.
     FinishTurnIfMatches {
-        expected_actor: Option<Arc<CancelToken>>,
-        preserve_queue: bool,
-        expected_user_message_id: MessageId,
-        active_started_before: Option<Instant>,
-        turn_nonce_guard: TurnNonceGuard,
-        persistence: QueuePersistenceContext,
+        request: Box<episode_identity::FinishIfMatches>,
         reply: oneshot::Sender<FinishTurnResult>,
     },
     /// The THREAD-GUARD's exact release with its route withdrawal (`witnessed_release.rs`).
@@ -1367,7 +1348,8 @@ enum ChannelMailboxMsg {
     Clear {
         persistence: QueuePersistenceContext,
         active: clear_channel::ActivePolicy,
-        reply: closed_verdict::VerdictReply<ClearChannelResult>,
+        retry_actor: Option<Arc<CancelToken>>,
+        reply: closed_verdict::VerdictReply<clear_channel::ClearAttempt>,
     },
     /// #2706: drain the intervention queue without touching the active
     /// `cancel_token`. Used by `cancel_turn(force=true)` so the in-memory
@@ -2373,25 +2355,11 @@ fn input_mailbox_step(
             let finish = episode_identity::finish_turn_if_token;
             finish(&mut state, channel_id, expected, persistence, reply);
         }
-        ChannelMailboxMsg::FinishTurnIfMatches {
-            expected_actor,
-            preserve_queue,
-            expected_user_message_id,
-            active_started_before,
-            turn_nonce_guard,
-            persistence,
-            reply,
-        } => {
-            let request = episode_identity::FinishIfMatches {
-                expected_actor,
-                preserve_queue,
-                expected_user_message_id,
-                active_started_before,
-                turn_nonce_guard,
-                persistence,
-            };
+        ChannelMailboxMsg::FinishTurnIfMatches { request, reply } => {
             let answer = |finished, _| _ = reply.send(finished);
-            episode_identity::finish_turn_if_matches(&mut state, channel_id, request, None, answer);
+            episode_identity::finish_turn_if_matches(
+                &mut state, channel_id, *request, None, answer,
+            );
         }
         ChannelMailboxMsg::ReleaseWitnessedEpisode(request) => {
             witnessed_release::answer(&mut state, channel_id, *request);
@@ -2418,9 +2386,17 @@ fn input_mailbox_step(
         ChannelMailboxMsg::Clear {
             persistence,
             active,
+            retry_actor,
             reply,
         } => {
-            clear_channel::dispatch(&mut state, channel_id, persistence, active, reply);
+            clear_channel::dispatch(
+                &mut state,
+                channel_id,
+                persistence,
+                active,
+                retry_actor,
+                reply,
+            );
         }
         ChannelMailboxMsg::PurgeQueue {
             persistence,

@@ -10,6 +10,7 @@ use super::contract::{ForegroundProcesses, ServerWitness, Witnessed};
 use super::observe::RestoreUnverified;
 use super::provenance::{self, ProcessStart, StartIdentity};
 use crate::db::dispatched_sessions::hosted_execution::{ExpectedExecution, ProcessStamp};
+use crate::services::herdr_launch::HERDR_PROVIDER_ENV;
 use crate::services::tui_prompt_dedupe::binding_context::context_names_execution;
 
 /// How long a new pane is watched for its provider process, and how often.
@@ -41,7 +42,7 @@ pub enum EvidenceGap {
     NonceMissing,
     /// The environment names another execution's binding context, or one that does not check.
     OtherNonce(String),
-    /// The provider sees a Herdr pane variable, so it may report to Herdr.
+    /// The provider sees a Herdr variable outside the pane identity keys.
     HerdrEnvPresent(String),
     /// The root shell or provider changed between the readings.
     Replaced,
@@ -73,6 +74,10 @@ pub(crate) type PaneProcesses = (
 
 /// OS reads of another process; tests inject a fake.
 pub trait ProcessOs: Send + Sync {
+    #[cfg(unix)]
+    fn has_children(&self, _pid: u32) -> Result<bool, RestoreUnverified> {
+        Err(RestoreUnverified::ProcessUnreadable)
+    }
     fn exists(&self, _pid: u32) -> Result<bool, RestoreUnverified> {
         Err(RestoreUnverified::ProcessUnreadable)
     }
@@ -140,7 +145,45 @@ fn started_before(stamp: &ProcessStamp, boot: StartIdentity) -> bool {
 
 pub(crate) struct HostOs;
 
+/// Foreground information alone misses suspended or background children of a shell.
+#[cfg(unix)]
+fn has_children(root: u32) -> Result<bool, RestoreUnverified> {
+    use crate::services::process;
+    use std::process::{Command, Stdio};
+    let unreadable = RestoreUnverified::ProcessUnreadable;
+    let mut command = Command::new("ps");
+    command
+        .args(["-eo", "pid=,ppid="])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    process::configure_child_process_group(&mut command);
+    let child = command.spawn().map_err(|_| unreadable)?;
+    let output =
+        process::wait_with_output_timeout(child, Duration::from_secs(2), "Herdr shell children")
+            .map_err(|_| unreadable)?;
+    if !output.status.success() {
+        return Err(unreadable);
+    }
+    let processes = std::str::from_utf8(&output.stdout).map_err(|_| unreadable)?;
+    let mut root_seen = false;
+    for line in processes.lines() {
+        let mut fields = line.split_whitespace().map(str::parse::<u32>);
+        match (fields.next(), fields.next(), fields.next()) {
+            (Some(Ok(pid)), Some(Ok(parent)), None) if pid != root && parent == root => {
+                return Ok(true);
+            }
+            (Some(Ok(pid)), Some(Ok(_)), None) => root_seen |= pid == root,
+            _ => return Err(unreadable),
+        }
+    }
+    root_seen.then_some(false).ok_or(unreadable)
+}
+
 impl ProcessOs for HostOs {
+    #[cfg(unix)]
+    fn has_children(&self, pid: u32) -> Result<bool, RestoreUnverified> {
+        has_children(pid)
+    }
     fn exists(&self, pid: u32) -> Result<bool, RestoreUnverified> {
         #[cfg(unix)]
         {
@@ -253,7 +296,7 @@ pub(crate) fn occupant(
     else {
         return unreadable(&EvidenceGap::EnvUnreadable);
     };
-    if let Some(entry) = environ.iter().find(|entry| entry.starts_with("HERDR_")) {
+    if let Some(entry) = forbidden_herdr_env(&environ) {
         return unreadable(&EvidenceGap::HerdrEnvPresent(entry.clone()));
     }
     let contexts: Vec<&str> = environ
@@ -398,8 +441,17 @@ fn still_running(
     Ok((start(root)?, start(provider)?))
 }
 
-/// The provider's exec-time environment names this execution's own binding context and
-/// no Herdr pane variable.
+fn forbidden_herdr_env(environ: &[String]) -> Option<&String> {
+    let (identity_keys, _) = HERDR_PROVIDER_ENV;
+    environ.iter().find(|entry| {
+        entry.starts_with("HERDR_")
+            && !entry
+                .split_once('=')
+                .is_some_and(|(key, _)| identity_keys.contains(&key))
+    })
+}
+
+/// The provider's exec-time environment names its binding context and may carry pane identity.
 fn check_environment(
     os: &dyn ProcessOs,
     request: &ProbeRequest,
@@ -421,7 +473,7 @@ fn check_environment(
     };
     context_names_execution(request.provider, request.nonce, path)
         .map_err(EvidenceGap::OtherNonce)?;
-    if let Some(entry) = environ.iter().find(|entry| entry.starts_with("HERDR_")) {
+    if let Some(entry) = forbidden_herdr_env(&environ) {
         let key = entry.split('=').next().unwrap_or(entry);
         return Err(EvidenceGap::HerdrEnvPresent(key.to_string()));
     }
@@ -436,97 +488,3 @@ pub mod test_support;
 #[cfg(test)]
 #[path = "pane_probe_tests.rs"]
 pub(crate) mod tests;
-
-#[cfg(test)]
-mod recorded_process_tests {
-    use super::*;
-    struct Os {
-        exists: Result<bool, RestoreUnverified>,
-        start: Result<ProcessStart, RestoreUnverified>,
-    }
-    impl ProcessOs for Os {
-        fn exists(&self, _: u32) -> Result<bool, RestoreUnverified> {
-            self.exists
-        }
-        fn start(&self, _: u32) -> Result<ProcessStart, RestoreUnverified> {
-            self.start.clone()
-        }
-        fn parent(&self, _: u32) -> Result<u32, RestoreUnverified> {
-            unreachable!()
-        }
-        fn environ(&self, _: u32) -> Result<Vec<String>, RestoreUnverified> {
-            unreachable!()
-        }
-        fn exec_path(&self, _: u32) -> Option<String> {
-            unreachable!()
-        }
-    }
-    #[test]
-    fn m1_recorded_provider_four_states_are_distinct() {
-        let start = ProcessStart {
-            identity: StartIdentity::Darwin {
-                seconds: 1000,
-                micros: 0,
-            },
-            wall_clock: SystemTime::UNIX_EPOCH + Duration::from_secs(1000),
-        };
-        let stamp = ProcessStamp {
-            pid: 20,
-            start: start_text(start.identity),
-        };
-        assert_eq!(
-            recorded_process(
-                &Os {
-                    exists: Ok(true),
-                    start: Ok(start.clone())
-                },
-                &stamp
-            ),
-            RecordedProcess::ExactAlive
-        );
-        assert_eq!(
-            recorded_process(
-                &Os {
-                    exists: Ok(false),
-                    start: Err(RestoreUnverified::ProcessUnreadable)
-                },
-                &stamp
-            ),
-            RecordedProcess::ProvenAbsent
-        );
-        let replacement = ProcessStamp {
-            start: "another-start".into(),
-            ..stamp.clone()
-        };
-        assert_eq!(
-            recorded_process(
-                &Os {
-                    exists: Ok(true),
-                    start: Ok(start)
-                },
-                &replacement
-            ),
-            RecordedProcess::Replaced
-        );
-        assert_eq!(
-            recorded_process(
-                &Os {
-                    exists: Ok(true),
-                    start: Err(RestoreUnverified::ProcessUnreadable)
-                },
-                &stamp
-            ),
-            RecordedProcess::Unreadable
-        );
-        assert_eq!(
-            recorded_process(
-                &Os {
-                    exists: Err(RestoreUnverified::ProcessUnreadable),
-                    start: Err(RestoreUnverified::ProcessUnreadable)
-                },
-                &stamp
-            ),
-            RecordedProcess::Unreadable
-        );
-    }
-}

@@ -11,6 +11,21 @@ pub fn normalize_discord_snowflake(value: Option<&str>) -> Option<&str> {
         .filter(|value| is_discord_snowflake(value))
 }
 
+pub fn parse_owner_id(owner_id: Option<&str>) -> Result<Option<u64>, String> {
+    let Some(value) = owner_id.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+
+    if !(17..=20).contains(&value.len()) || !value.chars().all(|ch| ch.is_ascii_digit()) {
+        return Err("owner_id must be a Discord user id with 17-20 digits".to_string());
+    }
+
+    value
+        .parse::<u64>()
+        .map(Some)
+        .map_err(|_| "owner_id must be a valid Discord user id".to_string())
+}
+
 pub const MAX_DISCORD_RECIPIENT_IDS: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,8 +71,15 @@ mod tests {
 
     #[test]
     fn discord_snowflake_requires_long_numeric_id() {
-        assert!(is_discord_snowflake("1490141479707086938"));
-        assert!(is_discord_snowflake(" 1490141479707086938 "));
+        let expected = Some("1900000000000847681");
+        assert!(
+            normalize_discord_snowflake(Some("1900000000000847681")) == expected,
+            "plain snowflake should normalize to the fixture"
+        );
+        assert!(
+            normalize_discord_snowflake(Some(" 1900000000000847681 ")) == expected,
+            "space-padded snowflake should normalize to the fixture"
+        );
         assert!(!is_discord_snowflake("123"));
         assert!(!is_discord_snowflake("guild-123"));
         assert!(!is_discord_snowflake(""));
@@ -73,19 +95,19 @@ mod tests {
     fn recipient_ids_are_trimmed_ordered_and_unique() {
         assert_eq!(
             normalize_discord_recipient_ids(&[
-                " 1469509284508340276 ".to_string(),
+                " 900000000000084765 ".to_string(),
                 "1469509284508340277".to_string(),
             ])
             .unwrap(),
             vec![
-                "1469509284508340276".to_string(),
+                "900000000000084765".to_string(),
                 "1469509284508340277".to_string(),
             ]
         );
         assert_eq!(
             normalize_discord_recipient_ids(&[
-                "1469509284508340276".to_string(),
-                "1469509284508340276".to_string(),
+                "900000000000084765".to_string(),
+                "900000000000084765".to_string(),
             ]),
             Err(DiscordRecipientIdListError::InvalidOrDuplicate)
         );

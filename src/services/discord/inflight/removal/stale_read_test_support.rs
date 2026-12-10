@@ -137,15 +137,6 @@ pub fn seed_retirable(env: &Env) -> [PathBuf; 3] {
 
 #[cfg(unix)]
 thread_local! {
-    pub(super) static FIXED_NOW: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
-}
-#[cfg(unix)]
-pub(super) fn fixed_now() -> Option<&'static str> {
-    FIXED_NOW.get()
-}
-
-#[cfg(unix)]
-thread_local! {
     pub(super) static GUARD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 #[cfg(unix)]

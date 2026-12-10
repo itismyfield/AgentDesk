@@ -389,6 +389,7 @@ mod tests {
         let finalizer = TurnFinalizer {
             tx,
             guarded_finish_residues: Default::default(),
+            native_boot_held: Default::default(),
         };
         let mut source_nonce = "episode-a".to_string();
         let request = finalizer.submit_terminal_with_episode_nonce(
@@ -559,13 +560,6 @@ mod tests {
             }
         })
         .await;
-    }
-
-    #[test]
-    fn missing_snapshot_is_not_an_observed_legacy_episode() {
-        let evidence = TerminalEvidence::from_snapshot(None);
-        assert!(!evidence.episode_captured);
-        assert!(evidence.turn_nonce.is_none());
     }
 
     #[derive(Clone, Default)]

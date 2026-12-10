@@ -2,7 +2,6 @@
 use super::super::completion_delivery::commit_captured_ready_delivery;
 use super::*;
 use crate::services::agent_protocol::NativeTerminalKind;
-use crate::services::discord::routine_presentation::TerminalPresentation;
 use crate::services::discord::turn_bridge::NoVisibleResultLease;
 
 pub async fn settle_routine_no_visible(
@@ -10,11 +9,11 @@ pub async fn settle_routine_no_visible(
     provider: &ProviderKind,
     saved: &inflight::InflightTurnState,
 ) -> bool {
-    if *provider != ProviderKind::Claude
-        || saved.terminal_receipt.is_some()
+    // A pane's body that was not held keeps its watcher's and output owner's existing recovery.
+    if saved.terminal_receipt.is_some()
         || saved.tui_terminal_kind == Some(NativeTerminalKind::Aborted)
-        || saved.routine_presentation.terminal_presentation()
-            != TerminalPresentation::NoVisibleResult
+        || !saved.routine_presentation.quiet(&saved.full_response)
+        || (!saved.routine_presentation.holds_body() && saved.tmux_session_name.is_some())
     {
         return false;
     }
@@ -137,7 +136,6 @@ pub(in crate::services::discord::recovery_engine) fn adopt_quiet_drain_restart(
     let current = locked.state();
     let marker_generation = current.restart_generation?;
     if actor.is_some()
-        || provider != ProviderKind::Claude
         || current.save_generation != expected.save_generation
         || current.restart_mode != Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart)
         || current.restart_mode != expected.restart_mode
@@ -153,8 +151,7 @@ pub(in crate::services::discord::recovery_engine) fn adopt_quiet_drain_restart(
         || current.version > inflight::inflight_state_version()
         || current.terminal_receipt.is_some()
         || current.tui_terminal_kind == Some(NativeTerminalKind::Aborted)
-        || current.routine_presentation.terminal_presentation()
-            != TerminalPresentation::NoVisibleResult
+        || !current.routine_presentation.quiet(&current.full_response)
     {
         return None;
     }

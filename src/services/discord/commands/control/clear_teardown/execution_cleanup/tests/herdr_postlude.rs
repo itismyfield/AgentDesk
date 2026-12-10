@@ -1,4 +1,7 @@
 use super::*;
+use crate::services::discord::commands::control::codex_clear_relaunch_tests::{
+    assert_case_child, selected_case,
+};
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -120,64 +123,38 @@ fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
 
 #[test]
 fn owner_cleanup_herdr_postlude_archives_before_fresh_pg() {
-    case(
-        concat!(
-            module_path!(),
-            "::owner_cleanup_herdr_postlude_archives_before_fresh_pg"
-        ),
-        73369312,
-        false,
-        Selector::Absent,
+    let test = concat!(
+        module_path!(),
+        "::owner_cleanup_herdr_postlude_archives_before_fresh_pg"
     );
-}
-#[test]
-fn owner_cleanup_herdr_retired_restart_finishes_without_second_close_pg() {
-    case(
-        concat!(
-            module_path!(),
-            "::owner_cleanup_herdr_retired_restart_finishes_without_second_close_pg"
+    let cases = [
+        (
+            "owner_cleanup_herdr_postlude_archives_before_fresh_pg",
+            (73369312, false, Selector::Absent),
         ),
-        73369313,
-        true,
-        Selector::Absent,
-    );
-}
-
-#[test]
-fn owner_cleanup_herdr_matching_selector_cleared_pg() {
-    case(
-        concat!(
-            module_path!(),
-            "::owner_cleanup_herdr_matching_selector_cleared_pg"
+        (
+            "owner_cleanup_herdr_retired_restart_finishes_without_second_close_pg",
+            (73369313, true, Selector::Absent),
         ),
-        73369314,
-        false,
-        Selector::Same,
-    );
-}
-
-#[test]
-fn owner_cleanup_herdr_successor_selector_preserved_pg() {
-    case(
-        concat!(
-            module_path!(),
-            "::owner_cleanup_herdr_successor_selector_preserved_pg"
+        (
+            "owner_cleanup_herdr_matching_selector_cleared_pg",
+            (73369314, false, Selector::Same),
         ),
-        73369315,
-        false,
-        Selector::Successor,
-    );
-}
-
-#[test]
-fn owner_cleanup_herdr_unproven_selector_preserved_pg() {
-    case(
-        concat!(
-            module_path!(),
-            "::owner_cleanup_herdr_unproven_selector_preserved_pg"
+        (
+            "owner_cleanup_herdr_successor_selector_preserved_pg",
+            (73369315, false, Selector::Successor),
         ),
-        73369316,
-        false,
-        Selector::Unproven,
-    );
+        (
+            "owner_cleanup_herdr_unproven_selector_preserved_pg",
+            (73369316, false, Selector::Unproven),
+        ),
+    ];
+    if let Some((channel, interrupted, selector)) = selected_case(&cases) {
+        case(test, channel, interrupted, selector);
+        return;
+    }
+    for (label, (channel, _, _)) in cases {
+        let home = tempfile::tempdir().unwrap();
+        assert_case_child(label, &mut herdr::child_command(test, channel, home.path()));
+    }
 }

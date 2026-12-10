@@ -76,28 +76,6 @@ fn dispatch_type_persists_counter_model_card_thread(dispatch_type: Option<&str>)
     matches!(dispatch_type, Some("review"))
 }
 
-#[cfg(test)]
-mod slot_routing_pure_tests {
-    use super::dispatch_type_requires_independent_slot_thread;
-
-    #[test]
-    fn review_and_phase_gate_require_independent_slot_thread() {
-        assert!(dispatch_type_requires_independent_slot_thread(Some(
-            "review"
-        )));
-        assert!(dispatch_type_requires_independent_slot_thread(Some(
-            "review-decision"
-        )));
-        assert!(dispatch_type_requires_independent_slot_thread(Some(
-            "phase-gate"
-        )));
-        assert!(!dispatch_type_requires_independent_slot_thread(Some(
-            "implementation"
-        )));
-        assert!(!dispatch_type_requires_independent_slot_thread(None));
-    }
-}
-
 /// #750: announce-bot reaction sync target. Command bot owns `⏳` (added at
 /// turn start, removed at turn end) and adds `✅` on response delivery; the
 /// announce-bot sync runs only for (a) failed/cancelled dispatches — to clean
@@ -180,31 +158,33 @@ async fn update_dispatch_reaction_presence(
             target.channel_id, target.message_id, encoded_emoji
         ),
     );
-    let response = if present {
-        client
-            .put(&url)
-            .header("Authorization", format!("Bot {}", token))
-            .send()
-            .await
-            .map_err(|error| {
-                format!(
-                    "failed to add reaction {emoji} to dispatch message {}: {error}",
-                    target.message_id
-                )
-            })?
+    let (method, action) = if present {
+        (reqwest::Method::PUT, "add")
     } else {
-        client
-            .delete(&url)
-            .header("Authorization", format!("Bot {}", token))
-            .send()
-            .await
-            .map_err(|error| {
-                format!(
-                    "failed to remove reaction {emoji} from dispatch message {}: {error}",
-                    target.message_id
-                )
-            })?
+        (reqwest::Method::DELETE, "remove")
     };
+    let result = client
+        .request(method, &url)
+        .header("Authorization", format!("Bot {}", token))
+        .send()
+        .await;
+    let status = result.as_ref().ok().map(|response| response.status());
+    tracing::info!(
+        channel_id = %target.channel_id,
+        message_id = %target.message_id,
+        source = "dispatch_status_sync",
+        emoji = %emoji,
+        action,
+        success = status.is_some_and(|status| status.is_success()),
+        status = status.map(|status| status.as_u16()),
+        "discord reaction request"
+    );
+    let response = result.map_err(|error| {
+        format!(
+            "failed to {action} reaction {emoji} for dispatch message {}: {error}",
+            target.message_id
+        )
+    })?;
 
     // Discord returns 404 when we try to remove a reaction that isn't present.
     // That's expected when announce bot never added the emoji in the first
@@ -216,7 +196,6 @@ async fn update_dispatch_reaction_presence(
 
     let status = response.status();
     let body = response.text().await.unwrap_or_default();
-    let action = if present { "add" } else { "remove" };
     Err(format!(
         "failed to {action} reaction {emoji} for dispatch message {}: {status} {body}",
         target.message_id

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate merged documentation, preserving manual text and recording review evidence."""
+"""Regenerate merged outputs, preserving manual text and recording review evidence."""
 from __future__ import annotations
 
 import argparse
@@ -13,6 +13,10 @@ import sys
 
 from merge_autoresolve import generated_block
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
+from list_merge import LISTS, merge_text
+from wait_allow_entries import dropped_entry_files
+
 BLOCKS = {
     "ARCHITECTURE.md": ("SRC TREE", "TOP LEVEL MODULE MAP"),
     "docs/agent-maintenance/change-surfaces.md": ("GIANT PATHS",),
@@ -23,6 +27,7 @@ WHOLE_FILES = (
     "docs/generated/route-inventory.md", "docs/generated/worker-inventory.md",
     "docs/generated/env-reference.md", "docs/generated/cli-reference.md",
     FEATURE_MAP,
+    "scripts/crate_cfg_test_baseline.txt",
 )
 MIXED_JSON = {"docs/e2e-continuous/bundles.schema1.json": ("scenario_catalog",)}
 OUTPUTS = (*BLOCKS, *WHOLE_FILES, *MIXED_JSON)
@@ -32,13 +37,35 @@ COMMANDS = (
     ("scripts/generate_cli_reference.py",),
     ("scripts/e2e/generate_continuous_catalog.py", "--write"),
     FEATURE_MAP_COMMAND,
+    ("scripts/check_crate_cfg_test.py", "--prune"),
 )
-CONFLICT = re.compile(rb"^(?:<{7,}|={7,}|>{7,}|\|{7,})(?: |\r?$)", re.MULTILINE)
+CONFLICT = re.compile(rb"^(?:<{7,}|={7}|>{7,}|\|{7,})(?: |\r?$)", re.MULTILINE)
 
 
 def git(root: Path, *args: str) -> bytes:
     return subprocess.run(["git", "-C", str(root), *args], check=True,
                           capture_output=True).stdout
+
+
+def merged_lists(root: Path, parents: list[str], *, check_head: bool = False) -> dict[str, bytes]:
+    if len(parents) != 2:
+        return {}
+    try:
+        bases = git(root, "merge-base", "--all", *parents).decode().splitlines()
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1:
+            return {}
+        raise
+    if len(bases) != 1:
+        return {}
+    base = bases[0]
+    refs = (*parents, "HEAD") if check_head else parents
+    changed = set()
+    for ref in refs:
+        changed.update(git(root, "diff", "--name-only", "-z", base, ref, "--", *LISTS).decode().split("\0"))
+    return {path: merge_text(path, *(git(root, "show", f"{ref}:{path}").decode()
+                                     for ref in (base, *parents))).encode()
+            for path in LISTS if path in changed}
 
 
 def manual_bytes(data: bytes, names: tuple[str, ...]) -> bytes:
@@ -90,8 +117,9 @@ def json_manual_bytes(data: bytes, generated: tuple[str, ...]) -> bytes:
                       sort_keys=True, ensure_ascii=False, allow_nan=False).encode()
 
 
-def snapshot(root: Path, outputs=OUTPUTS) -> dict[str, bytes]:
-    return {path: (root / path).read_bytes() if (root / path).exists() else b""
+def snapshot(root: Path, outputs=OUTPUTS) -> dict[str, bytes | None]:
+    """Output bytes; None marks an absent file so it is neither restored as empty nor equal to an empty one."""
+    return {path: (root / path).read_bytes() if (root / path).exists() else None
             for path in outputs}
 
 
@@ -101,14 +129,14 @@ def outside_hashes(root: Path, outputs) -> dict[str, str]:
             if path and path not in outputs and (root / path).is_file()}
 
 
-def write_diff(path: Path, before: dict[str, bytes | None], after: dict[str, bytes]) -> None:
+def write_diff(path: Path, before: dict[str, bytes | None], after: dict[str, bytes | None]) -> None:
     with path.open("w", encoding="utf-8") as stream:
         for name in after:
             stream.writelines(difflib.unified_diff(
                 (before[name] or b"").decode().splitlines(keepends=True),
-                after[name].decode().splitlines(keepends=True),
+                (after[name] or b"").decode().splitlines(keepends=True),
                 fromfile="/dev/null" if before[name] is None else f"a/{name}",
-                tofile=f"b/{name}"))
+                tofile="/dev/null" if after[name] is None else f"b/{name}"))
 
 
 def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = False, *, pr_head: bool = False) -> int:
@@ -130,6 +158,13 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
         report.update(head=git(root, "rev-parse", "HEAD").decode().strip(),
                       head_tree=git(root, "rev-parse", "HEAD^{tree}").decode().strip(),
                       parents=git(root, "show", "-s", "--format=%P", "HEAD").decode().split())
+        merge_head = root / git(root, "rev-parse", "--git-path", "MERGE_HEAD").decode().strip()
+        pending = merge_head.is_file()
+        parents = ["HEAD", *merge_head.read_text(encoding="ascii").split()] if pending else report["parents"]
+        lists = {} if check and pending else merged_lists(root, parents, check_head=check)
+        # None deletes a per-row allowlist file whose row one parent removed.
+        lists.update(dict.fromkeys(() if check and pending else dropped_entry_files(root, parents, check_head=check)))
+        outputs += tuple(lists)
         unresolved = git(root, "diff", "--name-only", "--diff-filter=U", "-z").decode().split("\0")
         unresolved = [path for path in unresolved if path]
         report["raw_conflicts"] = unresolved
@@ -139,11 +174,11 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
             if (root / name).resolve() != root / name:
                 raise ValueError(f"generated output is a symlink: {name}")
         before = snapshot(root, outputs)
-        manual = {name: manual_bytes(before[name], names) for name, names in BLOCKS.items()}
-        json_manual = {name: json_manual_bytes(before[name], keys) for name, keys in MIXED_JSON.items()}
-        resolved = {}
+        manual = {name: manual_bytes(before[name] or b"", names) for name, names in BLOCKS.items()}
+        json_manual = {name: json_manual_bytes(before[name] or b"", keys) for name, keys in MIXED_JSON.items()}
+        resolved = dict(lists)
         for name in BLOCKS:
-            lines = generated_block(before[name].decode().splitlines(keepends=True),
+            lines = generated_block((before[name] or b"").decode().splitlines(keepends=True),
                                     "<!-- BEGIN GENERATED", "<!-- END GENERATED", "GENERATED")
             if lines is None:
                 raise ValueError(f"manual region or marker conflict: {name}")
@@ -157,7 +192,7 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
                 raise ValueError(f"manual conflict markers: {name}")
         outside = outside_hashes(root, outputs)
         for name, data in resolved.items():
-            (root / name).write_bytes(data)
+            (root / name).unlink(missing_ok=True) if data is None else (root / name).write_bytes(data)
         with (artifact / "generator.log").open("w", encoding="utf-8") as log:
             for command in commands:
                 log.write(f"$ {sys.executable} {' '.join(command)}\n")
@@ -170,13 +205,13 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
                         raise ValueError(f"{feature_map_output}: empty feature map output")
                     (root / FEATURE_MAP).write_bytes(data)
         after = snapshot(root, outputs)
-        if any(manual_bytes(after[name], names) != manual[name] for name, names in BLOCKS.items()):
+        if any(manual_bytes(after[name] or b"", names) != manual[name] for name, names in BLOCKS.items()):
             raise ValueError("generator changed manual regions")
-        if any(json_manual_bytes(after[name], keys) != json_manual[name] for name, keys in MIXED_JSON.items()):
+        if any(json_manual_bytes(after[name] or b"", keys) != json_manual[name] for name, keys in MIXED_JSON.items()):
             raise ValueError("generator changed manual JSON fields")
         if outside_hashes(root, outputs) != outside:
             raise ValueError("generator changed an unowned tracked path")
-        if any(CONFLICT.search(data) for data in after.values()):
+        if any(CONFLICT.search(data) for data in after.values() if data is not None):
             raise ValueError("conflict markers remain after regeneration")
         tracked = set(git(root, "ls-tree", "-r", "--name-only", "-z", "HEAD", "--", *outputs).decode().split("\0"))
         head_before = {name: git(root, "show", f"HEAD:{name}") if name in tracked else None for name in outputs}
@@ -186,8 +221,9 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
             report["status"] = "DRIFT"
             result = 1
         else:
-            if unresolved and not check and not check_merge:
-                git(root, "add", "--", *unresolved)
+            stage = set(unresolved) | (lists.keys() if pending else set())
+            if stage and not check and not check_merge:
+                git(root, "add", "--", *sorted(stage))
             report["status"] = "REGEN_OK"
             result = 0
         report["manual_regions_preserved"] = True
@@ -199,12 +235,12 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
             if before:
                 after = snapshot(root, outputs)
                 report["files"] = {
-                    name: {"before_sha256": digest(before[name]), "after_sha256": digest(after[name]),
-                           "added": sum(1 for line in difflib.ndiff(before[name].decode().splitlines(),
-                                                                   after[name].decode().splitlines())
+                    name: {"before_sha256": digest(before[name] or b""), "after_sha256": digest(after[name] or b""),
+                           "added": sum(1 for line in difflib.ndiff((before[name] or b"").decode().splitlines(),
+                                                                   (after[name] or b"").decode().splitlines())
                                         if line.startswith("+ ")),
-                           "removed": sum(1 for line in difflib.ndiff(before[name].decode().splitlines(),
-                                                                     after[name].decode().splitlines())
+                           "removed": sum(1 for line in difflib.ndiff((before[name] or b"").decode().splitlines(),
+                                                                     (after[name] or b"").decode().splitlines())
                                           if line.startswith("- "))}
                     for name in outputs}
                 write_diff(artifact / "regeneration.diff", before, after)
@@ -215,7 +251,7 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
             if result == 2:
                 for name, data in before.items():
                     try:
-                        (root / name).write_bytes(data)
+                        (root / name).unlink(missing_ok=True) if data is None else (root / name).write_bytes(data)
                     except OSError as error:
                         report.setdefault("restore_errors", {})[name] = str(error)
         report["exit_code"] = result

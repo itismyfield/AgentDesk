@@ -31,6 +31,7 @@ use sha2::{Digest, Sha256};
 
 use crate::app_state::AppState;
 use crate::error::{AppError, AppResult};
+use crate::utils::discord::parse_owner_id;
 
 const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
 const ONBOARDING_DRAFT_VERSION: u8 = 1;
@@ -276,7 +277,7 @@ pub async fn status<R>(state: &AppState<R>) -> AppResult<(StatusCode, Json<serde
         .map_err(AppError::internal)
 }
 
-pub(super) async fn pg_kv_value(pool: &sqlx::PgPool, key: &str) -> Result<Option<String>, String> {
+async fn pg_kv_value(pool: &sqlx::PgPool, key: &str) -> Result<Option<String>, String> {
     sqlx::query_scalar::<_, String>("SELECT value FROM kv_meta WHERE key = $1 LIMIT 1")
         .bind(key)
         .fetch_optional(pool)
@@ -293,7 +294,6 @@ async fn onboarding_has_agents_pg(pool: &sqlx::PgPool) -> Result<bool, String> {
 
 async fn status_pg(pool: &sqlx::PgPool) -> Result<serde_json::Value, String> {
     let has_bots = onboarding_has_agents_pg(pool).await?;
-    let bot_token = pg_kv_value(pool, "onboarding_bot_token").await?;
     let guild_id = pg_kv_value(pool, "onboarding_guild_id").await?;
     let owner_id = sanitize_legacy_owner_id(pg_kv_value(pool, "onboarding_owner_id").await?);
     let agent_count: i64 = sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM agents")
@@ -317,9 +317,6 @@ async fn status_pg(pool: &sqlx::PgPool) -> Result<serde_json::Value, String> {
         })
         .collect::<Vec<_>>();
 
-    let announce_token = pg_kv_value(pool, "onboarding_announce_token").await?;
-    let notify_token = pg_kv_value(pool, "onboarding_notify_token").await?;
-    let command_token_2 = pg_kv_value(pool, "onboarding_command_token_2").await?;
     let primary_provider = pg_kv_value(pool, "onboarding_provider").await?;
     let command_provider_2 = pg_kv_value(pool, "onboarding_command_provider_2").await?;
 
@@ -334,16 +331,15 @@ async fn status_pg(pool: &sqlx::PgPool) -> Result<serde_json::Value, String> {
         .unwrap_or(false);
     let setup_mode = onboarding_setup_mode(completed);
     let resume_state = onboarding_resume_state(draft_available, completion_state.as_ref());
-    let redact = |_t: Option<String>| -> Option<String> { None };
 
     Ok(json!({
         "completed": completed,
         "agent_count": agent_count,
         "bot_tokens": {
-            "command": redact(bot_token),
-            "announce": redact(announce_token),
-            "notify": redact(notify_token),
-            "command2": redact(command_token_2),
+            "command": Option::<String>::None,
+            "announce": Option::<String>::None,
+            "notify": Option::<String>::None,
+            "command2": Option::<String>::None,
         },
         "bot_providers": {
             "command": primary_provider,
@@ -581,12 +577,15 @@ struct ResolvedChannelMapping {
     resolution: ChannelResolutionKind,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum OnboardingRerunPolicy {
-    ReuseExisting,
-    ReplaceExisting,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum OnboardingRerunPolicy {
+        ReuseExisting => "reuse_existing",
+        ReplaceExisting => "replace_existing",
+    }
+    fn as_str(self) -> &'static str
+);
 
 impl OnboardingRerunPolicy {
     fn parse(raw: Option<&str>) -> Result<Self, String> {
@@ -596,32 +595,18 @@ impl OnboardingRerunPolicy {
             Some(other) => Err(format!("unsupported rerun_policy '{other}'")),
         }
     }
+}
 
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::ReuseExisting => "reuse_existing",
-            Self::ReplaceExisting => "replace_existing",
-        }
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum OnboardingCompletionStage {
+        ChannelsResolved => "channels_resolved",
+        ArtifactsPersisted => "artifacts_persisted",
+        Completed => "completed",
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum OnboardingCompletionStage {
-    ChannelsResolved,
-    ArtifactsPersisted,
-    Completed,
-}
-
-impl OnboardingCompletionStage {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::ChannelsResolved => "channels_resolved",
-            Self::ArtifactsPersisted => "artifacts_persisted",
-            Self::Completed => "completed",
-        }
-    }
-}
+    fn as_str(self) -> &'static str
+);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct OnboardingCompletionChannelState {
@@ -1212,8 +1197,6 @@ fn onboarding_config_path(runtime_root: &Path) -> PathBuf {
 fn default_secondary_command_provider(primary_provider: &str) -> &'static str {
     match primary_provider {
         "codex" => "claude",
-        "opencode" => "claude",
-        "qwen" => "claude",
         _ => "codex",
     }
 }
@@ -1228,8 +1211,6 @@ mod secondary_command_provider_tests {
             ("claude", "codex"),
             ("codex", "claude"),
             ("gemini", "codex"),
-            ("opencode", "claude"),
-            ("qwen", "claude"),
             ("unknown-provider", "codex"),
         ];
 
@@ -1241,21 +1222,6 @@ mod secondary_command_provider_tests {
             );
         }
     }
-}
-
-fn parse_owner_id(owner_id: Option<&str>) -> Result<Option<u64>, String> {
-    let Some(value) = owner_id.map(str::trim).filter(|value| !value.is_empty()) else {
-        return Ok(None);
-    };
-
-    if !(17..=20).contains(&value.len()) || !value.chars().all(|ch| ch.is_ascii_digit()) {
-        return Err("owner_id must be a Discord user id with 17-20 digits".to_string());
-    }
-
-    value
-        .parse::<u64>()
-        .map(Some)
-        .map_err(|_| "owner_id must be a valid Discord user id".to_string())
 }
 
 fn upsert_command_bot(
@@ -1331,7 +1297,7 @@ fn channel_config_from_existing(
     current: Option<crate::config::AgentChannel>,
 ) -> crate::config::AgentChannelConfig {
     match current {
-        Some(crate::config::AgentChannel::Detailed(config)) => config,
+        Some(crate::config::AgentChannel::Detailed(config)) => *config,
         Some(crate::config::AgentChannel::Legacy(raw)) => {
             let mut config = crate::config::AgentChannelConfig::default();
             let trimmed = raw.trim();
@@ -1595,6 +1561,7 @@ fn write_agentdesk_channel_bindings(
                 avatar_emoji: None,
                 preferred_intake_node_labels: None,
                 memory_group: None,
+                claude: Default::default(),
             });
             config.agents.len() - 1
         };
@@ -1620,9 +1587,10 @@ fn write_agentdesk_channel_bindings(
         channel.name = Some(mapping.channel_name.clone());
         channel.workspace = Some(workspace);
         channel.provider = Some(provider.to_string());
-        agent
-            .channels
-            .insert(provider, crate::config::AgentChannel::Detailed(channel));
+        agent.channels.insert(
+            provider,
+            crate::config::AgentChannel::Detailed(Box::new(channel)),
+        );
     }
 
     crate::config::save_to_path(&config_path, &config)
@@ -1857,6 +1825,13 @@ fn verify_onboarding_pipeline_artifact(runtime_root: &Path) -> Result<serde_json
     }))
 }
 
+const ONBOARDING_PLAINTEXT_TOKEN_KEYS: [&str; 4] = [
+    "onboarding_bot_token",
+    "onboarding_announce_token",
+    "onboarding_notify_token",
+    "onboarding_command_token_2",
+];
+
 async fn persist_onboarding_pg(
     pool: &sqlx::PgPool,
     body: &CompleteBody,
@@ -1868,34 +1843,19 @@ async fn persist_onboarding_pg(
         .await
         .map_err(|error| format!("failed to start postgres onboarding transaction: {error}"))?;
 
+    // Bot tokens live in the runtime config and credential files, never in kv_meta.
+    sqlx::query("DELETE FROM kv_meta WHERE key = ANY($1)")
+        .bind(&ONBOARDING_PLAINTEXT_TOKEN_KEYS[..])
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| format!("failed to clear postgres onboarding token keys: {error}"))?;
+
     for (key, value) in [
-        ("onboarding_bot_token", Some(body.token.trim())),
         ("onboarding_guild_id", Some(body.guild_id.trim())),
         ("onboarding_provider", Some(provider)),
         (
             "onboarding_owner_id",
             body.owner_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty()),
-        ),
-        (
-            "onboarding_announce_token",
-            body.announce_token
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty()),
-        ),
-        (
-            "onboarding_notify_token",
-            body.notify_token
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty()),
-        ),
-        (
-            "onboarding_command_token_2",
-            body.command_token_2
                 .as_deref()
                 .map(str::trim)
                 .filter(|value| !value.is_empty()),
@@ -1954,45 +1914,6 @@ async fn persist_onboarding_pg(
         .execute(&mut *tx)
         .await
         .map_err(|error| format!("failed to upsert postgres agent {}: {error}", mapping.role_id))?;
-    }
-
-    if !resolved_channels.is_empty() {
-        let (template_name, template_name_ko, template_icon, template_color) =
-            match body.template.as_deref() {
-                Some("delivery") => ("Delivery Squad", "전달 스쿼드", "🚀", "#8b5cf6"),
-                Some("operations") => ("Operations Cell", "운영 셀", "🛠️", "#10b981"),
-                Some("insight") => ("Insight Desk", "인사이트 데스크", "📚", "#3b82f6"),
-                _ => ("General", "일반", "📁", "#6b7280"),
-            };
-
-        let dept_id = body.template.as_deref().unwrap_or("general").to_string();
-        sqlx::query(
-            "INSERT INTO departments (id, name, name_ko, icon, color, sort_order)
-             VALUES ($1, $2, $3, $4, $5, 0)
-             ON CONFLICT (id) DO NOTHING",
-        )
-        .bind(&dept_id)
-        .bind(template_name)
-        .bind(template_name_ko)
-        .bind(template_icon)
-        .bind(template_color)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| format!("failed to upsert postgres onboarding department: {error}"))?;
-
-        for mapping in resolved_channels {
-            sqlx::query("UPDATE agents SET department = $1, updated_at = NOW() WHERE id = $2")
-                .bind(&dept_id)
-                .bind(&mapping.role_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(|error| {
-                    format!(
-                        "failed to set postgres agent department {}: {error}",
-                        mapping.role_id
-                    )
-                })?;
-        }
     }
 
     tx.commit()
@@ -2114,6 +2035,13 @@ fn validate_complete_request(
             ));
         }
     };
+    if crate::domain::provider::retired_provider_id(provider).is_some() {
+        return Err(bad_request(
+            rerun_policy,
+            explicit_rerun_policy,
+            format!("provider {provider:?} is retired; select a supported provider"),
+        ));
+    }
     for mapping in &body.channels {
         if let Err(error) = crate::utils::input_validation::validate_agent_id(&mapping.role_id) {
             return Err(bad_request(

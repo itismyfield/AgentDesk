@@ -1,4 +1,5 @@
 //! Source discovery runs even when Legacy body delivery cannot run.
+use super::super::host_defer_gate::with_mirror_timeout_summary;
 use super::*;
 use crate::services::discord::recovery_engine::herdr_row_end::row_end_pass;
 use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
@@ -35,7 +36,9 @@ pub(super) async fn claude_rehydrate_source_phase(
         // Pane probes block; keep the existing pass on the blocking pool.
         let shared_for_rehydrate = shared.clone();
         let rehydrate_result = tokio::task::spawn_blocking(move || {
-            rehydrate_existing_claude_tui_bindings(&shared_for_rehydrate);
+            with_mirror_timeout_summary(&ProviderKind::Claude, || {
+                rehydrate_existing_claude_tui_bindings(&shared_for_rehydrate);
+            });
         })
         .await;
         if let Err(error) = rehydrate_result {
@@ -63,6 +66,19 @@ pub(super) async fn claude_source_phase(
             &tmux_session_name,
             RelayEmissionKind::Poll,
         ) else {
+            // A verified Herdr source can exist before its watcher is attached.
+            if let Some(channel) =
+                crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(
+                    &tmux_session_name,
+                )
+                .filter(|channel| crate::services::session_host::thread_host::runs_herdr(*channel))
+            {
+                super::super::subagent_card::observe(
+                    shared,
+                    ChannelId::new(channel),
+                    Path::new(&binding.output_path),
+                );
+            }
             // #3018/#3306/#3656: registry miss ⇒ drop; chokepoint repairs.
             continue;
         };
@@ -74,7 +90,7 @@ pub(super) async fn claude_source_phase(
             &tmux_session_name,
             channel_id,
             &binding,
-            !session_bound_discord_delivery_enabled(),
+            false,
             |path| {
                 let eof = claude_tui_rehydrate_start_offset(path);
                 if transcript_turns {
@@ -100,7 +116,18 @@ pub(super) async fn claude_source_phase(
                 }
             },
         );
+        if let Some(path) = transcript_path.as_deref() {
+            super::super::subagent_card::observe(shared, channel_id, path);
+        }
         if !transcript_turns {
+            let transcript_path = transcript_path.filter(|path| {
+                session_bound_discord_delivery_enabled()
+                    || !super::claude_source::watcher_covers_claude_transcript(
+                        shared,
+                        &tmux_session_name,
+                        path,
+                    )
+            });
             candidates.push(ClaudeLegacyBodyCandidate {
                 tmux_session_name,
                 channel_id,
@@ -110,6 +137,48 @@ pub(super) async fn claude_source_phase(
         }
     }
     candidates
+}
+
+pub(super) fn rehydrate_codex_source_bindings(shared: &Arc<SharedData>) {
+    crate::services::tui_prompt_dedupe::resolve_codex_claims();
+    with_mirror_timeout_summary(&ProviderKind::Codex, || {
+        rehydrate_existing_codex_tui_bindings(shared);
+    });
+}
+
+/// A source bound after the boot scan wakes its channel's existing input owner once
+/// per exact source; it never re-attaches a legacy watcher.
+async fn wake_exact_codex_owners(shared: &Arc<SharedData>) {
+    static WOKEN: Mutex<std::collections::BTreeSet<(u64, String, String)>> =
+        Mutex::new(std::collections::BTreeSet::new());
+    let exact =
+        crate::services::discord::turn_presence::activity::unbound::exact_bound::codex_owner;
+    for (tmux, binding) in
+        crate::services::tui_prompt_dedupe::runtime_bindings_for_kind(RuntimeHandoffKind::CodexTui)
+    {
+        let Some(channel) =
+            crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(&tmux)
+        else {
+            continue;
+        };
+        let channel_id = ChannelId::new(channel);
+        if shared.tmux_watchers.channel_binding(&channel_id).is_some()
+            || exact(shared, channel_id).await.as_deref() != Some(tmux.as_str())
+            || !WOKEN.lock().unwrap_or_else(|e| e.into_inner()).insert((
+                channel,
+                tmux,
+                binding.output_path,
+            ))
+        {
+            continue;
+        }
+        crate::services::discord::schedule_deferred_idle_queue_kickoff(
+            shared.clone(),
+            ProviderKind::Codex,
+            channel_id,
+            "codex_exact_source_bound",
+        );
+    }
 }
 
 pub(super) async fn codex_source_phase(
@@ -128,13 +197,12 @@ pub(super) async fn codex_source_phase(
                 super::codex_idle_rollout::RelayUse::Discovery,
                 &shared_for_rehydrate,
             );
-            crate::services::tui_prompt_dedupe::resolve_codex_claims();
-            rehydrate_existing_codex_tui_bindings(&shared_for_rehydrate);
+            rehydrate_codex_source_bindings(&shared_for_rehydrate);
             completed_for_task.store(true, Ordering::Release);
         })
         .await;
         if completed.load(Ordering::Acquire) {
-            super::super::tmux::restore_retry::after_rehydration(shared).await;
+            wake_exact_codex_owners(shared).await;
         }
         *next_rehydrate = now + CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL;
     }

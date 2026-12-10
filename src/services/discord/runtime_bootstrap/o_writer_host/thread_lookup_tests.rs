@@ -42,13 +42,6 @@ async fn gateway_without_shadow_does_not_install_a_lookup() {
 }
 
 #[tokio::test]
-async fn execution_without_shadow_does_not_install_a_lookup() {
-    let _lookups = test_override::force_channel_lookups();
-    spawn_execution(&shared(), &ProviderKind::Antigravity, None);
-    assert!(test_override::channel_lookup_providers().is_empty());
-}
-
-#[tokio::test]
 async fn gateway_with_a_selected_agy_channel_installs_its_lookup() {
     let config = serde_json::json!({"server": {}, "agents": [{"id": "agy", "name": "AGY",
         "channels": {"agy": {"id": "41"}}}]});

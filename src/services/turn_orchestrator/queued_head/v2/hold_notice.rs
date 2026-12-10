@@ -5,6 +5,9 @@ use sha2::{Digest, Sha256};
 
 /// When each stage falls due after the episode's start.
 pub(crate) const HOLD_NOTICE_MS: [u64; 2] = [30_000, 120_000];
+/// A cold session's first input after a restart posts no notice before this: a launch that
+/// proves ready within it tells nothing.
+pub(crate) const COLD_GRACE_MS: u64 = 60_000;
 /// A claimed request's first retry: longer than the deduper's wait for a request in flight.
 const CLAIM_RETRY_MS: u64 = 15_000;
 const RETRY_STEP_MS: u64 = 5_000;
@@ -35,9 +38,17 @@ impl HoldNoticeRequest {
     }
 }
 
+/// When `stage` (0-based) falls due after the start; a cold session's first one waits the grace.
+fn stage_at(stage: usize, cold: bool) -> Option<u64> {
+    let at = *HOLD_NOTICE_MS.get(stage)?;
+    Some(if cold { at.max(COLD_GRACE_MS) } else { at })
+}
+
 /// The last stage whose time has come `elapsed` after the start.
-fn owed(elapsed: u64) -> u8 {
-    HOLD_NOTICE_MS.iter().filter(|ms| elapsed >= **ms).count() as u8
+fn owed(elapsed: u64, cold: bool) -> u8 {
+    (0..HOLD_NOTICE_MS.len())
+        .filter(|stage| stage_at(*stage, cold).is_some_and(|at| elapsed >= at))
+        .count() as u8
 }
 
 /// The retry after the `tries`-th repeat of a claimed request.
@@ -85,12 +96,16 @@ impl Owner {
         let hold = snapshot.readiness_hold(original);
         let started =
             (hold.map(|hold| hold.started_at_ms)).or_else(|| self.granted_start(original))?;
+        // A regrant that found no stored hold restarts the grant's clock, not the notice's.
+        let member = refused::refused_member(original);
+        let pinned = snapshot.hold_notice(&member).and_then(|n| n.started_at_ms);
+        let started = pinned.unwrap_or(started);
         let cause = hold.map_or(readiness_hold::FIRST_ATTEMPT, |hold| hold.cause.as_str());
         let discord = person
             .flatten()
             .all(|c| c["origin"] != "imessage" && c["origin"] != "headless");
         Some(Target {
-            member: refused::refused_member(original),
+            member,
             started,
             cause: cause.into(),
             reply_to: discord.then_some(original.message_id),
@@ -106,8 +121,8 @@ impl Owner {
             return notice.next_try_ms;
         }
         let stage = notice.map_or(0, |notice| notice.stage);
-        let at = HOLD_NOTICE_MS.get(usize::from(stage))?;
-        Some(target.started.saturating_add(*at))
+        let at = stage_at(usize::from(stage), !self.warm)?;
+        Some(target.started.saturating_add(at))
     }
 
     /// Claims the notice request due at `now`, in one commit: a due retry of the open request, or
@@ -125,6 +140,7 @@ impl Owner {
             || HoldNotice::new(&target.member),
             |at| next.hold_notices[at].clone(),
         );
+        notice.started_at_ms.get_or_insert(target.started);
         let stage = match notice.pending {
             Some(stage) if notice.next_try_ms.is_some_and(|at| at <= now) => {
                 notice.tries = notice.tries.saturating_add(1);
@@ -133,7 +149,7 @@ impl Owner {
             }
             Some(_) => return Ok(None),
             None => {
-                let owed = owed(now - target.started);
+                let owed = owed(now - target.started, !self.warm);
                 if owed <= notice.stage {
                     return Ok(None);
                 }
@@ -181,6 +197,9 @@ impl Owner {
             return Ok(false);
         }
         notice.message_id = posted.or(notice.message_id);
+        if std::mem::take(&mut notice.episode_ended) {
+            notice.started_at_ms = None;
+        }
         notice.pending = None;
         notice.next_try_ms = None;
         notice.tries = 0;
@@ -194,6 +213,8 @@ impl HoldNotice {
         Self {
             identity: member.identity.clone(),
             fingerprint: member.fingerprint.clone(),
+            started_at_ms: None,
+            episode_ended: false,
             stage: 0,
             pending: None,
             next_try_ms: None,
@@ -202,7 +223,7 @@ impl HoldNotice {
         }
     }
 
-    fn names(&self, member: &RefusedMember) -> bool {
+    pub(super) fn names(&self, member: &RefusedMember) -> bool {
         self.identity == member.identity && self.fingerprint == member.fingerprint
     }
 }

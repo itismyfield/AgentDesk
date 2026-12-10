@@ -162,7 +162,7 @@ async fn restart(
             ));
         }
     };
-    let native = match live_source(channel.get()) {
+    let native = match live_source(channel.get(), &target.record) {
         Ok((_, source)) => source.session_id,
         Err(reason) => return kept(format!("이어갈 세션을 특정하지 못했습니다({reason})")),
     };

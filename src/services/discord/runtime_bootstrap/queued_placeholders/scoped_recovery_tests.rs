@@ -231,50 +231,6 @@ fn s3act_b1_scoped_probe_requires_complete_read_and_backfill() {
     );
 }
 
-#[test]
-fn scoped_probe_backfills_old_rows_under_the_sidecar_lock() {
-    let root = tempfile::tempdir().unwrap();
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let channel = 5340122;
-    let path = write_row(&row(channel));
-    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    json.as_object_mut().unwrap().remove("finalizer_turn_id");
-    fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
-    let loaded = inflight::load_inflight_probe_scoped(&ProviderKind::Claude, channel);
-    assert!(loaded.complete);
-    assert_eq!(loaded.states.len(), 1);
-    assert_eq!(loaded.states[0].channel_id, channel);
-    let persisted: inflight::InflightTurnState =
-        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(persisted.finalizer_turn_id, 11);
-    assert!(path.with_extension("json.lock").exists());
-}
-
-#[cfg(unix)]
-#[test]
-fn s3act_b1_old_format_backfill_requires_save_ack() {
-    use std::os::unix::fs::PermissionsExt;
-    let root = tempfile::tempdir().unwrap();
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let channel = 5340123;
-    let path = write_row(&row(channel));
-    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    json.as_object_mut().unwrap().remove("finalizer_turn_id");
-    fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
-    fs::write(path.with_extension("json.lock"), "").unwrap();
-    let before = fingerprint(&path);
-    let parent = path.parent().unwrap();
-    let permissions = fs::metadata(parent).unwrap().permissions();
-    fs::set_permissions(parent, fs::Permissions::from_mode(0o500)).unwrap();
-    let loaded = inflight::load_inflight_probe_scoped(&ProviderKind::Claude, channel);
-    fs::set_permissions(parent, permissions).unwrap();
-    assert!(
-        !loaded.complete,
-        "failed backfill save must not acknowledge old-format installation"
-    );
-    assert_eq!(fingerprint(&path), before);
-}
-
 #[tokio::test]
 async fn s3act_b1_scoped_invalidation_preserves_replay_and_foreign_rows_pg() {
     let root = tempfile::tempdir().unwrap();

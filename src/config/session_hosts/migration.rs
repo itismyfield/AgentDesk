@@ -10,7 +10,7 @@ use sqlx::{PgPool, Row};
 
 use super::approval_store::{ApprovalStore, Loaded};
 use super::projection::Projection;
-use super::{BootSessionHosts, ChannelEndpoint, SessionHostsConfig};
+use super::{BootSessionHosts, ChannelEndpoint, EndpointMode};
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -23,7 +23,7 @@ pub struct Diagnostic {
 
 pub struct HostsBootSelection {
     hosts: BootSessionHosts,
-    candidate: SessionHostsConfig,
+    candidate: BootSessionHosts,
     diagnostic: Option<Diagnostic>,
     admission_stopped: bool,
 }
@@ -36,7 +36,7 @@ impl HostsBootSelection {
     fn new(hosts: BootSessionHosts, candidate: &BootSessionHosts) -> Self {
         Self {
             hosts,
-            candidate: candidate.config.clone(),
+            candidate: candidate.clone(),
             diagnostic: None,
             admission_stopped: false,
         }
@@ -110,27 +110,39 @@ pub trait HoldSource {
 
 /// Names one channel's endpoint binding; a returned input is reserved for exactly this value.
 #[cfg(unix)]
-pub fn binding_digest(hosts: &SessionHostsConfig, channel: u64) -> Option<[u8; 32]> {
+pub fn binding_digest(hosts: &BootSessionHosts, channel: u64) -> Option<[u8; 32]> {
     use sha2::{Digest, Sha256};
-    let mapped = super::projected_channels(hosts).ok()?.remove(&channel)?;
-    let mode = hosts.herdr.endpoints.get(&mapped.key)?.mode;
-    let ChannelEndpoint {
-        key,
-        execution_node,
-        socket_path,
-        herdr_home,
-        herdr_session,
-    } = mapped;
+    let mapped = hosts.herdr_endpoint(channel)?;
+    let mode = hosts.config.herdr.endpoints.get(&mapped.key)?.mode;
     let bound = (
         channel,
-        key,
-        execution_node,
-        socket_path,
-        herdr_home,
-        herdr_session,
+        &mapped.key,
+        &mapped.execution_node,
+        &mapped.socket_path,
+        &mapped.herdr_home,
+        &mapped.herdr_session,
         mode,
     );
     Some(Sha256::digest(serde_json::to_vec(&bound).ok()?).into())
+}
+
+/// The installed binding can settle returned inputs only while its approval is durable.
+#[cfg(unix)]
+pub fn approved_binding_digest(channel: u64) -> Option<[u8; 32]> {
+    super::with_boot_migration(|metadata| {
+        let metadata = metadata?;
+        if metadata.admission_stopped()
+            || metadata.migration().is_some_and(|migration| {
+                !matches!(
+                    migration.reason,
+                    "session_hosts_migration_refused" | "session_hosts_migration_unverified"
+                )
+            })
+        {
+            return None;
+        }
+        super::with_boot(|boot| binding_digest(boot?, channel))
+    })
 }
 
 pub struct NoHoldStore;
@@ -219,10 +231,21 @@ fn blocks(row: &MigrationRow, old: &BootSessionHosts, new: &BootSessionHosts) ->
             let Some(location) = &record.location else {
                 return true;
             };
-            let locator_matches = |ep: &ChannelEndpoint| {
+            // A remote user_default socket stays logical, so the row's remote path cannot match it.
+            let locator_matches = |boot: &BootSessionHosts, ep: &ChannelEndpoint| {
+                let logical = ep.socket_path.as_os_str().is_empty()
+                    && boot
+                        .local_node()
+                        .is_some_and(|node| node != ep.execution_node)
+                    && boot
+                        .config
+                        .herdr
+                        .endpoints
+                        .get(&ep.key)
+                        .is_some_and(|config| config.mode == EndpointMode::UserDefault);
                 location.execution_node == ep.execution_node
                     && location.endpoint_config_key == ep.key
-                    && location.socket_addr == ep.socket_path.to_string_lossy()
+                    && (logical || location.socket_addr == ep.socket_path.to_string_lossy())
                     && location.named_session == ep.herdr_session
             };
             let Some(endpoint) = new.channels.get(&row.channel) else {
@@ -231,22 +254,33 @@ fn blocks(row: &MigrationRow, old: &BootSessionHosts, new: &BootSessionHosts) ->
                 let kept = old.channels.get(&row.channel).is_some_and(|approved| {
                     let was = old.config.herdr.endpoints.get(&approved.key);
                     let now = new.config.herdr.endpoints.get(&approved.key);
-                    locator_matches(approved) && was.is_some() && was == now
+                    locator_matches(old, approved) && was.is_some() && was == now
                 });
                 let local = new.local_node.as_deref() == Some(location.execution_node.as_str());
                 let claude = record.owner.provider == "claude";
                 let bound = record.state == HostedState::Bound;
                 return !(kept && local && claude && bound && old.local_node == new.local_node);
             };
+            if old.local_node != new.local_node || !locator_matches(new, endpoint) {
+                return true;
+            }
+            // A mirror can first approve a mapping for an execution already bound elsewhere.
+            let remote = new
+                .local_node()
+                .is_some_and(|node| node != location.execution_node);
+            if remote
+                && record.state == HostedState::Bound
+                && !old.channels.contains_key(&row.channel)
+            {
+                return false;
+            }
             let source = |boot: &BootSessionHosts| {
                 boot.channels
                     .get(&row.channel)
                     .and_then(|ep| boot.config.herdr.endpoints.get(&ep.key))
                     .map(|ep| (ep.mode, ep.herdr_home.clone()))
             };
-            old.local_node != new.local_node
-                || !locator_matches(endpoint)
-                || source(old) != source(new)
+            source(old) != source(new)
         }
     }
 }

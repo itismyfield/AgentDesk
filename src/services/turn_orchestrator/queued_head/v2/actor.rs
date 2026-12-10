@@ -1,12 +1,12 @@
 use super::super::{ChannelMailboxHandle, ChannelMailboxMsg, HeadMsg};
 use super::*;
 
-type Action = Box<dyn FnOnce(&mut Option<Owner>, bool) + Send>;
+type Action = Box<dyn FnOnce(&mut Option<Owner>, bool, bool) + Send>;
 pub struct Message(Action);
 impl Message {
     /// `v1_holds`: the legacy queue or its dispatch reservation still holds an input.
-    pub(crate) fn run(self, owner: &mut Option<Owner>, v1_holds: bool) {
-        (self.0)(owner, v1_holds);
+    pub(crate) fn run(self, owner: &mut Option<Owner>, v1_holds: bool, turn_active: bool) {
+        (self.0)(owner, v1_holds, turn_active);
     }
     pub(crate) fn refuse(self) {
         drop(self);
@@ -14,6 +14,20 @@ impl Message {
 }
 
 impl ChannelMailboxHandle {
+    /// Tests the live V2 owner and any candidate save it has yet to settle, without recovery.
+    pub async fn v2_holds_source(&self, message: u64) -> Result<bool, String> {
+        self.v2_request(move |slot| {
+            Ok(slot.as_ref().is_some_and(|owner| {
+                owner.snapshot.holds_source(message)
+                    || owner
+                        .pending
+                        .as_ref()
+                        .is_some_and(|(_, next)| next.holds_source(message))
+            }))
+        })
+        .await
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub async fn v2_adopt(&self, path: PathBuf, namespace: String) -> Result<(), String> {
         self.v2_request(move |slot| {
@@ -53,6 +67,36 @@ impl ChannelMailboxHandle {
         self.v2_ensure(path, namespace).await
     }
 
+    /// Adopts the channel's queue file when it parses as V2 and nothing holds the channel yet, so
+    /// a queue kept only on disk answers through its owner; whether an owner then holds it.
+    pub async fn v2_adopt_kept_file(
+        &self,
+        persistence: &crate::services::turn_orchestrator::QueuePersistenceContext,
+        channel: poise::serenity_prelude::ChannelId,
+    ) -> Result<bool, String> {
+        let (path, namespace) = v2_queue(persistence, channel)?;
+        self.v2_turn(move |slot, v1_holds| {
+            if slot.is_some() {
+                return Ok(true);
+            }
+            let raw = match std::fs::read_to_string(&path) {
+                _ if v1_holds => return Ok(false),
+                Ok(raw) => raw,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(error) => return Err(error.to_string()),
+            };
+            if !matches!(
+                super::super::compat::inspect(&raw),
+                Ok(super::super::compat::SnapshotRead::ReadOnlyV2(_))
+            ) {
+                return Ok(false);
+            }
+            *slot = Some(Owner::adopt(path, namespace)?);
+            Ok(true)
+        })
+        .await
+    }
+
     pub async fn v2_request<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Option<Owner>) -> Result<T, String> + Send + 'static,
@@ -64,9 +108,17 @@ impl ChannelMailboxHandle {
         &self,
         f: impl FnOnce(&mut Option<Owner>, bool) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
+        self.v2_turn_with_activity(move |owner, legacy, _| f(owner, legacy))
+            .await
+    }
+
+    pub(super) async fn v2_turn_with_activity<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Option<Owner>, bool, bool) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
         self.request(move |reply| {
-            let msg = Message(Box::new(move |owner, v1_holds| {
-                let _ = reply.send(f(owner, v1_holds));
+            let msg = Message(Box::new(move |owner, v1_holds, turn_active| {
+                let _ = reply.send(f(owner, v1_holds, turn_active));
             }));
             ChannelMailboxMsg::Injection(super::super::super::injected_inputs::InjectionMsg::Head(
                 HeadMsg::V2(msg),
@@ -89,6 +141,21 @@ pub fn v2_queue(
         );
     let namespace = format!("{}/{token}", provider.as_str());
     Ok((path.ok_or("pending queue root unavailable")?, namespace))
+}
+
+/// A retained original's acknowledged notice is already durable in the outbox. Its unacknowledged
+/// notice belongs to the queue owner's recovery drain, which also handles a crash before the ack.
+pub fn owns_retained_notice(path: &std::path::Path, namespace: &str, original: u64) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|raw| {
+        super::sources::restore(&raw, namespace).is_ok_and(|snapshot| {
+            snapshot.retained_inputs.iter().any(|entry| {
+                entry
+                    .input
+                    .members()
+                    .any(|item| item.message_id == original)
+            })
+        })
+    })
 }
 
 /// Whether the queue file at `path` still holds the owner's proof that the exact attempt `key` sent

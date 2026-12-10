@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check two union-merged lists against their three source trees, then check order.
+"""Check keyed lists against their three source trees, then check order.
 
 Local API: --base SHA --ours SHA --theirs SHA --merged WORKTREE_OR_TREE [--repo DIR].
 Exit codes: 0 PASS, 1 list/three-way violation, 2 invalid or unreadable inputs.
@@ -15,20 +15,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 
-from nextest_ci import PlanError, load_justifications
-from statecharts_tlc import CheckError, expected_rows, parse_expected
+from list_merge import LISTS, GuardError, comments, key_order, merge_rows, merge_text, parse, render
 from merge_candidate import pr_comparison_base
-
-
-EXPECTED = "docs/statecharts/expected.tsv"
-REASONS = "scripts/ci/test-removal-justifications.txt"
-LISTS = (EXPECTED, REASONS)
-
-
-class GuardError(Exception):
-    """A list contract or three-way merge violation."""
+from rust_test_relocations import RELOCATIONS, RELOCATION_DIR, parse_relocation_records, read_relocation_files
 
 
 class InputError(Exception):
@@ -60,44 +50,6 @@ def ci_inputs(repo: Path) -> list[str]:
     return [git(repo, "merge-base", ours, head).strip(), ours, head]
 
 
-def data_lines(text: str) -> list[str]:
-    return [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
-
-
-def parse(path: str, text: str, source: str) -> dict:
-    try:
-        if path == EXPECTED:
-            parsed = parse_expected(text, source)
-            rows = expected_rows(text)
-        else:
-            # Reuse the scope/overlap policy without changing its file-based API.
-            with tempfile.TemporaryDirectory(prefix="list-parser-") as directory:
-                file = Path(directory) / "justifications.txt"
-                file.write_text(text, encoding="utf-8")
-                parsed = load_justifications(file)
-            rows = dict(zip(parsed, data_lines(text), strict=True))
-    except (CheckError, PlanError, ValueError) as error:
-        raise GuardError(f"{source}: {error}") from error
-    if not parsed:
-        raise GuardError(f"{source}: empty list is not a valid guard input")
-    return rows
-
-
-def key_order(key) -> tuple:
-    return (key,) if isinstance(key, str) else tuple(part or "" for part in key)
-
-
-def merge_rows(base: dict, ours: dict, theirs: dict, source: str) -> dict:
-    deleted = (base.keys() - ours.keys()) | (base.keys() - theirs.keys())
-    for key in base.keys() | ours.keys() | theirs.keys():
-        before, left, right = base.get(key), ours.get(key), theirs.get(key)
-        if left != before and right != before and left != right:
-            kind = "delete/modify" if left is None or right is None else "different edits"
-            raise GuardError(f"{source}: {kind} for {key!r}; resolve the source branches first")
-    keys = (ours.keys() | theirs.keys()) - deleted
-    return {key: (theirs[key] if key not in ours or ours.get(key) == base.get(key) else ours[key]) for key in keys}
-
-
 def check_result(wanted: dict, actual: dict, source: str) -> None:
     missing, extra = wanted.keys() - actual.keys(), actual.keys() - wanted.keys()
     if missing or extra:
@@ -108,9 +60,10 @@ def check_result(wanted: dict, actual: dict, source: str) -> None:
         raise GuardError(f"{source}: merged rows differ for {sorted(changed, key=key_order)!r}")
 
 
-def normalized(text: str, rows: dict) -> str:
-    comments = [line for line in text.splitlines() if line.lstrip().startswith("#")]
-    return "\n".join(comments + [rows[key] for key in sorted(rows, key=key_order)]) + "\n"
+def relocation_files_at(repo: Path, ref: str) -> dict[str, str]:
+    paths = git(repo, "ls-tree", "-rz", "--name-only", ref, "--", f"{RELOCATION_DIR}/").split("\0")
+    return {path.removeprefix(f"{RELOCATION_DIR}/"): git(repo, "show", f"{ref}:{path}")
+            for path in paths if path}
 
 
 def main(argv=None) -> int:
@@ -156,17 +109,25 @@ def main(argv=None) -> int:
                 raise InputError("--normalize needs a working tree result")
         updates = {}
         for path in LISTS:
-            inputs = [parse(path, git(repo, "show", f"{ref}:{path}"), f"{ref}:{path}") for ref in refs]
+            inputs = [git(repo, "show", f"{ref}:{path}") for ref in refs]
             result = git(repo, "show", f"{result_ref}:{path}") if result_ref else (result_root / path).read_text(encoding="utf-8")
             rows = parse(path, result, f"result:{path}")
-            check_result(merge_rows(*inputs, path), rows, path)
-            canonical = normalized(result, rows)
+            wanted = parse(path, merge_text(path, *inputs), f"expected:{path}")
+            check_result(wanted, rows, path)
+            canonical = render(comments(result), rows)
             if result != canonical and not args.normalize:
                 raise GuardError(f"{path}: not sorted (comments belong in the header); run with --normalize")
             updates[path] = canonical
+        records = relocation_files_at(repo, result_ref) if result_ref else read_relocation_files(result_root)
+        wanted = merge_rows(*(relocation_files_at(repo, ref) for ref in refs), RELOCATION_DIR)
+        check_result(wanted, records, RELOCATION_DIR)
+        try:
+            parse_relocation_records(updates[RELOCATIONS], records)
+        except ValueError as error:
+            raise GuardError(str(error)) from error
         if args.normalize:
             for path, text in updates.items():
-                (result_root / path).write_text(text, encoding="utf-8")
+                (result_root / path).write_text(text, encoding="utf-8", newline="\n")
     except GuardError as error:
         print(f"FAIL {error}", file=sys.stderr)
         return 1

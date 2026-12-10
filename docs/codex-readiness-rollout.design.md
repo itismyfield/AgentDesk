@@ -95,12 +95,12 @@ d2의 P2-B 경로(사람 턴 + 이름 없는 종료 + Stop 훅 없음)는 `Codex
 | 26 | `prompt_readiness_snapshot` `input.rs:426` | 준비+초안+생존 | `input.rs:530`·`:533`·`:564`·`:580`·`:634`·`:664`·`:670`·`:737`·`:790`(대기), `:951`(취소 뒤 초안 정리), `warm_followup.rs:532`·`:550`·`:561`, `discord/router/message_handler/tui_followup.rs:516`, 진단 `server/routes/agents.rs:360`·`:380`·`claude.rs:2103` |
 | 26 | `pane_has_codex_prompt_draft` `input.rs:1476` | 초안 | `input.rs:434` |
 | 26 | `pane_has_codex_active_turn_in_pane` `input.rs:1305`, `line_is_codex_active_turn_marker` `:1459` | 작업 중 | `input.rs:1294`, `input/composer_status.rs:274`(초안 판독기 안), `input/submission.rs:252` |
-| 27 | `composer_status.rs:46` `model_first_status`, `:145` `short_composer_footer`, `:183` `pane_has_dim_composer`, `:197` `recent_has_compact_composer`, `:247` `composer_draft_with_start_in_pane` | 상태줄 모양·흐린 입력창 | `input.rs:1036`·`:1439`·`:1473`, `input/submission.rs:165`, `input/inline_banner.rs:35`, `input/composer_content.rs:81`, `input/herdr_cancel.rs:39` |
+| 27 | `composer_status.rs:46` `model_first_status`, `:145` `short_composer_footer`, `:183` `pane_has_dim_composer`, `composer_status.rs`의 `compact_composer_prompt`, `:247` `composer_draft_with_start_in_pane` | 상태줄 모양·흐린 입력창 | `input.rs:1036`·`:1439`·`:1473`, `input/submission.rs:165`, `input/inline_banner.rs:35`, `input/composer_content.rs`의 `compact_content`, `input/herdr_cancel.rs:39` |
 | 28 | `wait_until_codex_tui_input_ready` `input.rs:463` → `_with_policy` `:476`, `decide_rollout_ready_snapshot` `:254` | 준비 대기 | `warm_followup.rs:542`, `codex/tui_session_launch.rs:434`(PostTurnHandoff, 200ms), `discord/router/message_handler/intake_turn.rs:1576` |
 | 28 | `decide_warm_input` `warm_followup.rs:363`, `snapshot_has_stranded_draft` `:375` | **준비 대기 시간 초과 → pane 교체** | `warm_followup.rs:533`(대기 전), `:551`(시간 초과 사유), `:562`(대기 뒤) → `Fallback` → `codex/absence_launch.rs:248`~`:261` → `Replacement::begin` `:274` → `cleanup_existing_codex_tui_session` `:280`(`codex.rs:1213`) → argv 재기동 |
 | 30 | `submission_readiness_from_ansi_pane` `input/submission.rs:169`, `submission_busy_in_pane` `:248` | 제출 직전 준비·작업 중 | `input/submission.rs:151`(`admit_codex_prompt_under_lock` `input.rs:1082`), `tui_input/actor/gate.rs:85`·`:109`·`:199`(`judge_codex`·`own_draft`·`submission_busy`), `busy_inject/screen.rs:108` |
 | 30 | `prompt_submission_fits_pane` `input/submission.rs:83` | pane 크기 | `host_input.rs:534` (tmux `pane_size`, 유지) |
-| 30 | `active_composer_content_in_pane` `input/composer_content.rs:45` | 초안 | `codex/herdr_turn.rs:381`, `herdr_row_end.rs:594`, `busy_inject/screen.rs:112` |
+| 30 | `active_composer_content_in_pane` `codex_tui/input.rs` | 초안 | `codex/herdr_turn.rs:381`, `herdr_row_end.rs:594`, `busy_inject/screen.rs:112` |
 | 32 | `composer_ready` `codex/herdr_turn.rs:356`, `empty_composer` `:371`, `owned_composer` `:386` | herdr 준비·초안·모달 | `herdr_turn.rs:536`·`:574`, `herdr_turn/first_input.rs:135`·`:137` |
 | 32 | `composer` `codex/herdr_turn/busy.rs:46` | herdr busy 입력의 초안·모달 | `busy.rs:69`·`:106` (바꾸지 않음) |
 | 33 | `herdr_turn_in_progress` `input/herdr_cancel.rs:12` | herdr /stop | `discord/turn_bridge/tmux_runtime/codex_stop_delivery.rs:773` |
@@ -185,7 +185,7 @@ Enter 뒤 확인을 rollout 영수증(`busy_inject/rollout.rs:419` `submitted`)�
 
 ### 1.7 기존 tmux pane을 끝내는 모든 길 (사유 × 호출자)
 
-교체 전 판정 확인을 어디에 거는지는 이 표 하나로 정한다. 1.6·2절·3절은 이 표를 가리킨다. `git grep`으로 확인한 범위: `Replacement::begin`의 생산 호출자는 둘(`codex/absence_launch.rs:274`, `codex_tui/warm_followup/submit.rs:68`), `CodexWarmFallbackReason`은 여섯(`warm_followup.rs:25`~`:32`), `cleanup_existing_codex_tui_session`의 호출자는 하나(`absence_launch.rs:280`), `kill_legacy_pane`의 생산 호출자는 하나(`submit.rs:72`), `try_codex_tui_warm_followup`의 생산 호출자는 하나(`absence_launch.rs:235`. `codex.rs:2984`는 시험), `settle_submit`의 생산 호출자는 하나(`warm_followup.rs:605`)다. `verified_warm`(`warm_followup.rs:1218`)은 교체하지 않고 오류로 끝난다.
+교체 전 판정 확인을 어디에 거는지는 이 표 하나로 정한다. 1.6·2절·3절은 이 표를 가리킨다. `git grep`으로 확인한 범위: `Replacement::begin`의 생산 호출자는 둘(`codex/absence_launch.rs:274`, `codex_tui/warm_followup/submit.rs:68`), `CodexWarmFallbackReason`은 여섯(`warm_followup.rs:25`~`:32`), `cleanup_existing_codex_tui_session`의 호출자는 하나(`absence_launch.rs:280`), `kill_legacy_pane`의 생산 호출자는 하나(`submit.rs:72`), `try_codex_tui_warm_followup`의 생산 호출자는 하나(`absence_launch.rs:235`. `codex.rs:2795`는 시험), `settle_submit`의 생산 호출자는 하나(`warm_followup.rs:605`)다. `codex_tui/warm_followup.rs`의 `verified_warm`은 검증에 실패하면 기존 pane을 보존한다.
 
 | 사유 | 생기는 곳 | pane을 끝내는 곳 | 지금 | d3의 교체 전 확인 |
 |---|---|---|---|---|
@@ -304,7 +304,7 @@ d2는 2번으로만 풀었다. 그러면 사람 턴이 이름 없는 종료로 �
 | 남는 판독 | 좌표 | 판독 실패 시 |
 |---|---|---|
 | 새 실행의 첫 입력(herdr) | `herdr_turn/first_input.rs:135`·`:137` → `owned_composer`·`empty_composer` | 화면이 비어 있지 않고 모달이 안 읽히면 쓴다. capture를 못 얻으면 사유 있는 보류 뒤 다시 읽는다. 프로세스가 사라지면 `Gone`으로 재기동한다 |
-| 사람 초안(5번 보류) | `composer_draft_with_start_in_pane` `composer_status.rs:247`, `active_composer_content_in_pane` `composer_content.rs:45`, `busy_inject/screen.rs:51`·`:101`·`:243` | 초안이 **읽혔을 때만** 보류한다. 못 읽으면(`ComposerContent::Unread`, capture 없음) source가 `Idle`인 한 전달하고 기존 "초안 보존 미확인" 알림을 낸다(`submission.rs:34` `notify_owned_draft`). owner 경로는 이미 이렇게 한다(`herdr_turn.rs:354`~`:366`) |
+| 사람 초안(5번 보류) | `composer_draft_with_start_in_pane` `composer_status.rs:247`, `active_composer_content_in_pane` `codex_tui/input.rs`, `busy_inject/screen.rs:51`·`:101`·`:243` | 초안이 **읽혔을 때만** 보류한다. 못 읽으면(`ComposerContent::Unread`, capture 없음) source가 `Idle`인 한 전달하고 기존 "초안 보존 미확인" 알림을 낸다(`submission.rs:34` `notify_owned_draft`). owner 경로는 이미 이렇게 한다(`herdr_turn.rs:354`~`:366`) |
 | 모달·배너(29) | `input.rs:1041`, `submission.rs:207`, `inline_banner.rs:8`~`:60` | 모달 문구가 읽혔을 때만 veto. 못 읽으면 veto 없음. 권한 모달은 launch 인자상 드물다(4절) |
 | Enter 직전 자기 글 확인 | `tui_input/actor/gate.rs:98` `own_draft`, `tui_input/submission.rs:110`~`:116` | 지금처럼 `Indeterminate`로 끝낸다. Enter를 다시 보내지 않는다 |
 | Enter 뒤 확인·재전송·취소 정리(1.6) | `input.rs:1188`·`:1197` → `:980`, `warm_followup/submit.rs:48`~`:104`, `input.rs:943`~`:971` | 자기 글이 **읽혔을 때만** 재전송·정리한다. 못 읽으면 `Unconfirmed`로 끝내고 Enter를 다시 보내지 않는다. 재전송을 위한 교체는 판정이 `Busy`면 하지 않는다(1.7) |
@@ -319,7 +319,7 @@ d2는 2번으로만 풀었다. 그러면 사람 턴이 이름 없는 종료로 �
 | 대상 | 판정 호출자 (옮긴 뒤 0) | 남는 호출자 | 처리 |
 |---|---|---|---|
 | `pane_looks_ready_for_codex_prompt` `input.rs:1246`, `_with_ansi` `:1290`, `recent_has_codex_compact_prompt` `:1465`, `recent_has_codex_active_turn` `:1450` | `herdr_turn.rs:319`, `herdr_row_end.rs:591`, `provider.rs:644`, `input.rs:432` | 없음 | 삭제. `:432`의 marker는 "초안 판독기가 활성 composer를 찾았는가"로 바꾼다. marker 소비자는 아래 표 |
-| `CodexPaneBusySignal`·`Tracker` `input.rs:1309`~`:1379`, `normalize_codex_active_turn_marker` `:1396`, `codex_elapsed_time_component` `:1417` | `rollout_tail/handoff.rs:9` | 없음 | 삭제. 시험 `input.rs:2306`·`:2347` 삭제 |
+| `codex_tui/input.rs`의 `CodexPaneBusySignal`, `CodexPaneBusySignalTracker`, `normalize_codex_active_turn_marker`, `codex_elapsed_time_component` | `rollout_tail/handoff.rs:9` | 없음 | 삭제 |
 | `PromptDraftPolicy::accepts`의 marker 요구 `input.rs:235`, `decide_rollout_ready_snapshot` `:254`, 폴링 루프의 `draft_policy.accepts` `:593`·`:683`·`:741` | 대기 함수 자신 | 초안 차단(`should_block_rollout_ready` `:240`)만 | 준비 인정 분기 삭제, 초안 차단 유지 |
 | `composer_ready` `herdr_turn.rs:316` | `herdr_turn.rs:340` | 없음 | 삭제(source 대기로 대체) |
 | `herdr_turn_in_progress`의 활성 표시 요구 `herdr_cancel.rs:14` | `codex_stop_delivery.rs:773` | veto 함수로 축소 | `recent_codex_active_turn_marker` import 삭제 |

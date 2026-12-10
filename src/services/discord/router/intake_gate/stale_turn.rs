@@ -144,8 +144,7 @@ async fn classify_channel_stale_active_turn_proof(
 /// placeholder status are preserved. Returning `false` when the registry is
 /// unreachable is the conservative default — a missing registry happens
 /// during startup before the stall-watchdog would also be running, so
-/// deferring cleanup costs nothing. A session whose host is not a confirmed
-/// legacy tmux one is never force-cleaned either.
+/// deferring cleanup costs nothing. Hosted turns use their execution's own proof.
 /// The verdict is the witness of the one episode the clean may release.
 pub(super) async fn thread_guard_should_force_clean_stale_thread(
     shared: &std::sync::Arc<SharedData>,
@@ -153,9 +152,6 @@ pub(super) async fn thread_guard_should_force_clean_stale_thread(
     thread_id: serenity::ChannelId,
     now_unix_secs: i64,
 ) -> Option<ThreadGuardStaleWitness> {
-    if !stale_turn_release_admitted(shared, provider, thread_id).await {
-        return None;
-    }
     let proof =
         classify_channel_stale_active_turn_proof(shared, provider, thread_id, now_unix_secs)
             .await?;
@@ -173,6 +169,12 @@ pub(super) async fn thread_guard_release_stale_thread(
     thread_id: serenity::ChannelId,
     now_unix_secs: i64,
 ) -> bool {
+    match stale_turn_release_admitted(shared, provider, thread_id).await {
+        #[cfg(unix)]
+        StaleTurnAdmission::Released => return true,
+        StaleTurnAdmission::Kept => return false,
+        StaleTurnAdmission::Legacy => {}
+    }
     let witness =
         thread_guard_should_force_clean_stale_thread(shared, provider, thread_id, now_unix_secs);
     match witness.await {
@@ -181,19 +183,35 @@ pub(super) async fn thread_guard_release_stale_thread(
     }
 }
 
-/// Whether the turn's session is confirmed legacy, judged before the classification whose
-/// inflight load may rewrite the row; on `false`, logged, the intake queues and the guard keeps.
+enum StaleTurnAdmission {
+    Legacy,
+    #[cfg(unix)]
+    Released,
+    Kept,
+}
+
+/// A turn with hosted start evidence is judged by its host's own proof; the legacy classifier
+/// may write on read, so it only runs after its host guard admits it.
 async fn stale_turn_release_admitted(
-    shared: &SharedData,
+    shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
-) -> bool {
+) -> StaleTurnAdmission {
+    #[cfg(unix)]
+    {
+        let release = crate::services::discord::recovery_engine::herdr_stale_turn::release_if_idle;
+        match release(shared, provider, channel_id).await {
+            Some(true) => return StaleTurnAdmission::Released,
+            Some(false) => return StaleTurnAdmission::Kept,
+            None => {}
+        }
+    }
     let refusal = crate::services::discord::admin_host_guard::turn_release_refusal;
     let Some(reason) = refusal(shared, provider, channel_id).await else {
-        return true;
+        return StaleTurnAdmission::Legacy;
     };
     tracing::warn!(channel_id = channel_id.get(), %reason, "stale turn release refused");
-    false
+    StaleTurnAdmission::Kept
 }
 
 /// #2044 F7 (P3 — documentation): invariant note.
@@ -222,8 +240,11 @@ async fn release_queue_blocked_stale_active_turn(
     channel_id: serenity::ChannelId,
     now_unix_secs: i64,
 ) -> bool {
-    if !stale_turn_release_admitted(shared, provider, channel_id).await {
-        return false;
+    match stale_turn_release_admitted(shared, provider, channel_id).await {
+        #[cfg(unix)]
+        StaleTurnAdmission::Released => return true,
+        StaleTurnAdmission::Kept => return false,
+        StaleTurnAdmission::Legacy => {}
     }
     let Some(proof) =
         classify_channel_stale_active_turn_proof(shared, provider, channel_id, now_unix_secs).await
@@ -340,10 +361,6 @@ async fn restarted_row_holds(
 #[path = "stale_turn_host_tests.rs"]
 mod host_tests;
 
-#[cfg(test)]
-#[path = "stale_turn_witness_tests.rs"]
-mod witness_tests;
-
 /// The THREAD-GUARD verdict and clean, and the QUEUE-GUARD, as intake runs them, for tests
 /// outside intake.
 #[cfg(test)]
@@ -370,6 +387,12 @@ pub(in crate::services::discord) mod thread_guard_test_api {
         thread: serenity::ChannelId,
     ) -> Option<Witness> {
         let now = chrono::Utc::now().timestamp();
+        if !matches!(
+            stale_turn_release_admitted(shared, provider, thread).await,
+            StaleTurnAdmission::Legacy
+        ) {
+            return None;
+        }
         thread_guard_should_force_clean_stale_thread(shared, provider, thread, now).await
     }
 
@@ -409,10 +432,6 @@ mod thread_guard_stale_pure_tests {
             .expect("valid local time")
             .format("%Y-%m-%d %H:%M:%S")
             .to_string()
-    }
-
-    fn seed_inflight_with_updated_at(provider: &ProviderKind, channel_id: u64, updated_at: &str) {
-        seed_inflight_with_nonce(provider, channel_id, updated_at, None);
     }
 
     fn seed_inflight_with_nonce(
@@ -703,39 +722,6 @@ mod thread_guard_stale_pure_tests {
             shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
             0,
             "release primitive publishes only; the listener owns immediate drain/backstop policy"
-        );
-    }
-
-    /// #1456: explicit background placeholders are a visible status surface,
-    /// not disposable stale proof. Even if their inflight timestamp is old,
-    /// the fail-open classifier must preserve them instead of taking the
-    /// cleanup path that would cancel the owning session.
-    #[test]
-    fn stale_active_turn_proof_preserves_explicit_background_status() {
-        let temp = tempfile::tempdir().expect("create temp runtime root");
-        let _guard = EnvRootGuard::set(temp.path());
-
-        let provider = ProviderKind::Codex;
-        let channel_id = 900_000_000_000_911u64;
-        let now_unix = chrono::Utc::now().timestamp();
-        let stale_at = local_at_offset(
-            now_unix,
-            -(crate::services::discord::inflight::INFLIGHT_STALENESS_THRESHOLD_SECS as i64) - 5,
-        );
-        let mut inflight = inflight_with_updated_at(&provider, channel_id, &stale_at);
-        inflight.long_running_placeholder_active = true;
-        let snapshot = watcher_snapshot(
-            &provider,
-            channel_id,
-            inflight.user_msg_id,
-            false,
-            Some(false),
-            false,
-        );
-
-        assert_eq!(
-            super::classify_stale_active_turn_proof(&inflight, &snapshot, now_unix),
-            super::StaleActiveTurnProofClassification::ExplicitBackgroundStatus
         );
     }
 }

@@ -27,7 +27,7 @@ fn probe_child(mode: &str) {
         .enable_all()
         .build()
         .unwrap();
-    let boot = runtime.block_on(initialize(None));
+    let boot = runtime.block_on(initialize([None, None]));
     println!("boot={boot}");
     if mode == "restore" {
         unsafe {
@@ -73,7 +73,10 @@ fn startup_lookup_logs_once_with_fixed_availability_and_sigterm_restore() {
     let write_stub = |body: &str| {
         std::fs::write(
             &executable,
-            format!("#!/bin/sh\nprintf x >> '{}'\n{body}\n", marker.display()),
+            format!(
+                "#!/bin/sh\ncase \"$2\" in *Fallback*) exit 0;; esac\nprintf x >> '{}'\n{body}\n",
+                marker.display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();

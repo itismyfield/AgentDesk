@@ -122,7 +122,7 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
     config.cluster.instance_id = Some(id.into());
     assert!(validate_hosts(&config, id, &host).is_ok());
     let endpoint = super::super::session_hosts::EndpointConfig {
-        mode: super::super::session_hosts::EndpointMode::LegacyDedicated,
+        mode: super::super::session_hosts::EndpointMode::UserDefault,
         execution_node: id.into(),
         socket_path: host.socket.clone(),
         herdr_home: host.home.clone(),
@@ -139,9 +139,13 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
         .channels
         .insert("41".into(), host.endpoint_key.clone());
     assert!(validate_hosts(&config, id, &host).is_ok());
+    config.session_hosts.herdr.default_endpoint = Some("release".into());
+    assert!(validate_hosts(&config, id, &host).is_err());
+    config.session_hosts.herdr.default_endpoint = Some(host.endpoint_key.clone());
+    assert!(validate_hosts(&config, id, &host).is_ok());
     for variant in [
         super::super::session_hosts::EndpointConfig {
-            mode: super::super::session_hosts::EndpointMode::UserDefault,
+            mode: super::super::session_hosts::EndpointMode::LegacyDedicated,
             ..endpoint.clone()
         },
         super::super::session_hosts::EndpointConfig {
@@ -181,6 +185,7 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
     assert!(validate_hosts(&config, id, &host).is_err());
     config.session_hosts.herdr.endpoints.clear();
     config.session_hosts.herdr.channels.clear();
+    config.session_hosts.herdr.default_endpoint = None;
     config.cluster.instance_id = Some(format!("test-{id}"));
     assert!(validate_hosts(&config, id, &host).is_err());
 }
@@ -267,6 +272,7 @@ fn initialized_test_scope_names_sessions_and_refuses_herdr_runtime() {
     let request = HerdrCreateRequest {
         endpoint: launch.clone(),
         label: "foreign-workspace".into(),
+        nonce: "0123456789abcdef0123456789abcdef".into(),
         cwd: scratch.path().into(),
         command: "bash /run/launch.sh".into(),
         restore_off_witness: witness.clone(),
@@ -282,6 +288,7 @@ fn initialized_test_scope_names_sessions_and_refuses_herdr_runtime() {
     let residue = Residue {
         pane_id: "foreign-pane".into(),
         label: "foreign-workspace".into(),
+        token: None,
         root: crate::db::dispatched_sessions::hosted_execution::ProcessStamp {
             pid: 42,
             start: "darwin:1000.0".into(),

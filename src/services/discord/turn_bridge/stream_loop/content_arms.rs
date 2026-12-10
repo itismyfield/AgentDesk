@@ -191,15 +191,12 @@ pub(super) async fn handle_stream_content_message(
                             {
                                 last_assistant_text_line = Some(line);
                             }
-                            push_transcript_event(
+                            SessionTranscriptEvent::append(
                                 &mut transcript_events,
                                 SessionTranscriptEvent {
-                                    kind: SessionTranscriptEventKind::Assistant,
-                                    tool_name: None,
-                                    summary: None,
                                     content: content.clone(),
                                     status: Some("success".to_string()),
-                                    is_error: false,
+                                    ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Assistant)
                                 },
                             );
                             if any_tool_used {
@@ -244,7 +241,7 @@ pub(super) async fn handle_stream_content_message(
                             // Keep them out of the user-visible Discord response
                             // and use only a neutral progress marker.
                             state_dirty = true;
-                            push_transcript_event(
+                            SessionTranscriptEvent::append(
                                 &mut transcript_events,
                                 redacted_thinking_transcript_event(summary),
                             );
@@ -376,11 +373,9 @@ pub(super) async fn handle_stream_content_message(
                                 inflight_state.session_id = Some(s);
                             }
                             if !session_died_retry && !ctx.herdr_aborted {
-                                push_transcript_event(
+                                SessionTranscriptEvent::append(
                                     &mut transcript_events,
                                     SessionTranscriptEvent {
-                                        kind: SessionTranscriptEventKind::Result,
-                                        tool_name: None,
                                         summary: Some(if result.trim().is_empty() {
                                             "Turn completed".to_string()
                                         } else {
@@ -388,7 +383,7 @@ pub(super) async fn handle_stream_content_message(
                                         }),
                                         content: result,
                                         status: Some("success".to_string()),
-                                        is_error: false,
+                                        ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
                                     },
                                 );
                             }
@@ -466,10 +461,9 @@ pub(super) async fn handle_stream_content_message(
                                 sync_terminal_error_delivery_state_for_bridge_owner(&full_response, &mut response_sent_offset, &mut bridge_confirmed_response_sent_offset,
                                     inflight_state, channel_id, watcher_owns_assistant_relay && watcher_relay_available_for_turn);
                             }
-                            push_transcript_event(
+                            SessionTranscriptEvent::append(
                                 &mut transcript_events,
                                 SessionTranscriptEvent {
-                                    kind: SessionTranscriptEventKind::Error,
                                     tool_name: last_tool_name.clone(),
                                     summary: Some(message.clone()),
                                     content: if stderr.trim().is_empty() {
@@ -479,6 +473,7 @@ pub(super) async fn handle_stream_content_message(
                                     },
                                     status: Some("error".to_string()),
                                     is_error: true,
+                                    ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Error)
                                 },
                             );
                             if session_reset_required {

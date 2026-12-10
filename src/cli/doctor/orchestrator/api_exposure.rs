@@ -10,7 +10,7 @@ pub(super) fn check_server_api_exposure(cfg: &config::Config) -> Check {
         .as_deref()
         .map(str::trim)
         .is_some_and(|token| !token.is_empty());
-    let non_loopback = !crate::server::routes::is_loopback_host(&cfg.server.host);
+    let non_loopback = !crate::utils::loopback_url::is_loopback_host(&cfg.server.host);
 
     let (detail, next_steps) = if !non_loopback || token_configured {
         (

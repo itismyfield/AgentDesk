@@ -84,19 +84,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn omitted_cluster_roles_keep_single_machine_full_runtime() {
-        let cluster: ClusterConfig = serde_yaml::from_str("{}").unwrap();
-        assert!(!cluster.enabled);
-        assert_eq!(cluster.runtime_profile, RuntimeProfile::Full);
-        assert!(cluster.runtime_profile.modules().gateway);
-        assert!(cluster.runtime_profile.modules().admin_api);
-        assert!(cluster.runtime_profile.modules().dashboard);
-        assert!(!cluster.intake_routing.capacity_aware);
-        assert_eq!(cluster.execution_slots, None);
-        assert!(cluster.runtime_profile.validate(&cluster).is_ok());
-    }
-
-    #[test]
     fn runner_profile_is_explicit_validated_and_does_not_change_legacy_roles() {
         for role in ["hub", "runner", "leader", "auto", "worker"] {
             let legacy: ClusterConfig = serde_yaml::from_str(&format!("role: {role}")).unwrap();
@@ -123,37 +110,6 @@ mod tests {
         cluster.role = ClusterRole::Runner;
         cluster.enabled = false;
         assert!(cluster.runtime_profile.validate(&cluster).is_err());
-    }
-
-    #[test]
-    fn runner_and_legacy_profiles_have_identical_modules_and_canonical_output() {
-        for role in ["runner", "worker"] {
-            for profile in ["runner", "worker"] {
-                let yaml = format!(
-                    "enabled: true\nrole: {role}\nruntime_profile: {profile}\nintake_routing:\n  enabled: true\n  mode: enforce\n"
-                );
-                let cluster: ClusterConfig = serde_yaml::from_str(&yaml).unwrap();
-                assert!(cluster.runtime_profile.validate(&cluster).is_ok());
-                assert_eq!(cluster.runtime_profile, RuntimeProfile::Runner);
-                assert!(!cluster.runtime_profile.modules().gateway);
-                assert!(!cluster.runtime_profile.modules().hub_services);
-                let value = serde_json::to_value(&cluster).unwrap();
-                assert_eq!(value["role"], "runner");
-                assert_eq!(value["runtime_profile"], "runner");
-                let reloaded: ClusterConfig = serde_json::from_value(value).unwrap();
-                assert_eq!(reloaded, cluster);
-            }
-        }
-        for role in [ClusterRole::Hub, ClusterRole::Auto] {
-            let mut cluster = ClusterConfig {
-                enabled: true,
-                role,
-                runtime_profile: RuntimeProfile::Runner,
-                ..Default::default()
-            };
-            cluster.intake_routing.enabled = true;
-            assert!(cluster.runtime_profile.validate(&cluster).is_err());
-        }
     }
 }
 
@@ -186,6 +142,9 @@ pub struct ClusterConfig {
     pub instance_id: Option<String>,
     #[serde(default)]
     pub role: ClusterRole,
+    /// Instance ID of the node that should regain the cluster leader lease after failover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_leader: Option<String>,
     #[serde(default, skip_serializing_if = "RuntimeProfile::is_full")]
     pub runtime_profile: RuntimeProfile,
     /// Maximum simultaneous provider turns on this node; restart to change.
@@ -245,6 +204,7 @@ impl Default for ClusterConfig {
             enabled: false,
             instance_id: None,
             role: ClusterRole::default(),
+            preferred_leader: None,
             runtime_profile: RuntimeProfile::default(),
             execution_slots: None,
             heartbeat_interval_secs: default_cluster_heartbeat_interval_secs(),

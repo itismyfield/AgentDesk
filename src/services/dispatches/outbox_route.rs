@@ -22,7 +22,7 @@ use crate::services::dispatches::discord_delivery::{
 use crate::services::dispatches::result_header::{
     ResultHeaderMergeStatus, build_review_decision_completion_header,
     build_review_decision_dispatch_header, build_work_completion_result_header,
-    prepend_result_header,
+    prepend_result_header, truncate_chars,
 };
 use crate::services::engine_runtime::health_port::SlotRowGuard;
 use crate::services::git::GitCommand;
@@ -728,20 +728,6 @@ const DISPATCH_TITLE_PRIMARY_LIMIT: usize = 160;
 const DISPATCH_TITLE_COMPACT_LIMIT: usize = 96;
 const DISPATCH_TITLE_MINIMAL_LIMIT: usize = 72;
 
-fn truncate_chars(value: &str, limit: usize) -> String {
-    let total = value.chars().count();
-    if total <= limit {
-        return value.to_string();
-    }
-    if limit <= 1 {
-        return "…".chars().take(limit).collect();
-    }
-
-    let mut truncated: String = value.chars().take(limit - 1).collect();
-    truncated.push('…');
-    truncated
-}
-
 fn compact_dispatch_title(title: &str, limit: usize) -> String {
     let first_line = title
         .lines()
@@ -765,11 +751,6 @@ fn dispatch_type_label(dispatch_type: Option<&str>) -> &'static str {
         Some("pm-decision") => "🎯 PM 판단",
         Some("e2e-test") => "🧪 E2E 테스트",
         Some("consultation") => "💬 상담",
-        Some("scope-assessment") => "📐 범위 평가",
-        // #3594 (T3): plan = design/implementation-plan stage; plan-review =
-        // counter-model check of that plan before implementation.
-        Some("plan") => "🗺️ 계획",
-        Some("plan-review") => "🧭 계획 리뷰",
         Some("phase-gate") => "🚦 Phase Gate",
         _ => "dispatch",
     }
@@ -921,22 +902,6 @@ fn dispatch_instruction_line(
         }
         Some("consultation") => {
             "한 줄 지시: 필요한 조사/판단만 수행하고 상세 기준과 완료 규칙은 시스템 프롬프트의 [Current Task]를 따르세요."
-                .to_string()
-        }
-        Some("scope-assessment") => {
-            // #3605 (T2): scale evaluation only — no implementation. Detailed
-            // scope_depth contract lives in the [Dispatch Contract] section.
-            "한 줄 지시: 구현하지 말고 이 이슈의 스케일(scope_depth)만 평가하세요. 상세 기준과 완료 규칙은 시스템 프롬프트의 [Current Task]를 따르세요."
-                .to_string()
-        }
-        Some("plan") => {
-            // #3594 (T3): design + implementation plan only, no implementation.
-            "한 줄 지시: 구현하지 말고 설계와 구현계획(result.plan)만 작성하세요. 상세 기준과 완료 규칙은 시스템 프롬프트의 [Current Task]를 따르세요."
-                .to_string()
-        }
-        Some("plan-review") => {
-            // #3594 (T3): review the parent plan; verdict pass|rework in result.
-            "한 줄 지시: 부모 plan의 구현계획을 검토하고 result.verdict를 pass|rework로 판정하세요. 상세 기준과 완료 규칙은 시스템 프롬프트의 [Current Task]를 따르세요."
                 .to_string()
         }
         Some("phase-gate") => {
@@ -1107,115 +1072,6 @@ fn truncate_dispatch_message(message: &str) -> String {
         "{}\n\n[… truncated — full context in system prompt]",
         &message[..cut]
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn extract_review_verdict_requires_explicit_verdict_or_decision() {
-        assert_eq!(extract_review_verdict(None), "unknown");
-        assert_eq!(
-            extract_review_verdict(Some(r#"{"auto_completed":true}"#)),
-            "unknown"
-        );
-        assert_eq!(
-            extract_review_verdict(Some(r#"{"decision":"dismiss"}"#)),
-            "dismiss"
-        );
-        assert_eq!(
-            extract_review_verdict(Some(r#"{"verdict":"improve"}"#)),
-            "improve"
-        );
-    }
-
-    #[test]
-    fn review_decision_dispatch_header_renders_rework_without_body_changes() {
-        let message = format_dispatch_message(
-            "dispatch-1",
-            "Fix deterministic headers",
-            None,
-            Some(3810),
-            Some("review-decision"),
-            Some(r#"{"verdict":"rework","pr_number":123}"#),
-        );
-
-        assert!(message.starts_with("── review-decision dispatch ──\n"));
-        assert!(message.contains("리뷰 REWORK · 수정 필요\n"));
-        assert!(message.contains("대상: issue=#3810, pr=#123\n"));
-        assert!(message.contains("다음: accept/dispute/dismiss 결정\n\n"));
-        assert!(message.contains("DISPATCH:dispatch-1 [⚖️ 리뷰 검토] - #3810"));
-        assert!(message.contains("한 줄 지시: GitHub 리뷰 피드백을 확인"));
-    }
-
-    #[test]
-    fn dispatch_completion_summary_prepends_header_and_preserves_body() {
-        let info = CompletedDispatchInfo {
-            dispatch_type: "implementation".to_string(),
-            status: "completed".to_string(),
-            card_id: "card-1".to_string(),
-            result_json: Some(
-                r#"{"work_outcome":"noop","completed_without_changes":true}"#.to_string(),
-            ),
-            context_json: Some(r#"{"issue_number":3810}"#.to_string()),
-            thread_id: Some("123".to_string()),
-            duration_seconds: Some(125),
-        };
-
-        let message = build_dispatch_completion_summary(&info).expect("completion summary");
-
-        assert!(message.starts_with(
-            "작업 PASS · 변경 없음\n대상: issue=#3810\n다음: 후속 단계 진행 가능\n\n"
-        ));
-        assert!(message.contains("🔔 완료 요약: 0개 파일, +0/-0, noop\n소요 시간 3분"));
-    }
-
-    #[test]
-    fn review_decision_completion_summary_prepends_decision_header() {
-        let info = CompletedDispatchInfo {
-            dispatch_type: "review-decision".to_string(),
-            status: "completed".to_string(),
-            card_id: "card-1".to_string(),
-            result_json: Some(
-                r#"{"decision":"dispute","completion_source":"review_decision_api"}"#.to_string(),
-            ),
-            context_json: Some(r#"{"issue_number":3810,"pr_number":3845}"#.to_string()),
-            thread_id: Some("123".to_string()),
-            duration_seconds: Some(61),
-        };
-
-        let message = build_dispatch_completion_summary(&info).expect("completion summary");
-
-        assert!(message.starts_with(
-            "리뷰 검토 DISPUTE · 재리뷰 필요\n\
-             대상: issue=#3810, pr=#3845\n\
-             다음: review dispatch 진행\n\n"
-        ));
-        assert!(
-            message
-                .contains("🔔 리뷰 검토 완료: dispute\nsource review_decision_api\n소요 시간 2분")
-        );
-    }
-
-    #[test]
-    fn format_dispatch_message_preserves_issue_target_and_instruction() {
-        let message = format_dispatch_message(
-            "dispatch-1",
-            "P2-A: Thin routes/dispatches/outbox.rs",
-            Some("https://github.com/itismyfield/AgentDesk/issues/1722"),
-            Some(1722),
-            Some("implementation"),
-            Some(r#"{"auto_queue":true}"#),
-        );
-
-        assert!(message.starts_with("── implementation dispatch ──\n"));
-        assert!(message.contains("DISPATCH:dispatch-1 [📋 구현] - #1722"));
-        assert!(message.contains("<https://github.com/itismyfield/AgentDesk/issues/1722>"));
-        assert!(message.contains("한 줄 지시: 이 이슈를 구현"));
-        assert!(message.contains("(auto-queue)"));
-        assert!(message.chars().count() <= DISPATCH_MESSAGE_HARD_LIMIT);
-    }
 }
 
 #[cfg(test)]

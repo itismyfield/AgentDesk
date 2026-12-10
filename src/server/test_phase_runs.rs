@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 
+use super::validation::normalize_required;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TestPhaseRun {
     pub id: String,
@@ -339,17 +341,6 @@ pub async fn latest_passing_evidence(
     .map_err(|error| format!("latest passing test phase evidence: {error}"))?;
 
     row.map(run_from_row).transpose()
-}
-
-fn normalize_required(field: &str, value: &str) -> Result<String, String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Err(format!("{field} is required"));
-    }
-    if trimmed.len() > 256 {
-        return Err(format!("{field} is too long"));
-    }
-    Ok(trimmed.to_string())
 }
 
 fn normalize_status(value: &str) -> Result<String, String> {

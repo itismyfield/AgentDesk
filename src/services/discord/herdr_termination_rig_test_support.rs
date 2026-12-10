@@ -32,7 +32,9 @@ use crate::services::session_host::herdr_registry_for_test::{
 };
 
 pub use super::herdr_termination_rig_socket::{LAUNCHED_PANE, SINGLE_PANE_TERMINATION};
-use super::herdr_termination_rig_socket::{PANE, PROVIDER, SHELL, Server, join_for_cleanup, serve};
+use super::herdr_termination_rig_socket::{
+    PANE, PROVIDER, PlacedWorkspace, SHELL, Server, join_for_cleanup, serve,
+};
 
 pub const NODE: &str = "mac-mini";
 pub const EXECUTION: &str = NONCE;
@@ -178,6 +180,10 @@ impl ScriptedOs {
 }
 
 impl ProcessOs for ScriptedOs {
+    fn has_children(&self, pid: u32) -> Result<bool, RestoreUnverified> {
+        self.os().has_children(pid)
+    }
+
     fn exists(&self, _: u32) -> Result<bool, RestoreUnverified> {
         if let Some(hook) = self.on_exists.lock().unwrap().take() {
             hook();
@@ -329,6 +335,21 @@ impl P11TerminationRig {
             .await
     }
 
+    /// An existing channel identity whose first hosted execution will come from the launch.
+    pub async fn bind_legacy(
+        &self,
+        pool: &sqlx::PgPool,
+        token_hash: &str,
+        session_key: &str,
+    ) -> LiveSwitches {
+        sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id) VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3)")
+            .bind(session_key).bind(token_hash).bind(self.channel.to_string())
+            .execute(pool).await.unwrap();
+        let switches = LiveSwitches(LiveTerminateSwitch::new());
+        switches.set_terminate(Some(true));
+        switches
+    }
+
     fn record_at_runtime_root(&self, state: HostedState) -> HostedExecution {
         let mut record = stored(&self.server, state);
         record.owner.runtime_root = crate::config::runtime_root()
@@ -473,6 +494,38 @@ impl P11TerminationRig {
             "foreground_process_group_id": FRESH, "foreground_processes": [{"pid": FRESH}]});
         let reply = json!({"result": {"type": "pane_process_info", "process_info": info}});
         *self.server.process_info.lock().unwrap() = Some(reply);
+    }
+
+    pub fn show_placed(&self, logical: &str, nonce: &str, token: Option<&str>, live: bool) {
+        let label = match token {
+            Some(_) => logical.to_owned(),
+            None => crate::services::herdr_launch::workspace_marker(logical, nonce),
+        };
+        *self.server.placed_workspace.lock().unwrap() = Some(PlacedWorkspace {
+            label,
+            token: token.map(str::to_owned),
+        });
+        self.server.gone.store(false, Ordering::SeqCst);
+        let env = if live {
+            let context =
+                crate::services::tui_prompt_dedupe::binding_context::context_path("claude", nonce)
+                    .unwrap();
+            env_naming(&context)
+        } else {
+            Vec::new()
+        };
+        let seconds = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let mut os = FakeOs::launched(env).starting(SHELL, &[start(seconds)]);
+        if !live {
+            os.parents.remove(&PROVIDER);
+            let info = json!({"pane_id": PANE, "shell_pid": SHELL,
+                "foreground_process_group_id": SHELL, "foreground_processes": [{"pid": SHELL}]});
+            *self.server.process_info.lock().unwrap() =
+                Some(json!({"result": {"type": "pane_process_info", "process_info": info}}));
+        } else {
+            *self.server.process_info.lock().unwrap() = None;
+        }
+        self.os.swap(Arc::new(os));
     }
 
     /// Every write the server received, as `(method, pane_id)`, in order.

@@ -1,7 +1,8 @@
+use crate::db::postgres::{self, PostgresTestLifecycleGuard};
 use sqlx::PgPool;
 
 pub struct TestPostgresDb {
-    _lock: crate::db::postgres::PostgresTestLifecycleGuard,
+    _lock: Option<PostgresTestLifecycleGuard>,
     admin_url: String,
     database_name: String,
     pub database_url: String,
@@ -17,24 +18,43 @@ impl TestPostgresDb {
             .ok()
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| "postgres".to_string());
-        let admin_url = format!("{base}/{admin_db}");
+        let mut db = Self::uncreated(&base, format!("{base}/{admin_db}"), Some(lock));
+        postgres::create_test_database(&db.admin_url, &db.database_name, "db::auto_queue tests")
+            .await
+            .expect("create postgres auto_queue test db");
+        db.cleanup_armed = true;
+        db
+    }
+
+    fn uncreated(base: &str, admin_url: String, lock: Option<PostgresTestLifecycleGuard>) -> Self {
         let database_name = format!("agentdesk_db_auto_queue_{}", uuid::Uuid::new_v4().simple());
         let database_url = format!("{base}/{database_name}");
-        crate::db::postgres::create_test_database(
-            &admin_url,
-            &database_name,
-            "db::auto_queue tests",
-        )
-        .await
-        .expect("create postgres auto_queue test db");
-
         Self {
             _lock: lock,
             admin_url,
             database_name,
             database_url,
-            cleanup_armed: true,
+            cleanup_armed: false,
         }
+    }
+
+    /// Runs a child on an isolated copy after the template pool has closed.
+    pub async fn with_clone_for_child<T>(&self, run: impl FnOnce(&str) -> T) -> T {
+        let (base, _) = self.database_url.rsplit_once('/').unwrap();
+        // The template holds the lifecycle lock until the child and its clone are gone.
+        let mut db = Self::uncreated(base, self.admin_url.clone(), None);
+        postgres::clone_test_database(
+            &db.admin_url,
+            &db.database_name,
+            &self.database_name,
+            "boot session hosts",
+        )
+        .await
+        .expect("clone migrated boot session hosts database");
+        db.cleanup_armed = true;
+        let output = run(&db.database_name);
+        db.drop().await;
+        output
     }
 
     pub async fn connect_and_migrate(&self) -> PgPool {

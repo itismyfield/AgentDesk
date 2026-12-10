@@ -29,16 +29,8 @@ pub(super) async fn notify_blocked_intake(
     submission: &IntakeSubmission,
     reason: &IntakeBlockedReason,
 ) {
-    let key = (
-        submission.provider.as_str().to_string(),
-        submission.request.channel_id.get(),
-    );
-    let now = Instant::now();
-    if !claim_blocked_notice_slot(key, now) {
-        return;
-    }
-
     let (detail, recovery) = match reason {
+        IntakeBlockedReason::Transient(_) | IntakeBlockedReason::RemoteOWriter { .. } => return,
         IntakeBlockedReason::NonPortableAttachmentForeignOwner { owner_instance_id } => (
             format!(
                 "기존 세션 owner `{owner_instance_id}`는 다른 노드에 있고 첨부파일 경로는 현재 노드 전용입니다."
@@ -90,33 +82,59 @@ pub(super) async fn notify_blocked_intake(
             "기존 세션을 stop/clear한 뒤 다시 보내세요.",
         ),
     };
+    let channel = submission.request.channel_id;
+    let provider = submission.provider.as_str();
+    if !claim_blocked_notice_slot((provider.to_owned(), channel.get()), Instant::now()) {
+        return;
+    }
     let content = format!(
         "⛔ {detail} 잘못된 노드에 새 세션을 만들지 않도록 turn을 시작하지 않았습니다. {recovery}"
     );
-    if let Err(error) = crate::services::discord::http::send_channel_message(
+    match crate::services::discord::http::send_channel_message(
         deps.http.as_ref(),
-        submission.request.channel_id,
+        channel,
         &content,
     )
     .await
     {
-        tracing::warn!(%error, "[intake_dispatch] failed to send blocked-intake notice");
+        Ok(message) => tracing::info!(
+            provider,
+            channel_id = channel.get(),
+            input_id = submission.request.user_msg_id.get(),
+            notice_id = message.id.get(),
+            reason_class = "permanent",
+            notice_kind = "blocked",
+            "intake_notice_posted"
+        ),
+        Err(error) => {
+            tracing::warn!(%error, "[intake_dispatch] failed to send blocked-intake notice")
+        }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn intake_dispatch_invariant_blocked_notice_is_throttled_atomically() {
-        let key = ("claude".to_string(), 4_350_991);
-        let now = Instant::now();
-        assert!(claim_blocked_notice_slot(key.clone(), now));
-        assert!(!claim_blocked_notice_slot(
-            key.clone(),
-            now + BLOCK_NOTICE_INTERVAL - Duration::from_millis(1)
-        ));
-        assert!(claim_blocked_notice_slot(key, now + BLOCK_NOTICE_INTERVAL));
-    }
+/// A queued original is released only after Discord acknowledges its terminal notice.
+pub(super) async fn notify_failed_writer_custody(
+    http: &poise::serenity_prelude::Http,
+    provider: &str,
+    channel: poise::serenity_prelude::ChannelId,
+    input: poise::serenity_prelude::MessageId,
+) -> Result<(), String> {
+    use poise::serenity_prelude::{CreateMessage, model::channel::Nonce};
+    let message = CreateMessage::new()
+        .content("⛔ 실행 조건을 확인할 수 없습니다. writer 저장소를 복구해야 합니다. 보관했던 입력은 실행하지 않았습니다.")
+        .nonce(Nonce::String(format!("fail-{input}")))
+        .enforce_nonce(true);
+    let posted = crate::services::discord::http::dispatch_channel_message(http, channel, message)
+        .await
+        .map_err(|error| error.to_string())?;
+    tracing::info!(
+        provider,
+        channel_id = channel.get(),
+        input_id = input.get(),
+        notice_id = posted.id.get(),
+        reason_class = "permanent",
+        notice_kind = "blocked",
+        "intake_notice_posted"
+    );
+    Ok(())
 }

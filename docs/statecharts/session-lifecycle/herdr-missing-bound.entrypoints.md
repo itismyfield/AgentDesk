@@ -33,7 +33,7 @@ The search covered the five hosted-record mutation APIs, their callers, direct S
 | 23 | `src/services/discord/recovery_engine/herdr_row_end.rs:492` row end | `Boundary` / `Retire` projection | Existing terminal source proof |
 | 24 | `src/services/discord/recovery_engine/herdr_row_end_live.rs:67` live row end | `Boundary` / `Retire` projection | Existing managed-turn settlement |
 | 25 | `src/services/claude/herdr_return.rs:84` return retirement | `Retire` projection | Existing explicit return path, unchanged |
-| 26 | `src/db/dispatched_sessions/hosted_execution/legacy_return.rs:41` remove retired record | Outside model: legacy return | Retired proof plus exact owner/nonce SQL; no Missing fix changes this path |
+| 26 | `src/db/dispatched_sessions/hosted_execution/legacy_return.rs` remove retired record | Outside model: legacy return | Retired proof plus exact owner/nonce SQL; no Missing fix changes this path |
 | 27 | `src/services/discord/runtime_bootstrap.rs:860` reconciliation latch | `Reconnect`, `Reboot` | Boot ordering, durable row survives process restart |
 | 28 | `src/services/discord/herdr_terminate/root_replaced/preclaim.rs:19` preclaim | `Input` / `Read` projection | Existing remembered/replaced-server candidates only; ordinary Missing is not recovered here |
 | 29 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:903` idle start | `Input` | Restored front and new front share this path |

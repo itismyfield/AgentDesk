@@ -1,4 +1,6 @@
 use super::*;
+
+const REFERENCE: &str = "op://AgentDesk/Gemini API/credential";
 use std::os::unix::fs::PermissionsExt;
 
 fn stub(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
@@ -31,7 +33,7 @@ async fn fake_lookup_success_missing_auth_and_timeout_are_fixed_safe_classes() {
         let executable = stub(dir.path(), &body);
         let mut command = Command::new(executable);
         let start = std::time::Instant::now();
-        let (key, outcome) = load(None, &mut command, &CancellationToken::new()).await;
+        let (key, outcome) = load(None, &mut command, REFERENCE, &CancellationToken::new()).await;
         assert_eq!(outcome, expected);
         assert_eq!(key.is_some(), has_key);
         assert!(!format!("{key:?}/{outcome:?}").contains("fixture-lookup-sentinel"));
@@ -56,7 +58,7 @@ async fn cancellation_waits_for_owned_child_and_captured_key_never_looks_up() {
     );
     let mut command = Command::new(&executable);
     let cancel = CancellationToken::new();
-    let lookup = load(None, &mut command, &cancel);
+    let lookup = load(None, &mut command, REFERENCE, &cancel);
     tokio::pin!(lookup);
     loop {
         tokio::select! {
@@ -85,6 +87,7 @@ async fn cancellation_waits_for_owned_child_and_captured_key_never_looks_up() {
     let (key, outcome) = load(
         SecretString::new("fixture-captured-sentinel".into()),
         &mut command,
+        REFERENCE,
         &CancellationToken::new(),
     )
     .await;
@@ -121,13 +124,14 @@ fn isolated_startup_captures_key_before_runtime_and_builder_children() {
     let env_stub = dir.path().join("print-env");
     std::fs::write(
         &env_stub,
-        "#!/bin/sh\nprintf '%s' \"${GEMINI_API_KEY-unset}\"\n",
+        "#!/bin/sh\nprintf '%s' \"${GEMINI_API_KEY-unset}:${GEMINI_API_KEY_FALLBACK-unset}\"\n",
     )
     .unwrap();
     std::fs::set_permissions(&env_stub, std::fs::Permissions::from_mode(0o700)).unwrap();
     let output = std::process::Command::new(binary)
         .env_clear()
         .env("GEMINI_API_KEY", "fixture-probe-sentinel")
+        .env("GEMINI_API_KEY_FALLBACK", "fixture-fallback-sentinel")
         .arg(env_stub)
         .output()
         .unwrap();

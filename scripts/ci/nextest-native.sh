@@ -20,13 +20,13 @@ ci() { python3 scripts/ci/nextest_ci.py "$@"; }
 mkdir -p "$dir/extract"
 
 if [ "$phase" != run ]; then
-  cargo nextest archive --lib --workspace --archive-file "$archive"
-  cargo nextest list --archive-file "$archive" --workspace-remap "$GITHUB_WORKSPACE" \
-    --ignore-default-filter --message-format json >"$dir/universe.json"
+  ci archive --output "$dir" --workspace-remap "$GITHUB_WORKSPACE"
+  archives=()
+  while IFS= read -r arg; do archives+=("$arg"); done <"$dir/archive-args"
   python3 scripts/ci/rust_test_sources.py compare --platform "$platform" --list "$dir/universe.json" \
     --json-out "$dir/compare.json"
   python3 scripts/ci/pg_test_classifier.py classify --list "$dir/universe.json" --json-out "$dir/selection.json"
-  ci plan --universe "$dir/universe.json" --only "$dir/selection.json" --archive "$archive" \
+  ci plan --universe "$dir/universe.json" --only "$dir/selection.json" "${archives[@]}" \
     --workers 1 --sha "$sha" --scope "$scope" --rust-version 1.94.1 \
     --nextest-version "$(cargo nextest --version | awk 'NR==1 {print $2}')" \
     --target "$(rustc -vV | sed -n 's/^host: //p')" --output "$dir/plan"
@@ -38,13 +38,8 @@ if [ "$phase" = prepare ]; then
   exit 0
 fi
 
-code=0
-env -u AGENTDESK_ROOT_DIR cargo nextest run --archive-file "$archive" --workspace-remap "$GITHUB_WORKSPACE" \
-  --extract-to "$dir/extract" --extract-overwrite --config-file "$dir/plan/worker-0.toml" \
-  --profile ci --no-tests fail || code=$?
-echo "$code" >"$record/exit-code"
-junit="$(find "$dir/extract" "$GITHUB_WORKSPACE/target" -path '*/nextest/ci/junit.xml' 2>/dev/null | head -n 1 || true)"
-[ -z "$junit" ] || cp "$junit" "$record/junit.xml"
+env -u AGENTDESK_ROOT_DIR python3 scripts/ci/nextest_ci.py run-worker --plan "$dir/plan/plan.json" \
+  --config "$dir/plan/worker-0.toml" --record "$record" --extract-to "$dir/extract" || true
 
 # The audit, not the run's exit code, decides: every planned test must have run and passed.
 status=0

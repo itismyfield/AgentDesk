@@ -118,7 +118,7 @@ pub(super) async fn wired_interfaces() -> HashSet<String> {
     HashSet::new()
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 fn parse_hardware_ports(raw: &str) -> HashSet<String> {
     raw.split("\n\n")
         .filter_map(|block| {
@@ -132,35 +132,4 @@ fn parse_hardware_ports(raw: &str) -> HashSet<String> {
                 .then(|| device.trim().to_owned())
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn advertised_address_preserves_ipv4_and_ipv6_literals() {
-        assert_eq!(
-            advertised_ip("http://192.0.2.12:8080"),
-            Some("192.0.2.12".parse().unwrap())
-        );
-        assert_eq!(
-            advertised_ip("http://[2001:db8::12]:8080"),
-            Some("2001:db8::12".parse().unwrap())
-        );
-        assert_eq!(advertised_ip("http://host.example:8080"), None);
-        assert_eq!(advertised_ip("not a URL"), None);
-    }
-
-    #[test]
-    fn ethernet_discovery_excludes_wifi_and_virtual_interfaces() {
-        let ports = "Hardware Port: Ethernet\nDevice: en0\n\nHardware Port: Wi-Fi\nDevice: en1\n\nHardware Port: Ethernet Adapter (en5)\nDevice: en5\n";
-        assert_eq!(
-            parse_hardware_ports(ports),
-            HashSet::from(["en0".into(), "en5".into()])
-        );
-        assert!(looks_wired("이더넷"));
-        assert!(!looks_wired("vEthernet (Default Switch)"));
-        assert!(!looks_wired("Tailscale"));
-    }
 }

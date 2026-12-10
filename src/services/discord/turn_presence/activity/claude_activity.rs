@@ -53,19 +53,38 @@ pub(super) fn supplement(
     guard: MutexGuard<'_, Watch>,
     key: &Key,
     strict: bool,
+    fact: &crate::services::tui_o::writer::input_facts::ChannelFact,
     ask: impl FnOnce() -> Busy,
 ) -> Answer {
+    let open_after = match &guard.outcome {
+        Outcome::Source { facts, .. } => facts.open_window(),
+        Outcome::Tail(reader) => reader.facts.open_window(),
+        _ => None,
+    }
+    .map(|(after, _)| after);
     let mut token = None;
     let mut answer = ask_pane(watch, guard, key, strict, || {
         let busy = ask();
         if busy.is_busy() {
             token = busy.token;
             observed(Activity::Busy, "open_activity_busy")
+        } else if let Some(snapshot) = busy.token
+            && open_after.is_some_and(|open| {
+                ended(
+                    &snapshot,
+                    &fact.binding.source,
+                    key.channel,
+                    open..fact.through,
+                )
+            })
+        {
+            token = Some(snapshot);
+            observed(Activity::Idle, "open_activity_ended")
         } else {
             observed(Activity::Unknown, "open_without_progress")
         }
     });
-    if answer.0.activity == Activity::Busy {
+    if answer.0.activity != Activity::Unknown {
         if !current(&token) {
             return at(
                 &lock(watch),
@@ -78,6 +97,23 @@ pub(super) fn supplement(
     }
     answer
 }
+fn ended(
+    snapshot: &Snapshot,
+    source: &crate::services::tui_o::shadow::SourceId,
+    channel: u64,
+    range: std::ops::Range<u64>,
+) -> bool {
+    use crate::services::cluster::stream_relay::SourceFileIdentity;
+    #[cfg(unix)]
+    let file = SourceFileIdentity::Unix {
+        dev: source.dev,
+        ino: source.ino,
+    };
+    #[cfg(not(unix))]
+    let file = SourceFileIdentity::Unavailable;
+    snapshot.watcher_turn_evidence(channel, &source.path, file, &range) == Foreground::Idle
+}
+
 pub(super) fn ready(session: &str) -> bool {
     crate::services::claude_tui::readiness::observe(session, None).is_some()
 }

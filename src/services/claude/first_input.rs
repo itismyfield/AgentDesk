@@ -57,13 +57,65 @@ pub fn submit_created(
     tmux_session_name: &str,
     prompt: &str,
 ) -> Result<Submitted, SubmissionError> {
-    submit(
+    submit_on_created_pane(
         transcript_path_string,
         fresh_turn_start_offset,
         None,
         tmux_session_name,
         prompt,
     )
+}
+
+fn submit_on_created_pane(
+    transcript: &str,
+    offset: u64,
+    cancel: Option<&CancelToken>,
+    session: &str,
+    prompt: &str,
+) -> Result<Submitted, SubmissionError> {
+    crate::services::claude_tui::owner_input::with_first_prompt(session, || {
+        submit(transcript, offset, cancel, session, prompt)
+    })
+    .inspect_err(|_| stopped_before_key(cancel))
+}
+
+pub fn submit_recovered_prompt(
+    (session, sid, transcript): (&str, &str, &str),
+    prompt: &str,
+    cancel: &CancelToken,
+) -> Result<Submitted, SubmissionError> {
+    crate::services::claude_tui::guarded_outcome::set_fresh_receipt_source(transcript, sid);
+    let offset = claude_tui_fresh_turn_start_offset(std::path::Path::new(transcript));
+    submit_on_created_pane(transcript, offset, Some(cancel), session, prompt)
+}
+
+pub fn observe_recovered_prompt(
+    (session, sid, transcript): (&str, &str, &str),
+    sender: Sender<StreamMessage>,
+    cancel: std::sync::Arc<CancelToken>,
+    submitted: Submitted,
+) -> Result<(), String> {
+    let (result, harvest, offset) = observe(
+        transcript,
+        sender.clone(),
+        Some(cancel),
+        session,
+        sid,
+        submitted,
+    )
+    .map_err(SubmissionError::into_legacy)?;
+    if matches!(result, ReadOutputResult::SessionDied { .. }) {
+        return Err("claude tui session died before turn completion".into());
+    }
+    emit_claude_tui_watcher_handoff_read_from(
+        &sender,
+        transcript,
+        session,
+        std::path::Path::new(transcript),
+        offset,
+        harvest.source_file,
+    );
+    Ok(())
 }
 
 /// The created execution's first prompt through the owner waiting for it: the owner reserves its
@@ -78,6 +130,16 @@ pub(super) fn submit_owned(
 ) -> Result<Submitted, crate::services::claude_tui::owner_input::OwnedLaunch> {
     use crate::services::claude_tui::owner_input::{self, Lineage, OwnedLaunch};
     let target = owner_input::created_tmux_target("claude", tmux_session_name)?;
+    if let Some(nonce) = target["execution_nonce"].as_str() {
+        tui_session_launch::register_owned_tmux_launch(
+            tmux_session_name,
+            nonce,
+            (
+                resolved_session_id,
+                std::path::Path::new(transcript_path_string),
+            ),
+        );
+    }
     let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
     let (ticket, transcript, session) = (
         slot.clone(),
@@ -87,7 +149,7 @@ pub(super) fn submit_owned(
     let sid = resolved_session_id.to_owned();
     let submit = Box::new(move |frame: String| {
         crate::services::claude_tui::guarded_outcome::set_fresh_receipt_source(&transcript, &sid);
-        let submitted = submit(
+        let submitted = submit_on_created_pane(
             &transcript,
             fresh_turn_start_offset,
             cancel_token.as_deref(),
@@ -196,36 +258,6 @@ pub fn submit_owned_for_test(
         tmux_session_name,
         resolved_session_id,
     )
-}
-
-/// The readiness retry loop with injected readiness and sleep, for tests outside this module.
-#[cfg(any(test, feature = "test-support"))]
-pub fn submit_using_for_test(
-    transcript_path_string: &str,
-    fresh_turn_start_offset: u64,
-    ready: impl FnMut() -> Result<(), SubmissionError>,
-    sleep: impl FnMut(std::time::Duration),
-    tmux_session_name: &str,
-) -> Result<Submitted, SubmissionError> {
-    submit_using(
-        transcript_path_string,
-        fresh_turn_start_offset,
-        ready,
-        sleep,
-        tmux_session_name,
-    )
-}
-
-/// The readiness exhaustion message, for tests outside this module.
-#[cfg(any(test, feature = "test-support"))]
-pub fn exhausted_for_test(detail: Option<&str>) -> String {
-    exhausted(detail)
-}
-
-/// The fresh prompt readiness attempt limit, for tests outside `claude`.
-#[cfg(any(test, feature = "test-support"))]
-pub fn claude_tui_fresh_prompt_max_ready_attempts_for_test() -> usize {
-    CLAUDE_TUI_FRESH_PROMPT_MAX_READY_ATTEMPTS
 }
 
 pub(super) fn observe(

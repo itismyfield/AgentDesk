@@ -1,5 +1,6 @@
 //! Provider-neutral process, codec, session, and tool-policy substrate for line-delimited JSON CLIs.
 
+pub mod child_ownership;
 pub mod codec;
 pub mod dialects;
 pub mod policy;
@@ -21,11 +22,6 @@ pub fn execute_streaming(
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
     match dialect {
-        StreamJsonDialectId::Grok => {
-            dialects::execute(dialects::StreamJsonDialect::Grok, request, sender)
-        }
-        StreamJsonDialectId::Agy => {
-            dialects::execute(dialects::StreamJsonDialect::Antigravity, request, sender)
-        }
+        StreamJsonDialectId::Agy => dialects::agy::execute(request, sender),
     }
 }

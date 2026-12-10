@@ -19,10 +19,14 @@ from pathlib import Path
 
 try:
     from ci.rust_test_inflow import audit_test_files, is_rust_source
-    from rust_cfg import find_test_only_cfg_attribute
+    from ci.rust_test_sources import lib_inventory
+    from ci.source_guard_rows import parse_source_guard_rows
+    from rust_cfg import file_is_test_only, find_test_only_cfg_attribute
 except ModuleNotFoundError:  # imported from a repo-root unittest
     from scripts.ci.rust_test_inflow import audit_test_files, is_rust_source
-    from scripts.rust_cfg import find_test_only_cfg_attribute
+    from scripts.ci.rust_test_sources import lib_inventory
+    from scripts.ci.source_guard_rows import parse_source_guard_rows
+    from scripts.rust_cfg import file_is_test_only, find_test_only_cfg_attribute
 
 
 PRODUCTION_PREFIXES = (
@@ -435,7 +439,7 @@ def risky_integer_column(column: str) -> bool:
 
 
 def audit_unwrap_panic(lines: list[AddedLine]) -> list[str]:
-    findings: list[str] = []
+    candidates: list[tuple[AddedLine, str]] = []
     for added in lines:
         if (
             not is_selected_production_path(added.path)
@@ -450,11 +454,24 @@ def audit_unwrap_panic(lines: list[AddedLine]) -> list[str]:
             continue
         for pattern, label in UNWRAP_PATTERNS:
             if pattern.search(added.text):
-                findings.append(
-                    f"{added.path}:{added.line_no}: new production {label}; "
-                    "handle the error or add `agentdesk-audit: allow-unwrap` with rationale"
-                )
-    return findings
+                candidates.append((added, label))
+    if not candidates:
+        return []
+
+    try:
+        file_cfg_texts = lib_inventory(Path.cwd()).file_cfg_texts
+    except (OSError, ValueError):
+        # An unreadable inventory cannot justify an exemption.
+        file_cfg_texts = {}
+    test_files = {
+        path for path in {added.path for added, _ in candidates}
+        if file_is_test_only(file_cfg_texts.get(Path(path).resolve()))
+    }
+    return [
+        f"{added.path}:{added.line_no}: new production {label}; "
+        "handle the error or add `agentdesk-audit: allow-unwrap` with rationale"
+        for added, label in candidates if added.path not in test_files
+    ]
 
 
 def audit_migration_integers(lines: list[AddedLine]) -> list[str]:
@@ -589,10 +606,6 @@ def audit_mutant_hooks(
 # Test-policy rule 2: added test lines reading `.rs` text pass only in a listed guard or a non-test fn of its file.
 # Not caught: a new test calling an existing helper that reads source, and paths built at run time.
 SOURCE_GUARD_ALLOWLIST = Path("scripts/ci/source_text_guard_allowlist.txt")
-SOURCE_GUARD_TOOLS = frozenset({"lexer", "direct", "include_str", "scanner"})
-SOURCE_GUARD_ROW_RE = re.compile(
-    r"(\S+) ((?:[A-Za-z_][A-Za-z0-9_]*::)+([A-Za-z_][A-Za-z0-9_]*)) \| ([^|]*?) \| (.*)"
-)
 # The lexer's own file may name it; its other source reads are still checked.
 SOURCE_LEXER_DEFINITION = "src/test_support.rs"
 SOURCE_LEXER_RE = re.compile(
@@ -624,29 +637,11 @@ SOURCE_GUARD_HINT = (
 def load_source_guard_allowlist(path: Path = SOURCE_GUARD_ALLOWLIST) -> tuple[set[str], list[str]]:
     """Allowlisted test names and format findings: two `# ` header lines, then one row per test."""
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        text = path.read_text(encoding="utf-8")
     except OSError:
         return set(), [f"{path}: missing; it lists the source-text guards kept on purpose"]
-    findings: list[str] = []
-    if len(lines) < 2 or not all(line.startswith("# ") for line in lines[:2]):
-        findings.append(f"{path}:1: needs its two `# ` header comment lines")
-    names: set[str] = set()
-    seen: set[tuple[str, str]] = set()
-    for line_no, line in enumerate(lines[2:], start=3):
-        match = SOURCE_GUARD_ROW_RE.fullmatch(line)
-        if match is None:
-            findings.append(f"{path}:{line_no}: expected `<crate> <module path>::<test> | <tool> | <reason>`")
-            continue
-        crate, test_id, name, tool, reason = match.groups()
-        if tool not in SOURCE_GUARD_TOOLS:
-            findings.append(f"{path}:{line_no}: tool `{tool}` is not one of {sorted(SOURCE_GUARD_TOOLS)}")
-        if not reason.strip():
-            findings.append(f"{path}:{line_no}: `{test_id}` needs a reason")
-        if (crate, test_id) in seen:
-            findings.append(f"{path}:{line_no}: `{test_id}` is listed twice")
-        seen.add((crate, test_id))
-        names.add(name)
-    return names, findings
+    rows, findings = parse_source_guard_rows(text, path)
+    return {test_id.rsplit("::", 1)[-1] for _, test_id in rows}, findings
 
 
 def source_read_lines(source: str) -> dict[int, str]:

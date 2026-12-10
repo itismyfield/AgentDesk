@@ -64,6 +64,16 @@ class CoreScopeTests(unittest.TestCase):
         with self.assertRaisesRegex(MissingCoreTests, "mod::pg15"):
             select_core_ids(self.repo, replacements)
 
+    def test_relay_lane_moved_to_an_upper_test_package_still_selects_its_tests(self):
+        # `scenario_census_e2e` left the root binary for adk-upper-relay.
+        manifest = self.repo / "scripts/relay_authority_contract_targets.json"
+        doc = json.loads(manifest.read_text())
+        doc["lanes"][0]["command"] = ["cargo", "test", "--lib", "--package=adk-upper-relay", "mod::relay_"]
+        manifest.write_text(json.dumps(doc))
+        moved = {("adk-upper-relay", name) for _, name in self.core if name.startswith("mod::relay_")}
+        universe = {test_id for test_id in self.core if not test_id[1].startswith("mod::relay_")} | moved
+        self.assertEqual(select_core_ids(self.repo, universe), universe)
+
     def test_unreadable_core_contract_is_reported(self):
         (self.repo / "scripts/tui_o_body_probes.json").write_text('{"schema_version": 1, "probes": []}')
         with self.assertRaisesRegex(CoreScopeError, "census"):

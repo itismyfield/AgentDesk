@@ -34,6 +34,7 @@ use std::time::Duration;
 pub(in crate::services::discord) const NATIVE_ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c743";
 const PROMPT: &str = "canary clear before the first new input\n한글";
 const AFTER_CLEAR: &str = "first instruction after clear";
+const RESPONSE: &str = "clear relaunch completed";
 pub(in crate::services::discord) const NEW_NATIVE_ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c744";
 const TEST_BOT: &str = "e51-isolated-test-bot";
 
@@ -413,7 +414,7 @@ impl CanaryFixture {
         fs::write(&cli, format!(r#"#!/bin/sh
 if [ "${{1-}}" = --version ]; then echo 'codex-cli 0.157.1'; exit 0; fi
 if [ "${{1-}} ${{2-}}" = 'resume --help' ]; then echo '--dangerously-bypass-hook-trust'; exit 0; fi
-python3 - "$@" <<'PY'
+exec python3 - "$@" 2>"$0.stderr" <<'PY'
 import datetime, json, os, pathlib, sys
 context_path = pathlib.Path(os.environ['AGENTDESK_BINDING_CONTEXT'])
 context = json.loads(context_path.read_text())
@@ -427,7 +428,7 @@ rows = [
 path = pathlib.Path(context['provider_root']) / ('rollout-' + identity + '.jsonl')
 path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
 (root / 'fresh-argv.json').write_text(json.dumps(sys.argv[1:]))
-# The test polls fresh-context, so it must never be visible half-written.
+# A receipt of the CLI reading its immutable context and writing its rollout.
 fresh = root / 'fresh-context.tmp'
 fresh.write_text(str(context_path))
 os.replace(fresh, root / 'fresh-context')
@@ -465,19 +466,16 @@ PY
     }
 
     pub(in crate::services::discord) async fn wait_new_context(&self) -> BindingContext {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if let Ok(path) = fs::read_to_string(self.root.path().join("fresh-context")) {
-                    let context: BindingContext = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-                    if crate::services::tui_prompt_dedupe::binding_context::observe_spawn_nonce_marker(CANARY_TMUX)
-                        == SpawnNonceMarker::Known(context.execution_nonce.clone()) {
-                        eprintln!("E51_LAUNCH_STAMP nonce={} root={:?}", context.execution_nonce, context.provider_root);
-                        break context;
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        }).await.expect("the actual cold launch did not publish its fresh nonce")
+        let context = absent_launch_tests::auxiliary_tests::wait_context_after(
+            self,
+            &self.context.execution_nonce,
+        )
+        .await;
+        eprintln!(
+            "E51_LAUNCH_STAMP nonce={} root={:?}",
+            context.execution_nonce, context.provider_root
+        );
+        context
     }
 
     async fn publish_context(
@@ -534,37 +532,33 @@ PY
             output,
             "{}",
             json!({"type":"response_item","payload":{"type":"message","role":"assistant",
-            "content":[{"type":"output_text","text":"clear relaunch completed"}]}})
+            "content":[{"type":"output_text","text":RESPONSE}]}})
         )
         .unwrap();
         output.flush().unwrap();
         if split_tick {
             tokio::time::timeout(Duration::from_secs(20), async {
-                loop {
-                    observed.extend(api.take());
-                    let seen = observed.iter().any(|call| {
-                        let Some(body) = call.strip_prefix(&format!(
-                            "PATCH /api/v10/channels/{CANARY_CHANNEL}/messages/900001 "
-                        )) else {
-                            return false;
-                        };
-                        serde_json::from_str::<serde_json::Value>(body).unwrap()["content"]
-                            .as_str()
-                            .is_some_and(|content| relays_body(content, "clear relaunch completed"))
-                    });
-                    if seen {
-                        break;
-                    }
+                while !crate::services::discord::inflight::load_inflight_state_read_only(
+                    &ProviderKind::Codex,
+                    CANARY_CHANNEL,
+                )
+                .is_some_and(|row| {
+                    row.full_response == RESPONSE && !row.terminal_delivery_committed
+                }) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
             .await
-            .expect("split tick must observe the exact body PATCH before Done");
-            eprintln!("E51_SPLIT_TICK exact body PATCH observed before Done");
+            .expect("split tick must persist the relaunched body's text before Done");
+            observed.extend(api.take());
+            assert!(
+                observed.iter().all(|call| !call.contains(RESPONSE)),
+                "the TUI bridge must buffer the body until terminal: {observed:?}"
+            );
         }
         for row in [
             json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"new-clear-turn",
-                "last_agent_message":"clear relaunch completed"}}),
+                "last_agent_message":RESPONSE}}),
             json!({"type":"event_msg","payload":{"type":"composer_ready","turn_id":"new-clear-turn"}}),
         ] {
             writeln!(output, "{row}").unwrap();
@@ -583,80 +577,91 @@ impl Drop for CanaryFixture {
     }
 }
 
+const ISOLATED_CASE: &str = "ADK_DISCORD_COMMAND_TEST_CASE";
+
+pub(super) fn selected_case<T: Copy>(cases: &[(&str, T)]) -> Option<T> {
+    let label = std::env::var_os(ISOLATED_CASE)?;
+    Some(
+        cases
+            .iter()
+            .find(|(name, _)| label == *name)
+            .expect("known test case")
+            .1,
+    )
+}
+
+pub(super) fn assert_case_child(label: &str, command: &mut std::process::Command) {
+    let output = command
+        .env(ISOLATED_CASE, label)
+        .output()
+        .expect("run test case");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success()
+            && stdout.lines().any(|line| line
+                .starts_with("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ")),
+        "{label}: {}\n{stdout}\n{stderr}",
+        output.status
+    );
+}
+
+pub(super) fn isolated_case<T: Copy>(test: &str, cases: &[(&str, T)]) -> Option<T> {
+    if let Some(case) = selected_case(cases) {
+        return Some(case);
+    }
+    let name = test
+        .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
+        .unwrap_or(test);
+    for (label, _) in cases {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", name, "--nocapture", "--test-threads=1"]);
+        assert_case_child(label, &mut command);
+    }
+    None
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn canary_clear_reopens_launch_without_releasing_old_source_pg() {
-    clear_and_first_input(
-        concat!(
-            module_path!(),
-            "::canary_clear_reopens_launch_without_releasing_old_source_pg"
+    let test = concat!(
+        module_path!(),
+        "::canary_clear_reopens_launch_without_releasing_old_source_pg"
+    );
+    let cases = [
+        (
+            "canary_clear_reopens_launch_without_releasing_old_source_pg",
+            (false, false, CodexSourceMode::Verified),
         ),
-        (false, false),
-        CodexSourceMode::Verified,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn canary_clear_with_unwatched_external_tmux_launches_first_input_pg() {
-    clear_and_first_input(
-        concat!(
-            module_path!(),
-            "::canary_clear_with_unwatched_external_tmux_launches_first_input_pg"
+        (
+            "canary_clear_with_unwatched_external_tmux_launches_first_input_pg",
+            (true, false, CodexSourceMode::Verified),
         ),
-        (true, false),
-        CodexSourceMode::Verified,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn clear_without_core_session_still_retires_dead_canary_pg() {
-    clear_and_first_input(
-        concat!(
-            module_path!(),
-            "::clear_without_core_session_still_retires_dead_canary_pg"
+        (
+            "clear_without_core_session_still_retires_dead_canary_pg",
+            (true, true, CodexSourceMode::Verified),
         ),
-        (true, true),
-        CodexSourceMode::Verified,
-    )
-    .await;
-}
-
-/// A verified pin outlives a rollback of the process mode, so the clear must reopen launch there.
-#[tokio::test(flavor = "current_thread")]
-async fn shadow_canary_clear_launches_the_first_input_pg() {
-    let test = concat!(
-        module_path!(),
-        "::shadow_canary_clear_launches_the_first_input_pg"
-    );
-    clear_and_first_input(test, (false, false), CodexSourceMode::Shadow).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn shadow_canary_clear_without_core_session_launches_the_first_input_pg() {
-    let test = concat!(
-        module_path!(),
-        "::shadow_canary_clear_without_core_session_launches_the_first_input_pg"
-    );
-    clear_and_first_input(test, (true, true), CodexSourceMode::Shadow).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn legacy_canary_clear_launches_the_first_input_pg() {
-    let test = concat!(
-        module_path!(),
-        "::legacy_canary_clear_launches_the_first_input_pg"
-    );
-    clear_and_first_input(test, (false, false), CodexSourceMode::Legacy).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn legacy_canary_clear_without_core_session_launches_the_first_input_pg() {
-    let test = concat!(
-        module_path!(),
-        "::legacy_canary_clear_without_core_session_launches_the_first_input_pg"
-    );
-    clear_and_first_input(test, (true, true), CodexSourceMode::Legacy).await;
+        (
+            "shadow_canary_clear_launches_the_first_input_pg",
+            (false, false, CodexSourceMode::Shadow),
+        ),
+        (
+            "shadow_canary_clear_without_core_session_launches_the_first_input_pg",
+            (true, true, CodexSourceMode::Shadow),
+        ),
+        (
+            "legacy_canary_clear_launches_the_first_input_pg",
+            (false, false, CodexSourceMode::Legacy),
+        ),
+        (
+            "legacy_canary_clear_without_core_session_launches_the_first_input_pg",
+            (true, true, CodexSourceMode::Legacy),
+        ),
+    ];
+    let Some(case) = absent_launch_tests::isolated_canary_case(test, &cases) else {
+        return;
+    };
+    let (external_inventory, without_core, mode) = case;
+    clear_and_first_input(test, (external_inventory, without_core), mode).await;
 }
 
 /// Clears the pinned canary, sends the first input through intake and clears the relaunch again.
@@ -716,53 +721,39 @@ pub(in crate::services::discord) fn owner_epoch_error<T, E: AsRef<str>>(
 }
 
 #[tokio::test]
-async fn owner_epoch_retry_keeps_unrelated_error_on_first_observation() {
-    let calls = std::cell::Cell::new(0);
-    let observed = settled_owner_observation(
-        "OWNER_RETRY_CONTRACT unrelated_error_retries",
-        || {
-            let call = calls.get();
-            calls.set(call + 1);
-            std::future::ready(if call == 0 {
-                Err("fixture_io".to_owned())
-            } else {
-                Ok("Hold(\"owner_unresolved\")".to_owned())
-            })
-        },
-        owner_epoch_error,
-    )
-    .await;
-    assert_eq!(
-        observed,
-        Err("fixture_io".to_owned()),
-        "a non-owner-epoch error must remain the first observation"
-    );
-    assert_eq!(calls.get(), 1, "an unrelated error must not be reread");
-}
-
-#[tokio::test]
 async fn owner_epoch_retry_rechecks_one_transient_before_stable_hold() {
-    let calls = std::cell::Cell::new(0);
-    let observed = settled_owner_observation(
-        "OWNER_RETRY_CONTRACT transient_retries",
-        || {
-            let call = calls.get();
-            calls.set(call + 1);
-            std::future::ready(if call == 0 {
-                Err("owner_epoch".to_owned())
-            } else {
-                Ok("Hold(\"owner_unresolved\")".to_owned())
-            })
-        },
-        owner_epoch_error,
-    )
-    .await;
-    assert_eq!(
-        observed,
-        Ok("Hold(\"owner_unresolved\")".to_owned()),
-        "an owner-epoch error must be reread before accepting the observation"
-    );
-    assert_eq!(calls.get(), 2, "only the transient observation is retried");
+    for (label, initial_error, expected, expected_calls) in [
+        (
+            "OWNER_RETRY_CONTRACT unrelated_error_retries",
+            "fixture_io",
+            Err("fixture_io".to_owned()),
+            1,
+        ),
+        (
+            "OWNER_RETRY_CONTRACT transient_retries",
+            "owner_epoch",
+            Ok("Hold(\"owner_unresolved\")".to_owned()),
+            2,
+        ),
+    ] {
+        let calls = std::cell::Cell::new(0);
+        let observed = settled_owner_observation(
+            label,
+            || {
+                let call = calls.get();
+                calls.set(call + 1);
+                std::future::ready(if call == 0 {
+                    Err(initial_error.to_owned())
+                } else {
+                    Ok("Hold(\"owner_unresolved\")".to_owned())
+                })
+            },
+            owner_epoch_error,
+        )
+        .await;
+        assert_eq!(observed, expected, "{label}");
+        assert_eq!(calls.get(), expected_calls, "{label}");
+    }
 }
 
 async fn clear_and_first_input_at_tick(
@@ -831,6 +822,22 @@ async fn clear_and_first_input_at_tick(
     .await
     .unwrap();
     assert_no_retirement_warning(&cleared);
+    let prior = crate::services::discord::load_channel_recent_context(
+        fixture.shared.pg_pool.as_ref(),
+        channel,
+        None,
+        false,
+        false,
+        false,
+        crate::services::discord::prompt_builder::DispatchProfile::Full,
+        None,
+        Option::<&()>::None,
+    )
+    .await
+    .unwrap();
+    let path = fixture.old_source.path.canonicalize().unwrap();
+    assert!(prior.rendered_context.contains(&format!("{path:?}")));
+    assert!(!cleared.reply().contains(path.to_str().unwrap()));
     assert!(!fixture.alive.load(Ordering::SeqCst));
     let kills = fixture
         .fake
@@ -1086,7 +1093,6 @@ fn assert_no_retirement_warning(report: &ClearReport) {
 }
 
 pub(in crate::services::discord) fn assert_one_completed_response(sent: &[String]) {
-    const RESPONSE: &str = "clear relaunch completed";
     let mut body_calls = Vec::new();
     let mut summaries = Vec::new();
     let mut posts = 0;

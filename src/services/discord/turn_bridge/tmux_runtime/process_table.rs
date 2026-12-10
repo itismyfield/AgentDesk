@@ -31,19 +31,26 @@ pub(super) fn take_sigint_test_events() -> Vec<u32> {
 }
 
 #[cfg(test)]
-pub(super) fn set_process_backend_provider_pid_for_test(wrapper_pid: u32, provider_pid: u32) {
-    PROCESS_BACKEND_PROVIDER_PID_TEST_OVERRIDES
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .insert(wrapper_pid, provider_pid);
-}
+#[cfg(unix)]
+pub(super) mod pid_fixture {
+    use super::PROCESS_BACKEND_PROVIDER_PID_TEST_OVERRIDES;
 
-#[cfg(test)]
-pub(super) fn clear_process_backend_provider_pid_for_test(wrapper_pid: u32) {
-    PROCESS_BACKEND_PROVIDER_PID_TEST_OVERRIDES
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .remove(&wrapper_pid);
+    pub(in super::super) fn set_process_backend_provider_pid_for_test(
+        wrapper_pid: u32,
+        provider_pid: u32,
+    ) {
+        PROCESS_BACKEND_PROVIDER_PID_TEST_OVERRIDES
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(wrapper_pid, provider_pid);
+    }
+
+    pub(in super::super) fn clear_process_backend_provider_pid_for_test(wrapper_pid: u32) {
+        PROCESS_BACKEND_PROVIDER_PID_TEST_OVERRIDES
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&wrapper_pid);
+    }
 }
 
 #[cfg(unix)]
@@ -297,9 +304,7 @@ fn provider_command_match_score(command: &str, provider: &ProviderKind) -> u8 {
 #[cfg(unix)]
 fn command_is_agentdesk_provider_wrapper(command: &str) -> bool {
     let lower = command.to_ascii_lowercase();
-    lower.contains(" codex-tmux-wrapper")
-        || lower.contains(" qwen-tmux-wrapper")
-        || lower.contains(" tmux-wrapper")
+    lower.contains(" codex-tmux-wrapper") || lower.contains(" tmux-wrapper")
 }
 
 #[cfg(unix)]
@@ -307,11 +312,7 @@ fn provider_cli_binary_name(provider: &ProviderKind) -> Option<&'static str> {
     match provider {
         ProviderKind::Claude => Some("claude"),
         ProviderKind::Codex => Some("codex"),
-        ProviderKind::Qwen => Some("qwen"),
-        ProviderKind::Grok
-        | ProviderKind::Antigravity
-        | ProviderKind::OpenCode
-        | ProviderKind::Unsupported(_) => None,
+        ProviderKind::Antigravity | ProviderKind::Unsupported(_) => None,
     }
 }
 

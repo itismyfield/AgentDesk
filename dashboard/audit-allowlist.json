@@ -1,0 +1,10 @@
+{
+  "advisories": [
+    {
+      "id": "GHSA-mrhx-c7xc-m3w5",
+      "package": "zod",
+      "reason": "@a2ui/react and @a2ui/web_core 0.17.0 only work on their own nested zod 3.25.76 (forcing zod 4 breaks @path binding and custom components), and no zod 3 release carries the fix. That copy only validates release notes our own generator uploads, capped at 1MB by the API and reachable inside the tailnet. User decision dash-8602-zod3-1203 (2026-12-03).",
+      "revisit": "Remove this entry once @a2ui/react and @a2ui/web_core move to zod 4."
+    }
+  ]
+}

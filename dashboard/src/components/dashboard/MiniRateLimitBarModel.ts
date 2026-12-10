@@ -22,9 +22,9 @@ export interface RLProvider {
 export interface RawRLBucket {
   name: string;
   limit: number;
-  used: number;
-  remaining: number;
-  reset: number;
+  used: number | null;
+  remaining: number | null;
+  reset: number | null;
   utilization?: number;
 }
 
@@ -62,8 +62,6 @@ export function normalizeMiniRateLimitProviderLabel(provider: string): string {
       return "Codex";
     case "gemini":
       return "Gemini";
-    case "qwen":
-      return "Qwen";
     default:
       return provider ? provider.charAt(0).toUpperCase() + provider.slice(1) : provider;
   }
@@ -87,7 +85,8 @@ function normalizeBucketUtilization(bucket: RawRLBucket): number | null {
   ) {
     return Math.floor(clampPct(bucket.utilization));
   }
-  return bucket.limit > 0 && bucket.used >= 0 && bucket.remaining >= 0
+  return bucket.limit > 0 && typeof bucket.used === "number" && bucket.used >= 0
+    && typeof bucket.remaining === "number" && bucket.remaining >= 0
     ? Math.round((bucket.used / bucket.limit) * 100)
     : null;
 }
@@ -221,7 +220,7 @@ export function transformRLProviders(
         .filter((b) => !RL_HIDDEN_BUCKETS.has(b.name))
         .map((b) => {
           const utilization = normalizeBucketUtilization(b);
-          const resetAtMs = b.reset > 0 ? b.reset * 1000 : null;
+          const resetAtMs = b.reset !== null && b.reset > 0 ? b.reset * 1000 : null;
           const projectedUtilization = projectRateLimitBucketAtReset(
             { label: b.name, utilization, resetAtMs },
             nowMs,

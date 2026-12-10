@@ -9,12 +9,13 @@ pub(super) async fn resolve(
     pool: &sqlx::PgPool,
     channel: serenity::ChannelId,
     is_dm: bool,
-) -> Result<String, String> {
+) -> Result<String, IntakeBlockedReason> {
+    let dependency = |detail| IntakeBlockedReason::RoutingDependencyFailed { detail };
     let id = channel.get().to_string();
     if is_dm
         || agent_execution_node::channel_is_bound(pool, &id)
             .await
-            .map_err(|e| e.to_string())?
+            .map_err(|error| IntakeBlockedReason::postgres("channel policy lookup", error))?
     {
         return Ok(id);
     }
@@ -22,15 +23,15 @@ pub(super) async fn resolve(
     if !execution_capacity::automatic_enabled()
         && !agent_execution_node::has_channel_policy(pool)
             .await
-            .map_err(|e| e.to_string())?
+            .map_err(|error| IntakeBlockedReason::postgres("channel policy lookup", error))?
     {
         return Ok(id);
     }
     let deadline = tokio::time::Instant::now() + POLICY_LOOKUP_TIMEOUT;
     let metadata = tokio::time::timeout_at(deadline, channel.to_channel(deps.http))
         .await
-        .map_err(|_| "Discord channel policy lookup timed out".to_string())?
-        .map_err(|e| format!("Discord channel policy lookup failed: {e}"))?;
+        .map_err(|_| dependency("Discord channel policy lookup timed out".into()))?
+        .map_err(|e| dependency(format!("Discord channel policy lookup failed: {e}")))?;
     let serenity::Channel::Guild(guild) = metadata else {
         return Ok(id);
     };
@@ -44,14 +45,14 @@ pub(super) async fn resolve(
     }
     let parent = guild
         .parent_id
-        .ok_or("Discord thread has no parent channel")?;
+        .ok_or_else(|| dependency("Discord thread has no parent channel".into()))?;
     let parent_name = tokio::time::timeout_at(
         deadline,
         crate::services::discord::session_runtime::resolve_channel_name(deps.http, parent),
     )
     .await
-    .map_err(|_| "Discord channel policy lookup timed out".to_string())?
-    .map_err(|e| format!("Discord channel policy lookup failed: {e}"))?;
+    .map_err(|_| dependency("Discord channel policy lookup timed out".into()))?
+    .map_err(|e| dependency(format!("Discord channel policy lookup failed: {e}")))?;
     if !crate::services::discord::agentdesk_config::thread_inheritance_enabled(
         parent,
         parent_name.as_deref(),
@@ -225,12 +226,9 @@ mod tests {
             parent.to_string()
         );
         parent_behavior.store(1, std::sync::atomic::Ordering::SeqCst);
-        assert!(
-            resolve(&deps, &pool, child, false)
-                .await
-                .unwrap_err()
-                .starts_with("Discord channel policy lookup failed:")
-        );
+        assert!(matches!(resolve(&deps, &pool, child, false).await,
+                Err(IntakeBlockedReason::RoutingDependencyFailed { detail })
+                    if detail.starts_with("Discord channel policy lookup failed:")));
         assert_eq!(
             crate::services::discord::resolve_thread_parent(&http, child).await,
             Some((parent, None)),
@@ -245,7 +243,9 @@ mod tests {
             .await
             .unwrap()
             .unwrap_err(),
-            "Discord channel policy lookup timed out"
+            IntakeBlockedReason::RoutingDependencyFailed {
+                detail: "Discord channel policy lookup timed out".into(),
+            }
         );
         assert_eq!(
             resolve(&deps, &pool, child, true).await.unwrap(),

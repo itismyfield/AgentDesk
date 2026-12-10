@@ -24,7 +24,7 @@ names another host (`host_gate.rs:20-36`), so a failed Herdr create never reads 
 | Path | Code | Model value / action |
 |---|---|---|
 | Claude TUI tmux spawn: host marker, then nonce + context | `claude/tui_session_launch.rs:86,150`; `claude.rs:1833` | Init `marker = t1`, `hostKind = tmux` |
-| Plain tmux provider spawns (nonce only) | `claude.rs:2734`; `codex.rs:1642`; `qwen.rs:62` | same tmux marker; admitted only while `.host_kind` is absent/tmux |
+| Plain tmux provider spawns (nonce only) | `claude.rs:2734`; `codex.rs:1642`; `qwen.rs:62` (removed) | same tmux marker; admitted only while `.host_kind` is absent/tmux |
 | Stat registration of the same source | `tui_prompt_dedupe/runtime_binding.rs:240-251` → `binding_events.rs:874-882` | `ResumeLogged = FALSE` (no record, `recorded = t0`) |
 | Herdr create: row Pending, host marker, nonce | `herdr_launch.rs:482-499` | `Launch` success: `marker = h2`, `hostKind = herdr` |
 | Herdr create failing after its markers | `herdr_launch.rs:531-548` (indeterminate / NotSent) | `Start = "failedcreate"` (`h1`, pane may run) |
@@ -166,7 +166,7 @@ verified record later. Main since `1c4742af92` (#8184) pins that stat from the e
 same-session hook (`claude_source.rs` `promote_registered`), so new executions that got a prompt
 hook are verified; records logged before it, or of an execution that ended before such a hook,
 still need the recovery below.
-Observed 11-15 16:2x (read only): channel 1559670200419352696 (`claude-tui-2-e2e`) has this shape
+Observed 11-15 16:2x (read only): channel `claude-tui-2-e2e` has this shape
 (latest seq 294, own resume start of nonce `8be5…`, unverified; its row names that nonce Retired).
 
 Rule after the change: with no verified pin, the latest record is pinned now when all hold: a
@@ -216,3 +216,23 @@ After main `d40c06eb47` merged, the model is unchanged: the same-session promoti
 start's record verified earlier, which `Verified = TRUE` already covers, and the recovery still
 covers records without it. The Herdr reboot test now refuses another execution's Retired row at the
 identity check (its pin is verified) instead of the pin check; both rest on the missing end proof.
+## Legacy tmux end proof after a host reboot (#8905)
+
+A `Legacy` row can have no `.host_kind` file even when the tmux probe proves
+the named session ended. The earlier reboot rule required a `tmux` marker,
+so it refused a transcript whose device alone had changed. A proven reboot
+transcript can now use the absent marker together with the `Legacy` row and
+the ended probe. An explicit Herdr marker still requires its own retired row.
+
+`Transcript = "renumbered"` represents the same path, inode, and first-record
+session from a pre-boot binding. Before launching, the resolved transcript
+must match that verified file and still reach O's stored read offset. The
+binding has no recorded birth time or file size.
+
+`ResumeSameTranscript` requires delivery on that transcript from a queued
+request with the legacy end evidence. Both configurations use
+`ResumeLogged = TRUE`, so the last tmux resume nonce matches the binding.
+`IdLegacyRebootBefore` expects a liveness violation. `IdLegacyRebootFixed`
+expects all enabled rules to hold. When the last resume goes unlogged and
+leaves a different nonce, the absent marker cannot prove tmux ownership at
+the earlier nonce check, so that combination remains outside the guarantee.

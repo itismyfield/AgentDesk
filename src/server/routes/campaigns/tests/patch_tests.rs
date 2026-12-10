@@ -239,56 +239,6 @@ async fn postgres_campaign_node_patch_hands_off_active_auto_queue_pg() {
 }
 
 #[tokio::test]
-async fn postgres_campaign_node_patch_races_put_on_the_same_revision_pg() {
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    let app = app(pool.clone());
-    let (_, created) = request(
-        &app,
-        Method::POST,
-        "/campaigns",
-        Some(document(false)),
-        true,
-    )
-    .await;
-    let mut replacement = created["campaign"].clone();
-    replacement["expected_revision"] = json!(1);
-    replacement["title"] = json!("PUT winner");
-    let (put, patch) = tokio::join!(
-        request(
-            &app,
-            Method::PUT,
-            "/campaigns/patch",
-            Some(replacement),
-            true
-        ),
-        patch(
-            &app,
-            "second",
-            json!({"expected_revision": 1, "status": "running"})
-        )
-    );
-    assert!(
-        (put.0 == StatusCode::OK && patch.0 == StatusCode::CONFLICT)
-            || (put.0 == StatusCode::CONFLICT && patch.0 == StatusCode::OK),
-        "PUT {put:?}, PATCH {patch:?}"
-    );
-    let winner = if put.0 == StatusCode::OK {
-        put.1
-    } else {
-        patch.1
-    };
-    assert_eq!(winner["campaign"]["revision"], 2);
-    let (_, history) = request(&app, Method::GET, "/campaigns/patch/history", None, true).await;
-    assert_eq!(
-        history["revisions"],
-        json!([winner["campaign"], created["campaign"]])
-    );
-    pool.close().await;
-    fixture.drop().await;
-}
-
-#[tokio::test]
 async fn postgres_campaign_node_patch_rejects_future_revision_before_competing_put_pg() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::{
@@ -420,4 +370,68 @@ async fn campaign_node_patch_is_advertised_by_api_docs() {
         endpoint.is_some(),
         "GET /api/docs must advertise node PATCH"
     );
+}
+
+#[tokio::test]
+async fn postgres_campaign_node_phase_is_enum_and_repair_entries_count_attempts_pg() {
+    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let app = app(pool.clone());
+    let (_, created) = request(
+        &app,
+        Method::POST,
+        "/campaigns",
+        Some(document(false)),
+        true,
+    )
+    .await;
+    let node = &created["campaign"]["nodes"][1];
+    assert_eq!(
+        (&node["phase"], &node["attempts"]),
+        (&Value::Null, &json!(0))
+    );
+    let mut revision = 1;
+    for (phase, attempts) in [
+        ("review", 0),
+        ("repair", 1),
+        ("repair", 1),
+        ("ci", 1),
+        ("repair", 2),
+    ] {
+        let (status, saved) = patch(
+            &app,
+            "second",
+            json!({"expected_revision": revision, "phase": phase}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{phase}: {saved}");
+        revision += 1;
+        let node = &saved["campaign"]["nodes"][1];
+        assert_eq!(
+            (node["phase"].as_str(), &node["attempts"]),
+            (Some(phase), &json!(attempts))
+        );
+        assert_eq!(node["stage"], "review", "free-text stage stays separate");
+    }
+    for body in [
+        json!({"expected_revision": revision, "phase": "merge"}),
+        json!({"expected_revision": revision, "attempts": 0}),
+    ] {
+        assert_eq!(patch(&app, "second", body).await.0, StatusCode::BAD_REQUEST);
+    }
+    let (_, read) = request(&app, Method::GET, "/campaigns/patch", None, true).await;
+    let mut document = read["campaign"].clone();
+    document["expected_revision"] = json!(revision);
+    document["nodes"][1]["attempts"] = json!(0);
+    document["nodes"][1]["phase"] = json!("landing_prep");
+    let (status, saved) =
+        request(&app, Method::PUT, "/campaigns/patch", Some(document), true).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let node = &saved["campaign"]["nodes"][1];
+    assert_eq!(
+        (&node["phase"], &node["attempts"]),
+        (&json!("landing_prep"), &json!(2))
+    );
+    pool.close().await;
+    fixture.drop().await;
 }

@@ -22,7 +22,6 @@ Examples:
 | `agent-cc`    | claude   | `AgentDesk-claude-agent-cc`        |
 | `dev-cdx`     | codex    | `AgentDesk-codex-dev-cdx`          |
 | `research-gm` | gemini   | `AgentDesk-gemini-research-gm`     |
-| `sandbox-oc`  | opencode | `AgentDesk-opencode-sandbox-oc`    |
 | `sandbox-qw`  | qwen     | `AgentDesk-qwen-sandbox-qw`        |
 
 The CLI is the source of truth — never hard-code these names in scripts.
@@ -55,7 +54,7 @@ The session name has three segments joined by `-`:
 1. **Fixed prefix** `AgentDesk` (constant `TMUX_SESSION_PREFIX` in
    `src/services/provider.rs`).
 2. **Provider id** — the lowercase id from the provider registry:
-   `claude` | `codex` | `gemini` | `opencode` | `qwen`.
+   `claude` | `codex` | `qwen` | `grok` | `antigravity`.
 3. **Sanitized channel** — the Discord channel name / stable channel
    identifier with:
    - every character that is not `[A-Za-z0-9_-]` replaced by `-`,
@@ -139,9 +138,8 @@ positively identified. Pure offline audits use the distinct
 type so audit results can never be mistaken for adoption-grade matches.
 
 AgentDesk-managed sessions foreground the `agentdesk` tmux-wrapper subcommand
-(`tmux-wrapper`, `codex-tmux-wrapper`, `qwen-tmux-wrapper`, …), so the pane
-current command for such sessions is `agentdesk`, not `claude` / `codex` /
-`qwen`. `is_agentdesk_managed_wrapper_command` detects that case and the
+(`tmux-wrapper`, `codex-tmux-wrapper`), so the pane
+current command for such sessions is `agentdesk`. `is_agentdesk_managed_wrapper_command` detects that case and the
 matcher trusts the session-name-encoded provider for these. The supervisor
 layer should still verify the provider child process out of band before
 relying on the matched binding for cancellation / kill decisions.

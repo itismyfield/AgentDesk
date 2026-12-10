@@ -142,7 +142,7 @@ async fn unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once
             assert!(history.state.fetched.load(Ordering::SeqCst) > 0);
             assert!(history.state.returned.lock().unwrap().contains(&f.message),
                 "the original input must actually be rediscovered from REST history");
-            assert!(history.state.unhandled.lock().unwrap().is_empty());
+            history.assert_no_unhandled();
             tokio::time::timeout(Duration::from_secs(5), async {
                 while f.effects.load(Ordering::SeqCst) == 0 || !f.disk().is_empty() {
                     tokio::task::yield_now().await;

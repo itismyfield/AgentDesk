@@ -143,26 +143,17 @@ pub struct TuiPromptAnchor {
     pub message_id: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExternalInputRelayOwner {
-    Unassigned,
-    BridgeAdapter,
-    TuiPromptRelay,
-    TmuxWatcher,
-    SessionBoundRelay,
-}
-
-impl ExternalInputRelayOwner {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Unassigned => "unassigned",
-            Self::BridgeAdapter => "bridge_adapter",
-            Self::TuiPromptRelay => "tui_prompt_relay",
-            Self::TmuxWatcher => "tmux_watcher",
-            Self::SessionBoundRelay => "session_bound_relay",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ExternalInputRelayOwner {
+        Unassigned => "unassigned",
+        BridgeAdapter => "bridge_adapter",
+        TuiPromptRelay => "tui_prompt_relay",
+        TmuxWatcher => "tmux_watcher",
+        SessionBoundRelay => "session_bound_relay",
     }
-}
+    pub fn as_str(self) -> &'static str
+);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalInputRelayLease {
@@ -353,13 +344,13 @@ mod state;
 pub mod terminal_custody;
 
 pub use session_rotation::*;
-#[cfg(test)]
-pub(crate) use shadow_peek::hold_binding_peek_lock_for_tests;
 pub use shadow_peek::peek_tmux_runtime_binding;
+pub(crate) use shadow_peek::try_peek_transcript_paths;
 
 pub(crate) use extract::is_discord_relayed_user_prompt;
 #[cfg(test)]
 use extract::native_turn_is_open;
+pub(in crate::services) use extract::starts_with_xmlish_tag;
 pub use extract::*;
 use extract::{
     is_user_prefixed_subagent_notification_machine_event, normalize_line_endings,

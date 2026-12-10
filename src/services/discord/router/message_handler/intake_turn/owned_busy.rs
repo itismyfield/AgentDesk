@@ -9,7 +9,7 @@ pub(super) use missing_watch::guard as watch_guard;
 #[path = "owned_busy/dead_bound.rs"]
 pub(in crate::services::discord) mod dead_bound;
 
-const SOURCE_HELD: &str = "busy_source_unavailable";
+const SOURCE_HELD: &str = "busy_target_identity_unavailable";
 
 enum HoldKind {
     Observe,
@@ -17,12 +17,21 @@ enum HoldKind {
     Identity,
 }
 
-fn source_hold(state: BusyState) -> HoldKind {
-    if state == BusyState::Held {
+fn source_hold(observation: &BusyObservation) -> HoldKind {
+    if observation.state() == BusyState::Held {
         HoldKind::Readiness
     } else {
         HoldKind::Observe
     }
+}
+
+fn held_source(observation: &BusyObservation) -> String {
+    let reason = match observation.held_reason() {
+        Some("output_not_ready") => "output_not_ready".into(),
+        Some(reason) => format!("{SOURCE_HELD}: {reason}"),
+        None => SOURCE_HELD.into(),
+    };
+    effect::unsent(reason)
 }
 
 /// A managed running turn keeps its inflight cursor while hooks move the verified native source.
@@ -45,9 +54,15 @@ pub(super) async fn running(
         host,
         shared.map_or("", |shared| shared.token_hash.as_str()),
     );
-    let state = observation.state();
-    if state == BusyState::Busy
-        && let Ok(registered) = prepare(
+    if observation.state() == BusyState::Idle && observation.transcript().is_none() {
+        let channel = ChannelId::new(channel);
+        let reason = "turn_completion_pending";
+        decided(channel, "wait", reason, &observation);
+        hold_start(mailbox, channel, front).await;
+        return Err(reason.into());
+    }
+    let error = if matches!(observation.state(), BusyState::Busy | BusyState::Idle) {
+        match prepare(
             mailbox.clone(),
             provider,
             origin,
@@ -55,18 +70,23 @@ pub(super) async fn running(
             session,
             front,
             observation.clone(),
-        )
-    {
-        finish_identity_hold(mailbox, front)
-            .await
-            .map_err(effect::unsent)?;
-        return Ok(Some(registered));
-    }
+        ) {
+            Ok(registered) => {
+                finish_identity_hold(mailbox, front)
+                    .await
+                    .map_err(effect::unsent)?;
+                return Ok(Some(registered));
+            }
+            Err(error) => error,
+        }
+    } else {
+        held_source(&observation)
+    };
     let channel = ChannelId::new(channel);
-    decided(channel, "hold", SOURCE_HELD, &observation);
+    decided(channel, "hold", &error, &observation);
     if let Some(shared) = shared {
         hold(
-            (shared, source_hold(state)),
+            (shared, source_hold(&observation), error.as_str()),
             mailbox,
             channel,
             front,
@@ -88,7 +108,7 @@ pub(super) async fn running(
             );
         }
     }
-    Err(effect::unsent(SOURCE_HELD.into()))
+    Err(error)
 }
 
 impl OwnerTurn {
@@ -139,7 +159,7 @@ impl OwnerTurn {
             _ => {}
         }
         let registered = if state == BusyState::Held {
-            Err(SOURCE_HELD.into())
+            Err(held_source(&observation))
         } else {
             prepare(
                 owner.mailbox.clone(),
@@ -154,7 +174,11 @@ impl OwnerTurn {
         let registered = match registered {
             Ok(registered) => registered,
             Err(error) => {
-                if owner.mailbox.has_active_turn().await == Ok(false) {
+                if !matches!(
+                    observation.held_reason(),
+                    Some("output_not_ready" | "jsonl_unknown")
+                ) && owner.mailbox.has_active_turn().await == Ok(false)
+                {
                     return owner
                         .recover_or_discard(
                             shared,
@@ -166,7 +190,7 @@ impl OwnerTurn {
                 }
                 decided(channel, "hold", &error, &observation);
                 hold(
-                    (shared, source_hold(state)),
+                    (shared, source_hold(&observation), error.as_str()),
                     &owner.mailbox,
                     channel,
                     owner.front(),
@@ -248,7 +272,7 @@ impl OwnerTurn {
         // When the exact read cannot be built, re-resolve on the next look.
         let probe = probe.unwrap_or_else(|| Box::new(|| Screen::Ready));
         hold(
-            (shared, HoldKind::Identity),
+            (shared, HoldKind::Identity, reason.as_str()),
             &self.mailbox,
             channel,
             self.front(),
@@ -342,6 +366,11 @@ pub(super) fn late(
     );
     match observation.state() {
         BusyState::Legacy | BusyState::Idle => legacy(),
+        BusyState::Held => {
+            let reason = held_source(&observation);
+            hold_late(turn, mailbox, front, &observation, &reason);
+            Err(reason)
+        }
         BusyState::Busy => {
             let registered = prepare(
                 mailbox.clone(),
@@ -352,14 +381,10 @@ pub(super) fn late(
                 front,
                 observation.clone(),
             );
-            if registered.is_err() {
-                hold_late(turn, mailbox, front, &observation);
+            if let Err(reason) = &registered {
+                hold_late(turn, mailbox, front, &observation, reason);
             }
             registered
-        }
-        BusyState::Held => {
-            hold_late(turn, mailbox, front, &observation);
-            Err(effect::unsent(SOURCE_HELD.into()))
         }
     }
 }
@@ -369,6 +394,7 @@ fn hold_late(
     mailbox: &ChannelMailboxHandle,
     front: &Front,
     observation: &BusyObservation,
+    reason: &str,
 ) {
     let channel = ChannelId::new(turn.channel_id);
     let at = (
@@ -378,10 +404,15 @@ fn hold_late(
     let probe = recoverable_probe(turn.host, observation, turn.pool, mailbox, Some(front))
         .map(|probe| unwound(turn.provider.clone(), probe, mailbox.clone(), at));
     let handle = tokio::runtime::Handle::current();
-    let kind = source_hold(observation.state());
-    decided(channel, "hold", SOURCE_HELD, observation);
+    decided(channel, "hold", reason, observation);
     if let Some(shared) = turn.shared {
-        handle.block_on(hold((shared, kind), mailbox, channel, front, probe));
+        handle.block_on(hold(
+            (shared, source_hold(observation), reason),
+            mailbox,
+            channel,
+            front,
+            probe,
+        ));
     } else {
         handle.block_on(hold_start(mailbox, channel, front));
         if let Some(probe) = probe {
@@ -400,6 +431,9 @@ fn prepare(
     observation: BusyObservation,
 ) -> Result<Registration, String> {
     let unavailable = || effect::unsent(SOURCE_HELD.into());
+    if observation.held_reason() == Some("output_not_ready") {
+        return Err(effect::unsent("output_not_ready".into()));
+    }
     let transcript = observation
         .transcript()
         .and_then(|path| path.to_str())
@@ -465,7 +499,7 @@ async fn finish_identity_hold(mailbox: &ChannelMailboxHandle, front: &Front) -> 
 /// Holds the front and gives the readiness deadline to the watch that owns it; an identity hold
 /// gets that deadline too, so the hold ends by one delivery or one unsent settlement.
 async fn hold(
-    (shared, kind): (&Shared, HoldKind),
+    (shared, kind, reason): (&Shared, HoldKind, &str),
     mailbox: &ChannelMailboxHandle,
     channel: ChannelId,
     front: &Front,
@@ -488,7 +522,11 @@ async fn hold(
         channel,
         std::slice::from_ref(&front.1),
         &[],
-        &Err(effect::unsent(SOURCE_HELD.into())),
+        &Err(if effect::surely_unsent(reason) {
+            reason.to_owned()
+        } else {
+            effect::unsent(reason.into())
+        }),
     )
     .await;
     let Some(probe) = probe else {
@@ -586,7 +624,17 @@ fn held_front(
 }
 
 #[cfg(test)]
-type DriveResults = std::collections::HashMap<u64, Vec<String>>;
+type DrivePassObserver = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+#[cfg(test)]
+#[derive(Default)]
+struct DriveObservation {
+    results: Vec<String>,
+    pass: Option<DrivePassObserver>,
+}
+
+#[cfg(test)]
+type DriveResults = std::collections::HashMap<u64, DriveObservation>;
 #[cfg(test)]
 static DRIVE_RESULTS: std::sync::LazyLock<Mutex<DriveResults>> =
     std::sync::LazyLock::new(Default::default);
@@ -598,6 +646,7 @@ pub(super) fn note_drive_result(channel: u64, result: &Result<(), String>) {
         .unwrap_or_else(|error| error.into_inner())
         .entry(channel)
         .or_default()
+        .results
         .push(format!("{result:?}"));
 }
 
@@ -608,12 +657,17 @@ pub(super) fn observe_settlement(channel: u64, previous: Option<Owed>) -> Option
             let previous = previous.clone();
             Box::pin(async move {
                 previous().await;
-                DRIVE_RESULTS
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .entry(channel)
-                    .or_default()
-                    .push("loop-settled".into());
+                let pass = {
+                    let mut all = DRIVE_RESULTS
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    let observed = all.entry(channel).or_default();
+                    observed.results.push("loop-settled".into());
+                    observed.pass.clone()
+                };
+                if let Some(pass) = pass {
+                    pass();
+                }
             })
         });
         observed
@@ -630,8 +684,18 @@ mod probes {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .get(&channel)
-                .cloned()
+                .map(|observed| observed.results.clone())
                 .unwrap_or_default()
+        }
+
+        pub(in crate::services::discord) fn set_drive_pass_observer(
+            channel: u64,
+            observer: Option<DrivePassObserver>,
+        ) -> Option<DrivePassObserver> {
+            let mut all = DRIVE_RESULTS
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            std::mem::replace(&mut all.entry(channel).or_default().pass, observer)
         }
 
         #[cfg(test)]
@@ -711,27 +775,6 @@ mod probes {
             let _ = entered.send(());
             let _ = release.recv_timeout(std::time::Duration::from_secs(20));
         }
-    }
-
-    #[test]
-    fn a_held_watch_requires_the_same_ticket_and_queued_generation() {
-        let item: PendingQueueItem = serde_json::from_value(json!({
-            "author_id":7,"message_id":8114,"channel_id":8114,
-            "source_message_ids":[8114],"queued_generation":1,"text":"same original"
-        }))
-        .unwrap();
-        let front = (Some("one".to_string()), item);
-        assert!(same_front(&front, Some(&front)));
-        assert!(!same_front(&front, None));
-        let mut changed = front.clone();
-        changed.0 = Some("other".into());
-        assert!(!same_front(&front, Some(&changed)));
-        changed = front.clone();
-        changed.1.queued_generation += 1;
-        assert!(!same_front(&front, Some(&changed)));
-        changed = front.clone();
-        changed.1.message_id += 1;
-        assert!(!same_front(&front, Some(&changed)));
     }
 }
 

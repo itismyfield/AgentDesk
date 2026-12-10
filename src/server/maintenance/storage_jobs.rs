@@ -2,7 +2,32 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 
-use super::{MaintenanceFuture, MaintenanceJob, MaintenanceSchedule};
+use super::{MaintenanceFuture, MaintenanceJob, MaintenanceSchedule, WorkerExecutionScope};
+
+pub(super) struct FrameEvidencePruneJob;
+
+impl MaintenanceJob for FrameEvidencePruneJob {
+    fn name(&self) -> &'static str {
+        "storage.frame_evidence_prune"
+    }
+
+    fn schedule(&self) -> MaintenanceSchedule {
+        MaintenanceSchedule::every(Duration::from_secs(60 * 60), Duration::from_secs(120))
+    }
+
+    fn scope(&self) -> WorkerExecutionScope {
+        WorkerExecutionScope::WorkerLocal
+    }
+
+    fn run<'a>(&'a self, _pool: &'a PgPool) -> MaintenanceFuture<'a> {
+        Box::pin(async {
+            use crate::services::tui_input::human_frame::history::v2::Registry;
+            tokio::task::spawn_blocking(Registry::prune_idle)
+                .await?
+                .map_err(anyhow::Error::msg)
+        })
+    }
+}
 
 /// `storage.target_sweep`: 30s keeps the monthly `target/` sweep off the
 /// boot-time pile-up (the job also self-triggers on the disk threshold).
@@ -48,6 +73,10 @@ impl MaintenanceJob for StorageTargetSweepJob {
             Duration::from_secs(30 * 24 * 60 * 60),
             STORAGE_TARGET_SWEEP_STARTUP_STAGGER,
         )
+    }
+
+    fn scope(&self) -> WorkerExecutionScope {
+        WorkerExecutionScope::WorkerLocal
     }
 
     fn run<'a>(&'a self, pool: &'a PgPool) -> MaintenanceFuture<'a> {
@@ -112,6 +141,10 @@ impl MaintenanceJob for StorageTmpPipelineSweepJob {
         )
     }
 
+    fn scope(&self) -> WorkerExecutionScope {
+        WorkerExecutionScope::WorkerLocal
+    }
+
     fn run<'a>(&'a self, pool: &'a PgPool) -> MaintenanceFuture<'a> {
         Box::pin(async move {
             let _ = pool;
@@ -138,6 +171,10 @@ impl MaintenanceJob for StorageHangDumpCleanupJob {
             Duration::from_secs(7 * 24 * 60 * 60),
             STORAGE_HANG_DUMP_CLEANUP_STARTUP_STAGGER,
         )
+    }
+
+    fn scope(&self) -> WorkerExecutionScope {
+        WorkerExecutionScope::WorkerLocal
     }
 
     fn run<'a>(&'a self, pool: &'a PgPool) -> MaintenanceFuture<'a> {
@@ -217,6 +254,7 @@ mod tests {
 
     #[test]
     fn disk_gc_job_schedules_match_documented_intervals() {
+        assert_eq!(FrameEvidencePruneJob.schedule().every_ms(), 60 * 60 * 1_000);
         assert_eq!(
             StorageTargetSweepJob.schedule().every_ms(),
             30 * 24 * 60 * 60 * 1_000

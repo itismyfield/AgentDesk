@@ -9,21 +9,17 @@ use super::redaction::{
     sha256_hex, usize_to_i64,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PromptContentVisibility {
-    AdkProvided,
-    UserDerived,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum PromptContentVisibility {
+        AdkProvided => "adk_provided",
+        UserDerived => "user_derived",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl PromptContentVisibility {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::AdkProvided => "adk_provided",
-            Self::UserDerived => "user_derived",
-        }
-    }
-
     pub fn kind(self) -> PromptManifestVisibilityKind {
         match self {
             Self::AdkProvided => PromptManifestVisibilityKind::AdkProvided,

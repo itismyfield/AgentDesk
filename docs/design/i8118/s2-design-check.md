@@ -1,6 +1,5 @@
 # #8118 S2a 착수 1 — 설계 ↔ 코드 대조, 겹침, 구현 계획
 
-<!-- doc-path-refs: proposed src/services/session_host/thread_launch.rs -->
 
 - 입력은 WebGPT pro 설계 `design-s2-1.out.md`(VERDICT: DESIGN_READY)다. 이 설계의 입력은 준비 묶음 `refs/review/i8118-s2-prep-1`(`b52e052e24`)이었다. 설계 원문은 lane-runs에 있고 저장소에는 없다.
 - 대조 기준:
@@ -23,9 +22,9 @@
 | F2 | `end_herdr`가 미확인에도 false를 돌려 tmux teardown으로 떨어진다(Q11①) | `clear_teardown.rs:148`; 미확인 `:160-164`(풀·키 없음), `:187-191`(행 Unknown/Conflict). 둘 다 `end_unconfirmed = true` 뒤 `return false`. 호출부 `:78`에서 false면 `:90` managed teardown으로 진행 | 확인 | Legacy·Missing(`:179,:182`)도 같은 false다. 설계가 요구한 "처리됨 / Legacy·Missing 확인 / 미확인" 3분이 반환형에 없다 |
 | F3 | `resume_fence::set_channel`이 `.is_herdr()` 하나에 기댄다 | `clear_teardown/resume_fence.rs:23-26` | 확인 | — |
 | F4 | `recorded_execution`이 gate 거절을 검증 없이 `Some(true)`로 기록한다(Q11②, P2-2) | `turn_host.rs:171-187`; 기록 `:165`; 검증 함수 `is_live_thread_endpoint` `:255-277` | 확인 | `for_turn`은 `resolve` 결과만 받는다. verified_bound는 `resolve`에서 위로 올려야 한다(`:224`에서 계산됨) |
-| F5 | `herdr_codex`는 자기 boot(`has_herdr_endpoint`)를 보고, `herdr_now`가 이미 읽힌다(Q11③) | `discord/commands/config/effort.rs:135-142`(`herdr_now`), `:146-158`(`herdr_codex`), `:186`(capability가 `herdr_now` 읽음), `:199`, `:258-262`; `discord/commands/tui_passthrough.rs:94,98` | 확인 | prod 호출부 3곳(`effort.rs:199,262`, `tui_passthrough.rs:94`). 시험 `effort_settings_tests.rs:536-548`이 `herdr_codex(provider, channel)` 시그니처를 직접 부른다 → 시그니처를 바꾸면 fixture 적응이 필요하다(FILES_AUTO 대상) |
+| F5 | `herdr_codex`는 자기 boot(`has_herdr_endpoint`)를 보고, `herdr_now`가 이미 읽힌다(Q11③) | `discord/commands/config/effort.rs:135-142`(`herdr_now`), `:146-158`(`herdr_codex`), `:186`(capability가 `herdr_now` 읽음), `:199`, `:258-262`; `discord/commands/tui_passthrough.rs:94,98` | 확인 | prod 호출부 3곳(`effort.rs:199,262`, `tui_passthrough.rs:94`). 시험 `effort_settings_tests.rs`이 `herdr_codex(provider, channel)` 시그니처를 직접 부른다 → 시그니처를 바꾸면 fixture 적응이 필요하다(FILES_AUTO 대상) |
 | F6 | `HostedObservation` 조회에 selector가 없다. 같은 snapshot에 넣을 수 있다(Q2) | `src/db/dispatched_sessions/hosted_execution.rs:204-209`(구조체), `:248-312`(`load_hosted_execution_pg`: id 해석 뒤 `:278-281` 단일 SELECT) | 확인 | `claude_session_id`를 `:279` SELECT에 더하면 hosted 상태와 같은 행 snapshot이 된다. 구조체를 만드는 곳은 prod `:308,:379`과 시험 helper 4곳이다 |
-| F7 | 기존 selector 삭제는 `hosted_execution IS NULL` 행만 대상이다(Q2) | `src/db/dispatched_sessions.rs:2086-2091,2112-2124` | 확인 | — |
+| F7 | 기존 selector 삭제는 `hosted_execution IS NULL` 행만 대상이다(Q2) | `src/db/dispatched_sessions.rs,2112-2124` | 확인 | — |
 | F8 | FreshSubstitution 위치(Q2·C2) | `claude/tui_session_launch/prepared.rs:119-151` | 확인 | — |
 | F9 | `input_runs_herdr`가 tmux probe를 생략해 Legacy를 관측 없이 Nothing으로 만든다(Q7) | `session_host/host_decision.rs:151-160`(`probe_tmux=false`), `:280-282`(`return Observed::Nothing`) | 확인·주의 | S2a에서는 Nothing이 여전히 Tmux(`:203`)라서 probe를 되살려도 동의 결과가 같다. 바뀌는 것은 Herdr 부모 아래 user_default 스레드 입력마다 tmux probe 1회(3초 상한)가 늘어나는 비용뿐이다(S1b 설계 이탈 6이 줄인 것). 넣는 시점은 계획 Q-P2 |
 | F10 | `host_decision`에 Present/Missing/ProbeFailed 관측이 이미 있다(Q1) | `host_decision.rs:283-289` | 확인 | — |

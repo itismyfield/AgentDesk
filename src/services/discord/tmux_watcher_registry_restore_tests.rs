@@ -17,6 +17,13 @@ fn permissive_delivery_fence(channel_id: ChannelId, site: &'static str) -> Termi
     )
 }
 
+/// Synthetic thread ID used both as the tmux name suffix and as its channel.
+const THREAD_ID: u64 = 100_000_000_000_000_101;
+
+fn thread_suffixed_tmux() -> String {
+    format!("AgentDesk-claude-adk-cc-t{THREAD_ID}")
+}
+
 fn live_watcher_handle(tmux_session_name: &str) -> TmuxWatcherHandle {
     TmuxWatcherHandle {
         tmux_session_name: tmux_session_name.to_string(),
@@ -40,8 +47,13 @@ fn live_watcher_handle(tmux_session_name: &str) -> TmuxWatcherHandle {
 fn restored_owner_makes_missing_registry_resolve_for_live_session() {
     let registry =
         TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
-    let tmux = "AgentDesk-claude-adk-cc-t1504468805772902471";
-    let channel = ChannelId::new(1_504_468_805_772_902_471);
+    let tmux = &thread_suffixed_tmux();
+    let channel = ChannelId::new(THREAD_ID);
+    assert_eq!(
+        tmux.strip_prefix("AgentDesk-claude-adk-cc-t"),
+        Some(channel.get().to_string().as_str())
+    );
+    assert_eq!(channel.get(), THREAD_ID);
 
     // No live watcher handle yet → registry misses (the #3018 drop trigger).
     assert_eq!(registry.owner_channel_for_tmux_session(tmux), None);
@@ -97,7 +109,7 @@ fn session_rebind_retains_owner_when_called_after_watcher_teardown() {
 fn live_watcher_handle_overrides_and_evicts_restored_owner() {
     let registry =
         TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
-    let tmux = "AgentDesk-claude-adk-cc-t1504468805772902471";
+    let tmux = &thread_suffixed_tmux();
     let restored_channel = ChannelId::new(111_000_000_000_000);
     let live_channel = ChannelId::new(222_000_000_000_000);
 
@@ -153,8 +165,8 @@ fn base_and_thread_suffixed_names_resolve_independently() {
     let registry =
         TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
     let base = "AgentDesk-claude-adk-cc";
-    let suffixed = "AgentDesk-claude-adk-cc-t1504468805772902471";
-    let channel = ChannelId::new(1_504_468_805_772_902_471);
+    let suffixed = &thread_suffixed_tmux();
+    let channel = ChannelId::new(THREAD_ID);
 
     registry.restore_owner_channel_for_tmux_session(suffixed, channel);
     assert_eq!(
@@ -174,8 +186,8 @@ fn base_and_thread_suffixed_names_resolve_independently() {
 fn clear_restored_owner_drops_binding() {
     let registry =
         TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
-    let tmux = "AgentDesk-claude-adk-cc-t1504468805772902471";
-    let channel = ChannelId::new(1_504_468_805_772_902_471);
+    let tmux = &thread_suffixed_tmux();
+    let channel = ChannelId::new(THREAD_ID);
 
     registry.restore_owner_channel_for_tmux_session(tmux, channel);
     registry.clear_restored_owner_for_tmux_session(tmux);
@@ -187,7 +199,7 @@ fn cancel_and_remove_channel_if_current_only_rolls_back_matching_claim() {
     let registry =
         TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
     let tmux = "AgentDesk-codex-adk-cdx";
-    let channel = ChannelId::new(1_504_468_805_772_902_471);
+    let channel = ChannelId::new(THREAD_ID);
     let handle = live_watcher_handle(tmux);
     let expected_output_path = handle.output_path.clone();
     let expected_cancel = handle.cancel.clone();
@@ -220,7 +232,7 @@ fn tmux_session_is_stale_does_not_fold_cancel_flag_into_heartbeat() {
     let registry =
         TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
     let tmux = "AgentDesk-codex-adk-cdx-fresh-cancel";
-    let channel = ChannelId::new(1_504_468_805_772_902_472);
+    let channel = ChannelId::new(THREAD_ID + 1);
     let handle = live_watcher_handle(tmux);
     let cancel = handle.cancel.clone();
     registry.insert(channel, handle);

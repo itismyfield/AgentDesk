@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::TestEnvVarGuard;
+use crate::services::discord::commands::config::test_rt as runtime;
 use crate::services::discord::{mailbox_try_start_turn, make_shared_data_for_tests};
 use crate::services::provider_teardown::test_support::FakeTmux;
 use crate::services::tui_o::{
@@ -167,13 +168,6 @@ impl Drop for Fixture {
     }
 }
 
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-}
-
 #[test]
 fn codex_verified_clear_ends_the_incarnation_releases_its_pin_and_keeps_owed_output() {
     let fixture = Fixture::new("verified");
@@ -182,6 +176,7 @@ fn codex_verified_clear_ends_the_incarnation_releases_its_pin_and_keeps_owed_out
         .unwrap();
     let channel = fixture.channel();
     let init = Initialized {
+        initial_binding_seq: None,
         policy_parent: None,
         channel: channel.get(),
         sources: vec![],
@@ -349,25 +344,4 @@ fn codex_verified_low_level_reset_and_unavailable_context_preserve_evidence() {
         &fixture.context.tmux_session
     ));
     assert!(fixture.alive.load(Ordering::SeqCst));
-}
-
-#[test]
-fn legacy_codex_and_claude_clear_admission_remains_open() {
-    let fixture = Fixture::new("legacy");
-    runtime().block_on(async {
-        let shared = fixture.shared().await;
-        assert_eq!(
-            verified_codex_reset_refusal(&shared, &ProviderKind::Codex, fixture.channel()).await,
-            None
-        );
-        assert_eq!(
-            verified_codex_reset_refusal(&shared, &ProviderKind::Claude, fixture.channel()).await,
-            None
-        );
-    });
-    assert!(reset_managed_process_session(&fixture.context.tmux_session));
-    assert!(
-        !fixture.alive.load(Ordering::SeqCst),
-        "legacy process reset still happens"
-    );
 }

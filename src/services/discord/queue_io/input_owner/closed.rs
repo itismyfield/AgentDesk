@@ -19,6 +19,25 @@ pub async fn owned(shared: &SharedData, channel: ChannelId) -> bool {
     }
 }
 
+/// Rechecks an installed owner's queued input after a recovery gate opens.
+#[cfg(unix)]
+pub async fn wake_waiting_owner(shared: &Arc<SharedData>, channel: ChannelId) {
+    let Some(mailbox) = shared.mailbox_peek(channel) else {
+        return;
+    };
+    let waiting = mailbox.v2_request(|slot| {
+        Ok(slot
+            .as_ref()
+            .is_some_and(|owner| !owner.snapshot.items.is_empty()))
+    });
+    if waiting.await == Ok(true) {
+        (shared.router_ports.owner_wake)(shared, channel);
+    }
+}
+
+#[cfg(not(unix))]
+pub async fn wake_waiting_owner(_: &Arc<SharedData>, _: ChannelId) {}
+
 /// Tells the channel's queue that the operation named by `reason` released what held it.
 pub fn closed(
     shared: &Arc<SharedData>,

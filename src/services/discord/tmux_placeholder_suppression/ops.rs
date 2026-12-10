@@ -572,19 +572,3 @@ async fn edit_placeholder_with_operation(
     );
     outcome
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FallbackPlaceholderCleanupDecision {
-    RelayCommitted,
-    PreserveInflightForCleanupRetry,
-}
-
-pub(crate) fn fallback_placeholder_cleanup_decision(
-    cleanup: &PlaceholderCleanupOutcome,
-) -> FallbackPlaceholderCleanupDecision {
-    if cleanup.is_committed() {
-        FallbackPlaceholderCleanupDecision::RelayCommitted
-    } else {
-        FallbackPlaceholderCleanupDecision::PreserveInflightForCleanupRetry
-    }
-}

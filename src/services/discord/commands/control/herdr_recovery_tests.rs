@@ -2,6 +2,91 @@
 use super::*;
 use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_queue};
 
+#[tokio::test]
+async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
+    use crate::services::cluster::intake_turn::{IntakeRequest, TurnKind};
+    use crate::services::discord::{
+        host_teardown_gate::test_support::ResumeOwnerWakeProbe, queue_io::input_ingress,
+        runtime_store::allocate_and_publish_process_generation_for_tests,
+    };
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _generation = allocate_and_publish_process_generation_for_tests(true);
+    await_within(
+        async {
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            shared
+                .restart
+                .reconcile_done
+                .store(true, std::sync::atomic::Ordering::Release);
+            let (channel, message) = (
+                ChannelId::new(7_340_504),
+                MessageId::new(100_000_000_839_804),
+            );
+            let mailbox = shared.mailbox(channel);
+            let persistence =
+                QueuePersistenceContext::new(&shared.provider, &shared.token_hash, None);
+            mailbox
+                .v2_ensure_channel(&persistence, channel)
+                .await
+                .unwrap();
+            let (_wake, _seen) = ResumeOwnerWakeProbe::install(&shared, channel, &mailbox);
+            let request = IntakeRequest {
+                intake_outbox_id: None,
+                channel_id: channel,
+                user_msg_id: message,
+                source_message_ids: vec![],
+                busy_followup_retry_user_msg_id: message,
+                request_owner: poise::serenity_prelude::UserId::new(7),
+                request_owner_name: "author".into(),
+                user_text: "waiting for the owner".into(),
+                reply_to_user_message: false,
+                defer_watcher_resume: false,
+                wait_for_completion: false,
+                merge_consecutive: false,
+                reply_context: None,
+                has_reply_boundary: false,
+                dm_hint: None,
+                turn_kind: TurnKind::Foreground,
+                preserve_on_cancel: true,
+            };
+            assert_eq!(
+                input_ingress::intake(
+                    &shared,
+                    &shared.provider,
+                    &request,
+                    vec![],
+                    input_ingress::IntakeSource::Live,
+                    false
+                )
+                .await,
+                Some(input_ingress::Intake::Accepted),
+            );
+            let mut report = ClearReport::default();
+            discard_waiting(
+                &shared,
+                &shared.provider,
+                channel,
+                None,
+                &BTreeSet::new(),
+                &mut report,
+            )
+            .await;
+            let reactions: Vec<_> = shared
+                .turn_view_reconciler
+                .ops()
+                .into_iter()
+                .filter(|op| op.target.message_id == message)
+                .map(|op| (op.emoji, op.add))
+                .collect();
+            assert_eq!(reactions, [('⏳', true), ('⏳', false)]);
+        },
+        WAIT_CAP,
+    )
+    .await;
+}
+
 /// An origin the recovery discard removes gets its cancelled receipt and is owed no longer.
 #[tokio::test(flavor = "current_thread")]
 async fn the_recovery_discard_settles_each_removed_origin_pg() {
@@ -247,6 +332,15 @@ mod retired_selector {
         runtime(&rig).block_on(async {
             let _root = crate::config::TestRuntimeRootGuard::new();
             let seeded = seeded(&rig, REPLACED, herdr::HostedState::Bound).await;
+            seeded
+                .shared
+                .core
+                .lock()
+                .await
+                .sessions
+                .get_mut(&seeded.channel)
+                .unwrap()
+                .session_id = Some("stale-memory-selector".into());
             rig.restore_shell();
 
             let report = seeded.clear().await;
@@ -257,6 +351,19 @@ mod retired_selector {
             assert_eq!(herdr::row(&seeded.pool, &seeded.key).await, retired());
             assert!(seeded.take_clear_flag().await, "the clear set its flag");
             assert_eq!(seeded.selected().await, None, "the next input starts fresh");
+            let (_, boundary) =
+                crate::db::session_transcripts::fetch_recent_channel_prompt_context(
+                    &seeded.pool,
+                    &seeded.channel.get().to_string(),
+                    3,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                boundary.unwrap().previous_session.unwrap().session_id,
+                SELECTOR
+            );
+            assert!(!report.reply().contains(SELECTOR));
             seeded.done().await;
         });
     }
@@ -281,17 +388,108 @@ mod retired_selector {
                 &record.execution_nonce,
             );
 
-            let reply = seeded.clear().await.reply();
+            let actor = poise::serenity_prelude::UserId::new(42);
+            let data = crate::services::discord::Data {
+                shared: seeded.shared.clone(),
+                token: "clear-audit-test".into(),
+                provider: ProviderKind::Claude,
+            };
+            let http = Arc::new(poise::serenity_prelude::Http::new(""));
+            let command = super::super::super::clear_audit::ClearCommand::Text;
+            let reply = command.run(&http, &data, seeded.channel, actor).await.unwrap().reply();
 
             assert_eq!(
                 reply,
                 "대화는 초기화했어요.\n대기 메시지 0건을 비웠어요.\n이전 Herdr 실행은 정리하지 못했어요. Herdr execution is admitted"
+            );
+            let rows: Vec<(String, String, String, serde_json::Value)> = sqlx::query_as(
+                "SELECT entity_type, entity_id, actor, detail
+                 FROM audit_logs WHERE action = 'reset'",
+            )
+            .fetch_all(&seeded.pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                rows,
+                [(
+                    "session".into(),
+                    seeded.key.clone(),
+                    actor.get().to_string(),
+                    serde_json::json!({
+                        "channel_id": seeded.channel.get().to_string(),
+                        "command": "!clear",
+                        "outcome": "partial",
+                    }),
+                )],
             );
             assert!(seeded.take_clear_flag().await, "a held clear resets provider memory");
             assert_eq!(seeded.selected().await, None);
             assert!(crate::db::dispatched_sessions::provider_resume_fence::load_by_resolved_key_pg(
                 &seeded.pool, &seeded.key,
             ).await.unwrap().is_some());
+
+            // Held clear finish must stay non-blocking and keep session/partial while sessions is locked.
+            let HostedLookup::Found(obs) = load_hosted_execution_pg(
+                &seeded.pool,
+                HostedLookupKey::SessionKey(&seeded.key),
+            )
+            .await
+            else {
+                panic!("expected hosted observation for held session");
+            };
+            assert_eq!(obs.session_key(), Some(seeded.key.as_str()));
+            let locker = crate::db::postgres::connect_test_pool(
+                &seeded.db.database_url,
+                "held clear sessions lock",
+            )
+            .await
+            .unwrap();
+            let mut lock_tx = locker.begin().await.unwrap();
+            sqlx::query("LOCK TABLE sessions IN ACCESS EXCLUSIVE MODE")
+                .execute(&mut *lock_tx)
+                .await
+                .unwrap();
+            let mut held_report = ClearReport::default();
+            held_report.execution = Some(ExecutionCleanup::Held("Herdr execution is admitted".into()));
+            let mut locked_audit = super::super::super::clear_audit::ClearAudit::new(
+                &seeded.pool,
+                seeded.channel,
+                actor,
+                "!clear",
+            );
+            crate::test_support::wait::await_within(
+                async {
+                    locked_audit
+                        .checkpoint_hosted(obs.session_id(), obs.session_key())
+                        .await;
+                    locked_audit.finish(&held_report).await;
+                },
+                std::time::Duration::from_secs(2),
+            )
+            .await;
+            lock_tx.rollback().await.unwrap();
+            locker.close().await;
+            let after_locked: Vec<(String, String, String, serde_json::Value)> = sqlx::query_as(
+                "SELECT entity_type, entity_id, actor, detail
+                 FROM audit_logs WHERE action = 'reset' ORDER BY id",
+            )
+            .fetch_all(&seeded.pool)
+            .await
+            .unwrap();
+            assert_eq!(after_locked.len(), 2);
+            assert_eq!(
+                after_locked[1],
+                (
+                    "session".into(),
+                    seeded.key.clone(),
+                    actor.get().to_string(),
+                    serde_json::json!({
+                        "channel_id": seeded.channel.get().to_string(),
+                        "command": "!clear",
+                        "outcome": "partial",
+                    }),
+                ),
+            );
             seeded.done().await;
         });
     }

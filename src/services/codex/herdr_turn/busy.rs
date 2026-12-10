@@ -108,7 +108,7 @@ fn locked(target: &HerdrTarget, request: &Request<'_>, text: &str, ledger: &dyn 
         Err(veto) => return withdraw(veto),
     }
     let ready = owner_input::ready_payload().map_err(|refusal| match refusal {
-        ReadyRefusal::Target(_) => Veto::PaneUnavailable,
+        ReadyRefusal::Target(_) | ReadyRefusal::PaneUnobserved => Veto::PaneUnavailable,
         ReadyRefusal::Lease(_) => Veto::LockContended,
     });
     if let Err(veto) = ready {

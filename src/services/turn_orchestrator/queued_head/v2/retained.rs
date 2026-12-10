@@ -1,4 +1,11 @@
 use super::*;
+
+#[derive(PartialEq, Eq)]
+enum HeldWait {
+    Ordinary,
+    Readiness,
+    ConfirmedTurn,
+}
 use crate::db::turns::TerminalOutcome;
 
 impl Owner {
@@ -50,9 +57,7 @@ impl Owner {
 
     /// `settle_due` without the delay notices, for a drive that has no notice sender.
     pub fn deadline_due(&self) -> Option<u64> {
-        // An uncapped hold names no due: nothing leaves the front at it.
-        let front = self.front_hold().filter(|_| !self.snapshot.uncapped());
-        let front = front.map(|hold| hold.due_at_ms);
+        let front = self.front_due();
         let front = [front, self.retry_due()].into_iter().flatten().min();
         self.head_due().or(front)
     }
@@ -72,7 +77,17 @@ impl Owner {
     }
 
     pub fn tick(&mut self, now: u64) -> Result<(), String> {
-        self.refuse_expired_front(now)?;
+        self.tick_at(now, false)
+    }
+
+    /// The boot recovery's tick leaves uncapped holds for the drive's first pane read.
+    pub fn boot_tick(&mut self, now: u64) -> Result<(), String> {
+        self.remember_boot_holds(now);
+        self.tick_at(now, true)
+    }
+
+    fn tick_at(&mut self, now: u64, boot: bool) -> Result<(), String> {
+        self.refuse_expired_front(now, boot)?;
         let mut next = self.snapshot.clone();
         next.consume_retry_due(now);
         if self.head_due().is_some_and(|due| now >= due) {
@@ -148,7 +163,13 @@ impl Owner {
                 .ok_or("active head disappeared")?
                 .phase = HeadPhase::Unknown;
         }
-        self.commit(next)?;
+        // Only this transition's own candidate may warm the session when it lands.
+        self.warming = delivered && self.pending.is_none();
+        let committed = self.commit(next);
+        if self.pending.is_none() {
+            self.warming = false;
+        }
+        committed?;
         self.project_slots();
         Ok(())
     }
@@ -161,7 +182,17 @@ impl Owner {
         proof: crate::services::claude_tui::owner_input::NotSentProof,
         now: u64,
     ) -> Result<(), String> {
-        self.hold_not_sent_with_due(key, proof, now, false)
+        self.hold_not_sent_with_due(key, proof, now, HeldWait::Ordinary)
+    }
+
+    /// Ends the preparation clock while a verified running turn owns the execution.
+    pub fn hold_turn_not_sent(
+        &mut self,
+        key: &AttemptRef,
+        proof: crate::services::claude_tui::owner_input::NotSentProof,
+        now: u64,
+    ) -> Result<(), String> {
+        self.hold_not_sent_with_due(key, proof, now, HeldWait::ConfirmedTurn)
     }
 
     /// The exact leaf proved no key; leave its original and first readiness due in one commit.
@@ -171,7 +202,7 @@ impl Owner {
         proof: crate::services::claude_tui::owner_input::NotSentProof,
         now: u64,
     ) -> Result<(), String> {
-        self.hold_not_sent_with_due(key, proof, now, true)
+        self.hold_not_sent_with_due(key, proof, now, HeldWait::Readiness)
     }
 
     fn hold_not_sent_with_due(
@@ -179,13 +210,14 @@ impl Owner {
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
         now: u64,
-        readiness: bool,
+        wait: HeldWait,
     ) -> Result<(), String> {
         let pre_key_hold =
             crate::services::claude_tui::owner_input::pre_key_hold_enabled(proof.channel());
         if self.routine_delivery_closed(key) {
             return self.refuse_not_sent(key, proof);
         }
+        let cold_pane = proof.cold_pane_held();
         proof.into_reason(&serde_json::to_value(key).map_err(|e| e.to_string())?)?;
         let mut next = self.snapshot.clone();
         let head = next
@@ -193,15 +225,34 @@ impl Owner {
             .take_if(|head| key.matches(head))
             .ok_or("stale held attempt")?;
         let message = head.original.message_id;
-        if readiness {
-            let cause = crate::services::claude_tui::input::PreparationHold::IDLE_EVIDENCE_PENDING;
-            next.remember_readiness_hold(head.members(), cause, now);
+        if wait == HeldWait::Readiness {
+            use crate::services::claude_tui::input::PreparationHold;
+            let cause = if cold_pane {
+                PreparationHold::COLD_PANE_UNOBSERVED
+            } else {
+                PreparationHold::IDLE_EVIDENCE_PENDING
+            };
+            let saved = next.remember_readiness_hold(head.members(), cause, now);
+            if cold_pane {
+                let hold = next
+                    .readiness_holds
+                    .iter_mut()
+                    .find(|hold| **hold == saved)
+                    .ok_or("cold pane readiness hold missing")?;
+                let pane = hold.cold_pane.get_or_insert_with(|| ColdPaneHold {
+                    attempt: key.attempt.clone(),
+                    epoch: None,
+                });
+                if pane.epoch.is_none() {
+                    pane.epoch = head.resolved_target.clone();
+                }
+            }
         }
         if pre_key_hold {
             next.remember_unkeyed_attempt(key, now);
         }
         // A wait behind a person's screen or a live turn is not timed: the episode ends here.
-        if pre_key_hold && !readiness {
+        if wait == HeldWait::ConfirmedTurn || (pre_key_hold && wait == HeldWait::Ordinary) {
             next.end_episode(&refused::refused_member(&head.original));
             self.granted = None;
         }
@@ -334,6 +385,16 @@ impl RetainedInput {
                 && matches!(self.reason, RetainedReason::Unconfirmed))))
     }
 
+    /// Whether this retention still holds `message`'s intake custody: the owner owes it and no
+    /// clear has answered it, so a later delivery or retry may still follow.
+    pub fn holds_custody(&self, message: u64) -> bool {
+        self.owed_to_owner()
+            && self.notice.kind != CLEARED_NOTICE
+            && self.input.members().any(|item| {
+                item.message_id == message || item.source_message_ids.contains(&message)
+            })
+    }
+
     /// Whether this unowed retention closes an attempt bind: one of its attempt naming the input or
     /// any member it carried, matched member by member as a delivered settle would settle it.
     pub(crate) fn closes_bind(&self, identity: &QueueIdentity, attempt: &AttemptIdentity) -> bool {
@@ -346,8 +407,10 @@ impl RetainedInput {
 
 /// Refusals that no later look can turn into a submit; their originals stay retained.
 pub fn permanent_no_key(reason: &str) -> bool {
-    matches!(reason, "vetoed: frame_mismatch" | "vetoed: InvalidInput")
-        || reason.starts_with("vetoed: invalid_prompt:")
+    matches!(
+        reason,
+        "vetoed: frame_mismatch" | "vetoed: InvalidInput" | "vetoed: cold pane identity mismatch"
+    ) || reason.starts_with("vetoed: invalid_prompt:")
 }
 
 /// Whether the owner refused a retained input for a reason no later look clears.

@@ -248,6 +248,8 @@ pub async fn record_turn_start_origin(
         session_id: None,
         channel_id: Some(channel_id.get().to_string()),
         identity_kind: None,
+        parent_channel_id: super::session_runtime::known_thread_parent(channel_id)
+            .map(|id| id.to_string()),
         discord_token_hash: None,
         turn_start_nonce: Some(turn_nonce.to_string()),
         dispatched_origin: Some(dispatched_origin),
@@ -656,6 +658,7 @@ fn trim_channel_suffix(input: &str) -> &str {
     input
         .strip_suffix("-cc")
         .or_else(|| input.strip_suffix("-cdx"))
+        .or_else(|| input.strip_suffix("-ag"))
         .unwrap_or(input)
 }
 
@@ -679,8 +682,21 @@ fn clean_nonempty(value: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod session_key_basis_tests {
-    use super::{build_namespaced_session_key, resolve_session_key_basis};
+    use super::{
+        build_namespaced_session_key, derive_adk_session_info, resolve_session_key_basis,
+        trim_channel_suffix,
+    };
     use crate::services::provider::ProviderKind;
+
+    #[test]
+    fn antigravity_channel_suffix_is_trimmed_from_the_task_label() {
+        assert_eq!(trim_channel_suffix("my-agent-ag"), "my-agent");
+        assert_eq!(trim_channel_suffix("my-ag-agent"), "my-ag-agent");
+        assert_eq!(
+            derive_adk_session_info(None, Some("my-agent-ag"), None),
+            "my-agent 작업 진행 중"
+        );
+    }
 
     // #4658 session-isolation guard. Mutation proof: make
     // `resolve_session_key_basis` ignore the override (always return the channel
@@ -775,7 +791,7 @@ mod compact_threshold_tests {
         // Codex still uses its own override.
         assert_eq!(thresholds.compact_pct_for(&ProviderKind::Codex), 100);
         // Other providers fall back to the generic value.
-        assert_eq!(thresholds.compact_pct_for(&ProviderKind::OpenCode), 80);
+        assert_eq!(thresholds.compact_pct_for(&ProviderKind::Antigravity), 80);
         // The launch path turns this percentage into an absolute safe window.
         assert!(thresholds.compact_pct_for(&ProviderKind::Claude) > 0);
     }

@@ -3,38 +3,25 @@
 
 use serde_json::Value;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Code {
-    RemoteGateway,
-    ConsentStore,
-    Custody,
-    HostedRow,
-    PeerSource,
-    Preview,
-    Owner,
-    DiscordIdentity,
-    Record,
-    Card,
-    Missing,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Code {
+        RemoteGateway => "consent_remote_gateway",
+        ConsentStore => "consent_store_unavailable",
+        Custody => "consent_custody_unverified",
+        HostedRow => "hosted_row_unverified",
+        PeerSource => "consent_peer_unavailable",
+        Preview => "consent_preview_unavailable",
+        Owner => "consent_owner_unconfigured",
+        DiscordIdentity => "discord_identity_unavailable",
+        Record => "consent_record_unverified",
+        Card => "consent_card_unavailable",
+        Missing => "consent_assessment_missing",
+    }
+    pub(super) fn as_str(self) -> &'static str
+);
 
 impl Code {
-    pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Self::RemoteGateway => "consent_remote_gateway",
-            Self::ConsentStore => "consent_store_unavailable",
-            Self::Custody => "consent_custody_unverified",
-            Self::HostedRow => "hosted_row_unverified",
-            Self::PeerSource => "consent_peer_unavailable",
-            Self::Preview => "consent_preview_unavailable",
-            Self::Owner => "consent_owner_unconfigured",
-            Self::DiscordIdentity => "discord_identity_unavailable",
-            Self::Record => "consent_record_unverified",
-            Self::Card => "consent_card_unavailable",
-            Self::Missing => "consent_assessment_missing",
-        }
-    }
-
     fn describe(self) -> &'static str {
         match self {
             Self::RemoteGateway => {

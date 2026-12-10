@@ -471,10 +471,10 @@ pub(super) fn blocks_claims(
 pub mod mend;
 pub mod prefix;
 
+#[cfg(any(test, feature = "test-support"))]
+pub use claim::HeadTicket;
 pub(super) use claim::step;
 pub use claim::{HeadMsg, HeadOutcome, HeadSettle, QueuedHeadClaim};
-#[cfg(any(test, feature = "test-support"))]
-pub use claim::{HeadTicket, downgrade_channel_snapshot};
 
 /// The claim and settlement driven by the busy-TUI executor.
 mod claim {
@@ -582,7 +582,8 @@ mod claim {
             HeadMsg::V2(msg) => {
                 let v1_holds =
                     !state.intervention_queue.is_empty() || state.pending_user_dispatch.is_some();
-                msg.run(&mut state.queued_head.v2, v1_holds)
+                let turn_active = state.cancel_token.is_some();
+                msg.run(&mut state.queued_head.v2, v1_holds, turn_active)
             }
             HeadMsg::Claim {
                 expected,
@@ -841,55 +842,6 @@ mod claim {
             .await
             .unwrap_or(HeadSettle::Unknown)
         }
-    }
-
-    /// Offline, gate off: rewrites a V1 snapshot as the legacy array an older binary reads, refused
-    /// while a head is held, a marker stands or a submitted source is not `replay_safe`.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn downgrade_channel_snapshot(
-        provider: &ProviderKind,
-        token_hash: &str,
-        channel_id: ChannelId,
-        replay_safe: impl Fn(&QueueIdentity) -> bool,
-    ) -> Result<bool, String> {
-        let path = pending_queue_file_path(provider, token_hash, channel_id)
-            .ok_or_else(|| "pending queue root unavailable".to_string())?;
-        let content = match std::fs::read_to_string(&path) {
-            Ok(content) => content,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error.to_string()),
-        };
-        let (items, Some(meta)) = parse_snapshot(&content)? else {
-            return Ok(false);
-        };
-        if let Some(head) = meta.head_injection {
-            return Err(format!(
-                "queued head {} is {:?}",
-                head.identity.primary, head.phase
-            ));
-        }
-        let marker =
-            super::super::pending_queue_persistence::load_channel_pending_dispatch_marker_checked(
-                provider, token_hash, channel_id,
-            );
-        if marker?.is_some() {
-            return Err("a dispatch marker stands".to_string());
-        }
-        if let Some(unsafe_terminal) = meta.terminal_identities.iter().find(|t| !replay_safe(t)) {
-            return Err(format!(
-                "submitted source {} may replay",
-                unsafe_terminal.primary
-            ));
-        }
-        if items.is_empty() {
-            return std::fs::remove_file(&path)
-                .map(|()| true)
-                .map_err(|e| e.to_string());
-        }
-        let json = serde_json::to_string_pretty(&items).map_err(|e| e.to_string())?;
-        let context = crate::services::discord::runtime_store::AtomicWriteContext::new("downgrade");
-        crate::services::discord::runtime_store::critical_atomic_write(&path, &json, context)?;
-        Ok(true)
     }
 
     fn head_msg(msg: HeadMsg) -> ChannelMailboxMsg {

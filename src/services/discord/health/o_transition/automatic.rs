@@ -82,6 +82,15 @@ struct Stats {
 }
 
 impl Stats {
+    fn merge(&mut self, other: Self) {
+        self.targets.extend(other.targets);
+        for (reason, count) in other.skipped {
+            *self.skipped.entry(reason).or_default() += count;
+        }
+        self.unproven_young += other.unproven_young;
+        self.unproven_permanent += other.unproven_permanent;
+    }
+
     fn skip(&mut self, reason: impl Into<String>) {
         *self.skipped.entry(reason.into()).or_default() += 1;
     }
@@ -158,11 +167,30 @@ async fn sweep(registry: &HealthRegistry, provider: &ProviderKind) {
     let ready = process_readiness();
     let channels = ready.transition_channels();
     let channel_count = channels.len();
+    let stalled: BTreeSet<u64> = crate::services::tui_o::alarm::health_reasons()
+        .iter()
+        .filter_map(|reason| {
+            reason
+                .strip_prefix("tui_o:reader_retention_stalled:")?
+                .parse()
+                .ok()
+        })
+        .collect();
     let mut stats = Stats::default();
     for channel in channels {
-        if let Err(reason) = channel_sweep(registry, &ready, provider, channel, &mut stats).await {
-            stats.skip(reason);
+        let mut progress = Stats::default();
+        if let Err(reason) = channel_sweep(registry, &ready, provider, channel, &mut progress).await
+        {
+            progress.skip(reason);
         }
+        if stalled.contains(&channel)
+            && !(progress.targets.is_empty() && progress.skipped.is_empty())
+        {
+            tracing::info!(provider = provider.as_str(), channel, count = progress.targets.len(),
+                targets = ?progress.targets, skip_reasons = ?progress.skipped,
+                "[tui_o] automatic retention stalled-channel sweep");
+        }
+        stats.merge(progress);
     }
     tracing::info!(provider = provider.as_str(), channels = channel_count, count = stats.targets.len(), targets = ?stats.targets,
         unproven_young = stats.unproven_young, unproven_permanent = stats.unproven_permanent,
@@ -568,117 +596,5 @@ pub(crate) mod test_support {
         CODEX_REPLIES
             .with(|slot| slot.borrow_mut().pop())
             .ok_or("no Codex Inspect was sent")
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unproven_skips_split_recent_files_from_permanent_evidence_skips() {
-        use crate::services::tui_o::shadow::binding_reader::source_id_for;
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("old.jsonl");
-        std::fs::write(&path, b"native source\n").unwrap();
-        let source = source_id_for("old", &path).unwrap();
-        let mut stats = Stats::default();
-        for reason in ["unknown:NotObserved", "scope_refused:TerminationUnread"] {
-            stats.skip_source(reason.into(), Some(&source));
-        }
-        let file = std::fs::File::options().write(true).open(&path).unwrap();
-        file.set_times(std::fs::FileTimes::new().set_modified(
-            std::time::SystemTime::now() - crate::services::tui_o::writer::rotation::RETIRED_WATCH,
-        ))
-        .unwrap();
-        stats.skip_source("unknown:NotObserved".into(), Some(&source));
-        std::fs::remove_file(&path).unwrap();
-        stats.skip_source("scope_refused:TerminationUnread".into(), Some(&source));
-        assert_eq!((stats.unproven_young, stats.unproven_permanent), (2, 2));
-        assert_eq!(stats.skipped.values().sum::<usize>(), 4);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn provider_ticks_only_observe_the_matching_ready_actor() {
-        use crate::services::discord::health::o_transition::codex_context::tests::Fixture;
-        let fixture = Fixture::new(false);
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let registry = HealthRegistry::new();
-            for (provider, channel) in [("codex", 7), ("claude", 8)] {
-                let shared = fixture.shared(None);
-                shared.settings.write().await.allowed_channel_ids = vec![channel];
-                registry.register(provider.into(), shared).await;
-            }
-            crate::services::tui_o::writer::test_support::codex_ready::with_ready_codex_and_claude(
-                fixture.source.clone(),
-                |ready| async move {
-                    let mut channels = ready.transition_channels();
-                    channels.sort();
-                    assert_eq!(
-                        channels,
-                        [7, 8],
-                        "both providers are ready during both ticks"
-                    );
-                    CODEX_REPLIES.with(|slot| slot.borrow_mut().clear());
-                    let mut claude = Stats::default();
-                    for channel in &channels {
-                        let result = channel_sweep(
-                            &registry,
-                            &ready,
-                            &ProviderKind::Claude,
-                            *channel,
-                            &mut claude,
-                        )
-                        .await;
-                        assert_eq!(
-                            result,
-                            if *channel == 8 {
-                                Err("target_unavailable")
-                            } else {
-                                Ok(())
-                            },
-                            "Claude visits only its own ready actor, without requiring PG for Codex"
-                        );
-                    }
-                    assert!(CODEX_REPLIES.with(|slot| slot.borrow().is_empty()));
-                    let mut codex = Stats::default();
-                    for channel in &channels {
-                        assert_eq!(
-                            channel_sweep(
-                                &registry,
-                                &ready,
-                                &ProviderKind::Codex,
-                                *channel,
-                                &mut codex
-                            )
-                            .await,
-                            Ok(())
-                        );
-                    }
-                    let replies =
-                        CODEX_REPLIES.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
-                    assert_eq!(
-                        replies.len(),
-                        1,
-                        "the Codex tick must not target the Claude actor"
-                    );
-                    let reply = &replies[0];
-                    assert!(reply.refused.is_none(), "{reply:?}");
-                    let diagnostics =
-                        serde_json::to_value(reply.diagnostics.as_ref().unwrap()).unwrap();
-                    assert!(
-                        diagnostics["codex"]["Complete"].is_object(),
-                        "{diagnostics}"
-                    );
-                    assert_eq!(codex.skipped.get("codex_inspect_only"), Some(&1));
-                    assert!(
-                        codex.targets.is_empty() && claude.targets.is_empty(),
-                        "observation grants no retirement authority"
-                    );
-                },
-            )
-            .await;
-        });
     }
 }

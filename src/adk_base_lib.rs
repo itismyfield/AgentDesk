@@ -5,6 +5,9 @@
 #![deny(clippy::mistyped_literal_suffixes)]
 #![deny(clippy::correctness)]
 
+#[macro_use]
+mod enum_label_macros;
+
 pub mod domain {
     pub mod auto_queue_log;
     pub mod automation_contract;

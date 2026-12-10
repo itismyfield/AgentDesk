@@ -9,7 +9,6 @@ mod checked_tests;
 mod compat;
 #[cfg(test)]
 mod compat_tests;
-// The classification memo keys on this history's state; Unix stamps alone can vouch for it.
 #[cfg(all(test, unix))]
 mod input_notice_memo_tests;
 #[cfg(unix)]
@@ -21,7 +20,6 @@ mod screen_tests;
 mod stamped;
 #[cfg(any(test, feature = "test-support"))]
 pub use stamped::READS as HISTORY_READS;
-pub(crate) use stamped::Token as KnownToken;
 pub mod v2;
 use v2::native::same_file_at_path;
 
@@ -178,7 +176,7 @@ fn update_v1<T>(
     let result = apply(&mut store)?;
     let raw = serde_json::to_string(&store).map_err(|error| error.to_string())?;
     let written = crate::services::discord::runtime_store::atomic_write(path, &raw);
-    stamped::published();
+    stamped::published(path);
     written?;
     crate::domain::file_sync::fsync_parent_dir(path).map_err(|error| error.to_string())?;
     Ok(result)
@@ -339,23 +337,15 @@ pub fn registered(id: &str, transcript: &Path, frame: &str) -> bool {
     })
 }
 
-/// The injection history state [`known`] answers from; `None` when it cannot vouch for one.
-pub(crate) fn known_token() -> Option<KnownToken> {
-    stamped::token(&path().ok()?)
-}
-
 pub(crate) fn known(frame: &str) -> bool {
     // A rolled-back binary still recognizes frames a V2 history records; it never rewrites them.
-    if let Some(known) = path()
-        .ok()
-        .and_then(|p| compat::known_v2(&p, &class_hashes(frame)))
-    {
+    let hashes = class_hashes(frame);
+    if let Some(known) = path().ok().and_then(|p| compat::known_v2(&p, &hashes)) {
         return known;
     }
     let Some(store) = path().ok().and_then(|path| read(&path).ok()) else {
         return false;
     };
-    let hashes = class_hashes(frame);
     store
         .entries
         .iter()
@@ -1145,39 +1135,5 @@ mod tests {
             PromptObservation::InjectedDeferred,
             "a durable identity absent from a nonempty memory ledger stays deferred"
         );
-    }
-
-    #[test]
-    fn unreadable_ledger_defers_plain_user_frames_and_leaves_headerless_humans_alone() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("bad-ledger.json");
-        std::fs::write(&path, "{").unwrap();
-        let frame = super::super::idle("ann", "720101", "known input");
-        let wrapped =
-            format!("<pasted_content id=\"dfd9\">\n{frame}\n</pasted_content id=\"dfd9\">");
-        let forms = [
-            frame.clone(),
-            wrapped.clone(),
-            format!("\n\n{wrapped}\n"),
-            format!("{frame}\n</pasted_content id=\"dfd9\">"),
-        ];
-        for path in [Ok(path), Err("root unavailable".into())] {
-            for form in &forms {
-                assert!(matches!(
-                    observed_at(
-                        path.clone(),
-                        "claude",
-                        "session",
-                        std::slice::from_ref(form),
-                        None
-                    ),
-                    ObservedAttempt::Pending
-                ));
-            }
-            assert!(matches!(
-                observed_at(path, "claude", "session", &["human input".into()], None),
-                ObservedAttempt::None
-            ));
-        }
     }
 }

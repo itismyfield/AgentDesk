@@ -380,22 +380,12 @@ fn migrated_required_connector_is_ready(id: &str) -> bool {
     match id {
         "obsidian_skill_root" => migrated_env_path("AGENTDESK_OBSIDIAN_SKILL_ROOT")
             .as_deref()
-            .is_some_and(migrated_obsidian_skill_root_contains_skill),
+            .is_some_and(crate::services::operator_connectors::obsidian_skill_root_contains_skill),
         "obsidian_agent_prompts" => migrated_env_path("AGENTDESK_OBSIDIAN_AGENTS_SRC")
             .as_deref()
             .is_some_and(std::path::Path::is_dir),
         _ => false,
     }
-}
-
-fn migrated_obsidian_skill_root_contains_skill(root: &std::path::Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return false;
-    };
-    entries.filter_map(Result::ok).any(|entry| {
-        let path = entry.path();
-        path.is_dir() && path.join("SKILL.md").is_file()
-    })
 }
 
 fn migrated_required_connectors_from_value(

@@ -4,16 +4,6 @@ use super::*;
 #[path = "claim_entry_tests.rs"]
 mod claim_entry_tests;
 
-#[cfg(test)]
-pub(in crate::services::discord::tui_prompt_relay) async fn finish_tui_direct_synthetic_pre_save_failure(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) {
-    // This cleanup runs before the synthetic path increments global_active.
-    let _ = super::super::super::mailbox_finish_turn(shared, provider, channel_id).await;
-}
-
 /// #4370 R3-4 — the positive-staleness age gate, and the timing tradeoff it buys.
 ///
 /// Which stuck-mailbox shape a starved follow-up frees, and WHEN:
@@ -157,22 +147,17 @@ pub(in crate::services::discord::tui_prompt_relay) async fn release_stale_ownerl
     true
 }
 
-#[derive(Clone, Copy)]
-enum StaleSyntheticReclaimReason {
-    OwnerInflightAbsent,
-    OwnerInflightReplaced,
-    OwnerInflightFinalized,
-}
+enum_labels!(
+    #[derive(Clone, Copy)]
+    enum StaleSyntheticReclaimReason {
+        OwnerInflightAbsent => "owner_inflight_absent",
+        OwnerInflightReplaced => "owner_inflight_replaced",
+        OwnerInflightFinalized => "owner_inflight_finalized",
+    }
+    fn as_str(self) -> &'static str
+);
 
 impl StaleSyntheticReclaimReason {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::OwnerInflightAbsent => "owner_inflight_absent",
-            Self::OwnerInflightReplaced => "owner_inflight_replaced",
-            Self::OwnerInflightFinalized => "owner_inflight_finalized",
-        }
-    }
-
     fn requires_positive_owner_age(self) -> bool {
         matches!(
             self,
@@ -212,87 +197,81 @@ fn stale_synthetic_mailbox_owner_reclaim_reason(
         .then_some(StaleSyntheticReclaimReason::OwnerInflightFinalized)
 }
 
-/// #4370: which class of mailbox owner is eligible for the stale-owner reclaim.
-///
-/// #4018 keyed reclaim to the well-known synthetic relay owner. Restart recovery,
-/// however, re-adopts the REAL user turn (mailbox owner == `request_owner_user_id`)
-/// from persisted inflight, so that path was unreachable and the follow-up
-/// injection / task-notification synthetic turns starved for relay ownership. This
-/// widens eligibility to a re-adopted-from-inflight real-user owner.
-///
-/// The two classes share the SAME reclaim reasons and the SAME positive-staleness
-/// gate, but note precisely how the gate applies per reason:
-///   - `OwnerInflightAbsent`   — age `>= 120s` REQUIRED (`requires_positive_owner_age`).
-///     This is the row-ABSENT reclaim: with no row to inspect, liveness is proven
-///     ONLY by the in-memory ledger. For a real owner an absent row is reclaimable
-///     ONLY when the ledger records this exact re-adopted mailbox (owner +
-///     `active_user_message_id`) AND that entry is `finished` — i.e. the turn's
-///     terminal delivery committed (#4370 R3-1; stamped at the watcher
-///     terminal-commit clear in `tmux_watcher/terminal_commit_epilogue.rs`, the
-///     same production path that produces the absent-row shape). The `finished`
-///     bit is the row-ABSENT analogue of the present row's
-///     `terminal_delivery_committed`, so this arm can no longer steal a LIVE
-///     re-adopted turn whose row is merely absent. The `>= 120s` gate is kept on
-///     top as defense-in-depth (see R3-4) — `classify_reclaimable_mailbox_owner`.
-///     For the #4018 SYNTHETIC owner there is no such ledger entry to read, so
-///     #5996 refuses this reason there rather than letting the clock decide
-///     (`empirical_reclaim_witness`).
-///   - `OwnerInflightFinalized` — NO age gate, reclaimed immediately. The reason
-///     requires `terminal_delivery_committed == true`, which means ONLY that the
-///     owner's assistant PROSE was already relayed. It does NOT mean the completion
-///     CHROME has rendered: the watcher stamps `terminal_delivery_committed`
-///     (`tmux_watcher.rs:2352`) BEFORE it edits the completion footer / status
-///     panel (`tmux_watcher.rs:2628`) and BEFORE it emits the `✅` reaction +
-///     transcript + analytics (`tmux_watcher.rs:3102`), so a reclaim CAN fire in
-///     the window between the commit and that chrome. It still cannot SUPPRESS the
-///     chrome: the reclaim submits `Cancel` through the shared
-///     `reclaim_finalize_context()` (== `FinalizeContext::watcher()`,
-///     `finalize_context.rs:60-68`, with `clear_inflight:false` +
-///     `kickoff_queue:false`), so in `finalized_reaction_lifecycle`
-///     (`turn_finalizer/cleanup.rs:54-62`) `backstop_cleanup` is false and — the
-///     owner being Watcher-kind, not `StandbyRelay` — the helper early-returns
-///     without scheduling ANY reaction change; the still-pending footer / `✅`
-///     render on the watcher's own pass (#4370 F3(b)). A 120s gate here would
-///     defeat the fix — the observed task-notification loss occurred ~79s after
-///     restart (this present-row `Finalized` shape is what covers the sub-120s
-///     follow-up loss; see R3-4).
-///   - `OwnerInflightReplaced`  — age `>= 120s` REQUIRED. UNREACHABLE for a
-///     re-adopted real owner, for TWO independent reasons — state both, because an
-///     earlier revision of this note cited only the first and it is NOT the
-///     load-bearing one (fresh-Claude r3 #1):
-///       (a) a superseding turn writes a FRESH row (marker `false`, absent from the
-///           ledger under this id), so `classify_reclaimable_mailbox_owner` returns
-///           `None` before this reason is consulted; and
-///       (b) — the one that actually matters — this reason fires on
-///           `state.user_msg_id != active_user_message_id`, and
-///           `active_user_message_id` IS `effective_finalizer_turn_id()`, which
-///           equals `user_msg_id` whenever that id is non-zero. An id-0 row would
-///           make the two diverge and misfire this reason on a LIVE turn, so id-0
-///           rows are refused at BOTH ends: recovery never records them
-///           (`readopted_ledger_record_allowed`) and `classify_reclaimable_mailbox_owner`
-///           never classifies them.
-///     It stays reachable only for the #4018 synthetic owner, where #5996 now
-///     refuses it: the row it reads belongs to a DIFFERENT turn and witnesses
-///     nothing about this owner. The variant is kept because deleting it would
-///     let a replaced row fall through to the successor's
-///     `terminal_delivery_committed` bit and retire this owner on it.
-#[derive(Clone, Copy)]
-enum ReclaimableMailboxOwner {
-    /// #4018 — the TUI-direct synthetic relay owner.
-    Synthetic,
-    /// #4370 — a real-user turn re-adopted from persisted inflight (restart /
-    /// mid-execution reattach).
-    ReadoptedFromInflight,
-}
-
-impl ReclaimableMailboxOwner {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Synthetic => "synthetic_owner",
-            Self::ReadoptedFromInflight => "readopted_from_inflight_real_owner",
-        }
+enum_labels!(
+    /// #4370: which class of mailbox owner is eligible for the stale-owner reclaim.
+    ///
+    /// #4018 keyed reclaim to the well-known synthetic relay owner. Restart recovery,
+    /// however, re-adopts the REAL user turn (mailbox owner == `request_owner_user_id`)
+    /// from persisted inflight, so that path was unreachable and the follow-up
+    /// injection / task-notification synthetic turns starved for relay ownership. This
+    /// widens eligibility to a re-adopted-from-inflight real-user owner.
+    ///
+    /// The two classes share the SAME reclaim reasons and the SAME positive-staleness
+    /// gate, but note precisely how the gate applies per reason:
+    ///   - `OwnerInflightAbsent`   — age `>= 120s` REQUIRED (`requires_positive_owner_age`).
+    ///     This is the row-ABSENT reclaim: with no row to inspect, liveness is proven
+    ///     ONLY by the in-memory ledger. For a real owner an absent row is reclaimable
+    ///     ONLY when the ledger records this exact re-adopted mailbox (owner +
+    ///     `active_user_message_id`) AND that entry is `finished` — i.e. the turn's
+    ///     terminal delivery committed (#4370 R3-1; stamped at the watcher
+    ///     terminal-commit clear in `tmux_watcher/terminal_commit_epilogue.rs`, the
+    ///     same production path that produces the absent-row shape). The `finished`
+    ///     bit is the row-ABSENT analogue of the present row's
+    ///     `terminal_delivery_committed`, so this arm can no longer steal a LIVE
+    ///     re-adopted turn whose row is merely absent. The `>= 120s` gate is kept on
+    ///     top as defense-in-depth (see R3-4) — `classify_reclaimable_mailbox_owner`.
+    ///     For the #4018 SYNTHETIC owner there is no such ledger entry to read, so
+    ///     #5996 refuses this reason there rather than letting the clock decide
+    ///     (`empirical_reclaim_witness`).
+    ///   - `OwnerInflightFinalized` — NO age gate, reclaimed immediately. The reason
+    ///     requires `terminal_delivery_committed == true`, which means ONLY that the
+    ///     owner's assistant PROSE was already relayed. It does NOT mean the completion
+    ///     CHROME has rendered: the watcher stamps `terminal_delivery_committed`
+    ///     (`tmux_watcher.rs:2352`) BEFORE it edits the completion footer / status
+    ///     panel (`tmux_watcher.rs:2628`) and BEFORE it emits the `✅` reaction +
+    ///     transcript + analytics (`tmux_watcher.rs:3102`), so a reclaim CAN fire in
+    ///     the window between the commit and that chrome. It still cannot SUPPRESS the
+    ///     chrome: the reclaim submits `Cancel` through the shared
+    ///     `reclaim_finalize_context()` (== `FinalizeContext::watcher()`,
+    ///     `finalize_context.rs:60-68`, with `clear_inflight:false` +
+    ///     `kickoff_queue:false`), so in `finalized_reaction_lifecycle`
+    ///     (`turn_finalizer/cleanup.rs:54-62`) `backstop_cleanup` is false and — the
+    ///     owner being Watcher-kind, not `StandbyRelay` — the helper early-returns
+    ///     without scheduling ANY reaction change; the still-pending footer / `✅`
+    ///     render on the watcher's own pass (#4370 F3(b)). A 120s gate here would
+    ///     defeat the fix — the observed task-notification loss occurred ~79s after
+    ///     restart (this present-row `Finalized` shape is what covers the sub-120s
+    ///     follow-up loss; see R3-4).
+    ///   - `OwnerInflightReplaced`  — age `>= 120s` REQUIRED. UNREACHABLE for a
+    ///     re-adopted real owner, for TWO independent reasons — state both, because an
+    ///     earlier revision of this note cited only the first and it is NOT the
+    ///     load-bearing one (fresh-Claude r3 #1):
+    ///       (a) a superseding turn writes a FRESH row (marker `false`, absent from the
+    ///           ledger under this id), so `classify_reclaimable_mailbox_owner` returns
+    ///           `None` before this reason is consulted; and
+    ///       (b) — the one that actually matters — this reason fires on
+    ///           `state.user_msg_id != active_user_message_id`, and
+    ///           `active_user_message_id` IS `effective_finalizer_turn_id()`, which
+    ///           equals `user_msg_id` whenever that id is non-zero. An id-0 row would
+    ///           make the two diverge and misfire this reason on a LIVE turn, so id-0
+    ///           rows are refused at BOTH ends: recovery never records them
+    ///           (`readopted_ledger_record_allowed`) and `classify_reclaimable_mailbox_owner`
+    ///           never classifies them.
+    ///     It stays reachable only for the #4018 synthetic owner, where #5996 now
+    ///     refuses it: the row it reads belongs to a DIFFERENT turn and witnesses
+    ///     nothing about this owner. The variant is kept because deleting it would
+    ///     let a replaced row fall through to the successor's
+    ///     `terminal_delivery_committed` bit and retire this owner on it.
+    #[derive(Clone, Copy)]
+    enum ReclaimableMailboxOwner {
+        /// #4018 — the TUI-direct synthetic relay owner.
+        Synthetic => "synthetic_owner",
+        /// #4370 — a real-user turn re-adopted from persisted inflight (restart /
+        /// mid-execution reattach).
+        ReadoptedFromInflight => "readopted_from_inflight_real_owner",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
 /// #5996 — the invariant key `docs/relay-state-contract.md` §I20 assigns to this
 /// retirement decision. Defined next to `RELAY_SIGNAL_DEFINITIONS`, which matches

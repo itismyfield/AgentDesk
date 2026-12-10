@@ -36,29 +36,24 @@ pub(in crate::services::discord) mod event_kind {
 pub(in crate::services::discord) const INFLIGHT_CLEAR_COMMITTED_NO_UI_FINISH_INVARIANT: &str =
     "inflight_clear_committed_no_ui_finish";
 
-/// The visible-UI-transition outcome the watcher took for a committed terminal
-/// turn. Maps onto the issue #3646 `outcome` enum
-/// (`committed | gate_suppressed | edit_failed | stale_identity`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum TerminalUiOutcome {
-    /// The completion was emitted to the user (gate said `should_emit_completion`).
-    Committed,
-    /// The TUI quiescence gate suppressed the visible completion (TimedOut).
-    GateSuppressed,
-    /// The pre-relay snapshot was a stale NEWER turn, so the older committed
-    /// range did not touch that newer turn's panel.
-    StaleIdentity,
-}
+enum_labels!(
+    /// The visible-UI-transition outcome the watcher took for a committed terminal
+    /// turn. Maps onto the issue #3646 `outcome` enum
+    /// (`committed | gate_suppressed | edit_failed | stale_identity`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(in crate::services::discord) enum TerminalUiOutcome {
+        /// The completion was emitted to the user (gate said `should_emit_completion`).
+        Committed => "committed",
+        /// The TUI quiescence gate suppressed the visible completion (TimedOut).
+        GateSuppressed => "gate_suppressed",
+        /// The pre-relay snapshot was a stale NEWER turn, so the older committed
+        /// range did not touch that newer turn's panel.
+        StaleIdentity => "stale_identity",
+    }
+    pub(in crate::services::discord) fn as_str(self) -> &'static str
+);
 
 impl TerminalUiOutcome {
-    pub(in crate::services::discord) fn as_str(self) -> &'static str {
-        match self {
-            Self::Committed => "committed",
-            Self::GateSuppressed => "gate_suppressed",
-            Self::StaleIdentity => "stale_identity",
-        }
-    }
-
     /// Derive the observed UI transition from the watcher's already-computed
     /// signals. PURE: identical inputs the watcher already branches on, no new
     /// decision is taken — this only LABELS the path the watcher took.

@@ -92,7 +92,8 @@ fn native_receipt_requires_current_offset_complete_line_and_exact_folded_bytes()
 fn process_completion_keeps_reminders_without_a_tui_receipt_snapshot() {
     let (_root, mut state) = fixture("headless input");
     state.followup_reply_context = None;
-    state.runtime_kind = Some(RuntimeHandoffKind::ProcessBackend);
+    state.runtime_kind = None;
+    assert_eq!(input_receipt(&state), Ok(true));
     assert!(
         confirmed_input(&state),
         "PROCESS_COMPLETION_REMAINS_CONFIRMED"

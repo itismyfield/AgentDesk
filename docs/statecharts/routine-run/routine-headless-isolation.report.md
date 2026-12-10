@@ -49,3 +49,31 @@
 - Started 뒤 history retry·fallback 금지(PR3b D). 모델의 `ProviderRetry` 는 같은 턴 안의 세션 reset 만 뜻한다.
 - 세션 행의 identity 종류. 구현은 per-run 키의 상태 기록에 채널 소유가 아닌 기존 격리 identity 를 쓴다. 모델은 "per-run 키에만 쓴다"까지만 본다.
 - 실제 provider process·Discord 전달·PG 저장. 구현 시험이 맡는다.
+
+## #8721 대상 공급자 검증
+
+`binding`은 일치, 대상에서 상속, 명시 값 충돌, 소유 불명, 기존 큐의 확정 충돌을 구분한다. `Start`는 검증된 대상과 선택 공급자가 같을 때 그 메일박스에 등록한다. `Refuse`는 공급자 확인에 실패한 실행을 첫 키 전에 끝낸다. 기존 큐의 충돌은 정확한 입력 티켓에 실패 사유를 남겨 원래 run을 정산한다. `registrations`는 해당 모델 실행에서 새로 등록한 메일박스다.
+
+수정한 기본 cfg를 TLC로 실행해 304개 상태에서 모든 안전성과 활성 조건을 확인했다. 추가 조건은 `TargetMailboxOnly`의 대상 외 등록 0건, `ProviderRefusedBeforeKey`의 충돌·소유 불명 시 새 등록과 실행 0건, `NoMismatchArchiveNotice`의 보관 안내 0건이다.
+
+| 모델 전이 | 코드 좌표 |
+|---|---|
+| `Init` | `src/services/routines/store.rs:450` 수동 claim과 실행 정의 고정 |
+| `Start` | `src/services/routines/agent_executor/thread_target.rs:15` 저장 스레드 부모 조회, `src/services/routines/provider_choice.rs:77` 에이전트 등록 채널 대조, `src/services/routines/agent_executor/launch.rs:74` 경로와 백엔드 결정, `src/services/discord/router/turn_start.rs:142` 선택한 런타임의 슬롯 등록 |
+| `Refuse` | `src/services/routines/agent_executor.rs:192` 시작 실패 정산, `src/services/discord/router/message_handler/provider_dispatch/owner_input_start_wait.rs:8` 기존 큐 대조, `src/services/turn_orchestrator/queued_head/v2/routine_settlement.rs:298` 정확한 티켓 거절 기록, `src/services/routines/agent_executor/owner_input.rs:315` 원래 run 실패 |
+| `ProviderRetry` | `src/services/discord/turn_bridge/retry_state.rs:184` 같은 턴의 세션 재시도 |
+| `Answer` | `src/services/discord/turn_bridge/completion_postlude.rs:18` provider 응답을 완료 처리에 전달 |
+| `Complete` | `src/services/discord/turn_bridge/completion_postlude.rs:18` 완료 및 격리 컨텍스트 반영 |
+| `Settle` | `src/services/routines/agent_executor.rs:404` 완료 증거 확인과 실행 정산, `src/services/routines/agent_executor/settlement.rs:47` 첫 키 전 전달 기한 정산 |
+| `Restart` | `src/services/routines/store/stale_run_recovery.rs:13` 시작 후 만료된 lease 발견 |
+| `Recover` | `src/services/routines/agent_executor/settlement.rs:114` 만료 실행 복구와 원래 입력 조회, `src/services/routines/store/recovery.rs:228` 원래 run 정산 |
+| `PatchDefinition` | `src/services/routines/store/definition_writes.rs:128` 루틴 정의 변경, `src/services/routines/store/execution_modes.rs:122` 기존 claim의 실행 모드 읽기 |
+| `Done` | `src/services/routines/agent_executor.rs:368` running 실행만 재조회 |
+
+| 진입점 | 공급자와 채널의 결정 | 첫 키 전 확인 |
+|---|---|---|
+| 기존 스레드 | Discord에서 실제 부모를 읽고 에이전트의 등록 채널에 대조한다. 명시 값이 없으면 그 공급자를 상속한다. `src/services/routines/agent_executor/launch.rs:78`, `src/services/routines/agent_executor/thread_target.rs:15` | 명시 충돌과 확인된 잘못된 대상은 시작 실패로 닫는다. 일시 조회 실패는 기존 보류 경로를 따른다. |
+| 신규 스레드 | claim의 공급자와 등록 부모를 선택해 스레드를 만들고 run에 저장한다. `src/services/routines/agent_executor/launch.rs:146`, `src/services/routines/agent_executor/thread_target.rs:103` | 저장을 확인한 뒤 예약한다. |
+| 직접 headless | claim의 공급자와 등록 채널로 예약한다. `src/services/routines/agent_executor/launch.rs:128` | headless 실행 공급자 검사가 슬롯 등록에 선행한다. `src/services/discord/router/message_handler/headless_turn.rs:125` |
+| DM | claim의 공급자와 등록 채널로 DM 런타임을 선택하고 DM 채널을 예약한다. `src/services/routines/agent_executor/launch.rs:137` | 같은 런타임에 예약과 시작을 전달하고 실행 공급자를 확인한다. `src/services/routines/agent_executor/launch.rs:288`, `src/services/discord/router/message_handler/headless_turn.rs:125` |
+| 기존 큐의 스레드 | 보관된 입력과 실제 부모의 공급자를 현재 메일박스와 대조한다. `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:974` | 확정 충돌이면 예약되지 않은 정확한 입력을 거절하고 원래 run을 실패로 기록한다. 이 전이는 보관 안내 채무를 만들지 않는다. `src/services/turn_orchestrator/queued_head/v2/routine_settlement.rs:298`, `src/services/discord/queue_io/input_owner/routine.rs:142` |

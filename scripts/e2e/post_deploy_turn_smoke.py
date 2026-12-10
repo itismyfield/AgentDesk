@@ -262,11 +262,13 @@ def gateway_observation(detail: Any, *, provider: str, channel_id: str) -> str |
     waiting = sorted(str(p.get("name")) for p in gateways if p.get("connected") is not True)
     if waiting:
         return f"gateway not connected: {', '.join(waiting)}"
-    writers = detail.get("tui_o_writer_readiness")
-    if not isinstance(writers, list):
+    return _target_writer_observation(detail, provider=provider, channel_id=channel_id)
+
+
+def _target_writer_observation(detail: dict[str, Any], *, provider: str, channel_id: str) -> str | None:
+    target = cell_driver._target_writer_rows(detail, provider=provider, channel_id=channel_id)  # noqa: SLF001
+    if target is None:
         return "target writer readiness unavailable"
-    target = [row for row in writers if isinstance(row, dict)
-              and row.get("provider") == provider and str(row.get("channel_id")) == str(channel_id)]
     if len(target) != 1:
         return f"target writer {provider}:{channel_id} missing or ambiguous"
     if target[0].get("accepts") is not True:
@@ -617,6 +619,8 @@ def main(argv: list[str] | None = None) -> int:
     pre.add_argument("--herdr-endpoint")
     pre.add_argument("--herdr-status-bin", default="agentdesk")
     pre.add_argument("--reset-state")
+    pre.add_argument("--require-writer-ready", action="store_true",
+                     help="require exactly one accepting writer for the target channel")
     pre.add_argument("--failure-json", action="store_true")
     cell_driver.herdr.add_degraded_reason_arguments(pre)
     jud = sub.add_parser("judge")
@@ -665,18 +669,20 @@ def main(argv: list[str] | None = None) -> int:
         detail = None
         try:
             detail = cell_driver._read_health_detail(args.base_url)  # noqa: SLF001
-            writer = writer_not_ready(detail,
-                                      provider=cell_driver.cell_provider(args.cell), channel_id=args.channel_id)
-            busy = preflight_busy_reasons(
-                base_url=args.base_url,
-                cell=args.cell,
-                channel_id=args.channel_id,
-                runtime_root=Path(args.queue_runtime_root) if args.queue_runtime_root else None,
-                herdr_endpoint=args.herdr_endpoint, herdr_status_bin=args.herdr_status_bin,
-                capture_failure=args.failure_json,
-                herdr_allowed_degraded_reason=args.herdr_allowed_degraded_reason,
-                herdr_foreign_degraded_only=args.herdr_foreign_degraded_only,
-            )
+            observe_writer = _target_writer_observation if args.require_writer_ready else writer_not_ready
+            writer = observe_writer(detail, provider=cell_driver.cell_provider(args.cell), channel_id=args.channel_id)
+            busy = []
+            if writer is None or not args.require_writer_ready:
+                busy = preflight_busy_reasons(
+                    base_url=args.base_url,
+                    cell=args.cell,
+                    channel_id=args.channel_id,
+                    runtime_root=Path(args.queue_runtime_root) if args.queue_runtime_root else None,
+                    herdr_endpoint=args.herdr_endpoint, herdr_status_bin=args.herdr_status_bin,
+                    capture_failure=args.failure_json,
+                    herdr_allowed_degraded_reason=args.herdr_allowed_degraded_reason,
+                    herdr_foreign_degraded_only=args.herdr_foreign_degraded_only,
+                )
         except Exception as error:  # noqa: BLE001 - any unreadable snapshot is "not proven idle"
             return _preflight_failed(args, 2, f"unreadable: {type(error).__name__}: {error}",
                                      stage="health_read" if detail is None else "preflight", detail=detail,

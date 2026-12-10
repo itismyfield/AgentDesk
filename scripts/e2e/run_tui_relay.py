@@ -216,11 +216,12 @@ class ObservationContext:
     transcript_root: Path | None = None
 
 
-def _arm_phase_deadline(seconds: float):
+def _arm_phase_deadline(seconds: float, label_getter: Callable[[], str] | None = None):
     previous = signal.getsignal(signal.SIGALRM)
 
     def expire(_signum, _frame):
-        raise PhaseDeadlineExpired(f"E-35 phase exceeded {seconds:g}s")
+        scenario_label = (label_getter() if label_getter is not None else None) or "E-35"
+        raise PhaseDeadlineExpired(f"{scenario_label} phase exceeded {seconds:g}s")
 
     signal.signal(signal.SIGALRM, expire)
     signal.setitimer(signal.ITIMER_REAL, max(seconds, 0.001))
@@ -1169,6 +1170,51 @@ def load_scenarios(scenarios_dir: Path, *, cell: str) -> list[dict[str, Any]]:
         validate_scenario_coverage_class(data)
         scenarios.append(data)
     return scenarios
+
+
+def resolve_live_scenario_policy(scenario: dict[str, Any], *, cell: str) -> dict[str, Any]:
+    """Resolve the operator's readiness waivers and E-22 exception channel."""
+    steps = scenario.get("steps", [])
+    baseline_steps = [
+        (index, action)
+        for index, step in enumerate(steps)
+        for action in ("restart_dcserver", "assert_health")
+        if isinstance(options := step.get(action), dict)
+        and options.get("allowed_degraded_reasons") == "operator_baseline"
+    ]
+    needs_e22_channel = cell == "claude-tui" and known_gap.captures_e22(scenario)
+    if not baseline_steps and not needs_e22_channel:
+        return scenario
+
+    setting = "AGENTDESK_E2E_RELAY_POLICY"
+    try:
+        policy = json.loads(os.environ.get(setting, "null"))
+    except json.JSONDecodeError:
+        raise ValueError(f"{setting} must be a JSON object") from None
+    if not isinstance(policy, dict):
+        raise ValueError(f"{setting} must be set to a JSON object")
+
+    resolved = dict(scenario)
+    if baseline_steps:
+        reasons = policy.get("allowed_degraded_reasons")
+        # Queue depth bounds come from the scenario's allowed_target_queue_depth.
+        if not isinstance(reasons, list) or any(
+            not isinstance(reason, str) or not reason or reason.strip() != reason
+            or "*" in reason or health_readiness.TARGET_QUEUE.fullmatch(reason)
+            for reason in reasons
+        ):
+            raise ValueError(f"{setting}.allowed_degraded_reasons must be an array of exact nonempty reasons")
+        resolved_steps = list(steps)
+        for index, action in baseline_steps:
+            step = steps[index]
+            resolved_steps[index] = {**step, action: {**step[action], "allowed_degraded_reasons": reasons}}
+        resolved["steps"] = resolved_steps
+    if needs_e22_channel:
+        channel_id = policy.get("e22_channel_id")
+        if not isinstance(channel_id, str) or health_readiness.channel_id(channel_id) is None:
+            raise ValueError(f"{setting}.e22_channel_id must be a Discord channel ID string")
+        resolved["_e22_expected_channel_id"] = channel_id
+    return resolved
 
 
 def is_destructive(scenario: dict[str, Any]) -> bool:
@@ -2670,8 +2716,7 @@ def _mailbox_idle_evidence(mailbox: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# Retained ownership and exact attempt-bind closure mirror SnapshotRead::v2_holds_input; an opaque
-# bind also closes through the unsent retained input its receipt names, as the runtime's TurnBind pairs them.
+# Retained ownership and bind closure mirror SnapshotRead::v2_holds_input.
 # Unsettled drop receipts still need their owner even when every retained notice was enqueued.
 QUEUE_V2_KEYS = frozenset({
     "version", "items", "head_injection", "retained_inputs", "terminal_identities", "namespace",
@@ -2760,7 +2805,8 @@ def _bind_closed_by_retained(bind: dict, retained: list) -> bool:
     an opaque bind closes through the never-attempted input its receipt names."""
     at = bind["at"]
     if at.get("kind") == "opaque":
-        return any(_closes_opaque_bind(entry, bind.get("receipt")) for entry in retained)
+        originals = [entry for entry in retained if _opaque_receipt_names(entry, bind.get("receipt"))]
+        return len(originals) == 1 and _closed_unattempted_retention(originals[0])
     identity, attempt = at.get("identity"), at.get("attempt")
     if (at.get("kind") != "attempt" or not isinstance(identity, dict) or "primary" not in identity
             or not isinstance(attempt, dict) or not attempt.get("nonce")):
@@ -2772,17 +2818,11 @@ def _bind_closed_by_retained(bind: dict, retained: list) -> bool:
         for entry in retained)
 
 
-def _closes_opaque_bind(entry: Any, receipt: Any) -> bool:
-    """A never-attempted retained input closes the opaque bind whose receipt names its original
-    (source_admission Ticket::receipt: ``tk:<ticket>:`` and the digest of the canonical original)."""
+def _opaque_receipt_names(entry: Any, receipt: Any) -> bool:
+    """Match the admission ticket's digest of the canonical original."""
     input_ = entry.get("input") if isinstance(entry, dict) else None
-    reason = entry.get("reason") if isinstance(entry, dict) else None
     if (not isinstance(input_, dict) or not isinstance(input_.get("original"), dict)
-            or not isinstance(receipt, str) or not receipt.startswith("tk:") or not isinstance(reason, dict)):
-        return False
-    start_rejected = (input_.get("attempt") is None and reason.get("kind") == "rejected"
-                      and str(reason.get("reason") or "").startswith("start_rejected: "))
-    if entry.get("disposition") != "opaque_unsent" and not start_rejected:
+            or not isinstance(receipt, str) or not re.fullmatch(r"tk:[a-zA-Z0-9_-]{1,64}:[0-9a-f]{32}", receipt)):
         return False
     canonical = {k: v for k, v in input_["original"].items()
                  if k not in ("created_at_wall_time_ms", "channel_name", "queue_notice_claimed")}
@@ -2792,6 +2832,17 @@ def _closes_opaque_bind(entry: Any, receipt: Any) -> bool:
             for s in canonical["source_message_queued_generations"]]
     encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
     return receipt.rsplit(":", 1)[-1] == hashlib.sha256(encoded).hexdigest()[:32]
+
+
+def _closed_unattempted_retention(entry: dict) -> bool:
+    input_, reason = entry["input"], entry.get("reason")
+    identity = _item_identity(input_["original"])
+    return (not _owed_to_owner(entry) and entry.get("disposition") == "known_not_sent"
+            and isinstance(reason, dict) and reason.get("kind") == "rejected"
+            and input_.get("phase") == "reserved" and identity is not None
+            and input_.get("identity") == identity
+            and all(input_.get(field) is None for field in (
+                "attempt", "legacy_attempt", "payload", "confirmation_deadline_ms", "resolved_source")))
 
 
 def _member_identities(input_: dict) -> list:
@@ -3508,6 +3559,8 @@ def run_scenario(
         return result
     try:
         restart_guard.validate_binding(scenario, args)
+        if not args.dry_run:
+            scenario = resolve_live_scenario_policy(scenario, cell=cell)
     except ValueError as error:
         result.update(status="fail", reason=str(error))
         result["failure_attribution"] = _failure_attribution("config", str(error))
@@ -3902,12 +3955,11 @@ def run_one_cell(
     setup_marker_id = str(setup_resp.get("message_id") or setup_resp.get("id") or "")
     after_id = setup_marker_id
     window = assertions.Window(setup_marker_id=setup_marker_id)
-    if scenario_id == "E-22" and any(
-        "no_duplicate_marker_with_known_gap" in spec for spec in scenario.get("assertions", [])
-    ):
+    if known_gap.captures_e22(scenario):
         record["_known_gap_captures"] = []
         record["_known_gap_binding"] = {
             "scenario": scenario_id, "cell": cell, "channel_id": channel_id,
+            "expected_channel_id": scenario.get("_e22_expected_channel_id"),
             "bot_id": known_gap.BOT_ID, "after_id": str(int(setup_marker_id) - 1),
         }
         client = replace(client, captures=record["_known_gap_captures"],
@@ -5114,8 +5166,8 @@ def run_assertion(
             return surface_assertions.run(spec, record=record, run_id=run_id, read_api=_read_api_json, window=window)
         except surface_assertions.Unevaluable as error:
             raise HarnessEvidenceError(str(error)) from error
-    if "provider_session_changed" in spec:
-        clear_fresh_session.assert_changed(spec["provider_session_changed"], record=record)
+    if clear_fresh_session.owns_assertion(spec):
+        clear_fresh_session.run_assertion(spec, record=record)
     elif "message_count_between_markers" in spec:
         params = spec["message_count_between_markers"]
         assertions.message_count_between_markers(
@@ -5264,7 +5316,7 @@ def run_assertion(
             def classify_gap() -> dict[str, Any]:
                 decision = known_gap.evaluate_e22_known_gap(
                     captures, run_id=run_id, **{key: binding.get(key) for key in
-                        ("scenario", "cell", "channel_id", "bot_id", "after_id")})
+                        ("scenario", "cell", "channel_id", "expected_channel_id", "bot_id", "after_id")})
                 if decision["classification"] in {"KNOWN_GAP", "PENDING"}:
                     current = {m["id"]: m for m in window.raw_messages if known_gap.PRE in m.get("content", "")}
                     captured = {m["id"]: m for m in captures[-1]["pages"][0]["messages"] if m["id"] in decision["message_ids"]}
@@ -5476,6 +5528,10 @@ def coverage_class_violations(results: list[dict[str, Any]]) -> list[dict[str, A
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["cell-release"]:
+        from tui_relay import cell_release
+
+        return cell_release.main(sys.argv[2:])
     args = parse_args()
     if getattr(args, "herdr_restart_observe_only", None):
         return herdr_restart.run(sys.modules[__name__], args)
@@ -5530,7 +5586,12 @@ def main() -> int:
     partial_result_sink: dict[str, Any] = {}
     active_scenario: dict[str, Any] | None = None
     deferred_failure: dict[str, Any] | None = None
-    previous_alarm = _arm_phase_deadline(args.phase_deadline_s) if args.phase_deadline_s else None
+    selected_scenario = scenarios[0] if scenarios else {}
+
+    def phase_scenario_id() -> str:
+        return str((active_scenario or {}).get("id") or selected_scenario.get("id") or "E-35")
+
+    previous_alarm = _arm_phase_deadline(args.phase_deadline_s, phase_scenario_id) if args.phase_deadline_s else None
     try:
         with lease.acquire(lease_token, cell=cell.replace("-herdr", "-tui")) if not args.dry_run else _null_lease(run_id):
             for scenario in scenarios:
@@ -5548,7 +5609,7 @@ def main() -> int:
     except PhaseDeadlineExpired as error:
         partial = partial_result_sink.get("result")
         result = partial if isinstance(partial, dict) and not any(partial is row for row in results) else {
-            "id": str((active_scenario or {}).get("id", "E-35")), "cell": cell, "provider": cell_provider(cell),
+            "id": phase_scenario_id(), "cell": cell, "provider": cell_provider(cell),
             "runtime": cell_runtime(cell), "status": "fail", "reason": str(error),
             "durable_record_probe": {"status": "unevaluable", "reason": str(error)},
             "dirty_active_residue": {"possible": True, "cleanup_attempted": False},
@@ -5564,7 +5625,7 @@ def main() -> int:
         if not args.phase_deadline_s:
             raise
         partial = partial_result_sink.get("result") or {}
-        scenario_id = str((partial or active_scenario or {}).get("id", "E-35"))
+        scenario_id = str(partial.get("id") or phase_scenario_id())
         reason = f"{scenario_id} phase unevaluable: {type(error).__name__}: {error}"
         results.append({
             **partial,

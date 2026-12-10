@@ -22,6 +22,9 @@ pub const TYPING_EVERY: Duration = Duration::from_secs(6);
 const TYPING_RETRY: Duration = Duration::from_secs(30);
 pub const NOTICE_EVERY: Duration = Duration::from_secs(30 * 60);
 const WAKE_EVERY: Duration = Duration::from_secs(30);
+// A remote database update may not raise a local watcher event.
+#[cfg(unix)]
+const UNBOUND_REFRESH: Duration = Duration::from_secs(15);
 /// Wakes on the same queue head before the supervisor asks why it does not move.
 const HELD_AFTER_WAKES: u32 = 2;
 const HELD_NOTICE_AFTER: Duration = Duration::from_secs(120);
@@ -215,6 +218,8 @@ pub struct Presence {
     last_kick_at: Option<Instant>,
     /// The queue head the latest wakes were for and how many there were.
     woken_head: Option<(u64, u32)>,
+    /// The owned front this busy spell already handed to its owner for a mid-turn inject.
+    busy_woken: Option<u64>,
     queue_held: Option<(&'static str, DateTime<Utc>, Instant)>,
     held_noticed: bool,
     mismatch: Option<(String, String)>,
@@ -241,6 +246,7 @@ impl Presence {
             kickoffs_total: 0,
             last_kick_at: None,
             woken_head: None,
+            busy_woken: None,
             queue_held: None,
             held_noticed: false,
             mismatch: None,
@@ -284,7 +290,7 @@ impl Presence {
 pub enum Action {
     Typing(u64),
     Kickoff,
-    /// The idle transition of a channel whose input owner holds the queue wakes that owner.
+    /// The idle transition or busy spell of a channel whose input owner holds the queue wakes it.
     WakeOwner,
     CheckHeld(u64),
     Notice(String),
@@ -308,7 +314,7 @@ pub trait Effects: Send + Sync + 'static {
     /// owner holds that queue.
     async fn mailbox(&self, channel: u64) -> (bool, Option<u64>, bool);
     async fn typing(&self, channel: u64) -> Result<(), String>;
-    fn idle(&self, channel: u64);
+    fn idle(&self, channel: u64, aborted: bool);
     fn kickoff(&self, channel: u64);
     fn wake_owner(&self, channel: u64);
     async fn legacy_gate_blocked(&self, channel: u64) -> bool;
@@ -324,6 +330,8 @@ pub trait Effects: Send + Sync + 'static {
 pub struct Supervisor<E: Effects> {
     effects: Arc<E>,
     channels: HashMap<u64, Arc<Mutex<Presence>>>,
+    #[cfg(unix)]
+    quiet_unbound: Mutex<HashMap<u64, (Instant, Arc<super::activity::unbound::live::Stamp>)>>,
 }
 
 impl<E: Effects> Supervisor<E> {
@@ -331,6 +339,8 @@ impl<E: Effects> Supervisor<E> {
         Self {
             effects,
             channels: HashMap::new(),
+            #[cfg(unix)]
+            quiet_unbound: Mutex::new(HashMap::new()),
         }
     }
 
@@ -346,6 +356,8 @@ impl<E: Effects> Supervisor<E> {
                 let worker = Self {
                     effects: self.effects.clone(),
                     channels: HashMap::from([(channel, presence)]),
+                    #[cfg(unix)]
+                    quiet_unbound: Mutex::new(HashMap::new()),
                 };
                 // Preserve the channel key when the worker unwinds.
                 workers.spawn(async move {
@@ -399,7 +411,7 @@ impl<E: Effects> Supervisor<E> {
                     notice.heartbeat(Instant::now());
                 }
             }
-            self.send_due(Instant::now()).await;
+            self.send_due(Instant::now());
             let now = Instant::now();
             let next_poll = now + TICK;
             let deadline = self
@@ -442,6 +454,32 @@ impl<E: Effects> Supervisor<E> {
                 );
                 continue;
             }
+            #[cfg(unix)]
+            {
+                let previous = lock(&self.quiet_unbound).get(&channel).cloned();
+                if let Some((read_at, stamp)) = previous
+                    && matches!(self.effects.mailbox(channel).await, (false, None, _))
+                {
+                    let local_stamp = stamp.clone();
+                    let local_same =
+                        tokio::task::spawn_blocking(move || local_stamp.local_poll_unchanged())
+                            .await
+                            .unwrap_or(false);
+                    if local_same {
+                        if now.saturating_duration_since(read_at) < UNBOUND_REFRESH {
+                            continue;
+                        }
+                        if let Some(checked_at) = stamp
+                            .remote_db_unchanged(now, read_at, UNBOUND_REFRESH)
+                            .await
+                        {
+                            lock(&self.quiet_unbound).insert(channel, (checked_at, stamp));
+                            continue;
+                        }
+                    }
+                }
+                lock(&self.quiet_unbound).remove(&channel);
+            }
             let reading = self.effects.read(channel).await;
             let waiting = self.effects.mailbox(channel).await;
             // A judgment a later read or rebuild already moved past is never published.
@@ -457,7 +495,12 @@ impl<E: Effects> Supervisor<E> {
                         self.effects.agent_id(channel),
                     );
                     if reading.observed.activity == Activity::Idle {
-                        self.effects.idle(channel);
+                        self.effects.idle(
+                            channel,
+                            reading
+                                .closed_boundary()
+                                .is_ok_and(|boundary| boundary.aborted),
+                        );
                     }
                     actions
                 })
@@ -470,41 +513,34 @@ impl<E: Effects> Supervisor<E> {
             for action in actions {
                 self.act(channel, &presence, action).await;
             }
+            // An unchanged Idle or unbound hold reads PG again only at the refresh.
+            #[cfg(unix)]
+            if matches!(waiting, (false, None, _))
+                && (reading.observed.activity == Activity::Idle
+                    || matches!(
+                        reading.observed.reason,
+                        "watcher_unbound" | "session_identity_unresolved"
+                    ))
+                && let Some(stamp) = reading.unbound
+            {
+                lock(&self.quiet_unbound).insert(channel, (now, Arc::new(stamp)));
+            }
         }
     }
 
-    /// Re-sends typing at each due deadline; a mailbox token's own turn types for itself.
-    async fn send_due(&self, now: Instant) {
-        let channels: Vec<_> = self.channels.iter().map(|(c, p)| (*c, p.clone())).collect();
-        for (channel, presence) in channels {
+    /// The published Busy generation owns the refresh, including turns with a mailbox token.
+    fn send_due(&self, now: Instant) {
+        for (&channel, presence) in &self.channels {
             let generation = {
-                let presence = lock(&presence);
+                let presence = lock(presence);
                 (presence.activity == Activity::Busy
                     && presence.sending.is_none()
                     && presence.next_typing_at.is_some_and(|at| at <= now))
                 .then_some(presence.generation)
             };
-            let Some(generation) = generation else {
-                continue;
-            };
-            let (token, ..) = self.effects.mailbox(channel).await;
-            let now = Instant::now();
-            {
-                let mut guard = lock(&presence);
-                // The observation loop can publish Idle or replace the generation during I/O.
-                if guard.activity != Activity::Busy
-                    || guard.generation != generation
-                    || guard.sending.is_some()
-                    || guard.next_typing_at.is_none_or(|at| at > now)
-                {
-                    continue;
-                }
-                if token {
-                    guard.next_typing_at = Some(now + TYPING_EVERY);
-                    continue;
-                }
+            if let Some(generation) = generation {
+                self.start_typing(channel, presence, generation, now);
             }
-            self.start_typing(channel, &presence, generation, now);
         }
     }
 
@@ -653,10 +689,10 @@ pub fn apply(
         presence.activity = observed.activity;
         presence.activity_since = Utc::now();
         presence.woken_head = None;
+        presence.busy_woken = None;
         presence.queue_held = None;
         presence.held_noticed = false;
         match observed.activity {
-            Activity::Busy if token => presence.next_typing_at = Some(now + TYPING_EVERY),
             Activity::Busy => actions.push(Action::Typing(presence.generation)),
             Activity::Idle | Activity::Unknown => {}
         }
@@ -671,6 +707,13 @@ pub fn apply(
     if observed.activity == Activity::Idle {
         let at = (now, moved || first);
         wake(presence, at, (token, head, owned), &mut actions);
+    }
+    // A busy pane takes its owned front mid-turn, even behind a token an older turn still holds.
+    if observed.activity == Activity::Busy
+        && let Some(head) = head.filter(|_| owned)
+        && presence.busy_woken.replace(head) != Some(head)
+    {
+        actions.push(Action::WakeOwner);
     }
     actions
 }
@@ -888,10 +931,12 @@ impl Effects for LiveEffects {
         self.kickoff(channel);
     }
 
-    fn idle(&self, channel: u64) {
-        self.shared
-            .turn_view_reconciler
-            .clear_busy_injected(self.shared.clone(), ChannelId::new(channel));
+    fn idle(&self, channel: u64, aborted: bool) {
+        self.shared.turn_view_reconciler.clear_busy_injected(
+            self.shared.clone(),
+            ChannelId::new(channel),
+            aborted,
+        );
     }
 
     async fn legacy_gate_blocked(&self, channel: u64) -> bool {

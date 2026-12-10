@@ -668,12 +668,9 @@ async fn actual_dead_original_retains_existing_handoff_and_exact_successor_clean
         .await
     );
     assert_eq!(
-        recorder
-            .contents()
-            .iter()
-            .filter(|text| text.contains(BODY))
-            .count(),
-        1
+        recorder.contents(),
+        vec![discord::turn_bridge::stale_inflight_message("")],
+        "Codex hands off only the marker, never the saved partial"
     );
     assert!(discord::inflight::load_inflight_state(&ProviderKind::Codex, channel.get()).is_none());
     let successor_token = Arc::new(CancelToken::new());
@@ -837,12 +834,9 @@ async fn off_entries_do_not_register_wait_or_block_existing_recovery() {
         .await
     );
     assert_eq!(
-        recorder
-            .contents()
-            .iter()
-            .filter(|text| text.contains(BODY))
-            .count(),
-        1
+        recorder.contents(),
+        vec![discord::turn_bridge::stale_inflight_message("")],
+        "Codex hands off only the marker, never the saved partial"
     );
 }
 
@@ -1002,7 +996,7 @@ async fn recovery_first_release_revalidates_actor_and_preserves_successor() {
 async fn other_providers_do_not_register_or_block_recovery() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let token = Arc::new(CancelToken::new());
-    let provider = ProviderKind::OpenCode;
+    let provider = ProviderKind::Antigravity;
     assert!(
         register_original(&provider, 655_213_001, &token)
             .await

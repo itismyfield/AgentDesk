@@ -55,7 +55,7 @@ pub(super) fn tool_use_id_from_notification(value: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-pub(in crate::services::discord) fn notification_is_terminal(status: &str) -> bool {
+pub fn notification_is_terminal(status: &str) -> bool {
     matches!(
         status.trim().to_ascii_lowercase().as_str(),
         "completed"
@@ -72,7 +72,7 @@ pub(in crate::services::discord) fn notification_is_terminal(status: &str) -> bo
     )
 }
 
-pub(in crate::services::discord) fn notification_is_error(status: &str) -> bool {
+pub fn notification_is_error(status: &str) -> bool {
     matches!(
         status.trim().to_ascii_lowercase().as_str(),
         "failed" | "error" | "aborted" | "killed" | "stopped" | "cancelled" | "canceled"

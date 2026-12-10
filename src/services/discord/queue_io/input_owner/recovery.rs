@@ -15,7 +15,7 @@ pub async fn recover(
     let pre_key_hold = crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel);
     handle.v2_ensure(path, namespace).await?;
     handle
-        .v2_request(move |slot| slot.as_mut().ok_or("no input owner")?.tick(now))
+        .v2_request(move |slot| slot.as_mut().ok_or("no input owner")?.boot_tick(now))
         .await?;
     // A Decision original whose event failed leaves before the requeue could put it back.
     if let Some(pool) = pool {
@@ -45,22 +45,16 @@ pub async fn recover(
     }
 }
 
-/// When the owner's head is next due to be retained, for a backstop that wakes once at that time
-/// instead of polling; `None` while nothing is due. Only a drive that sends delay notices waits
-/// for their due.
-pub(crate) async fn settle_due(
+#[cfg(unix)]
+pub(super) async fn drive_state(
     handle: &ChannelMailboxHandle,
     notices: bool,
-) -> Result<Option<u64>, String> {
+) -> Option<crate::services::turn_orchestrator::queued_head::v2::DriveState> {
     handle
-        .v2_request(move |slot| {
-            let owner = slot.as_ref();
-            Ok(owner.and_then(|owner| match notices {
-                true => owner.settle_due(),
-                false => owner.deadline_due(),
-            }))
-        })
+        .v2_request(move |slot| Ok(slot.as_ref().and_then(|owner| owner.drive_state(notices))))
         .await
+        .ok()
+        .flatten()
 }
 
 #[cfg(all(test, unix))]

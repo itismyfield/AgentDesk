@@ -12,21 +12,15 @@ pub struct TurnEventMeta {
     pub notify_user: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TurnEventSeverity {
-    Info,
-    Warn,
-}
-
-impl TurnEventSeverity {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Info => "info",
-            Self::Warn => "warn",
-        }
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum TurnEventSeverity {
+        Info => "info",
+        Warn => "warn",
     }
-}
+    pub const fn as_str(self) -> &'static str
+);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -257,11 +251,21 @@ impl TurnEvent {
             Self::SessionFresh(_) => None,
             Self::SessionResumed(_) => None,
             Self::SessionResumeFailedWithRecovery(details) => {
-                let reason = non_empty_or(&details.reason, "provider 응답 요약 없음");
-                let recovery = non_empty_or(&details.recovery_action, "복구 없음");
-                Some(format!(
-                    "♻️ 이전 대화 이어가기 실패\n사유: {reason}\n복구: {recovery}"
-                ))
+                let reason = non_empty_or(&details.reason, "공급자 응답 요약이 없습니다.");
+                let recovery = match non_empty_or(&details.recovery_action, "복구 정보가 없습니다.")
+                {
+                    "fresh_session_with_discord_history_context" => {
+                        "최근 Discord 대화를 새 세션에 이어 붙일 예정입니다."
+                    }
+                    "fresh_session_without_recovery_context" => {
+                        "최근 Discord 대화를 복구하지 못했습니다."
+                    }
+                    action => action,
+                };
+                let notice = format!(
+                    "♻️ 이전 대화를 이어가지 못했습니다. {recovery} 이전 맥락이 빠졌다면 보충해 주세요. 사유는 다음과 같습니다. {reason}"
+                );
+                Some(notice.split_whitespace().collect::<Vec<_>>().join(" "))
             }
             Self::ContextCompacted(details) => {
                 let after = details
@@ -623,8 +627,8 @@ mod tests {
         );
 
         let recovery = TurnEvent::SessionResumeFailedWithRecovery(RecoveryDetails {
-            reason: "provider rejected resume token".to_string(),
-            recovery_action: "최근 디스코드 메시지 10건을 다음 턴에 자동 주입".to_string(),
+            reason: "provider rejected\nresume token".to_string(),
+            recovery_action: "fresh_session_with_discord_history_context".to_string(),
             previous_session_key: None,
             recovered_session_key: Some("agentdesk-new".to_string()),
             recovery: Some(RecoveryContextDetails {
@@ -637,12 +641,23 @@ mod tests {
             recovery.notification_reason_code(),
             Some("lifecycle.session_resume_failed")
         );
-        assert_eq!(
-            recovery.notification_content().as_deref(),
-            Some(
-                "♻️ 이전 대화 이어가기 실패\n사유: provider rejected resume token\n복구: 최근 디스코드 메시지 10건을 다음 턴에 자동 주입"
-            )
-        );
+        let notice = recovery.notification_content().expect("resume notice");
+        assert_eq!(notice.lines().count(), 1, "{notice:?}");
+        assert!(notice.contains("최근 Discord 대화를 새 세션에 이어 붙일 예정입니다."));
+        assert!(notice.contains("provider rejected resume token"));
+
+        let unavailable = TurnEvent::SessionResumeFailedWithRecovery(RecoveryDetails {
+            reason: "failed to fetch Discord history".to_string(),
+            recovery_action: "fresh_session_without_recovery_context".to_string(),
+            previous_session_key: None,
+            recovered_session_key: None,
+            recovery: None,
+        });
+        let notice = unavailable.notification_content().expect("resume notice");
+        assert_eq!(notice.lines().count(), 1, "{notice:?}");
+        assert!(notice.contains("최근 Discord 대화를 복구하지 못했습니다."));
+        assert!(notice.contains("이전 맥락이 빠졌다면 보충해 주세요."));
+        assert!(notice.contains("failed to fetch Discord history"));
 
         let compacted = TurnEvent::ContextCompacted(ContextCompactionDetails {
             before_pct: 91,
@@ -793,9 +808,9 @@ mod tests {
                 Some("channel:42".to_string())
             );
             let content = outbox.try_get::<String, _>("content")?;
-            assert!(content.contains("♻️ 이전 대화 이어가기 실패"));
-            assert!(content.contains("사유: session transcript missing"));
-            assert!(content.contains("복구: start fresh session"));
+            assert!(content.contains("♻️ 이전 대화를 이어가지 못했습니다."));
+            assert!(content.contains("사유는 다음과 같습니다. session transcript missing"));
+            assert!(content.contains("start fresh session"));
 
             pool.close().await;
             pg_db.drop().await;
