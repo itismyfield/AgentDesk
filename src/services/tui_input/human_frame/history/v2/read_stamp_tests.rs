@@ -6,6 +6,12 @@ use std::io::Write;
 const NS: &str = "native-fixture";
 const FRAME: &str = "한국어 원본 입력";
 
+thread_local! { static DIGESTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+
+pub(in super::super) fn record_digest(hasher: &blake3::Hasher) {
+    DIGESTED.with(|digested| digested.set(digested.get() + hasher.count()));
+}
+
 fn scratch() -> (crate::config::TestRuntimeRootGuard, tempfile::TempDir) {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().join("runtime");

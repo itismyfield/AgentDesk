@@ -364,4 +364,4 @@ impl Cache {
 
 #[cfg(all(test, unix))]
 #[path = "read_stamp_tests.rs"]
-mod tests;
+pub(super) mod tests;
