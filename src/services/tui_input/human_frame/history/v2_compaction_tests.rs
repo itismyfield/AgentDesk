@@ -325,10 +325,13 @@ fn compacted_frame_text_releases_capacity() {
         })
         .unwrap();
     eprintln!("#8471 released display text bytes: {held}");
-    assert_eq!(read(&history), live, "compacted");
+    // Abandonment, not compaction, makes X's frame unknown: it was proven never pasted.
+    let mut expected = live.clone();
+    expected[1] = expected[1].replace("known=true", "known=false");
+    assert_eq!(read(&history), expected, "compacted");
     assert_eq!(
         read(&Registry::at(history.path.clone())),
-        live,
+        expected,
         "after a restart"
     );
 }
