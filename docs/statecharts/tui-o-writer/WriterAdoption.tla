@@ -1336,4 +1336,18 @@ D08DispatchSettled == [](turn = "running" => <>(dispatchSettled))
 D08OwnedTurnSettles ==
     (turn = "running" /\ Answer = "owned") ~>
         (turn = "done" /\ rowCleared /\ ~waitMark /\ dispatchSettled)
+
+\* W21 session sink task response (#7651). The card is confirmed first and is not a body, so the
+\* response step is D08's terminal step over the same cohort: owned settles through O with no
+\* Legacy claim (o_answer = Some(true)); an undecided confirmed TUI stutters as NotDelivered
+\* (Some(false)), keeping the row, dispatch and the pending adoption for O.
+\* Before: the Legacy claim and POST release the pending adoption (lp' = lp + 1).
+W21TaskResponse(retired) == D08TerminalLong(retired)
+W21Next(retired) ==
+    /\ (Input \/ W21TaskResponse(retired) \/ WatcherDispatch
+        \/ D08FreshAdopt \/ EofHandoff \/ Reject \/ OPost \/ OtherTurnEnds \/ Restart
+        \/ HeadlessInput \/ HeadlessTerminal \/ Rest)
+    /\ UNCHANGED <<lateVars, agy>>
+W21BeforeSpec == D08CohortInit /\ [][W21Next(FALSE)]_<<vars, lateVars, agy>> /\ D08LongFair(FALSE)
+W21AfterSpec == D08CohortInit /\ [][W21Next(TRUE)]_<<vars, lateVars, agy>> /\ D08LongFair(TRUE)
 ====

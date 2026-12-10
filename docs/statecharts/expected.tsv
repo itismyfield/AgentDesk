@@ -2456,6 +2456,8 @@ tui-o-writer/WriterAdoptionOwnedMut.cfg	WriterAdoption	UnadoptedNotOwned,RowClea
 tui-o-writer/WriterAdoptionProviderSwitch.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionStage1.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionUnadoptedOwned.cfg	WriterAdoption	UnadoptedNotOwned,RowClearedHasEvidence	-
+tui-o-writer/WriterAdoptionW21After.cfg	WriterAdoption	-	AdoptionSettles
+tui-o-writer/WriterAdoptionW21Before.cfg	WriterAdoption	NoLegacyBodyOnTui	AdoptionSettles
 tui-o-writer/WriterAdoptionWatcherNoGuard.cfg	WriterAdoption	NoEarlyDispatch	-
 tui-o-writer/WriterAgyAbandon.cfg	WriterAdoption	-	AgyAcceptedEnds
 tui-o-writer/WriterAgyBorrowOld.cfg	WriterAdoption	AgyNoSilentLoss	-

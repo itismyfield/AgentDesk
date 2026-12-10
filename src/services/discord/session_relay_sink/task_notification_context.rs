@@ -18,7 +18,7 @@ use super::super::task_notification_delivery::{
     fallback_response_turn_key, provider_bot_key, rebind_task_response_card,
     record_task_response_sent_bounded,
 };
-use crate::services::agent_protocol::TaskNotificationKind;
+use crate::services::agent_protocol::{RuntimeHandoffKind, TaskNotificationKind};
 use crate::services::cluster::stream_relay::RelaySinkError;
 use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::provider::ProviderKind;
@@ -166,7 +166,28 @@ pub(super) async fn ensure_card_and_route(
     Ok((route, card, response_claim))
 }
 
-/// Durable response claim for a confirmed task card. None when O posts the
+/// Who answers this terminal: `Some(true)` when O owns the channel, `Some(false)` for a confirmed
+/// Claude/Codex TUI task response whose O adoption is still undecided, `None` for Legacy. Either
+/// `Some` takes no Legacy claim or POST (#7651 W21); only an owned answer is settled through O, so
+/// an undecided one stays pending rather than recorded as delivered. Ownership is only read.
+pub(super) fn o_answer(
+    claim: BodyClaim<'_>,
+    delivery: &super::SessionRelayDelivery,
+    card: Option<MessageId>,
+) -> Result<Option<bool>, RelaySinkError> {
+    let o_owns = claim
+        .peek_o_owns_tui_output_for_channel()
+        .map_err(|error| RelaySinkError::Transient(format!("TUI output identity held: {error}")))?;
+    let tui_task = card.is_some()
+        && delivery.task_notification_context.is_some()
+        && matches!(
+            claim.runtime_kind(),
+            Some(RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::CodexTui)
+        );
+    Ok((o_owns || tui_task).then_some(o_owns))
+}
+
+/// Durable response claim for a confirmed task card. None when O answers the
 /// response, so a delegated turn leaves no Legacy claim behind. Ownership is only
 /// read here: a Wait or an already-delivered response sends no body.
 async fn task_response_claim_for_card(
@@ -174,12 +195,8 @@ async fn task_response_claim_for_card(
     delivery: &super::SessionRelayDelivery,
     card: Option<MessageId>,
 ) -> Result<Option<ResponseDeliveryClaimOutcome>, RelaySinkError> {
-    let o_owns = crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel_tmux(
-        delivery.channel_id,
-        Some(&delivery.session_name),
-    )
-    .map_err(|error| RelaySinkError::Transient(format!("TUI output identity held: {error}")))?;
-    let response_claim = if o_owns {
+    let claim = BodyClaim::tmux(delivery.channel_id, Some(&delivery.session_name));
+    let response_claim = if o_answer(claim, delivery, card)?.is_some() {
         None
     } else if card.is_some()
         && delivery.task_notification_context.is_some()
@@ -329,6 +346,36 @@ pub(super) async fn commit_response_fence(
 
 #[allow(clippy::too_many_arguments)]
 impl super::SessionBoundDiscordRelaySink {
+    /// O's answer takes no Legacy body: an owned one consumes the range through the existing O
+    /// settlement, an undecided TUI task response is left undelivered for O. None is Legacy's.
+    pub(super) fn settle_o_answer(
+        &self,
+        shared: &Arc<SharedData>,
+        provider: &ProviderKind,
+        delivery: &super::SessionRelayDelivery,
+        body_claim: BodyClaim<'_>,
+        task_card_message_id: Option<MessageId>,
+        sink_lease_guard: Option<&super::SinkDeliveryLeaseGuard>,
+    ) -> Result<Option<super::SessionRelayDeliveryOutcome>, RelaySinkError> {
+        Ok(
+            match o_answer(body_claim, delivery, task_card_message_id)? {
+                Some(true) => {
+                    self.advance_after_o_delegated_terminal(
+                        shared,
+                        provider,
+                        delivery.channel_id,
+                        &delivery.session_name,
+                        delivery,
+                        sink_lease_guard,
+                    );
+                    Some(super::SessionRelayDeliveryOutcome::Delivered)
+                }
+                Some(false) => Some(super::SessionRelayDeliveryOutcome::NotDelivered),
+                None => None,
+            },
+        )
+    }
+
     async fn send_plain_response_chunks(
         &self,
         shared: &Arc<SharedData>,
@@ -983,6 +1030,8 @@ mod tests {
         )]);
 
         let card = Some(MessageId::new(4_055_911));
+        let tmux = BodyClaim::tmux(delivery.channel_id, Some(&delivery.session_name));
+        assert_eq!(o_answer(tmux, &delivery, card).ok(), Some(Some(true)));
         let claim = task_response_claim_for_card(&shared, &delivery, card)
             .await
             .expect("delegated claim gate");
@@ -996,6 +1045,8 @@ mod tests {
             crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
         )]);
         let check = BodyCheck::watch(delivery.channel_id, "answer");
+        // O still owes the answer: no O settlement, so the turn is not recorded as delivered.
+        assert_eq!(o_answer(tmux, &delivery, card).ok(), Some(Some(false)));
         let claim = task_response_claim_for_card(&shared, &delivery, card)
             .await
             .expect("pending claim gate");

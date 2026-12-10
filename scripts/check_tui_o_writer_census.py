@@ -416,12 +416,12 @@ EXPECTED_GATES: dict[str, tuple[str, ...]] = {
     ),
     "src/services/discord/session_relay_sink.rs": (
         "deliver_response:peek",
-        "deliver_response:peek",
         "deliver_response:claim",
         "deliver_response:claim",
     ),
     "src/services/discord/session_relay_sink/task_notification_context.rs": (
-        "task_response_claim_for_card:peek",
+        # A confirmed Claude/Codex TUI task response is O's: W21 takes no Legacy claim (#7651).
+        "o_answer:peek",
         "deliver_new_message_with_task_authority:claim",
         "deliver_new_message_with_task_authority:claim",
     ),
