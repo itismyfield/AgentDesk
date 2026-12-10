@@ -265,6 +265,7 @@ async fn settle_row(
         }
     }
     let silent = matches!(settle, Settle::Silent | Settle::Restart(_));
+    let mut cleanup_card = silent;
     if silent {
         diagnostics::phase(provider, channel.get(), "commit");
         commit(pool, &seen).await?;
@@ -280,7 +281,9 @@ async fn settle_row(
         diagnostics::phase(provider, channel.get(), "commit");
         commit(pool, &seen).await?;
         diagnostics::phase(provider, channel.get(), "notice");
-        if notice(&http, shared, provider, &row, settle).await != RecoveryRelayOutcome::Delivered {
+        let outcome = notice(&http, shared, provider, &row, settle).await;
+        cleanup_card = outcome == RecoveryRelayOutcome::NoticeOnly;
+        if !outcome.delivered() && !cleanup_card {
             kept(&row, "notice not delivered");
             return Err("notice_not_delivered");
         }
@@ -304,7 +307,7 @@ async fn settle_row(
     drop(transition);
     let notice = super::super::queue_io::input_owner::closed::closed;
     notice(shared, provider, channel, "herdr_row_end");
-    if silent {
+    if cleanup_card {
         placeholder::spawn_cleanup(shared, provider, &row);
     }
     Ok(())
@@ -340,13 +343,26 @@ async fn notice(
         Settle::Neutral(text) => text,
         Settle::Silent | Settle::Restart(_) => return RecoveryRelayOutcome::Delivered,
     };
-    let channel = ChannelId::new(row.channel_id);
-    let card = inflight::opt_message_id(row.current_msg_id);
-    match relay_recovered_terminal_text_to_placeholder(http, shared, channel, card, &text, None)
+    relay_neutral_notice(http, shared, row, &text).await
+}
+
+/// A neutral notice through transport alone, recording no body or anchor: on the turn's own card,
+/// else as a new message once that card is gone.
+pub(super) async fn relay_neutral_notice(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    row: &super::inflight::InflightTurnState,
+    text: &str,
+) -> RecoveryRelayOutcome {
+    let Some(channel) = super::inflight::opt_channel_id(row.channel_id) else {
+        return RecoveryRelayOutcome::TransientFailure;
+    };
+    let card = super::inflight::opt_message_id(row.current_msg_id);
+    match relay_recovered_terminal_text_to_placeholder(http, shared, channel, card, text, None)
         .await
     {
         RecoveryRelayOutcome::PermanentFailure if card.is_some() => {
-            relay_recovered_terminal_text_to_placeholder(http, shared, channel, None, &text, None)
+            relay_recovered_terminal_text_to_placeholder(http, shared, channel, None, text, None)
                 .await
         }
         outcome => outcome,
@@ -626,11 +642,10 @@ fn idle_read(
     if *root != expected.root || *running != expected.provider_process {
         return Err("exec_changed");
     }
-    let screen = target.capture(-80).ok_or("composer_unreadable")?;
     match provider {
         ProviderKind::Claude => {
             let input = InputTarget::Herdr(target.clone());
-            let capture = HostCapture::Complete(screen);
+            let capture = HostCapture::Complete(target.capture(-80).ok_or("composer_unreadable")?);
             let classify = crate::services::claude_tui::host_input::classify;
             match classify(&input, SessionLiveness::Alive, &capture) {
                 HostInputOutcome::ReadySameExecution => {}
@@ -641,11 +656,11 @@ fn idle_read(
         }
         ProviderKind::Codex => {
             use crate::services::codex_tui::input::{self as codex, ComposerContent};
-            if !codex::pane_looks_ready_for_codex_prompt(&screen) {
-                return Err("composer_busy");
-            }
-            if codex::active_composer_content_in_pane(&screen) != ComposerContent::Empty {
-                return Err("composer_draft");
+            let screen = target.capture_ansi(-80).ok_or("composer_unreadable")?;
+            match codex::active_composer_content_in_pane(&screen) {
+                ComposerContent::Empty => {}
+                ComposerContent::Draft => return Err("composer_draft"),
+                ComposerContent::Unread => return Err("composer_busy"),
             }
         }
         _ => return Err("composer_unreadable"),

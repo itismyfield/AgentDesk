@@ -3,19 +3,22 @@ use std::path::Path;
 use std::path::PathBuf;
 #[cfg(test)]
 use std::process::Command;
+#[cfg(test)]
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
 use super::actor::{self, Event};
 #[cfg(test)]
-use super::actor::{Deadlines, Handle, TurnRequest};
+use super::actor::{Handle, TurnRequest};
 #[cfg(test)]
 use super::rpc::Inbound;
+#[cfg(test)]
 use super::*;
 use crate::services::process::ProcessGroupProbe;
 #[cfg(test)]
 use crate::services::process::{ProcessIdentity, process_group_probe};
+#[cfg(test)]
 use crate::services::provider::CancelToken;
 #[cfg(test)]
 use crate::services::stream_json_cli::codec::{AgyCodec, StreamJsonCodec};
@@ -23,59 +26,242 @@ use crate::test_support::wait::WAIT_CAP;
 #[cfg(test)]
 use crate::test_support::wait::{join_within, recv_within};
 
-/// Scripted ACP agent: answers the handshake, then behaves per mode.
-const AGENT: &str = r#"mode=$1; log=$2; echo $$ > "$log.pid"; held=; sid=sess-1
-[ "$mode" = uuid ] && sid=7c9e6679-7425-40de-944b-e07fc1f90ae7
-send() { printf '%s\n' "$1"; }
-chunk() { send "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$sid\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}}}"; }
-stop() { send "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":{\"stopReason\":\"$2\"}}"; }
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$log"
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  case "$line" in
-  *'"method":"initialize"'*) [ "$mode" = auth ] && { send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"see https://login\"}}"; continue; }
-    v=1; [ "$mode" = v2 ] && v=2; cap='{}'
-    [ "$mode" = append ] && cap='{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}'
-    send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":$v,\"agentCapabilities\":$cap}}" ;;
-  *'"method":"session/new"'*) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"$sid\"}}" ;;
-  *'"method":"session/prompt"'*) case "$mode" in
-    eof) exit 0 ;;
-    hang|cancel) held=$id ;;
-    deaf) exec sleep 1000 ;;
-    group|gcancel) sleep 1000 & echo $! > "$log.grandchild"; held=$id ;;
-    perm) held=$id; send '{"jsonrpc":"2.0","id":"p","method":"session/request_permission","params":{"options":[{"optionId":"always","kind":"allow_always"},{"optionId":"once","kind":"allow_once"}]}}' ;;
-    empty) stop $id end_turn ;;
-    long) i=0; while [ $i -lt 30 ]; do chunk "line $i of a long answer\\n"; i=$((i+1)); done; stop $id end_turn ;;
-    *) chunk hello; stop $id end_turn ;;
-    esac ;;
-  *'"outcome"'*) chunk hello; stop $held end_turn ;;
-  *'"method":"session/cancel"'*) case "$mode" in cancel|gcancel) stop $held cancelled ;; esac ;;
-  esac
-done
-"#;
-
 #[cfg(test)]
-const QUICK: Deadlines = Deadlines {
-    inactivity: Duration::from_secs(2),
-    cancel: Duration::from_millis(300),
-};
+const QUICK_CANCEL: Duration = Duration::from_millis(300);
 
-pub fn fake_launch(dir: &Path, mode: &str) -> Launch {
-    let script = dir.join("agent.sh");
-    std::fs::write(&script, AGENT).unwrap();
-    let log = dir.join(format!("{mode}.log"));
-    Launch {
-        program: "/bin/sh".into(),
-        resolution: None,
-        args: vec![
-            script.display().to_string(),
-            mode.into(),
-            log.display().to_string(),
-        ],
-        cwd: dir.into(),
-        env: Vec::new(),
-        unset_env: Vec::new(),
+pub use super::fake_agent::{acp_turn, assert_refusal_account_quota_outcome, fake_launch};
+
+#[test]
+fn acp_model_selection_precedes_prompt() {
+    use super::fake_agent::acp_turn_with_model;
+    use crate::test_support::wait::{WAIT_CAP, join_within};
+    use serde_json::{Value, json};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let model = "gemini-3.8-flash-high";
+    let destination = rand::random();
+    let turn = acp_turn_with_model(destination, dir, "model", None, Some(model));
+    // The permission round trip drains requests written before the model response.
+    let ready = dir.join("model.log.ready");
+    assert!(eventually(WAIT_CAP, || {
+        ready.exists() || log(dir, "model").contains("session/prompt")
+    }));
+    let before = log(dir, "model");
+    assert_eq!(before.matches("session/prompt").count(), 0, "{before}");
+    assert!(ready.exists(), "{before}");
+    let selection = before
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|line| line["method"] == "session/set_config_option")
+        .unwrap();
+    assert_eq!(
+        selection["params"],
+        json!({"sessionId":"sess-1","configId":"model","value":model})
+    );
+
+    std::fs::write(dir.join("model.log.approve"), []).unwrap();
+    let (result, messages) = join_within(turn, WAIT_CAP);
+    assert_eq!(result, Ok(()), "{messages:?}");
+    let after = log(dir, "model");
+    assert_eq!(after.matches("session/prompt").count(), 1, "{after}");
+    assert!(
+        after
+            .split_once("model-approved")
+            .unwrap()
+            .1
+            .contains("session/prompt")
+    );
+    actor_for(destination).send(actor::Event::Shutdown);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let destination = rand::random();
+    let turn = acp_turn_with_model(
+        destination,
+        tmp.path(),
+        "model",
+        None,
+        Some("missing-model"),
+    );
+    let (result, messages) = join_within(turn, WAIT_CAP);
+    assert!(
+        result
+            .unwrap_err()
+            .contains("model 'missing-model' is unavailable")
+    );
+    assert!(messages.is_empty(), "{messages:?}");
+    let transcript = log(tmp.path(), "model");
+    assert!(transcript.contains("session/new"), "{transcript}");
+    assert_eq!(
+        transcript.matches("session/prompt").count(),
+        0,
+        "{transcript}"
+    );
+    actor_for(destination).send(actor::Event::Shutdown);
+}
+
+#[test]
+fn a_model_reply_that_did_not_apply_the_model_sends_no_prompt() {
+    use super::fake_agent::acp_turn_with_model;
+
+    // `model_lite` reports `flash` for a `flash-lite` write: a listed family is no prefix match.
+    let cases = [
+        ("model_keep", "gemini-3.8-flash"),
+        ("model_empty", "gemini-3.8-flash"),
+        ("model_lite", "gemini-3.8-flash-lite"),
+    ];
+    for (mode, model) in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let destination = rand::random();
+        let turn = acp_turn_with_model(destination, tmp.path(), mode, None, Some(model));
+        let (result, messages) = join_within(turn, WAIT_CAP);
+        let error = result.unwrap_err();
+        assert!(error.contains("did not apply"), "{mode}: {error}");
+        assert!(messages.is_empty(), "{mode}: {messages:?}");
+        let transcript = log(tmp.path(), mode);
+        assert!(
+            transcript.contains("session/set_config_option"),
+            "{mode}: {transcript}"
+        );
+        assert!(
+            !transcript.contains("session/prompt"),
+            "{mode}: {transcript}"
+        );
+        actor_for(destination).send(actor::Event::Shutdown);
     }
+}
+
+#[test]
+fn a_refused_model_keeps_the_resident_session_for_the_next_turn() {
+    use super::fake_agent::acp_turn_with_model;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let destination = rand::random();
+    let first = acp_turn_with_model(destination, dir, "model", None, None);
+    assert_eq!(join_within(first, WAIT_CAP).0, Ok(()));
+    let pid = pid_file(dir, "model.log.pid");
+
+    let refused = acp_turn_with_model(destination, dir, "model", None, Some("missing-model"));
+    let error = join_within(refused, WAIT_CAP).0.unwrap_err();
+    assert!(error.contains("'missing-model' is unavailable"), "{error}");
+
+    std::fs::write(dir.join("model.log.approve"), []).unwrap();
+    let next = acp_turn_with_model(destination, dir, "model", None, Some("gemini-3.8-flash"));
+    let (result, messages) = join_within(next, WAIT_CAP);
+    assert_eq!(result, Ok(()), "{messages:?}");
+    let transcript = log(dir, "model");
+    assert_eq!(
+        transcript.matches("\"method\":\"initialize\"").count(),
+        1,
+        "{transcript}"
+    );
+    assert_eq!(transcript.matches("session/new").count(), 1, "{transcript}");
+    assert_eq!(
+        transcript.matches("session/prompt").count(),
+        2,
+        "{transcript}"
+    );
+    assert!(alive(pid));
+    actor_for(destination).send(actor::Event::Shutdown);
+}
+
+#[test]
+fn a_broken_model_reply_leaves_no_cached_model_for_the_next_turn() {
+    use super::fake_agent::acp_turn_with_model;
+
+    for (mode, error) in [
+        ("model_empty", "did not apply"),
+        ("model_missing", "no configOptions"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let destination = rand::random();
+        let broken = acp_turn_with_model(destination, dir, mode, None, Some("gemini-3.8-pro"));
+        let refused = join_within(broken, WAIT_CAP).0.unwrap_err();
+        assert!(refused.contains(error), "{mode}: {refused}");
+
+        std::fs::write(dir.join(format!("{mode}.log.approve")), []).unwrap();
+        let next = acp_turn_with_model(destination, dir, mode, None, Some("gemini-3.8-flash"));
+        let (result, messages) = join_within(next, WAIT_CAP);
+        assert_eq!(result, Ok(()), "{mode}: {messages:?}");
+        // After the broken reply the prompt waits for a fresh session or a new write.
+        let transcript = log(dir, mode);
+        let (_, after) = transcript.split_once("session/set_config_option").unwrap();
+        let (before_prompt, _) = after.split_once("session/prompt").unwrap();
+        assert!(
+            before_prompt.contains("session/new"),
+            "{mode}: {transcript}"
+        );
+        assert_eq!(
+            transcript.matches("session/prompt").count(),
+            1,
+            "{mode}: {transcript}"
+        );
+        actor_for(destination).send(actor::Event::Shutdown);
+    }
+}
+
+#[test]
+fn an_earlier_childs_model_reply_never_answers_the_next_childs_write() {
+    use super::actor::TurnEvent;
+    use super::rpc::RpcError;
+
+    let handle = actor::spawn(None, QUICK_CANCEL);
+    let start = |turn: u64, dir: &Path| {
+        let (events, rx) = channel();
+        let request = TurnRequest {
+            turn,
+            launch: fake_launch(dir, "model"),
+            text: "hi".into(),
+            model: Some("gemini-3.8-flash".into()),
+            system: None,
+            uuid_session: false,
+            events,
+        };
+        assert!(handle.send(Event::Turn(Box::new(request))));
+        rx
+    };
+    let finished = |rx: &std::sync::mpsc::Receiver<TurnEvent>| loop {
+        match recv_within(rx, WAIT_CAP) {
+            TurnEvent::Finished(result) => return result,
+            _ => continue,
+        }
+    };
+
+    // The first child's write (id 3: initialize, session/new, set_config_option) is cancelled.
+    let first = tempfile::tempdir().unwrap();
+    let rx = start(1, first.path());
+    let ready = first.path().join("model.log.ready");
+    assert!(eventually(WAIT_CAP, || ready.exists()));
+    assert!(handle.send(Event::Cancel { turn: 1 }));
+    assert_eq!(finished(&rx), Err(actor::Failure::Cancelled));
+
+    // The next child numbers its write 3 too; the first child's late error must not end it.
+    let second = tempfile::tempdir().unwrap();
+    let rx = start(2, second.path());
+    let ready = second.path().join("model.log.ready");
+    assert!(eventually(WAIT_CAP, || ready.exists()));
+    let stale = Event::Line {
+        incarnation: 1,
+        inbound: Inbound::Response {
+            id: 3,
+            outcome: Err(RpcError {
+                code: -32000,
+                message: "stale".into(),
+            }),
+        },
+    };
+    assert!(handle.send(stale));
+    std::fs::write(second.path().join("model.log.approve"), []).unwrap();
+    assert_eq!(finished(&rx), Ok(super::wire::StopReason::EndTurn));
+    let transcript = log(second.path(), "model");
+    assert_eq!(
+        transcript.matches("session/prompt").count(),
+        1,
+        "{transcript}"
+    );
+    assert!(handle.send(Event::Shutdown));
 }
 
 pub fn log(dir: &Path, mode: &str) -> String {
@@ -108,48 +294,6 @@ pub fn alive(pid: u32) -> bool {
     crate::services::process::unix_process_presence(pid) == ProcessGroupProbe::Live
 }
 
-/// A turn on `destination`'s production actor, run as `run_turn` runs it, cancelled by `cancel`.
-pub fn acp_turn(
-    destination: u64,
-    dir: &Path,
-    mode: &str,
-    cancel: std::sync::Arc<CancelToken>,
-) -> std::thread::JoinHandle<(Result<(), String>, Vec<String>)> {
-    use crate::services::provider_auth_profile::ProviderAuthOverlay;
-    let request = ProviderTurnRequest {
-        provider: crate::services::provider::ProviderKind::Antigravity,
-        prompt: "hi".into(),
-        system_prompt: None,
-        tool_policy: Default::default(),
-        model: None,
-        working_directory: dir.into(),
-        session: None,
-        timeout: Duration::ZERO,
-        cancel: Some(cancel),
-        auth_overlay: ProviderAuthOverlay::default_for(
-            crate::services::provider::ProviderKind::Antigravity,
-        ),
-    };
-    let launch = Some(fake_launch(dir, mode));
-    std::thread::spawn(move || {
-        let (sender, rx) = channel();
-        let turn = AcpTurn {
-            destination,
-            request,
-            shared_session: None,
-            launch,
-            spool: None,
-        };
-        let result = run_turn(turn, sender);
-        (
-            result,
-            rx.try_iter()
-                .map(|message| format!("{message:?}"))
-                .collect(),
-        )
-    })
-}
-
 #[cfg(test)]
 fn run(
     handle: &Handle,
@@ -164,6 +308,7 @@ fn run(
         turn: rand::random(),
         launch,
         text: "hi".into(),
+        model: None,
         system: system.map(str::to_owned),
         uuid_session: false,
         events,
@@ -210,7 +355,7 @@ fn done(result: &str, session: Option<&str>) -> String {
 fn fake_agent_turns_map_to_the_runner_message_shapes() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
-    let handle = actor::spawn(None, QUICK);
+    let handle = actor::spawn(None, QUICK_CANCEL);
     let short = run(&handle, fake_launch(dir, "short"), None, None, None);
     assert_eq!(short, (Ok(()), vec![text("hello"), done("hello", None)]));
 
@@ -238,9 +383,8 @@ fn fake_agent_turns_map_to_the_runner_message_shapes() {
     for (mode, expected) in [
         ("empty", "without any response text"),
         ("eof", "exited before the turn finished"),
-        ("hang", "no activity before its deadline"),
     ] {
-        let handle = actor::spawn(None, QUICK);
+        let handle = actor::spawn(None, QUICK_CANCEL);
         let (result, messages) = run(&handle, fake_launch(dir, mode), None, None, None);
         assert_eq!(result, Ok(()), "{mode}");
         assert!(
@@ -248,14 +392,8 @@ fn fake_agent_turns_map_to_the_runner_message_shapes() {
             "{mode}: {messages:?}"
         );
     }
-    let hang = pid_file(dir, "hang.log.pid");
-    assert!(
-        eventually(WAIT_CAP, || !alive(hang)),
-        "deadline stops the child"
-    );
-
     let v2 = run(
-        &actor::spawn(None, QUICK),
+        &actor::spawn(None, QUICK_CANCEL),
         fake_launch(dir, "v2"),
         None,
         None,
@@ -267,7 +405,7 @@ fn fake_agent_turns_map_to_the_runner_message_shapes() {
     );
     assert!(!log(dir, "v2").contains("session/new"));
     let auth = run(
-        &actor::spawn(None, QUICK),
+        &actor::spawn(None, QUICK_CANCEL),
         fake_launch(dir, "auth"),
         None,
         None,
@@ -277,7 +415,7 @@ fn fake_agent_turns_map_to_the_runner_message_shapes() {
     assert!(auth.contains("인증") && !auth.contains("https"), "{auth}");
 
     let perm = run(
-        &actor::spawn(None, QUICK),
+        &actor::spawn(None, QUICK_CANCEL),
         fake_launch(dir, "perm"),
         None,
         None,
@@ -288,6 +426,26 @@ fn fake_agent_turns_map_to_the_runner_message_shapes() {
         log(dir, "perm").contains(r#""optionId":"once""#),
         "allow_once is chosen"
     );
+    super::fake_agent::assert_refusal_account_quota_outcome();
+}
+
+#[test]
+fn a_silent_acp_child_can_answer_its_open_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let handle = actor::spawn(None, QUICK_CANCEL);
+    let (running, launch) = (handle.clone(), fake_launch(dir.path(), "delayed"));
+    let turn = std::thread::spawn(move || run(&running, launch, None, None, None));
+    let reply = join_within(turn, WAIT_CAP);
+    let pid = pid_file(dir.path(), "delayed.log.pid");
+    let transcript = log(dir.path(), "delayed");
+    assert_eq!(
+        reply,
+        (Ok(()), vec![text("hello"), done("hello", None)]),
+        "child {pid}, alive: {}\n{transcript}",
+        alive(pid),
+    );
+    assert!(alive(pid));
+    assert_eq!(transcript.matches("session/prompt").count(), 1);
 }
 
 #[test]
@@ -295,7 +453,7 @@ fn system_prompt_rides_the_session_when_supported_else_the_first_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     for mode in ["append", "short"] {
-        let handle = actor::spawn(None, QUICK);
+        let handle = actor::spawn(None, QUICK_CANCEL);
         for _ in 0..2 {
             assert_eq!(
                 run(&handle, fake_launch(dir, mode), None, Some("SYS"), None).0,
@@ -330,26 +488,17 @@ fn a_person_stop_asks_agy_to_cancel_and_teardown_or_silence_ends_the_child() {
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().to_path_buf();
-        let handle = actor::spawn(
-            None,
-            Deadlines {
-                inactivity: WAIT_CAP,
-                ..QUICK
-            },
-        );
+        let handle = actor::spawn(None, QUICK_CANCEL);
         let token = std::sync::Arc::new(CancelToken::new());
-        let (stopper, at) = (token.clone(), dir.clone());
-        let canceller = std::thread::spawn(move || {
-            assert!(eventually(WAIT_CAP, || log(&at, mode).contains("session/prompt")));
-            stopper.publish_cancel(source);
-        });
-        let turn = run(&handle, fake_launch(&dir, mode), None, None, Some(&token));
+        let (running, launch, stop) = (handle.clone(), fake_launch(&dir, mode), token.clone());
+        let turn = std::thread::spawn(move || run(&running, launch, None, None, Some(&stop)));
+        assert!(eventually(WAIT_CAP, || log(&dir, mode).contains("session/prompt")));
+        token.publish_cancel(source);
         assert_eq!(
-            turn,
+            join_within(turn, Duration::from_secs(2)),
             (Ok(()), vec![]),
             "{source}: §4.1(a) a token-cancelled turn adds no terminal message"
         );
-        join_within(canceller, WAIT_CAP);
         assert_eq!(log(&dir, mode).contains("session/cancel"), asks, "{source}");
         let pid = pid_file(&dir, &format!("{mode}.log.pid"));
         let gone = eventually(Duration::from_secs(2), || !alive(pid));
@@ -382,6 +531,7 @@ fn the_agy_recording_holds_an_acp_turn_and_refuses_a_non_uuid_session() {
             turn: 1,
             launch,
             text: "hi".into(),
+            model: None,
             system: None,
             uuid_session: true,
             events,
@@ -393,7 +543,7 @@ fn the_agy_recording_holds_an_acp_turn_and_refuses_a_non_uuid_session() {
             cancel: None,
             conversation: None,
         };
-        let result = turn::drive(&actor::spawn(None, QUICK), request, outputs);
+        let result = turn::drive(&actor::spawn(None, QUICK_CANCEL), request, outputs);
         assert_eq!(result.is_ok(), mode == "uuid", "{result:?}");
         assert_eq!(
             log(root.path(), mode).contains("session/prompt"),
@@ -418,7 +568,7 @@ fn the_agy_recording_holds_an_acp_turn_and_refuses_a_non_uuid_session() {
 fn a_reply_from_an_earlier_child_never_closes_the_current_turn() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path().to_path_buf();
-    let handle = actor::spawn(None, QUICK);
+    let handle = actor::spawn(None, QUICK_CANCEL);
     assert_eq!(
         run(&handle, fake_launch(&dir, "eof"), None, None, None).0,
         Ok(())
@@ -449,7 +599,7 @@ fn a_long_answer_reaches_turn_bridge_as_the_print_path_sends_it() {
     let dir = tempfile::tempdir().unwrap();
     let conversation = "0d4f6a2e-6b8c-4f57-9a43-2f0d1b6c7e11";
     let (_, acp) = run(
-        &actor::spawn(None, QUICK),
+        &actor::spawn(None, QUICK_CANCEL),
         fake_launch(dir.path(), "long"),
         Some(conversation),
         None,
@@ -472,11 +622,10 @@ fn a_long_answer_reaches_turn_bridge_as_the_print_path_sends_it() {
 #[test]
 fn hard_stop_kills_only_that_destination_child_and_its_descendants() {
     let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
-    let patient = Deadlines {
-        inactivity: WAIT_CAP,
-        ..QUICK
-    };
-    let handles = [actor::spawn(None, patient), actor::spawn(None, patient)];
+    let handles = [
+        actor::spawn(None, QUICK_CANCEL),
+        actor::spawn(None, QUICK_CANCEL),
+    ];
     let turns: Vec<_> = (0..2)
         .map(|i| {
             let (handle, launch) = (handles[i].clone(), fake_launch(dirs[i].path(), "group"));
@@ -485,6 +634,7 @@ fn hard_stop_kills_only_that_destination_child_and_its_descendants() {
                 turn: i as u64 + 1,
                 launch,
                 text: "hi".into(),
+                model: None,
                 system: None,
                 uuid_session: false,
                 events,
@@ -515,11 +665,7 @@ fn hard_stop_kills_only_that_destination_child_and_its_descendants() {
 fn a_forced_stop_that_agys_answer_outran_still_ends_the_child() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path().to_path_buf();
-    let patient = Deadlines {
-        inactivity: WAIT_CAP,
-        cancel: WAIT_CAP,
-    };
-    let handle = actor::spawn(None, patient);
+    let handle = actor::spawn(None, WAIT_CAP);
     let token = std::sync::Arc::new(CancelToken::new());
     let (stopper, at, actor) = (token.clone(), dir.clone(), handle.clone());
     let answer = std::thread::spawn(move || {
@@ -549,7 +695,7 @@ fn a_forced_stop_that_agys_answer_outran_still_ends_the_child() {
 fn an_earlier_child_exit_never_removes_the_next_child_record() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path().to_path_buf();
-    let handle = actor::spawn(Some(dir.clone()), QUICK);
+    let handle = actor::spawn(Some(dir.clone()), QUICK_CANCEL);
     let token = std::sync::Arc::new(CancelToken::new());
     let (stopper, at) = (token.clone(), dir.clone());
     let canceller = std::thread::spawn(move || {
@@ -662,7 +808,7 @@ fn boot_sweep_clears_only_the_recorded_group_and_holds_on_probe_errors() {
     assert!(child::sweep_recorded(&record).is_err() && record.exists() && alive(pid));
     let launch = fake_launch(dir, "short");
     let held = run(
-        &actor::spawn(Some(dir.into()), QUICK),
+        &actor::spawn(Some(dir.into()), QUICK_CANCEL),
         launch,
         None,
         None,
@@ -687,7 +833,7 @@ fn boot_sweep_clears_only_the_recorded_group_and_holds_on_probe_errors() {
     );
     assert_eq!(process_group_probe(pid), ProcessGroupProbe::Live);
     let (result, messages) = run(
-        &actor::spawn(Some(dir.into()), QUICK),
+        &actor::spawn(Some(dir.into()), QUICK_CANCEL),
         fake_launch(dir, "short"),
         None,
         None,

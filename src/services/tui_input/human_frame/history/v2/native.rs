@@ -50,11 +50,10 @@ fn scoped_registrations(
     state: &Snapshot,
     ticket: &Ticket,
     devices: &[u64],
-) -> Result<Vec<EvidenceRegistration>, String> {
+) -> Result<Vec<Shared>, String> {
     let source = ticket.source.as_ref().ok_or("native source missing")?;
-    Ok(evidence_registrations(state, true)?
-        .into_iter()
-        .filter(|r| {
+    (settlement_items(state, false))
+        .filter(|(_, _, r)| {
             r.ticket.channel_id == ticket.channel_id
                 && r.ticket.source.as_ref().is_none_or(|s| {
                     s.provider == source.provider
@@ -63,15 +62,15 @@ fn scoped_registrations(
                         && same_registered_file(s.file, source.file, devices)
                 })
         })
-        .collect())
+        .map(evidence_item)
+        .collect()
 }
 
 #[cfg(unix)]
-pub fn registrations_fingerprint(registrations: &[EvidenceRegistration]) -> Result<String, String> {
-    serde_json::to_vec(registrations)
-        .map(|bytes| blake3::hash(&bytes).to_hex().to_string())
-        .map_err(|e| e.to_string())
-}
+#[path = "native_fingerprint.rs"]
+mod fingerprint;
+#[cfg(unix)]
+pub use fingerprint::*;
 
 #[cfg(unix)]
 pub fn frame_hashes(text: &str) -> Vec<String> {
@@ -217,19 +216,12 @@ impl RestoredRecord {
 
 /// Returns no work for historical envelopes; a v3 read must succeed before any boot deletion.
 pub fn boot_records(path: &Path, provider: &str) -> Result<Vec<Value>, String> {
-    match std::fs::read_to_string(path) {
-        Ok(raw) => boot_records_in(&raw, provider),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-        Err(error) => Err(error.to_string()),
-    }
+    reader::view(path, |s| {
+        s.map_or(Ok(vec![]), |s| boot_records_in(s, provider))
+    })?
 }
 
-/// `boot_records` over registry text the caller already read.
-pub(super) fn boot_records_in(raw: &str, provider: &str) -> Result<Vec<Value>, String> {
-    let snapshot = match migration::decode(raw)? {
-        migration::Decoded::Legacy(_) => return Ok(vec![]),
-        migration::Decoded::V2(snapshot) => snapshot,
-    };
+pub(super) fn boot_records_in(snapshot: &Snapshot, provider: &str) -> Result<Vec<Value>, String> {
     let mut registrations = snapshot
         .live
         .iter()
@@ -270,13 +262,13 @@ pub(super) fn boot_records_in(raw: &str, provider: &str) -> Result<Vec<Value>, S
 }
 
 #[cfg(unix)]
-use super::read_stamp::evidence_registrations;
+use super::channel_views::{evidence_item, settlement_items};
 
 #[cfg(unix)]
 pub struct ChannelClassification {
     pub revision: u64,
     pub has_open_barrier: bool,
-    pub registrations: Vec<EvidenceRegistration>,
+    pub registrations: Vec<Shared>,
 }
 
 impl Registry {
@@ -453,7 +445,7 @@ impl Registry {
                             registration: Some(incoming.clone()),
                             entry: recovered_entry(),
                             state: "retained".into(),
-                            encoded: None,
+                            retired_at: None,
                         });
                     }
                 } else if let Some(passive) = snapshot.passive.iter_mut().find(|p| {
@@ -463,7 +455,6 @@ impl Registry {
                 }) {
                     passive.entry = recovered_entry();
                     passive.registration = Some(incoming.clone());
-                    passive.encoded = None;
                 } else {
                     snapshot.passive.push(Passive {
                         registration: Some(incoming.clone()),
@@ -478,7 +469,7 @@ impl Registry {
                             "retained"
                         }
                         .into(),
-                        encoded: None,
+                        retired_at: None,
                     });
                 }
                 adopted.push(RestoredRecord {
@@ -502,37 +493,43 @@ impl Registry {
 
     #[cfg(unix)]
     #[cfg(any(test, feature = "test-support"))]
-    pub fn native_evidence_registrations_for_test(
-        &self,
-    ) -> Result<Vec<EvidenceRegistration>, String> {
+    pub fn native_evidence_registrations_for_test(&self) -> Result<Vec<Shared>, String> {
         self.native_evidence_registrations()
     }
 
     #[cfg(unix)]
-    pub(crate) fn native_evidence_registrations(
-        &self,
-    ) -> Result<Vec<EvidenceRegistration>, String> {
+    pub(crate) fn native_evidence_registrations(&self) -> Result<Vec<Shared>, String> {
         self.inspect_cache(|cache| cache.evidence(false, None))
     }
 
     #[cfg(unix)]
-    pub fn native_classification_registrations(&self) -> Result<Vec<EvidenceRegistration>, String> {
+    #[track_caller]
+    pub fn native_classification_registrations(&self) -> Result<Vec<Shared>, String> {
         self.inspect_cache(|cache| cache.evidence(true, None))
     }
 
     #[cfg(unix)]
+    #[track_caller]
     pub fn native_classification_revision(&self) -> Result<u64, String> {
         self.inspect_cache(|cache| cache.revision())
     }
 
+    /// The revision `native_classification_for_channel` reports for `channel`.
     #[cfg(unix)]
+    #[track_caller]
+    pub fn native_classification_revision_for_channel(&self, channel: u64) -> Result<u64, String> {
+        self.inspect_cache(|cache| cache.channel_revision(channel))
+    }
+
+    #[cfg(unix)]
+    #[track_caller]
     pub fn native_classification_for_channel(
         &self,
         channel: u64,
     ) -> Result<ChannelClassification, String> {
         self.inspect_cache(|cache| {
             Ok(ChannelClassification {
-                revision: cache.revision()?,
+                revision: cache.channel_revision(channel)?,
                 has_open_barrier: cache.has_open_barrier(channel)?,
                 registrations: cache.evidence(true, Some(channel))?,
             })
@@ -812,6 +809,7 @@ impl Registry {
         })
     }
 
+    #[track_caller]
     fn native_transaction<T>(
         &self,
         namespace: &str,
@@ -821,6 +819,7 @@ impl Registry {
         self.native_transaction_checked(namespace, key, |_| Ok(()), apply)
     }
 
+    #[track_caller]
     fn native_transaction_checked<T>(
         &self,
         namespace: &str,
@@ -855,7 +854,6 @@ impl Registry {
                     .ok_or("native registration missing")?;
                 let result = apply(registration)?;
                 let channel = native_channel(registration);
-                passive.encoded = None;
                 (result, channel)
             };
             snapshot.version = 3;

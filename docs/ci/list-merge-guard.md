@@ -11,6 +11,22 @@ duplicate/scope, three-way and sorted-order checks for these files.
 | `scripts/ci/rust_test_relocations.txt` | Source binary and test ID, with unique destination IDs per binary |
 | `scripts/ci/test_wait_allowlist.txt` | Repository-relative path |
 
+In `scripts/ci`, put Rust test moves in the `rust_test_relocations`
+subdirectory, one six-field row per `.txt` file. Use the lowercase SHA-256 of the UTF-8 string
+`<base binary> <base test ID>` (one space, no newline) as the filename stem.
+For example, `printf '%s' 'agentdesk old::tests::keeps_config' | shasum -a 256`
+prints the stem. Use this field order.
+
+```text
+<base binary> <base file> <base test ID> <head binary> <head file> <head test ID>
+```
+
+`rust_test_sources.py removed` reads the historical list and the per-test
+files together. Each source ID and each destination ID must be unique within
+its binary. Git merges independent records as ordinary files during landing.
+The guard checks the resulting files against the parent branches and validates
+their names and rows together with the historical list.
+
 The driver combines additions, coalesces identical rows, and drops a base key
 if either side deletes it, including when the other side edits that row.
 Different edits to the same surviving key require manual resolution on the source

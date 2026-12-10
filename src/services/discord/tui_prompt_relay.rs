@@ -56,7 +56,6 @@ mod idle_transcript_scan;
 use self::idle_transcript_scan::{
     ClaudeIdleTranscriptScan, CodexIdleRolloutScan, claude_idle_compaction_reanchor,
     claude_idle_prompt_observation_should_tail_response, claude_idle_safe_reanchor_offset,
-    codex_idle_prompt_observation_should_tail_response,
     scan_claude_idle_transcript_for_last_prompt, scan_claude_idle_transcript_for_prompt,
     scan_codex_idle_rollout_for_latest_prompt_matching,
 };
@@ -717,6 +716,14 @@ fn owner_channel_for_tmux_session(
         .owner_channel_for_tmux_session(tmux_session_name);
     let dedupe_owner =
         crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(tmux_session_name);
+    // An idle poll of an admitted Herdr pane's own source is not drift; the Herdr path relays it.
+    #[cfg(unix)]
+    if let (RelayEmissionKind::Poll, None, Some(channel)) =
+        (emission_kind, registry_owner, dedupe_owner)
+        && herdr_source::admitted_herdr_source_is_live(channel, tmux_session_name)
+    {
+        return None;
+    }
     let resolved = match (emission_kind, registry_owner, dedupe_owner) {
         (RelayEmissionKind::ObservedPrompt, None, Some(channel))
             if crate::services::session_host::thread_host::runs_herdr(channel) =>

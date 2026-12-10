@@ -5,6 +5,11 @@ pub use crate::domain::file_sync::{PARENT_DIR_FSYNC_FLUSHES, fsync_parent_dir};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::services::channel_roles::{
+    channels_owned_by_other_providers, list_registered_channel_bindings,
+};
+
+pub mod channel_store_path;
 pub mod checkpoint_lock;
 pub mod completed_turn_ledger_model;
 mod durable_ancestors;
@@ -839,8 +844,14 @@ mod checkpoint_lock_tests;
 
 /// Save all last_message_ids from a map (used during SIGTERM).
 pub fn save_all_last_message_ids(provider: &str, ids: &std::collections::HashMap<u64, u64>) {
+    if ids.is_empty() {
+        return;
+    }
+    let excluded = channels_owned_by_other_providers(&list_registered_channel_bindings(), provider);
     for (channel_id, message_id) in ids {
-        save_last_message_id(provider, *channel_id, *message_id);
+        if !excluded.contains(channel_id) {
+            save_last_message_id(provider, *channel_id, *message_id);
+        }
     }
 }
 

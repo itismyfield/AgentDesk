@@ -507,6 +507,25 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
         finally:
             driver._disarm_phase_deadline(previous)  # noqa: SLF001
 
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "POSIX wall-clock timer required")
+    def test_phase_deadline_reports_selected_scenario(self):
+        def expire_during_lease(*_args, **_kwargs):
+            signal.raise_signal(signal.SIGALRM)
+
+        with tempfile.TemporaryDirectory() as output, patch.object(driver.lease, "acquire", side_effect=expire_during_lease):
+            argv = [
+                "run_tui_relay.py", "--cell", "claude-tui", "--channel-id", "99",
+                "--scenarios", str(ROOT / "tests/e2e/tui_relay/scenarios"),
+                "--filter", "E-50", "--phase-deadline-s", "120", "--output", output,
+            ]
+            with patch.object(sys, "argv", argv):
+                self.assertEqual(driver.main(), 1)
+            report = json.loads((Path(output) / "report.claude-tui.json").read_text())
+        row, = report["scenarios"]
+        self.assertIn("E-50 phase exceeded", row["reason"])
+        self.assertNotIn("E-35", row["reason"])
+        self.assertEqual(row["id"], "E-50")
+
 
 if __name__ == "__main__":
     unittest.main()

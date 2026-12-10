@@ -59,6 +59,152 @@ fn install_tmux_probe(body: &str) -> (tempfile::TempDir, crate::config::TestEnvV
     (temp, guard)
 }
 
+#[test]
+fn session_output_reads_bound_herdr_execution_pg() {
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, header};
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    use crate::db::dispatched_sessions::hosted_execution::HostedState;
+    use crate::db::dispatched_sessions::hosted_execution::test_support::{
+        TOKEN, location, owner, record, wire,
+    };
+    use crate::services::session_host::herdr_socket_rig_tests::{
+        HerdrRig, KEY, NODE, PANE, SESSION,
+    };
+
+    const NONCE: &str = "88400000000000000000000000000001";
+    const OTHER_NONCE: &str = "88400000000000000000000000000002";
+    const MARKER: &str = "isolated-bound-pane-output";
+    const OTHER_MARKER: &str = "unrelated-pane-output";
+    const AUTH: &str = "Bearer output-fixture-token";
+    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let runtime_root = tempfile::tempdir().unwrap();
+    let _root_guard = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        runtime_root.path(),
+    );
+    let rig = HerdrRig::start();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(rig.thread_installer(NODE, KEY, rig.socket(), SESSION))
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate_with_max_connections(4).await;
+        let mut owner = owner("88401234");
+        owner.owner_node = NODE.into();
+        owner.runtime_root = runtime_root.path().display().to_string();
+        let mut execution = record(&owner, NONCE, HostedState::Bound);
+        let mut pane = location(PANE);
+        pane.execution_node = NODE.into();
+        pane.endpoint_config_key = KEY.into();
+        pane.socket_addr = rig.socket().display().to_string();
+        pane.named_session = SESSION.into();
+        execution.location = Some(pane);
+        execution.expected = Some(rig.expected(NONCE));
+        let key = format!("claude/{TOKEN}/{NODE}:{}", owner.logical_key);
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash,
+                                   channel_id, instance_id, hosted_execution)
+             VALUES ($1, 'claude', 'discord_channel', $2, $3, $4, $5) RETURNING id",
+        )
+        .bind(key)
+        .bind(TOKEN)
+        .bind(&owner.channel_id)
+        .bind(NODE)
+        .bind(wire(&execution))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let mut state = pg_route_state(pool.clone(), Some("output-fixture-token"));
+        state.cluster_instance_id = Some(NODE.into());
+        let app = axum::Router::new().nest(
+            "/api",
+            crate::server::routes::compose_api_router(state.clone()).with_state(state),
+        );
+        let request = |route: &str, auth: Option<&str>, forwarded_owner: Option<&str>| {
+            let mut req = Request::builder().uri(format!("/api/sessions/{id}/{route}?lines=0"));
+            if let Some(auth) = auth {
+                req = req.header(header::AUTHORIZATION, auth);
+            }
+            if let Some(owner) = forwarded_owner {
+                req = req
+                    .header("x-agentdesk-forwarded-by", "output-gateway")
+                    .header("x-agentdesk-session-owner", owner);
+            }
+            let call = app.clone().oneshot(req.body(Body::empty()).unwrap());
+            async move {
+                let response = witness_step("session output response", call).await.unwrap();
+                let status = response.status();
+                let bytes = witness_step(
+                    "session output body",
+                    to_bytes(response.into_body(), 512 * 1024),
+                )
+                .await
+                .unwrap();
+                (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+            }
+        };
+        let reply = |pane: &str, text: &str| {
+            json!({"type":"pane_read", "read":{
+                "pane_id":pane,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped",
+                "format":"text","text":text,"revision":1,"truncated":false
+            }})
+        };
+        rig.show_panes(&[PANE, "w1-2"]);
+        rig.run_provider(&rig.context(NONCE), false);
+        rig.answer(
+            "pane.read",
+            reply(PANE, &format!("{}{MARKER}", "한".repeat(90_000))),
+        );
+
+        assert_eq!(
+            request("output", None, None).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        let (status, body) = request("output", Some(AUTH), Some(NODE)).await;
+        assert_eq!(status, StatusCode::OK, "protected hosted output: {body}");
+        assert_eq!(body["backend"], "herdr");
+        assert_eq!(body["lines_effective"], 1);
+        assert_eq!(body["truncated"], true);
+        let output = body["recent_output"].as_str().unwrap();
+        assert!(output.ends_with(MARKER));
+        assert!((256 * 1024 - 2..=256 * 1024).contains(&output.len()));
+
+        let assert_hidden = |(status, body): (StatusCode, Value)| {
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            assert!(body["recent_output"].is_null());
+            assert!(!body.to_string().contains(OTHER_MARKER));
+        };
+        assert_hidden(request("tmux-output", Some(AUTH), None).await);
+        assert_hidden(request("output", Some(AUTH), Some("different-owner")).await);
+
+        rig.show_panes(&["w1-2"]);
+        rig.answer("pane.read", reply("w1-2", OTHER_MARKER));
+        assert_hidden(request("output", Some(AUTH), None).await);
+
+        rig.show_panes(&[PANE]);
+        rig.run_provider(&rig.context(OTHER_NONCE), false);
+        rig.answer("pane.read", reply(PANE, OTHER_MARKER));
+        assert_hidden(request("output", Some(AUTH), None).await);
+        let captures: Vec<_> = rig
+            .requests()
+            .into_iter()
+            .filter(|call| call["method"] == "pane.read")
+            .collect();
+        assert_eq!(captures.len(), 1);
+        assert_eq!(captures[0]["params"]["pane_id"], PANE);
+
+        drop(app);
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
 /// A row a removed provider left behind lists as it was stored and is never torn down as another's.
 #[tokio::test(flavor = "current_thread")]
 async fn retired_provider_session_row_lists_and_reads_as_unsupported_pg() {
@@ -204,6 +350,18 @@ async fn idle_kill_route_preserves_unobservable_session_and_kills_proven_idle_pg
         crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
         "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n",
         "transcript_unresolved",
+        false,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn native_idle_tick_skips_unsupported_before_budget_pg() {
+    idle_kill_route_case(
+        crate::services::provider::ProviderKind::Codex,
+        crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n",
+        "transcript_unresolved",
         true,
     )
     .await;
@@ -214,14 +372,14 @@ async fn idle_kill_route_case(
     runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind,
     native_terminal: &str,
     unobservable_reason: &str,
-    expect_killed: bool,
+    native_tick: bool,
 ) {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let (tmux_probe, _path_guard) = install_tmux_probe(concat!(
         "[ \"$1\" = -u ] && shift\n",
         "dir=$(dirname \"$0\")\n",
         "case \"$1\" in\n",
-        "has-session) [ -e \"$dir/alive\" ] && exit 0; echo \"can't find session\" >&2; exit 1 ;;\n",
+        "has-session) echo \"$3\" >> \"$dir/probed\"; [ -e \"$dir/alive\" ] && exit 0; echo \"can't find session\" >&2; exit 1 ;;\n",
         "capture-pane) printf 'Ready for input (type message + Enter)\\n> \\n' ;;\n",
         "kill-session) echo \"$3\" >> \"$dir/killed\"; rm -f \"$dir/alive\" ;;\n",
         "esac",
@@ -250,7 +408,31 @@ async fn idle_kill_route_case(
     .unwrap();
     std::fs::write(tmux_probe.path().join("alive"), "").unwrap();
     let killed_log = tmux_probe.path().join("killed");
-    let state = pg_route_state(pool.clone(), None);
+    let mut state = pg_route_state(pool.clone(), None);
+    if native_tick {
+        state.cluster_instance_id = Some("idle-local".into());
+        let hostname = crate::services::platform::hostname_short();
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, last_heartbeat, instance_id)
+             SELECT $1 || ':AgentDesk-codex-' || test_name, 'codex', 'idle', NOW() - INTERVAL '10 hours', owner
+             FROM (
+                 SELECT 'unknown-' || n AS test_name, 'unknown-owner' AS owner FROM generate_series(1, 65) n
+                 UNION ALL SELECT 'marker-' || n, 'idle-local' FROM generate_series(1, 65) n
+                 UNION ALL SELECT 'excluded-thread-t999999999999999-dev', 'idle-local'
+             ) candidates",
+        )
+        .bind(hostname)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for n in 1..=65 {
+            let marker = crate::services::tmux_common::session_temp_path(
+                &format!("AgentDesk-codex-marker-{n}"),
+                "host_kind",
+            );
+            std::fs::write(marker, "herdr").unwrap();
+        }
+    }
     let kill = || {
         super::kill_tmux_session(
             State(state.clone()),
@@ -309,32 +491,48 @@ async fn idle_kill_route_case(
             relay_last_offset: None,
         },
     );
-    let (status, Json(body)) = kill().await;
-    crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&tmux_name);
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["tmux_killed"], expect_killed, "{body}");
-    if expect_killed {
-        assert_eq!(
-            std::fs::read_to_string(&killed_log).unwrap().trim(),
-            format!("={tmux_name}:")
-        );
-        assert_eq!(preserved(), 2, "a proven-idle kill records no preservation");
-    } else {
-        assert_eq!(body["skipped_provider_activity_guard"], true, "{body}");
-        assert_eq!(
-            body["preserved_reason"], "UnprovenInteractiveState",
-            "{body}"
-        );
+    if native_tick {
+        let mut scan = crate::services::dispatched_sessions::IdleCleanupScan::default();
+        let mut logging = crate::server::policy_tick_logging::TickLogging::default();
+        let mut config = state.config.as_ref().clone();
+        for configured_minutes in [Some(480), None] {
+            config.session_hosts.herdr.idle_workspace_minutes = configured_minutes;
+            let _boot = crate::config::session_hosts::force_config_for_test(&config);
+            crate::server::policy_tick::run_five_min_policy_work(
+                &state.engine,
+                &(&state).into(),
+                &mut logging,
+                &mut scan,
+            )
+            .await;
+            if configured_minutes.is_some() {
+                assert!(
+                    !killed_log.exists(),
+                    "the configured eight-hour limit must preserve the seven-hour session"
+                );
+            }
+        }
+        let probes = std::fs::read_to_string(tmux_probe.path().join("probed")).unwrap();
         assert!(
-            !killed_log.exists(),
-            "native idle does not prove an empty Claude composer"
+            probes
+                .lines()
+                .all(|target| target == format!("={tmux_name}:"))
         );
-        assert_eq!(
-            preserved(),
-            3,
-            "the terminal-evidence skip is also recorded"
-        );
+    } else {
+        let (status, Json(body)) = kill().await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["tmux_killed"], true, "{body}");
     }
+    crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&tmux_name);
+    assert_eq!(
+        std::fs::read_to_string(&killed_log)
+            .unwrap_or_default()
+            .lines()
+            .collect::<Vec<_>>(),
+        [format!("={tmux_name}:")],
+        "the proven idle session must be killed exactly once"
+    );
+    assert_eq!(preserved(), 2, "a proven-idle kill records no preservation");
     assert_eq!(outbox_rows().await, 0);
 
     pool.close().await;

@@ -321,9 +321,7 @@ async fn empty_handbacks_survive_restart_then_suppression_keeps_serving_and_self
         let nonce = super::gateway_lease_recovery::restart_file_nonce(&root, "restart_pending")
             .expect("self-fence publishes a restart request");
         super::deferred_restart::identity_safe_dispose_restart_marker(&root, &nonce);
-        let reacquire_started = Instant::now();
-        running = fixture.backup().await;
-        assert!(reacquire_started.elapsed() >= Duration::from_secs(grace_secs));
+        running = mock::backup_after_handback_grace(&fixture).await;
         let ready_at = running.events.ready_at.lock().unwrap().unwrap();
         println!(
             "handback={repetition} observed_unlock_to_mock_READY_ms={}..{} restart=fresh_SharedData grace_config_secs={grace_secs}",

@@ -57,10 +57,6 @@ pub(super) async fn prepare(
                 });
             }
         }
-        if context.selected.feedback.is_none() {
-            let (feedback, _) = take_and_merge_feedback_reminder(shared, provider, channel, None);
-            context.selected.feedback = feedback;
-        }
         if context.selected.wip.is_none() {
             let (wip, _) = take_and_merge_wip_warning(shared, provider, channel, None);
             context.selected.wip = wip;

@@ -31,7 +31,7 @@ fn reconcile<T>(
     let owned = owned(state);
     let mut before = HashMap::new();
     for (entry, slot) in &owned {
-        let bytes = serde_json::to_string(entry).map_err(|e| e.to_string())?;
+        let bytes = encoded_digest(entry)?;
         let identity = (entry.id.clone(), entry.path.clone());
         if before
             .insert(identity, (bytes, *slot, entry.events.len()))
@@ -54,7 +54,7 @@ fn reconcile<T>(
             added.push(entry);
             continue;
         };
-        if serde_json::to_string(&entry).map_err(|e| e.to_string())? != bytes {
+        if encoded_digest(&entry)? != bytes {
             changed.push((slot.ok_or(KEYED)?, events, entry));
         }
     }
@@ -95,7 +95,7 @@ fn keyless(entry: Entry) -> Passive {
         }
         .into(),
         entry: Some(entry),
-        encoded: None,
+        retired_at: None,
     }
 }
 

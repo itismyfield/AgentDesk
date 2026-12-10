@@ -17,6 +17,7 @@ pub(super) fn stored(root: &std::path::Path, parent: u64, child: u64) {
     store
         .begin_fixture_era(&[parent, child], chrono::Utc::now(), |channel| {
             Ok(Initialized {
+                initial_binding_seq: None,
                 policy_parent: None,
                 channel,
                 sources: vec![],

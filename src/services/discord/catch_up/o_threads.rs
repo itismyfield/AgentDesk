@@ -21,6 +21,7 @@ pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
     api: &A,
     shared: &SharedData,
     provider: &ProviderKind,
+    foreign_channels: &HashSet<u64>,
     candidates: &mut BTreeMap<u64, CatchUpChannelCandidate>,
 ) {
     let Some(boot) = cutover::boot_snapshot() else {
@@ -39,7 +40,7 @@ pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
             if !boot.channels().contains(&parent.get()) || boot.kind(parent.get()) != Some(kind) {
                 continue;
             }
-            if !candidate_allowed(&settings, provider, candidate) {
+            if !candidate_allowed(&settings, provider, candidate, foreign_channels) {
                 continue;
             }
             if let Ok(Channel::Guild(channel)) = parent.to_channel(http).await {
@@ -53,6 +54,7 @@ pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
             for thread in active_threads(http, guild).await {
                 if VerifiedSurface::checked_parent(&thread).is_some_and(|id| parents.contains(&id))
                     && cutover::record_thread_child(&thread, false)
+                    && !has_foreign_owner(foreign_channels, thread.id)
                 {
                     insert_configured_catch_up_candidate(
                         candidates,
@@ -67,11 +69,23 @@ pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
     }
 }
 
+pub(super) fn has_foreign_owner(foreign_channels: &HashSet<u64>, channel_id: ChannelId) -> bool {
+    let channel = channel_id.get();
+    foreign_channels.contains(&channel)
+        || foreign_channels.contains(&cutover::writer_policy_channel(channel))
+        || super::super::session_runtime::known_thread_parent(channel_id)
+            .is_some_and(|parent| foreign_channels.contains(&parent))
+}
+
 pub(super) fn candidate_allowed(
     settings: &DiscordBotSettings,
     provider: &ProviderKind,
     candidate: &CatchUpChannelCandidate,
+    foreign_channels: &HashSet<u64>,
 ) -> bool {
+    if has_foreign_owner(foreign_channels, candidate.channel_id) {
+        return false;
+    }
     let channel = candidate.channel_id.get();
     if intake_route::remote_writer(provider.as_str(), channel).is_some() {
         return false;

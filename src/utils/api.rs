@@ -36,4 +36,31 @@ mod tests {
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(body, json!({ "error": "database unavailable" }));
     }
+
+    #[test]
+    fn health_status_code_has_one_mapping() {
+        use crate::utils::http_status::parse_health_status_code;
+        for (line, code) in [
+            ("200 OK", StatusCode::OK),
+            ("400 Bad Request", StatusCode::BAD_REQUEST),
+            ("403 Forbidden", StatusCode::FORBIDDEN),
+            ("404 Not Found", StatusCode::NOT_FOUND),
+            ("422 Unprocessable Entity", StatusCode::UNPROCESSABLE_ENTITY),
+            (
+                "500 Internal Server Error",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            ("502 Bad Gateway", StatusCode::BAD_GATEWAY),
+            ("503 Service Unavailable", StatusCode::SERVICE_UNAVAILABLE),
+        ] {
+            assert_eq!(parse_health_status_code(line), code, "{line}");
+        }
+        for line in ["404 Missing", "200", "503 Unavailable", ""] {
+            assert_eq!(
+                parse_health_status_code(line),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{line}"
+            );
+        }
+    }
 }

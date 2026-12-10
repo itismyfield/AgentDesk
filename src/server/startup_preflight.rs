@@ -2,7 +2,7 @@
 //! before cluster bootstrap begins.
 
 /// Runs the non-blocking Codex hook trust-hash check during server startup, then starts
-/// the process's one managed Herdr config upkeep task and the health tmux probe preflight.
+/// managed Herdr config upkeep.
 ///
 /// This stage preserves the former `server::run` behavior: the check probes the
 /// same resolved Codex executable that session launches use, and any failed
@@ -17,7 +17,6 @@ pub(crate) fn run() {
     crate::services::session_host::managed_config::maintenance::spawn(
         crate::services::discord::health::observe_operator_notice,
     );
-    crate::services::discord::health::spawn_tmux_probe_preflight();
 }
 
 fn run_with<Resolve, Probe, Check>(resolve: Resolve, probe: Probe, check: Check)

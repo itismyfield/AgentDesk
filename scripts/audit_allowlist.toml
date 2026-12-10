@@ -67,10 +67,6 @@ direct_discord_sends = [
   # create; context hash shifted by the singleton re-anchor sequence (prior-
   # binding load + durable persist + old-panel retire) around the send.
   "src/services/discord/turn_bridge/two_message_panel.rs#direct_discord_sends:c4e8a3a063c75061",
-  # #3805 P2 PR-D: the sink rollover re-anchor sends the NEW status panel BELOW
-  # the new tail answer chunk via the same TurnGateway used elsewhere in this
-  # module. Retires with the #1436 outbound v3 extraction alongside the create.
-  "src/services/discord/turn_bridge/two_message_panel.rs#direct_discord_sends:61cdbec4de2fbc9d",
   # #3038 turn_bridge S1: status-panel completion direct gateway calls moved
   # verbatim from turn_bridge/mod.rs to turn_bridge/status_panel.rs.
 
@@ -87,8 +83,7 @@ direct_discord_sends = [
 footer_view_writes = [
   # 2026-07-24 #4860 re-fingerprint: same S4-b2-owned live panel write (create);
   # context hash shifted by the singleton re-anchor sequence around the send.
-  "src/services/discord/turn_bridge/two_message_panel.rs#footer_view_writes:1e52b256e43e9a29",
-  "src/services/discord/turn_bridge/two_message_panel.rs#footer_view_writes:86e7bb20f9b34ca7"
+  "src/services/discord/turn_bridge/two_message_panel.rs#footer_view_writes:1e52b256e43e9a29"
 ]
 
 # Manual JSON row mapping: legacy mapping callsites pending typed migration.
@@ -107,6 +102,9 @@ git_subprocess_callsites = [
 # exempt by path rule already. Baseline cleared in #1440 - new violations
 # should be removed from production sources rather than allowlisted.
 legacy_sqlite_refs = [
+    # Read-only queries of the external agy CLI's own session database, not AgentDesk storage.
+    "src/services/agy_acp/session_files.rs",
+    "src/services/agy_acp/turn_outcome.rs",
 ]
 
 # Source-of-truth alias writes: runtime_layout is already exempt.

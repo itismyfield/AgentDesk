@@ -130,3 +130,84 @@ async fn owner_bootstrap_pg_snapshot_precedes_restore_for_all_runtime_roles() {
         "PG read failure must close restoration"
     );
 }
+
+/// idle refresh ticks share one authority read instead of a transaction per channel,
+/// and a channel admitted while idle is still observed on the very next tick.
+#[tokio::test]
+async fn i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg() {
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg"
+    )) {
+        return;
+    }
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = await_within(TestPostgresDb::create(), WAIT_CAP).await;
+    let pool = await_within(db.connect_and_migrate(), WAIT_CAP).await;
+    let (local, remote, fresh) = (73_368_201u64, 73_368_202u64, 73_368_203u64);
+    await_within(
+        execution::tests::admission(&pool, "claude", local, "mac-a"),
+        WAIT_CAP,
+    )
+    .await;
+    await_within(
+        execution::tests::admission(&pool, "claude", remote, "mac-b"),
+        WAIT_CAP,
+    )
+    .await;
+    let agent = |id: &str, channel: u64| serde_json::json!({"id": id, "name": id, "channels": {"claude": {"id": channel.to_string(), "runtime": "tui"}}});
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "cluster": {"enabled": true, "instance_id": "mac-a", "gateway_preferred_instance_id": "mac-b"},
+        "agents": [agent("owner-a", local), agent("owner-b", remote), agent("owner-c", fresh)],
+        "tui_o": {"writer": {"channels": [local, remote, fresh]}}
+    }))
+    .unwrap();
+    let channels = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+    let provider = ProviderKind::Claude;
+    let view = |channel| cutover::boot_snapshot().unwrap().execution(channel);
+    // Every per-channel owner read (one REPEATABLE READ tx) counts one refresh attempt.
+    let reads = || pg_census::health_json(Some(&pool))["owner_refresh"]["attempts"].as_u64();
+    let tick = || refresh(&provider, Some(&pool));
+    await_within(tick(), WAIT_CAP).await;
+    assert!(view(local).unwrap().permit.is_ok(), "local owner admitted");
+
+    let before = reads().expect("owner refresh census");
+    assert!(
+        before >= 2,
+        "the first tick reads the local and peer-owned channels"
+    );
+    for _ in 0..10 {
+        await_within(tick(), WAIT_CAP).await;
+    }
+    let idle = reads().unwrap() - before;
+    assert_eq!(
+        idle, 0,
+        "10 idle ticks over 3 channels opened per-channel reads"
+    );
+    assert!(view(local).unwrap().permit.is_ok());
+    assert_eq!(
+        view(remote).unwrap().permit.err().as_deref(),
+        Some("channel execution owner is mac-b")
+    );
+    assert!(view(fresh).is_none(), "unmanaged channel stays unrouted");
+
+    await_within(
+        execution::tests::admission(&pool, "claude", fresh, "mac-a"),
+        WAIT_CAP,
+    )
+    .await;
+    await_within(tick(), WAIT_CAP).await;
+    let admitted = view(fresh).map(|view| view.permit);
+
+    drop(channels);
+    await_within(pool.close(), WAIT_CAP).await;
+    await_within(db.drop(), WAIT_CAP).await;
+    assert_eq!(
+        admitted
+            .expect("next tick observes the new admission")
+            .expect("new admission is local")
+            .executor,
+        "mac-a"
+    );
+}

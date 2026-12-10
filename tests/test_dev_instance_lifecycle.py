@@ -11,6 +11,7 @@ from pathlib import Path
 import queue
 import resource
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -319,6 +320,22 @@ sys.exit({exit_code})
         with lease.acquire(self.root, self.fixture.instance_id):
             pass
 
+    def test_umask_0002_build_runs_from_an_owned_0755_copy_with_a_payload_accepted_image(self):
+        digest = self.binary_fixture()
+        self.binary.chmod(0o775)
+        launched = []
+        def spawn(argv, **kwargs):
+            image = Path(argv[0])
+            with image.open('rb') as source:
+                launched.append((image, stat.S_IMODE(image.stat().st_mode),
+                                 lifecycle.identity.run_payload(self.manifest, source, digest, [])))
+            return subprocess.Popen(argv, **kwargs)
+        self.assertEqual(self.supervise(digest, spawn=spawn)["status"], "STOPPED")
+        [(image, mode, payload)] = launched
+        self.assertEqual((image, mode), (self.root / "runtime/agentdesk", 0o755))
+        self.assertEqual(payload["binary"]["sha256"], digest)
+        self.assertEqual(stat.S_IMODE(self.binary.stat().st_mode), 0o775)
+
     def test_bounds_and_source_mismatch_refuse_before_spawn_or_lease(self):
         digest = self.binary_fixture()
         variants = [{"max_gateway": 2}, {"max_gateway": True}, {"wall_timeout": 0},
@@ -622,7 +639,7 @@ class ResourceFixture(unittest.TestCase):
         self.instance_id = str(uuid.uuid4())
         self.manifest = prepare(self.base, self.instance_id, self.worktree, profile(), {})
         self.root = Path(self.manifest["root"])
-        config = self.root / "herdr-home/config.toml"
+        config = self.root / "herdr-home/.config/herdr/config.toml"
         os.utime(config, (time.time() - 3, time.time() - 3))
         fake = self.scratch / "fake-resource"
         fake.write_text("#!/bin/sh\nexit 71\n")

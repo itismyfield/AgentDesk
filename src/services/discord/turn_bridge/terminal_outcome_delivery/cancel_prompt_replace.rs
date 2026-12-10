@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::foreign_terminal_handoff::cancelled_terminal_response;
 use super::*;
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
+use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
 use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::discord::session_banner::DiscordTurnSessionBanner;
 use crate::services::tui_o::cutover::{BodySend, BodySite, claim_then_send_at};
@@ -181,27 +182,14 @@ pub(super) async fn handle_cancel_prompt_replace(
         preserve_inflight_for_cleanup_retry |= !stop.await.may_clear_inflight() && !settled;
 
         let preserved_restart_mode = cancel_token.restart_mode();
-        let terminal_response = cancelled_terminal_response(
-            &full_response, response_sent_offset, preserved_restart_mode, &banner,
-        );
-
-        // #3041 P1-2 (site 1 — cancel/stop terminal replace): acquire the
-        // shared delivery lease BEFORE delivering the `[Stopped]` body; a B2
-        // Skip means the holder owns this turn/range → do NOT deliver+advance.
-        // (codex P1-a) lease on `watcher_owner_channel_id` — the cell + TurnKey
-        // channel the WATCHER uses (a reused watcher can own a channel != this
-        // bridge's `channel_id`), so the two CONTEND on one cell (single-holder
-        // B2) instead of both delivering = duplicate.
-        // Only a replace showing unsent partial text claims the channel; a bare "[Stopped]" never does.
         let direct = gateway.can_deliver_directly();
         let o_body_cut =
             terminal_controller_cutover::bridge_o_body_peek_decision(channel_id, &inflight_state, direct);
-        let partial = response_portion_after_offset(&full_response, response_sent_offset);
-        let body_claim = (!partial.trim().is_empty())
-            .then(|| terminal_controller_cutover::bridge_body_claim(channel_id, &inflight_state, direct));
         let identity_held = o_body_cut.is_err();
-        let o_body_cut = o_body_cut.unwrap_or(false);
-        let stop_lease_acquire = if o_body_cut || identity_held {
+        let retire_body = o_body_cut.unwrap_or(false)
+            || matches!(inflight_state.body_runtime_kind(), Some(ClaudeTui | CodexTui));
+        // The retained path shares its delivery lease with the watcher.
+        let stop_lease_acquire = if retire_body || identity_held {
             BridgeLeaseAcquire::NoRange
         } else {
             bridge_delivery_lease_for_inflight(
@@ -214,8 +202,7 @@ pub(super) async fn handle_cancel_prompt_replace(
         };
         if identity_held {
             preserve_inflight_for_cleanup_retry = true;
-        } else if o_body_cut {
-            // O posts the partial body; only the Legacy placeholder goes, the /stop lifecycle stays.
+        } else if retire_body {
             if optional_durable_current_msg_id_from_detached(current_msg_id).is_some() {
                 let _ = gateway.delete_message(channel_id, current_msg_id).await;
             }
@@ -227,16 +214,17 @@ pub(super) async fn handle_cancel_prompt_replace(
                 "  [{ts}] 🌉 #3041 B2: delivery lease held by another holder — bridge skipped duplicate cancel/stop terminal replace (channel {})",
                 channel_id
             );
-            // #3041 P1-2 (codex P1-c): a B2 Skip means the holder (the watcher)
-            // owns this range — the bridge is a TRUE no-op on completion
-            // side-effects. PRESERVE inflight so the epilogue does NOT clear it
-            // (~9017) / mark `watcher.turn_delivered` (~8356); a still-retry-able
-            // turn is re-delivered by ACK-poll if the holder ultimately fails.
-            // (codex P1-2 R3) the holder owns the inflight lifecycle → make the
-            // epilogue save identity-guarded so it never resurrects a cleared row.
+            // The delivery lease holder owns inflight cleanup.
             preserve_inflight_for_cleanup_retry = true;
             bridge_skip_holder_owns_inflight = true;
         } else {
+            let terminal_response = cancelled_terminal_response(
+                &full_response, response_sent_offset, preserved_restart_mode, &banner,
+            );
+            let partial = response_portion_after_offset(&full_response, response_sent_offset);
+            let carries_body = !partial.trim().is_empty();
+            let body_claim = carries_body
+                .then(|| terminal_controller_cutover::bridge_body_claim(channel_id, &inflight_state, direct));
             let stop_lease = match stop_lease_acquire {
                 BridgeLeaseAcquire::Held(lease) => Some(lease),
                 _ => None,
@@ -249,7 +237,7 @@ pub(super) async fn handle_cancel_prompt_replace(
                 inflight_state.tmux_session_name.as_deref(),
                 BodySend::flatten(
                     BodySource::from_state(inflight_state).observe(BodySite::BridgeCancelled,
-                    BodyOffer::body(!partial.trim().is_empty()), claim_then_send_at(BodySite::BridgeCancelled, body_claim, || {
+                    BodyOffer::body(carries_body), claim_then_send_at(BodySite::BridgeCancelled, body_claim, || {
                         gateway.replace_message_with_outcome(channel_id, current_msg_id, &terminal_response)
                     }))
                     .await,
@@ -287,7 +275,7 @@ pub(super) async fn handle_cancel_prompt_replace(
                         lease_range,
                         current_msg_id,
                         channel_id,
-                        response_portion_after_offset(&full_response, response_sent_offset),
+                        partial,
                         inflight_state.user_msg_id,
                     );
                 }

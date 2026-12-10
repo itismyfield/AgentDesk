@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, sync::LazyLock};
 
 const EMBEDDED: &str = include_str!("../../../scripts/tui_o_body_probes.json");
 
-pub(super) const EXPECTED_PROBE_ROWS: usize = 67;
+pub(super) const EXPECTED_PROBE_ROWS: usize = 63;
 const EXPECTED_TRANSPORT_ROWS: usize = 18;
 
 pub(super) fn snapshot() -> Value {
@@ -172,11 +172,8 @@ pub(super) fn inspect_with_evidence(
             ),
         ] {
             let row = claims.iter().find(|row| row["id"] == id)?;
-            let mut fields =
+            let fields =
                 BTreeSet::from(["id", "path", "entrypoint", "guard", "status", "verified_by"]);
-            if id == "CLAIM_SITE_NONE_HELD" {
-                fields.extend(["consumer_path", "consumer_function", "site"]);
-            }
             if row
                 .as_object()?
                 .keys()
@@ -190,13 +187,6 @@ pub(super) fn inspect_with_evidence(
                 || row["path"] != path
                 || row["entrypoint"] != entrypoint
                 || row["guard"] != guard
-            {
-                return None;
-            }
-            if id == "CLAIM_SITE_NONE_HELD"
-                && (row["consumer_path"] != "src/services/discord/standby_relay.rs"
-                    || row["consumer_function"] != "run_standby_relay"
-                    || row["site"] != "W06")
             {
                 return None;
             }

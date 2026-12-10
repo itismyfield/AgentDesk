@@ -14,6 +14,7 @@ use crate::services::tui_input::human_frame::history::v2::native::{Disposition, 
 use crate::services::tui_o::writer::input_facts::native::Evidence;
 use poise::serenity_prelude::MessageId;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use tracing::Instrument;
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "native_completion_hook_test_support.rs"]
@@ -201,7 +202,12 @@ async fn record_selector(shared: &Arc<SharedData>, row: &InflightTurnState, sess
     if let (Some(pool), Some(key)) = (shared.pg_pool.as_ref(), row.session_key.as_deref()) {
         let started = *MessageId::new(row.user_msg_id).created_at();
         let store = crate::db::dispatched_sessions::rotation_selector::store_provider_selector_pg;
-        match store(pool, key, session, &row.channel_id.to_string(), started).await {
+        match store(pool, key, session, &row.channel_id.to_string(), started)
+            .instrument(crate::logging::pg_census::path(
+                "native_completion.selector",
+            ))
+            .await
+        {
             Ok(true) => {}
             Ok(false) => return,
             Err(error) => {
@@ -230,6 +236,7 @@ async fn write(
     let (isolated, routine) = crate::services::discord::turn_bridge::native_completion_scope(
         shared, channel, &turn_id, row,
     )
+    .instrument(crate::logging::pg_census::path("native_completion.scope"))
     .await;
     let isolated_run = row.routine_presentation.isolated_run();
     if answered && (routine || !isolated) {
@@ -261,6 +268,9 @@ async fn write(
             None,
             !isolated_run,
         )
+        .instrument(crate::logging::pg_census::path(
+            "native_completion.transcript",
+        ))
         .await;
         if let Err(error) = persisted {
             tracing::warn!(%turn_id, %error, "native completion transcript not persisted");

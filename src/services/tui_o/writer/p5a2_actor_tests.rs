@@ -23,6 +23,7 @@ fn enabled(root: &Path) -> OStore {
 }
 fn initialized(channel: u64, sources: Vec<InitSource>) -> Initialized {
     Initialized {
+        initial_binding_seq: None,
         policy_parent: None,
         channel,
         sources,

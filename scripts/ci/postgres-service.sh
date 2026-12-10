@@ -83,6 +83,7 @@ start_container() {
   docker rm -fv "$container" >/dev/null 2>&1 || true
 
   log "starting ${container} from ${image} on 127.0.0.1:${port}"
+  # Disposable test DB (#8464): RAM data dir and no durability, so parallel CI jobs do not saturate the runner disk.
   if ! container_id="$(
     docker run \
       --detach \
@@ -91,7 +92,11 @@ start_container() {
       --env POSTGRES_PASSWORD="$password" \
       --env POSTGRES_DB=postgres \
       --publish "127.0.0.1:${port}:5432" \
-      "$image"
+      --tmpfs /var/lib/postgresql/data:rw,size=4g \
+      "$image" \
+      -c fsync=off \
+      -c synchronous_commit=off \
+      -c full_page_writes=off
   )"; then
     gha_error \
       "Postgres service container start failed" \

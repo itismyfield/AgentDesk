@@ -13,6 +13,7 @@ expected_shards = {
   "scripts_census" => ["census", "Main script checks (census)"],
   "scripts_contracts" => ["contracts", "Main script checks (contracts)"],
   "scripts_contracts2" => ["contracts2", "Main script checks (contracts2)"],
+  "scripts_contracts3" => ["contracts3", "Main script checks (contracts3)"],
 }
 base_env = {
   "GFP_EVENT_NAME" => "${{ github.event_name }}",
@@ -36,7 +37,7 @@ expected_shards.each do |job_id, (shard, name)|
     next
   end
   errors << "#{label} must be named #{name.inspect}" unless job["name"] == name
-  errors << "#{label} must run on ubuntu-latest" unless job["runs-on"] == "ubuntu-latest"
+  errors << "#{label} must run on ubuntu-24.04" unless job["runs-on"] == "ubuntu-24.04"
   unless job["if"] == PrNextestWiring::MAIN_SWEEP_GATE && job["needs"] == "reuse_pr_sweep" && !job.key?("continue-on-error")
     errors << "#{label} must run when no PR sweep was reused"
   end
@@ -62,7 +63,7 @@ uploads = jobs.flat_map do |job_id, job|
   Array(job["steps"]).select { |step| step.is_a?(Hash) && step["uses"].to_s.start_with?("actions/upload-artifact") }.map { |step| [job_id, step] }
 end
 evidence = uploads.select { |_, step| step["name"] == "Upload giant-file progress evidence" }
-unless evidence == [["scripts", {"name" => "Upload giant-file progress evidence", "if" => "always()", "uses" => "actions/upload-artifact@v4", "with" => {"path" => "target/giant-file-progress/evidence.json"}}]]
+unless evidence == [["scripts", {"name" => "Upload giant-file progress evidence", "if" => "always()", "timeout-minutes" => 10, "uses" => "actions/upload-artifact@v4", "with" => {"path" => "target/giant-file-progress/evidence.json"}}]]
   errors << "giant-file progress evidence upload must remain exact, unconditional and only in the cargo shard job"
 end
 clippy_upload = {"name" => "Upload Clippy observation", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "clippy-observation-${{ github.sha }}", "path" => "target/clippy-observation/", "if-no-files-found" => "error"}}

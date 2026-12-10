@@ -50,7 +50,7 @@ impl Drop for PooledAdvisoryLock {
 }
 
 /// The PostgreSQL session that took the lock, read in the same statement that took it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LeaseSession {
     pub pid: i32,
     pub client_addr: Option<String>,
@@ -73,41 +73,6 @@ impl AdvisoryLockLease {
         label: impl Into<String>,
     ) -> Result<Option<Self>, String> {
         Self::try_acquire_with_application_name(pool, lock_id, label, None, None, |_| {}).await
-    }
-
-    pub(crate) async fn acquire_waiting(
-        pool: &PgPool,
-        lock_id: i64,
-        label: impl Into<String>,
-        application_name: &str,
-    ) -> Result<Self, String> {
-        let label = label.into();
-        let options = (*pool.connect_options())
-            .clone()
-            .application_name(application_name);
-        let mut conn = PgConnection::connect_with(&options)
-            .await
-            .map_err(|error| format!("{label} acquire advisory lock connection: {error}"))?;
-        let (pid, client_addr, backend_start) = sqlx::query_as(
-            "WITH acquired AS MATERIALIZED (SELECT pg_advisory_lock($1))
-             SELECT pg_backend_pid(), inet_client_addr()::text,
-                    (SELECT backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid())
-               FROM acquired",
-        )
-        .bind(lock_id)
-        .fetch_one(&mut conn)
-        .await
-        .map_err(|error| format!("{label} wait for advisory lock: {error}"))?;
-        Ok(Self {
-            conn,
-            lock_id,
-            label,
-            session: LeaseSession {
-                pid,
-                client_addr,
-                backend_start,
-            },
-        })
     }
 
     /// Acquire under PostgreSQL `application_name`; with `idle_expiry` the server ends the
@@ -213,11 +178,17 @@ impl AdvisoryLockLease {
     }
 
     pub async fn keepalive(&mut self) -> Result<(), String> {
+        self.ping()
+            .await
+            .map_err(|error| format!("{} advisory lock keepalive: {error}", self.label))
+    }
+
+    /// Sends the keepalive on the lease session and preserves PostgreSQL's error code.
+    pub async fn ping(&mut self) -> Result<(), sqlx::Error> {
         sqlx::query("SELECT 1")
             .execute(&mut self.conn)
             .await
             .map(|_| ())
-            .map_err(|error| format!("{} advisory lock keepalive: {error}", self.label))
     }
 
     pub async fn unlock(mut self) -> Result<(), String> {

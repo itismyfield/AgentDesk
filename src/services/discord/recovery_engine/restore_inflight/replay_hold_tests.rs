@@ -204,12 +204,6 @@ async fn replay_hold_restore_delivers_debt_without_finalizing_or_readopting_pg()
                 .tmux_watchers
                 .contains_key(&ChannelId::new(original.channel_id))
         );
-        assert!(
-            crate::services::discord::recovery_engine::tmux_probe::reader_trace::events(
-                original.tmux_session_name.as_deref().unwrap()
-            )
-            .is_empty()
-        );
         let durable: (String, String, serde_json::Value) = sqlx::query_as(
             "SELECT replay_disposition, user_text, replay_preserved FROM intake_outbox WHERE id=$1",
         )
@@ -457,6 +451,38 @@ async fn replay_hold_restore_keeps_already_visible_prefix_at_the_same_anchor_pg(
     assert_eq!(state.current_msg_id, original.current_msg_id);
     assert!(state.terminal_delivery_completed());
     assert!(state.streaming_rollover_frozen_msg_ids.is_empty());
+    pool.close().await;
+    db.drop().await;
+}
+
+/// Replay debt on a confirmed TUI channel O has not adopted is no restart settlement: nothing is
+/// sent over its anchor and the row keeps its cursor and undelivered debt.
+#[tokio::test]
+async fn replay_hold_restore_keeps_unadopted_tui_debt_unsent_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let (db, pool) = fixture().await;
+    let shared = shared_on(&pool).await;
+    let provider = ProviderKind::Claude;
+    let mut original = row(9_425_021, "held-unadopted-tui".into());
+    original.streaming_rollover_frozen_msg_ids.clear();
+    original.full_response = "current anchor prefix\nsaved partial result".into();
+    original.response_sent_offset = "current anchor prefix\n".len();
+    original.runtime_kind = Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
+    original.replay_receipt_id = Some(receipt(&pool, &original, "withheld").await);
+    inflight::save_inflight_state_create_new(&original).unwrap();
+    let discord = o_cut_recorder::start(original.channel_id).await;
+
+    restore_inflight_turns(&discord.http, &shared, &provider).await;
+
+    assert_eq!(discord.contents(), Vec::<String>::new());
+    let state = inflight::load_inflight_state(&provider, original.channel_id)
+        .expect("held episode must remain");
+    assert!(state.replay_rerun_blocked());
+    assert_eq!(state.full_response, original.full_response);
+    assert_eq!(state.response_sent_offset, original.response_sent_offset);
+    assert!(!state.terminal_delivery_committed);
+    assert!(!state.terminal_delivery_completed());
     pool.close().await;
     db.drop().await;
 }

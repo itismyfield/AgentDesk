@@ -748,9 +748,14 @@ fn herdr_t19_resume_true_restores_claude_and_codex_as_shells_only() {
             "T19 env witness is complete"
         );
         for key in HERDR_PANE_ENV {
+            let value = match key {
+                "HERDR_ENV" => "1",
+                "HERDR_PANE_ID" => pane.as_str(),
+                _ => "",
+            };
             assert!(
-                env.lines().any(|line| line == format!("{key}=")),
-                "T19 provider herdr env removed: {key}"
+                env.lines().any(|line| line == format!("{key}={value}")),
+                "T19 provider Herdr environment differs for {key}"
             );
         }
         assert_eq!(

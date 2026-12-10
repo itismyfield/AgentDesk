@@ -186,8 +186,6 @@ async fn relay_deliver_preserves_tail_anchor_and_observes_persisted_proof() {
         ("sink_chunks", "W20b"),
         ("sink_new", "W20d"),
         ("sink_task", "W20d"),
-        ("standby_chunks", "W06"),
-        ("standby_new", "W06"),
     ]
     .into_iter()
     .enumerate()
@@ -198,7 +196,7 @@ async fn relay_deliver_preserves_tail_anchor_and_observes_persisted_proof() {
         let generation = crate::services::tmux_common::session_temp_path(session, "generation");
         std::fs::create_dir_all(std::path::Path::new(&generation).parent().unwrap()).unwrap();
         std::fs::write(generation, "census-entry").unwrap();
-        let text = if matches!(case, "sink_chunks" | "standby_chunks") {
+        let text = if case == "sink_chunks" {
             "ordered response line\n".repeat(200)
         } else {
             "actual terminal answer".into()
@@ -260,38 +258,22 @@ async fn relay_deliver_preserves_tail_anchor_and_observes_persisted_proof() {
         tokio::time::timeout(
             Duration::from_secs(3),
             Box::pin(async {
-                if case.starts_with("standby") {
-                    super::super::standby_relay::run_standby_relay(
-                        http,
-                        ChannelId::new(channel),
-                        (row.current_msg_id != 0).then(|| MessageId::new(row.current_msg_id)),
-                        binding.expected_rollout_path.clone(),
-                        super::super::standby_relay::StandbyRelayTurnBinding::from_state(&row),
-                        0,
-                        Arc::new(AtomicBool::new(false)),
-                        shared.clone(),
-                        ProviderKind::Claude,
-                        Duration::from_secs(2),
-                    )
-                    .await;
-                } else {
-                    let mut sink = SessionBoundDiscordRelaySink::new(registry);
-                    sink.test_force_legacy_replace = case == "sink_legacy";
-                    let frame = terminal_frame_offset(
-                        &binding,
-                        &payload,
-                        1,
-                        payload.len() as u64,
-                        channel + 1,
-                        started,
-                        Some(0),
-                    );
-                    assert_eq!(
-                        sink.deliver(&frame).await.unwrap(),
-                        RelaySinkOutcome::TerminalDelivered,
-                        "{case}"
-                    );
-                }
+                let mut sink = SessionBoundDiscordRelaySink::new(registry);
+                sink.test_force_legacy_replace = case == "sink_legacy";
+                let frame = terminal_frame_offset(
+                    &binding,
+                    &payload,
+                    1,
+                    payload.len() as u64,
+                    channel + 1,
+                    started,
+                    Some(0),
+                );
+                assert_eq!(
+                    sink.deliver(&frame).await.unwrap(),
+                    RelaySinkOutcome::TerminalDelivered,
+                    "{case}"
+                );
             }),
         )
         .await

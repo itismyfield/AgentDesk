@@ -1052,6 +1052,7 @@ async fn auto_queue_cleanup_backlog_is_served_from_both_health_response_arms() {
         None,
     ] {
         let detail = health_body("/health/detail", registry.clone()).await;
+        assert!(detail.get("health_tmux_probe").is_none());
         assert_eq!(
             detail["auto_queue_cleanup"]["pending"],
             json!(1),

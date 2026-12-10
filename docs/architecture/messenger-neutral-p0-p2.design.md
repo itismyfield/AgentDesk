@@ -252,7 +252,7 @@ splitter는 기존 fence/semantic boundary 순서를 유지한 채 limit/units �
 | `src/services/discord/session_relay_sink/tests.rs` | 263, 3858, 3862, 3864, 3868 |
 | `src/services/discord/single_message_panel.rs` | 12, 108, 112, 119, 120, 138, 159, 172, 177, 178, 184, 192, 193, 194, 380, 381, 386, 391 |
 | `src/services/discord/single_message_panel_tests.rs` | 1, 40, 349, 394, 433, 508, 514, 521, 523, 538, 556, 573, 579, 593, 598, 599, 698, 710, 711, 713, 714, 2206 |
-| `src/services/discord/standby_relay.rs` | 1462, 1470, 1738, 1742, 1744, 1748 |
+| `src/services/discord/standby_relay.rs` (삭제됨) | 1462, 1470, 1738, 1742, 1744, 1748 |
 | `src/services/discord/task_notification_delivery/tests.rs` | 2245, 2354, 3249 |
 | `src/services/discord/tmux_placeholder_suppression/mod.rs` | 8, 70, 74, 76, 77, 78, 84, 85, 86, 92, 93, 1312, 1332, 1333 |
 | `src/services/discord/tmux_placeholder_suppression/ops.rs` | 415 |
@@ -410,7 +410,7 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 - `src/services/discord/session_relay_sink/short_controller.rs`
 - `src/services/discord/session_relay_sink/task_notification_context.rs`
 - `src/services/discord/session_relay_sink/tests.rs`
-- `src/services/discord/standby_relay.rs`
+- `src/services/discord/standby_relay.rs` (삭제됨)
 - `src/services/discord/tmux_overload_retry.rs`
 - `src/services/discord/tmux_watcher/terminal_long_chunks.rs`
 - `src/services/discord/tmux_watcher/terminal_send.rs`
@@ -516,7 +516,7 @@ I-set은 A~G 전환 뒤 old 이름의 잔여 재수출/상위 import만 정리�
 | `src/services/discord/turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs` | `resume:364` (366) [T] | T |
 | `src/services/discord/turn_end_summary.rs` | `post_watcher:292` (293) | S → P2-D |
 | `src/services/discord/watchers/lifecycle/liveness.rs` | `handle_tmux_watcher_observed_death:102` (104) | P → P2-E |
-| `src/services/discord/watchers/lifecycle/restore.rs` | `restore_selected_tmux_watchers:21` (22) | C2 보류 |
+| `src/services/discord/watchers/lifecycle/restore.rs` | `restore_tmux_watchers` (22) | C2 보류 |
 | `src/services/discord/watchers/lifecycle/restore_retry.rs` | `register:60` (60); `restore_tmux_watchers:83` (84); `begin_for_test:197` (199) [T] | P → P2-E |
 
 합계: **138 HTTP 인자 함수/65파일**(production token으로 prod 124, test-only 14; read failure/module error 0). S/P는 구현 시 동일 helper가 요구하는 extra capability를 재확인한다. 특히 `queue_io/auto_queue_eligibility.rs`는 thread parent read, `router/herdr_consent/startup.rs`는 recovery 위임, `health/recovery/leak_recovery_ledger.rs`는 message read를 요구하므로 순수 송신 trait만으로 처리할 수 없다. 이 경계는 '문서상 가드만 선언하고 PASS'로 처리하지 않는다.
@@ -545,10 +545,10 @@ I-set은 A~G 전환 뒤 old 이름의 잔여 재수출/상위 import만 정리�
 | P2-B | 없음 | 없음 | 없음 | 즉시 독립 착수 가능 |
 | P2-C | 없음 | `src/services/discord/turn_bridge/retry_state.rs` | 없음 | s03 rule/bridge retry 선행 후 적용 |
 | P2-D | `src/services/discord/turn_bridge/stream_tick/o_adoption_tests.rs`<br>`src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests.rs` | 없음 | 없음 | b2가 기존 행위 변경을 먼저 소유; 송신 signature 슬롯 별도 합의 |
-| P2-E | `src/services/discord/session_relay_sink/task_notification_context.rs`<br>`src/services/discord/standby_relay.rs`<br>`src/services/discord/tmux_restart_handoff.rs` | 없음 | 없음 | b2가 기존 행위 변경을 먼저 소유; 송신 signature 슬롯 별도 합의 |
+| P2-E | `src/services/discord/session_relay_sink/task_notification_context.rs`<br>`src/services/discord/standby_relay.rs` (삭제됨)<br>`src/services/discord/tmux_restart_handoff.rs` | 없음 | 없음 | b2가 기존 행위 변경을 먼저 소유; 송신 signature 슬롯 별도 합의 |
 | P2-F | `src/services/discord/recovery_engine/completion_delivery.rs`<br>`src/services/discord/recovery_engine/terminal_text_idempotency.rs`<br>`src/services/discord/recovery_paths/controller_cutover.rs`<br>`src/services/discord/recovery_paths/restart.rs` | 없음 | 없음 | b2가 기존 행위 변경을 먼저 소유; 송신 signature 슬롯 별도 합의 |
 | P2-G | 없음 | 없음 | 없음 | 즉시 독립 착수 가능 |
-| P2-H | `src/services/discord/standby_relay.rs` | 없음 | 없음 | b2가 기존 행위 변경을 먼저 소유; 송신 signature 슬롯 별도 합의 |
+| P2-H | `src/services/discord/standby_relay.rs` (삭제됨) | 없음 | 없음 | b2가 기존 행위 변경을 먼저 소유; 송신 signature 슬롯 별도 합의 |
 | P2-I | 없음 | 없음 | 없음 | 즉시 독립 착수 가능 |
 
 원설계 교집합은 12/16이었고 C를 C1/C2로 나누면 그 표의 중복 조각은 13/17이다. 이는 새 head의 전수 재측정값이 아니다. #7651 전체 완료를 기다리지 않고 실제 공유 파일만 코디네이터가 선후/소유를 정한다.

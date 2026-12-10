@@ -67,8 +67,13 @@ fn a_fresh_writer_sends_no_key_once_a_stop_took_its_gate() {
             "stop-during-readiness" => "Claude is starting…\n".to_string(),
             _ => view("", false),
         };
-        let idle = "{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n";
-        let root = renderer_with(&f, &name, "normal", before, idle, PROMPT);
+        let transcript = match case {
+            "stop-during-readiness" => {
+                "{\"type\":\"assistant\",\"message\":{\"content\":\"running\"}}\n"
+            }
+            _ => "{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
+        };
+        let root = renderer_with(&f, &name, "normal", before, transcript, PROMPT);
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
             &name,
             crate::services::tui_prompt_dedupe::TuiRuntimeBinding {

@@ -2674,6 +2674,7 @@ impl SupplyCapture {
         let era = store
             .begin_fixture_era(&[channel], chrono::Utc::now(), |channel| {
                 Ok(Initialized {
+                    initial_binding_seq: None,
                     channel,
                     sources: vec![InitSource {
                         source_id: source.clone(),
@@ -4678,7 +4679,8 @@ async fn native_8148_barrier_ambiguous_follower_supply_rechecks_before_marker_pg
                     .into_iter()
                     .find(|r| r.ticket.key == input.ticket.key)
                     .unwrap()
-                    .ticket;
+                    .ticket
+                    .clone();
                 let bound = input
                     .history
                     .native_boot_record("native-fixture", &bound_ticket)

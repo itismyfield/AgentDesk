@@ -16,6 +16,7 @@ pub fn parse_env_flag_for_test(name: &str, raw: Option<&str>, default: bool) -> 
 pub use adk_base::utils::format;
 pub use adk_base::utils::github_links;
 pub use adk_base::utils::home_path;
+pub mod http_status;
 pub mod input_validation;
 pub mod loopback_url;
 pub mod observed_task;

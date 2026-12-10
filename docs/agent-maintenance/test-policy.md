@@ -53,6 +53,7 @@ one that would break (change detector, tautology) is not written.
     PR base).
 14. Extend a module's existing test module or `*_tests.rs` file with new cases.
 15. Share mock and fixture structs through the module's existing test support.
+16. Make a provider CLI stub answer `--version`: the binary resolver skips a candidate whose version probe fails and can fall through to the real CLI on the login-shell `PATH`.
 
 ## Scope
 

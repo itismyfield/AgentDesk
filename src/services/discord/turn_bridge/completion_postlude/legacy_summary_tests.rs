@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::discord::serenity::UserId;
-#[cfg(unix)]
 use crate::services::discord::turn_end_summary::tests::{Gateway, Isolation, row};
 use crate::services::turn_summary_line::Outcome;
 

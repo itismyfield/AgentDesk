@@ -650,7 +650,6 @@ pub(super) async fn run_stream_loop(
                                     tmux_last_offset: &mut tmux_last_offset,
                                     inflight_state: &mut inflight_state,
                                     watcher_owner_channel_id: &mut watcher_owner_channel_id,
-                                    standby_relay_owns_output: &mut standby_relay_owns_output,
                                     watcher_relay_available_for_turn:
                                         &mut watcher_relay_available_for_turn,
                                     watcher_delivery_pin: &mut watcher_delivery_pin,
@@ -685,7 +684,6 @@ pub(super) async fn run_stream_loop(
                                     tmux_last_offset: &mut tmux_last_offset,
                                     inflight_state: &mut inflight_state,
                                     watcher_owner_channel_id: &mut watcher_owner_channel_id,
-                                    standby_relay_owns_output: &mut standby_relay_owns_output,
                                     watcher_relay_available_for_turn:
                                         &mut watcher_relay_available_for_turn,
                                     watcher_delivery_pin: &mut watcher_delivery_pin,
@@ -728,7 +726,6 @@ pub(super) async fn run_stream_loop(
                                     tmux_last_offset: &mut tmux_last_offset,
                                     inflight_state: &mut inflight_state,
                                     watcher_owner_channel_id: &mut watcher_owner_channel_id,
-                                    standby_relay_owns_output: &mut standby_relay_owns_output,
                                     watcher_relay_available_for_turn:
                                         &mut watcher_relay_available_for_turn,
                                     watcher_delivery_pin: &mut watcher_delivery_pin,
@@ -762,7 +759,6 @@ pub(super) async fn run_stream_loop(
                                     tmux_last_offset: &mut tmux_last_offset,
                                     inflight_state: &mut inflight_state,
                                     watcher_owner_channel_id: &mut watcher_owner_channel_id,
-                                    standby_relay_owns_output: &mut standby_relay_owns_output,
                                     watcher_relay_available_for_turn:
                                         &mut watcher_relay_available_for_turn,
                                     watcher_delivery_pin: &mut watcher_delivery_pin,

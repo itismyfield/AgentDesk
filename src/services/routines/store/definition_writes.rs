@@ -178,7 +178,16 @@ impl RoutineStore {
                                           ELSE COALESCE($3, execution_strategy) END,
                 schedule = CASE WHEN $4 THEN $5 ELSE schedule END,
                 next_due_at = CASE WHEN $6 THEN $7 ELSE next_due_at END,
-                checkpoint = CASE WHEN $8 THEN $9 ELSE checkpoint END,
+                checkpoint = CASE
+                    WHEN NOT $8 THEN checkpoint
+                    WHEN checkpoint #> '{$adk,quiet_until}' IS NULL THEN $9
+                    WHEN jsonb_typeof($9::jsonb) = 'object' THEN
+                        $9 || jsonb_build_object('$adk', jsonb_build_object(
+                            'quiet_until', checkpoint #> '{$adk,quiet_until}'))
+                    ELSE jsonb_build_object('$adk', jsonb_build_object(
+                        'quiet_until', checkpoint #> '{$adk,quiet_until}',
+                        'checkpoint', CASE WHEN $9 IS NULL THEN '[]'::jsonb ELSE jsonb_build_array($9) END))
+                END,
                 -- A new agent or provider gets its own thread under its own channel.
                 discord_thread_id = CASE WHEN $10 THEN $11
                                          WHEN $21::text IS DISTINCT FROM agent_id AND $21 IS NOT NULL

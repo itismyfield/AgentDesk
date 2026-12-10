@@ -54,3 +54,22 @@ pub(super) fn drop_delivered_input(
         notice.input_executed = true;
     }
 }
+
+/// Whether the channel's binding log now binds a Claude session other than the one the unsent
+/// input was typed into; an unreadable or empty log keeps the notice.
+pub(super) fn rebound_elsewhere(channel: u64, input_session: Option<&str>) -> bool {
+    use crate::services::tui_prompt_dedupe::binding_events::{BindingTarget, binding_events_since};
+    let (Some(input_session), Ok(events)) = (input_session, binding_events_since(channel, 0))
+    else {
+        return false;
+    };
+    let current = events.iter().rev().find_map(|event| match &event.new {
+        BindingTarget::Source(source) | BindingTarget::Resolved { source, .. }
+            if event.provider == "claude" =>
+        {
+            Some(source.session_id.as_str())
+        }
+        _ => None,
+    });
+    current.is_some_and(|current| current != input_session)
+}

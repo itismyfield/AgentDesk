@@ -16,6 +16,7 @@ async fn exact_receipt_rowless_terminal_custody_ack_survives_dispatch_failure_55
     let dispatch_id = "receipt-custody-cancel-5521";
     crate::dispatch::test_support::seed_pg_dispatch(&pool, dispatch_id, "custody cancel").await;
     let (mut ctx, mut state, _) = receipt_parts(&driver, ProviderKind::Codex);
+    state.inflight_state.runtime_kind = Some(RuntimeHandoffKind::ProcessBackend);
     ctx.cancelled = true;
     ctx.codex_tui_terminal_range = None;
     state.dispatch_id = Some(dispatch_id.into());

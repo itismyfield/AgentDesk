@@ -1283,7 +1283,6 @@ pub(super) async fn handle_text_message(
         };
         let prepared_prompt = retry_prompt::prepare(shared, &provider, channel_id, retry_prompt_context).await;
         let session_retry_context = prepared_prompt.recovery.clone();
-        let feedback_reminder: Option<String> = None;
         let wip_warning: Option<String> = None;
         let reply_context = prepared_prompt.rendered.clone();
 
@@ -1616,7 +1615,6 @@ pub(super) async fn handle_text_message(
                         shared, http, provider: &provider, channel_id, user_msg_id,
                         placeholder_msg_id, turn_start_attempt: _turn_start_attempt,
                         session_retry_context: None,
-                        feedback_reminder: feedback_reminder.as_deref(),
                         wip_warning: wip_warning.as_deref(),
                     },
                     &cancel_token,
@@ -1685,7 +1683,6 @@ pub(super) async fn handle_text_message(
                     placeholder_msg_id,
                     turn_start_attempt: _turn_start_attempt,
                     session_retry_context: None,
-                    feedback_reminder: feedback_reminder.as_deref(),
                     wip_warning: wip_warning.as_deref(),
                 },
                 &enqueue_outcome,
@@ -1962,19 +1959,29 @@ pub(super) async fn handle_text_message(
         // Pause the tmux-session owner watcher before writing to the provider
         // FIFO. In thread follow-ups, the watcher may be owned by the parent
         // channel rather than the requested thread channel.
-        let _ = attach_paused_turn_watcher_for_inflight(
+        if attach_intake_turn_watcher(
             shared,
-            http.clone(),
-            &provider,
             channel_id,
-            watcher_tmux_name,
-            watcher_output_path,
-            inflight_offset,
-            "turn_start_message",
-            final_thread_parent.map(|(parent_channel_id, _)| parent_channel_id),
+            watcher_tmux_name.as_deref(),
+            watcher_output_path.is_some(),
             &mut inflight_state,
         )
-        .await;
+        .is_none()
+        {
+            let _ = attach_paused_turn_watcher_for_inflight(
+                shared,
+                http.clone(),
+                &provider,
+                channel_id,
+                watcher_tmux_name,
+                watcher_output_path,
+                inflight_offset,
+                "turn_start_message",
+                final_thread_parent.map(|(parent_channel_id, _)| parent_channel_id),
+                &mut inflight_state,
+            )
+            .await;
+        }
 
         // Auto-sync worktree before sending message to session
         {

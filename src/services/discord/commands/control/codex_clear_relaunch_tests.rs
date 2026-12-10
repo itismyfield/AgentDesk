@@ -34,6 +34,7 @@ use std::time::Duration;
 pub(in crate::services::discord) const NATIVE_ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c743";
 const PROMPT: &str = "canary clear before the first new input\n한글";
 const AFTER_CLEAR: &str = "first instruction after clear";
+const RESPONSE: &str = "clear relaunch completed";
 pub(in crate::services::discord) const NEW_NATIVE_ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c744";
 const TEST_BOT: &str = "e51-isolated-test-bot";
 
@@ -531,37 +532,33 @@ PY
             output,
             "{}",
             json!({"type":"response_item","payload":{"type":"message","role":"assistant",
-            "content":[{"type":"output_text","text":"clear relaunch completed"}]}})
+            "content":[{"type":"output_text","text":RESPONSE}]}})
         )
         .unwrap();
         output.flush().unwrap();
         if split_tick {
             tokio::time::timeout(Duration::from_secs(20), async {
-                loop {
-                    observed.extend(api.take());
-                    let seen = observed.iter().any(|call| {
-                        let Some(body) = call.strip_prefix(&format!(
-                            "PATCH /api/v10/channels/{CANARY_CHANNEL}/messages/900001 "
-                        )) else {
-                            return false;
-                        };
-                        serde_json::from_str::<serde_json::Value>(body).unwrap()["content"]
-                            .as_str()
-                            .is_some_and(|content| relays_body(content, "clear relaunch completed"))
-                    });
-                    if seen {
-                        break;
-                    }
+                while !crate::services::discord::inflight::load_inflight_state_read_only(
+                    &ProviderKind::Codex,
+                    CANARY_CHANNEL,
+                )
+                .is_some_and(|row| {
+                    row.full_response == RESPONSE && !row.terminal_delivery_committed
+                }) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
             .await
-            .expect("split tick must observe the exact body PATCH before Done");
-            eprintln!("E51_SPLIT_TICK exact body PATCH observed before Done");
+            .expect("split tick must persist the relaunched body's text before Done");
+            observed.extend(api.take());
+            assert!(
+                observed.iter().all(|call| !call.contains(RESPONSE)),
+                "the TUI bridge must buffer the body until terminal: {observed:?}"
+            );
         }
         for row in [
             json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"new-clear-turn",
-                "last_agent_message":"clear relaunch completed"}}),
+                "last_agent_message":RESPONSE}}),
             json!({"type":"event_msg","payload":{"type":"composer_ready","turn_id":"new-clear-turn"}}),
         ] {
             writeln!(output, "{row}").unwrap();
@@ -1096,7 +1093,6 @@ fn assert_no_retirement_warning(report: &ClearReport) {
 }
 
 pub(in crate::services::discord) fn assert_one_completed_response(sent: &[String]) {
-    const RESPONSE: &str = "clear relaunch completed";
     let mut body_calls = Vec::new();
     let mut summaries = Vec::new();
     let mut posts = 0;

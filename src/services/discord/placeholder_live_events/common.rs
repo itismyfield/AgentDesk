@@ -1,5 +1,6 @@
 use serde_json::Value;
 
+pub(super) use super::super::formatting::truncate_chars;
 use super::super::formatting::{
     canonical_tool_name, is_command_tool_name, redact_sensitive_for_placeholder,
 };
@@ -179,18 +180,6 @@ pub(super) fn first_content_line(raw: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-pub(super) fn truncate_chars(raw: &str, max_chars: usize) -> String {
-    if raw.chars().count() <= max_chars {
-        return raw.to_string();
-    }
-    let mut out = raw
-        .chars()
-        .take(max_chars.saturating_sub(3))
-        .collect::<String>();
-    out.push_str("...");
-    out
 }
 
 /// #3391: truncation-proof terminal-mark append. Reserves the marker's display

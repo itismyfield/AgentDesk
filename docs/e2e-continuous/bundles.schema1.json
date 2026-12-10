@@ -738,7 +738,7 @@
     },
     "E-50": {
       "path": "tests/e2e/tui_relay/scenarios/E-50-claude-clear-and-turns.yaml",
-      "sha256": "44273f82d2ae19b9c64d96f4d8a284654ddeaa6d5972d5eb118839ae6a17abb6",
+      "sha256": "8d81488473fc61295501a880924602d95bc0e435d9facdcb3183fd93d7372e0c",
       "coverage_class": "live",
       "cells": [
         "claude-tui",

@@ -76,6 +76,8 @@ pub(super) async fn list_card_transcripts_pg(
                 assistant_message: row.try_get("assistant_message")?,
                 input_tokens: counts.input_tokens,
                 output_tokens: counts.output_tokens,
+                cache_create_tokens: counts.cache_create_tokens,
+                cache_read_tokens: counts.cache_read_tokens,
                 events: Value::Array(events),
                 duration_ms: row.try_get("duration_ms")?,
                 created_at: row.try_get("created_at")?,

@@ -29,6 +29,7 @@ fn doctor_core_report_includes_service_manager_check() {
             .contains(&"service_manager"),
         "Doctor Core report is missing the service manager diagnostic"
     );
+    assert!(!report.sections["core"].check_ids.contains(&"tmux"));
 }
 
 #[test]

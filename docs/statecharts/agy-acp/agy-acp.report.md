@@ -4,7 +4,7 @@
 
 Code reference: `5021d25794` (origin/main). The ACP client does not exist yet, so this is a design model. Its counterexamples are checked against the design and against the T3 Code reference behaviour. They are not replayed against current Rust code. The output side (spool → writer → Discord receipt) stays the contract of [WriterAdoption AgySpec](../tui-o-writer/agy-adoption.report.md); in this model it is one receipt-guarded `Settle` step.
 
-Design: [`docs/design/i8339/agy-acp.design.md`](../../design/i8339/agy-acp.design.md). Model SHA256 `97c6b7b749e22fdadcf84c5cc8fd5a1a33361235a76f8e6dbda71e6cf7837e1b`. The slice 1 code coordinate of each transition is in [Transitions and code](#transitions-and-code).
+Design: [`docs/design/i8339/agy-acp.design.md`](../../design/i8339/agy-acp.design.md). Model SHA256 `2a34e220eaac21b917603230e43634faa5687d4eefcf21e90686843ec85b70e1`. The slice 1 code coordinate of each transition is in [Transitions and code](#transitions-and-code).
 
 ## Scope
 
@@ -47,7 +47,7 @@ A forced stop (`ForceStop`: a force-kill or session cleanup) can come after a pe
 | `ForceEndsChild` (PROPERTY) | A forced stop ends its child, also when agy's answer closed the turn first. |
 | `EveryInputSettles` (PROPERTY) | Every accepted input, steered inputs included, is eventually covered by one terminal post: an answer, a failure notice or a cancel notice. |
 
-## Results
+## Results before S3b
 
 The 20 turn configs ran with `scripts/ci/statecharts_tlc.py`. Each config's broken set matches its `expected.tsv` row. State counts are the full state space of each config with every rule removed (plain TLC, the same method gives the earlier counts for the earlier model).
 
@@ -146,7 +146,7 @@ Coordinates at this slice's head. "Not in slice 1" marks a design step that a la
 | `AgyResponds` | `actor.rs:372` → `turn.rs:151` `finish` |
 | `SteerErrored`, `StreamTick` | Not in slice 1 (steering, slice 2b) |
 | `AgyDies` | `actor.rs:208-212` (`Eof`/`Exited` → `lost`) |
-| `WatchdogKill` | `actor.rs:145`, `:160` `expire` |
+| `WatchdogKill` | Historical slice 1 transition and coordinates. S3b maps its replacement below. |
 | `ZombieResponse` | incarnation fence `actor.rs:181`, `:223` `owns` |
 | `UserStop`, `SendCancel` | `src/services/discord/health/recovery/runtime_stop.rs:120` → `turn.rs:26` `drive` → `actor.rs:421` (`session/cancel` `:431`) |
 | `ForceStop` | `runtime_stop.rs:118`, `turn_bridge/tmux_runtime/judged_stop.rs:172`, `provider/cancel_token_cleanup/executor.rs:88` |
@@ -163,6 +163,37 @@ Coordinates at this slice's head. "Not in slice 1" marks a design step that a la
 
 `launch_herdr_session_as` in `src/services/herdr_launch.rs` checks the canonical owner, identity kind and endpoint before launch and holds a Pending pane owned by a different execution nonce. `admit_recorded` in `src/services/session_host/create.rs` checks the planned server and command before calling the host. The pane starts AgentDesk's relay entry in `src/lib.rs`, and `RelayLaunch::attach` in `src/services/agy_acp/relay/launch.rs` uses the relay's execution header.
 
+## Model selection (S3)
+
+Written against the S3 lane code on `a9e0f00ed8`. `ModelSpec` checks a turn's explicit model write (`session/set_config_option`) before its first prompt, with two inputs on one channel. Each child numbers its requests from 1, so a write's id alone repeats across children. A reply carries the id and the incarnation of the child that wrote it. agy answers each write once, with one of three replies, and the actor reads each reply line once:
+
+- **applied**: `configOptions` names the requested model as `currentValue`. An exact listed value comes first, and a legacy ID matches only the longest listed family it extends with `-`. So `flash` never confirms `flash-lite`.
+- **error**: the model is unchanged.
+- **broken**: no `configOptions`, an empty array, or a `currentValue` that is not the requested model.
+
+Replies may arrive at any later time, also after their child was stopped. The entry points and their code coordinates are in the table above `ModelInput` in [`AgyAcpSession.tla`](AgyAcpSession.tla).
+
+| Rule | Meaning |
+|---|---|
+| `ModelConfirmedBeforePrompt` | A first prompt goes out only after the reply to that input's own write, from the child that received it, applied the requested model. |
+| `ModelRefusalKeepsSession` | A model refused before any write, or an error reply, ends only that turn. The child stops only after a broken reply or a cancel while the write is unanswered. |
+| `NoPromptAfterBrokenReply` | After a broken reply no later input is prompted on that child, so its cache of options cannot be reused. |
+| `NoStaleModelReply` (witness) | Expected to break: an earlier child's reply with the id of the live child's pending write reaches the actor and is discarded. |
+
+| Config | What it fixes | Distinct states | Broken |
+|---|---|---:|---|
+| ModelSelection | Pending writes keyed by (incarnation, id), each reply read once and dropped with its child; a reply confirms only its own write and only when it applied the model; error replies and local refusals keep the child, broken replies stop it | 489 | none |
+| ModelNoFence | Mutant (`Fence = FALSE`): any applied reply confirms the pending write | 271 (stopped at the violation) | `ModelConfirmedBeforePrompt` |
+| ModelStaleWitness | Write, cancel, new child, new write with the same id, then the first child's reply arrives | 167 (stopped at the violation) | `NoStaleModelReply` |
+
+The ModelNoFence counterexample: on one child input 1's write is refused, input 2 writes, input 1's earlier applied reply confirms input 2 and its prompt goes out. The witness trace: `RequestModel` (child 1, id 1), `CancelModel`, `ModelSpawn`, `NewSession`, `RequestModel` (child 2, id 1), then the child 1 reply is discarded.
+
+A local mutant was checked once and not committed, because it needs no constant. In it, `BrokenModel` refuses the turn like an error reply and keeps the child. It breaks `NoPromptAfterBrokenReply`: input 1 gets a broken reply, then input 2 is prompted on the same child.
+
+The turn `Spec` keeps its fairness on `coreVars`, the variables it had before this section, so its liveness runs leave the model write state out. All 23 agy-acp configs passed `scripts/ci/statecharts_tlc.py --base origin/main --jobs 1 --timeout 300`, the CI per-config limit. The slowest were PerTurn (260 s), Design (174 s) and DesignLoad (145 s). PerTurn has the same 283,265 distinct states as on origin/main, and its safety run takes about the same time there (13 s against 11 s).
+
+Rust tests in `src/services/agy_acp/lifecycle_tests.rs`: `acp_model_selection_precedes_prompt`, `a_model_reply_that_did_not_apply_the_model_sends_no_prompt` (unchanged, empty and `flash` for `flash-lite`), `a_broken_model_reply_leaves_no_cached_model_for_the_next_turn` (empty and missing `configOptions`), `a_refused_model_keeps_the_resident_session_for_the_next_turn`, `an_earlier_childs_model_reply_never_answers_the_next_childs_write`.
+
 ## Not covered
 
 - Repeated failures are bounded to one each. Both kinds of steer failure share one budget.
@@ -173,8 +204,107 @@ Coordinates at this slice's head. "Not in slice 1" marks a design step that a la
 - The write-ahead save of a steered input's origin failing is a slice 2b test. In that case the prompt is not written and the input goes to the queue unsent.
 - The queue drop done by `/clear` is abstracted.
 - Unsolicited output after a turn is dropped by design and not modelled.
-- Model change (`session/set_config_option`) runs before a turn's first prompt on an idle session and is not modelled.
 - Steering of HTTP iMessage inputs is out of scope: they stay queued.
 - Whether agy reflects a steer in its answer cannot be observed at the protocol level.
 
 Raw TLC output is in the lane folder `hl-20260925/i8339/tlc1f/` and, for the forced-stop and record rules, `hl-20260925/i8339/s1-2/` and `s1-3/`; the path rule's in `s1-4-tlc/`. These are model results, not Rust test results.
+
+## HTTP cancel after session expiry
+
+`AgyAcpHttpCancel.cfg` checks the recorded relay path in `AgyAcpSession.tla`.
+The fixed-session GC can disconnect a row while the relay still owns an open prompt.
+The forwarding request carries the execution nonce and log ID. The owner reselects
+the row, and the relay admits one cancel while the channel, owner, nonce and log
+identity agree. The waiting input remains queued.
+
+| Transition | Code coordinates |
+|---|---|
+| `HttpExpire` | `src/db/dispatched_sessions.rs:1674` |
+| `HttpForward` | `src/services/session_forwarding/acp_cancel.rs:34` and `src/services/session_forwarding/acp_cancel.rs:77` |
+| `HttpOwnerMoves` | The receiver fence compares the advertised owner, current row owner and receiving node at `src/services/session_forwarding.rs:86`. |
+| `HttpSocketReused` | The relay compares the destination, nonce, log ID and owner at `src/services/agy_acp/relay/cancel.rs:44`. |
+| `HttpReceive` | `src/services/session_forwarding/acp_cancel.rs:70` checks the pinned execution. `src/services/agy_acp/relay/cancel.rs:51` checks the single cancel key, and the stdin pump writes the notification at `src/services/agy_acp/relay/mod.rs:319`. |
+
+| Entry point | Path |
+|---|---|
+| Direct HTTP Cancel | `src/server/routes/queue_api.rs:210` → `src/services/queue.rs:364` → `src/services/session_forwarding/acp_cancel.rs:17` |
+| HTTP forwarding | `src/services/session_forwarding/acp_cancel.rs:77` uses the trusted owner route and pins the nonce and log ID at `src/services/session_forwarding/acp_cancel.rs:88`. |
+| Owner revalidation | `src/services/session_forwarding/acp_cancel.rs:34` locks and selects the row. `src/services/session_forwarding/acp_cancel.rs:70` checks the forwarded identity, then `src/services/agy_acp/relay/transport.rs:76` admits the request against live relay state. |
+| Active HTTP Cancel and force | `src/services/queue.rs:375` enters the existing forwarder and `src/services/queue.rs:471` revalidates the selected owner. |
+| Discord `!stop` | `src/services/discord/commands/text_commands.rs:99` → `src/services/discord/commands/text_commands/native_stop.rs:11` → `src/services/discord/commands/text_commands.rs:20`. The direct ACP driver sends its turn-scoped event at `src/services/agy_acp/turn.rs:48`, and `src/services/agy_acp/actor.rs:476` uses the same notification builder as the relay. |
+
+The HTTP regression `http_cancel_reaches_disconnected_live_acp_pg` exercises the
+owner route with a surviving relay, an expired PG row, and a queued input.
+
+## Silent turns and explicit cancel (S3b)
+
+The S3b code uses the S2 landing `6eac07cd1d` and the later HTTP cancel landing in
+`b8176377aebc62c4922d3866f9db780bcac1af7d` as its base. The model SHA256 is
+`f2c7754235b2110a18be09fc6ebbfe8e8eb2bf51ac1d20628048d74edf29c104`.
+T3's `AntigravityAdapterV2` sets a 15-minute prompt inactivity timeout and delegates cancel
+to the runtime. S3b removes the inactivity timer from the existing AgentDesk actor and keeps
+its 15-second explicit cancel grace. [T3 adapter](https://github.com/pingdotgg/t3code/blob/main/apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.ts#L346-L371)
+
+Provider silence can stutter with the prompt and its owner intact. `EveryInputSettles`
+checks eventual settlement on runs that keep leaving the uncancelled provider wait.
+`CancelSettles` requires settlement of each affected input after `SendCancel`, even if
+a subsequent prompt waits forever. The weakly fair `CancelDeadline` represents the
+expiry after the grace period. The model proves eventual settlement. The Rust cancel
+test exercises the clock with a 300 ms grace and a 2 s bound. `NoForeignResponse`
+covers a late answer after the cancelled child has been replaced.
+
+| Config | Landed base | S3b |
+|---|---|---|
+| `AgyAcpDesign` | Pass, 197,984 distinct states | Pass, 126,790 distinct states |
+| `AgyAcpNoWatchdog` | `EveryInputSettles` fails, 101,588 distinct states | `CancelSettles` fails, 101,588 distinct states |
+| `AgyAcpNoFence` | `NoForeignResponse` fails | `NoForeignResponse` fails after cancel expiry and respawn |
+| `AgyAcpModelSelection` | Pass, 489 distinct states | Pass, 489 distinct states |
+| `AgyAcpHttpCancel` | Pass, 41 distinct states | Pass, 41 distinct states |
+
+With the Design constants, the scratch witness `[]<> ~(running /\ proc = "up" /\ open # {} /\ ~cancelReq)`
+held on the landed base. TLC found stuttering on a live, uncancelled prompt in S3b (exit 13).
+The `NoWatchdog` counterexample also stutters, with `cancelSent = TRUE` and the cancelled
+input still open. `NoFence` takes `SendCancel`, `CancelDeadline`, respawn, a new prompt
+and `ZombieResponse` to violate the new turn's ownership.
+
+The coordinates below apply to the direct actor. The previous sections describe the broader
+design and the recorded relay's separate entry points.
+
+| Model transition | Code coordinate |
+|---|---|
+| `Arrive` | `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:188` |
+| `Spawn`, `SweepOrphan` | `src/services/agy_acp/actor.rs:206`, `src/services/agy_acp/child.rs:53`, `src/services/agy_acp/child.rs:133` |
+| `NewSession` | `src/services/agy_acp/actor.rs:344` |
+| `Reattach`, `ReattachRefused`, `LoadAnswered`, `ReplayOld` | Design resume and load alternatives. The resume codec is at `src/services/agy_acp/protocol.rs:50`. |
+| `SendPrompt` | `src/services/agy_acp/actor.rs:438` |
+| Uncancelled prompt stutters | `src/services/agy_acp/actor.rs:139` blocks for the next event with the open turn retained. |
+| `AgyResponds` | `src/services/agy_acp/actor.rs:281` matches the request. `src/services/agy_acp/actor.rs:393` finishes the prompt. |
+| `SteerErrored`, `StreamTick` | Steering and origin refresh are design transitions. The direct actor rejects a second turn at `src/services/agy_acp/actor.rs:207`. |
+| `AgyDies` | `src/services/agy_acp/child.rs:98`, `src/services/agy_acp/child.rs:102` → `src/services/agy_acp/actor.rs:186` → `src/services/agy_acp/actor.rs:150` |
+| `UserStop`, `SendCancel` | `src/services/agy_acp/turn.rs:43` → `src/services/agy_acp/actor.rs:174` → `src/services/agy_acp/actor.rs:467` |
+| `CancelDeadline` | `src/services/agy_acp/actor.rs:53`, `src/services/agy_acp/actor.rs:131`, `src/services/agy_acp/actor.rs:150` |
+| `ZombieResponse` | `src/services/agy_acp/actor.rs:185` checks the incarnation, `src/services/agy_acp/actor.rs:281` pairs it with the request ID, and `src/services/agy_acp/actor.rs:493` clears the pending map when a child stops. |
+| `ForceStop`, `SendTerminate` | `src/services/discord/health/recovery/runtime_stop.rs:309` → `src/services/agy_acp/turn.rs:46` and `src/services/agy_acp/turn.rs:63` → `src/services/agy_acp/actor.rs:175` → `src/services/agy_acp/child.rs:31` |
+| `ForceIntent` | Model variant for a force intent published after the cancel. |
+| `ExitReported` | `src/services/agy_acp/actor.rs:164` |
+| `Clear`, `CloseAfterTurn` | Modelled session retirement and per-turn child lifetime alternatives. |
+| `Settle` | `src/services/agy_acp/actor.rs:500` → `src/services/agy_acp/turn.rs:152` |
+| `Crash`, `Boot`, `Reload` | Process exit, then `src/bootstrap.rs:76` and `src/services/discord/recovery_engine/restore_inflight.rs:111`. Reload enters at `src/config_live_reload.rs:148`. |
+| `PrintTurn` | `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:224`, `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:231`, `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:233` |
+| `Rest` | Model stutter after all inputs settle. |
+
+| Entry point | Runtime path |
+|---|---|
+| Human Antigravity turn admitted to the direct ACP driver | `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:196` → `src/services/agy_acp/mod.rs:78` → `src/services/agy_acp/turn.rs:27` → `src/services/agy_acp/actor.rs:173`. Eligibility is checked at `stream_json_turn.rs:243`. |
+| Child stdout and waiter | `src/services/agy_acp/child.rs:89` and `:100` → incarnation-gated line, EOF and exit handling at `src/services/agy_acp/actor.rs:164` and `:182`. |
+| Person stop, teardown or force stop | `src/services/discord/commands/text_commands/native_stop.rs:11` or `src/services/discord/health/recovery/runtime_stop.rs:67` → cancel-token check at `src/services/agy_acp/turn.rs:43` → turn-scoped control at `src/services/agy_acp/actor.rs:174`. |
+| Actor handle shutdown | `src/services/agy_acp/actor.rs:68` sends shutdown and `:142` exits the receive loop. |
+| Recorded Herdr endpoint and forwarded HTTP cancel | `src/services/herdr_launch.rs:503` and `src/services/session_host/create.rs:219` admit the recorded execution. `src/services/agy_acp/relay/launch.rs:176` reattaches by header. The HTTP path above checks the same execution before sending cancel. |
+| Automated review, routine and E2E | The foreground ACP gate at `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:243` limits that path to human inputs. The existing print and routine branches begin at `:220`. E-66 profile selection is at `scripts/e2e/agy_cell/scenario.py:205`. |
+
+Rust coverage lives in `src/services/agy_acp/lifecycle_tests.rs`.
+`a_silent_acp_child_can_answer_its_open_prompt` (①, ⑤) holds the fixture reply for 3 s,
+past the base's 2 s fixture deadline, and checks one prompt, one answer and the original
+live child. The existing `a_person_stop_asks_agy_to_cancel_and_teardown_or_silence_ends_the_child`
+covers an ignored cancel, a normal cancel acknowledgement and force teardown.
+`a_reply_from_an_earlier_child_never_closes_the_current_turn` exercises the response fence.

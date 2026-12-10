@@ -417,7 +417,7 @@ pub async fn resolve_session_row_pg(
     .await
 }
 
-async fn read_resolved_row<'e>(
+pub(super) async fn read_resolved_row<'e>(
     executor: impl sqlx::Executor<'e, Database = Postgres>,
     session_key: Option<&str>,
     provider: Option<&str>,
@@ -426,10 +426,16 @@ async fn read_resolved_row<'e>(
     let rows = sqlx::query(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id
          FROM sessions WHERE session_key = $1
-            OR id IN (SELECT session_id FROM session_key_aliases WHERE session_key = $1)
-            OR ($5::TEXT = 'discord_channel' AND provider = $2
-                AND discord_token_hash = $3 AND channel_id = $4
-                AND identity_kind = 'discord_channel')",
+         UNION ALL
+         SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id
+         FROM sessions
+         WHERE id = (SELECT session_id FROM session_key_aliases WHERE session_key = $1)
+         UNION ALL
+         SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id
+         FROM sessions
+         WHERE $5::TEXT = 'discord_channel' AND provider = $2
+           AND discord_token_hash = $3 AND channel_id = $4
+           AND identity_kind = 'discord_channel'",
     )
     .bind(session_key)
     .bind(provider)

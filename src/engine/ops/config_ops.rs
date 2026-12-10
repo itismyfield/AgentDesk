@@ -16,7 +16,6 @@ pub(super) fn register_config_ops<'js>(
 ) -> JsResult<()> {
     let ad: Object<'js> = ctx.globals().get("agentdesk")?;
     let config_obj = Object::new(ctx.clone())?;
-
     // __config_get_raw(key) → serialized JSON consumed by the JS wrapper below.
     config_obj.set(
         "__get_raw",

@@ -29,6 +29,8 @@ pub struct LiveSupervisor {
 impl LiveSupervisor {
     pub const SUPERVISOR_TICK: Duration = super::TICK;
     pub const SUPERVISOR_WAKE_EVERY: Duration = super::WAKE_EVERY;
+    #[cfg(unix)]
+    pub const UNBOUND_REFRESH: Duration = super::UNBOUND_REFRESH;
 
     pub fn new(shared: Arc<SharedData>, provider: ProviderKind, channel: u64) -> Self {
         register(&provider, &[channel]);
@@ -277,7 +279,7 @@ pub struct Fake {
     root: tempfile::TempDir,
     reader: Mutex<Option<Reader>>,
     start: Instant,
-    channels: Mutex<Vec<u64>>,
+    pub channels: Mutex<Vec<u64>>,
     readings: Mutex<HashMap<u64, Observed>>,
     pub overtaken: AtomicBool,
     pub token: AtomicBool,

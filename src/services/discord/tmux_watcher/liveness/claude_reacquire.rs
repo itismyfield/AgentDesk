@@ -14,6 +14,7 @@ use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::services::discord::tmux::tmux_watcher) struct ClaudeWatcherRead {
+    channel: ChannelId,
     revision: u64,
     witness: SourceWitness,
 }
@@ -24,19 +25,31 @@ impl ClaudeWatcherRead {
         session: &str,
         channel: ChannelId,
     ) -> Option<Self> {
-        if *provider != ProviderKind::Claude || transcript_turns(channel.get()) {
+        if *provider != ProviderKind::Claude {
             return None;
         }
-        try_with_tmux_source_authority(session, Self::under_authority).flatten()
+        try_with_tmux_source_authority(session, |authority| {
+            Self::under_authority(authority, channel)
+        })
+        .flatten()
     }
 
-    fn under_authority(authority: &TmuxSourceAuthority<'_>) -> Option<Self> {
+    fn under_authority(authority: &TmuxSourceAuthority<'_>, channel: ChannelId) -> Option<Self> {
         let witness = read_source_epoch_witness(authority.session());
         witness.spawn_nonce_hash?;
         Some(Self {
+            channel,
             revision: authority.revision()?,
             witness,
         })
+    }
+
+    pub(in crate::services::discord::tmux::tmux_watcher) fn matches_authority(
+        self,
+        authority: &TmuxSourceAuthority<'_>,
+        channel: ChannelId,
+    ) -> bool {
+        Self::under_authority(authority, channel) == Some(self)
     }
 }
 
@@ -51,6 +64,9 @@ pub(in crate::services::discord::tmux::tmux_watcher) fn reacquire_from_claude_tr
     range: Range<u64>,
     messages: ReacquireMessages,
 ) -> bool {
+    if transcript_turns(channel.get()) {
+        return false;
+    }
     let Some(read) = source.claude_read else {
         return false;
     };
@@ -60,11 +76,8 @@ pub(in crate::services::discord::tmux::tmux_watcher) fn reacquire_from_claude_tr
     else {
         return false;
     };
-    let current = || {
-        snapshot.try_current_for_watcher(|authority| {
-            ClaudeWatcherRead::under_authority(authority) == Some(read)
-        })
-    };
+    let current =
+        || snapshot.try_current_for_watcher(|authority| read.matches_authority(authority, channel));
     if !current() {
         return false;
     }

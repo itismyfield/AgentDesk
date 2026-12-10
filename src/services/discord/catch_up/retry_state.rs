@@ -266,10 +266,15 @@ pub(super) struct CatchUpChannelScan<'a> {
     shared: &'a SharedData,
     channel_id: ChannelId,
     settled_checkpoint: Option<u64>,
+    discard_retry: bool,
     dispatched: HashSet<u64>,
 }
 
 impl CatchUpChannelScan<'_> {
+    pub(super) fn discard_retry(&mut self) {
+        self.discard_retry = true;
+    }
+
     pub(super) fn rearm_after_receipt_failure(
         &self,
         provider: &ProviderKind,
@@ -308,7 +313,9 @@ impl Drop for CatchUpChannelScan<'_> {
         if let dashmap::mapref::entry::Entry::Occupied(mut entry) =
             self.shared.catch_up_scan_in_progress.entry(self.channel_id)
         {
-            if let Some(mut retry) = entry.get_mut().1.take() {
+            if !self.discard_retry
+                && let Some(mut retry) = entry.get_mut().1.take()
+            {
                 let settled = self.settled_checkpoint.unwrap_or(retry.checkpoint);
                 if settled <= retry.checkpoint {
                     retry.checkpoint = retry.checkpoint.max(settled);
@@ -356,6 +363,7 @@ pub(super) fn try_channel_scan(
         shared,
         channel_id,
         settled_checkpoint: None,
+        discard_retry: false,
         dispatched: super::super::inject_disposition::dispatched::read(
             &shared.provider,
             channel_id,

@@ -54,7 +54,7 @@ The repair projects the code based on `6be1487200d5e12b28ab1641eef8accd8a8cf821`
 | Config | TLC 1.7.4 | Distinct states |
 |---|---|---:|
 | [GatewayTenureSlice1FailoverFrontGuard](GatewayTenureSlice1FailoverFrontGuard.cfg) | `NoHandledRequeue` and `NoCatchUpResidue` break. `NoDuplicateRun` holds. | 7,740 |
-| [GatewayTenureRepairFailover](GatewayTenureRepairFailover.cfg) | All seven configured invariants hold, including `NoHandledRequeue`. | 4,888 |
+| [GatewayTenureRepairFailover](GatewayTenureRepairFailover.cfg) | All seven configured invariants hold, including `NoHandledRequeue`. | 5,876 |
 
 The shortest `NoHandledRequeue` counterexample starts with the preferred node's completed input. The preferred node dies, the standby acquires and settles the lease, then catch-up queues the completed input. With the repair, a shared `completed` receipt prevents that enqueue in either catch-up phase. This projection assumes a readable receipt and leaves the preferred node's later return and operator handoff outside the failover scenario.
 

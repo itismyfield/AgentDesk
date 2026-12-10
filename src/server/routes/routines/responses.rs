@@ -1,6 +1,7 @@
-use axum::{Json, http::StatusCode};
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 
+use super::super::respond::{Reply, ok};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::routines::execution_mode::is_definition_constraint_violation;
 use crate::services::routines::provider_choice;
@@ -12,19 +13,16 @@ use crate::services::routines::{
 pub(super) fn delete_routine_response(
     routine_id: &str,
     result: DeleteRoutineResult,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<Reply> {
     match result {
         DeleteRoutineResult::Deleted {
             run_history_deleted,
             ..
-        } => Ok((
-            StatusCode::OK,
-            Json(json!({
-                "ok": true,
-                "routine_id": routine_id,
-                "run_history_deleted": run_history_deleted,
-            })),
-        )),
+        } => Ok(ok(json!({
+            "ok": true,
+            "routine_id": routine_id,
+            "run_history_deleted": run_history_deleted,
+        }))),
         DeleteRoutineResult::NotFound { .. } => Err(AppError::not_found(format!(
             "routine {routine_id} not found"
         ))),
@@ -36,22 +34,16 @@ pub(super) fn delete_routine_response(
         ))),
         DeleteRoutineResult::Forbidden {
             owner,
-            caller_agent_id: Some(caller),
+            caller_agent_id,
         } => Err(AppError::new(
             StatusCode::FORBIDDEN,
             ErrorCode::Policy,
             format!(
-                "routine {routine_id} belongs to agent {owner}; caller agent {caller} cannot delete it"
-            ),
-        )),
-        DeleteRoutineResult::Forbidden {
-            owner,
-            caller_agent_id: None,
-        } => Err(AppError::new(
-            StatusCode::FORBIDDEN,
-            ErrorCode::Policy,
-            format!(
-                "routine {routine_id} belongs to agent {owner}; caller agent scope could not be resolved"
+                "routine {routine_id} belongs to agent {owner}; {}",
+                caller_agent_id.map_or_else(
+                    || "caller agent scope could not be resolved".to_string(),
+                    |caller| format!("caller agent {caller} cannot delete it")
+                )
             ),
         )),
     }

@@ -17,6 +17,10 @@ pub struct HerdrInterruptState {
     pub owner: crate::db::dispatched_sessions::hosted_execution::HostedOwner,
     pub submission: Mutex<super::herdr_before_start::HerdrInputState>,
     pub user_stop: AtomicBool,
+    /// When this turn's stop Escape was confirmed delivered.
+    pub stop_sent: std::sync::OnceLock<std::time::Instant>,
+    /// The record range the reader ended as stopped before any reply, for admission to re-read.
+    pub unanswered_stop: std::sync::OnceLock<(u64, u64)>,
     /// Where this token's own input began; terminal admission reads its turn from here only.
     pub turn_start: std::sync::OnceLock<HerdrTurnStart>,
     /// Whether this turn's reader has seen its own start, and a stop that met the turn unbound.
@@ -85,6 +89,12 @@ impl HerdrInterruptState {
             }
             Err(start) => self.turn_start.get() == Some(&start),
         }
+    }
+
+    /// A stop Escape confirmed delivered to this turn at `at`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn stop_sent_for_test(&self, at: std::time::Instant) {
+        let _ = self.stop_sent.set(at);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -495,6 +505,8 @@ impl CancelToken {
             owner: owner.clone(),
             submission: Mutex::new(super::herdr_before_start::HerdrInputState::default()),
             user_stop: AtomicBool::new(false),
+            stop_sent: std::sync::OnceLock::new(),
+            unanswered_stop: std::sync::OnceLock::new(),
             turn_start: std::sync::OnceLock::new(),
             own_start: Mutex::new(OwnStart::Unseen(None)),
             own_turn: Mutex::new(OwnTurnCursor::default()),

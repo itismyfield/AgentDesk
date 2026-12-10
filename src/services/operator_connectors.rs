@@ -333,7 +333,7 @@ fn connector_dir_status(spec: ConnectorDirSpec) -> OptionalConnectorStatus {
     }
 }
 
-fn obsidian_skill_root_contains_skill(root: &Path) -> bool {
+pub(in crate::services) fn obsidian_skill_root_contains_skill(root: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(root) else {
         return false;
     };
@@ -429,6 +429,71 @@ mod tests {
             )
         });
         crate::config::test_env::panic_probe::checkpoint_values(&expected);
+    }
+
+    #[test]
+    fn obsidian_skill_root_connector_and_routine_agree_on_skill_layout() {
+        use super::OBSIDIAN_SKILL_ROOT_CONNECTOR;
+        use crate::config::TestEnvVarGuard;
+        use crate::services::routines::validate_migrated_launchd_activation;
+        use std::fs;
+
+        let temp = tempfile::tempdir().unwrap();
+        let empty = temp.path().join("empty");
+        let nested = temp.path().join("nested");
+        let direct = temp.path().join("direct");
+        let skill_file = direct.join("skill/SKILL.md");
+        fs::create_dir(&empty).unwrap();
+        fs::create_dir_all(nested.join("group/skill")).unwrap();
+        fs::write(nested.join("group/skill/SKILL.md"), "# Nested skill").unwrap();
+        fs::create_dir_all(skill_file.parent().unwrap()).unwrap();
+        fs::write(&skill_file, "# Direct skill").unwrap();
+
+        #[cfg(unix)]
+        let linked = {
+            let linked = temp.path().join("linked");
+            let target = temp.path().join("linked-target");
+            fs::create_dir(&linked).unwrap();
+            fs::create_dir(&target).unwrap();
+            std::os::unix::fs::symlink(&target, linked.join("skill")).unwrap();
+            std::os::unix::fs::symlink(&skill_file, target.join("SKILL.md")).unwrap();
+            linked
+        };
+
+        let entrypoint = "skill-root-fixture.sh";
+        fs::write(temp.path().join(entrypoint), "#!/bin/sh\n").unwrap();
+        let routine_dirs = [temp.path().to_path_buf()];
+        let metadata = serde_json::json!({ "migrated_launchd": {
+            "entrypoint": entrypoint,
+            "required_connectors": [OBSIDIAN_SKILL_ROOT_CONNECTOR]
+        }});
+        for (root, expected) in [
+            (skill_file, OptionalConnectorState::MissingPath),
+            (empty, OptionalConnectorState::InvalidConfig),
+            (nested, OptionalConnectorState::InvalidConfig),
+            (direct, OptionalConnectorState::Ready),
+            #[cfg(unix)]
+            (linked, OptionalConnectorState::Ready),
+        ] {
+            let _root = TestEnvVarGuard::set_path("AGENTDESK_OBSIDIAN_SKILL_ROOT", &root);
+            let status = optional_connector_status_by_id(OBSIDIAN_SKILL_ROOT_CONNECTOR).unwrap();
+            assert_eq!(status.state, expected, "{}", root.display());
+            let activation = validate_migrated_launchd_activation(
+                "migrated-launchd/skill-root-fixture.js",
+                None,
+                Some(&metadata),
+                &routine_dirs,
+            );
+            if expected == OptionalConnectorState::Ready {
+                activation.unwrap();
+            } else {
+                let error = activation.unwrap_err();
+                assert!(error.message().contains(&format!(
+                    "required connector '{OBSIDIAN_SKILL_ROOT_CONNECTOR}' is {}",
+                    expected.as_str()
+                )));
+            }
+        }
     }
 
     #[test]

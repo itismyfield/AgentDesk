@@ -27,6 +27,7 @@ use crate::services::session_host::HerdrTarget;
 use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
 use crate::services::turn_host::TurnHost;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
+use poise::serenity_prelude::MessageId;
 use serde_json::{Value, json};
 mod native_input;
 use native_input::submit;
@@ -464,7 +465,7 @@ pub(in crate::services::discord) async fn hand_busy(
             if effect::surely_unsent(&error) {
                 error
             } else {
-                effect::unsent(format!("busy_source_unavailable: {error}"))
+                effect::unsent(format!("busy_target_identity_unavailable: {error}"))
             }
         })?;
     if owner.phase != target::Phase::Busy {
@@ -475,6 +476,9 @@ pub(in crate::services::discord) async fn hand_busy(
     // The running turn's token learns the attempt before its paste can land a row.
     let active = mailbox.cancel_token().await.ok().flatten();
     if let (Some(active), Some(attempt)) = (active, owner.attempt["nonce"].as_str())
+        && owner.observation.as_ref().is_none_or(|source| {
+            source.state() != crate::services::claude_tui::host_input::busy::BusyState::Idle
+        })
         && active
             .turn_nonce()
             .is_some_and(|nonce| row.turn_nonce.as_deref() == Some(nonce))
@@ -546,6 +550,19 @@ async fn paste_busy(
         }
     }
     let payload = bodies.join("\n\n");
+    if let Some(shared) = &runtime
+        && let Some(http) = shared.serenity_http_or_token_fallback()
+    {
+        for item in std::iter::once(&head).chain(claim.followers()) {
+            crate::services::discord::router::intake_dispatch::watch_notice_sources(
+                (shared, &http),
+                &provider,
+                ChannelId::new(channel),
+                MessageId::new(item.message_id),
+                item.source_message_ids.iter().copied().map(MessageId::new),
+            );
+        }
+    }
     let timing = crate::logging::intake_timing::carry();
     Some(tokio::task::spawn_blocking(move || {
         let _timing = timing.entered();
@@ -971,12 +988,7 @@ async fn start_idle(
         .map(|transport| transport.intake_deps(&shared));
     let deps = deps.ok_or("NotSent(\"discord_unavailable\")")?;
     let mailbox = shared.mailbox(channel);
-    // A routine, scheduled or HTTP start keeps its provenance; a user's input keeps none.
-    let kept = match front.0.clone() {
-        Some(ticket) => mailbox.v2_admission_context(front.1.clone(), ticket).await,
-        None => Ok(None),
-    };
-    let kept = kept.map_err(effect::unsent)?;
+    let kept = start_wait::checked_context(&shared, (channel, deps.http), &mailbox, &front).await?;
     preclaim_wait::before_claim(&shared, channel, &front).await?;
     // A start waits unclaimed behind a turn it did not start; that turn's idle wakes the owner.
     let wait = match &kept {
@@ -1243,8 +1255,7 @@ pub(super) fn execute_owned(
         ..turn
     };
     let session = turn.tmux_session_name.unwrap_or_default();
-    // A start never joins a running or unreadable native turn: read once before it registers, it
-    // waits unsent with a watch of that pane.
+    // Read before registration so a verified active turn or unresolved pane can be watched.
     let synthetic = !origin.joins_running_turn()
         && matches!(turn.host, TurnHost::Tmux)
         && matches!(turn.provider, ProviderKind::Claude | ProviderKind::Codex);
@@ -1342,7 +1353,7 @@ fn late_probe(
     owned_busy::unwound(kind, read, mailbox, (channel, nonce))
 }
 
-/// The transcript of a Claude tmux pane whose turn is running now, resolved by the pane's identity.
+/// The bound Claude tmux transcript when it proves a turn is running.
 fn running_transcript(turn: &StreamingTurn<'_>, session: &str) -> Option<String> {
     (*turn.provider == ProviderKind::Claude).then_some(())?;
     let dir = Some(turn.working_dir).filter(|dir| !dir.is_empty());

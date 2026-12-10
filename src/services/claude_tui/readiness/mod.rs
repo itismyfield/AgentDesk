@@ -324,7 +324,14 @@ fn evidence(
                 && compact::completion::read(&source.path, &done.floor, &source.native, true)
                     .is_some()
         });
-    let settled = (!terminal_only && compact_ready)
+    // A stop that ended its turn unanswered leaves no terminal; it settles only that turn's fence.
+    let stopped = native_idle
+        && blocked.is_none()
+        && entry.compact_ticket.is_none()
+        && crate::services::claude::herdr_unanswered_stop::settled_end(&source.path)
+            .is_some_and(|end| entry.pending.is_none_or(|(floor, _)| floor < end));
+    let settled = stopped
+        || (!terminal_only && compact_ready)
         || (native_idle
             && entry.compact_ticket.is_none()
             && match &tail {
@@ -788,6 +795,27 @@ pub fn note_hook(
     changed(&mut state);
 }
 
+/// A stop settled the unanswered turn ending at `end` of `path`: a fence at or before `end` (its
+/// own input and UserPromptSubmit hook) is spent; one past `end` belongs to a later input and stays.
+pub fn settle_unanswered_stop(path: &Path, end: u64) {
+    let canonical = std::fs::canonicalize(path).ok();
+    let same = |other: &Path| {
+        other == path || canonical.is_some() && std::fs::canonicalize(other).ok() == canonical
+    };
+    let mut state = ledger();
+    let mut moved = false;
+    for (source, entry) in &mut state.entries {
+        if entry.pending.is_some_and(|(floor, _)| floor <= end) && same(&source.path) {
+            entry.pending = None;
+            entry.revision += 1;
+            moved = true;
+        }
+    }
+    if moved {
+        changed(&mut state);
+    }
+}
+
 /// A complete empty input box is draft evidence even when the status footer is clipped.
 pub fn empty_draft(capture: &str) -> bool {
     matches!(
@@ -797,27 +825,6 @@ pub fn empty_draft(capture: &str) -> bool {
 }
 pub fn watch_draft(session: &str, path: Option<&Path>) {
     watch(session, path, true, None);
-}
-// Current source evidence survives a UI modal; retry only after its focus is released.
-pub(crate) fn watch_modal(session: &str, path: Option<&Path>) {
-    #[cfg(unix)]
-    {
-        let session = session.to_owned();
-        let path = path.map(Path::to_path_buf);
-        super::owner_input::record_preparation_watch(Box::new(move || {
-            if observe(&session, path.as_deref()).is_some()
-                && super::host_input::observe_draft(&session)
-                    .as_deref()
-                    .is_some_and(|capture| !idle::focus_modal(capture))
-            {
-                super::busy_inject::Screen::Ready
-            } else {
-                super::busy_inject::Screen::Unknown
-            }
-        }));
-    }
-    #[cfg(not(unix))]
-    let _ = (session, path);
 }
 pub fn watch_current(session: &str, path: Option<&Path>) {
     watch(session, path, false, None);
@@ -852,11 +859,14 @@ fn watch(
             if let Some(proof) = observe(&session, path)
                 && super::host_input::observe_draft(&session)
                     .as_deref()
-                    .is_some_and(|capture| {
+                    .is_none_or(|capture| {
+                        use super::busy_inject::{ComposerOwner, composer_owner_in_session};
                         !idle::focus_modal(capture)
-                            && (empty_draft(capture)
-                                || (!draft_required
-                                    && super::busy_inject::screen::parkable(capture)))
+                            && (!draft_required
+                                || matches!(
+                                    composer_owner_in_session(&session, capture),
+                                    ComposerOwner::Empty | ComposerOwner::Unread
+                                ))
                     })
                 && turn
                     .as_ref()

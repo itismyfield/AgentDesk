@@ -274,12 +274,6 @@ fn truncate_cell(value: &str, width: usize) -> String {
     out
 }
 
-fn pad_cell(value: &str, width: usize) -> String {
-    let rendered = truncate_cell(value, width);
-    let pad = width.saturating_sub(rendered.chars().count());
-    format!("{rendered}{}", " ".repeat(pad))
-}
-
 fn dispatch_context_string_field(dispatch: Option<&Value>, key: &str) -> Option<String> {
     dispatch
         .and_then(|value| value.get("context"))
@@ -296,41 +290,6 @@ fn dispatch_target_repo_ref(card: &Value, pending_dispatch: Option<&Value>) -> O
                 .and_then(Value::as_str)
                 .map(str::to_string)
         })
-}
-
-fn render_queue_thread_links(entry: &Value) -> String {
-    let rendered: Vec<String> = entry
-        .get("thread_links")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|link| {
-            let label = link
-                .get("label")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())?;
-            if let Some(url) = link
-                .get("url")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                return Some(format!("{label}:{url}"));
-            }
-            link.get("thread_id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(|thread_id| format!("{label}:thread:{thread_id}"))
-        })
-        .collect();
-
-    if rendered.is_empty() {
-        "-".to_string()
-    } else {
-        rendered.join(" | ")
-    }
 }
 
 fn build_cli_advance_completion_result(card: &Value, pending_dispatch: Option<&Value>) -> Value {
@@ -437,112 +396,6 @@ fn summarize_discord_health(health: &Value) -> String {
     }
 }
 
-fn render_cards_table(cards: &[Value]) -> String {
-    let rows: Vec<[String; 5]> = cards
-        .iter()
-        .map(|card| {
-            let issue = card
-                .get("github_issue_number")
-                .and_then(Value::as_i64)
-                .map(|number| format!("#{number}"))
-                .or_else(|| {
-                    card.get("id").and_then(Value::as_str).map(|id| {
-                        let short = id.chars().take(8).collect::<String>();
-                        format!("id:{short}")
-                    })
-                })
-                .unwrap_or_else(|| "-".to_string());
-            let status = match (
-                card.get("status").and_then(Value::as_str),
-                card.get("review_status").and_then(Value::as_str),
-            ) {
-                (Some(status), Some(review)) if !review.is_empty() => format!("{status}/{review}"),
-                (Some(status), _) => status.to_string(),
-                _ => "-".to_string(),
-            };
-            let priority = card
-                .get("priority")
-                .and_then(Value::as_str)
-                .unwrap_or("-")
-                .to_string();
-            let agent = card
-                .get("assigned_agent_id")
-                .and_then(Value::as_str)
-                .or_else(|| card.get("assignee_agent_id").and_then(Value::as_str))
-                .unwrap_or("-")
-                .to_string();
-            let title = card
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("-")
-                .to_string();
-            [issue, status, priority, agent, title]
-        })
-        .collect();
-
-    let issue_w = rows
-        .iter()
-        .map(|row| row[0].chars().count())
-        .max()
-        .unwrap_or(5)
-        .clamp(5, 10);
-    let status_w = rows
-        .iter()
-        .map(|row| row[1].chars().count())
-        .max()
-        .unwrap_or(6)
-        .clamp(6, 20);
-    let priority_w = rows
-        .iter()
-        .map(|row| row[2].chars().count())
-        .max()
-        .unwrap_or(8)
-        .clamp(8, 10);
-    let agent_w = rows
-        .iter()
-        .map(|row| row[3].chars().count())
-        .max()
-        .unwrap_or(5)
-        .clamp(5, 20);
-    let title_w = 80;
-
-    let mut lines = Vec::new();
-    lines.push(format!(
-        "{}  {}  {}  {}  {}",
-        pad_cell("ISSUE", issue_w),
-        pad_cell("STATUS", status_w),
-        pad_cell("PRIORITY", priority_w),
-        pad_cell("AGENT", agent_w),
-        pad_cell("TITLE", title_w),
-    ));
-    lines.push(format!(
-        "{}  {}  {}  {}  {}",
-        "-".repeat(issue_w),
-        "-".repeat(status_w),
-        "-".repeat(priority_w),
-        "-".repeat(agent_w),
-        "-".repeat(title_w),
-    ));
-    for row in rows {
-        lines.push(format!(
-            "{}  {}  {}  {}  {}",
-            pad_cell(&row[0], issue_w),
-            pad_cell(&row[1], status_w),
-            pad_cell(&row[2], priority_w),
-            pad_cell(&row[3], agent_w),
-            pad_cell(&row[4], title_w),
-        ));
-    }
-    lines.join("\n")
-}
-
-fn queue_status_count(entries: &[Value], status: &str) -> usize {
-    entries
-        .iter()
-        .filter(|entry| entry.get("status").and_then(Value::as_str) == Some(status))
-        .count()
-}
-
 fn format_queue_entry_ref(entry: &Value) -> String {
     let entry_id = entry.get("id").and_then(Value::as_str).unwrap_or("-");
     let card_id = entry
@@ -573,11 +426,11 @@ fn format_queue_attention_entries(entries: &[Value], status: &str) -> Option<Str
 }
 
 fn render_auto_queue_status_lines(queue_summary: &str, entries: &[Value]) -> Vec<String> {
-    let pending = queue_status_count(entries, "pending");
-    let dispatched = queue_status_count(entries, "dispatched");
-    let done = queue_status_count(entries, "done");
-    let skipped = queue_status_count(entries, "skipped");
-    let failed = queue_status_count(entries, "failed");
+    let pending = super::json_output::count_status(entries, "pending");
+    let dispatched = super::json_output::count_status(entries, "dispatched");
+    let done = super::json_output::count_status(entries, "done");
+    let skipped = super::json_output::count_status(entries, "skipped");
+    let failed = super::json_output::count_status(entries, "failed");
     let mut lines = vec![format!(
         "  Auto-Queue: {queue_summary} | total={} pending={pending} dispatched={dispatched} done={done} failed={failed} skipped={skipped}",
         entries.len(),
@@ -1888,29 +1741,6 @@ pub fn cmd_machine_compare(json_output: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// `agentdesk cards [--status <STATUS>]`
-pub fn cmd_cards(status: Option<&str>, json: bool) -> Result<(), String> {
-    let path = match status {
-        Some(s) => format!("/api/kanban-cards?status={s}"),
-        None => "/api/kanban-cards".to_string(),
-    };
-    let value = get_json(&path)?;
-    let cards = value
-        .get("cards")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "invalid /api/kanban-cards response".to_string())?;
-    if json {
-        print_json(&super::json_output::cards(cards));
-        return Ok(());
-    }
-    if cards.is_empty() {
-        println!("No cards found.");
-    } else {
-        println!("{}", render_cards_table(cards));
-    }
-    Ok(())
-}
-
 /// `agentdesk dispatch list`
 pub fn cmd_dispatch_list() -> Result<(), String> {
     let value = get_json("/api/dispatches")?;
@@ -2000,62 +1830,6 @@ pub fn cmd_dispatch(
             obj.insert("dispatch".to_string(), dispatch);
         }
     }
-    print_json(&value);
-    Ok(())
-}
-
-/// `agentdesk review-recover-target --dispatch <id> --commit <sha> --worktree <path>`
-pub fn cmd_review_recover_target(
-    dispatch_id: Option<&str>,
-    card_id: Option<&str>,
-    target_commit: Option<&str>,
-    worktree_path: Option<&str>,
-    reason: Option<&str>,
-) -> Result<(), String> {
-    let mut body = serde_json::Map::new();
-    if let Some(value) = dispatch_id.map(str::trim).filter(|value| !value.is_empty()) {
-        body.insert("dispatch_id".to_string(), serde_json::json!(value));
-    }
-    if let Some(value) = card_id.map(str::trim).filter(|value| !value.is_empty()) {
-        body.insert("card_id".to_string(), serde_json::json!(value));
-    }
-    if let Some(value) = target_commit
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        body.insert("target_commit".to_string(), serde_json::json!(value));
-    }
-    if let Some(value) = worktree_path
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        body.insert("worktree_path".to_string(), serde_json::json!(value));
-    }
-    if let Some(value) = reason.map(str::trim).filter(|value| !value.is_empty()) {
-        body.insert("reason".to_string(), serde_json::json!(value));
-    }
-    let value = post_json(
-        "/api/reviews/recovery",
-        Some(serde_json::Value::Object(body)),
-    )?;
-    print_json(&value);
-    Ok(())
-}
-
-/// `agentdesk resume <card_id_or_issue_number>`
-///
-/// The API handler resolves GitHub issue numbers automatically,
-/// so this can pass the input directly.
-pub fn cmd_resume(card_id: &str, force: bool, reason: Option<&str>) -> Result<(), String> {
-    let mut body = serde_json::json!({});
-    if force {
-        body["force"] = serde_json::json!(true);
-    }
-    if let Some(r) = reason {
-        body["reason"] = serde_json::json!(r);
-    }
-
-    let value = post_json(&format!("/api/kanban-cards/{card_id}/resume"), Some(body))?;
     print_json(&value);
     Ok(())
 }
@@ -2310,111 +2084,6 @@ pub fn cmd_advance(issue_number: &str, json: bool) -> Result<(), String> {
     }
 }
 
-/// `agentdesk queue`
-///
-/// Show auto-queue status with work/review thread links.
-pub fn cmd_queue(json: bool) -> Result<(), String> {
-    let data = get_json("/api/queue/status")?;
-    let entries = data["entries"].as_array().ok_or("No entries")?;
-    if json {
-        print_json(&super::json_output::queue(&data));
-        return Ok(());
-    }
-    let run = &data["run"];
-
-    let unified = run["unified_thread"].as_bool().unwrap_or(false);
-    let max_threads = run["max_concurrent_threads"].as_i64().unwrap_or(1);
-    println!(
-        "Run: {} | unified={} max_threads={}",
-        run["status"].as_str().unwrap_or("?"),
-        unified,
-        max_threads
-    );
-    println!(
-        "{:<6} {:<12} {:<50} {}",
-        "Issue", "Status", "Title", "Threads"
-    );
-    println!("{}", "-".repeat(100));
-
-    for e in entries {
-        let num = e["github_issue_number"].as_i64().unwrap_or(0);
-        let status = e["status"].as_str().unwrap_or("?");
-        let title = e["card_title"]
-            .as_str()
-            .unwrap_or("")
-            .chars()
-            .take(48)
-            .collect::<String>();
-        let links_str = render_queue_thread_links(e);
-
-        println!("#{:<5} {:<12} {:<50} {}", num, status, title, links_str);
-    }
-    Ok(())
-}
-
-/// `agentdesk phase status` — phase-gate violation snapshot (issue #2657).
-///
-/// Read-only call against `/api/queue/phase-gates/violations`. Empty
-/// `violations` is the clean state; partial DB failure surfaces as a
-/// non-zero exit via the `error` field.
-pub fn cmd_phase_status(json: bool, detailed: bool) -> Result<(), String> {
-    let raw = get_json("/api/queue/phase-gates/violations")?;
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&raw).unwrap_or_else(|_| raw.to_string())
-        );
-        return Ok(());
-    }
-
-    let empty: Vec<Value> = Vec::new();
-    let violations = raw
-        .get("violations")
-        .and_then(Value::as_array)
-        .unwrap_or(&empty);
-    let runs_scanned = raw.get("runs_scanned").and_then(Value::as_i64).unwrap_or(0);
-    let complete = raw
-        .get("complete")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-
-    if violations.is_empty() {
-        println!("phase-gate: clean (runs scanned: {runs_scanned}, complete: {complete})");
-        return Ok(());
-    }
-
-    println!(
-        "phase-gate violations: {} (runs scanned: {runs_scanned})",
-        violations.len()
-    );
-    for v in violations {
-        if detailed {
-            let run_id = v.get("run_id").and_then(Value::as_str).unwrap_or("-");
-            let entry_id = v.get("entry_id").and_then(Value::as_str).unwrap_or("-");
-            let card_id = v
-                .get("kanban_card_id")
-                .and_then(Value::as_str)
-                .unwrap_or("-");
-            let entry_phase = v
-                .get("entry_batch_phase")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            let current_phase = v
-                .get("current_batch_phase")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            let dispatch_id = v.get("dispatch_id").and_then(Value::as_str).unwrap_or("-");
-            println!(
-                "- run={run_id} entry={entry_id} card={card_id} phase={entry_phase}>current={current_phase} dispatch={dispatch_id}"
-            );
-        } else {
-            let summary = v.get("summary").and_then(Value::as_str).unwrap_or("");
-            println!("- {summary}");
-        }
-    }
-    Ok(())
-}
-
 /// `agentdesk deploy`
 ///
 /// Build the workspace for release and promote directly to release.
@@ -2449,107 +2118,6 @@ pub fn cmd_deploy() -> Result<(), String> {
     }
 
     println!("✅ Deploy complete — release runtime updated");
-    Ok(())
-}
-
-/// `agentdesk terminations [--card-id X] [--dispatch-id X] [--session X] [--limit N]`
-pub fn cmd_terminations(
-    card_id: Option<&str>,
-    dispatch_id: Option<&str>,
-    session: Option<&str>,
-    limit: u32,
-    json: bool,
-) -> Result<(), String> {
-    let mut params = vec![format!("limit={limit}")];
-    if let Some(v) = card_id {
-        params.push(format!("card_id={v}"));
-    }
-    if let Some(v) = dispatch_id {
-        params.push(format!("dispatch_id={v}"));
-    }
-    if let Some(v) = session {
-        params.push(format!("session_key={v}"));
-    }
-    let query = params.join("&");
-    let value = get_json(&format!("/api/session-termination-events?{query}"))?;
-    let events = value
-        .get("events")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "invalid response".to_string())?;
-
-    if json {
-        print_json(&super::json_output::terminations(events));
-        return Ok(());
-    }
-
-    if events.is_empty() {
-        println!("No termination events found.");
-        return Ok(());
-    }
-
-    // Table header
-    let time_w = 19;
-    let component_w = 16;
-    let code_w = 26;
-    let session_w = 40;
-    let alive_w = 5;
-
-    println!(
-        "{}  {}  {}  {}  {}  {}",
-        pad_cell("CREATED_AT", time_w),
-        pad_cell("COMPONENT", component_w),
-        pad_cell("REASON_CODE", code_w),
-        pad_cell("SESSION", session_w),
-        pad_cell("ALIVE", alive_w),
-        "REASON_TEXT",
-    );
-    println!(
-        "{}  {}  {}  {}  {}  {}",
-        "-".repeat(time_w),
-        "-".repeat(component_w),
-        "-".repeat(code_w),
-        "-".repeat(session_w),
-        "-".repeat(alive_w),
-        "-".repeat(40),
-    );
-
-    for event in events {
-        let created = event
-            .get("created_at")
-            .and_then(Value::as_str)
-            .unwrap_or("-");
-        let component = event
-            .get("killer_component")
-            .and_then(Value::as_str)
-            .unwrap_or("-");
-        let code = event
-            .get("reason_code")
-            .and_then(Value::as_str)
-            .unwrap_or("-");
-        let session_key = event
-            .get("session_key")
-            .and_then(Value::as_str)
-            .unwrap_or("-");
-        let alive = match event.get("tmux_alive").and_then(Value::as_bool) {
-            Some(true) => "Y",
-            Some(false) => "N",
-            None => "-",
-        };
-        let reason = event
-            .get("reason_text")
-            .and_then(Value::as_str)
-            .unwrap_or("-");
-
-        println!(
-            "{}  {}  {}  {}  {}  {}",
-            pad_cell(created, time_w),
-            pad_cell(component, component_w),
-            pad_cell(code, code_w),
-            pad_cell(session_key, session_w),
-            pad_cell(alive, alive_w),
-            reason,
-        );
-    }
     Ok(())
 }
 

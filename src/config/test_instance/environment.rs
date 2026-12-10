@@ -5,6 +5,7 @@ use std::process::Command;
 use serde_json::Value;
 
 use super::agy_cell::{self, AgyLogin};
+use super::claude_slot;
 use super::{checked_path, current, rejected, requested};
 
 #[derive(Debug)]
@@ -28,8 +29,12 @@ pub fn load_for_test(root: &Path, manifest: &Value, config: &Value) -> Result<()
 
 impl Environment {
     pub(super) fn load(root: &Path, manifest: &Value, config: &Value) -> Result<Self, String> {
-        let id = manifest["instance_id"].as_str().ok_or_else(rejected)?;
-        let port = manifest["api"]["port"].as_u64().ok_or_else(rejected)?;
+        let id = manifest["instance_id"]
+            .as_str()
+            .ok_or_else(|| rejected("environment.instance_id"))?;
+        let port = manifest["api"]["port"]
+            .as_u64()
+            .ok_or_else(|| rejected("environment.api_port"))?;
         let api = format!("http://127.0.0.1:{port}");
         if !(18791..=18806).contains(&port)
             || manifest["api"]["host"] != "127.0.0.1"
@@ -42,7 +47,7 @@ impl Environment {
             || config["memory"]["backend"] != "file"
             || config["memory"]["mcp"]["endpoint"] != ""
         {
-            return Err(rejected());
+            return Err(rejected("environment.config"));
         }
         let claude_login = ClaudeLogin::load(root, manifest)?;
         let agy_login = AgyLogin::load(root, manifest)?;
@@ -71,7 +76,11 @@ impl Environment {
             checked_path(&path)?;
             required.insert(key.into(), path.to_string_lossy().into_owned());
         }
-        let worktree = Path::new(manifest["worktree"].as_str().ok_or_else(rejected)?);
+        let worktree = Path::new(
+            manifest["worktree"]
+                .as_str()
+                .ok_or_else(|| rejected("environment.worktree"))?,
+        );
         checked_path(worktree)?;
         for (key, value) in [
             ("AGENTDESK_API_URL", api.clone()),
@@ -106,18 +115,20 @@ impl Environment {
         let org_path = root.join("config/org.yaml");
         checked_path(&org_path)?;
         if !std::fs::metadata(&org_path)
-            .map_err(|_| rejected())?
+            .map_err(|_| rejected("environment.org_metadata"))?
             .is_file()
         {
-            return Err(rejected());
+            return Err(rejected("environment.org_file"));
         }
-        let org: Value = serde_yaml::from_slice(&std::fs::read(&org_path).map_err(|_| rejected())?)
-            .map_err(|_| rejected())?;
+        let org: Value = serde_yaml::from_slice(
+            &std::fs::read(&org_path).map_err(|_| rejected("environment.org_read"))?,
+        )
+        .map_err(|_| rejected("environment.org_parse"))?;
         if org["provider_auth_profiles"]
             .as_object()
             .is_none_or(|map| map.len() != profile.providers.len())
         {
-            return Err(rejected());
+            return Err(rejected("environment.org_profiles"));
         }
         for &provider in profile.providers {
             let profile = format!("test-{provider}");
@@ -139,11 +150,12 @@ impl Environment {
                 || org["provider_auth_primary_profiles"][provider] != profile
                 || org["agents"][provider]["auth_profile"] != profile
             {
-                return Err(rejected());
+                return Err(rejected("environment.org_profile"));
             }
         }
         let flags: BTreeMap<String, String> =
-            serde_json::from_value(manifest["applied_env"].clone()).map_err(|_| rejected())?;
+            serde_json::from_value(manifest["applied_env"].clone())
+                .map_err(|_| rejected("environment.flags_parse"))?;
         if flags.keys().any(|key| {
             !matches!(
                 key.as_str(),
@@ -156,7 +168,7 @@ impl Environment {
                     | "ADK_BUSY_INJECT_STASH_CHANNELS"
             )
         }) {
-            return Err(rejected());
+            return Err(rejected("environment.flags"));
         }
         Ok(Self {
             api,
@@ -184,7 +196,7 @@ impl Environment {
             .any(|(key, value)| std::env::var(key).as_ref() != Ok(value))
             || std::env::vars_os().any(|(key, _)| forbidden(&key.to_string_lossy()))
         {
-            return Err(rejected());
+            return Err(rejected("environment.verify"));
         }
         for key in [
             "HOME",
@@ -208,20 +220,22 @@ fn required_runtime_path(worktree: &Path, claude_login: bool) -> Result<String, 
             .into_iter()
             .map(Path::new)
             .find(|path| path.exists())
-            .ok_or_else(rejected)?;
-        let directory = std::fs::canonicalize(source).map_err(|_| rejected())?;
+            .ok_or_else(|| rejected("runtime_path.tmux_source"))?;
+        let directory =
+            std::fs::canonicalize(source).map_err(|_| rejected("runtime_path.tmux_canonical"))?;
         let entries = std::fs::read_dir(&directory)
-            .map_err(|_| rejected())?
+            .map_err(|_| rejected("runtime_path.tmux_list"))?
             .map(|entry| entry.map(|entry| entry.file_name()))
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| rejected())?;
-        let binary = std::fs::symlink_metadata(directory.join("tmux")).map_err(|_| rejected())?;
+            .map_err(|_| rejected("runtime_path.tmux_entries"))?;
+        let binary = std::fs::symlink_metadata(directory.join("tmux"))
+            .map_err(|_| rejected("runtime_path.tmux_metadata"))?;
         if entries.len() != 1
             || entries[0] != "tmux"
             || !binary.is_file()
             || binary.permissions().mode() & 0o111 == 0
         {
-            return Err(rejected());
+            return Err(rejected("runtime_path.tmux_layout"));
         }
         return Ok(format!("{base}:{}", directory.display()));
     }
@@ -278,7 +292,7 @@ fn home_at(root: &Path, provider: &str) -> Result<PathBuf, String> {
             .join("home/.adk/profiles")
             .join(provider)
             .join(format!("test-{provider}"))),
-        _ => Err(rejected()),
+        _ => Err(rejected("home_at.provider")),
     }
 }
 
@@ -292,10 +306,19 @@ pub fn provider_home(provider: &str) -> Result<Option<PathBuf>, String> {
         return Ok(Some(login.config_dir.clone()));
     }
     if provider == "antigravity" {
-        let login = snapshot.agy_login.as_ref().ok_or_else(rejected)?;
+        let login = snapshot
+            .agy_login
+            .as_ref()
+            .ok_or_else(|| rejected("provider_home.agy"))?;
         return Ok(Some(login.home.clone()));
     }
-    home_at(&current()?.ok_or_else(rejected)?.root, provider).map(Some)
+    home_at(
+        &current()?
+            .ok_or_else(|| rejected("provider_home.instance"))?
+            .root,
+        provider,
+    )
+    .map(Some)
 }
 
 pub(crate) fn managed_profiles_root() -> Result<Option<PathBuf>, String> {
@@ -305,7 +328,7 @@ pub(crate) fn managed_profiles_root() -> Result<Option<PathBuf>, String> {
 pub fn validate_provider_home(provider: &str, path: &Path) -> Result<(), String> {
     if let Some(expected) = provider_home(provider)? {
         if path != expected {
-            return Err(rejected());
+            return Err(rejected("validate_provider_home.path"));
         }
         checked_path(path)?;
     }
@@ -322,16 +345,16 @@ pub(crate) fn validate_overlay(
         return Ok(());
     };
     if profile_id != format!("test-{provider}") || home != Some(expected.as_path()) {
-        return Err(rejected());
+        return Err(rejected("validate_overlay.profile"));
     }
-    let snapshot = scope()?.ok_or_else(rejected)?;
+    let snapshot = scope()?.ok_or_else(|| rejected("validate_overlay.scope"))?;
     if provider == "claude"
         && let Some(login) = scope()?.and_then(|s| s.claude_login.as_ref())
     {
         return if *env == login.provider_env() {
             Ok(())
         } else {
-            Err(rejected())
+            Err(rejected("validate_overlay.claude_env"))
         };
     }
     if let Some(login) = snapshot
@@ -342,7 +365,7 @@ pub(crate) fn validate_overlay(
         return if *env == login.provider_env() {
             Ok(())
         } else {
-            Err(rejected())
+            Err(rejected("validate_overlay.agy_env"))
         };
     }
     if env.iter().any(|(key, value)| {
@@ -352,7 +375,7 @@ pub(crate) fn validate_overlay(
                 .get(key)
                 .is_some_and(|expected| value != expected)
     }) {
-        return Err(rejected());
+        return Err(rejected("validate_overlay.env"));
     }
     validate_provider_home(provider, &expected)
 }
@@ -398,7 +421,7 @@ pub fn configure_child_command(command: &mut Command) -> Result<(), String> {
                                 .is_none_or(|allowed| value != allowed.as_str())
                     })
         }) {
-            return Err(rejected());
+            return Err(rejected("configure_child_command.env"));
         }
         command
             .env_clear()
@@ -445,7 +468,7 @@ pub fn validate_api_target(target: &str) -> Result<(), String> {
     if let Some(snapshot) = scope()?
         && snapshot.api != target
     {
-        return Err(rejected());
+        return Err(rejected("validate_api_target.url"));
     }
     Ok(())
 }
@@ -462,7 +485,11 @@ pub fn http_agent() -> ureq::Agent {
 }
 
 pub fn refuse_service_management() -> Result<(), String> {
-    if requested() { Err(rejected()) } else { Ok(()) }
+    if requested() {
+        Err(rejected("service_management.instance"))
+    } else {
+        Ok(())
+    }
 }
 
 pub(crate) fn validate_config(config: &crate::config::Config) -> Result<(), String> {
@@ -475,16 +502,26 @@ pub(crate) fn validate_config(config: &crate::config::Config) -> Result<(), Stri
                 .as_ref()
                 .is_none_or(|memory| memory.backend != "file" || !memory.mcp.endpoint.is_empty()))
     {
-        return Err(rejected());
+        return Err(rejected("validate_config.scope"));
     }
     Ok(())
 }
 
 pub fn validate_path(path: &Path) -> Result<(), String> {
     if scope()?.is_some() {
-        let instance = current()?.ok_or_else(rejected)?;
+        let instance = current()?.ok_or_else(|| rejected("validate_path.instance"))?;
         if !path.starts_with(&instance.root) {
-            return Err(rejected());
+            return Err(rejected("validate_path.root"));
+        }
+        checked_path(path)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_claude_project_path(path: &Path) -> Result<(), String> {
+    if let Some(home) = provider_home("claude")? {
+        if !path.starts_with(home.join("projects")) {
+            return Err(rejected("validate_claude_project_path.root"));
         }
         checked_path(path)?;
     }
@@ -497,6 +534,7 @@ struct ClaudeLogin {
     config_dir: PathBuf,
     cli: PathBuf,
     account_slot: u64,
+    test_slot: bool,
     user: String,
 }
 
@@ -509,20 +547,37 @@ impl ClaudeLogin {
         if value
             .as_object()
             .is_none_or(|v| v.len() != keys.len() || keys.iter().any(|k| !v.contains_key(*k)))
-            || value["mode"] != "default_active"
+            || !matches!(
+                value["mode"].as_str(),
+                Some("default_active" | claude_slot::MODE)
+            )
             || !matches!(value["account_slot"].as_u64(), Some(2 | 3))
         {
-            return Err(rejected());
+            return Err(rejected("claude_login.schema"));
         }
-        let path = |key| value[key].as_str().map(PathBuf::from).ok_or_else(rejected);
+        let path = |key| {
+            value[key]
+                .as_str()
+                .map(PathBuf::from)
+                .ok_or_else(|| rejected("claude_login.path"))
+        };
         let home = path("login_home")?;
         let config_dir = path("config_dir")?;
         let cli = path("cli")?;
+        let account_slot = value["account_slot"]
+            .as_u64()
+            .ok_or_else(|| rejected("claude_login.slot"))?;
+        let test_slot = value["mode"] == claude_slot::MODE;
+        let declared = if test_slot {
+            claude_slot::directory(&home, account_slot)
+        } else {
+            home_at(root, "claude")?
+        };
         if root.parent() != Some(home.join(".adk/dev/instances").as_path())
-            || config_dir != home_at(root, "claude")?
+            || config_dir != declared
             || !cli.starts_with(home.join(".local"))
         {
-            return Err(rejected());
+            return Err(rejected("claude_login.layout"));
         }
         for p in [&home, &config_dir, &cli] {
             checked_path(p)?;
@@ -535,12 +590,13 @@ impl ClaudeLogin {
             .filter(|output| output.status.success())
             .and_then(|output| String::from_utf8(output.stdout).ok())
             .filter(|name| !name.trim().is_empty())
-            .ok_or_else(rejected)?;
+            .ok_or_else(|| rejected("claude_login.user"))?;
         Ok(Some(Self {
             home,
             config_dir,
             cli,
-            account_slot: value["account_slot"].as_u64().ok_or_else(rejected)?,
+            account_slot,
+            test_slot,
             user: user.trim().to_owned(),
         }))
     }
@@ -587,7 +643,7 @@ pub fn resolve_profile(
         return if selected == Some("test-antigravity") {
             Ok(Some(login.overlay()))
         } else {
-            Err(rejected())
+            Err(rejected("resolve_profile.agy"))
         };
     }
     let Some(login) = snapshot
@@ -598,7 +654,7 @@ pub fn resolve_profile(
         return Ok(None);
     };
     if selected != Some("test-claude") {
-        return Err(rejected());
+        return Err(rejected("resolve_profile.claude"));
     }
     Ok(Some(
         crate::services::provider_auth_profile::ProviderAuthOverlay {
@@ -712,6 +768,14 @@ pub(crate) fn claude_relay_command(
 pub fn claude_login_presence() -> Option<bool> {
     if !claude_login_enabled() {
         return None;
+    }
+    if let Ok(Some(snapshot)) = scope()
+        && let Some(login) = snapshot
+            .claude_login
+            .as_ref()
+            .filter(|login| login.test_slot)
+    {
+        return Some(claude_slot::logged_in(&login.config_dir));
     }
     Some(metadata_command_present(
         &mut claude_login_metadata_command(),
@@ -840,10 +904,14 @@ fn admission_command(login: &ClaudeLogin) -> Command {
 
 pub fn claude_launch_admission() -> Result<(), String> {
     if let Some(login) = scope()?.and_then(|snapshot| snapshot.claude_login.as_ref())
-        && !bounded_success(
-            &mut admission_command(login),
-            std::time::Duration::from_secs(35),
-        )
+        && !(if login.test_slot {
+            claude_slot::logged_in(&login.config_dir)
+        } else {
+            bounded_success(
+                &mut admission_command(login),
+                std::time::Duration::from_secs(35),
+            )
+        })
     {
         return Err("test instance Claude login admission refused".into());
     }
@@ -870,6 +938,11 @@ pub(crate) fn claude_pre_exec_admission() -> Result<String, String> {
     let Some(login) = scope()?.and_then(|snapshot| snapshot.claude_login.as_ref()) else {
         return Ok(String::new());
     };
+    if login.test_slot {
+        let credentials = login.config_dir.join(".credentials.json");
+        let credentials = crate::services::process::shell_escape(&credentials.to_string_lossy());
+        return Ok(format!("test -s {credentials} || exit 1\n"));
+    }
     let command = admission_command(login);
     let line = std::iter::once(command.get_program())
         .chain(command.get_args())
@@ -880,8 +953,11 @@ pub(crate) fn claude_pre_exec_admission() -> Result<String, String> {
 }
 
 pub(crate) fn admit_claude_wrapper(command: &mut Command) -> Result<(), String> {
-    let snapshot = scope()?.ok_or_else(rejected)?;
-    let login = snapshot.claude_login.as_ref().ok_or_else(rejected)?;
+    let snapshot = scope()?.ok_or_else(|| rejected("admit_claude_wrapper.scope"))?;
+    let login = snapshot
+        .claude_login
+        .as_ref()
+        .ok_or_else(|| rejected("admit_claude_wrapper.login"))?;
     let args = command.get_args().collect::<Vec<_>>();
     let option = |key: &str, expected: &str| {
         args.iter().filter(|arg| **arg == key).count() == 1
@@ -893,8 +969,8 @@ pub(crate) fn admit_claude_wrapper(command: &mut Command) -> Result<(), String> 
         .windows(2)
         .find(|pair| pair[0] == "--settings")
         .map(|pair| PathBuf::from(pair[1]))
-        .ok_or_else(rejected)?;
-    let instance = current()?.ok_or_else(rejected)?;
+        .ok_or_else(|| rejected("admit_claude_wrapper.settings"))?;
+    let instance = current()?.ok_or_else(|| rejected("admit_claude_wrapper.instance"))?;
     if args
         .iter()
         .filter(|arg| **arg == "--strict-mcp-config")
@@ -903,11 +979,18 @@ pub(crate) fn admit_claude_wrapper(command: &mut Command) -> Result<(), String> 
         || !option("--setting-sources", "")
         || !option("--mcp-config", r#"{"mcpServers":{}}"#)
         || args.iter().filter(|arg| **arg == "--settings").count() != 1
-        || !settings.starts_with(&instance.root)
-        || std::fs::canonicalize(command.get_program()).map_err(|_| rejected())?
-            != std::fs::canonicalize(&login.cli).map_err(|_| rejected())?
     {
-        return Err(rejected());
+        return Err(rejected("admit_claude_wrapper.args"));
+    }
+    if !settings.starts_with(&instance.root) {
+        return Err(rejected("admit_claude_wrapper.settings"));
+    }
+    let program = std::fs::canonicalize(command.get_program())
+        .map_err(|_| rejected("admit_claude_wrapper.program"))?;
+    let declared =
+        std::fs::canonicalize(&login.cli).map_err(|_| rejected("admit_claude_wrapper.cli"))?;
+    if program != declared {
+        return Err(rejected("admit_claude_wrapper.program"));
     }
     checked_path(&settings)?;
     claude_launch_admission()?;

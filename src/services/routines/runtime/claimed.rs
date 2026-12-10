@@ -1,5 +1,6 @@
 use super::*;
-use crate::services::routines::{run_diagnostics, trigger};
+use crate::services::routines::action::checkpoint;
+use crate::services::routines::{check_window, run_diagnostics, trigger};
 
 pub async fn execute_claimed_script_run(
     store: &RoutineStore,
@@ -34,17 +35,45 @@ pub async fn execute_claimed_script_run(
     }
     let from_hook = hook_trigger.is_some();
     let mut trigger = hook_trigger;
+    let mut quiet_until = None;
     if !from_hook
         && let Ok(script) = &script
         && script.metadata.get("check").is_some()
     {
         let script = script.clone();
-        trigger = Some(tokio::task::spawn_blocking(move || trigger::run_check(&script)).await?);
+        let clock_override = check_window::clock_override();
+        let previous_quiet_until = checkpoint::quiet_until(claimed.checkpoint.as_ref());
+        match tokio::task::spawn_blocking(move || {
+            let window_end = check_window::allow_check(
+                &script.metadata["check"],
+                clock_override.unwrap_or_else(chrono::Utc::now),
+                previous_quiet_until,
+            )?;
+            Ok::<_, &'static str>((trigger::run_check(&script), window_end))
+        })
+        .await?
+        {
+            Ok((result, window_end)) => {
+                trigger = Some(result);
+                quiet_until = window_end;
+            }
+            Err(reason) => {
+                let action = RoutineAction::validate(json!({"action": "skip", "reason": reason}))?;
+                return close_action(
+                    store,
+                    agent_executor,
+                    claimed,
+                    action,
+                    pause_on_terminal_failure,
+                )
+                .await;
+            }
+        }
     }
     let checkpoint = claimed
         .checkpoint
         .clone()
-        .map(super::super::action::without_engine_state);
+        .and_then(checkpoint::script_checkpoint);
     let fresh_context_guaranteed = pre_provider_fresh_context_guaranteed();
     let agent = load_tick_agent_context(store, claimed.agent_id.as_deref()).await?;
     let observations = match store
@@ -140,7 +169,7 @@ pub async fn execute_claimed_script_run(
         agent,
         checkpoint,
         trigger,
-        now: chrono::Utc::now(),
+        now: check_window::clock_override().unwrap_or_else(chrono::Utc::now),
         observations,
         automation_inventory,
         limits: ObservationLimits::default(),
@@ -155,7 +184,7 @@ pub async fn execute_claimed_script_run(
         }
         loader.execute_loaded_tick(&script, context)
     });
-    let action = match action {
+    let mut action = match action {
         Ok(action) => action,
         Err(error) => {
             let diagnostic = error.to_string();
@@ -205,6 +234,7 @@ pub async fn execute_claimed_script_run(
     )
     .await;
 
+    check_window::stage_agent_checkpoint(&mut action, quiet_until);
     close_action(
         store,
         agent_executor,

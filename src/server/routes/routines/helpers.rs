@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use axum::http::StatusCode;
 use serde_json::Value;
@@ -84,16 +85,19 @@ pub(super) fn migrated_launchd_metadata(
         })
 }
 
-pub(super) fn routine_store(state: &AppState) -> AppResult<RoutineStore> {
-    let Some(pool) = state.pg_pool.clone() else {
-        return Err(AppError::new(
+fn routine_pool(state: &AppState) -> AppResult<Arc<sqlx::PgPool>> {
+    state.pg_pool.clone().map(Arc::new).ok_or_else(|| {
+        AppError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::Database,
             "postgres pool unavailable; routines require postgresql",
-        ));
-    };
+        )
+    })
+}
+
+pub(super) fn routine_store(state: &AppState) -> AppResult<RoutineStore> {
     Ok(RoutineStore::new_with_timezone_and_checkpoint_limit(
-        std::sync::Arc::new(pool),
+        routine_pool(state)?,
         state.config.routines.default_timezone.clone(),
         state.config.routines.max_checkpoint_bytes,
     )
@@ -104,30 +108,16 @@ pub(super) fn routine_store(state: &AppState) -> AppResult<RoutineStore> {
 }
 
 pub(super) fn routine_agent_executor(state: &AppState) -> AppResult<RoutineAgentExecutor> {
-    let Some(pool) = state.pg_pool.clone() else {
-        return Err(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Database,
-            "postgres pool unavailable; routines require postgresql",
-        ));
-    };
     Ok(routine_services::agent_executor(
-        std::sync::Arc::new(pool),
+        routine_pool(state)?,
         state.health_registry.clone(),
         &state.config.routines,
     ))
 }
 
 pub(super) fn routine_discord_logger(state: &AppState) -> AppResult<RoutineDiscordLogger> {
-    let Some(pool) = state.pg_pool.clone() else {
-        return Err(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Database,
-            "postgres pool unavailable; routines require postgresql",
-        ));
-    };
     Ok(build_routine_discord_logger(
-        std::sync::Arc::new(pool),
+        routine_pool(state)?,
         state.health_registry.clone(),
     ))
 }
@@ -139,15 +129,8 @@ pub(super) fn routine_session_controller(
         .health_registry
         .as_deref()
         .map(|registry| registry as &dyn RoutineRuntimeReset);
-    let Some(pool) = state.pg_pool.clone() else {
-        return Err(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Database,
-            "postgres pool unavailable; routines require postgresql",
-        ));
-    };
     let controller =
-        build_routine_session_controller(std::sync::Arc::new(pool), state.health_registry.clone());
+        build_routine_session_controller(routine_pool(state)?, state.health_registry.clone());
     Ok((controller, runtime_reset))
 }
 
@@ -160,9 +143,9 @@ pub(super) fn fallback_name(script_ref: &str) -> String {
 }
 
 pub(super) fn initial_attach_status(script_ref: &str) -> &'static str {
-    if script_ref == PARALLEL_SAFE_MIGRATED_LAUNCHD_SCRIPT_REF {
-        "enabled"
-    } else if is_migrated_launchd_script_ref(script_ref) {
+    if script_ref != PARALLEL_SAFE_MIGRATED_LAUNCHD_SCRIPT_REF
+        && is_migrated_launchd_script_ref(script_ref)
+    {
         "paused"
     } else {
         "enabled"
@@ -237,14 +220,8 @@ pub(super) async fn validate_agent_id_request(
     let Some(agent_id) = agent_id.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
-    let Some(pool) = state.pg_pool.as_ref() else {
-        return Err(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Database,
-            "postgres pool unavailable; routines require postgresql",
-        ));
-    };
-    match crate::db::kanban_cards::resolve_existing_agent_id_with_pg(pool, agent_id).await {
+    let pool = routine_pool(state)?;
+    match crate::db::kanban_cards::resolve_existing_agent_id_with_pg(&pool, agent_id).await {
         Some(existing) => Ok(Some(existing)),
         None => Err(AppError::bad_request(format!(
             "routine {field_name} references unknown agent '{agent_id}'"

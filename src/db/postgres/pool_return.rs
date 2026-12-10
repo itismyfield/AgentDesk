@@ -1,14 +1,12 @@
 use std::io;
 use std::time::Duration;
 
+use sqlx::Connection;
 use sqlx::postgres::PgPoolOptions;
-use sqlx::{Connection, Row};
 
 // Include response drain and exceed relay_dead_letter's 3s statement timeout
 // and ownership execution's 2s lock timeout before discarding.
 pub(crate) const RETURN_CLEANUP_BUDGET: Duration = Duration::from_secs(5);
-const CLEANUP: &str = "SELECT transaction_timestamp() <> statement_timestamp(); BEGIN; ROLLBACK;";
-
 pub(crate) fn with_return_cleanup(options: PgPoolOptions, budget: Duration) -> PgPoolOptions {
     options.after_release(move |conn, meta| {
         Box::pin(async move {
@@ -18,11 +16,16 @@ pub(crate) fn with_return_cleanup(options: PgPoolOptions, budget: Duration) -> P
                 ))
             } else {
                 match tokio::time::timeout(budget, async {
-                    // Consume the entire batch through ReadyForQuery before allowing reuse.
-                    let rows = sqlx::raw_sql(CLEANUP).fetch_all(&mut *conn).await?;
-                    rows.first()
-                        .ok_or_else(|| sqlx::Error::Protocol("cleanup returned no state".into()))?
-                        .try_get::<bool, _>(0)
+                    // SQLx drains ReadyForQuery and returns BeginFailed when this probe
+                    // leaves the server idle. A server transaction yields a rollback guard.
+                    match conn.begin_with("SELECT 1 /* pool return state */").await {
+                        Err(sqlx::Error::BeginFailed) => Ok(false),
+                        Err(error) => Err(error),
+                        Ok(transaction) => {
+                            transaction.rollback().await?;
+                            Ok(true)
+                        }
+                    }
                 })
                 .await
                 {

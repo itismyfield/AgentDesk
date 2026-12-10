@@ -198,7 +198,7 @@ fn crossed_rebind_relay_reaches_discord_once_below_the_old_watermark() {
             Some("switch-7120-cdx".into()),
             9,
             712_301,
-            712_302,
+            712_301, // Placeholderless managed turn, anchored to its prompt.
             "current turn".into(),
             Some(session_id.clone()),
             Some(tmux.clone()),

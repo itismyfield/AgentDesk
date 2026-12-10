@@ -90,19 +90,8 @@ var pipeline = {
     agentdesk.log.info("[pipeline] Card " + payload.card_id + " assigned to stage: " + moved.stage.stage_name);
   },
 
-  // Dispatch completed — NO automatic stage advance.
-  // Pipeline stage progression is driven ONLY by explicit lifecycle triggers:
-  //   - trigger_after='ready'       → onCardTransition (above)
-  //   - trigger_after='review_pass' → review-automation.js processVerdict
-  // Implementation dispatch completion routes to review (via kanban-rules),
-  // and the next stage dispatches only after review passes.
-  // This prevents pipeline/review lifecycle conflicts (#110).
-  //
-  // Ordering (#1079, #5716): pipeline runs at priority 200. Kanban-rules (P10)
-  // fires first on this hook to resolve the dispatch record; pipeline is
-  // intentionally a no-op here so the hook sequence is deterministic.
+  // Stage progression runs through the transition and review policies.
   onDispatchCompleted: function(payload) {
-    // No-op: stage advance removed. Review-automation handles post-review pipeline progression.
   }
 };
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Compare the head nextest plan with the comparison base: CI Main's baseline artifact for
-# that exact SHA, or a base plan built here when the artifact is missing or not comparable. When that
+# Compare the head nextest plan with the comparison base: a comparable CI Main baseline artifact for
+# that exact SHA, or a base plan built here when no such artifact is available. When that
 # build fails with compiler errors, the nearest first-parent ancestor's CI Main baseline stands in.
 # Usage: nextest-base-diff.sh <nextest dir holding plan/plan.json and PR universe.json>
 #   (env: PR_HEAD_SHA, GH_TOKEN; GITHUB_SHA and GITHUB_RUN_ID name the run that must have written the plan)
@@ -14,12 +14,18 @@ ancestor_limit=30
 mkdir -p "$work"
 ci() { python3 scripts/ci/nextest_ci.py "$@"; }
 phase="comparison-base"
+comparison_started=$SECONDS
+comparison_run=none
+recompiled=no
 # A failing run names the step it stopped in, so a base failure reads apart from the head's losses.
-report_stop() {
+# shellcheck disable=SC2317
+report_comparison() {
   local code=$?
+  printf 'nextest base comparison: base_sha=%s run_id=%s recompiled=%s elapsed=%ss\n' \
+    "${base_sha:-unresolved}" "$comparison_run" "$recompiled" "$((SECONDS - comparison_started))" | tee -a "$summary"
   [ "$code" -eq 0 ] || echo "nextest base comparison stopped in $phase (exit $code)" >>"$summary"
 }
-trap report_stop EXIT
+trap report_comparison EXIT
 
 ci comparison-base --pr-head-sha "$PR_HEAD_SHA" --github-output "$work/base.env"
 base_sha="$(sed -n 's/^base_sha=//p' "$work/base.env")"
@@ -41,42 +47,47 @@ fi
 # CI Main uploads the baseline as soon as its build job has planned, so a run that is still testing, or
 # failed or was cancelled later, carries the same IDs; base-diff still checks the SHA, scope and build.
 fetch_main_baseline() {
-  local sha="$1" runs run_id state
+  local sha="$1" runs run_id state artifact status
   runs="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-main.yml --commit "$sha" --limit 20 \
     --json databaseId,event,status,conclusion \
     --jq '.[] | select(.event == "push" or .event == "workflow_dispatch") | "\(.databaseId) \(.status)/\(.conclusion)"')" \
     || return 1
   while read -r run_id state; do
     [ -n "$run_id" ] || continue
-    # gh refuses to overwrite files, so an earlier candidate's partial download must not remain.
-    rm -rf "$work/main"
-    if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name nextest-baseline --dir "$work/main"; then
-      echo "CI Main nextest-baseline for $sha from run $run_id ($state)" | tee -a "$summary"
-      return 0
-    fi
-    if [ "$state" = completed/success ]; then
-      rm -rf "$work/main"
-      if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name nextest-reused --dir "$work/main"; then
-        echo "CI Main nextest-reused baseline for $sha from run $run_id" | tee -a "$summary"
-        return 0
+    for artifact in nextest-baseline nextest-reused; do
+      if [ "$artifact" = nextest-reused ] && [ "$state" != completed/success ]; then
+        continue
       fi
-    fi
+      # gh refuses to overwrite files, so an earlier candidate's partial download must not remain.
+      rm -rf "$work/main"
+      gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$work/main" || continue
+      if [ "$sha" = "$base_sha" ]; then
+        phase="diff"
+        status=0
+        ci base-diff --baseline "$work/main/plan.json" "${diff_args[@]}" || status=$?
+        if [ "$status" -eq 2 ]; then
+          reason="CI Main baselines for $sha differ in SHA, scope or build identity"
+          echo "CI Main $artifact for $sha from run $run_id ($state) is incompatible" >>"$summary"
+          phase="main-baseline"
+          continue
+        fi
+      fi
+      comparison_run="$run_id"
+      echo "CI Main $artifact for $sha from run $run_id ($state)" | tee -a "$summary"
+      if [ "$sha" = "$base_sha" ]; then
+        echo "nextest base diff against CI Main's baseline at $sha: exit $status" >>"$summary"
+        exit "$status"
+      fi
+      return 0
+    done
   done <<<"$runs"
   return 1
 }
 
 phase="main-baseline"
 reason="no CI Main run of $base_sha has a usable baseline artifact"
-if fetch_main_baseline "$base_sha"; then
-  phase="diff"
-  status=0
-  ci base-diff --baseline "$work/main/plan.json" "${diff_args[@]}" || status=$?
-  if [ "$status" -ne 2 ]; then
-    echo "nextest base diff against CI Main's baseline at $base_sha: exit $status" >>"$summary"
-    exit "$status"
-  fi
-  reason="CI Main baseline for $base_sha differs in SHA, scope or build identity"
-fi
+# An exact-SHA comparison exits with the first verdict other than 2 (incompatible).
+fetch_main_baseline "$base_sha" || :
 
 # Fallback: build the base plan with the head plan's scope and build flags. Only a compiler error in that
 # build turns to an ancestor's baseline; any other failure fails the step.
@@ -86,6 +97,7 @@ echo "nextest baseline fallback: $reason; the base plan was built in this job" >
 printf 'version = 1\n' >"$work/no-retries.toml"
 set +e
 # The head's archive step on the base tree: the same Cargo calls and one merged list.
+recompiled=yes
 script="$PWD/scripts/ci/nextest_ci.py"
 (cd "$work/src" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" python3 "$script" archive \
   --output "$work/base-archives" --workspace-remap "$work/src") 2>&1 | tee "$work/base-build.log"

@@ -613,21 +613,6 @@ fn init_has_existing_configuration(root: &Path) -> bool {
     init_config_path(root).exists() || crate::runtime_layout::org_schema_path(root).exists()
 }
 
-fn parse_owner_id(owner_id: Option<&str>) -> Result<Option<u64>, String> {
-    let Some(value) = owner_id.map(str::trim).filter(|value| !value.is_empty()) else {
-        return Ok(None);
-    };
-
-    if !(17..=20).contains(&value.len()) || !value.chars().all(|ch| ch.is_ascii_digit()) {
-        return Err("owner_id must be a Discord user id with 17-20 digits".to_string());
-    }
-
-    value
-        .parse::<u64>()
-        .map(Some)
-        .map_err(|_| "owner_id must be a valid Discord user id".to_string())
-}
-
 fn upsert_command_bot(
     config: &mut crate::config::Config,
     token: &str,
@@ -667,7 +652,7 @@ fn write_agentdesk_discord_config(
     };
 
     config.discord.guild_id = Some(guild_id.trim().to_string());
-    config.discord.owner_id = parse_owner_id(owner_id)?;
+    config.discord.owner_id = crate::utils::discord::parse_owner_id(owner_id)?;
     upsert_command_bot(&mut config, token, provider, allowed_channel_ids);
     config.database = database.clone();
 
@@ -782,7 +767,7 @@ fn write_init_artifacts(
 ) -> Result<(PathBuf, PathBuf, Option<PathBuf>), String> {
     // Validate before mutating the runtime layout so invalid owner_id input
     // never leaves partial init artifacts behind.
-    parse_owner_id(owner_id)?;
+    crate::utils::discord::parse_owner_id(owner_id)?;
 
     fs::create_dir_all(root)
         .map_err(|e| format!("Failed to create directory {}: {}", root.display(), e))?;

@@ -84,7 +84,7 @@ use panel_lifecycle::{
 };
 use response_delivery::{
     done_replaces_posted_parts, done_result_requires_full_terminal_replay, no_answer,
-    push_transcript_event, response_portion_after_offset, rollover_parts_stay_posted,
+    response_portion_after_offset, rollover_parts_stay_posted,
     terminal_delivery_response_after_offset,
 };
 use std::collections::VecDeque;
@@ -180,8 +180,7 @@ use memory_lifecycle::{
 };
 pub use memory_lifecycle::{spawn_memory_reflect_task, take_memento_reflect_request};
 use recall_feedback::{
-    analyze_recall_feedback_turn, build_voluntary_feedback_reminder, reminder_transcript_event,
-    transcript_contains_explicit_memento_tool_call,
+    analyze_recall_feedback_turn, transcript_contains_explicit_memento_tool_call,
 };
 pub(super) use retry_state::spawn_retry_with_history_with_release;
 use retry_state::{
@@ -524,25 +523,6 @@ pub fn spawn_turn_bridge_with_pin(
             .await;
             status_panel_msg_id = None;
         }
-        maybe_create_bridge_separate_status_panel_response(
-            shared_owned.ui.two_message_panel_enabled,
-            single_message_panel_footer_mode,
-            gateway.as_ref(),
-            channel_id,
-            SPINNER[0],
-            &mut current_msg_id,
-            &mut status_panel_msg_id,
-            &mut bridge_created_response_placeholder_msg_id,
-            &mut last_edit_text,
-            &mut inflight_state,
-            &mut status_panel_generation,
-            response_sent_offset,
-            &full_response,
-            &mut status_panel_dirty,
-            &shared_owned,
-            &provider,
-        )
-        .await;
 
         if let Some(dispatch_id) = dispatch_id.as_deref() {
             status_panel_dirty |= refresh_task_panel_line_from_dispatch(

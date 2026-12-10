@@ -1,5 +1,4 @@
-//! When O posts a channel's body, the bridge placeholder is only the live status panel: status
-//! frames edited under its own id while the turn runs, wherever O's posts land.
+//! Status-only edits to an existing bridge placeholder for a pane turn.
 
 use super::super::*;
 

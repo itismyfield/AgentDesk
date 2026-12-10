@@ -45,7 +45,7 @@ SKIPPED_WHEN_COMMENT_ONLY = (
     "check_fast_cross_os_targets",
 )
 KEPT_WHEN_COMMENT_ONLY = ("scripts", "scripts_guards", "scripts_census", "scripts_contracts",
-                          "scripts_contracts2", "test_evidence")
+                          "scripts_contracts2", "scripts_contracts3", "test_evidence")
 KEPT_FOR_INCLUDED_RUST = {"rust_build", "base_compare", "rust_tests", "test_non_lib", "lint",
                           "relay_authority_mutations", "pg15_owner_proof"}
 REQUIRED_CONTEXTS = (
@@ -821,7 +821,7 @@ CONTEXTS_OF = {
     **{job: set(REQUIRED_CONTEXTS) for job in N_JOBS},
     "lint": {"Lint", "Fast check (ubuntu-latest)"},
     "scripts": {"Script checks"}, "scripts_guards": {"Script checks"}, "scripts_census": {"Script checks"}, "scripts_contracts": {"Script checks"},
-    "scripts_contracts2": {"Script checks"},
+    "scripts_contracts2": {"Script checks"}, "scripts_contracts3": {"Script checks"},
     "dashboard": {"Dashboard (Node 22)"},
     "pg15_owner_proof": {"Fast targeted tests (ubuntu-latest)"},
     "relay_authority_mutations": {"relay-authority-contract"},

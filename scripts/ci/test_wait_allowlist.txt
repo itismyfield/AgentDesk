@@ -1,8 +1,6 @@
 # Test files that still wait without a cap (.join()/.recv() outside test_support::wait).
 # Rows only leave: the check fails when a listed file has no such wait, and new files cannot join.
-src/cli/args.rs
 src/cli/dcserver/startup_audit_tests.rs
-src/cli/herdr_probe_tests.rs
 src/config.rs
 src/config/runtime_root_tests.rs
 src/config/test_env/teardown_probe.rs
@@ -81,7 +79,6 @@ src/services/discord/runtime_bootstrap/o_writer_host_takeover_tests.rs
 src/services/discord/runtime_store.rs
 src/services/discord/runtime_store_checkpoint_lock_tests.rs
 src/services/discord/session_relay_sink/o_adoption_e2e_tests.rs
-src/services/discord/standby_relay.rs
 src/services/discord/tmux_reaper/retirement_await_tests.rs
 src/services/discord/tmux_watcher/o_evidence_tests.rs
 src/services/discord/tmux_watcher/panel_decisions.rs

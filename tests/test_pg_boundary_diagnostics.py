@@ -566,6 +566,10 @@ class PostgresServiceIsolation(unittest.TestCase):
                     self.assertEqual(commands.count(f"rm -fv {expected_container}"), 2)
                     self.assertTrue(any(f"--publish 127.0.0.1:{port or '5432'}:5432" in line for line in commands))
                     self.assertIn(f"exec {expected_container} pg_isready -h 127.0.0.1 -U postgres -d postgres", commands)
+                    # #8464: test DB lives in RAM without durability so parallel CI jobs do not saturate disk IO.
+                    run = next(line for line in commands if line.startswith("run "))
+                    self.assertIn("--tmpfs /var/lib/postgresql/data:rw,size=4g", run)
+                    self.assertTrue(run.endswith("-c fsync=off -c synchronous_commit=off -c full_page_writes=off"), run)
 
 
 if __name__ == "__main__":
