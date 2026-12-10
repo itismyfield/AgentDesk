@@ -112,6 +112,10 @@ fn skill_and_tool_search_rows_show_only_validated_identity() {
         ("ToolSearch", json!({"query":"PRIVATE_QUERY select:Read"})),
         ("Skill", json!({"skill":"abcdef0123456789abcdef0123456789"})),
         ("ToolSearch", json!({"query":"select:Read,mcp__srv__"})),
+        (
+            "ToolSearch",
+            json!({"query":"select:Read,mcp__memento__memory_consolidate"}),
+        ),
     ]);
     let lines: Vec<_> = card[0].1.lines().collect();
     assert_eq!(
@@ -125,6 +129,7 @@ fn skill_and_tool_search_rows_show_only_validated_identity() {
             "-# ▸ ToolSearch  ✓",
             "-# ▸ Skill  ✓",
             "-# ▸ ToolSearch  ✓",
+            "-# ▸ ToolSearch  도구 2개 선택  ✓",
         ],
         "{}",
         card[0].1
