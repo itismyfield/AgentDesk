@@ -1,34 +1,29 @@
 id: E-68
-title: Discord message sent during a terminal-started Claude TUI turn is delivered exactly once after it rests (#8323)
+title: Discord message sent during a terminal-started Claude TUI turn is accepted once and answered once (#8323)
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
 cells: [claude-tui]
 isolation: required
 requires_thread_channel: true
-known_failing:
-  issue: "#8323"
-  marker: "[E2E:E68:MARK:{run_id}]"
 acceptance_criteria:
   - Open a turn AgentDesk did not start by typing a prompt into the thread's tmux pane.
   - While that turn runs a 75 s Bash call, post one Discord message to the same thread.
-  - Count one native Claude user record carrying the Discord input marker.
-  - After the terminal turn ends and the session rests, the Discord message is answered exactly once.
+  - The native transcript holds exactly one user record carrying this run's INPUT marker.
+  - The thread holds exactly one provider body for DIRECT and one for this run's MARK, in either order.
 notes: |
-  Live reproduction of #8323 on a tmux-hosted Claude thread session: the Discord
-  input waits for idle evidence, times out with PreparationHold
-  idle_evidence_pending while the terminal turn still runs, posts a
-  retained_input_notice and is never redelivered once the session rests.
-  The 75 s Bash call outlasts that idle wait. The keys go to the thread's tmux
-  session, so a thread hosted elsewhere fails at the key step, not as #8323.
-  known_failing turns only a timeout on the MARK wait into KNOWN_GAP #8323; any
-  other failure stays FAIL and a pass is reported as UNEXPECTED_PASS, the cue to
-  drop known_failing once #8323 is fixed. Markers are split so the direct-input
-  notice and the Discord prompt cannot satisfy the provider waits.
-  Audit the dedicated thread with tui_relay.source_compare using a regex for
-  the run's INPUT and MARK markers. Read native_user_count for INPUT and
-  relay_body_count for MARK independently. Expect 0/0 for the known gap and
-  1/1 for a passing run.
+  Live check of #8323 on a tmux-hosted Claude thread session. The Discord input
+  no longer waits for the session to rest: it may be accepted while the terminal
+  turn runs, so MARK may be posted before or after DIRECT and their order is not
+  judged. The 75 s Bash call keeps the terminal turn busy when the Discord
+  message arrives. The keys go to the thread's tmux session, so a thread hosted
+  elsewhere fails at the key step, not as #8323. Markers are split so the
+  direct-input notice and the Discord prompt cannot satisfy the provider waits.
+  run_marker_counts audits the exercised thread binding with
+  tui_relay.source_compare over this run's INPUT and MARK markers only:
+  native_user_count for INPUT and relay_body_count for MARK must each be 1. A
+  missing or duplicated marker, or a binding/transcript that cannot be read,
+  fails the run.
 steps:
   - send_discord_prompt: "응답에 정확히 한 줄로 [E2E:E68:WARMUP] 만 출력해줘."
   - wait_for_discord_text: "[E2E:E68:WARMUP]"
@@ -55,9 +50,9 @@ assertions:
   - raw_text_present: "-# ⌨️ tui direct input\n```\nE-68 direct terminal turn."
   - provider_text_present: "[E2E:E68:DIRECT]"
   - provider_text_present: "[E2E:E68:MARK:{run_id}]"
-  - ordered_text_present:
-      - "[E2E:E68:DIRECT]"
-      - "[E2E:E68:MARK:{run_id}]"
+  - run_marker_counts:
+      native_user: "[E2E:E68:{run_id}:INPUT]"
+      relay_body: "[E2E:E68:MARK:{run_id}]"
   - no_duplicate_marker: "[E2E:E68:DIRECT]"
   - no_duplicate_marker: "[E2E:E68:MARK:{run_id}]"
   - no_duplicate_content: true
