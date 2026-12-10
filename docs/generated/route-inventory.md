@@ -137,7 +137,7 @@
 | `GET` | `/api/human-waits` | `human_waits::list_human_waits` | `src/server/routes/domains/admin/human_waits.rs:38` | `src/server/routes/domains/admin.rs:38` |
 | `POST` | `/api/inflight/rebind` | `health_api::rebind_inflight_handler` | `src/server/routes/health_api.rs:1008` | `src/server/routes/domains/runtime.rs:27` |
 | `GET` | `/api/internal/card-thread` | `dispatches::get_card_thread` | `src/server/routes/dispatches/thread_reuse.rs:59` | `src/server/routes/domains/runtime.rs:50` |
-| `POST` | `/api/internal/escalation/emit` | `escalation::emit_escalation` | `src/server/routes/escalation.rs:598` | `src/server/routes/domains/admin.rs:123` |
+| `POST` | `/api/internal/escalation/emit` | `escalation::emit_escalation` | `src/server/routes/escalation.rs:595` | `src/server/routes/domains/admin.rs:123` |
 | `POST` | `/api/internal/link-dispatch-thread` | `dispatches::link_dispatch_thread` | `src/server/routes/dispatches/thread_reuse.rs:37` | `src/server/routes/domains/runtime.rs:46` |
 | `GET` | `/api/internal/node-probe` | `cluster::node_probe` | `src/server/routes/cluster.rs:139` | `src/server/routes/domains/runtime.rs:179` |
 | `GET` | `/api/internal/pending-dispatch-for-thread` | `dispatches::get_pending_dispatch_for_thread` | `src/server/routes/dispatches/thread_reuse.rs:99` | `src/server/routes/domains/runtime.rs:51` |
