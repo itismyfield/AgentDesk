@@ -30,6 +30,7 @@ use crate::services::tui_o::store::ledger::{
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission::EpisodePermissionRecord;
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::dormant::OwedOrigin;
 
+mod card_edits;
 #[path = "input_notices/migration.rs"]
 mod notice_migration;
 #[path = "input_notices/retry.rs"]

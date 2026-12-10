@@ -221,6 +221,7 @@ where
     .await
 }
 
+mod cards;
 mod publishing;
 use publishing::run_publishing;
 
@@ -569,6 +570,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         if self.writer.is_stopped()
             || open
             || !self.notice_raw_independent()
+            || self
+                .deriver
+                .cards
+                .as_ref()
+                .is_some_and(|cards| cards.has_pending_projection_probe())
             || self.deriver.has_unsealed()
         {
             return;

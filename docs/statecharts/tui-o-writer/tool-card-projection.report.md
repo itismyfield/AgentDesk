@@ -1,8 +1,33 @@
-# Claude TUI 도구 카드 투영
+# TUI 도구 카드 투영
 
-구현 SHA `cbf774ef29ea9f332b1bb1ffc7dc59bf08387035`. Refs #8523.
+기존 표시·정산 모델의 구현 SHA는 `cbf774ef29ea9f332b1bb1ffc7dc59bf08387035`다. #8800의 수정 전 코드 기준은 `1413be18c6c87e408fa3f7f640a1674d68a500b3`다.
 
 [상태 차트](tool-card-projection.chart.mmd) · [TLA+ 모델](WriterToolCardProjection.tla) · [TLC 구성](WriterToolCardProjection.cfg)
+
+## #8800 호출 시간과 편집
+
+첫 호출이 3초 마감을 시작한다. 여덟 번째 호출, 마감, 본문 또는 기존 전사 경계에서 묶음을 닫는다. 닫힌 묶음의 멤버를 원장에 먼저 저장한다. 결과는 원장의 `Posted` 메시지 ID에 3초 단위로 반영한다. 재생으로 복구한 묶음 경계와 메시지 ID는 그대로 유지되며 묶음당 게시 횟수는 최대 한 번이다.
+
+| 전이 | 코드 |
+| --- | --- |
+| `ObserveCall` | [tool_cards.rs:168](../../../src/services/tui_o/writer/tool_cards.rs#L168)에서 첫 호출의 마감과 멤버를 기록한다. 여덟 번째 호출은 기존 `close`로 곧바로 닫는다. |
+| `AdvanceTime`, `CloseOnTime` | [publishing.rs:100](../../../src/services/tui_o/writer/actor/publishing.rs#L100)에서 기존 폴 타이머를 묶음 마감까지 당긴다. [tool_cards.rs:88](../../../src/services/tui_o/writer/tool_cards.rs#L88)에서 전사 이벤트 없이도 닫고, [tool_cards.rs:96](../../../src/services/tui_o/writer/tool_cards.rs#L96)에서 전사 시각으로 재생 경계를 적용한다. |
+| `CloseOnBody` | [pieces.rs:338](../../../src/services/tui_o/writer/pieces.rs#L338)과 [pieces.rs:484](../../../src/services/tui_o/writer/pieces.rs#L484)에서 턴 경계와 게시할 본문이 묶음을 닫는다. |
+| `PublishCallCard` | [cards.rs:40](../../../src/services/tui_o/writer/actor/cards.rs#L40)에서 닫힌 멤버를 내구 기록한다. 기존 게시 경로가 [ledger.rs:600](../../../src/services/tui_o/store/ledger.rs#L600)에 Discord 메시지 ID를 정산한다. |
+| `CrashCallCard`, `ReplayCallCard` | [publishing.rs:197](../../../src/services/tui_o/writer/actor/publishing.rs#L197)에서 원장과 보관 전사를 재생한다. [tool_cards.rs:67](../../../src/services/tui_o/writer/tool_cards.rs#L67)에서 원장 멤버와 게시 여부로 새 게시 work의 생성 여부를 결정한다. |
+| `ObserveResult` | [tool_cards.rs:233](../../../src/services/tui_o/writer/tool_cards.rs#L233)과 [edits.rs:55](../../../src/services/tui_o/writer/tool_cards/edits.rs#L55)에서 도구 호출 ID를 따라 결과를 반영하고 편집 시간을 잡는다. |
+| `EditCallCard` | [card_edits.rs:5](../../../src/services/tui_o/writer/deliver/card_edits.rs#L5)에서 원장의 메시지 ID로 요청을 보낸다. [o_writer_io.rs:158](../../../src/services/discord/outbound/o_writer_io.rs#L158)에서 Discord PATCH를 실행한다. 원장은 [tool_cards.rs:135](../../../src/services/tui_o/store/ledger/tool_cards.rs#L135)에서 반영된 상태를 기록한다. |
+
+| 진입점 | 코드 |
+| --- | --- |
+| 시작 | [publishing.rs:7](../../../src/services/tui_o/writer/actor/publishing.rs#L7)의 채널 actor가 캡처와 게시 루프를 연다. 1초 폴 계약은 [actor.rs:23](../../../src/services/tui_o/writer/actor.rs#L23)에 있다. |
+| 부팅 및 새 실행 범위 | [fresh_resume.rs:156](../../../src/services/tui_o/writer/actor/fresh_resume.rs#L156)의 공통 deriver가 원장 상태를 복구한다. |
+| 전사 캡처 및 재생 | [retained_capture.rs:112](../../../src/services/tui_o/writer/rotation/retained_capture.rs#L112)와 [readers.rs:135](../../../src/services/tui_o/writer/rotation/readers.rs#L135)가 공통 파생 경로를 사용한다. |
+| 이벤트 없는 재개 | [publishing.rs:299](../../../src/services/tui_o/writer/actor/publishing.rs#L299)에서 기한이 지난 묶음을 기존 게시 대기열에 넣는다. |
+
+[수정 전 구성](WriterToolCardCallsBefore.cfg)은 `CallDeadline` 반례를 재현한다. [수정 후 구성](WriterToolCardCalls.cfg)에서는 `CallDeadline`, `ReplayKeepsBoundary`, `ReplayKeepsMessage`, `CallCardPostsOnce`가 성립한다. 기존 표시·저장 payload 모델도 같은 선택 범위에서 통과했다.
+
+## 기존 표시와 정산 모델
 
 TLC 2.19 (tla2tools 1.7.4)는 도달 상태 577개를 검사했다. 실패 Poll 표시, 새 빈 카드의 게시 0건, 기존 Prepared 저장 바이트 보존, 카드 키별 게시 최대 1건이 모두 성립했다. 모델은 고정된 카드 키 하나에 Poll과 선택적인 REPL을 두고 처음 게시와 크래시 재생을 검사한다. 저장 바이트는 줄의 튜플로 추상화한다. 재전송 전에는 읽을 수 있는 이력에서 부재를 확인한 경우를 모델링한다. 콘텐츠 마스킹과 일반 Claude 카드 바이트는 Rust 회귀 시험에서 비교한다.
 
@@ -26,7 +51,7 @@ TLC 2.19 (tla2tools 1.7.4)는 도달 상태 577개를 검사했다. 실패 Poll 
 | 라이브 native 레코드 캡처 | [retained_capture.rs:112](../../../src/services/tui_o/writer/rotation/retained_capture.rs#L112)에서 [rotation/owe.rs:111](../../../src/services/tui_o/writer/rotation/owe.rs#L111)의 공통 파생을 거친다. |
 | 보관 레코드 재생 및 Claude 경계 확정 | [readers.rs:135](../../../src/services/tui_o/writer/rotation/readers.rs#L135), [claude_boundary.rs:61](../../../src/services/tui_o/writer/rotation/claude_boundary.rs#L61), [claude_boundary.rs:130](../../../src/services/tui_o/writer/rotation/claude_boundary.rs#L130)이 같은 파생을 사용한다. |
 | 도구 추가 | [tool_cards.rs:109](../../../src/services/tui_o/writer/tool_cards.rs#L109)에서 14개·1,800 UTF-16 단위 제한 또는 panel 처분으로 기존 그룹을 닫는다. 경계의 길이 계산은 이전 바이트를 사용한다. |
-| 결과 확정 | [tool_cards.rs:152](../../../src/services/tui_o/writer/tool_cards.rs#L152)에서 8개 이상이고 전부 결과가 붙었으면 그룹을 닫는다. |
+| 결과 확정 | 수정 전 `tool_cards.rs:152`에서는 8개 이상이고 전부 결과가 붙었으면 그룹을 닫았다. |
 | 턴 경계 또는 게시할 본문 | [pieces.rs:281](../../../src/services/tui_o/writer/pieces.rs#L281)의 prompt·turn start·idle, [pieces.rs:413](../../../src/services/tui_o/writer/pieces.rs#L413)의 게시 대상 본문이 그룹을 닫는다. |
 | 재시작에 의한 물리 종료 | [pieces.rs:173](../../../src/services/tui_o/writer/pieces.rs#L173)와 [tool_cards.rs:190](../../../src/services/tui_o/writer/tool_cards.rs#L190)에서 종료 키에 해당하는 멤버만 닫는다. |
 | 일반 전달 및 검증된 owed 전달 | [actor.rs:458](../../../src/services/tui_o/writer/actor.rs#L458)과 [owed.rs:289](../../../src/services/tui_o/writer/owed.rs#L289)는 [deliver.rs:488](../../../src/services/tui_o/writer/deliver.rs#L488)로 합류한다. 열린 Prepared를 정산한 후 카드의 전달 처분을 확인한다. |

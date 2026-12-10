@@ -1,2 +1,3 @@
 key: 390-tui-o-writer
 | `tui-o-writer` (#7845) | `7a0c819e12` + park-and-run contract | main: sessionless missing source repeatedly reboots and holds input forever; a superseded missing predecessor prevents the new source's first reply | park keeps the actor ready, replays retained spool debt and readmits input; Present/Unknown and capture/derivation debt remain halted. See [report](tui-o-writer/writer.report.md). |
+| `WriterToolCardProjection` (#8800) | call-count and deadline projection | before: the first call can pass three seconds without closing a card | [report](tui-o-writer/tool-card-projection.report.md) · [chart](tui-o-writer/tool-card-projection.chart.mmd) |

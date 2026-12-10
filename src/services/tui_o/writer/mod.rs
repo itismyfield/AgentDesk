@@ -103,6 +103,22 @@ pub enum PostOutcome {
 /// Discord operations used for guarded sends and bounded history confirmation.
 pub trait DiscordPort: Send + Sync + 'static {
     fn bot_id(&self) -> u64;
+
+    fn edit_tool_card(
+        &self,
+        channel: u64,
+        message: u64,
+        content: String,
+        original: String,
+        origin: Option<
+            crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
+        >,
+    ) -> impl Future<Output = PostOutcome> + Send + 'static {
+        let _ = (channel, message, content, original, origin);
+        std::future::ready(PostOutcome::Withheld(
+            "writer port has no card editing".into(),
+        ))
+    }
     #[cfg(any(test, feature = "test-support"))]
     fn settlement_look_delays(&self) -> (std::time::Duration, std::time::Duration) {
         (confirm::FIRST_LOOK, confirm::LAST_LOOK)

@@ -65,6 +65,20 @@ fn pieces(work: &[Derived]) -> Vec<(String, String)> {
 }
 
 #[test]
+fn eight_calls_close_the_card_while_every_tool_is_running() {
+    let (mut derive, _) = enabled(ShadowProvider::Claude);
+    for n in 1..=7 {
+        assert!(pieces(&derive.derive(&tool(&format!("call-{n}"), "Bash", json!({})))).is_empty());
+    }
+    let cards = pieces(&derive.derive(&tool("call-8", "Bash", json!({}))));
+    assert_eq!(
+        cards,
+        [("call-8:0#card".to_owned(), ["-# ▸ Bash  ?"; 8].join("\n"))]
+    );
+    assert!(pieces(&derive.derive(&result("call-8", false))).is_empty());
+}
+
+#[test]
 fn successful_cards_fold_only_identical_optional_summaries() {
     for (commands, lines, folded) in [
         ([Some("one"), Some("two")], 2, false),

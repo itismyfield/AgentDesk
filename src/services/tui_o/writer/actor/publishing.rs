@@ -98,13 +98,18 @@ where
     while !actor.writer.is_stopped() && !*stop.borrow() {
         actor.writer.retry_cycle = None;
         let wake = match next.take() {
-            Some(delay) => match tick
-                .wait(&mut actor, &owing.demand, &mut commands, &mut stop, delay)
-                .await
-            {
-                idle::Wake::Stop => break,
-                wake => wake,
-            },
+            Some(delay) => {
+                let delay = actor.card_deadline().map_or(delay, |deadline| {
+                    delay.min(deadline.saturating_duration_since(tokio::time::Instant::now()))
+                });
+                match tick
+                    .wait(&mut actor, &owing.demand, &mut commands, &mut stop, delay)
+                    .await
+                {
+                    idle::Wake::Stop => break,
+                    wake => wake,
+                }
+            }
             None => idle::Wake::Timer,
         };
         if actor.writer.is_stopped() || *stop.borrow() {
@@ -141,6 +146,9 @@ where
             break;
         }
         let can_skip = quiescent
+            && actor
+                .card_deadline()
+                .is_none_or(|deadline| deadline > tokio::time::Instant::now())
             && actor.debt_waits()
             && !restart_notices.pending()
             && !owing.demand.wanted()
@@ -212,6 +220,7 @@ where
                 actor.writer.stop(alarm);
             }
             actor.replay_deferred = actor.verified.is_none() && actor.sources.replayed.deferred;
+            actor.stage_tool_cards(false);
             phase.finish_resume(
                 if actor.writer.is_stopped() {
                     "stopped"
@@ -252,6 +261,7 @@ where
                 writer::diagnostics::drain_piece(piece, "local_retry", None);
             }
         }
+        actor.edit_tool_cards().await;
         // A restart-cut episode's one notice goes after this poll's owed pieces.
         let notice_ready =
             sources_resumed && actor.delivery_allowed() && !actor.writer.has_local_retry();
@@ -286,6 +296,9 @@ where
         } else {
             Vec::new()
         };
+        if restart_ready && actor.stage_tool_cards(true) {
+            next = Some(Duration::ZERO);
+        }
         #[cfg(unix)]
         if let Some(port) = &_native {
             actor.sources.offer_native(port).await;
