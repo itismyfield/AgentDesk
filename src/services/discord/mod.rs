@@ -277,8 +277,8 @@ pub(crate) use queue_io::decision_drain;
 pub(crate) use queue_io::input_ingress::takes_start as owner_takes_start;
 #[cfg(all(test, unix))]
 pub(crate) use queue_io::input_ingress::{
-    ADOPTS as OWNER_ADOPTS_FOR_TEST, Hold as OwnerHoldForTest,
-    execution as owner_execution_for_test, installed as input_owner_installed_for_test,
+    ADOPTS as OWNER_ADOPTS_FOR_TEST, execution as owner_execution_for_test,
+    installed as input_owner_installed_for_test,
 };
 #[cfg(all(test, unix))]
 pub(crate) use queue_io::input_owner::origin::Execution as OwnerExecutionForTest;

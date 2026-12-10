@@ -133,7 +133,6 @@ pub mod services {
     pub(crate) use adk_runtime::services::session_backend;
     pub(crate) use adk_runtime::services::session_forwarding;
     pub(crate) use adk_runtime::services::session_host;
-    pub(crate) use adk_runtime::services::session_identity_metadata;
     pub(crate) use adk_runtime::services::settings;
     pub(crate) use adk_runtime::services::stream_json_cli;
     pub(crate) use adk_runtime::services::task_completion_v1;
