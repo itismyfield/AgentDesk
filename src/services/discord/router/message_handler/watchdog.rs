@@ -299,6 +299,17 @@ pub(super) async fn attach_intake_turn_watcher(
     thread_parent_channel_id: Option<serenity::ChannelId>,
     inflight_state: &mut InflightTurnState,
 ) -> Option<serenity::ChannelId> {
+    #[cfg(unix)]
+    if let (Some(tmux_session_name), Some(_)) = (&tmux_session_name, &output_path)
+        && crate::services::discord::turn_bridge::before_start_stop::o_owns_body(inflight_state)
+            == Some(true)
+    {
+        let owner = active_watcher_owner_for_tmux(shared, tmux_session_name)
+            .inspect(|owner| open_turn_pause_window(shared, *owner))
+            .unwrap_or(channel_id);
+        record_watcher_owner(inflight_state, owner);
+        return Some(owner);
+    }
     attach_paused_turn_watcher_for_inflight(
         shared,
         http,
