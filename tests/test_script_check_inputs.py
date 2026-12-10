@@ -293,6 +293,55 @@ class ScriptCheckInputSelection(unittest.TestCase):
                                   env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_SHARD="guards", **extra),
                                   capture_output=True, text=True, timeout=30)
 
+    def test_shellcheck_batches_file_arguments_and_propagates_failure(self) -> None:
+        aggregate = (ROOT / "scripts/ci-script-checks.sh").read_text()
+        marker = 'if run_check guards "shellcheck scripts"; then\n'
+        prefix, remainder = aggregate.split(marker, 1)
+        block = remainder.split("\nif run_check ", 1)[0]
+        files = ("./plain.sh", "./nested/two words.sh", "./nested/line\nbreak.sh")
+        with tempfile.TemporaryDirectory(prefix="shellcheck-batch-") as directory:
+            root = Path(directory)
+            for name in (*files, "./target/ignored.sh", "./.git/ignored.sh", "./ignored.txt"):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            helper = root / "scripts/ci/script_check_inputs.py"
+            helper.parent.mkdir(parents=True)
+            helper.write_bytes(HELPER.read_bytes())
+            runner = root / "checks"
+            runner.write_text(prefix + marker + block)
+            fake = root / "shellcheck"
+            fake.write_text(
+                f"#!{sys.executable}\n"
+                "import json, os, sys\n"
+                "args = sys.argv[1:]\n"
+                "status = 7 if os.environ['SHELLCHECK_FAIL_FILE'] in args[2:] else 0\n"
+                "with open(os.environ['SHELLCHECK_LOG'], 'a') as log:\n"
+                "    print(json.dumps([args, status]), file=log)\n"
+                "raise SystemExit(status)\n"
+            )
+            fake.chmod(0o755)
+            log = root / "invocations.jsonl"
+            for fail_file, expected_status in (("", 0), (files[2], 7)):
+                with self.subTest(fail_file=fail_file):
+                    log.write_text("")
+                    done = subprocess.run(
+                        ["/bin/bash", str(runner)], cwd=root,
+                        env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_SHARD="guards",
+                                     PATH=f"{root}{os.pathsep}{os.defpath}", BASH_ENV="/dev/null",
+                                     GITHUB_STEP_SUMMARY="", SHELLCHECK_LOG=str(log),
+                                     SHELLCHECK_FAIL_FILE=fail_file),
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    calls = [json.loads(line) for line in log.read_text().splitlines()]
+                    self.assertEqual(len(calls), 1, calls)
+                    (args, status), = calls
+                    self.assertEqual(args[:2], ["-S", "warning"])
+                    self.assertCountEqual(args[2:], files)
+                    self.assertEqual(status, expected_status)
+                    self.assertEqual(done.returncode == 0, expected_status == 0,
+                                     done.stdout + done.stderr)
+
     def test_tui_o_writer_census_block_keeps_census_without_retired_delete_gate(self) -> None:
         aggregate = (ROOT / "scripts/ci-script-checks.sh").read_text()
         sections = re.split(r"(?=^if run_check )", aggregate, flags=re.MULTILINE)
