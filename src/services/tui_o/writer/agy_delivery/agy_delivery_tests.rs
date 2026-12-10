@@ -200,9 +200,19 @@ struct Effects {
     inflight: Cell<Option<TurnLease>>,
     active: Cell<Option<TurnLease>>,
     queued: Cell<bool>,
+    defer_queue: Cell<bool>,
+    wake_requests: Cell<usize>,
     releases: Cell<usize>,
     claims: Cell<usize>,
     calls: RefCell<Vec<Effect>>,
+}
+
+impl Effects {
+    fn dispatch_head(&self) {
+        if self.active.get().is_none() && self.queued.replace(false) {
+            self.claims.set(self.claims.get() + 1);
+        }
+    }
 }
 
 impl Projection for Effects {
@@ -218,12 +228,26 @@ impl Projection for Effects {
                 self.active.set(None);
                 self.releases.set(self.releases.get() + 1);
             }
-            Effect::WakeQueue if self.active.get().is_none() && self.queued.replace(false) => {
-                self.claims.set(self.claims.get() + 1);
-            }
             _ => {}
         }
         std::future::ready(Ok(()))
+    }
+
+    fn wake_queue(
+        &self,
+        _lease: TurnLease,
+    ) -> impl Future<Output = Result<QueueEvidence, String>> + Send {
+        self.wake_requests.set(self.wake_requests.get() + 1);
+        if !self.defer_queue.get() {
+            self.dispatch_head();
+        }
+        std::future::ready(if self.queued.get() {
+            Err("queue wake scheduled".into())
+        } else if self.claims.get() > 0 {
+            Ok(QueueEvidence::DurableHandoff)
+        } else {
+            Ok(QueueEvidence::CheckedEmpty)
+        })
     }
 }
 
@@ -400,5 +424,57 @@ async fn exact_receipt_survives_more_than_1000_later_messages() {
     let mut replay = Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &plan).unwrap();
     finish(&mut replay, &wire, &effects).await;
     assert_eq!(replay.journal.state().receipts[0].message, posted);
+    assert_eq!(wire.calls.load(Ordering::Relaxed), plan.body.len() + 1);
+}
+
+#[tokio::test]
+async fn agy_queue_completion_requires_durable_evidence() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan("short answer");
+    let wire = Wire::default();
+    let effects = Effects {
+        active: Cell::new(Some(fixture.lease)),
+        queued: Cell::new(true),
+        defer_queue: Cell::new(true),
+        ..Effects::default()
+    };
+    let mut store = fixture.open_store();
+    let mut replay = Replay::open(
+        &mut store,
+        &fixture.gate,
+        fixture.epoch(),
+        fixture.lease,
+        &plan,
+    )
+    .unwrap();
+    for _ in 0..(plan.body.len() * 2 + 5) {
+        assert_eq!(
+            replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+            Progress::More
+        );
+    }
+    assert_eq!(replay.journal.state().ended, Some(Stage::Queue));
+    let _ = replay.advance(&wire, &Delivery, &effects).await.unwrap();
+    assert_eq!(effects.wake_requests.get(), 1);
+    assert!(effects.queued.get());
+    assert_eq!(effects.claims.get(), 0);
+    drop(replay);
+    drop(store);
+
+    let mut store = fixture.open_store();
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let mut replay = Replay::recover(&mut store, &gate, epoch, &plan).unwrap();
+    assert_eq!(replay.journal.state().ended, Some(Stage::Queue));
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(_)
+    ));
+    effects.dispatch_head();
+    finish(&mut replay, &wire, &effects).await;
+    assert_eq!(replay.journal.state().ended, Some(Stage::Complete));
+    assert_eq!(effects.wake_requests.get(), 3);
+    assert_eq!(effects.claims.get(), 1);
+    assert_eq!(effects.releases.get(), 1);
     assert_eq!(wire.calls.load(Ordering::Relaxed), plan.body.len() + 1);
 }
