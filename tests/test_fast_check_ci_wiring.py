@@ -2943,6 +2943,32 @@ jobs:
                 with self.subTest(failing=call):
                     self.assertEqual(run(call), (1, calls[:index + 1]))
 
+        # #8895 S2-B2: one PR invocation, in contracts, whose failure reaches the required judge.
+        sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
+        import nextest_required
+        import script_check_inputs
+        jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        placed = [job_id for job_id, job in jobs.items() for step in job.get("steps", [])
+                  if "rust_test_sources.py check" in str(step.get("run", ""))]
+        self.assertEqual(placed, [])
+        self.assertEqual(script.read_text(encoding="utf-8").count("rust_test_sources.py check"), 1)
+        contracts = jobs["scripts_contracts"]
+        self.assertEqual(contracts["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}")
+        self.assertEqual(next(s for s in contracts["steps"] if s.get("name") == "Run script checks")["env"]["SCRIPT_CHECK_SHARD"], "contracts")
+        self.assertIn("scripts_contracts", jobs["required_contexts"]["needs"])
+        self.assertNotIn(title, script_check_inputs.SELF_TEST_INPUTS)
+        judged = {job for gates in nextest_required.CONTEXTS.values() for group, _ in gates for job in group}
+        for sweep_cache, outcome, expected in (("", "success", True), ("", "failure", False), ("", "skipped", False),
+                                               ("full", "skipped", True)):
+            needs = {job: {"result": "skipped" if sweep_cache or job.startswith(("rust", "base", "test")) else "success"}
+                     for job in judged}
+            needs["scripts_contracts"] = {"result": outcome}
+            needs["changes"] = {"result": "success", "outputs": {
+                "sweep_cache": sweep_cache, **dict.fromkeys(("rust_build", "rust_tests", "rust_or_policy", "relay_contract",
+                    "high_risk_recovery", "dashboard", "cross_os_rust"), "false"), "rust_tests_skip": "true"}}
+            with self.subTest(sweep_cache=sweep_cache, contracts=outcome):
+                self.assertEqual(nextest_required.gate_verdict(needs, "success")[0], expected)
+
 
 class StatechartsMatrixWorkflowTests(unittest.TestCase):
     def setUp(self) -> None:
