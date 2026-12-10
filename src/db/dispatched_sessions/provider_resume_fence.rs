@@ -234,14 +234,17 @@ pub async fn load_by_resolved_key_pg(
 pub async fn release_pg(
     pool: &PgPool,
     captured: &ResumeFence,
-    _fresh_session_id: &str,
+    fresh_session_id: &str,
 ) -> Result<bool, String> {
     let updated = sqlx::query(
-        "UPDATE sessions SET provider_resume_fence = NULL
+        "UPDATE sessions SET provider_resume_fence = NULL,
+             claude_session_id = $3, raw_provider_session_id = $3,
+             claude_session_id_recorded_at = NOW()
          WHERE id = $1 AND provider_resume_fence->>'token' = $2",
     )
     .bind(captured.session_row_id)
     .bind(captured.token.to_string())
+    .bind(fresh_session_id)
     .execute(pool)
     .await
     .map_err(|error| format!("release provider resume fence: {error}"))?;
