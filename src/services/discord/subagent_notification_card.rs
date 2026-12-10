@@ -4,7 +4,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::super::tui_task_card::{
-    strip_terminal_controls, truncate_chars_ascii as truncate_chars,
+    self, strip_terminal_controls, truncate_chars_ascii as truncate_chars,
 };
 
 const PREVIEW_CHARS: usize = 900;
@@ -299,19 +299,12 @@ fn preview(report: &str) -> String {
         if line.is_empty() {
             continue;
         }
-        collected.push(sanitize_report_line(line));
+        collected.push(tui_task_card::sanitize_oneline(line));
         if collected.len() >= PREVIEW_LINES {
             break;
         }
     }
     truncate_chars(&collected.join("\n"), PREVIEW_CHARS)
-}
-
-fn sanitize_report_line(value: &str) -> String {
-    value
-        .replace('\r', " ")
-        .replace('\n', " ")
-        .replace("```", "` ` `")
 }
 
 fn tmux_suffix(tmux_session_name: Option<&str>) -> String {
