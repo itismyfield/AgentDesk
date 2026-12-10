@@ -516,7 +516,7 @@ I-set은 A~G 전환 뒤 old 이름의 잔여 재수출/상위 import만 정리�
 | `src/services/discord/turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs` | `resume:364` (366) [T] | T |
 | `src/services/discord/turn_end_summary.rs` | `post_watcher:292` (293) | S → P2-D |
 | `src/services/discord/watchers/lifecycle/liveness.rs` | `handle_tmux_watcher_observed_death:102` (104) | P → P2-E |
-| `src/services/discord/watchers/lifecycle/restore.rs` | `restore_selected_tmux_watchers:21` (22) | C2 보류 |
+| `src/services/discord/watchers/lifecycle/restore.rs` | `restore_tmux_watchers` (22) | C2 보류 |
 | `src/services/discord/watchers/lifecycle/restore_retry.rs` | `register:60` (60); `restore_tmux_watchers:83` (84); `begin_for_test:197` (199) [T] | P → P2-E |
 
 합계: **138 HTTP 인자 함수/65파일**(production token으로 prod 124, test-only 14; read failure/module error 0). S/P는 구현 시 동일 helper가 요구하는 extra capability를 재확인한다. 특히 `queue_io/auto_queue_eligibility.rs`는 thread parent read, `router/herdr_consent/startup.rs`는 recovery 위임, `health/recovery/leak_recovery_ledger.rs`는 message read를 요구하므로 순수 송신 trait만으로 처리할 수 없다. 이 경계는 '문서상 가드만 선언하고 PASS'로 처리하지 않는다.
