@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import time
 import tomllib
 import xml.etree.ElementTree as ET
@@ -235,15 +236,48 @@ def _take_junit(extract, record, stem):
     return None
 
 
+def _stage_junit(path, staged, *, keep_root_children=False):
+    with open(path, "rb") as source:
+        events = ET.iterparse(source, events=("start", "end"))
+        _, root = next(events)
+        depth = 1
+        completed_child = None
+        for event, element in events:
+            if completed_child is not None:
+                if keep_root_children or completed_child.tag == "testsuite":
+                    ET.ElementTree(completed_child).write(staged, encoding="utf-8")
+                root.remove(completed_child)
+                completed_child = None
+            if event == "start":
+                depth += 1
+            else:
+                if depth == 2:
+                    completed_child = element
+                depth -= 1
+    return root
+
+
 def merge_junit(paths, output):
-    roots = [ET.parse(path).getroot() for path in paths]
-    first = roots[0]
-    for other in roots[1:]:
-        first.extend(other.findall("testsuite"))
-        for key in JUNIT_COUNTS:
-            if key in first.attrib or key in other.attrib:
-                first.set(key, str(int(first.get(key, 0)) + int(other.get(key, 0))))
-    ET.ElementTree(first).write(output, encoding="utf-8", xml_declaration=True)
+    paths = iter(paths)
+    output = Path(output)
+    with tempfile.TemporaryFile() as staged:
+        root = _stage_junit(next(paths), staged, keep_root_children=True)
+        for path in paths:
+            counts = _stage_junit(path, staged).attrib
+            for key in JUNIT_COUNTS:
+                if key in root.attrib or key in counts:
+                    root.set(key, str(int(root.get(key, 0)) + int(counts.get(key, 0))))
+
+        opening, closing = ET.tostring(root, encoding="utf-8", xml_declaration=True,
+                                      short_empty_elements=False).rsplit(b"</", 1)
+        staged.seek(0)
+        with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+            merged = Path(directory) / output.name
+            with merged.open("wb") as report:
+                report.write(opening)
+                shutil.copyfileobj(staged, report, length=64 * 1024)
+                report.write(b"</" + closing)
+            merged.replace(output)
 
 
 def cmd_run_worker(ci, args):
