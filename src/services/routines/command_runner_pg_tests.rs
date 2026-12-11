@@ -52,7 +52,10 @@ async fn attach_command(store: &RoutineStore, name: &str, script: &str, due: boo
         .id
 }
 
-async fn run_row(pool: &PgPool, run_id: &str) -> (String, Option<String>, Option<String>, Value) {
+async fn run_row(
+    pool: &PgPool,
+    run_id: &str,
+) -> (String, Option<String>, Option<String>, Option<Value>) {
     sqlx::query_as("SELECT status, action, turn_id, result_json FROM routine_runs WHERE id = $1")
         .bind(run_id)
         .fetch_one(pool)
@@ -78,7 +81,7 @@ async fn command_run_closes_from_its_exit_and_boot_recovery_interrupts_without_r
         ("failed", Some("command"))
     );
     assert_eq!(turn_id, None, "a command run starts no provider turn");
-    assert_eq!(result["exit_code"], 2);
+    assert_eq!(result.unwrap()["exit_code"], 2);
 
     let marker = tempfile::tempdir().unwrap();
     let marker_path = marker.path().join("spawned");
