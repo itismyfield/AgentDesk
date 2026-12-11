@@ -70,12 +70,12 @@ unset TMUX TMUX_PANE
 export TLA2TOOLS="$HOME/.local/share/tla2tools/tla2tools-1.7.4.jar"
 export JAVA=/opt/homebrew/opt/openjdk/bin/java
 scratch_dir=$(mktemp -d)
-mkdir "$scratch_dir/input-single-path"
+mkdir -p "$scratch_dir/input-single-path" "$scratch_dir/expected/input-single-path"
 cp docs/statecharts/input-single-path/HerdrWatcherCompletion.tla \
   docs/statecharts/input-single-path/HerdrWatcherCompletion*.cfg \
   docs/statecharts/input-single-path/herdr-watcher-completion.view.mjs \
   "$scratch_dir/input-single-path/"
-rg '^input-single-path/HerdrWatcherCompletion' docs/statecharts/expected.tsv > "$scratch_dir/expected.tsv"
+cp docs/statecharts/expected/input-single-path/HerdrWatcherCompletion.tsv "$scratch_dir/expected/input-single-path/"
 python3 scripts/ci/statecharts_tlc.py --root "$scratch_dir"
 suffix=After
 "$HOME/.codex/skills/statechart/scripts/statechart" \

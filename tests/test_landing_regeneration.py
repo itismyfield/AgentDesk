@@ -233,7 +233,7 @@ p.write_text(json.dumps(data)+'\\n')
         self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
 
     def test_check_detects_a_resurrected_list_row_in_a_merge_commit(self) -> None:
-        name = "docs/statecharts/expected.tsv"
+        name = "scripts/ci/test_wait_allowlist.txt"
         header, pattern = FORMATS[name]
         rows = {key: pattern.format(key=key, value="base") for key in "abcd"}
         self.write(name, header + rows["b"] + rows["c"])
