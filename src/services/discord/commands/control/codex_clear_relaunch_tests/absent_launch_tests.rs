@@ -33,6 +33,10 @@ impl Drop for HoldHookReset {
 }
 
 pub(in crate::services::discord::commands::control) fn isolated(test: &str) -> bool {
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_ansi(false)
+        .try_init();
     crate::services::tui_o::cutover::test_override::in_empty_list_process(test)
         && crate::services::discord::admin_host_guard::tests::api_child(
             test.split_once("::").unwrap().1,
