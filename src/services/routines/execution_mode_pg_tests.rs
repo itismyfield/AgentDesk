@@ -321,8 +321,8 @@ async fn definition_constraints_reject_writes_that_race_past_the_api_pg() {
     ];
     for (index, (runner, mode, accepted)) in cases.into_iter().enumerate() {
         let inserted = sqlx::query(
-            "INSERT INTO routines (id, script_ref, name, execution_strategy, execution_mode, runner)
-             VALUES ($1, 'm.js', 'm', 'fresh', $2, $3::jsonb)",
+            "INSERT INTO routines (id, script_ref, name, status, execution_strategy, execution_mode, runner)
+             VALUES ($1, 'm.js', 'm', 'paused', 'fresh', $2, $3::jsonb)",
         )
         .bind(format!("runner-{index}"))
         .bind(mode)
