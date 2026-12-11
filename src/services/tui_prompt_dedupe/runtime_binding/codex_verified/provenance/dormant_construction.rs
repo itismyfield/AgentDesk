@@ -1,5 +1,6 @@
 //! Live submit receipts bind exact episode evidence; historical boot construction stays gated.
 
+#[cfg(test)]
 use super::super::permission::NativeSubmitFloor;
 use super::super::{CodexEpisodeSpan, ExecutionProofRef, TurnEpisodeRef};
 use crate::services::codex_tui::rollout_tail::provenance::NativeTurnAnchor;
