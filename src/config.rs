@@ -1,6 +1,6 @@
 mod desktop_handoff;
-pub use desktop_handoff::DesktopHandoffConfig;
 use anyhow::{Context, Result};
+pub use desktop_handoff::DesktopHandoffConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;

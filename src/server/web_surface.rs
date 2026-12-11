@@ -56,7 +56,9 @@ pub(super) fn router(
     };
     // Outermost, so static files, fallbacks, /ws and hook routes are filtered too.
     let app = app
-        .layer(axum::middleware::from_fn(routes::desktop_handoff::page_gate))
+        .layer(axum::middleware::from_fn(
+            routes::desktop_handoff::page_gate,
+        ))
         .layer(axum::Extension(handoff));
     peer_filter.wrap(browser_guard.wrap(app))
 }
