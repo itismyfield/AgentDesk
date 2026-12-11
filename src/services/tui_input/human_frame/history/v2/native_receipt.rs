@@ -97,16 +97,10 @@ impl Registry {
             },
             |state, event| {
                 let Some(event) = event else { return Ok(()) };
-                if let Some(bound) = state.live.iter_mut().find(|b| {
-                    b.registration.namespace == namespace && b.registration.key == ticket.key
-                }) {
-                    bound.entry.events.push(event);
-                } else if let Some(passive) = state.passive.iter_mut().find(|p| {
-                    p.registration
-                        .as_ref()
-                        .is_some_and(|r| r.namespace == namespace && r.key == ticket.key)
-                }) {
-                    passive
+                if let Some(at) = state.live.find(namespace, &ticket.key) {
+                    state.live.item_mut(at).entry.events.push(event);
+                } else if let Some(at) = state.passive.find(namespace, &ticket.key) {
+                    (state.passive.item_mut(at))
                         .entry
                         .as_mut()
                         .ok_or("native receipt passive entry missing")?

@@ -1,0 +1,5 @@
+org-auth/OrgAuthReadAfter.cfg	OrgAuthRead	-	-
+org-auth/OrgAuthReadAuthInstalls.cfg	OrgAuthRead	AuthNoEffects	-
+org-auth/OrgAuthReadBefore.cfg	OrgAuthRead	-	-
+org-auth/OrgAuthReadDropClear.cfg	OrgAuthRead	RuntimeClear	-
+org-auth/OrgAuthReadDropInstall.cfg	OrgAuthRead	RuntimeInstall	-
