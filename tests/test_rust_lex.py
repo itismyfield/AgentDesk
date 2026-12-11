@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import sys
-import tempfile
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import mock
 
 # Load rust_lex module
@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import generate_inventory_docs
 from generate_inventory_docs import scan_balanced
 from rust_lex import StripState, cfg_item_end, strip_line
+import audit_maintainability.common as audit_common
+from audit_maintainability.checks import legacy_sqlite
 
 
 class CfgItemEndTests(unittest.TestCase):
@@ -167,7 +169,7 @@ class FunctionIndexLineTests(unittest.TestCase):
                 spans.append((start, min(end, len(self))))
                 return str.count(self, sub, start, end)
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with TemporaryDirectory() as tmp:
             path = Path(tmp) / "routes.rs"
             path.write_text(source, encoding="utf-8")
             with mock.patch.object(generate_inventory_docs, "read_text", lambda _: CountingText(source)):
@@ -186,6 +188,30 @@ class FunctionIndexLineTests(unittest.TestCase):
         self.assertEqual(spans, sorted(spans))
         for (_, previous_end), (start, _) in zip(spans, spans[1:]):
             self.assertLessEqual(previous_end, start)
+
+
+class LegacySqliteCandidateTests(unittest.TestCase):
+    def test_only_candidate_sources_reach_comment_stripper(self):
+        files = {
+            "src/services/plain.rs": "fn plain() -> u32 {\n    1\n}\n",
+            "src/services/split.rs": "fn split() {}\nuse rusq/* fixture */lite::Connection;\n",
+        }
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel, body in files.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(body, encoding="utf-8")
+            with mock.patch.object(audit_common, "REPO_ROOT", root), mock.patch.object(
+                audit_common, "SRC_ROOT", root / "src"
+            ), mock.patch.object(audit_common, "SCRIPTS_ROOT", root / "scripts"), mock.patch.object(
+                legacy_sqlite, "strip_rust_comments", wraps=legacy_sqlite.strip_rust_comments
+            ) as stripper:
+                hits = list(legacy_sqlite.CHECK.runner(set()))
+        self.assertEqual(stripper.call_count, 1)
+        self.assertEqual(
+            [(hit.file, hit.line, hit.message) for hit in hits],
+            [("src/services/split.rs", 2, "legacy SQLite reference: `rusqlite`")],
+        )
 
 
 if __name__ == "__main__":
