@@ -32,9 +32,21 @@ fn digest(bytes: &[u8]) -> u64 {
     u64::from_le_bytes(head)
 }
 
+#[cfg(all(test, unix))]
+mod digest_observation {
+    pub(super) use super::read_stamp::tests::record_digest;
+}
+
+#[cfg(not(all(test, unix)))]
+mod digest_observation {
+    #[inline(always)]
+    pub(super) fn record_digest(_: &blake3::Hasher) {}
+}
+
 fn encoded_digest(value: &impl Serialize) -> Result<u64, String> {
     let mut hasher = blake3::Hasher::new();
     serde_json::to_writer(&mut hasher, value).map_err(|e| e.to_string())?;
+    digest_observation::record_digest(&hasher);
     let mut head = [0; 8];
     head.copy_from_slice(&hasher.finalize().as_bytes()[..8]);
     Ok(u64::from_le_bytes(head))
@@ -115,6 +127,43 @@ struct Passive {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retired_at: Option<u64>,
 }
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+struct Digested<T> {
+    value: T,
+    #[serde(skip)]
+    digest: Option<u64>,
+}
+impl<T> From<T> for Digested<T> {
+    fn from(value: T) -> Self {
+        Self {
+            value,
+            digest: None,
+        }
+    }
+}
+impl<T> std::ops::Deref for Digested<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+impl<T> std::ops::DerefMut for Digested<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.digest = None;
+        &mut self.value
+    }
+}
+impl<T: Serialize> Digested<T> {
+    fn digest(&mut self) -> Result<u64, String> {
+        if let Some(digest) = self.digest {
+            return Ok(digest);
+        }
+        let digest = encoded_digest(&self.value)?;
+        self.digest = Some(digest);
+        Ok(digest)
+    }
+}
 impl Passive {
     /// Settled or abandoned queue evidence keeps every key and matched field; only display text no
     /// reader of it reads is emptied. Migrated V1 and retained entries keep everything.
@@ -150,7 +199,7 @@ struct Snapshot {
     live: Vec<Bound>,
     #[serde(default)]
     planned: Vec<Registration>,
-    passive: Vec<Passive>,
+    passive: Vec<Digested<Passive>>,
 }
 impl Snapshot {
     fn write(&self, out: impl std::io::Write) -> std::io::Result<()> {
@@ -161,7 +210,20 @@ impl Snapshot {
     fn digest(&self) -> Result<blake3::Hash, String> {
         let mut hasher = blake3::Hasher::new();
         self.write(&mut hasher).map_err(|e| e.to_string())?;
+        digest_observation::record_digest(&hasher);
         Ok(hasher.finalize())
+    }
+    fn shape(&mut self) -> Result<u64, String> {
+        let mut parts = vec![
+            u64::from(self.version),
+            encoded_digest(&self.live)?,
+            encoded_digest(&self.planned)?,
+        ];
+        for passive in &mut self.passive {
+            parts.push(passive.digest()?);
+        }
+        let bytes: Vec<u8> = parts.into_iter().flat_map(u64::to_le_bytes).collect();
+        Ok(digest(&bytes))
     }
     fn locate(&self, namespace: &str, key: &Value) -> Option<(&Registration, Option<&Entry>)> {
         self.live
@@ -325,33 +387,33 @@ impl Registry {
             }
             Ok(result)
         });
-        let (result, candidate) = match applied.and_then(|result| Ok((result, cached.changed()?))) {
+        let (result, shape) = match applied.and_then(|result| Ok((result, cached.changed()?))) {
             Ok(value) => value,
             Err(error) => {
                 cached.clear();
                 return Err(error);
             }
         };
-        let Some(candidate) = candidate else {
+        let Some(shape) = shape else {
             cached.measure();
             return Ok(result);
         };
         let published = cached.publish(&self.path, context());
         match published {
-            Ok(FlushStatus::Flushed) => {
-                cached.published(candidate)?;
+            Ok((FlushStatus::Flushed, candidate)) => {
+                cached.published(candidate, shape)?;
                 #[cfg(unix)]
                 self.note_confirmed();
                 Ok(result)
             }
             // The V1 writer it replaces confirms a rename alone on Windows (no directory fsync).
-            Ok(FlushStatus::UnflushedPlatform) if keyless => {
-                cached.published(candidate)?;
+            Ok((FlushStatus::UnflushedPlatform, candidate)) if keyless => {
+                cached.published(candidate, shape)?;
                 Ok(result)
             }
             status => {
                 let old = cached.take_digest();
-                if status.is_ok() {
+                if let Ok((_, candidate)) = status {
                     *pending = old.map(|old| (old, candidate));
                 }
                 Err(PUBLICATION_UNCONFIRMED.into())
@@ -467,6 +529,7 @@ impl Registry {
                         .is_some_and(|r| r.namespace == namespace && r.key == *key)
                 })
                 .ok_or("attempt registration missing")?;
+            let passive = &mut **passive;
             let registration = passive.registration.as_mut().ok_or("legacy registration")?;
             registration.source = Some(source.clone());
             if let Some(native) = &mut registration.native_settlement {
@@ -529,7 +592,7 @@ impl Registry {
                         retired_at: None,
                     };
                     passive.compact();
-                    state.passive.push(passive);
+                    state.passive.push(passive.into());
                 } else {
                     live.push(bound);
                 }
@@ -545,7 +608,7 @@ impl Registry {
                         retired_at: None,
                     };
                     passive.compact();
-                    state.passive.push(passive);
+                    state.passive.push(passive.into());
                 } else {
                     planned.push(registration);
                 }
