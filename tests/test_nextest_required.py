@@ -8,8 +8,10 @@ import os
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unittest
 from unittest import mock
+import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_nextest_ci import SHA, Fixture, junit, nci  # noqa: E402
@@ -328,6 +330,59 @@ class CollectAndSelectors(Fixture):
             self.write("sel.txt", text)
             got = self.run_cli("selector-audit", "--plan", self.dir / "plan/plan.json", "--selectors", self.dir / "sel.txt")
             self.assertEqual(got[0], rc, text)
+
+
+class WorkerJUnit(Fixture):
+    def test_archive_reports_merge_with_bounded_allocations_and_complete_evidence(self):
+        reports, names, suite_order = [], [], []
+        stdout = "nextest &lt;output&gt; &amp; " + "x" * 256
+        failure = '<failure message="boom">failed</failure>'
+        retry = '<flakyFailure time="0.2" message="retry"><system-err>retry stderr</system-err></flakyFailure>'
+        for archive in range(16):
+            suite_names = [f"archive_{archive}::case_{case}" for case in range(256)]
+            names.extend(suite_names)
+            suite_order.append(suite_names[0])
+            outcome = {0: failure, 15: retry}.get(archive, "")
+            cases = [(name, f"<system-out>{stdout}</system-out>", 0.1) for name in suite_names]
+            name, body, seconds = cases[0]
+            cases[0] = (name, outcome + body, seconds)
+            counts = 'failures="1" skipped="0"' if archive == 0 else 'failures="0" errors="0"'
+            report = junit(cases).replace('<testsuites name="nextest-run">',
+                                          f'<testsuites name="archive-{archive}" tests="256" {counts}>')
+            reports.append(self.write(f"archive-{archive}.xml", report))
+
+        plan = self.plan_ok(names, workers=1, mode="all-once")
+        self.worker_artifacts(plan)
+        merged = self.dir / "results/worker-0/junit.xml"
+        peaks = []
+        for sample in (reports[:2], reports):
+            tracemalloc.start()
+            try:
+                nci.nextest_archives.merge_junit(sample, merged)
+                peaks.append(tracemalloc.get_traced_memory()[1])
+            finally:
+                tracemalloc.stop()
+        self.assertLess(peaks[1], 3 * peaks[0], f"2 vs 16 reports, peak bytes {peaks}")
+
+        root = ET.parse(merged).getroot()
+        self.assertEqual(root.attrib, {"name": "archive-0", "tests": str(len(names)), "failures": "1",
+                                       "errors": "0", "skipped": "0"})
+        suites = root.findall("testsuite")
+        self.assertEqual([suite.find("testcase").get("name") for suite in suites], suite_order)
+        self.assertEqual(suites[0].findtext("testcase/failure"), "failed")
+        self.assertEqual(suites[-1].findtext("testcase/flakyFailure/system-err"), "retry stderr")
+        self.assertEqual(suites[-1].findtext("testcase/system-out"), "nextest <output> & " + "x" * 256)
+        rc, verdict, err = self.audit()
+        self.assertEqual(rc, 1, err)
+        self.assertEqual(verdict["totals"], {"planned": len(names), "executed": len(names),
+                                             "passed": len(names) - 1, "failed": 1, "retry_pass": 1})
+        self.assertEqual([problem["kind"] for problem in verdict["problems"]], ["failed"])
+
+        truncated = self.write("truncated.xml", "<testsuites><testsuite/>")
+        unpublished = self.dir / "junit.xml"
+        with self.assertRaises(ET.ParseError):
+            nci.nextest_archives.merge_junit([reports[0], truncated], unpublished)
+        self.assertFalse(unpublished.exists())
 
 
 if __name__ == "__main__":
