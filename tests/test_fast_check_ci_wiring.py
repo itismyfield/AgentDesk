@@ -2961,9 +2961,9 @@ jobs:
         self.assertEqual(contracts["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}")
         self.assertEqual(next(s for s in contracts["steps"] if s.get("name") == "Run script checks")["env"]["SCRIPT_CHECK_SHARD"], "contracts")
         self.assertIn("scripts_contracts", jobs["required_contexts"]["needs"])
-        for source in ("src/**.rs", "tests/**.rs", "Cargo.toml", "crates/**",
+        for source in ("src/**", "tests/**.rs", "Cargo.toml", "crates/**",
                        "scripts/ci/rust_test_sources.py", "scripts/ci/pg_test_classifier.py"):
-            self.assertIn(source, script_check_inputs.SELF_TEST_INPUTS[title])
+            self.assertIn(source, script_check_inputs.SOURCE_SCAN_INPUTS[title])
         judged = {job for gates in nextest_required.CONTEXTS.values() for group, _ in gates for job in group}
         for sweep_cache, outcome, expected in (("", "success", True), ("", "failure", False), ("", "skipped", False),
                                                ("full", "skipped", True)):

@@ -58,10 +58,11 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 for title, inputs in (line.split("\t", 1) for line in done.stdout.splitlines())}
 
     def test_unrelated_pr_reports_every_self_test_with_its_inputs(self) -> None:
-        skipped = self.cli()
+        skipped = self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps(["docs/unrelated.md"]))
         self.assertTrue(skipped)
-        self.assertEqual(set(skipped), set(selector.SELF_TEST_INPUTS))
-        for title, inputs in selector.SELF_TEST_INPUTS.items():
+        registered = selector.SELF_TEST_INPUTS | selector.SOURCE_SCAN_INPUTS
+        self.assertEqual(set(skipped), set(registered))
+        for title, inputs in registered.items():
             self.assertEqual(skipped[title], selector.COMMON_INPUTS + inputs)
 
     def test_self_test_inventory_is_nonempty_and_independent_of_pr_selection(self) -> None:
@@ -73,7 +74,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual(done.stdout.splitlines(), list(selector.SELF_TEST_INPUTS))
 
     def test_every_bundles_own_input_change_selects_it(self) -> None:
-        for title, inputs in selector.SELF_TEST_INPUTS.items():
+        for title, inputs in (selector.SELF_TEST_INPUTS | selector.SOURCE_SCAN_INPUTS).items():
             with self.subTest(title=title):
                 changed = inputs[0].replace("**", "nested/changed.py")
                 self.assertNotIn(title, self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps([changed])))
@@ -151,7 +152,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
 
     def test_added_deleted_and_renamed_paths_need_no_file_to_exist(self) -> None:
         fixture = {"alpha": ("tools/alpha/**",), "beta": ("tools/beta/**",)}
-        with patch.object(selector, "SELF_TEST_INPUTS", fixture):
+        with patch.object(selector, "SELF_TEST_INPUTS", fixture), patch.object(selector, "SOURCE_SCAN_INPUTS", {}):
             for paths in (["tools/alpha/new/deep.sh"], ["tools/alpha/deleted.sh"],
                           ["tools/alpha/old.sh", "renamed/new.sh"]):
                 with self.subTest(paths=paths):
@@ -188,6 +189,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         titles = [line.split("\t", 1)[1] for line in done.stdout.splitlines()]
         self.assertEqual(set(selector.SELF_TEST_INPUTS) - set(titles), set())
+        self.assertEqual(set(selector.SOURCE_SCAN_INPUTS) - set(titles), set())
         self.assertTrue(set(titles) - set(selector.SELF_TEST_INPUTS))
 
     def test_pr_workflow_passes_all_changed_paths_and_the_changes_outcome(self) -> None:
@@ -421,16 +423,15 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual(self.executed(done), {
             "fixture current source", "TUI relay e2e harness unit tests (#5065/#5997)",
             "User feature map static check", "User feature map generation contract",
-            *SRC_SCAN_CHECKS,
         })
-        self.assertEqual(done.stdout.count("skipped: 입력 변경 없음 ("),
-                         len(selector.SELF_TEST_INPUTS) - 3 - len(SRC_SCAN_CHECKS))
+        self.assertEqual(done.stdout.count("skipped: 입력 변경 없음 ("), len(selector.SELF_TEST_INPUTS) - 3)
 
     def test_src_scan_checks_skip_without_rust_and_run_on_rust_script_baseline_or_lexer(self) -> None:
-        self.assertLessEqual(SRC_SCAN_CHECKS, selector.SELF_TEST_INPUTS.keys())
+        self.assertEqual(SRC_SCAN_CHECKS, set(selector.SOURCE_SCAN_INPUTS))
+        self.assertTrue(SRC_SCAN_CHECKS.isdisjoint(selector.SELF_TEST_INPUTS))
         skipped = self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps(["docs/notes.md", "scripts/other.sh"]))
         self.assertLessEqual(SRC_SCAN_CHECKS, skipped.keys())
-        for path in ("src/lib.rs", "src/services/new/violation.rs"):
+        for path in ("src/lib.rs", "src/services/new/violation.rs", "src/services/tui_input/ledger/notes.md"):
             with self.subTest(path=path):
                 self.assertTrue(SRC_SCAN_CHECKS.isdisjoint(
                     self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps([path]))))
@@ -450,6 +451,8 @@ class ScriptCheckInputSelection(unittest.TestCase):
             "scripts/ci/test_wait_allowlist.txt": "Rust test source wiring and PG classification",
             "tests/runtime_root.rs": "Rust test source wiring and PG classification",
             "scripts/check_test_mutex_poison_recovery.py": MUTEX_TITLE,
+            "Cargo.toml": "Durable frontier writer per-file call-site allowlist (#5071)",
+            "tests/new_proof.rs": "Config snapshot disk-reader zero guard",
         }
         for path, title in owned.items():
             with self.subTest(path=path):

@@ -36,7 +36,8 @@ USER_FEATURE_MAP_INPUTS = (
     "*.rs",
 )
 RUST_SCAN_INPUTS = (
-    "src/**.rs",
+    "src/**",
+    "Cargo.toml",
     "scripts/rust_lex.py",
     "scripts/rust_cfg.py",
     "scripts/rust_production.py",
@@ -50,7 +51,6 @@ RUST_SCAN_INPUTS = (
     "scripts/check_intake_outbox_done_writer_call_sites.py",
     "scripts/ci/rust_test_sources.py",
 )
-WORKSPACE_INPUTS = ("Cargo.toml", "crates/**")
 
 # Broad script/test roots cover imported helpers and fixture-copy dependencies.
 # Source assertions retain their explicit source inputs instead of hiding them.
@@ -150,6 +150,9 @@ SELF_TEST_INPUTS: dict[str, tuple[str, ...]] = {
         ".githooks/**",
         "policies/**",
     ),
+}
+
+SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
     "hrot transition sender surface": (
         "scripts/check_hrot_sender_surface.py",
         "scripts/check_o_shadow_write_zero.py",
@@ -179,7 +182,7 @@ SELF_TEST_INPUTS: dict[str, tuple[str, ...]] = {
         "scripts/crate_split/extract_cfg_test_attach.py",
         "tests/test_crate_cfg_test.py",
         "tests/fixtures/herdr_writer/**",
-        *WORKSPACE_INPUTS,
+        "crates/**",
         *RUST_SCAN_INPUTS,
     ),
     "TUI O writer census: Legacy send sites and cutover gates": (
@@ -197,6 +200,7 @@ SELF_TEST_INPUTS: dict[str, tuple[str, ...]] = {
         "scripts/config_snapshot_reader_exceptions.json",
         "scripts/check_writer_gate_ci_wiring.py",
         "tests/test_config_snapshot_readers.py",
+        "tests/**.rs",
         *RUST_SCAN_INPUTS,
     ),
     "Dormant boot retirement census": (
@@ -232,13 +236,13 @@ SELF_TEST_INPUTS: dict[str, tuple[str, ...]] = {
         "scripts/ci/test_wait_allowlist.d/**",
         "scripts/ci/wait_allow_entries.py",
         "tests/**.rs",
-        *WORKSPACE_INPUTS,
+        "crates/**",
         *RUST_SCAN_INPUTS,
     ),
     "Process-global Mutex<()> poison-recovery gate (#5185)": (
         "scripts/check_test_mutex_poison_recovery.py",
         "tests/test_check_test_mutex_poison_recovery.py",
-        "src/**.rs",
+        "src/**",
     ),
 }
 
@@ -266,7 +270,7 @@ def skipped_checks(env: Mapping[str, str]) -> dict[str, tuple[str, ...]]:
     if paths is None:
         return {}
     skipped = {}
-    for title, inputs in SELF_TEST_INPUTS.items():
+    for title, inputs in (SELF_TEST_INPUTS | SOURCE_SCAN_INPUTS).items():
         all_inputs = COMMON_INPUTS + inputs
         if not any(fnmatchcase(path, pattern) for path in paths for pattern in all_inputs):
             skipped[title] = all_inputs
