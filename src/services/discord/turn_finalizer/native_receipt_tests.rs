@@ -105,6 +105,15 @@ async fn a_restored_queued_command_opens_the_boot_gate_after_its_turn_ends_pg() 
 
 #[tokio::test]
 async fn a_busy_paste_absorbed_after_a_contentless_enqueue_is_delivered_across_restart_pg() {
+    absorbed_paste_is_delivered_across_restart(ChannelId::new(8487004), false).await;
+}
+
+#[tokio::test]
+async fn an_absorbed_paste_beside_a_not_sent_sibling_attempt_is_delivered_across_restart_pg() {
+    absorbed_paste_is_delivered_across_restart(ChannelId::new(8487005), true).await;
+}
+
+async fn absorbed_paste_is_delivered_across_restart(channel: ChannelId, not_sent_sibling: bool) {
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::turn_finalizer::native_prepare;
     use crate::services::tui_input::human_frame::history::v2::native_delivery::Delivered;
@@ -116,9 +125,22 @@ async fn a_busy_paste_absorbed_after_a_contentless_enqueue_is_delivered_across_r
     let pool = db.connect_and_migrate().await;
     let root = runtime.path().join("runtime");
     let mut shared = b2b_shared(Some(pool.clone()));
-    let channel = ChannelId::new(8487004);
     let namespace = format!("claude/{}", shared.token_hash);
     let frames = root.join("injected_frames.json");
+    if not_sent_sibling {
+        let refused = Fixture::at_namespace(
+            frames.clone(),
+            channel.get(),
+            channel.get() + 1,
+            false,
+            json!({"host":"herdr", "owner":"fixture-pane", "execution_nonce":"incarnation-0"}),
+            &namespace,
+        );
+        refused
+            .history
+            .native_not_sent_blocking(&namespace, &refused.ticket)
+            .unwrap();
+    }
     let f = Fixture::at_namespace(
         frames.clone(),
         channel.get(),
