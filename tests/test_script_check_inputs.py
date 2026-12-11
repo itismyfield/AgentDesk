@@ -22,6 +22,21 @@ from scripts.ci import script_check_inputs as selector
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "scripts/ci/script_check_inputs.py"
 TIMING = "scripts/ci/script_check_timing.sh"
+SRC_SCAN_CHECKS = {
+    "hrot transition sender surface",
+    "Destructive call-site per-file ratchet (#5071 T3-A4)",
+    "Durable frontier writer per-file call-site allowlist (#5071)",
+    "Input thread mapping census",
+    "Dependency crate test-only cfg ratchet",
+    "TUI O writer census: Legacy send sites and cutover gates",
+    "Config snapshot disk-reader zero guard",
+    "Dormant boot retirement census",
+    "Intake-outbox done writer per-file call-site allowlist (#5071 T2)",
+    "Run-owner raw owner-write allowlist",
+    "Rust test source wiring and PG classification",
+    "Process-global Mutex<()> poison-recovery gate (#5185)",
+}
+MUTEX_TITLE = "Process-global Mutex<()> poison-recovery gate (#5185)"
 
 
 class ScriptCheckInputSelection(unittest.TestCase):
@@ -406,8 +421,68 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual(self.executed(done), {
             "fixture current source", "TUI relay e2e harness unit tests (#5065/#5997)",
             "User feature map static check", "User feature map generation contract",
+            *SRC_SCAN_CHECKS,
         })
-        self.assertEqual(done.stdout.count("skipped: 입력 변경 없음 ("), len(selector.SELF_TEST_INPUTS) - 3)
+        self.assertEqual(done.stdout.count("skipped: 입력 변경 없음 ("),
+                         len(selector.SELF_TEST_INPUTS) - 3 - len(SRC_SCAN_CHECKS))
+
+    def test_src_scan_checks_skip_without_rust_and_run_on_rust_script_baseline_or_lexer(self) -> None:
+        self.assertLessEqual(SRC_SCAN_CHECKS, selector.SELF_TEST_INPUTS.keys())
+        skipped = self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps(["docs/notes.md", "scripts/other.sh"]))
+        self.assertLessEqual(SRC_SCAN_CHECKS, skipped.keys())
+        for path in ("src/lib.rs", "src/services/new/violation.rs"):
+            with self.subTest(path=path):
+                self.assertTrue(SRC_SCAN_CHECKS.isdisjoint(
+                    self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps([path]))))
+        lexer_users = SRC_SCAN_CHECKS - {MUTEX_TITLE}
+        for path in ("scripts/rust_lex.py", "scripts/rust_cfg.py", "scripts/rust_production.py",
+                     "scripts/test_only_module_skip_pin.d/new.txt"):
+            with self.subTest(path=path):
+                self.assertTrue(lexer_users.isdisjoint(
+                    self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps([path]))))
+        owned = {
+            "scripts/destructive_call_site_baseline.json": "Destructive call-site per-file ratchet (#5071 T3-A4)",
+            "scripts/crate_cfg_test_baseline.txt": "Dependency crate test-only cfg ratchet",
+            "crates/adk-base/Cargo.toml": "Dependency crate test-only cfg ratchet",
+            "scripts/config_snapshot_reader_exceptions.json": "Config snapshot disk-reader zero guard",
+            "scripts/tui_o_body_probes.json": "TUI O writer census: Legacy send sites and cutover gates",
+            "policies/lib/auto-queue-log.js": "Run-owner raw owner-write allowlist",
+            "scripts/ci/test_wait_allowlist.txt": "Rust test source wiring and PG classification",
+            "tests/runtime_root.rs": "Rust test source wiring and PG classification",
+            "scripts/check_test_mutex_poison_recovery.py": MUTEX_TITLE,
+        }
+        for path, title in owned.items():
+            with self.subTest(path=path):
+                self.assertNotIn(title, self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps([path])))
+
+    def test_src_scan_violation_fails_the_real_block_unless_rust_is_unchanged(self) -> None:
+        aggregate = (ROOT / "scripts/ci-script-checks.sh").read_text()
+        sections = re.split(r"(?=^if run_check )", aggregate, flags=re.MULTILINE)
+        block, = [section for section in sections[1:] if f'"{MUTEX_TITLE}"' in section.splitlines()[0]]
+        with tempfile.TemporaryDirectory(prefix="src-scan-violation-") as directory:
+            root = Path(directory)
+            for rel in ("scripts/ci/script_check_inputs.py", TIMING,
+                        "scripts/check_test_mutex_poison_recovery.py"):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes((ROOT / rel).read_bytes())
+            (root / "src").mkdir()
+            (root / "src/lib.rs").write_text(
+                "static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());\n"
+                "fn hold() { let _guard = GATE.lock().unwrap(); }\n")
+            runner = root / "checks.sh"
+            runner.write_text(sections[0] + block)
+            for changed, failed in ((["src/lib.rs"], True), (["docs/notes.md"], False)):
+                with self.subTest(changed=changed):
+                    done = subprocess.run(
+                        ["/bin/bash", str(runner)], cwd=root,
+                        env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_SHARD="contracts",
+                                     BASH_ENV="/dev/null", GITHUB_STEP_SUMMARY="",
+                                     SCRIPT_CHECK_CHANGED_FILES=json.dumps(changed)),
+                        capture_output=True, text=True, timeout=60)
+                    output = done.stdout + done.stderr
+                    self.assertEqual(done.returncode != 0, failed, output)
+                    self.assertEqual(f"FAIL: {MUTEX_TITLE}" in output, failed, output)
+                    self.assertEqual(f"skipped: 입력 변경 없음" in done.stdout, not failed, output)
 
     def test_runner_continuous_manifest_input_executes_tui_relay_harness(self) -> None:
         path = "docs/e2e-continuous/bundles.schema1.json"
