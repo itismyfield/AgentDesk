@@ -155,6 +155,10 @@ fn duplicate_receipt_has_one_owner_and_commits_once() {
         settlement.provenance(&source(1), ReceiptKind::User, 20),
         Provenance::Attempt(id("x"))
     );
+    assert_eq!(
+        run(&mut settlement, "x", Command::RecordReceipt(receipt(1, 21))),
+        Err(Refusal::ReceiptConflict)
+    );
     run(&mut settlement, "x", executed(20)).unwrap();
     assert_eq!(
         run(&mut settlement, "x", Command::RecordReceipt(receipt(1, 20))),
@@ -187,7 +191,9 @@ fn control_and_result_race_fixes_one_outcome() {
     );
     assert!(settlement.commit_failed(revision));
     assert_eq!(outcome(&settlement, "x"), None);
-    durable(&mut settlement, cancel).unwrap();
+    let retry = settlement.apply(EPOCH, cancel).unwrap().unwrap();
+    assert!(!settlement.commit_ack(revision));
+    assert!(settlement.commit_ack(retry));
 
     assert_eq!(
         run(&mut settlement, "x", executed(20)),
@@ -226,6 +232,44 @@ fn control_and_result_race_fixes_one_outcome() {
         ),
         Err(Refusal::StaleEpoch)
     );
+    plan(&mut settlement, "z", 3, 3).unwrap();
+    keyed_with_receipt(&mut settlement, "z", 3, 40);
+    let supersession = |by: &str, ordinal, row| Supersession {
+        by: id(by),
+        receipt: receipt(ordinal, row),
+    };
+    let barrier = |by| {
+        Command::RecordBarrier(Barrier {
+            superseded_by: Some(by),
+        })
+    };
+    assert_eq!(
+        run(&mut settlement, "z", barrier(supersession("x", 2, 30))),
+        Err(Refusal::UnprovenSupersession)
+    );
+    run(&mut settlement, "z", barrier(supersession("y", 2, 30))).unwrap();
+    for refused in [
+        Command::CommitSuperseded(supersession("x", 1, 20)),
+        Command::CommitOutcome(Outcome {
+            disposition: Disposition::Cancelled,
+            range: None,
+        }),
+    ] {
+        assert!(matches!(
+            run(&mut settlement, "z", refused),
+            Err(Refusal::Illegal { .. })
+        ));
+    }
+    run(
+        &mut settlement,
+        "z",
+        Command::CommitSuperseded(supersession("y", 2, 30)),
+    )
+    .unwrap();
+    assert_eq!(
+        outcome(&settlement, "z").unwrap().disposition,
+        Disposition::Cancelled
+    );
     assert_eq!(
         outcome(&settlement, "x").unwrap().disposition,
         Disposition::Cancelled
@@ -242,7 +286,7 @@ fn floor_stops_at_the_first_open_source_and_caps_hold_admission() {
         CHANNEL,
         EPOCH,
         Budget {
-            passive: 1,
+            passive: 0,
             debt: 3,
         },
     );
@@ -260,6 +304,10 @@ fn floor_stops_at_the_first_open_source_and_caps_hold_admission() {
             run(&mut settlement, &key, command).unwrap();
         }
     }
+    assert_eq!(
+        plan(&mut settlement, "s4", 4, 4),
+        Err(Refusal::AdmissionHeld)
+    );
     let close = |ordinal| SettlementEvent::CloseSource { ordinal };
     durable(&mut settlement, close(1)).unwrap();
     durable(&mut settlement, close(3)).unwrap();
@@ -274,6 +322,60 @@ fn floor_stops_at_the_first_open_source_and_caps_hold_admission() {
 
     durable(&mut settlement, close(2)).unwrap();
     assert_eq!(seen(&settlement, 2), Provenance::BelowFloor);
-    assert_eq!(seen(&settlement, 3), Provenance::Attempt(id("s3")));
+    assert_eq!(seen(&settlement, 3), Provenance::BelowFloor);
     plan(&mut settlement, "s4", 4, 4).unwrap();
+}
+
+#[test]
+fn one_input_result_survives_compression_and_the_floor_refuses_old_evidence() {
+    let mut settlement = ChannelSettlement::new(
+        CHANNEL,
+        EPOCH,
+        Budget {
+            passive: 1,
+            debt: 4,
+        },
+    );
+    for input in 10..14 {
+        let key = format!("n{input}");
+        plan(&mut settlement, &key, input, input).unwrap();
+        run(&mut settlement, &key, Command::MarkNotSent).unwrap();
+    }
+    assert!(settlement.input_not_sent(13));
+
+    plan(&mut settlement, "a", 1, 42).unwrap();
+    plan(&mut settlement, "b", 1, 43).unwrap();
+    keyed_with_receipt(&mut settlement, "a", 2, 20);
+    run(&mut settlement, "a", executed(20)).unwrap();
+    run(&mut settlement, "b", Command::BindSource(handle(2))).unwrap();
+    run(&mut settlement, "b", Command::MarkKeyed).unwrap();
+    assert_eq!(
+        run(&mut settlement, "b", Command::RecordReceipt(receipt(2, 30))),
+        Err(Refusal::InputDelivered("a".into()))
+    );
+    assert_eq!(
+        durable(&mut settlement, SettlementEvent::CloseSource { ordinal: 2 }),
+        Err(Refusal::SourceLive)
+    );
+
+    plan(&mut settlement, "zc", 2, 50).unwrap();
+    run(&mut settlement, "zc", Command::MarkNotSent).unwrap();
+    plan(&mut settlement, "d", 2, 51).unwrap();
+    keyed_with_receipt(&mut settlement, "d", 1, 50);
+    for command in [executed(50), Command::AckCleanup, Command::Retire] {
+        run(&mut settlement, "d", command).unwrap();
+    }
+    durable(&mut settlement, SettlementEvent::CloseSource { ordinal: 1 }).unwrap();
+    assert!(settlement.attempt(&id("d")).is_none());
+    assert!(!settlement.input_not_sent(2));
+
+    plan(&mut settlement, "e", 3, 52).unwrap();
+    assert_eq!(
+        run(&mut settlement, "e", Command::BindSource(handle(1))),
+        Err(Refusal::BelowFloor)
+    );
+    assert_eq!(
+        run(&mut settlement, "b", Command::RecordReceipt(receipt(1, 50))),
+        Err(Refusal::BelowFloor)
+    );
 }

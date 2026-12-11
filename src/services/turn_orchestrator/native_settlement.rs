@@ -7,8 +7,9 @@ use std::collections::BTreeMap;
 
 pub use phase::{
     AttemptPhase, Barrier, Command, Control, Disposition, Frame, Outcome, Receipt, ReceiptKind,
-    Refusal, SourceHandle, SourceId,
+    Receipts, Refusal, SourceHandle, SourceId, Supersession,
 };
+use retention::Obligation;
 pub use retention::{Budget, Provenance};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -47,10 +48,24 @@ pub enum SettlementEvent {
 
 type RowKey = (SourceId, ReceiptKind, u64);
 
+fn row_key(receipt: &Receipt) -> RowKey {
+    (receipt.source.clone(), receipt.kind, receipt.row)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct InputRecord {
+    planned: u32,
+    no_key: u32,
+    not_sent: bool,
+    may_have_sent: bool,
+    delivered: Option<AttemptId>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct State {
     revision: u64,
     attempts: BTreeMap<AttemptId, Attempt>,
+    inputs: BTreeMap<u64, InputRecord>,
     rows: BTreeMap<RowKey, AttemptId>,
     floor: retention::Floor,
 }
@@ -60,6 +75,7 @@ pub struct ChannelSettlement {
     channel: u64,
     epoch: u64,
     budget: Budget,
+    issued: u64,
     committed: State,
     pending: Option<State>,
 }
@@ -70,6 +86,7 @@ impl ChannelSettlement {
             channel,
             epoch,
             budget,
+            issued: 0,
             committed: State::default(),
             pending: None,
         }
@@ -100,12 +117,13 @@ impl ChannelSettlement {
             SettlementEvent::Attempt { attempt, command } => {
                 self.transition(&mut next, attempt, &command)?
             }
-            SettlementEvent::CloseSource { ordinal } => next.floor.close(ordinal),
+            SettlementEvent::CloseSource { ordinal } => close_source(&mut next, ordinal)?,
         };
         if !changed {
             return Ok(None);
         }
-        next.revision += 1;
+        self.issued += 1;
+        next.revision = self.issued;
         self.budget.prune(&mut next);
         let revision = next.revision;
         self.pending = Some(next);
@@ -137,22 +155,12 @@ impl ChannelSettlement {
     }
 
     pub fn input_not_sent(&self, input: u64) -> bool {
-        let siblings: Vec<&AttemptPhase> = self
-            .committed
-            .attempts
-            .values()
-            .filter(|attempt| attempt.ticket.input == input)
-            .map(|attempt| &attempt.phase)
-            .collect();
-        siblings
-            .iter()
-            .any(|phase| matches!(phase, AttemptPhase::NotSent { .. }))
-            && siblings.iter().all(|phase| {
-                matches!(
-                    phase,
-                    AttemptPhase::NotSent { .. } | AttemptPhase::Abandoned { .. }
-                )
-            })
+        self.committed.inputs.get(&input).is_some_and(|record| {
+            record.not_sent
+                && !record.may_have_sent
+                && record.delivered.is_none()
+                && record.no_key == record.planned
+        })
     }
 
     pub fn provenance(&self, source: &SourceId, kind: ReceiptKind, row: u64) -> Provenance {
@@ -188,6 +196,7 @@ impl ChannelSettlement {
             return Err(Refusal::AdmissionHeld);
         }
         next.attempts.insert(attempt, planned);
+        next.inputs.entry(ticket.input).or_default().planned += 1;
         Ok(true)
     }
 
@@ -197,24 +206,35 @@ impl ChannelSettlement {
         id: AttemptId,
         command: &Command,
     ) -> Result<bool, Refusal> {
-        let current = next
-            .attempts
-            .get(&id)
-            .ok_or(Refusal::UnknownAttempt)?
-            .phase
-            .clone();
+        let attempt = next.attempts.get(&id).ok_or(Refusal::UnknownAttempt)?;
+        let (input, current) = (attempt.ticket.input, attempt.phase.clone());
         match command {
             Command::BindSource(handle) => {
                 if handle.owner != self.channel {
                     return Err(Refusal::ForeignSource);
                 }
+                if next.floor.covers(handle.ordinal) || next.floor.covers_source(&handle.source) {
+                    return Err(Refusal::BelowFloor);
+                }
             }
             Command::RecordReceipt(receipt) => {
-                let key = (receipt.source.clone(), receipt.kind, receipt.row);
-                match next.rows.get(&key) {
+                match next.rows.get(&row_key(receipt)) {
                     Some(owner) if *owner == id => return Ok(false),
                     Some(owner) => return Err(Refusal::RowOwned(owner.key.clone())),
                     None => {}
+                }
+                if next.floor.covers_source(&receipt.source) {
+                    return Err(Refusal::BelowFloor);
+                }
+                match &next
+                    .inputs
+                    .get(&input)
+                    .and_then(|record| record.delivered.clone())
+                {
+                    Some(owner) if *owner != id => {
+                        return Err(Refusal::InputDelivered(owner.key.clone()));
+                    }
+                    _ => {}
                 }
                 if let Some(source) = current.source() {
                     let [start, end] = source.range;
@@ -229,6 +249,15 @@ impl ChannelSettlement {
                     return Err(Refusal::Contested(rival.key.clone()));
                 }
             }
+            Command::RecordBarrier(Barrier {
+                superseded_by: Some(supersession),
+            }) => {
+                if supersession.by == id
+                    || next.rows.get(&row_key(&supersession.receipt)) != Some(&supersession.by)
+                {
+                    return Err(Refusal::UnprovenSupersession);
+                }
+            }
             _ => {}
         }
         let Some(phase) = current.apply(command)? else {
@@ -237,17 +266,39 @@ impl ChannelSettlement {
         if let Command::BindSource(handle) = command {
             next.floor.register(&handle.source, handle.ordinal);
         }
-        if let Command::RecordReceipt(receipt) = command {
-            next.rows.insert(
-                (receipt.source.clone(), receipt.kind, receipt.row),
-                id.clone(),
-            );
+        let record = next.inputs.entry(input).or_default();
+        match (&phase, command) {
+            (_, Command::RecordReceipt(receipt)) => {
+                record.delivered = Some(id.clone());
+                next.rows.insert(row_key(receipt), id.clone());
+            }
+            (AttemptPhase::NotSent { .. }, _) => {
+                record.no_key += 1;
+                record.not_sent = true;
+            }
+            (AttemptPhase::Abandoned { .. }, _) => record.no_key += 1,
+            (AttemptPhase::Keyed { .. }, _) => record.may_have_sent = true,
+            _ => {}
         }
         if let Some(attempt) = next.attempts.get_mut(&id) {
             attempt.phase = phase;
         }
         Ok(true)
     }
+}
+
+fn close_source(state: &mut State, ordinal: u64) -> Result<bool, Refusal> {
+    let live = state.attempts.values().any(|attempt| {
+        attempt
+            .phase
+            .source()
+            .is_some_and(|source| source.ordinal == ordinal)
+            && retention::obligation(&state.floor, &attempt.phase) == Obligation::Debt
+    });
+    if live {
+        return Err(Refusal::SourceLive);
+    }
+    Ok(state.floor.close(ordinal))
 }
 
 fn rival<'a>(

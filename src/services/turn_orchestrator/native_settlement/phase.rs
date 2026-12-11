@@ -1,4 +1,8 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
+
+use super::AttemptId;
+
+pub type Receipts = BTreeMap<ReceiptKind, Receipt>;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SourceId {
@@ -36,8 +40,14 @@ pub struct Receipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Supersession {
+    pub by: AttemptId,
+    pub receipt: Receipt,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Barrier {
-    pub superseded_by: Option<String>,
+    pub superseded_by: Option<Supersession>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +82,7 @@ pub enum Command {
     RecordBarrier(Barrier),
     CommitOutcome(Outcome),
     CommitControl(Control),
+    CommitSuperseded(Supersession),
     CommitAbstain { source_idle: bool },
     AckWithdrawalNotice,
     AckCleanup,
@@ -100,28 +111,28 @@ pub enum AttemptPhase {
     Receipted {
         source: SourceHandle,
         frame: Frame,
-        receipts: BTreeSet<Receipt>,
+        receipts: Receipts,
     },
     Barriered {
         source: SourceHandle,
         frame: Frame,
-        receipts: BTreeSet<Receipt>,
+        receipts: Receipts,
         barrier: Barrier,
     },
     OutcomeCommitted {
         source: Option<SourceHandle>,
-        receipts: BTreeSet<Receipt>,
+        receipts: Receipts,
         outcome: Outcome,
         withdrawal_notice_acked: bool,
     },
     CleanupDone {
         source: Option<SourceHandle>,
-        receipts: BTreeSet<Receipt>,
+        receipts: Receipts,
         outcome: Outcome,
     },
     Retired {
         source: Option<SourceHandle>,
-        receipts: BTreeSet<Receipt>,
+        receipts: Receipts,
         disposition: Disposition,
     },
 }
@@ -137,6 +148,11 @@ pub enum Refusal {
     Unbound,
     InvalidOutcome,
     OutcomeFixed,
+    ReceiptConflict,
+    BelowFloor,
+    SourceLive,
+    UnprovenSupersession,
+    InputDelivered(String),
     RowOwned(String),
     Contested(String),
     Illegal {
@@ -180,6 +196,7 @@ impl Command {
             Self::RecordBarrier(_) => "RecordBarrier",
             Self::CommitOutcome(_) => "CommitOutcome",
             Self::CommitControl(_) => "CommitControl",
+            Self::CommitSuperseded(_) => "CommitSuperseded",
             Self::CommitAbstain { .. } => "CommitAbstain",
             Self::AckWithdrawalNotice => "AckWithdrawalNotice",
             Self::AckCleanup => "AckCleanup",
@@ -191,6 +208,7 @@ impl Command {
         match self {
             Self::CommitOutcome(outcome) => Some(*outcome),
             Self::CommitControl(control) => Some(Outcome::of(*control)),
+            Self::CommitSuperseded(_) => Some(Outcome::of(Control::Cancelled)),
             Self::CommitAbstain { .. } => Some(Outcome {
                 disposition: Disposition::Abstained,
                 range: None,
@@ -240,7 +258,7 @@ impl AttemptPhase {
         }
     }
 
-    pub fn receipts(&self) -> Option<&BTreeSet<Receipt>> {
+    pub fn receipts(&self) -> Option<&Receipts> {
         match self {
             Self::Receipted { receipts, .. }
             | Self::Barriered { receipts, .. }
@@ -298,7 +316,7 @@ impl AttemptPhase {
                 };
             }
         }
-        let committed = |source: Option<&SourceHandle>, receipts: Option<&BTreeSet<Receipt>>| {
+        let committed = |source: Option<&SourceHandle>, receipts: Option<&Receipts>| {
             let outcome = command.outcome().ok_or_else(illegal)?;
             Ok(Some(Self::OutcomeCommitted {
                 source: source.cloned(),
@@ -351,7 +369,7 @@ impl AttemptPhase {
             ) => Ok(Some(Self::Receipted {
                 source: source.clone(),
                 frame: *frame,
-                receipts: BTreeSet::from([receipt.clone()]),
+                receipts: Receipts::from([(receipt.kind, receipt.clone())]),
             })),
             (
                 Self::Receipted {
@@ -361,11 +379,13 @@ impl AttemptPhase {
                 },
                 Command::RecordReceipt(receipt),
             ) => {
-                if receipts.contains(receipt) {
-                    return Ok(None);
+                match receipts.get(&receipt.kind) {
+                    Some(held) if held == receipt => return Ok(None),
+                    Some(_) => return Err(Refusal::ReceiptConflict),
+                    None => {}
                 }
                 let mut receipts = receipts.clone();
-                receipts.insert(receipt.clone());
+                receipts.insert(receipt.kind, receipt.clone());
                 Ok(Some(Self::Receipted {
                     source: source.clone(),
                     frame: *frame,
@@ -409,15 +429,12 @@ impl AttemptPhase {
                 Self::Barriered {
                     barrier:
                         Barrier {
-                            superseded_by: Some(_),
+                            superseded_by: Some(exact),
                         },
                     ..
                 },
-                Command::CommitOutcome(Outcome {
-                    disposition: Disposition::Cancelled,
-                    ..
-                }),
-            ) => committed(self.source(), self.receipts()),
+                Command::CommitSuperseded(evidence),
+            ) if exact == evidence => committed(self.source(), self.receipts()),
             (
                 Self::OutcomeCommitted {
                     source,
