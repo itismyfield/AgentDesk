@@ -191,7 +191,7 @@ impl From<ThreadLaunch> for HostDecision {
     }
 }
 
-pub(crate) async fn admits_thread_bootstrap(
+pub async fn admits_thread_bootstrap(
     pool: Option<&PgPool>,
     token_hash: &str,
     provider: &ProviderKind,
