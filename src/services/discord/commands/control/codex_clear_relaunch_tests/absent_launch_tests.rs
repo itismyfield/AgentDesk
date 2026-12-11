@@ -390,6 +390,7 @@ async fn restored_head_reaches_provider_with_capture(
         .unwrap_or_else(|poison| poison.into_inner()) = Some(hold_tx);
     let _hold_reset = HoldHookReset;
     fixture.fake.take_calls();
+    fixture.serve();
     let deps = crate::services::discord::router::IntakeDeps {
         http: &api.http,
         cache: None,
