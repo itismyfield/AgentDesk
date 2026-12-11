@@ -156,6 +156,7 @@ pub async fn recover_ended(
     let held = settle_and_release(
         &shared,
         &provider,
+        channel,
         &record.execution_nonce,
         turn,
         (transition, fence),

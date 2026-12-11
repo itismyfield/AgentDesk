@@ -281,6 +281,7 @@ pub use terminate_hook_tests::{
 async fn settle_and_release<E>(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
+    channel: ChannelId,
     nonce: &str,
     turn: Option<CapturedTurn>,
     exclusion: E,
@@ -292,7 +293,7 @@ async fn settle_and_release<E>(
     }
     #[cfg(any(test, feature = "test-support"))]
     run_probe(&SETTLEMENT_WINDOW).await;
-    let result = settle_captured(shared, provider, turn).await;
+    let result = settle_captured(shared, provider, Some((channel, nonce)), turn).await;
     #[cfg(any(test, feature = "test-support"))]
     run_probe(&AFTER_SETTLEMENT).await;
     match result {
@@ -304,6 +305,7 @@ async fn settle_and_release<E>(
 pub async fn settle_captured(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
+    _retired: Option<(ChannelId, &str)>,
     turn: Option<CapturedTurn>,
 ) -> TerminationResult {
     let Some(CapturedTurn {
@@ -597,7 +599,7 @@ async fn terminate_scoped(
     let nonce = record.execution_nonce.clone();
     let exclusion = (transition, fence);
     let (transition, fence) =
-        settle_and_release(&shared, &provider, &nonce, turn, exclusion).await?;
+        settle_and_release(&shared, &provider, channel, &nonce, turn, exclusion).await?;
     let parts = (transition, fence, actor, token);
     let held = RetiredExclusion::new(
         parts,

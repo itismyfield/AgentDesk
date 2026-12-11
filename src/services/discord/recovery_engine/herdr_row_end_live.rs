@@ -119,7 +119,7 @@ pub(super) async fn end_live(
     #[cfg(any(test, feature = "test-support"))]
     super::row_end_hook_tests::hook("live_before_settle").await;
     let token = turn.token.clone();
-    let settled = settle_captured(shared, provider, Some(turn)).await;
+    let settled = settle_captured(shared, provider, None, Some(turn)).await;
     if settled != TerminationResult::Retired {
         return keep(&row, "retired, settlement unconfirmed");
     }
