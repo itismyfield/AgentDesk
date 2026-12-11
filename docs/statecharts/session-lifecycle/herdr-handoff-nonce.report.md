@@ -250,8 +250,10 @@ resumed forever. The fix adds two rules:
 
 - `SuccessorRetired`: a Retired row whose own launch resumed the recorded session proves the
   binding's execution ended, since that launch was only made after it ended.
-- `Stale`: after two consecutive exits of resumes of the same session (no start logged in
-  between) the next launch skips selection and starts fresh, telling the channel once.
+- `Stale`: the next install counts a Retired never-started resume of the same session in the
+  original's resume plan (`resume_remaining`), whether or not the SessionStart wait saw the exit;
+  a started execution in between resets it. When the second such row is observed the launch skips
+  selection and starts fresh, and the channel is told once after the fresh pane is created.
 
 `ResumeOrFresh` asks that the input is eventually delivered, and that a fresh delivery was told.
 
@@ -260,6 +262,7 @@ resumed forever. The fix adds two rules:
 | DeadBefore | neither rule | RED |
 | DeadNoSuccessor | no `SuccessorRetired` | RED |
 | DeadNoFresh | no `Stale` | RED |
+| DeadWaitCount | counts only exits the wait saw | RED |
 | DeadFixed | none | GREEN |
 
 Earlier configs never set `succ` or `deaths`, so their results are unchanged.

@@ -5,6 +5,7 @@ session-lifecycle/HerdrHandoffNonceDeadBefore.cfg	HerdrHandoffNonce	-	ResumeOrFr
 session-lifecycle/HerdrHandoffNonceDeadFixed.cfg	HerdrHandoffNonce	-	-
 session-lifecycle/HerdrHandoffNonceDeadNoFresh.cfg	HerdrHandoffNonce	-	ResumeOrFresh
 session-lifecycle/HerdrHandoffNonceDeadNoSuccessor.cfg	HerdrHandoffNonce	-	ResumeOrFresh
+session-lifecycle/HerdrHandoffNonceDeadWaitCount.cfg	HerdrHandoffNonce	-	ResumeOrFresh
 session-lifecycle/HerdrHandoffNonceFixedDirect.cfg	HerdrHandoffNonce	-	-
 session-lifecycle/HerdrHandoffNonceFixedFailedCreate.cfg	HerdrHandoffNonce	-	-
 session-lifecycle/HerdrHandoffNonceFixedHangul.cfg	HerdrHandoffNonce	-	-

@@ -665,7 +665,13 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             ports
                 .exited
                 .store(!(late && attempt == 0), Ordering::SeqCst);
+            let unproven = !late && attempt == 0;
+            *host.evidence.lock().unwrap() = match unproven {
+                true => Err(EvidenceGap::NoneYet),
+                false => Ok(100),
+            };
             let error = launch(&next, 71).err().expect("no start was sent");
+            assert_eq!(error.contains(":unproven"), unproven, "{error}");
             let current = std::fs::read_to_string(&marker).unwrap().trim().to_owned();
             assert_ne!(current, previous, "{drift:?} attempt {attempt}: {error}");
             let context = execution_context("claude", &current).unwrap();
@@ -684,7 +690,12 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             previous = current;
         }
         assert_eq!(host.creates.load(Ordering::SeqCst), 4);
-        let notices = crate::services::claude::fresh_notice::posted_for_tests(&session_id);
+        let notices: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM message_outbox WHERE content LIKE $1")
+                .bind(format!("%{}을 이어받지 못해%", &session_id[..8]))
+                .fetch_one(pool)
+                .await
+                .unwrap();
         if late {
             assert_eq!(launched, [true, true, true]);
             assert_eq!(notices, 0);

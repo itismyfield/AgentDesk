@@ -19,15 +19,16 @@
 \* row names its execution Retired and the file's first record proves it.
 \* Again: after a delivery the host reboots once more, retiring h2 and renumbering the volume again.
 \* Start "deadresume": as "killed", but each resume's provider exits before its SessionStart; the
-\* failed execution h2 rewrites marker, host kind and row, and the turn is retried. Mutant "DeadBefore"
-\* has neither the retired-successor end proof nor the fresh start after two such exits; "NoSuccessor"
-\* and "NoFresh" each drop one.
+\* failed execution h2 rewrites marker, host kind and row, and the turn is retried. The exit may or may
+\* not be seen by the SessionStart wait (seen); the next install counts the Retired never-started row.
+\* Mutant "DeadBefore" has neither the retired-successor end proof nor the fresh start after two such
+\* exits; "NoSuccessor" and "NoFresh" each drop one; "WaitCount" counts only exits the wait saw.
 EXTENDS Naturals, TLC
 CONSTANTS Policy, Mutant, Ascii, Start, ResumeLogged, Direct, Transcript, IdPolicy, Again,
           Verified, PinPolicy
 VARIABLES tmux, herdrPane, marker, hostKind, recorded, journal, msg, captured, rebooted, taken,
-          rowState, rowNonce, rounds, verified, deaths, succ, told, fresh
-dead == <<deaths, succ, told, fresh>>
+          rowState, rowNonce, rounds, verified, deaths, succ, seen, told, fresh
+dead == <<deaths, succ, seen, told, fresh>>
 vars == <<tmux, herdrPane, marker, hostKind, recorded, journal, msg, captured, rebooted, taken,
           rowState, rowNonce, rounds, verified, dead>>
 Dies == Start = "deadresume"
@@ -51,14 +52,15 @@ Init == /\ tmux = IF Start = "alive" THEN "alive" ELSE "ended"
         /\ rowNonce = IF Start \in {"herdrretired", "herdrlive"} THEN "h1" ELSE "h0"
         /\ rounds = 1
         /\ verified = (HerdrStart /\ Verified)
-        /\ deaths = 0 /\ succ = FALSE /\ told = 0 /\ fresh = FALSE
+        /\ deaths = 0 /\ succ = FALSE /\ seen = FALSE /\ told = 0 /\ fresh = FALSE
 
 Mismatch == marker # recorded
 \* The old execution the marker names is a tmux one that is proven gone.
 TmuxEnded == hostKind = "tmux" /\ tmux = "ended"
 \* The Retired row names a later execution whose own launch resumed the recorded session.
 SuccessorRetired == rowState = "retired" /\ succ /\ Mutant \notin {"DeadBefore", "NoSuccessor"}
-Stale == deaths >= 2 /\ Mutant \notin {"DeadBefore", "NoFresh"}
+Spent == rowState = "retired" /\ succ /\ (seen \/ Mutant # "WaitCount")
+Stale == Spent /\ deaths >= 1 /\ Mutant \notin {"DeadBefore", "NoFresh"}
 Refused ==
     CASE Policy = "before" -> Mismatch
       [] Mutant = "NoEndProof" -> Mismatch /\ hostKind # "tmux"
@@ -112,7 +114,7 @@ Launch == /\ msg \in {"queued", "rejected"} /\ Ready
                     /\ msg' = "delivered" /\ journal' = "none"
                     /\ herdrPane' = "alive" /\ rowState' = "bound" /\ rowNonce' = "h2"
                     /\ fresh' = TRUE /\ told' = 1 /\ verified' = FALSE
-                    /\ UNCHANGED <<tmux, taken, deaths, succ>>
+                    /\ UNCHANGED <<tmux, taken, deaths, succ, seen>>
                ELSE IF ~PinOk \/ Refused \/ ~IdentityOk THEN
                     /\ msg' = "rejected"
                     /\ UNCHANGED <<tmux, herdrPane, marker, hostKind, recorded, journal, captured, taken,
@@ -120,7 +122,8 @@ Launch == /\ msg \in {"queued", "rejected"} /\ Ready
                ELSE IF Dies THEN
                     /\ captured' = (captured \/ OtherAlive) /\ taken' = Transcript
                     /\ marker' = "h2" /\ hostKind' = "herdr" /\ rowState' = "retired" /\ rowNonce' = "h2"
-                    /\ msg' = "queued" /\ succ' = TRUE /\ deaths' = IF deaths < 2 THEN deaths + 1 ELSE 2
+                    /\ msg' = "queued" /\ succ' = TRUE /\ seen' \in BOOLEAN
+                    /\ deaths' = IF Spent THEN 1 ELSE 0
                     /\ UNCHANGED <<tmux, herdrPane, recorded, journal, verified, told, fresh>>
                ELSE
                     /\ captured' = (captured \/ OtherAlive) /\ taken' = Transcript
@@ -157,7 +160,7 @@ TypeOK == /\ tmux \in {"alive", "ended"} /\ herdrPane \in {"none", "alive"}
           /\ taken \in {"none", "same", "renumbered", "rewritten", "foreign"}
           /\ rowState \in {"none", "legacy", "retired", "bound", "live"} /\ rowNonce \in {"h0", "h1", "h2"}
           /\ rounds \in 1..2 /\ verified \in BOOLEAN
-          /\ deaths \in 0..2 /\ succ \in BOOLEAN /\ told \in 0..1 /\ fresh \in BOOLEAN
+          /\ deaths \in 0..1 /\ succ \in BOOLEAN /\ seen \in BOOLEAN /\ told \in 0..1 /\ fresh \in BOOLEAN
 \* Safety: no launch takes the binding while another execution still runs.
 NoCapture == ~captured
 \* Safety: a launch resumes only the recorded transcript file, never another session's or inode.

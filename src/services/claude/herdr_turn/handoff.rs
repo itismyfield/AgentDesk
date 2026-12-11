@@ -113,31 +113,31 @@ pub(super) fn launched_source(
         .map_err(|e| launch_error("auth_overlay", e))?;
     let auth = crate::services::provider_auth_profile::overlay_shell_env_lines(&overlay)
         .map_err(|e| launch_error("auth_overlay", e))?;
-    let (clear_generation, fence, observed) = runtime
+    let original = crate::services::claude_tui::owner_input::original_identity();
+    let (clear_generation, fence, observed, plan) = runtime
         .block_on(async {
             let generation = resume_plan::clear_generation_pg(turn.pool, &turn.owner)
                 .await
                 .map_err(|e| e.to_string())?;
             let fence = provider_resume_fence::load_for_owner_pg(turn.pool, &turn.owner).await?;
-            match load(turn.pool, &turn.owner).await {
-                HostedLookup::Found(row) => Ok((generation, fence, row)),
-                other => Err(format!("{other:?}")),
-            }
+            let row = match load(turn.pool, &turn.owner).await {
+                HostedLookup::Found(row) => row,
+                other => return Err(format!("{other:?}")),
+            };
+            let plan = match original {
+                Some(original) => resume_plan::load_plan_pg(turn.pool, row.session_id(), original)
+                    .await
+                    .map_err(|e| e.to_string())?,
+                None => None,
+            };
+            Ok((generation, fence, row, plan))
         })
         .map_err(|e| launch_error("resume_fence", e))?;
     let mut earlier = ports.earlier_tmux(logical);
-    let stale = super::dead_resume::stale(turn.channel_id, logical);
-    if let Some(session) = stale.as_deref() {
-        use super::super::fresh_notice::{Lost, announce};
-        announce(
-            Some(turn.pool),
-            Some(turn.channel_id),
-            session,
-            Lost::Unresumable,
-        );
-    }
+    let spent = super::dead_resume::spent(turn, &observed.record);
+    let stale = super::dead_resume::fresh(plan.as_ref(), spent.as_ref());
     let select = |earlier: &mut dyn EarlierExecution| {
-        if turn.force_fresh || fence.is_some() || stale.is_some() {
+        if turn.force_fresh || fence.is_some() || stale {
             return Ok(Selection::default());
         }
         let mut prior = PriorExecution {
@@ -269,14 +269,26 @@ pub(super) fn launched_source(
             deadline,
             target,
             pin,
-            original: crate::services::claude_tui::owner_input::original_identity(),
+            original,
             profile: overlay.profile_id.clone(),
+            spent: spent.as_ref().map(|spent| spent.nonce.clone()),
         },
     };
     // Subscribe before the create so SessionStart cannot pass unseen.
     let mut hooks = ports.hook_events();
     let launch = launch_with_preparation(turn.pool, launch, prepare, host, Some(preparation));
     let outcome = runtime.block_on(launch);
+    let switched = stale
+        && plan
+            .as_ref()
+            .is_some_and(|plan| plan["next_mode"] == "resume");
+    if let Some(spent) = spent.as_ref().filter(|_| switched)
+        && matches!(outcome, Ok(HerdrLaunchOutcome::Launched { .. }))
+    {
+        use super::super::fresh_notice::{Lost, announce};
+        let channel = Some(turn.channel_id);
+        announce(Some(turn.pool), channel, &spent.session, Lost::Unresumable);
+    }
     if let Ok(HerdrLaunchOutcome::Launched {
         execution_nonce,
         evidence: Err(EvidenceGap::NoneYet),
@@ -294,8 +306,7 @@ pub(super) fn launched_source(
     }
     let nonce = launched(outcome).map_err(|e| launch_error("admit_create_evidence", e))?;
     let cancel = turn.cancel.as_deref();
-    let resumed_id = resumed.as_ref().map(|source| source.session_id.as_str());
-    let mut exited = super::dead_resume::watch(turn, runtime, ports, &nonce, resumed_id);
+    let mut exited = super::dead_resume::watch(turn, runtime, ports, &nonce);
     session_started(
         runtime,
         &mut hooks,

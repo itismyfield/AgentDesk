@@ -16,8 +16,6 @@ pub(super) enum Lost<'a> {
     OtherAccount,
 }
 
-/// Logs why `requested` starts fresh and posts the channel one notice through the lifecycle
-/// outbox; later launches of the same lost session post none.
 pub(super) fn announce(
     pool: Option<&sqlx::PgPool>,
     channel: Option<u64>,
@@ -30,7 +28,7 @@ pub(super) fn announce(
             Some(missing.display().to_string()),
             " 기록을 찾지 못해",
         ),
-        Lost::Unresumable => ("provider_exited_on_resume", None, "을 이어받지 못해"),
+        Lost::Unresumable => ("resume_never_started", None, "을 이어받지 못해"),
         Lost::OtherAccount => ("other_account", None, "은 이 계정에서 이어받을 수 없어"),
     };
     tracing::warn!(
