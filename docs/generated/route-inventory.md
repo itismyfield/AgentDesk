@@ -243,7 +243,7 @@
 | `POST` | `/api/reviews/decision` | `review_verdict::submit_review_decision` | `src/server/routes/review_verdict/decision_route.rs:45` | `src/server/routes/domains/reviews.rs:23` |
 | `POST` | `/api/reviews/recovery` | `reviews::recover_review_target` | `src/server/routes/reviews.rs:613` | `src/server/routes/domains/reviews.rs:21` |
 | `POST` | `/api/reviews/tuning/aggregate` | `review_verdict::aggregate_review_tuning` | `src/server/routes/review_verdict/tuning_aggregate.rs:10` | `src/server/routes/domains/reviews.rs:27` |
-| `POST` | `/api/reviews/verdict` | `review_verdict::submit_verdict` | `src/server/routes/review_verdict/verdict_route.rs:258` | `src/server/routes/domains/reviews.rs:22` |
+| `POST` | `/api/reviews/verdict` | `review_verdict::submit_verdict` | `src/server/routes/review_verdict/verdict_route.rs:255` | `src/server/routes/domains/reviews.rs:22` |
 | `GET` | `/api/routines` | `routines::list_routines` | `src/server/routes/routines/handlers.rs:43` | `src/server/routes/domains/ops.rs:163` |
 | `POST` | `/api/routines` | `routines::attach_routine` | `src/server/routes/routines/handlers.rs:199` | `src/server/routes/domains/ops.rs:163` |
 | `GET` | `/api/routines/metrics` | `routines::routine_metrics` | `src/server/routes/routines/handlers.rs:118` | `src/server/routes/domains/ops.rs:167` |
@@ -255,10 +255,10 @@
 | `POST` | `/api/routines/{id}/hook/{token}` | `routines::routine_hook` | `src/server/routes/routines/hook.rs:31` | `src/server/routes/domains/ops.rs:280` |
 | `POST` | `/api/routines/{id}/pause` | `routines::pause_routine` | `src/server/routes/routines/handlers.rs:356` | `src/server/routes/domains/ops.rs:179` |
 | `POST` | `/api/routines/{id}/resume` | `routines::resume_routine` | `src/server/routes/routines/handlers.rs:371` | `src/server/routes/domains/ops.rs:180` |
-| `POST` | `/api/routines/{id}/run-now` | `routines::run_routine_now` | `src/server/routes/routines/handlers.rs:464` | `src/server/routes/domains/ops.rs:182` |
+| `POST` | `/api/routines/{id}/run-now` | `routines::run_routine_now` | `src/server/routes/routines/handlers.rs:468` | `src/server/routes/domains/ops.rs:182` |
 | `GET` | `/api/routines/{id}/runs` | `routines::list_routine_runs` | `src/server/routes/routines/handlers.rs:184` | `src/server/routes/domains/ops.rs:178` |
-| `POST` | `/api/routines/{id}/session/kill` | `routines::kill_routine_session` | `src/server/routes/routines/handlers.rs:553` | `src/server/routes/domains/ops.rs:187` |
-| `POST` | `/api/routines/{id}/session/reset` | `routines::reset_routine_session` | `src/server/routes/routines/handlers.rs:546` | `src/server/routes/domains/ops.rs:183` |
+| `POST` | `/api/routines/{id}/session/kill` | `routines::kill_routine_session` | `src/server/routes/routines/handlers.rs:557` | `src/server/routes/domains/ops.rs:187` |
+| `POST` | `/api/routines/{id}/session/reset` | `routines::reset_routine_session` | `src/server/routes/routines/handlers.rs:550` | `src/server/routes/domains/ops.rs:183` |
 | `GET` | `/api/scheduled-messages` | `scheduled_messages::list_scheduled_messages` | `src/server/routes/scheduled_messages.rs:257` | `src/server/routes/domains/ops.rs:191` |
 | `POST` | `/api/scheduled-messages` | `scheduled_messages::create_scheduled_message` | `src/server/routes/scheduled_messages.rs:91` | `src/server/routes/domains/ops.rs:191` |
 | `DELETE` | `/api/scheduled-messages/{id}` | `scheduled_messages::cancel_scheduled_message` | `src/server/routes/scheduled_messages.rs:636` | `src/server/routes/domains/ops.rs:199` |
