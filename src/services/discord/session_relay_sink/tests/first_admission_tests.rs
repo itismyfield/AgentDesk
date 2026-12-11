@@ -1,9 +1,10 @@
 use super::*;
 use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
 use crate::services::tui_o::cutover::test_override;
+use crate::test_support::wait::{WAIT_CAP, await_within};
 
 #[test]
-fn a_sink_frame_before_adoption_is_withheld_without_waiting_for_its_admission() {
+fn a_sink_frame_waits_only_for_its_confirmed_admission_and_is_withheld() {
     let root = crate::config::TestRuntimeRootGuard::new();
     crate::services::tui_prompt_dedupe::run_serial_test(async {
         for mismatch in ["user", "started", "offset", "missing-offset", "own"] {
@@ -68,12 +69,23 @@ fn a_sink_frame_before_adoption_is_withheld_without_waiting_for_its_admission() 
             let mut work = Box::pin(sink.deliver_response(delivery));
             let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
             let first = std::future::Future::poll(work.as_mut(), &mut cx);
+            let outcome = match first {
+                std::task::Poll::Ready(outcome) => {
+                    assert_ne!(mismatch, "own", "B's own frame waits for its admission");
+                    outcome
+                }
+                std::task::Poll::Pending => {
+                    assert_eq!(gateway.replace_calls.load(Ordering::SeqCst), 0);
+                    assert_eq!(candidate.sends(), (0, 0));
+                    if mismatch == "own" {
+                        candidate.invalidate_first(token.turn_nonce(), None);
+                    }
+                    await_within(work, WAIT_CAP).await.expect("sink outcome")
+                }
+            };
             assert!(
-                matches!(
-                    first,
-                    std::task::Poll::Ready(Ok(SessionRelayDeliveryOutcome::NotDelivered))
-                ),
-                "{mismatch}: a TUI frame before adoption is withheld without waiting"
+                matches!(outcome, Ok(SessionRelayDeliveryOutcome::NotDelivered)),
+                "{mismatch}: a TUI frame before adoption is withheld"
             );
             assert_eq!(gateway.replace_calls.load(Ordering::SeqCst), 0);
             assert_eq!(candidate.sends(), (0, 0));

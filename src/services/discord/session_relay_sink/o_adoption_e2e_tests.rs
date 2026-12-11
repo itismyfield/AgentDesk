@@ -167,19 +167,15 @@ async fn legacy_body_first() {
     let hosts = pair.host(&pair.io);
     finish(&pair.legs[1]).await;
     settle().await;
-    assert_eq!(adoption(A), Adoption::Committed);
-    assert_eq!(
-        pair.posts(&pair.io, 0, Some(&pair.legs[0].body)),
-        (1, 0),
-        "O posts the withheld unit once"
-    );
-    assert_eq!(pair.posts(&pair.io, 1, None), (0, 1), "B stays Legacy");
+    assert_released(&pair);
     hosts.iter().for_each(tokio::task::JoinHandle::abort);
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_body_before_activation_is_withheld_and_o_posts_it_after_adoption() {
-    if isolated("adoption::a_body_before_activation_is_withheld_and_o_posts_it_after_adoption") {
+async fn a_body_withheld_before_activation_releases_the_candidate_and_is_posted_by_neither() {
+    if isolated(
+        "adoption::a_body_withheld_before_activation_releases_the_candidate_and_is_posted_by_neither",
+    ) {
         legacy_body_first().await;
     }
 }
@@ -212,14 +208,14 @@ async fn body_during_the_write() {
         resume.send(()).unwrap();
     });
     let judged = Instant::now();
-    withheld(&pair.legs[0]).await;
+    finish(&pair.legs[0]).await;
     let waited = judged.elapsed();
     eprintln!(
-        "T3c neighbour judged {neighbour:?} into A's lock; A's body judgement took {waited:?}"
+        "T3c neighbour judged {neighbour:?} into A's lock; A's body judgement waited {waited:?}"
     );
     assert!(
-        waited < Duration::from_millis(250),
-        "A's judgement only reads the adoption: {waited:?}"
+        waited >= Duration::from_millis(250),
+        "A's judgement waited for the lock: {waited:?}"
     );
     release.join().unwrap();
     assert_eq!(activation.join().unwrap(), Ok(()));
@@ -227,7 +223,7 @@ async fn body_during_the_write() {
     assert_eq!(
         pair.legs[0].legacy_posts(),
         0,
-        "Legacy withheld the unit before the commit"
+        "Legacy consumed the unit behind the commit"
     );
     let hosts = pair.host(&pair.io);
     settle().await;
@@ -240,9 +236,10 @@ async fn body_during_the_write() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_body_judged_while_the_first_init_is_written_is_withheld_and_goes_to_o() {
-    if isolated("adoption::a_body_judged_while_the_first_init_is_written_is_withheld_and_goes_to_o")
-    {
+async fn a_body_judged_while_the_first_init_is_written_waits_for_it_and_goes_to_o() {
+    if isolated(
+        "adoption::a_body_judged_while_the_first_init_is_written_waits_for_it_and_goes_to_o",
+    ) {
         body_during_the_write().await;
     }
 }
@@ -693,7 +690,7 @@ async fn unit_after_the_recheck() {
         &pair.legs[0],
         start,
         &rows,
-        RelaySinkOutcome::TerminalNotDelivered,
+        RelaySinkOutcome::TerminalDelivered,
     )
     .await;
     let waited = judged.elapsed();
@@ -705,8 +702,8 @@ async fn unit_after_the_recheck() {
         locked_at.elapsed()
     );
     assert!(
-        waited < Duration::from_millis(250),
-        "the judgement only reads the adoption: {waited:?}"
+        waited >= Duration::from_millis(250),
+        "the judgement waited: {waited:?}"
     );
     assert_eq!(adoption(A), Adoption::Committed);
     assert_eq!(
@@ -717,7 +714,7 @@ async fn unit_after_the_recheck() {
     assert_eq!(
         pair.legs[0].legacy_posts(),
         1,
-        "Legacy withheld the second turn"
+        "Legacy consumed the second turn"
     );
     let hosts = pair.host(&pair.io);
     settle().await;
@@ -730,10 +727,8 @@ async fn unit_after_the_recheck() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_unit_written_after_the_recheck_is_withheld_and_goes_to_o_from_legacys_cursor() {
-    if isolated(
-        "adoption::a_unit_written_after_the_recheck_is_withheld_and_goes_to_o_from_legacys_cursor",
-    ) {
+async fn a_unit_written_after_the_recheck_goes_to_o_from_legacys_cursor() {
+    if isolated("adoption::a_unit_written_after_the_recheck_goes_to_o_from_legacys_cursor") {
         unit_after_the_recheck().await;
     }
 }
