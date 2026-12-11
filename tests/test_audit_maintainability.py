@@ -804,6 +804,42 @@ class ServiceServerBackflowRegressionCheck(unittest.TestCase):
 
 
 class DirectDiscordSendsCheck(unittest.TestCase):
+    def test_only_strips_candidates_and_preserves_diagnostics(self) -> None:
+        direct = (
+            "fn notify() {\n"
+            "    // ch.edit_message(&http, payload);\n"
+            "    ch.send_message(&http, payload);\n"
+            "}\n"
+        )
+        split_method = "fn update() {\n    Http::edit_/**/message(&http, payload);\n}\n"
+        with _FakeSrcTree({
+            "src/services/no_candidate.rs": "fn render() {}\n",
+            "src/services/agents.rs": direct,
+            "src/services/status.rs": split_method,
+        }), mock.patch.object(
+            direct_discord_sends, "strip_rust_comments", wraps=common.strip_rust_comments,
+        ) as strip_comments:
+            hits = list(direct_discord_sends.CHECK.runner(set()))
+
+        self.assertEqual(
+            hits,
+            [
+                common.Finding(
+                    "direct_discord_sends", "error", "src/services/agents.rs", 3,
+                    "direct Discord send/edit call: `.send_message(`",
+                    {"allowlist_key": "src/services/agents.rs#direct_discord_sends:819a78c75e54ecf9"},
+                ),
+                common.Finding(
+                    "direct_discord_sends", "error", "src/services/status.rs", 2,
+                    "direct Discord send/edit call: `Http::edit_message`",
+                    {"allowlist_key": "src/services/status.rs#direct_discord_sends:6d9b36638d559fef"},
+                ),
+            ],
+        )
+        self.assertCountEqual(
+            strip_comments.call_args_list, [mock.call(direct), mock.call(split_method)],
+        )
+
     def test_flags_direct_send_outside_outbound(self) -> None:
         outside = """
         async fn notify(http: Arc<Http>, ch: ChannelId) {
