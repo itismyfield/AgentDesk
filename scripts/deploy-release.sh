@@ -2386,6 +2386,7 @@ exec >>$(printf '%q' "$log_path") 2>&1
 sleep $(printf '%q' "$DEPLOY_DELAY_SECS")
 export AGENTDESK_REPORT_CHANNEL_ID=$(printf '%q' "$REPORT_CHANNEL_ID")
 export AGENTDESK_REPORT_PROVIDER=$(printf '%q' "$REPORT_PROVIDER")
+export AGENTDESK_RESTART_REPORT_ORIGIN=$(printf '%q' "$AGENTDESK_RESTART_REPORT_ORIGIN")
 export AGENTDESK_REPO_DIR=$(printf '%q' "$REPO")
 export AGENTDESK_ROOT_DIR=$(printf '%q' "$ADK_REL")
 export AGENTDESK_DEPLOY_DETACHED_CHILD=1
@@ -2469,6 +2470,12 @@ if [ -z "${AGENTDESK_DEPLOY_ALL_NODES:-}" ] && [ "$DEPLOY_PEER_INVOCATION" != 1 
     configured_peers="$(_read_deploy_peers_file)"
     [ -z "$configured_peers" ] || DEPLOY_ALL_NODES=1
     unset configured_peers
+fi
+
+if [ "$DEPLOY_PEER_INVOCATION" = 1 ]; then
+    export AGENTDESK_RESTART_REPORT_ORIGIN=
+else
+    export AGENTDESK_RESTART_REPORT_ORIGIN="${AGENTDESK_RESTART_REPORT_ORIGIN-$(_restart_report_origin "$ADK_REL")}"
 fi
 
 if _self_hosted_release_session; then

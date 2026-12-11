@@ -183,23 +183,6 @@ pub(super) async fn ensure_bridge_current_message_anchor<G: TurnGateway + ?Sized
     true
 }
 
-pub(super) async fn edit_bound_current_message<G: TurnGateway + ?Sized>(
-    gateway: &G,
-    channel_id: ChannelId,
-    current_msg_id: MessageId,
-    inflight_state: &mut InflightTurnState,
-    content: &str,
-) -> bool {
-    let durable_id = durable_current_msg_id_from_detached(current_msg_id);
-    if durable_id == 0 {
-        return false;
-    }
-    let _ = TurnGateway::edit_message(gateway, channel_id, current_msg_id, content).await;
-    inflight_state.current_msg_id = durable_id;
-    inflight_state.current_msg_len = content.len();
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
