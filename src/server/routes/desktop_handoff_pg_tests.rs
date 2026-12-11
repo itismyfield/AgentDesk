@@ -15,7 +15,7 @@ use tower::ServiceExt;
 use super::{AppState, DELIVERY_PROBE_FOR_TEST, DeliveryProbe};
 use crate::config::{Config, PeerFilterMode};
 use crate::db::auto_queue::test_support::TestPostgresDb;
-use crate::services::discord::health::HealthRegistry;
+use crate::services::discord::health::{HealthRegistry, InjectPane, register_inject_runtime};
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
 const LOCAL: &str = "127.0.0.1:50000";
@@ -24,9 +24,20 @@ const BEARER: &str = "Bearer desktop-handoff-fixture";
 const COLLECTION: &str = "/api/handoffs";
 
 fn app(root: &Path, pool: Option<sqlx::PgPool>, token: Option<&str>) -> Router {
+    app_with_registry(root, pool, token, Arc::new(HealthRegistry::new()))
+}
+
+fn app_with_registry(
+    root: &Path,
+    pool: Option<sqlx::PgPool>,
+    token: Option<&str>,
+    registry: Arc<HealthRegistry>,
+) -> Router {
     let mut config = Config::default();
     config.server.auth_token = token.map(str::to_owned);
     config.server.peer_filter = PeerFilterMode::Off;
+    config.server.host = "0.0.0.0".into();
+    config.server.allow_insecure_nonloopback_bind = true;
     config.cluster.api_base_url = Some("http://100.71.169.10:8791".into());
     config.cluster.instance_id = Some("handoff-test-node".into());
     config.discord.owner_id = Some(200);
@@ -34,9 +45,7 @@ fn app(root: &Path, pool: Option<sqlx::PgPool>, token: Option<&str>) -> Router {
     config.policies.hot_reload = false;
     config.data.dir = root.join("data");
     std::fs::create_dir_all(&config.policies.dir).unwrap();
-    let mut value = serde_json::to_value(config).unwrap();
-    value["desktop_handoff"] = json!({"cua_driver_bin": root.join("fake-cua")});
-    let config: Config = serde_json::from_value(value).unwrap();
+    config.desktop_handoff.cua_driver_bin = Some(root.join("fake-cua"));
     let dashboard = root.join("dashboard");
     std::fs::create_dir_all(&dashboard).unwrap();
     std::fs::write(dashboard.join("index.html"), "desktop handoff fixture").unwrap();
@@ -46,7 +55,7 @@ fn app(root: &Path, pool: Option<sqlx::PgPool>, token: Option<&str>) -> Router {
         pg_pool: pool,
         broadcast_tx: crate::eventbus::new_broadcast(),
         batch_buffer: Default::default(),
-        health_registry: Some(Arc::new(HealthRegistry::new())),
+        health_registry: Some(registry),
         cluster_instance_id: Some("handoff-test-node".into()),
     };
     crate::server::web_surface::router(state, &dashboard, false)
@@ -72,7 +81,7 @@ if tool == "list_windows":
 elif tool == "get_window_state":
     assert args["include_accessibility_tree"] is False
     output = sys.argv[sys.argv.index("--screenshot-out-file") + 1]
-    Path(output).write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/x9sAAAAASUVORK5CYII="))
+    Path(output).write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAC0lEQVR4nGNggAAAAAgAAbdYc5UAAAAASUVORK5CYII="))
     print(json.dumps({"ok": True}))
 else:
     print(json.dumps({"ok": True}))
@@ -224,10 +233,15 @@ async fn desktop_handoff_claim_window_input_done_and_expiration_pg() {
     )
     .await;
     install_fake_driver(root.path());
-    let protected = app(
+    let registry = Arc::new(HealthRegistry::new());
+    let _runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
+    let pane = InjectPane::new(7_896_451, "external");
+    pane.set("fail_paste", "");
+    let protected = app_with_registry(
         root.path(),
         Some(pool.clone()),
         Some("desktop-handoff-fixture"),
+        registry,
     );
     let link = issue(&protected, &[("authorization", BEARER)]).await;
     let cookie = claim(&protected, &link).await;
@@ -285,7 +299,21 @@ async fn desktop_handoff_claim_window_input_done_and_expiration_pg() {
     )
     .await;
     assert_eq!(stale.status(), StatusCode::CONFLICT);
-    assert!(stale.headers().contains_key("x-frame-seq"));
+    let latest: u64 = stale.headers()["x-frame-seq"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let click = request(
+        &protected,
+        Method::POST,
+        &post("tap"),
+        TAILNET,
+        &auth,
+        json!({"u": 1.0, "v": 0.0, "frame_seq": latest}),
+    )
+    .await;
+    assert_eq!(click.status(), StatusCode::OK);
     for (op, payload) in [
         (
             "tap",
@@ -315,6 +343,10 @@ async fn desktop_handoff_claim_window_input_done_and_expiration_pg() {
             let (first, duplicate) = tokio::join!(finish(), finish());
             assert_eq!(first.status(), StatusCode::OK);
             assert_eq!(duplicate.status(), StatusCode::OK);
+            let result = body(first).await;
+            assert_eq!(result["resume_status"], "failed");
+            assert_eq!(result["resume_error"], "inject_unconfirmed");
+            assert_eq!(body(duplicate).await, result);
         })
         .await;
     assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
@@ -335,7 +367,12 @@ async fn desktop_handoff_claim_window_input_done_and_expiration_pg() {
         calls.iter().filter(|call| call[0] == "type_text").count(),
         1
     );
-    assert_eq!(calls.iter().filter(|call| call[0] == "click").count(), 0);
+    let clicks: Vec<_> = calls.iter().filter(|call| call[0] == "click").collect();
+    assert_eq!(clicks.len(), 1);
+    assert_eq!(
+        (clicks[0][1]["x"].as_u64(), clicks[0][1]["y"].as_u64()),
+        (Some(2), Some(0))
+    );
     let captures: Vec<_> = calls
         .iter()
         .filter(|call| call[0] == "get_window_state")
@@ -343,6 +380,7 @@ async fn desktop_handoff_claim_window_input_done_and_expiration_pg() {
     for call in captures
         .iter()
         .copied()
+        .chain(clicks.into_iter())
         .chain(calls.iter().filter(|call| call[0] == "type_text"))
     {
         assert_eq!(
@@ -376,7 +414,66 @@ async fn desktop_handoff_claim_window_input_done_and_expiration_pg() {
     drop(later);
     drop(tokenless);
     drop(protected);
+    drop(pane);
+    drop(_runtime);
     pool.close().await;
     db.drop().await;
     drop(runtime);
+}
+
+#[tokio::test]
+async fn desktop_handoff_restart_closes_link_and_viewer_api_pg() {
+    let root = tempfile::tempdir().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    crate::db::agents::insert_agent_channels_for_tests(
+        &pool,
+        "handoff-agent",
+        Some("7896451"),
+        None,
+    )
+    .await;
+    install_fake_driver(root.path());
+    let before = app(root.path(), Some(pool.clone()), None);
+    let link = issue(&before, &[]).await;
+    let page = link.strip_prefix("/api/handoffs").unwrap();
+    let page = format!("/handoff{page}");
+    let ready = request(&before, Method::GET, &page, TAILNET, &[], Value::Null).await;
+    assert_eq!(ready.status(), StatusCode::OK);
+    let cookie = claim(&before, &link).await;
+    drop(before);
+
+    let after = app(root.path(), Some(pool.clone()), None);
+    let expected = "서버가 재시작돼 이 링크가 닫혔어요. 아이메시지로 \"다시\"라고 보내면 새 링크를 보내 드려요";
+    let closed = request(&after, Method::GET, &page, TAILNET, &[], Value::Null).await;
+    assert_eq!(closed.status(), StatusCode::GONE);
+    assert_eq!(to_bytes(closed.into_body(), 8192).await.unwrap(), expected);
+    for (method, operation, payload) in [
+        (Method::POST, "claim", json!({})),
+        (Method::GET, "frame", Value::Null),
+        (
+            Method::POST,
+            "tap",
+            json!({"u":0.5, "v":0.5, "frame_seq":1}),
+        ),
+        (Method::POST, "type", json!({"text":"closed"})),
+        (Method::POST, "key", json!({"key":"Return"})),
+        (Method::POST, "done", json!({})),
+    ] {
+        let response = request(
+            &after,
+            method,
+            &format!("{link}/{operation}"),
+            TAILNET,
+            &[("cookie", cookie.as_str())],
+            payload,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::GONE, "{operation}");
+        assert_eq!(body(response).await["message"], expected);
+    }
+
+    drop(after);
+    pool.close().await;
+    db.drop().await;
 }

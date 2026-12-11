@@ -35,6 +35,7 @@ seconds with content comparison, independently of native filesystem notification
 | `server.allow_insecure_nonloopback_bind` | restart | `src/server/mod.rs` run (bind_host decision) |
 | `server.peer_filter` | restart | `src/server/web_surface.rs` router (PeerFilter::new(state.config.server.peer_filter)) |
 | `server.browser_guard` | restart | `src/server/web_surface.rs` router (BrowserGuard::new copies the mode into the HTTP layer and DashboardAccess) |
+| `desktop_handoff` | restart | `src/server/routes/desktop_handoff/mod.rs` create (AppState.config captured at boot) |
 | `discord.bots.*.token` | restart | `src/cli/dcserver.rs` handle_dcserver (load_discord_bot_launch_configs -> one run_bot per token) |
 | `discord.bots.*.description` | live | `src/services/discord/agentdesk_config.rs` load_discord_bot_configs (no daemon reader) |
 | `discord.bots.*.provider` | restart | `src/services/discord/settings/read.rs` load_bot_settings (run_bot -> SharedData.settings) |

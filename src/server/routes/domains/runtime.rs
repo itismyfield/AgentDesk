@@ -12,6 +12,7 @@ use axum::{
 };
 
 pub(crate) fn router(state: AppState) -> ApiRouter {
+    let handoff = super::super::desktop_handoff::router(state.clone());
     protected_api_domain(
         Router::new()
             .route(
@@ -180,6 +181,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .merge(herdr_routes()),
         state,
     )
+    .merge(handoff)
 }
 
 /// Herdr hosting exists only on unix; elsewhere `/herdr/terminate` answers 404.

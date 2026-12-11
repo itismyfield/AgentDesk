@@ -1,3 +1,5 @@
+mod desktop_handoff;
+pub use desktop_handoff::DesktopHandoffConfig;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -113,6 +115,8 @@ pub struct Config {
     #[serde(skip)]
     pub(crate) runtime_source: Option<RuntimeConfigSource>,
     pub server: ServerConfig,
+    #[serde(default, skip_serializing_if = "DesktopHandoffConfig::is_default")]
+    pub desktop_handoff: DesktopHandoffConfig,
     #[serde(default)]
     pub decision_gate: decision_gate::DecisionGateConfig,
     #[serde(default)]
@@ -910,6 +914,7 @@ impl Default for Config {
         Self {
             runtime_source: None,
             server: ServerConfig::default(),
+            desktop_handoff: DesktopHandoffConfig::default(),
             decision_gate: decision_gate::DecisionGateConfig::default(),
             discord: DiscordConfig::default(),
             providers: std::collections::BTreeMap::new(),

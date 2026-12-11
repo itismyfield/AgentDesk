@@ -316,7 +316,7 @@ async fn preflight_delivery(
     }
 }
 
-async fn deliver_without_origin(
+pub(super) async fn deliver_without_origin(
     registry: &HealthRegistry,
     thread: Option<&ThreadTurnRuntime>,
     request: HumanInputRequest,
