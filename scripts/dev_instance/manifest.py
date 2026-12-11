@@ -15,7 +15,7 @@ import yaml
 from .config import (HERDR_CONFIG, HERDR_CONFIG_FILE, HERDR_HOME, build_config, build_org, check_agy_login_home, check_claude_slot,
                      declared_hosts, provider_home, validate_agy_login, validate_claude_login, claude_runtime_path)
 from .files import (InstanceError, LAYOUT_DIRS, create_layout, instance_root, read_regular_text,
-                    safe_absolute, validate_tree, write_private_json, write_private_text)
+                    require_profile_credentials, safe_absolute, validate_tree, write_private_json, write_private_text)
 from .profile import profile_spec, same_json, validate_profile
 
 API_PORTS = range(18791, 18807)
@@ -303,7 +303,7 @@ def validate(base, instance_id, ambient, require_credentials=False, check_ports=
              allow_missing_directories=False, teardown=False):
     reject_database_env(ambient)
     root = instance_root(base, instance_id)
-    validate_tree(root, require_credentials=require_credentials, live_sockets=live_sockets)
+    validate_tree(root, live_sockets=live_sockets)
     if any(not (root / relative).is_dir() and (not allow_missing_directories or (root / relative).exists())
            for relative in (*LAYOUT_DIRS, *HOST_DIRS)):
         raise InstanceError("declared instance directory is missing")
@@ -323,6 +323,8 @@ def validate(base, instance_id, ambient, require_credentials=False, check_ports=
         if not same_json(read_org(root / "config/org.yaml"), build_org(root, manifest["profile"], manifest.get("claude_login"),
                                                                        manifest.get("agy_login"))):
             raise InstanceError("org catalog differs from its declaration")
+        if require_credentials:
+            require_profile_credentials(root, profile_spec(manifest["profile"])["credentials"])
     except (KeyError, TypeError, AttributeError):
         raise InstanceError("invalid startup manifest") from None
     if check_ports:

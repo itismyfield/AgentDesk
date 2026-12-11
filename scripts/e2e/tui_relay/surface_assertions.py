@@ -261,7 +261,7 @@ def judge_injection(polls, *, max_seconds):
 
 
 # tmux has-session stderr that means a clean "no such session"; any other failure is unknown.
-TMUX_ABSENT = ("can't find session", "no server running", "no current target")
+TMUX_ABSENT = ("can't find session", "no server running")
 # `agentdesk herdr status` pane words (cli/herdr.rs pane_text) that prove no running provider.
 HERDR_PANE_GONE = frozenset({"missing", "provider_exited", "root_replaced", "root_shell_unrecorded"})
 

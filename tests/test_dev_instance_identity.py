@@ -66,7 +66,7 @@ class IdentityAdmissionTests(unittest.TestCase):
         self.assertFalse((self.root / 'child-capture.json').exists())
 
     def test_live_four_private_names_satisfy_require_credentials(self):
-        files.validate_tree(self.root, require_credentials=True)
+        files.require_profile_credentials(self.root, files.LIVE_CREDENTIAL_NAMES)
 
     def test_authentic_observed_ids_and_file_identity_are_required_for_all_four(self):
         observed = self.probe()
