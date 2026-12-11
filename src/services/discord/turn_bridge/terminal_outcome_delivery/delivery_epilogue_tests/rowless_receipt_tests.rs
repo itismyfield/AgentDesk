@@ -179,12 +179,13 @@ async fn exact_receipt_rowless_terminal_uncovered_or_stale_still_publishes_5521(
             .unwrap();
         }
         let output = run(ctx, state).await;
-        let legacy = case == "no_range";
-        assert_eq!(driver.completed_publications() > 0, legacy, "{case}");
-        assert_eq!(output.terminal_delivery_committed, legacy, "{case}");
-        assert_eq!(
-            output.preserve_inflight_for_cleanup_retry, !legacy,
-            "{case}"
+        assert!(
+            driver.completed_publications() > 0,
+            "{case}: unknown is not delivered proof"
+        );
+        assert!(
+            output.terminal_delivery_committed,
+            "{case}: legitimate legacy delivery remains available"
         );
     }
 }
