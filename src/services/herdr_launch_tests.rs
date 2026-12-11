@@ -69,7 +69,7 @@ type Hook = Box<dyn Fn() + Send + Sync>;
 
 /// Records every Herdr call; `on_create`/`on_evidence` run inside the call, on its thread.
 struct FakeHost {
-    reply: HerdrCreateOutcome,
+    reply: Mutex<HerdrCreateOutcome>,
     /// The root pid of the evidence the probe finds for the asked nonce, or its gap.
     evidence: Mutex<Result<u32, EvidenceGap>>,
     creates: AtomicUsize,
@@ -88,7 +88,7 @@ struct FakeHost {
 impl FakeHost {
     fn new(reply: HerdrCreateOutcome) -> Self {
         Self {
-            reply,
+            reply: Mutex::new(reply),
             evidence: Mutex::new(Ok(100)),
             creates: AtomicUsize::new(0),
             through_port: AtomicUsize::new(0),
@@ -134,7 +134,7 @@ impl HerdrLaunchHost for FakeHost {
             .fetch_add(through_port as usize, Ordering::SeqCst);
         self.requests.lock().unwrap().push(request.clone());
         (self.on_create)();
-        self.reply.clone()
+        self.reply.lock().unwrap().clone()
     }
 
     fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {

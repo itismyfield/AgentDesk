@@ -39,13 +39,15 @@ fn resumed_session(
     overlay: &ProviderAuthOverlay,
     selected: &Selection,
 ) -> Result<Option<events::SourceId>, String> {
+    use super::super::fresh_notice::{Lost, announce};
     let Some(session) = selected.session.as_deref() else {
         return Ok(None);
     };
-    // As on tmux, a session of another account is never continued under this one.
     let logical = &turn.owner.logical_key;
+    let (pool, channel) = (Some(turn.pool), Some(turn.channel_id));
     let profile = &overlay.profile_id;
     if !crate::services::tmux_common::claude_session_auth_matches(logical, session, profile)? {
+        announce(pool, channel, session, Lost::OtherAccount);
         return Ok(None);
     }
     let working_dir = Path::new(turn.working_dir);
@@ -56,8 +58,7 @@ fn resumed_session(
         }
         use crate::services::claude_tui::transcript_tail::claude_transcript_path;
         let missing = claude_transcript_path(working_dir, session, home)?;
-        let channel = Some(turn.channel_id);
-        super::super::fresh_notice::announce(Some(turn.pool), channel, session, &missing);
+        announce(pool, channel, session, Lost::Missing(&missing));
         return Ok(None);
     };
     if selected
@@ -112,21 +113,40 @@ pub(super) fn launched_source(
         .map_err(|e| launch_error("auth_overlay", e))?;
     let auth = crate::services::provider_auth_profile::overlay_shell_env_lines(&overlay)
         .map_err(|e| launch_error("auth_overlay", e))?;
-    let (clear_generation, fence, observed) = runtime
+    let original = crate::services::claude_tui::owner_input::original_identity();
+    let (clear_generation, fence, observed, plan) = runtime
         .block_on(async {
             let generation = resume_plan::clear_generation_pg(turn.pool, &turn.owner)
                 .await
                 .map_err(|e| e.to_string())?;
             let fence = provider_resume_fence::load_for_owner_pg(turn.pool, &turn.owner).await?;
-            match load(turn.pool, &turn.owner).await {
-                HostedLookup::Found(row) => Ok((generation, fence, row)),
-                other => Err(format!("{other:?}")),
-            }
+            let row = match load(turn.pool, &turn.owner).await {
+                HostedLookup::Found(row) => row,
+                other => return Err(format!("{other:?}")),
+            };
+            let plan = match original {
+                Some(original) => resume_plan::load_plan_pg(turn.pool, row.session_id(), original)
+                    .await
+                    .map_err(|e| e.to_string())?,
+                None => None,
+            };
+            Ok((generation, fence, row, plan))
         })
         .map_err(|e| launch_error("resume_fence", e))?;
     let mut earlier = ports.earlier_tmux(logical);
+    let spent = super::dead_resume::spent(turn, &observed.record);
+    let stale = super::dead_resume::fresh(turn, &observed.record, plan.as_ref(), spent.as_ref());
+    let switched = stale
+        && plan
+            .as_ref()
+            .is_some_and(|plan| plan["next_mode"] == "resume");
+    if let Some(spent) = spent.as_ref().filter(|_| switched) {
+        use super::super::fresh_notice::{Lost, announce};
+        let channel = Some(turn.channel_id);
+        announce(Some(turn.pool), channel, &spent.session, Lost::Unresumable);
+    }
     let select = |earlier: &mut dyn EarlierExecution| {
-        if turn.force_fresh || fence.is_some() {
+        if turn.force_fresh || fence.is_some() || stale {
             return Ok(Selection::default());
         }
         let mut prior = PriorExecution {
@@ -258,8 +278,9 @@ pub(super) fn launched_source(
             deadline,
             target,
             pin,
-            original: crate::services::claude_tui::owner_input::original_identity(),
+            original,
             profile: overlay.profile_id.clone(),
+            spent: spent.as_ref().map(|spent| spent.nonce.clone()),
         },
     };
     // Subscribe before the create so SessionStart cannot pass unseen.
@@ -283,11 +304,13 @@ pub(super) fn launched_source(
     }
     let nonce = launched(outcome).map_err(|e| launch_error("admit_create_evidence", e))?;
     let cancel = turn.cancel.as_deref();
+    let mut exited = super::dead_resume::watch(turn, runtime, ports, &nonce);
     session_started(
         runtime,
         &mut hooks,
         (&session_id, &nonce, resumed.is_some()),
         cancel,
+        &mut exited,
     )
     .map_err(|e| super::retry_probe::armed(turn, &session_id, e))
     .map_err(|e| launch_error("session_start", e))?;
@@ -374,7 +397,9 @@ fn select_session(
         // of the same transcript logs nothing either, so its marker is no live owner once it ended.
         match (nonce, observe_spawn_nonce_marker(logical)) {
             (Some(recorded), SpawnNonceMarker::Known(current))
-                if recorded != current && !ended_tmux_execution(logical, prior.earlier, false) =>
+                if recorded != current
+                    && !ended_tmux_execution(logical, prior.earlier, false)
+                    && !prior.resumed_by_retired(logical, &source.session_id) =>
             {
                 return Err("handoff binding belongs to another execution".into());
             }
@@ -401,7 +426,11 @@ fn select_session(
         FileMatch::Renumbered => Some(
             verified_file(&source, pinned_at)
                 .filter(|verified| file_match(verified, observed) == FileMatch::Exact)
-                .filter(|_| prior.end_reason(logical, nonce, true).is_some())
+                .filter(|_| {
+                    prior
+                        .end_reason(logical, (nonce, &source.session_id), true)
+                        .is_some()
+                })
                 .ok_or("handoff transcript identity changed")?,
         ),
         FileMatch::Other => return Err("handoff transcript identity changed".into()),
@@ -421,7 +450,7 @@ fn select_session(
             return None;
         }
         let reboot_handoff = renumbered.is_some();
-        let prior_end = prior.end_reason(logical, Some(nonce), reboot_handoff)?;
+        let prior_end = prior.end_reason(logical, (Some(nonce), &source.session_id), reboot_handoff)?;
         Some(Approval { source: source.clone(), pin: pin.clone(), prior_end, reboot_handoff })
     }).flatten();
     let session = if legacy {
@@ -460,17 +489,31 @@ impl PriorExecution<'_> {
     fn end_reason(
         &mut self,
         logical: &str,
-        nonce: Option<&str>,
+        (nonce, session): (Option<&str>, &str),
         reboot_handoff: bool,
     ) -> Option<&'static str> {
         let allow_unmarked = reboot_handoff && matches!(self.row, Some(HostedRecord::Legacy));
-        if nonce.is_some_and(|nonce| self.retired(nonce)) {
+        if nonce.is_some_and(|nonce| self.retired(nonce))
+            || self.resumed_by_retired(logical, session)
+        {
             Some("herdr_retired")
         } else if ended_tmux_execution(logical, self.earlier, allow_unmarked) {
             Some("tmux_ended")
         } else {
             None
         }
+    }
+
+    fn resumed_by_retired(&self, logical: &str, session: &str) -> bool {
+        let Some(HostedRecord::Known(record)) = self.row else {
+            return false;
+        };
+        self.retired(&record.execution_nonce)
+            && context::execution_context("claude", &record.execution_nonce).is_ok_and(|launch| {
+                launch.launch_mode == "resume"
+                    && launch.tmux_session == logical
+                    && launch.expected_native_session_id.as_deref() == Some(session)
+            })
     }
 
     /// Whether the channel's row names execution `nonce` of this owner Retired: that state is
