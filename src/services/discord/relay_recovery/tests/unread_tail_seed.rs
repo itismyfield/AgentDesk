@@ -32,7 +32,7 @@ pub(crate) struct UnreadTailSeed {
     pub(crate) provider: ProviderKind,
     pub(crate) channel: ChannelId,
     pub(crate) tmux_session: String,
-    token: Arc<CancelToken>,
+    pub(crate) token: Arc<CancelToken>,
     _env: TestEnvVarGuard,
     _root: tempfile::TempDir,
     _lock: SharedTestEnvLockGuard,
