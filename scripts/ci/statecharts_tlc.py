@@ -635,41 +635,41 @@ def main(argv: list[str] | None = None) -> int:
               "the aggregate check validates full coverage.", flush=True)
     if not args.jar or not Path(args.jar).is_file():
         parser.error("tla2tools.jar not found: pass --jar or set TLA2TOOLS")
-    results = []
 
-    def row(result: Result) -> dict:
-        return {"cfg": result.cfg, "status": "fail" if result.problems() else "pass", "seconds": result.seconds,
+    def row(result: Result, cfg_problems: list[str]) -> dict:
+        return {"cfg": result.cfg, "status": "fail" if cfg_problems else "pass", "seconds": result.seconds,
                 "runs": result.runs, "limit_seconds": config_timeout(result.cfg, args.timeout)}
 
-    # Each finished config rewrites the report, so a job stopped by a time limit or cancel still
-    # leaves the finished configs to compare and the unfinished ones listed as pending.
     lock, finished, base_problems = threading.Lock(), [], list(problems)
     write_report([], list(selected), base_problems)
 
-    def check(cfg: str) -> Result:
+    def check(cfg: str) -> tuple[Result, dict, list[str]]:
         module, rules = expected[cfg]
         result = check_cfg(root, cfg, module, rules, args.java, Path(args.jar).resolve(), config_timeout(cfg, args.timeout))
+        cfg_problems = result.problems()
+        result_row = row(result, cfg_problems)
         with lock:
-            finished.append((cfg, result))
+            finished.append((cfg, result_row, cfg_problems))
             done = sorted(finished, key=lambda item: item[0])
-            names = {name for name, _ in done}
-            write_report([row(r) for _, r in done], [name for name in selected if name not in names],
-                         base_problems + [p for _, r in done for p in r.problems()])
-        return result
+            names = {name for name, _, _ in done}
+            write_report([r for _, r, _ in done], [name for name in selected if name not in names],
+                         base_problems + [p for _, _, diagnostics in done for p in diagnostics])
+        return result, result_row, cfg_problems
 
+    results, rows = [], []
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        for result in pool.map(check, selected):
-            status = "ok" if not result.problems() else "FAIL"
+        for result, result_row, cfg_problems in pool.map(check, selected):
+            status = "FAIL" if cfg_problems else "ok"
             print(f"{status:4} {result.cfg} runs={result.runs} {result.seconds:.1f}s broken={','.join(sorted(result.broken)) or '-'}",
                   flush=True)
             results.append(result)
-            problems += result.problems()
+            rows.append(result_row)
+            problems += cfg_problems
     print("\n| cfg | expected to break | broken | seconds |\n|---|---|---|---|")
     for r in results:
         actual = "ERROR" if r.error else (", ".join(sorted(r.broken)) or "-")
         print(f"| {r.cfg} | {', '.join(sorted(r.expected)) or '-'} | {actual} | {r.seconds:.1f} |")
     print(f"\ntotal {time.monotonic() - started:.1f}s, {len(results)} configs")
-    rows = [row(r) for r in results]
     problems += coverage_problems(selected, rows)
     return finish_shard(rows)
 

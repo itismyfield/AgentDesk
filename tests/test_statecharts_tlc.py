@@ -943,7 +943,7 @@ class ShardReportTest(unittest.TestCase):
             raise KeyboardInterrupt  # the runner cancels the step while this config still runs
 
         with self.assertRaises(KeyboardInterrupt):
-            self.run_main("--jobs", "3", "--report-json", str(report), checked=check)
+            importlib.import_module("tests.statecharts_empty_selection_cases").assert_partial_report(self, tlc, report, check)
         rows = json.loads(report.read_text())["results"]
         self.assertEqual({row["cfg"]: row["status"] for row in rows}, {"M0001.cfg": "fail", "M0002.cfg": "pass"})
         rc, out, err = self.run_main("--aggregate-reports", str(self.reports), "--shard-count", "1")
