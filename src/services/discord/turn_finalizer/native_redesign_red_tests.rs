@@ -158,6 +158,34 @@ fn published_bytes(watch: &Watch) -> usize {
         .sum()
 }
 
+fn channel_batch(f: &Fixture) -> Observation {
+    let mut batch = b2b_batch(f);
+    let source = f.ticket.source.as_ref().unwrap();
+    let scoped: Vec<_> = f
+        .history
+        .native_evidence_registrations_for_test()
+        .unwrap()
+        .into_iter()
+        .filter(|r| {
+            r.ticket.channel_id == f.ticket.channel_id
+                && r.ticket
+                    .source
+                    .as_ref()
+                    .is_none_or(|s| s.transcript == source.transcript)
+        })
+        .collect();
+    let mut facts =
+        crate::services::tui_o::writer::input_facts::InputFacts::open(batch.binding.clone())
+            .unwrap();
+    facts.observe_native().unwrap();
+    facts.poll(u64::MAX).unwrap();
+    batch.registrations_fingerprint =
+        crate::services::tui_o::writer::input_facts::native::registrations_fingerprint(&scoped)
+            .unwrap();
+    batch.evidence = facts.native_evidence(&scoped).unwrap();
+    batch
+}
+
 type Probe = (String, tokio::task::JoinHandle<Result<(), String>>);
 
 fn blocking(name: &str, op: impl FnOnce() -> Result<(), String> + Send + 'static) -> Probe {
@@ -325,7 +353,7 @@ async fn r2_finalizer_db_wait_of_one_channel_holds_no_other_native_settlement_pg
                 .await
                 .unwrap();
         prepared.any_key(&history).unwrap();
-        let batch = b2b_batch(f);
+        let batch = channel_batch(f);
         let target = &f.ticket.source.as_ref().unwrap().target;
         let cleanup = prepared
             .admit(&batch, &batch, 0, target, &history, &shared)
