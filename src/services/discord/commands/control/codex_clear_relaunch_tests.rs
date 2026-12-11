@@ -366,6 +366,10 @@ impl CanaryFixture {
                 alive: alive.clone(),
             },
         );
+        crate::services::discord::tui_prompt_relay::spawn_tui_prompt_relay(
+            shared.clone(),
+            ProviderKind::Codex,
+        );
         Self {
             fake,
             shared,
