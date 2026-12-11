@@ -76,9 +76,9 @@ fn a_continuing_stall_warns_once_across_consumers_and_ticks() {
             Some(true),
             TurnFacts {
                 channel_id: 7_333_201,
-                turn_open: true,
                 turn_age_secs: Some(turn_age_secs),
                 inflight_present: true,
+                ..Default::default()
             },
         )
     };
@@ -119,6 +119,15 @@ async fn an_o_delivery_stall_reaches_health_and_leaves_when_o_moves() {
     };
     actor.publish(at(10));
     let read = || {
+        let witness = o_witness::witness_for_tests(
+            channel,
+            crate::services::tui_o::writer::progress::read(channel),
+            tokio::time::Instant::now(),
+        );
+        let turn = OTurn {
+            turn_open: true,
+            witness,
+        };
         resolve_transcript_binding_stall(
             "codex",
             Some("AgentDesk-codex-7333-o-health"),
@@ -128,9 +137,13 @@ async fn an_o_delivery_stall_reaches_health_and_leaves_when_o_moves() {
             Some(true),
             TurnFacts {
                 channel_id: channel,
-                turn_open: true,
                 turn_age_secs: Some(900),
-                inflight_present: false,
+                o: Some(OObservation {
+                    turn,
+                    idle_secs: None,
+                    verdict: classify_o_turn(turn, Some(900), None),
+                }),
+                ..Default::default()
             },
         )
     };

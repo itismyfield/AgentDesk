@@ -1265,6 +1265,8 @@ input-single-path/NativeAttributionPrefixHashFixed.cfg	NativeInputAttribution	-	
 input-single-path/NativeAttributionPrefixReadBefore.cfg	NativeInputAttribution	PrefixNoReread	-
 input-single-path/NativeAttributionPrefixReadFixed.cfg	NativeInputAttribution	-	-
 input-single-path/NativeAttributionUnavailable.cfg	NativeInputAttribution	-	EveryInputEventuallySettled,HeadEventuallyInjected,IdleEventuallyReleased
+input-single-path/NativeAttributionWatchdogBefore.cfg	NativeInputAttribution	WatchdogCurrentPage,WatchdogKeepsLease,WatchdogPagesStalled	-
+input-single-path/NativeAttributionWatchdogFixed.cfg	NativeInputAttribution	-	-
 input-single-path/NativeCompletionRecordBaseFirstMissLateHit.cfg	NativeCompletionRecord	-	-
 input-single-path/NativeCompletionRecordBefore.cfg	NativeCompletionRecord	-	ScheduledEventuallySettles,TranscriptEventuallyRecorded,WorkEventuallyCompleted
 input-single-path/NativeCompletionRecordBootEmptySessionMapBefore.cfg	NativeCompletionRecord	-	TranscriptEventuallyRecorded

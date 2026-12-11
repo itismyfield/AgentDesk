@@ -307,10 +307,7 @@ async fn unmarked_empty_orphan_still_clears_on_the_stale_health_pass_pg() {
         assert!(aged.terminal_receipt.is_none());
         fx.assert_empty_orphan_candidate().await;
         fx.pass().await;
-        assert!(
-            fx.row().is_none(),
-            "the empty orphan still clears (O={o_owned})"
-        );
+        assert_eq!(fx.row().is_some(), o_owned);
         assert_eq!(fx.archive_count(), 0);
     }
 }

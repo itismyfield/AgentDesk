@@ -4,6 +4,7 @@ use super::*;
 
 use super::super::tick_mailboxes::{TickMailboxes, WatcherRead};
 use crate::services::discord::health::health_port::AxisBSite;
+use crate::services::discord::turn_evidence::Turn;
 use crate::services::discord::turn_view_reconciler::note_intake_turn_cleared_via_shared as tv_clear;
 
 #[cfg(unix)]
@@ -142,46 +143,37 @@ use super::super::transcript_binding_stall::{self as binding_stall, TranscriptBi
 static DEFERRALS: std::sync::LazyLock<binding_stall::TransitionLog> =
     std::sync::LazyLock::new(binding_stall::TransitionLog::default);
 
-/// An O verdict that blames delivery pages once per turn with its reason; nothing is cleaned.
-async fn page_o_stall(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    snapshot: &WatcherStateSnapshot,
-) {
-    let delivery = [
-        (
-            TranscriptBindingStall::ODeliveryStalled,
-            "O가 보낼 조각이 남았는데 몇 분째 전달 장부가 움직이지 않습니다",
-        ),
-        (
-            TranscriptBindingStall::ODrainedTurnOpen,
-            "O가 이 턴의 답을 다 보냈고 transcript도 멈췄는데 턴이 닫히지 않았습니다",
-        ),
-    ];
-    let Some((_, why)) = delivery
-        .iter()
-        .find(|(stall, _)| stall.as_str() == snapshot.transcript_binding_stall)
-    else {
-        return;
-    };
-    // The turn the verdict judged, not the Legacy row, which may be left from an earlier turn.
+async fn page_o_stall(shared: &Arc<SharedData>, provider: &ProviderKind, channel_id: ChannelId) {
     let mailbox = discord::mailbox_snapshot(shared, channel_id).await;
-    let turn_age = binding_stall::turn_age_secs(&mailbox, snapshot.inflight_started_at.as_deref());
-    let Some(age) = turn_age.filter(|age| *age >= STALL_WATCHDOG_THRESHOLD_SECS) else {
+    let Some(turn) = Turn::current(channel_id, provider, &mailbox) else {
         return;
     };
-    let inflight = discord::inflight::load_inflight_state(provider, channel_id.get());
-    // A turn with no message id to name keeps the cooldown page.
-    let Some(turn) = mailbox.active_user_message_id else {
-        let inflight = inflight.as_ref();
-        stall_alert::notify_suspected_stall_without_cleanup(shared, provider, channel_id, inflight)
-            .await;
+    if turn.age_secs < STALL_WATCHDOG_THRESHOLD_SECS {
         return;
+    }
+    let why = match binding_stall::observe_o_turn(shared, channel_id, Some(&turn))
+        .await
+        .verdict()
+    {
+        TranscriptBindingStall::ODeliveryStalled => {
+            "O가 보낼 조각이 남았는데 몇 분째 전달 장부가 움직이지 않습니다"
+        }
+        TranscriptBindingStall::ODrainedTurnOpen => {
+            "O가 이 턴의 답을 다 보냈고 transcript도 멈췄는데 턴이 닫히지 않았습니다"
+        }
+        _ => return,
     };
-    let page = (turn.get(), age, *why);
-    stall_alert::notify_unclosed_o_turn(shared, provider, channel_id, inflight.as_ref(), page)
+    let current = discord::mailbox_snapshot(shared, channel_id).await;
+    if turn.still_current(&current) && binding_stall::o_owns(channel_id.get()) {
+        stall_alert::notify_unclosed_o_turn(
+            shared,
+            provider,
+            channel_id,
+            &turn.session,
+            (turn.message, turn.age_secs, turn.owner, why),
+        )
         .await;
+    }
 }
 
 /// Run a single stall-watchdog pass against one provider+SharedData.
@@ -225,6 +217,18 @@ pub(crate) async fn run_stall_watchdog_pass(
             }
         }
     }
+    for (shared, mailboxes) in tick.mailboxes() {
+        for (&channel, mailbox) in mailboxes {
+            if binding_stall::o_owns(channel.get())
+                && mailbox
+                    .as_ref()
+                    .is_ok_and(|mailbox| mailbox.cancel_token.is_some())
+                && seen.insert(channel)
+            {
+                candidate_channels.push((channel, shared.clone()));
+            }
+        }
+    }
     // #3410 P1-a: no early return on empty candidates; trailing retry/dead-man
     // are keyed on watcher absence, not live-watcher candidates.
     let mut cleaned = 0usize;
@@ -242,6 +246,14 @@ pub(crate) async fn run_stall_watchdog_pass(
         if recovering.contains(&channel_id.get())
             || live_agent_recovery::observe_and_execute(registry, &snapshot).await
         {
+            continue;
+        }
+        if binding_stall::o_owns(channel_id.get()) {
+            page_o_stall(&shared, provider, channel_id).await;
+            #[cfg(unix)]
+            if completed_idle::clear(&shared, provider, channel_id, &snapshot).await == Some(true) {
+                cleaned += 1;
+            }
             continue;
         }
         let now_mono_secs = super::super::liveness_authority::monotonic_now_secs();
@@ -471,19 +483,16 @@ pub(crate) async fn run_stall_watchdog_pass(
             continue;
         }
 
-        // O posts this channel's body: its ledger judges the turn, not the capture axis.
-        let o_owned = binding_stall::o_owns(channel_id.get());
-        let should_clean = !o_owned
-            && stall_watchdog_should_force_clean(
-                snapshot.attached,
-                snapshot.desynced,
-                capture_assessment.advancing,
-                snapshot.inflight_terminal_delivery_committed,
-                snapshot.inflight_started_at.as_deref(),
-                now_unix_secs,
-                STALL_WATCHDOG_THRESHOLD_SECS,
-                registry.started_at_unix(),
-            );
+        let should_clean = stall_watchdog_should_force_clean(
+            snapshot.attached,
+            snapshot.desynced,
+            capture_assessment.advancing,
+            snapshot.inflight_terminal_delivery_committed,
+            snapshot.inflight_started_at.as_deref(),
+            now_unix_secs,
+            STALL_WATCHDOG_THRESHOLD_SECS,
+            registry.started_at_unix(),
+        );
         let judgment_basis = stall_liveness::StallWatchdogJudgmentBasis::from_snapshot(
             &snapshot,
             now_unix_secs,
@@ -528,9 +537,6 @@ pub(crate) async fn run_stall_watchdog_pass(
             );
         }
         if !should_clean {
-            if o_owned {
-                page_o_stall(&shared, provider, channel_id, &snapshot).await;
-            }
             // Detection-only sibling probe for "completed-stale" inflight
             // leaks: bridge handed off cleanup to the watcher (or the watcher
             // delivered the response itself), but the inflight file persisted

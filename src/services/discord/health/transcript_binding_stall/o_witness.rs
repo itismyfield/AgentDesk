@@ -9,6 +9,8 @@ use tokio::time::Instant;
 use crate::services::discord::relay_health::{
     RelayHealthSnapshot, RelayStallClassifier, RelayStallState,
 };
+use crate::services::discord::turn_evidence::Delivery;
+#[cfg(test)]
 use crate::services::tui_o::writer::progress::{self, ChannelProgress};
 
 /// What health can see of the actor that posts an O-owned channel's body.
@@ -26,21 +28,15 @@ pub(in crate::services::discord) enum OWitness {
 }
 
 /// The serial each channel last showed and when this process first saw it there.
-static STILL_SINCE: Mutex<Option<HashMap<u64, (u64, Instant)>>> = Mutex::new(None);
-
-/// Whether this process's O writer owns the body of `channel`; reads ownership without claiming.
-pub(in crate::services::discord) fn o_owns(channel: u64) -> bool {
-    crate::services::tui_o::cutover::boot_ownership()
-        .into_iter()
-        .any(|(id, _, candidate)| id == channel && candidate.is_some_and(|c| c.peek().owned()))
-}
+type Serial = (u64, u64);
+static STILL_SINCE: Mutex<Option<HashMap<u64, (Serial, Instant)>>> = Mutex::new(None);
 
 /// The relay stall state recovery acts on. O posts an owned channel's body while the watcher
 /// frontier stays put, so that lag is no dead relay; O's own stall verdict judges the turn.
 pub(in crate::services::discord) fn classify_relay_stall(
     relay_health: &RelayHealthSnapshot,
 ) -> RelayStallState {
-    if !o_owns(relay_health.channel_id) {
+    if !crate::services::discord::turn_evidence::o_owns(relay_health.channel_id) {
         return RelayStallClassifier::classify(relay_health);
     }
     // `desynced` feeds only the watcher-relay branch; every other state classifies as it would.
@@ -50,44 +46,42 @@ pub(in crate::services::discord) fn classify_relay_stall(
     })
 }
 
-/// O's witness for `channel`, or `None` when O does not own its body.
-pub(in crate::services::discord) fn observe(channel: u64) -> Option<OWitness> {
-    if !o_owns(channel) {
-        return None;
-    }
-    Some(witness_at(channel, progress::read(channel), Instant::now()))
-}
-
-fn witness_at(channel: u64, position: Option<ChannelProgress>, now: Instant) -> OWitness {
-    let Some(position) = position else {
+pub(super) fn observe(channel: u64, delivery: Option<&Delivery>) -> OWitness {
+    let Some(delivery) = delivery else {
         return OWitness::Unwitnessed;
     };
+    OWitness::Seen {
+        debt: delivery.debt,
+        unsealed: delivery.unsealed,
+        still_secs: still_secs(channel, (delivery.actor, delivery.serial), Instant::now())
+            .min(delivery.idle_secs),
+    }
+}
+
+fn still_secs(channel: u64, serial: Serial, now: Instant) -> u64 {
     let mut guard = STILL_SINCE.lock().unwrap_or_else(PoisonError::into_inner);
     let entry = guard
         .get_or_insert_with(HashMap::new)
         .entry(channel)
-        .or_insert((position.serial, now));
-    if entry.0 != position.serial {
-        *entry = (position.serial, now);
+        .or_insert((serial, now));
+    if entry.0 != serial {
+        *entry = (serial, now);
     }
-    OWitness::Seen {
-        debt: position.debt,
-        unsealed: position.unsealed,
-        still_secs: now.saturating_duration_since(entry.1).as_secs(),
-    }
+    now.saturating_duration_since(entry.1).as_secs()
 }
 
 /// Makes `channel`'s position at `serial` look first seen `secs` ago, as a long-running
 /// process would have seen it.
 #[cfg(test)]
 pub(in crate::services::discord) fn backdate_for_tests(channel: u64, serial: u64, secs: u64) {
+    let actor = progress::read_position(channel).map_or(0, |position| position.actor);
     let since = Instant::now()
         .checked_sub(std::time::Duration::from_secs(secs))
         .expect("process clock covers the backdate");
     let mut guard = STILL_SINCE.lock().unwrap_or_else(PoisonError::into_inner);
     guard
         .get_or_insert_with(HashMap::new)
-        .insert(channel, (serial, since));
+        .insert(channel, ((actor, serial), since));
 }
 
 #[cfg(test)]
@@ -96,5 +90,13 @@ pub(super) fn witness_for_tests(
     position: Option<ChannelProgress>,
     now: Instant,
 ) -> OWitness {
-    witness_at(channel, position, now)
+    let Some(position) = position else {
+        return OWitness::Unwitnessed;
+    };
+    let actor = progress::read_position(channel).map_or(0, |position| position.actor);
+    OWitness::Seen {
+        debt: position.debt,
+        unsealed: position.unsealed,
+        still_secs: still_secs(channel, (actor, position.serial), now),
+    }
 }

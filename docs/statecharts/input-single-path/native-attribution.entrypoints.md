@@ -913,3 +913,33 @@ prefixLease∈{0,1}은 caller의 기존 scoped actor 소유 유무다. 영속 fl
 `NativePreparationClearOwner*` / `ClearReadOnly*`는 공통 Clear 조합을,
 `NativePreparationClearRoute*`는 actor의 앞선 precheck를 별도로 모델링한다.
 RouteBefore는 삭제 전 반례이며 RouteFixed가 mac-0659에서 승인한 production 순서다.
+
+## INF-M3 O watchdog 관측과 알림
+
+`NativeInputAttribution.tla`의 `WatchdogSpec`은 동일 채널의 이전 실행 행 `1`과 현재 mailbox lease `2`를 함께 둔다. 현재 실행 증거가 있으면 `Current`, 일치 여부를 판독할 수 없으면 `Unknown`이다. `Progress`와 `Stalled`를 모두 탐색한다. 페이지를 다시 평가해도 같은 턴에 대한 관측 집합은 그대로다.
+
+| 전이 또는 진입점 | 코드 좌표 | 이전 근거 | 현재 근거 또는 잔존 이유 |
+|---|---|---|---|
+| `WatchdogObserve` O 소유권·현재 요청 | `src/services/discord/turn_evidence.rs:20`, `:44`, `:103` | watchdog은 mailbox 메시지와 구 행 시각·요청자 문맥을 함께 읽음 | O 채널과 공급자, mailbox 토큰·메시지·nonce·시각·요청자를 대조. 페이지 직전 같은 lease인지 다시 확인 |
+| `WatchdogObserve` O 진행 및 게시 부채 | `src/services/tui_o/writer/actor/publishing.rs:317`, `src/services/discord/turn_evidence.rs:71`, `:115`, `:161`, `src/services/discord/health/transcript_binding_stall/o_witness.rs:50` | 채널별 장부 serial과 행 우선 전사 경로의 mtime | O가 선택한 전사의 파일 신원, 현재 watcher 또는 Herdr 실행 신원, mailbox 시작 이후의 전사 진행 시각·공급자 판독, actor별 장부 serial과 게시 중 수 |
+| `WatchdogObserve` health 전사 정체 표시 | `src/services/discord/health/snapshot.rs:618`, `src/services/discord/health/transcript_binding_stall.rs:302`, `:337` | mailbox와 구 행 중 더 최근 시작 시각, 행 우선 전사 mtime | O는 현재 mailbox 시작과 O 전사 증거. 300초 정체 판정 유지. 비 O는 회전/전사 정체에 기존 시각과 경로 사용 |
+| `WatchdogPage`, `WatchdogRepeat` | `src/services/discord/health/recovery/watchdog_pass.rs:146`, `:167`, `src/services/discord/health/recovery/stall_alert.rs:141` | 구 행의 요청자와 세션 키, 미식별 턴에 세션 cooldown | 현재 lease의 세션 키와 요청자, 600초 페이지 시한, 메시지 ID를 넣은 outbox reason에 기존 TTL 적용. O 페이지가 수행하는 쓰기는 outbox enqueue |
+| `WatchdogRowCleanup` | `src/services/discord/health/recovery/watchdog_pass.rs:251`, `:260`, `:309`, `:505`, `:561` | O 알림보다 앞서 행 기반 reattach·idle/background cleanup 실행 가능. 뒤에서 stale leak 복구도 실행 가능 | O는 구 판단에 진입하기 전에 반환. 남은 capture/backfill, dead reattach, tail-answer 확인, stale idle, background cancel, liveness page, completed-stale leak은 비 O 채널 복구에 필요 |
+| 후속 자동 복구 sweep | `src/services/discord/health/relay_auto_heal/producer_resume_pass.rs:4`, `src/services/discord/health/watcher_respawn.rs:211`, `:274`, `src/services/discord/health/watcher_respawn/idle_relay_absence.rs:117`, `src/services/discord/health/recovery/live_agent_recovery.rs:63` | 구 행을 사용하는 고아 토큰·미게시 backlog·watcher 부재·신규 takeover 감지 | O는 구 정체 복구 후보에서 제외. 비 O 재시도·재전달과 이미 시작된 failover 복원은 계속 사용 |
+| 정산 진입점 | `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:15`, `src/services/discord/health/recovery/carried_turn_close.rs:146`, `src/services/discord/relay_recovery_leaked_row_sweep.rs:71` | 전사 종료·영수증·carried/foreign custody 검사 | 알림과 별개인 기존 정산 및 custody 경로. 남아 있는 행은 동일 턴·native 종료·영수증에 대한 기존 검사로만 사용 |
+
+`git grep -n -e load_inflight_state -e turn_age_secs -e posts_in_flight origin/main -- src/services/discord/health src/services/tui_o`의 나머지 운영 호출은 다음 근거를 소비한다. 이 표의 파일 좌표는 변경 후 코드에 해당한다.
+
+| 호출 | 잔존 이유 |
+|---|---|
+| `src/services/discord/health/recovery.rs:392`, `src/services/discord/health/recovery/inflight_repair.rs:45`, `:92` | 비 O 답변 복구와 구 idle repair의 행 신원 CAS |
+| `src/services/discord/health/recovery/channel_runtime.rs:275` | 명시적 runtime 복구 |
+| `src/services/discord/health/recovery/live_agent_recovery.rs:74`, `:93` | 기존 fallback 복원과 비 O 신규 takeover checkpoint |
+| `src/services/discord/health/relay_auto_heal/retired_body_reattach.rs:31`, `src/services/discord/health/stall_liveness/redrive_grace.rs:250` | 구 backlog 재전달과 reattach |
+| `src/services/discord/health/routine_process.rs:41` | 프로세스 루틴 복구 |
+| `src/services/discord/health/session_enrichment.rs:195`, `src/services/discord/health/snapshot/health_observation.rs:439`, `src/services/discord/health/unpaired_active_token.rs:137` | 공개 health 필드, scanner·shadow 좌표, 비 O 복구용 증거 |
+| `src/services/discord/health/liveness_authority.rs:374`, `:439`, `src/services/discord/health/stall_liveness.rs:225`, `src/services/discord/health/reachability/composite.rs:298` | 기존 shadow/비 O 관측과 mailbox 기반 reachability |
+| `src/services/discord/health/turn_deliver.rs:128`, `src/services/discord/health/turn_deliver/inject.rs:240`, `:356`, `:396`, `src/services/discord/health/turn_deliver/inject/queued_reconcile.rs:170` | 입력 주입 및 대기열 정산 |
+| `src/services/tui_o/writer/deliver.rs:111`, `src/services/tui_o/writer/actor.rs:680`, `src/services/tui_o/writer/actor/transition_snapshot.rs:278` | O의 기존 게시 중 카운터와 종료·전환 관측 |
+
+TLC의 공식 checker는 `NativeAttributionWatchdogBefore`에서 `WatchdogCurrentPage`, `WatchdogKeepsLease`, `WatchdogPagesStalled`의 반례를 찾았다. `NativeAttributionWatchdogFixed`는 세 불변식을 모두 통과했다. 선택한 설정 2/2가 기대 결과와 일치했다. Before의 구 정리 전이는 구 정리 조건이 성립한 경우의 권한을 추상화한다.

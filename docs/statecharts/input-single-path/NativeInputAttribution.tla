@@ -582,4 +582,33 @@ AbstainEpochSpec == Init /\ [][ACapture \/ AEndTurn \/ AStopOnly \/ AForeignProm
 AbstainEpochPreserved == review.aLeaseChanged => lease = 2 /\ rows = {1} /\ review.parentActive = 1 /\ ~wake
 AbstainEpochAttempted == <>(review.phase = "Finalizing")
 
+watchdogOther == <<members, nativeQueue, stage, pending, result, count, closed, ran, injected,
+                   wake, booted, generation, restarted, foreignBody, staleReleased, incarnation,
+                   inputInc, proofInc, replaced, staleSeen, outsideQueued, review>>
+WatchdogInit == /\ pc = 0 /\ lease = 2 /\ rows = {1} /\ warned = {}
+                /\ proof = "Unknown" /\ known \in BOOLEAN /\ native \in {"Progress", "Stalled"}
+                /\ members = 0 /\ nativeQueue = 0 /\ stage = 0 /\ pending = 0
+                /\ result = 0 /\ count = 0 /\ closed = 0 /\ ran = 0 /\ injected = 0
+                /\ wake = 0 /\ booted = 0 /\ generation = 0 /\ restarted = 0
+                /\ foreignBody = 0 /\ staleReleased = 0 /\ incarnation = 0
+                /\ inputInc = 0 /\ proofInc = 0 /\ replaced = 0 /\ staleSeen = 0
+                /\ outsideQueued = 0 /\ review = 0
+WatchdogObserve == /\ pc = 0 /\ pc' = 1
+                   /\ proof' = IF Mode = "WatchdogBefore" THEN "PriorRow"
+                               ELSE IF known THEN "Current" ELSE "Unknown"
+                   /\ UNCHANGED <<lease, rows, warned, known, native>>
+WatchdogPage == /\ pc = 1 /\ pc' = 2
+                /\ warned' = IF proof = "Current" /\ native = "Stalled" THEN {lease}
+                             ELSE IF proof = "PriorRow" THEN rows ELSE warned
+                /\ UNCHANGED <<lease, rows, proof, known, native>>
+WatchdogRowCleanup == /\ pc = 2 /\ pc' = 3 /\ proof = "PriorRow"
+                      /\ lease' = 0 /\ UNCHANGED <<rows, warned, proof, known, native>>
+WatchdogRepeat == /\ pc = 2 /\ pc' = 1 /\ UNCHANGED <<lease, rows, warned, proof, known, native>>
+WatchdogNext == /\ (WatchdogObserve \/ WatchdogPage \/ WatchdogRowCleanup \/ WatchdogRepeat)
+                /\ UNCHANGED watchdogOther
+WatchdogSpec == WatchdogInit /\ [][WatchdogNext]_vars
+WatchdogCurrentPage == warned \subseteq (IF known /\ native = "Stalled" THEN {2} ELSE {})
+WatchdogKeepsLease == lease = 2
+WatchdogPagesStalled == pc = 2 /\ known /\ native = "Stalled" => warned = {2}
+
 =============================================================================

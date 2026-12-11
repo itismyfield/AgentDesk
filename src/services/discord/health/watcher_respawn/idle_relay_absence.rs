@@ -145,6 +145,9 @@ pub(super) async fn observe_routable_unwatched_tui_sessions(
                     runtime
                         .tmux_watchers
                         .owner_channel_for_tmux_session(tmux_session)
+                        .filter(|channel| {
+                            !crate::services::discord::turn_evidence::o_owns(channel.get())
+                        })
                 })
             },
             |channel_id| runtime_owning_watcher(runtimes, channel_id).is_some(),

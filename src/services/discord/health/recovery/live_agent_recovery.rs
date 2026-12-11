@@ -84,6 +84,7 @@ pub(in crate::services::discord) async fn observe_and_execute(
             }
         }
         Some(ChannelRecoveryStatus::TakeoverPending | ChannelRecoveryStatus::RestorePending) => {}
+        _ if crate::services::discord::turn_evidence::o_owns(health.channel_id) => {}
         _ => {
             let turn = health
                 .mailbox_active_user_msg_id

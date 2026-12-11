@@ -217,7 +217,7 @@ pub(super) async fn retry_pending_watcher_respawns(
     let mut attempted = 0usize;
     for channel_id in pending_absent_channels(provider) {
         // An actor that did not answer this tick keeps its entry, attempts and due time.
-        if tick.is_unknown(channel_id) {
+        if tick.is_unknown(channel_id) || discord::turn_evidence::o_owns(channel_id.get()) {
             continue;
         }
         if retry_pending_watcher_respawn(registry, provider, tick, channel_id, now_unix_secs).await
@@ -309,7 +309,10 @@ async fn unwatched_relay_work_candidates(
     }
     // Registry-wide presence (#3410 P2): a watcher owned by a sibling runtime
     // is still a live watcher.
-    candidates.retain(|(channel_id, _)| runtime_owning_watcher(runtimes, *channel_id).is_none());
+    candidates.retain(|(channel_id, _)| {
+        !discord::turn_evidence::o_owns(channel_id.get())
+            && runtime_owning_watcher(runtimes, *channel_id).is_none()
+    });
     candidates
 }
 

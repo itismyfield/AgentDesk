@@ -622,7 +622,14 @@ async fn watcher_state_snapshot_for_shared(
         bound_session_id.as_deref(),
         session.attached,
         tmux_session_alive,
-        transcript_binding_stall::TurnFacts::new(channel.get(), &mailbox_snapshot, &session),
+        transcript_binding_stall::TurnFacts::new(
+            &shared,
+            channel,
+            provider_kind.as_ref(),
+            &mailbox_snapshot,
+            &session,
+        )
+        .await,
     );
     // #5071 T4-B4 (4987 S4): compare the row's transcript coordinate against the
     // registry's independently resolved one by FILE IDENTITY. Does NOT replace

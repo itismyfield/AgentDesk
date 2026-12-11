@@ -7,6 +7,7 @@ use std::sync::{Mutex, PoisonError};
 
 use tokio::time::Instant;
 
+use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::store::ledger::LedgerState;
 
 /// What a channel's actor still had to deliver after its latest delivered piece or poll.
@@ -45,7 +46,14 @@ pub(super) fn position(
     }
 }
 
-type Board = Mutex<HashMap<u64, (u64, ChannelProgress)>>;
+#[derive(Clone)]
+pub struct Position {
+    pub actor: u64,
+    pub progress: ChannelProgress,
+    pub source: Option<SourceId>,
+}
+
+type Board = Mutex<HashMap<u64, Position>>;
 
 #[cfg(not(any(test, feature = "test-support")))]
 static BOARD: std::sync::LazyLock<Board> = std::sync::LazyLock::new(Board::default);
@@ -57,7 +65,7 @@ thread_local! {
 
 static NEXT_ACTOR: AtomicU64 = AtomicU64::new(1);
 
-fn with_board<R>(use_board: impl FnOnce(&mut HashMap<u64, (u64, ChannelProgress)>) -> R) -> R {
+fn with_board<R>(use_board: impl FnOnce(&mut HashMap<u64, Position>) -> R) -> R {
     let locked =
         |board: &Board| use_board(&mut board.lock().unwrap_or_else(PoisonError::into_inner));
     #[cfg(not(any(test, feature = "test-support")))]
@@ -79,7 +87,33 @@ impl Publisher {
     }
 
     pub fn publish(&self, progress: ChannelProgress) {
-        with_board(|board| board.insert(self.channel, (self.actor, progress)));
+        with_board(|board| {
+            let source = board
+                .get_mut(&self.channel)
+                .filter(|entry| entry.actor == self.actor)
+                .and_then(|entry| entry.source.take());
+            board.insert(
+                self.channel,
+                Position {
+                    actor: self.actor,
+                    progress,
+                    source,
+                },
+            );
+        });
+    }
+
+    pub fn publish_source(&self, progress: ChannelProgress, source: Option<SourceId>) {
+        with_board(|board| {
+            board.insert(
+                self.channel,
+                Position {
+                    actor: self.actor,
+                    progress,
+                    source,
+                },
+            )
+        });
     }
 }
 
@@ -88,7 +122,7 @@ impl Drop for Publisher {
         with_board(|board| {
             if board
                 .get(&self.channel)
-                .is_some_and(|(actor, _)| *actor == self.actor)
+                .is_some_and(|entry| entry.actor == self.actor)
             {
                 board.remove(&self.channel);
             }
@@ -98,7 +132,11 @@ impl Drop for Publisher {
 
 /// The position the running actor of `channel` last published; `None` when no actor runs.
 pub fn read(channel: u64) -> Option<ChannelProgress> {
-    with_board(|board| board.get(&channel).map(|(_, progress)| *progress))
+    with_board(|board| board.get(&channel).map(|entry| entry.progress))
+}
+
+pub fn read_position(channel: u64) -> Option<Position> {
+    with_board(|board| board.get(&channel).cloned())
 }
 
 #[cfg(test)]

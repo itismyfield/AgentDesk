@@ -30,9 +30,13 @@ const ALERT_REASON_FRESH: std::time::Duration = std::time::Duration::from_secs(1
 mod o_witness;
 mod transition_log;
 
+pub(in crate::services::discord) use crate::services::discord::turn_evidence::o_owns;
+use crate::services::discord::{SharedData, turn_evidence::Turn};
+use crate::services::provider::ProviderKind;
 #[cfg(test)]
 pub(in crate::services::discord) use o_witness::backdate_for_tests as o_witness_backdate_for_tests;
-pub(in crate::services::discord) use o_witness::{OWitness, classify_relay_stall, o_owns};
+pub(in crate::services::discord) use o_witness::{OWitness, classify_relay_stall};
+use poise::serenity_prelude::ChannelId;
 pub(in crate::services::discord) use transition_log::{Transition, TransitionLog};
 
 #[cfg(not(test))]
@@ -289,25 +293,84 @@ pub(in crate::services::discord) fn resolve_bound_selector(
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::services::discord) struct TurnFacts {
     pub channel_id: u64,
-    /// The mailbox holds an active turn.
-    pub turn_open: bool,
     pub turn_age_secs: Option<u64>,
     /// A Legacy inflight row exists for the channel.
     pub inflight_present: bool,
+    o: Option<OObservation>,
 }
 
 impl TurnFacts {
-    pub(in crate::services::discord) fn new(
-        channel_id: u64,
+    pub(in crate::services::discord) async fn new(
+        shared: &SharedData,
+        channel: ChannelId,
+        provider: Option<&ProviderKind>,
         mailbox: &crate::services::turn_orchestrator::ChannelMailboxSnapshot,
         session: &super::session_enrichment::SessionEnrichment,
     ) -> Self {
+        let channel_id = channel.get();
+        if o_owns(channel_id) {
+            let turn = provider.and_then(|provider| Turn::current(channel, provider, mailbox));
+            let observation = observe_o_turn(shared, channel, turn.as_ref()).await;
+            return Self {
+                channel_id,
+                turn_age_secs: turn.map(|turn| turn.age_secs),
+                o: Some(observation),
+                ..Self::default()
+            };
+        }
         Self {
             channel_id,
-            turn_open: mailbox.cancel_token.is_some() || mailbox.active_user_message_id.is_some(),
             turn_age_secs: turn_age_secs(mailbox, session.inflight_started_at().as_deref()),
             inflight_present: session.inflight_state_present,
+            o: None,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct OObservation {
+    turn: OTurn,
+    idle_secs: Option<u64>,
+    verdict: TranscriptBindingStall,
+}
+
+pub(super) async fn observe_o_turn(
+    shared: &SharedData,
+    channel: ChannelId,
+    turn: Option<&Turn<'_>>,
+) -> OObservation {
+    let live = if let Some(turn) = turn {
+        match turn.hosted_live(shared).await {
+            Some(alive) => alive,
+            None => {
+                super::session_enrichment::SessionEnrichment::probe_tmux_session_alive(Some(
+                    &turn.session,
+                ))
+                .await
+                    == Some(true)
+            }
+        }
+    } else {
+        false
+    };
+    let delivery = turn
+        .filter(|_| live)
+        .and_then(|turn| turn.delivery(shared, channel));
+    let observed = OTurn {
+        witness: o_witness::observe(channel.get(), delivery.as_ref()),
+        turn_open: live,
+    };
+    let idle_secs = delivery.map(|delivery| delivery.idle_secs);
+    OObservation {
+        turn: observed,
+        idle_secs,
+        verdict: classify_o_turn(observed, turn.map(|turn| turn.age_secs), idle_secs),
+    }
+}
+
+impl OObservation {
+    pub(super) fn verdict(self) -> TranscriptBindingStall {
+        self.verdict
     }
 }
 
@@ -337,8 +400,6 @@ pub(in crate::services::discord) fn turn_age_secs(
 /// bound to, and is that transcript still alive — and because `snapshot.rs` sits
 /// against the 1000-line giant-file threshold.
 ///
-/// Costs one `stat` of a path the caller already resolved plus in-memory
-/// lookups, so it is safe on the health-endpoint path.
 pub(in crate::services::discord) fn resolve_transcript_binding_stall(
     provider_name: &str,
     tmux_session: Option<&str>,
@@ -348,12 +409,14 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
     tmux_session_alive: Option<bool>,
     turn: TurnFacts,
 ) -> TranscriptBindingStall {
-    let bound_transcript_idle_secs = bound_output_path
-        .map(std::path::Path::new)
-        .and_then(|path| std::fs::metadata(path).ok())
-        .and_then(|metadata| metadata.modified().ok())
-        .and_then(|modified| modified.elapsed().ok())
-        .map(|elapsed| elapsed.as_secs());
+    let legacy_transcript_idle_secs = || {
+        bound_output_path
+            .map(std::path::Path::new)
+            .and_then(|path| std::fs::metadata(path).ok())
+            .and_then(|metadata| metadata.modified().ok())
+            .and_then(|modified| modified.elapsed().ok())
+            .map(|elapsed| elapsed.as_secs())
+    };
     // Compare what delivery is bound to against what the running Claude process
     // last told us it is writing. Both sides must be known: an unknown bound
     // session, or a pane that never reported an adoption, is not evidence of
@@ -367,29 +430,41 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
         (Some(bound), Some(adopted)) if !bound.is_empty() => bound != adopted,
         _ => false,
     };
-    let o = o_witness::observe(turn.channel_id).map(|witness| OTurn {
-        witness,
-        turn_open: turn.turn_open,
-    });
-    let stall = classify_transcript_binding_stall(TranscriptBindingStallView {
-        relay_attached,
-        // Unknown liveness must not alert: an unprobed pane is not evidence that
-        // a live TUI is being starved.
-        tmux_alive: tmux_session_alive == Some(true),
-        bound_transcript_idle_secs,
-        inflight_present: turn.inflight_present,
-        rotation_pending: tmux_session.is_some_and(|tmux| {
-            crate::services::tui_prompt_dedupe::claude_session_rotation_for_tmux(tmux).is_some()
-        }),
-        binding_session_is_superseded,
-        turn_age_secs: turn.turn_age_secs,
-        o,
-    });
-    let key = format!(
-        "{provider_name}\u{1f}{}\u{1f}{}",
-        tmux_session.unwrap_or(""),
-        bound_output_path.unwrap_or("")
+    let o = turn.o.map(|observation| observation.turn);
+    let bound_transcript_idle_secs = turn
+        .o
+        .map_or_else(legacy_transcript_idle_secs, |observation| {
+            observation.idle_secs
+        });
+    let stall = turn.o.map_or_else(
+        || {
+            classify_transcript_binding_stall(TranscriptBindingStallView {
+                relay_attached,
+                // Unknown liveness must not alert: an unprobed pane is not evidence that
+                // a live TUI is being starved.
+                tmux_alive: tmux_session_alive == Some(true),
+                bound_transcript_idle_secs,
+                inflight_present: turn.inflight_present,
+                rotation_pending: tmux_session.is_some_and(|tmux| {
+                    crate::services::tui_prompt_dedupe::claude_session_rotation_for_tmux(tmux)
+                        .is_some()
+                }),
+                binding_session_is_superseded,
+                turn_age_secs: turn.turn_age_secs,
+                o,
+            })
+        },
+        OObservation::verdict,
     );
+    let key = if o.is_some() {
+        format!("{provider_name}\u{1f}{}", turn.channel_id)
+    } else {
+        format!(
+            "{provider_name}\u{1f}{}\u{1f}{}",
+            tmux_session.unwrap_or(""),
+            bound_output_path.unwrap_or("")
+        )
+    };
     let state = stall.is_alerting().then(|| {
         let reason = o.map(|_| {
             format!(
