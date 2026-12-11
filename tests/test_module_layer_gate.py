@@ -15,12 +15,14 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
 from audit_maintainability.checks import module_layer_gate as gate  # noqa: E402
+from audit_maintainability.checks import module_layer_baseline as provider  # noqa: E402
 from audit_maintainability.checks.module_layer_baseline import BASELINE, _id  # noqa: E402
 
 LAYERS = """schema_version = 1
@@ -129,6 +131,23 @@ class IncreaseAndDecrease(GateFixture):
         result = self.run_gate(repo)
         self.assertEqual(self.codes(result), [])
         self.assertIn("reverse 1 id/1 occ", result["summary"])
+
+    def test_unchanged_comparison_projects_the_candidate_once(self):
+        repo = self.repo(lower_body="crate::upper::hit(); crate::upper::absent();")
+        calls, real = [], provider.project
+
+        def counted(*args):
+            calls.append(args)
+            return real(*args)
+
+        with mock.patch.object(provider, "project", counted), mock.patch.object(gate, "project", counted):
+            result = self.run_gate(repo)
+        self.assertEqual(self.codes(result), [], result["errors"])
+        head = result["draft"]["head"]
+        self.assertEqual(self.edge(result, LOWER, UPPER)["count"], 1)
+        self.assertEqual(len(head["uncertainties"]), 1)
+        self.assertEqual(head, result["draft"]["base"])
+        self.assertEqual(len(calls), 1)
 
     def test_base_is_main_not_an_earlier_branch_commit(self):
         repo = self.repo()
