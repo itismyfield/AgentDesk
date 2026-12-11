@@ -1,0 +1,1 @@
+native-settlement/ChannelSettlementBefore.cfg	ChannelSettlement	NoCrossChannelIoWait,NoCrossChannelDbWait,ClearCountKnown,NoNotSentRival,NoFalseInputNotSent	IndependentChannelEventuallySettles

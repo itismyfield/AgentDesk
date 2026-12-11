@@ -946,9 +946,26 @@ async fn headless_restart_frame(
             | O::BoundBodySplitAcrossOtherTurnStart
     ))
     .then(|| {
-        restored_watcher_turn_from_inflight(&f.row, &session, true)
-            .unwrap()
-            .read_by_producer(read, handoff_end, &session)
+        let mut turn = restored_watcher_turn_from_inflight(&f.row, &session, true).unwrap();
+        turn.body_source = read.and_then(|read| {
+            let crate::services::cluster::stream_relay::SourceFileIdentity::Unix { dev, ino } =
+                read.file
+            else {
+                return None;
+            };
+            let generation_mtime_ns =
+                crate::services::discord::outbound::delivery_record::current_generation_mtime_ns(
+                    &session,
+                );
+            (read.start < handoff_end && generation_mtime_ns != 0).then_some(
+                crate::services::discord::tmux::SeedBodySource {
+                    range: (read.start, handoff_end),
+                    file: (dev, ino),
+                    generation_mtime_ns,
+                },
+            )
+        });
+        turn
     });
     if outbox == O::GenerationChanged {
         std::fs::File::options()
