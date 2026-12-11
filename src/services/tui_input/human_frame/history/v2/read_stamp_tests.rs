@@ -624,3 +624,83 @@ fn native_lookups_in_a_7000_entry_passive_history_do_not_scan_every_entry() {
         "82 lookups did {work} key comparisons or hashes"
     );
 }
+
+type Found<'a> = Option<(&'a Registration, Option<&'a Entry>)>;
+
+fn linear<'a>(state: &'a Snapshot, namespace: &str, key: &Value) -> (Found<'a>, bool) {
+    let same = |r: &Registration| r.namespace == namespace && r.key == *key;
+    let found = (state.live.iter().map(|b| (&b.registration, Some(&b.entry))))
+        .chain(state.planned.iter().map(|r| (r, None)))
+        .chain(
+            (state.passive.iter())
+                .filter_map(|p| p.registration.as_ref().map(|r| (r, p.entry.as_ref()))),
+        )
+        .find(|(r, _)| same(r));
+    let abandoned = state
+        .passive
+        .iter()
+        .any(|p| p.state == collision::ABANDONED && p.registration.as_ref().is_some_and(same));
+    (found, abandoned)
+}
+
+fn assert_indexed_is_linear(state: &Snapshot, probes: &[(String, Value)]) {
+    let address = |found: Found<'_>| {
+        found.map(|(r, e)| (r as *const Registration, e.map(|e| e as *const Entry)))
+    };
+    for (namespace, key) in probes {
+        let (expected, abandoned) = linear(state, namespace, key);
+        let at = format!("{namespace} {key}");
+        assert_eq!(
+            address(state.locate(namespace, key)),
+            address(expected),
+            "{at}"
+        );
+        assert_eq!(state.abandoned(namespace, key), abandoned, "{at}");
+    }
+}
+
+#[test]
+fn indexed_lookups_answer_what_a_linear_scan_answers_through_every_mutation() {
+    let (_runtime, dir) = scratch();
+    let path = dir.path().join("frames.json");
+    let f = Fixture::at(path.clone(), 80810302, true);
+    passive_history(&path, &f, 64);
+    let mut cache = Cache::default();
+    cache.refresh(&path, later(), fstat).unwrap();
+    let state = cache.state_mut().unwrap();
+    let template = state.passive[0].clone();
+    let key_of = |p: &Digested<Passive>| p.registration.as_ref().unwrap().key.clone();
+    let with_key = |key: &Value, state: &str| {
+        let mut passive = template.clone();
+        passive.registration.as_mut().unwrap().key = key.clone();
+        passive.state = state.into();
+        passive
+    };
+    let (mut renamed, mut added) = (key_of(&template), key_of(&template));
+    renamed["attempt"]["nonce"] = json!("renamed");
+    added["attempt"]["nonce"] = json!("added");
+    let mut probes: Vec<(String, Value)> = (state.passive.iter())
+        .map(|p| (NS.to_string(), key_of(p)))
+        .collect();
+    let duplicate = probes[5].1.clone();
+    probes.extend([
+        ("other".into(), key_of(&template)),
+        (NS.into(), renamed.clone()),
+        (NS.into(), added.clone()),
+    ]);
+    assert_indexed_is_linear(state, &probes);
+
+    state.passive.push(with_key(&added, collision::ABANDONED));
+    assert_indexed_is_linear(state, &probes);
+    state.passive.push(with_key(&duplicate, "settled"));
+    assert_indexed_is_linear(state, &probes);
+    state.passive.item_mut(3).registration.as_mut().unwrap().key = renamed;
+    assert_indexed_is_linear(state, &probes);
+    state.passive.item_mut(5).state = collision::ABANDONED.into();
+    assert_indexed_is_linear(state, &probes);
+    state.passive.item_mut(7).registration = None;
+    assert_indexed_is_linear(state, &probes);
+    state.passive.remove(0);
+    state.planned.push(template.registration.clone().unwrap());
+    assert_indexed_is_linear(state, &probes);
+}
