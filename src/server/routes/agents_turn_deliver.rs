@@ -527,7 +527,7 @@ mod tests {
     pub(super) async fn assert_busy_tui_delivery_audit() {
         use adk_discord::services::discord::adk_session::build_namespaced_session_key;
 
-        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::db::test_postgres_db::TestPostgresDb;
         use crate::services::discord::health::{InjectPane, queue_texts, register_inject_runtime};
         use crate::services::provider::ProviderKind;
 

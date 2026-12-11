@@ -8,7 +8,7 @@ use sqlx::PgPool;
 
 use super::admission_tests::{BOT, CHANNEL};
 use super::repost_probe::Fake;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::repost::dispatch::{DispatchPermit, RepostWriter};
 use crate::services::tui_o::repost::io::probe::ProbeRead;

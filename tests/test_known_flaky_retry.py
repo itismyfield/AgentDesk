@@ -371,6 +371,16 @@ sys.stdout.write((p / file).read_text())
         (self.path / "901.log").write_text(rust_log(UNKNOWN))
         self.assertIn("unlisted-failure", self.assert_no_retry())
 
+    def test_leading_mirror_log_is_not_fetched_for_an_unlisted_source(self):
+        self.mirrored_failure()
+        source, judge, changes = json.loads((self.path / "jobs.json").read_text())["jobs"]
+        self.jobs(judge, source, changes)
+        (self.path / "901.log").write_text(rust_log(UNKNOWN))
+        out, calls = self.run_retry()
+        self.assertIn("no-op:unlisted-failure", out)
+        self.assertEqual([call for call in calls if call[1].endswith("/902/logs")], [])
+        self.assertEqual([call for call in calls if call[:2] == ["run", "rerun"]], [])
+
 
 class Parser(unittest.TestCase):
     def test_independent_actions_error_beside_known_failure_blocks_retry(self):

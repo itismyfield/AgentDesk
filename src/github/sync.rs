@@ -1692,7 +1692,7 @@ mod terminal_open_alert_tests {
 
     #[tokio::test]
     async fn pg_card_driven_reconcile_closes_old_closed_issue_missing_from_fetch_window() {
-        let test_pg = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let test_pg = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = test_pg.connect_and_migrate().await;
 
         sqlx::query(
@@ -1772,7 +1772,7 @@ mod terminal_open_alert_tests {
 
     #[tokio::test]
     async fn pg_stale_candidate_selection_excludes_custom_terminal_status() {
-        let test_pg = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let test_pg = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = test_pg.connect_and_migrate().await;
 
         sqlx::query(
@@ -1834,7 +1834,7 @@ mod terminal_open_alert_tests {
     /// `enqueue_outbox_pg_with_ttl`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn enqueue_terminal_open_alert_pg_dedupes_within_ttl() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let seed_target = sqlx::query(
             "INSERT INTO kv_meta (key, value)

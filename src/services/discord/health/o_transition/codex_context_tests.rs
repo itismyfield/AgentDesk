@@ -273,7 +273,7 @@ fn pg_configured_herdr_production_prepare_is_complete_and_extra_pane_is_unknown(
         .build()
         .unwrap();
     runtime.block_on(async {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared = fixture.shared(Some(pool.clone()));
         let mut owner = crate::db::dispatched_sessions::hosted_execution::test_support::owner(&CHANNEL.to_string());

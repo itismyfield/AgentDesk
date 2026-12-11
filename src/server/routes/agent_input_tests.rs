@@ -137,7 +137,7 @@ async fn existing_agent_ids_reach_lookup_and_new_duplicate_ids_stay_validated() 
 struct ManagedPromptFixture {
     parent: tempfile::TempDir,
     _env: crate::config::TestEnvVarGuard,
-    db: crate::dispatch::test_support::DispatchPostgresTestDb,
+    db: crate::db::dispatch_test_db::DispatchPostgresTestDb,
     state: AppState,
     prompt: std::path::PathBuf,
     vault: std::path::PathBuf,
@@ -155,7 +155,7 @@ impl ManagedPromptFixture {
         std::fs::write(&vault, "vault prompt 한글").unwrap();
         std::os::unix::fs::symlink(&vault, &prompt).unwrap();
         let env = crate::config::test_env::set_agentdesk_root_for_test(&runtime);
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "managed_prompt",
             "managed prompt API fixture",
         )
@@ -340,7 +340,7 @@ async fn agent_crud_ignores_retired_department_writes_pg() {
 async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
     let root = tempfile::tempdir().unwrap();
     let _env = crate::config::test_env::set_agentdesk_root_for_test(root.path());
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "legacy_agent",
         "legacy agent CRUD",
     )
