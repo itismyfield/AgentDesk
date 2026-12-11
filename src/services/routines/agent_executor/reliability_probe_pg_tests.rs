@@ -44,7 +44,7 @@ async fn fresh_probe_failure_stands_only_for_a_found_legacy_row_pg() {
     use crate::services::tmux_diagnostics::PaneLivenessOverrideGuard;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let registry = Arc::new(HealthRegistry::new());
     let mut shared = crate::services::discord::make_shared_data_for_tests();

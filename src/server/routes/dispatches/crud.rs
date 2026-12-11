@@ -762,7 +762,7 @@ mod tests {
     #[cfg(test)]
     mod dispatch_api_pg_tests {
         use super::*;
-        use crate::dispatch::test_support::DispatchPostgresTestDb;
+        use crate::db::dispatch_test_db::DispatchPostgresTestDb;
 
         const PG_TEST_PREFIX: &str = "agentdesk_dispatch_route_events";
         const PG_TEST_LABEL: &str = "dispatch delivery events route test";

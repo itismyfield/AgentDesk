@@ -219,7 +219,7 @@ async fn validate_targeting(
 
 fn resolve_channel_reference(value: &str) -> Option<u64> {
     let value = value.trim();
-    crate::services::dispatches::outbox_route::resolve_channel_alias_pub(value)
+    crate::config::resolve_channel_alias(value)
         .or_else(|| value.parse::<u64>().ok())
         .filter(|channel_id| *channel_id > 0)
 }
