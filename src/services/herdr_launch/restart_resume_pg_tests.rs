@@ -469,6 +469,7 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         hook_endpoint: Some("http://127.0.0.1:9".into()),
         cancel: None,
     };
+    let (retry_owner, retry_hooks) = (turn.owner.clone(), turn.hook_endpoint.clone());
     let launch = |turn: &HerdrTurn<'_>, ticket: u64| {
         tokio::task::block_in_place(|| {
             owner_input::with_scope(
@@ -635,7 +636,7 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
                 crate::db::dispatched_sessions::hosted_execution::retire_pg(
                     pool,
                     &pending,
-                    &turn.owner,
+                    &retry_owner,
                     &previous
                 )
                 .await,
@@ -647,7 +648,7 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             };
             let next = HerdrTurn {
                 pool,
-                owner: turn.owner.clone(),
+                owner: retry_owner.clone(),
                 channel_id: channel,
                 endpoint: endpoint(),
                 row: Some(&retired.record),
@@ -658,7 +659,7 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
                 system_prompt: None,
                 model: None,
                 effort: None,
-                hook_endpoint: turn.hook_endpoint.clone(),
+                hook_endpoint: retry_hooks.clone(),
                 cancel: None,
             };
             ports
