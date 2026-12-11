@@ -65,13 +65,8 @@ class IdentityAdmissionTests(unittest.TestCase):
             self.fixture.supervise(digest, control_stream=self.pipe((json.dumps(bad)+'\n').encode()))
         self.assertFalse((self.root / 'child-capture.json').exists())
 
-    def test_live_four_private_names_validate_without_granting_legacy_three_mode(self):
-        try:
-            files.validate_tree(self.root)
-        except files.InstanceError as error:
-            self.fail('canonical live4 must be storable: ' + str(error))
-        with self.assertRaises(files.InstanceError):
-            files.validate_tree(self.root, require_credentials=True)
+    def test_live_four_private_names_satisfy_require_credentials(self):
+        files.validate_tree(self.root, require_credentials=True)
 
     def test_authentic_observed_ids_and_file_identity_are_required_for_all_four(self):
         observed = self.probe()

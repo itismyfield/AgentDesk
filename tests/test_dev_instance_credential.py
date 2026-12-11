@@ -100,19 +100,24 @@ class InstanceCredentialFilesTests(unittest.TestCase):
         self.addCleanup(self.fixture.doCleanups)
         self.root = self.fixture.root
 
-    def test_credentials_require_three_distinct_private_files(self):
+    def test_require_credentials_matches_live_admission_set(self):
         validate_tree(self.root)
-        with self.assertRaisesRegex(InstanceError, "three"):
+        with self.assertRaisesRegex(InstanceError, "profile credentials"):
             validate_tree(self.root, require_credentials=True)
         for index, name in enumerate(("claude_bot_token", "codex_bot_token", "driver_bot_token")):
+            write_credential(self.root, name, io.StringIO(f"sentinel-fake-token-{index}\n"))
+        with self.assertRaisesRegex(InstanceError, "profile credentials"):
+            validate_tree(self.root, require_credentials=True)
+        (self.root / "credential/driver_bot_token").unlink()
+        for index, name in enumerate(("announce_bot_token", "notify_bot_token"), start=3):
             sentinel = f"sentinel-fake-token-{index}"
             write_credential(self.root, name, io.StringIO(sentinel + "\n"))
             path = self.root / "credential" / name
             self.assertEqual(path.read_text(), sentinel)
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         validate_tree(self.root, require_credentials=True)
-        (self.root / "credential/driver_bot_token").write_bytes(
-            (self.root / "credential/claude_bot_token").read_bytes())
+        (self.root / "credential/notify_bot_token").write_bytes(
+            (self.root / "credential/announce_bot_token").read_bytes())
         with self.assertRaisesRegex(InstanceError, "distinct"):
             validate_tree(self.root, require_credentials=True)
 
