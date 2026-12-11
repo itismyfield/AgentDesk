@@ -275,7 +275,7 @@ def check_ratchet(rows, index, baseline, assertion_options):
         require(entry["key"] not in by_key, "ratchet: duplicate removal key")
         by_key[entry["key"]] = entry["reason"]
     if baseline is None:
-        return
+        return by_key
     previous, _ = validate_rows(baseline, assertion_options, allow_legacy_host_parity=True)
     removed = inventory_keys(previous) - inventory_keys(index)
     old = baseline.get("removal_reasons", [])
@@ -284,6 +284,7 @@ def check_ratchet(rows, index, baseline, assertion_options):
     for key in sorted(removed):
         require(key in by_key and key not in old_keys and by_key[key] not in old_reasons,
                 f"ratchet: new removal_reason required for {key}")
+    return by_key
 
 
 def validate_claim(claim, scenario, index, assertion_options):
@@ -401,7 +402,7 @@ def source_hash(root, paths, tests=()):
 
 
 def generate(root: Path, base_ref: str, *, assertion_options=ASSERTION_OPTIONS,
-             allow_legacy_host_parity=False):
+             allow_legacy_host_parity=False, include_removals=False):
     root = Path(root).resolve()
     with input_context(f"{base_ref}:{ROWS}"):
         baseline = base_rows(root, base_ref)
@@ -410,7 +411,7 @@ def generate(root: Path, base_ref: str, *, assertion_options=ASSERTION_OPTIONS,
         index, comparisons = validate_rows(
             rows, assertion_options, allow_legacy_host_parity=allow_legacy_host_parity,
         )
-        check_ratchet(rows, index, baseline, assertion_options)
+        removals = check_ratchet(rows, index, baseline, assertion_options)
         tests = test_sources(root, index)
     claims, counts, paths, references = scenario_claims(root, index, assertion_options)
     report = {"schema_version": 1, "applicable": 0, "covered": 0, "missing": 0,
@@ -437,7 +438,8 @@ def generate(root: Path, base_ref: str, *, assertion_options=ASSERTION_OPTIONS,
         for field in ("applicable", "covered", "missing", "unsupported"):
             report[field] += summary[field]
     comparison_base = rows["host_parity"]["base"] if comparisons else None
-    return render(index, report, comparisons, comparison_base), report
+    result = render(index, report, comparisons, comparison_base), report
+    return (*result, removals) if include_removals else result
 
 
 def cell(value):

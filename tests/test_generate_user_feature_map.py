@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from urllib.parse import unquote
 
 import yaml
@@ -628,20 +629,42 @@ class FeatureMapTests(unittest.TestCase):
                 "TEST_LANE_BASELINE_REF": "HEAD", "GFP_BASE_SHA": "HEAD"}
 
     def test_main_report_uses_previous_push_sha_instead_of_validation_baseline(self):
+        feature = self.rows["features"][1]
+        app = feature["applicable"][0]
+        assertion = "no_duplicate_content"
+        app["required_assertion_ids"].append(assertion)
+        self.baseline()
+        baseline = self.git("rev-parse", "HEAD")
         base = self.commit_snapshot("covered")
+        app["required_assertion_ids"].remove(assertion)
+        key = gen.required_key(feature["feature_id"], app, assertion)
+        reason = "중복 검사는 별도 행으로 이관한다."
+        self.rows["removal_reasons"].append({"key": key, "reason": reason})
         self.scenario["coverage_class"] = "fixture"
         self.save()
         head = self.commit_snapshot("coverage gap")
         output = self.root / "push"
-        user_feature_map_report.report(self.root, output, head, self.push_event(base))
+        loads = {base: 0, head: 0}
+        load_yaml = gen.load_yaml
+
+        def count_rows(path):
+            if path.name == gen.ROWS.name:
+                sha = self.git("-C", str(path.parents[1]), "rev-parse", "HEAD")
+                loads[sha] += 1
+            return load_yaml(path)
+
+        with patch.object(gen, "load_yaml", side_effect=count_rows):
+            user_feature_map_report.report(self.root, output, baseline, self.push_event(base))
         summary = (output / "summary.md").read_text()
         self.assertIn("covered → gap", summary)
-        self.assertIn(f"Source validation baseline: `{head}`", summary)
+        self.assertIn(f"Source validation baseline: `{baseline}`", summary)
+        self.assertIn(f"- Removal reason for `{key}`: {reason}", summary)
         self.assertIn("feature-map.diff", summary)
         manifest = json.loads((output / "manifest.json").read_text())
         self.assertEqual((manifest["base"], manifest["head"]), (base, head))
         for name in ("head.md", "head.json", "base.md", "base.json", "summary.md", "feature-map.diff"):
             self.assertEqual(manifest["sha256"][name], hashlib.sha256((output / name).read_bytes()).hexdigest())
+        self.assertEqual(loads, {base: 1, head: 1})
 
     def test_report_for_source_only_change_keeps_markdown_identical(self):
         base = self.commit_snapshot("before")
