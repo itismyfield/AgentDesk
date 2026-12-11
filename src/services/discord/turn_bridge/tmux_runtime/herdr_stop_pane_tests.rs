@@ -173,7 +173,7 @@ fn with_pool(check: impl FnOnce(&sqlx::PgPool, &Path, &tokio::runtime::Runtime))
     let _switch = Switch::on();
     let root = tempfile::tempdir().unwrap();
     let _log = TestBindingRoot::enter(Some(root.path()));
-    let db = runtime.block_on(crate::db::auto_queue::test_support::TestPostgresDb::create());
+    let db = runtime.block_on(crate::db::test_postgres_db::TestPostgresDb::create());
     let pool = runtime.block_on(db.connect_and_migrate());
     check(&pool, root.path(), &runtime);
     assert!(fx.take_calls().is_empty(), "no tmux call on a Herdr stop");

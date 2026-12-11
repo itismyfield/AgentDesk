@@ -40,7 +40,7 @@ impl HerdrLaunchHost for CodexHost {
 async fn codex_restart_pending_keeps_resume_boundary_before_create_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let runtime = crate::config::runtime_root().unwrap();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut owner = owner(CHANNEL);
     owner.provider = "codex".into();
@@ -241,7 +241,8 @@ enum ResumeDrift {
 async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
     use crate::config::TestEnvVarGuard;
     use crate::services::claude_tui::{owner_input, transcript_tail::claude_transcript_path};
-    use crate::services::tmux_common::{session_temp_path, write_claude_session_auth};
+    use crate::services::session_host::session_temp_path;
+    use crate::services::tmux_common::write_claude_session_auth;
 
     let root = crate::config::runtime_root().unwrap();
     let old_log_root = events::test_root();
@@ -606,7 +607,7 @@ async fn replace_hosted_owner(pool: &PgPool) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claude_resume_plan_preserves_reboot_evidence_after_pending_and_marker_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let pin = resume_plan_handoff(&pool, ResumeDrift::None).await;
     use crate::db::dispatched_sessions::hosted_execution::resume_plan::{
@@ -657,7 +658,7 @@ async fn claude_resume_plan_preserves_reboot_evidence_after_pending_and_marker_p
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claude_resume_plan_rejects_stale_owner_target_and_clear_before_effect_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for drift in [
         ResumeDrift::Owner,
@@ -691,7 +692,7 @@ async fn claude_resume_plan_rejects_stale_owner_target_and_clear_before_effect_p
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claude_resume_plan_retries_the_same_original_after_a_late_own_start_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for drift in [ResumeDrift::Retry, ResumeDrift::ResetJournal] {
         sqlx::query("DELETE FROM sessions")
@@ -705,13 +706,13 @@ async fn claude_resume_plan_retries_the_same_original_after_a_late_own_start_pg(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claude_resume_plan_ignores_legacy_status_drift_during_handoff_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     resume_plan_handoff(&db.connect_and_migrate().await, ResumeDrift::LegacyStatus).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claude_resume_plan_keeps_force_fresh_fence_after_an_unbound_exit_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     resume_plan_handoff(&db.connect_and_migrate().await, ResumeDrift::FreshRetry).await;
 }

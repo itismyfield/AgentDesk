@@ -78,8 +78,8 @@ pub async fn input_result(
 fn origin_channels(bindings: &AgentChannelBindings) -> Vec<OriginChannel> {
     let mut channels = Vec::new();
     for channel in bindings.all_channels() {
-        let Some(channel_id) = super::dispatches::resolve_channel_alias_pub(&channel)
-            .or_else(|| channel.parse::<u64>().ok())
+        let Some(channel_id) =
+            crate::config::resolve_channel_alias(&channel).or_else(|| channel.parse::<u64>().ok())
         else {
             continue;
         };

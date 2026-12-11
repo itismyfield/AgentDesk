@@ -26,6 +26,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Iterator
 
 
 class ParseError(ValueError):
@@ -321,6 +322,14 @@ def blank_segments(text: str, *kind_sets: frozenset[str] | set[str]) -> tuple[st
             for kinds, view in zip(kind_sets, views):
                 view.append(blank if kind in kinds else run)
     return tuple("".join(view) for view in views)
+
+
+def match_lines(pattern: re.Pattern[str], text: str) -> Iterator[tuple[re.Match[str], int]]:
+    line, cursor = 1, 0
+    for match in pattern.finditer(text):
+        line += text.count("\n", cursor, match.start())
+        cursor = match.start()
+        yield match, line
 
 
 # Every comment and literal opener contains one of these.

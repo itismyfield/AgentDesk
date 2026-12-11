@@ -80,7 +80,9 @@ pub async fn find_headless_turn_completion(
 ) -> sqlx::Result<Option<AgentTurnCompletion>> {
     let transcript = sqlx::query_as::<_, AgentTranscriptCompletionRow>(
         r#"
-        SELECT assistant_message, duration_ms::bigint AS duration_ms, created_at
+        SELECT assistant_message, duration_ms::bigint AS duration_ms, created_at,
+               events_json @> jsonb_build_array(jsonb_build_object('kind', 'result', 'status', $3::text))
+                   AS no_visible_result
         FROM session_transcripts
         WHERE turn_id = $1
           AND created_at >= $2
@@ -91,14 +93,16 @@ pub async fn find_headless_turn_completion(
     )
     .bind(turn_id)
     .bind(since)
+    .bind(crate::db::session_transcripts::NO_REPLY_RESULT_STATUS)
     .fetch_optional(pool)
     .await?;
     if let Some(transcript) = transcript {
-        let evidence = if is_no_reply_only(&transcript.assistant_message) {
-            AgentTurnCompletionEvidence::NoReplyTranscript
-        } else {
-            AgentTurnCompletionEvidence::AssistantTranscript
-        };
+        let evidence =
+            if transcript.no_visible_result || is_no_reply_only(&transcript.assistant_message) {
+                AgentTurnCompletionEvidence::NoReplyTranscript
+            } else {
+                AgentTurnCompletionEvidence::AssistantTranscript
+            };
         return Ok(Some(AgentTurnCompletion {
             assistant_message: Some(transcript.assistant_message),
             duration_ms: transcript.duration_ms,

@@ -265,7 +265,7 @@ mod tests {
             let shared = crate::services::discord::make_shared_data_for_tests();
             let channel_id = 7_289_401;
             let tmux = "AgentDesk-claude-7289-restarted-orphan";
-            let marker = crate::services::tmux_common::session_temp_path(tmux, "host_kind");
+            let marker = crate::services::session_host::session_temp_path(tmux, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
             std::fs::write(&marker, "herdr").unwrap();
             let mut state = session_bound_row(channel_id, tmux, true);

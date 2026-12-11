@@ -154,12 +154,12 @@ def comparison_base(repo, head, pr_head, base_ref):
     pr_sha = _git(repo, "rev-parse", "--verify", f"{pr_head}^{{commit}}")
     if not head_sha or not pr_sha:
         raise ValueError(f"cannot resolve {head!r} or PR head {pr_head!r}")
-    parents = (_git(repo, "rev-list", "--parents", "-n", "1", head_sha) or "").split()[1:]
     if head_sha == pr_sha:
         base = _git(repo, "merge-base", base_ref, head_sha)
         if not base:
             raise ValueError(f"no merge-base between {base_ref} and {head_sha}")
         return "head", base
+    parents = (_git(repo, "rev-list", "--parents", "-n", "1", head_sha) or "").split()[1:]
     if len(parents) == 2 and parents[1] == pr_sha:
         return "merge", parents[0]
     raise ValueError(f"{head_sha} is neither the PR head {pr_sha} nor a merge of it")
@@ -209,14 +209,21 @@ def classify_worker(ci, plan, artifacts, worker, attempt, infra_evidence=False):
         root = ci._junit_root(wdir / "junit.xml")
     except ci.PlanError as exc:
         return "unknown", str(exc)
-    failed = [case.get("name") for _, case in ci._cases(root) if ci.classify(case)[0] == "failed"]
-    if failed:
-        return "test", f"{len(failed)} test(s) failed, e.g. {failed[0]}"
+    has_cases = False
+    failure_count, first_failed_name = 0, None
+    for _, case in ci._cases(root):
+        has_cases = True
+        if ci.classify(case)[0] == "failed":
+            if failure_count == 0:
+                first_failed_name = case.get("name")
+            failure_count += 1
+    if failure_count:
+        return "test", f"{failure_count} test(s) failed, e.g. {first_failed_name}"
     try:
         code = int((wdir / "exit-code").read_text().strip())
     except (OSError, ValueError):
         return "unknown", "JUnit is clean but the exit code is unreadable"
-    if code != 0 or not list(ci._cases(root)):
+    if code != 0 or not has_cases:
         return "unknown", f"nextest exited {code} with a clean JUnit"
     return "pass", "exit 0 and every testcase passed"
 

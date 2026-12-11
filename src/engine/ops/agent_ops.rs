@@ -111,7 +111,7 @@ fn agent_get_raw_pg(pool: &PgPool, agent_id: &str) -> String {
         pool,
         move |bridge_pool| async move {
             let row = sqlx::query(
-                "SELECT id, name, name_ko, department, provider, avatar_emoji,
+                "SELECT id, name, name_ko, provider, avatar_emoji,
                         status, description, system_prompt,
                         discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
                  FROM agents
@@ -145,7 +145,6 @@ fn agent_get_raw_pg(pool: &PgPool, agent_id: &str) -> String {
                         "id": row.try_get::<String, _>("id").map_err(|error| format!("decode id for {agent_id}: {error}"))?,
                         "name": row.try_get::<String, _>("name").map_err(|error| format!("decode name for {agent_id}: {error}"))?,
                         "name_ko": row.try_get::<Option<String>, _>("name_ko").map_err(|error| format!("decode name_ko for {agent_id}: {error}"))?,
-                        "department": row.try_get::<Option<String>, _>("department").map_err(|error| format!("decode department for {agent_id}: {error}"))?,
                         "provider": bindings.provider.clone(),
                         "avatar_emoji": row.try_get::<Option<String>, _>("avatar_emoji").map_err(|error| format!("decode avatar_emoji for {agent_id}: {error}"))?,
                         "status": row.try_get::<Option<String>, _>("status").map_err(|error| format!("decode status for {agent_id}: {error}"))?,

@@ -5,6 +5,7 @@ use crate::services::discord::{
 };
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::provider_teardown::test_support::FakeTmux;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context::*};
 use crate::services::turn_orchestrator::{Intervention, InterventionMode, QueuePersistenceContext};
 use poise::serenity_prelude::{MessageId, UserId};
@@ -33,7 +34,7 @@ fn prepare_execution(
         execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
         tmux_session: tmux.to_owned(),
         channel_id: Some(channel),
-        owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+        owner_runtime_root: session_host::current_tmux_owner_marker(),
         host: None,
         expected_native_session_id: None,
         launch_mode: "fresh".into(),
@@ -43,7 +44,7 @@ fn prepare_execution(
         resume_start: None,
     };
     PreparedIncarnation::create(context.clone()).unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(tmux, "spawn_nonce");
+    let marker = session_host::session_temp_path(tmux, "spawn_nonce");
     fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
     fs::write(marker, &context.execution_nonce).unwrap();
     dedupe::register_tmux_channel(tmux, channel);
@@ -200,18 +201,16 @@ impl Fixture {
         let channel = ChannelId::new(6_845_012);
         let name = format!("reset-late-{}", uuid::Uuid::new_v4().simple());
         let tmux = ProviderKind::Codex.build_tmux_session_name(&name);
-        let nonce_path = crate::services::tmux_common::session_temp_path(&tmux, "spawn_nonce");
+        let nonce_path = session_host::session_temp_path(&tmux, "spawn_nonce");
         fs::create_dir_all(Path::new(&nonce_path).parent().unwrap()).unwrap();
         let mut files: Vec<_> = [
             "out",
             "jsonl",
-            crate::services::tmux_common::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+            session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
         ]
         .into_iter()
         .map(|extension| {
-            let path = PathBuf::from(crate::services::tmux_common::session_temp_path(
-                &tmux, extension,
-            ));
+            let path = PathBuf::from(session_host::session_temp_path(&tmux, extension));
             let bytes = format!("retained-{extension}\n").into_bytes();
             fs::write(&path, &bytes).unwrap();
             (path, bytes)

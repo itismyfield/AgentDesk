@@ -1,6 +1,6 @@
 use super::*;
 #[cfg(test)]
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::cluster::intake_router_hook::owner_record::{
     OwnerIdentity, TransferOutcome, transfer_owner_in_tx,
 };

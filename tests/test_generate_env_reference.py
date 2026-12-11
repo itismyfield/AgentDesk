@@ -45,35 +45,6 @@ class BlankTestModulesTests(unittest.TestCase):
             self.assertEqual("AGENTDESK_GATED" in gen.blank_test_modules(source), kept, cfg)
 
 
-class DescriptionTests(unittest.TestCase):
-    def test_prefers_comment_that_names_the_variable(self) -> None:
-        lines = [
-            "/// Default ON; set `AGENTDESK_FLAG` to `0` to disable. Second sentence.",
-            "fn enabled() -> bool {",
-            "    // unrelated note",
-            '    std::env::var("AGENTDESK_FLAG").is_ok()',
-            "}",
-        ]
-        self.assertEqual(
-            gen.describe_site(lines, 4, "AGENTDESK_FLAG"),
-            "Default ON; set `AGENTDESK_FLAG` to `0` to disable.",
-        )
-
-    def test_falls_back_to_adjacent_then_enclosing_fn_doc(self) -> None:
-        adjacent = [
-            "/// Fn doc.",
-            "fn f() {",
-            "    // Adjacent note. More.",
-            '    std::env::var("AGENTDESK_X")',
-            "}",
-        ]
-        self.assertEqual(gen.describe_site(adjacent, 4, "AGENTDESK_X"), "Adjacent note.")
-        enclosing = ["/// Fn doc only.", "fn f() {", '    std::env::var("AGENTDESK_X")', "}"]
-        self.assertEqual(gen.describe_site(enclosing, 3, "AGENTDESK_X"), "Fn doc only.")
-        bare = ["fn f() {", '    std::env::var("AGENTDESK_X")', "}"]
-        self.assertEqual(gen.describe_site(bare, 2, "AGENTDESK_X"), "")
-
-
 class PatternTests(unittest.TestCase):
     def test_read_const_and_helper_patterns(self) -> None:
         source = textwrap.dedent(
@@ -123,8 +94,10 @@ class SourceTreeStabilityTests(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
 
     def render(self) -> str:
-        with mock.patch.object(gen, "REPO_ROOT", self.root), mock.patch.object(
-            gen, "SRC_ROOT", self.root / "src"
+        with (
+            mock.patch.object(gen, "REPO_ROOT", self.root),
+            mock.patch.object(gen, "SRC_ROOT", self.root / "src"),
+            mock.patch.dict(gen.DESCRIPTIONS, {"AGENTDESK_ALPHA": "`AGENTDESK_ALPHA` picks the alpha mode."}),
         ):
             return gen.render(gen.collect_variables(gen.production_rust_files()))
 
@@ -244,7 +217,7 @@ class SourceTreeStabilityTests(unittest.TestCase):
             self.assertIn(f"| `{name}` |", output)
             self.assertIn("`src/external.rs`", self.row(output, name))
 
-    def test_line_shift_in_source_files_leaves_output_unchanged(self) -> None:
+    def test_removing_source_comments_leaves_output_unchanged(self) -> None:
         before = self.render()
         self.assertEqual(
             self.row(before, "AGENTDESK_ALPHA"),
@@ -252,7 +225,7 @@ class SourceTreeStabilityTests(unittest.TestCase):
             "| `AGENTDESK_ALPHA` picks the alpha mode. |",
         )
         self.assertIsNone(re.search(r"\.rs:\d", before))
-        self.write("src/config/alpha.rs", "\n" + self.DEFINING)
+        self.write("src/config/alpha.rs", self.DEFINING.split("\n", 1)[1])
         self.write("src/reader.rs", "\n\n" + self.READER)
         self.assertEqual(self.render(), before)
 

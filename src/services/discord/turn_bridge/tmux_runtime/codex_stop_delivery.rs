@@ -22,7 +22,9 @@ use crate::services::provider::cancel_token_claude_interrupt::{
     herdr_stop_settlement_available,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::session_host::{HerdrMutation, HerdrTarget, HostMutation, HostSessionRef};
+use crate::services::session_host::{
+    self, HerdrMutation, HerdrTarget, HostMutation, HostSessionRef,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CodexStopTurnIdentity {
@@ -267,9 +269,8 @@ fn herdr_command_eligible(
 
 /// Whether the host marker beside tmux name `name` names Herdr.
 pub fn herdr_marked(name: &str) -> bool {
-    use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
-    read_host_kind_marker(name)
-        == HostKindMarker::Known(crate::services::session_host::HostKind::Herdr)
+    use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
+    read_host_kind_marker(name) == HostKindMarker::Known(session_host::HostKind::Herdr)
 }
 
 /// The eligibility check and the intent write in one call, for executor tests without a mailbox.
@@ -651,7 +652,7 @@ async fn interrupt_herdr_on_row(
     if record.state != HostedState::Bound || record.owner != *owner {
         return HerdrDelivery::NotSent(Pending);
     }
-    let Some(target) = crate::services::session_host::herdr_endpoints().target(&record) else {
+    let Some(target) = session_host::herdr_endpoints().target(&record) else {
         return HerdrDelivery::NotSent(Pending);
     };
     if !holder(channel) {

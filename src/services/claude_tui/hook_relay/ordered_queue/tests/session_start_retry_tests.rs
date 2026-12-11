@@ -1,6 +1,7 @@
 //! A Claude SessionStart whose send fails is sent again as the same request until it is judged;
 //! every other hook keeps the marker-and-complete outcome, and a receipt replay judges nothing.
 
+use crate::services::session_host;
 use std::collections::HashMap;
 
 use super::*;
@@ -43,7 +44,7 @@ impl Retry {
         set_test_root(Some(log_root.path()));
         let dir = tempfile::tempdir().unwrap();
         let a = uuid::Uuid::new_v4().to_string();
-        let marker = crate::services::tmux_common::session_temp_path(tmux, "spawn_nonce");
+        let marker = session_host::session_temp_path(tmux, "spawn_nonce");
         std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(&marker, uuid::Uuid::new_v4().simple().to_string()).unwrap();
         let state = HookServerState::new();

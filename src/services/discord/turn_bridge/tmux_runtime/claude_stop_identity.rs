@@ -288,7 +288,7 @@ fn input_rows(
             boundary
         } else {
             match classify_queued_record(&record) {
-                Some(QueueRecord::Enqueue(body)) => {
+                Some(QueueRecord::Enqueue(Some(body))) => {
                     queued.push(QueuedInput {
                         offset: start,
                         body,

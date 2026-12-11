@@ -2,7 +2,7 @@
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::resume_plan;
 use crate::services::herdr_launch::{ResumePreparation, launch_with_preparation};
-use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
+use crate::services::session_host::{self, HostKindMarker, read_host_kind_marker};
 use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match, same_file};
 use crate::services::tui_prompt_dedupe::{binding_context as context, binding_events as events};
 
@@ -221,7 +221,7 @@ pub(super) fn launched_source(
     let approved = target.is_some();
     let profile = overlay.profile_id.clone();
     let recheck = move |nonce: Option<&str>| {
-        crate::services::tmux_common::with_tmux_source_authority(&owner, |_| {
+        session_host::with_tmux_source_authority(&owner, |_| {
             let current = context::observe_spawn_nonce_marker(&owner);
             let owns_marker = nonce.map_or(current == marker, |nonce| matches!(current, context::SpawnNonceMarker::Known(current) if current == nonce));
             owns_marker
@@ -547,7 +547,7 @@ fn pin_retired_resume(
         cause: CauseSource::Observed,
         hook: None,
     };
-    let committed = crate::services::tmux_common::with_tmux_source_authority(logical, |_| {
+    let committed = session_host::with_tmux_source_authority(logical, |_| {
         events::record_verified(&proposal, &verified)
     })
     .map_err(|e| e.to_string())?;
@@ -583,7 +583,7 @@ pub(super) async fn promote_auth(turn: &HerdrTurn<'_>, id: i64, nonce: &str) -> 
         return Ok(());
     };
     let logical = &turn.owner.logical_key;
-    crate::services::tmux_common::with_tmux_source_authority(logical, |_| {
+    session_host::with_tmux_source_authority(logical, |_| {
         if !matches!(context::observe_spawn_nonce_marker(logical), context::SpawnNonceMarker::Known(current) if current == nonce)
             || crate::services::tui_prompt_dedupe::herdr_listing(logical) != Some((nonce.to_owned(), true))
             || !latest_logged(turn.channel_id, logical).is_some_and(|event| event.execution_nonce.as_deref() == Some(nonce)
@@ -808,8 +808,7 @@ mod tests {
             let log = Log::new(8077013);
             let original = uuid::Uuid::new_v4().to_string();
             let source = log.source(&original);
-            let marker =
-                crate::services::tmux_common::session_temp_path(log.logical, "spawn_nonce");
+            let marker = session_host::session_temp_path(log.logical, "spawn_nonce");
             if let Some(nonce) = &nonce {
                 std::fs::write(&marker, nonce).unwrap();
             }
@@ -891,8 +890,8 @@ mod tests {
         let log = Log::new(8177001);
         let original = uuid::Uuid::new_v4().to_string();
         let source = log.source(&original);
-        let marker = crate::services::tmux_common::session_temp_path(log.logical, "spawn_nonce");
-        let host = crate::services::tmux_common::session_temp_path(log.logical, "host_kind");
+        let marker = session_host::session_temp_path(log.logical, "spawn_nonce");
+        let host = session_host::session_temp_path(log.logical, "host_kind");
         std::fs::write(&marker, "a".repeat(32)).unwrap();
         crate::services::tui_prompt_dedupe::register_tmux_channel(log.logical, log.channel);
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
@@ -1033,9 +1032,8 @@ mod tests {
                 format!("{}\n", serde_json::json!({"sessionId": first})),
             )
             .unwrap();
-            let marker =
-                crate::services::tmux_common::session_temp_path(log.logical, "spawn_nonce");
-            let host = crate::services::tmux_common::session_temp_path(log.logical, "host_kind");
+            let marker = session_host::session_temp_path(log.logical, "spawn_nonce");
+            let host = session_host::session_temp_path(log.logical, "host_kind");
             std::fs::write(&marker, &marker_nonce).unwrap();
             if let Some(kind) = host_kind {
                 std::fs::write(&host, kind).unwrap();
@@ -1094,7 +1092,7 @@ mod tests {
             let path = log.root.path().join(format!("{session}.jsonl"));
             let first = serde_json::json!({"sessionId": first});
             std::fs::write(&path, format!("{first}\n")).unwrap();
-            let temp = |ext| crate::services::tmux_common::session_temp_path(log.logical, ext);
+            let temp = |ext| session_host::session_temp_path(log.logical, ext);
             std::fs::write(temp("spawn_nonce"), &nonce).unwrap();
             std::fs::write(temp("host_kind"), "herdr").unwrap();
             crate::services::tui_prompt_dedupe::register_tmux_channel(log.logical, log.channel);
@@ -1186,7 +1184,7 @@ mod tests {
             let path = log.root.path().join(format!("{}.jsonl", self.session));
             let first = serde_json::json!({"sessionId": self.first});
             std::fs::write(&path, format!("{first}\n")).unwrap();
-            let temp = |ext| crate::services::tmux_common::session_temp_path(log.logical, ext);
+            let temp = |ext| session_host::session_temp_path(log.logical, ext);
             std::fs::write(temp("spawn_nonce"), &self.marker).unwrap();
             std::fs::write(temp("host_kind"), "herdr").unwrap();
             let context = BindingContext {
@@ -1278,9 +1276,9 @@ mod tests {
         start.nonce.clone_from(&nonce);
         start.marker.clone_from(&nonce);
         start.logged_nonce = Some(nonce.clone());
-        crate::services::session_host::shut_execution_for_test(&nonce);
+        session_host::shut_execution_for_test(&nonce);
         let retired = hosted_row(owner(), &nonce, HostedState::Retired);
         assert_eq!(start.judged((0, 0), Some(&retired)), Ok(Some(session)));
-        assert!(crate::services::session_host::execution_closing(&nonce));
+        assert!(session_host::execution_closing(&nonce));
     }
 }
