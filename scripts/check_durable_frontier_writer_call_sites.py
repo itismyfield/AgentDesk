@@ -367,17 +367,17 @@ EXPECTED_DEFINITION_FILE_COUNTS: dict[str, dict[str, int]] = {
     },
     "TmuxRelayCoord::reset_confirmed_frontier_with_generation": {
         "src/services/discord/relay_health/frontier.rs": 1,
-        "src/services/engine_runtime/relay_state.rs": 1,
+        "src/services/discord/health/relay_state.rs": 1,
     },
     "TmuxRelayCoord::advance_untyped_frontier": {
         "src/services/discord/relay_health/frontier.rs": 1,
-        "src/services/engine_runtime/relay_state.rs": 1,
+        "src/services/discord/health/relay_state.rs": 1,
     },
 }
 
 # Raw atomic pin by file; totals are derived from the map.
 EXPECTED_RAW_ATOMIC_MUTATIONS: dict[str, int] = {
-    "src/services/engine_runtime/relay_state.rs": 2,
+    "src/services/discord/health/relay_state.rs": 2,
 }
 
 # Bare-reference pin by symbol/file; current capture is the `record` binding.

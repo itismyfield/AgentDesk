@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -529,6 +531,29 @@ class TestInflowAuditTests(AuditRepoCase):
                 self.assertEqual(rc, 1, out)
                 self.assertIn("src/owner/second_tests.rs", out)
                 self.assertIn(f"existing tests in {existing}", out)
+
+    def test_inflow_batches_baseline_blobs_and_reports_first_inline_tests(self):
+        first = "src/owner/m inline.rs"
+        added = {f"src/owner/{name}_tests.rs": "#[test]\nfn added() {}\n" for name in ("new", "other")}
+        with tempfile.TemporaryDirectory() as directory:
+            trace = Path(directory) / "git-trace.jsonl"
+            with patch.dict(os.environ, {"GIT_TRACE2_EVENT": str(trace)}):
+                rc, out = self.run_audit(added, base_files={
+                    "src/owner/a.rs": "fn production() {}\n",
+                    "src/owner/b\nline.rs": "fn other_production() {}\n",
+                    first: "#[cfg(test)]\nmod tests {}\n",
+                    "src/owner/z.rs": "#[test]\nfn later() {}\n",
+                })
+            lookups = [event["argv"][1] for event in map(json.loads, trace.read_text(encoding="utf-8").splitlines())
+                       if event["event"] == "start" and event["argv"][1] in ("show", "cat-file")]
+
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(out.splitlines(), [
+            "State/lint hardening audit failed:",
+            *(f"  - {path}: add cases to existing tests in {first} (docs/agent-maintenance/test-policy.md rule 14)"
+              for path in added),
+        ])
+        self.assertEqual(lookups, ["cat-file"])
 
     def test_new_test_directories_read_only_their_base_subtrees(self):
         inline = "pub fn f() {}\n#[cfg(test)]\nmod tests {}\n"

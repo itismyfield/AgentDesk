@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::engine_runtime::health_port::{ManagedResetPort, slot_runtime_health};
+use crate::services::discord::health::health_port::{ManagedResetPort, slot_runtime_health};
 use axum::extract::Extension;
 
 use crate::api_caller_observability::{
@@ -542,8 +542,12 @@ pub async fn repair_phase_gates<R>(
         return pg_unavailable_response();
     };
 
-    caller
-        .verify(crate::services::kanban::resolve_requesting_agent_id_with_pg(pool, &headers).await);
+    caller.verify(
+        crate::services::agents::request_identity::resolve_requesting_agent_id_with_pg(
+            pool, &headers,
+        )
+        .await,
+    );
     log_phase_gate_repair_identity_consumption(&headers, &state.config, &principal, &caller, true);
 
     // #2257 concern 5 / #3318: Stripe-style idempotency-key handling.
