@@ -290,16 +290,12 @@ impl AttemptPhase {
             if !outcome.valid() {
                 return Err(Refusal::InvalidOutcome);
             }
-            if self.outcome() == Some(outcome) {
-                return Ok(None);
-            }
-            if let Some(source) = self.outcome().and(self.receipts()) {
-                return Ok(Some(Self::OutcomeCommitted {
-                    source: self.source().cloned(),
-                    receipts: source.clone(),
-                    outcome,
-                    withdrawal_notice_acked: false,
-                }));
+            if let Some(fixed) = self.outcome() {
+                return if fixed == outcome {
+                    Ok(None)
+                } else {
+                    Err(Refusal::OutcomeFixed)
+                };
             }
         }
         let committed = |source: Option<&SourceHandle>, receipts: Option<&BTreeSet<Receipt>>| {

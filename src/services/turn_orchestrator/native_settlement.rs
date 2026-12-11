@@ -213,7 +213,8 @@ impl ChannelSettlement {
                 let key = (receipt.source.clone(), receipt.kind, receipt.row);
                 match next.rows.get(&key) {
                     Some(owner) if *owner == id => return Ok(false),
-                    _ => {}
+                    Some(owner) => return Err(Refusal::RowOwned(owner.key.clone())),
+                    None => {}
                 }
                 if let Some(source) = current.source() {
                     let [start, end] = source.range;
@@ -253,16 +254,20 @@ fn rival<'a>(
     state: &'a State,
     id: &AttemptId,
     current: &AttemptPhase,
-    _receipt: &Receipt,
+    receipt: &Receipt,
 ) -> Option<&'a AttemptId> {
     let frame = current.frame()?;
     state.attempts.iter().find_map(|(other_id, other)| {
-        let hash = match &other.phase {
-            AttemptPhase::NotSent { frame_hash } | AttemptPhase::Abandoned { frame_hash } => {
-                *frame_hash
-            }
-            phase => phase.frame()?.hash,
-        };
-        (other_id != id && hash == frame.hash).then_some(other_id)
+        let other_frame = other.phase.frame()?;
+        let same_source = other
+            .phase
+            .source()
+            .is_none_or(|source| source.source == receipt.source);
+        (other_id != id
+            && other.phase.unresolved()
+            && other_frame.hash == frame.hash
+            && other_frame.offset <= receipt.row
+            && same_source)
+            .then_some(other_id)
     })
 }
