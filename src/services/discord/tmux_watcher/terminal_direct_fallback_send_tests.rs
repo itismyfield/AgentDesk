@@ -1,6 +1,7 @@
 //! HTTP recording at the watcher terminal fallback boundary.
 
 use super::*;
+use crate::services::session_host;
 use axum::{Json, Router, http::Method, response::IntoResponse};
 
 async fn recording_http(app: Router) -> (Arc<serenity::Http>, tokio::task::JoinHandle<()>) {
@@ -55,7 +56,7 @@ async fn tui_terminal_edit_failure_does_not_post_legacy_body() {
     ] {
         let channel = ChannelId::new(id);
         let session = format!("d03-watcher-{id}");
-        let source = crate::services::tmux_common::session_temp_path(&session, "jsonl");
+        let source = session_host::session_temp_path(&session, "jsonl");
         std::fs::write(&source, BODY).unwrap();
         let file = std::fs::File::open(&source).unwrap();
         let _binding = kind.map(|kind| test_override::bind_tui_session(&session, kind, &source));

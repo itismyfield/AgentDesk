@@ -7,6 +7,7 @@ use crate::services::discord::inflight::{
 use crate::services::discord::outbound::o_delivery_evidence::tests::{
     Fixture, TERMINAL_READBACK_CHECKED, bounded, force_seam_stall,
 };
+use crate::services::session_host;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 use std::sync::atomic::Ordering;
 
@@ -721,7 +722,7 @@ async fn headless_restart_frame(
     let mut f = Fixture::new(channel, ProviderKind::Claude, &["[E2E:E1:OK]"]).await;
     let body = f.body.clone();
     let session = f.row.tmux_session_name.clone().unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(&session, "generation");
+    let marker = session_host::session_temp_path(&session, "generation");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(&marker, "1").unwrap();
     let at = |age: i64| (chrono::Utc::now() - chrono::Duration::seconds(age)).to_rfc3339();

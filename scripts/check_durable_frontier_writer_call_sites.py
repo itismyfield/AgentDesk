@@ -495,10 +495,12 @@ def _production_texts(
     all_files: list[Path],
     whole_file_skips: frozenset[Path],
 ) -> dict[Path, str]:
-    return {
-        path: _production_text(path)
-        for path in _production_paths(all_files, whole_file_skips)
-    }
+    texts: dict[Path, str] = {}
+    for path in _production_paths(all_files, whole_file_skips):
+        raw = path.read_text(encoding="utf-8")
+        candidate = RAW_ATOMIC_FIELD in raw or any(_candidate_symbols(raw))
+        texts[path] = _production_text(path) if candidate else ""
+    return texts
 
 
 def _candidate_symbols(text: str) -> Iterable[str]:
@@ -586,8 +588,9 @@ RAW_ATOMIC_MUTATORS = (
     "fetch_update",
     "compare_and_swap",
 )
+RAW_ATOMIC_FIELD = "confirmed_end_offset"
 RAW_ATOMIC_RE = re.compile(
-    r"\bconfirmed_end_offset\s*\.\s*(?:"
+    rf"\b{RAW_ATOMIC_FIELD}\s*\.\s*(?:"
     + "|".join(re.escape(mutator) for mutator in RAW_ATOMIC_MUTATORS)
     + r")\s*\("
 )

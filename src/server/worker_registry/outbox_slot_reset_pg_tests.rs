@@ -22,7 +22,7 @@ use crate::services::cluster::node_registry::ClusterRuntime;
 use crate::services::discord::SharedData;
 use crate::services::discord::health::slot_row_host_refusal;
 use crate::services::discord::host_teardown_gate::test_support::Stored;
-use crate::services::platform::tmux::SessionPresence;
+use crate::services::session_host::SessionPresence;
 use crate::services::session_host::host_decision::{
     force_presence_for_test, forced_probes, host_decision_for_rows,
 };

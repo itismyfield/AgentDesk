@@ -1,5 +1,6 @@
 use super::codex_submission::{Operation, Port as ActorPort, Prepared};
 use super::*;
+use crate::services::session_host;
 use crate::services::tui_o::store::codex_provenance::submit_floor::{
     PreparedLaunch, tests as native,
 };
@@ -124,7 +125,7 @@ impl Fixture {
             execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
             tmux_session: tmux.clone(),
             channel_id: Some(channel),
-            owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+            owner_runtime_root: session_host::current_tmux_owner_marker(),
             host: None,
             expected_native_session_id: None,
             launch_mode: "fresh".into(),
@@ -134,7 +135,7 @@ impl Fixture {
             resume_start: None,
         };
         PreparedIncarnation::create(context.clone()).unwrap();
-        let marker = crate::services::tmux_common::session_temp_path(&tmux, "spawn_nonce");
+        let marker = session_host::session_temp_path(&tmux, "spawn_nonce");
         std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(&marker, &context.execution_nonce).unwrap();
         dedupe::register_tmux_channel(&tmux, channel);
@@ -159,11 +160,9 @@ impl Fixture {
             &claim,
             &headers,
         );
-        let source = crate::services::tmux_common::with_tmux_source_authority(
-            &tmux,
-            VerifiedSourceSnapshot::capture,
-        )
-        .unwrap();
+        let source =
+            session_host::with_tmux_source_authority(&tmux, VerifiedSourceSnapshot::capture)
+                .unwrap();
         if !current_proof {
             context.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
             PreparedIncarnation::create(context.clone()).unwrap();
