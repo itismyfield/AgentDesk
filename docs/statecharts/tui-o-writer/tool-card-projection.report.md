@@ -8,15 +8,17 @@
 
 첫 호출이 3초 마감을 시작한다. 여덟 번째 호출, 마감, 본문 또는 기존 전사 경계에서 묶음을 닫는다. 닫힌 묶음의 멤버를 원장에 먼저 저장한다. 결과는 원장의 `Posted` 메시지 ID에 3초 단위로 반영한다. 재생으로 복구한 묶음 경계와 메시지 ID는 그대로 유지되며 묶음당 게시 횟수는 최대 한 번이다.
 
+열린 묶음, 기록 전 닫힌 묶음, 보내지 못한 편집은 [pieces.rs:457](../../../src/services/tui_o/writer/pieces.rs#L457)의 `tool_card_debt`로 세어 [actor.rs:622](../../../src/services/tui_o/writer/actor.rs#L622)의 진행 부채와 [actor.rs:634](../../../src/services/tui_o/writer/actor.rs#L634)의 미전달 부채에 더한다. 편집이 남은 채널은 전달 완료로 보이지 않는다. TLA+ 모델은 게시와 메시지 ID 정산, 편집과 편집 정산을 아직 한 전이로 묶는다.
+
 | 전이 | 코드 |
 | --- | --- |
-| `ObserveCall` | [tool_cards.rs:168](../../../src/services/tui_o/writer/tool_cards.rs#L168)에서 첫 호출의 마감과 멤버를 기록한다. 여덟 번째 호출은 기존 `close`로 곧바로 닫는다. |
-| `AdvanceTime`, `CloseOnTime` | [publishing.rs:100](../../../src/services/tui_o/writer/actor/publishing.rs#L100)에서 기존 폴 타이머를 묶음 마감까지 당긴다. [tool_cards.rs:88](../../../src/services/tui_o/writer/tool_cards.rs#L88)에서 전사 이벤트 없이도 닫고, [tool_cards.rs:96](../../../src/services/tui_o/writer/tool_cards.rs#L96)에서 전사 시각으로 재생 경계를 적용한다. |
-| `CloseOnBody` | [pieces.rs:338](../../../src/services/tui_o/writer/pieces.rs#L338)과 [pieces.rs:484](../../../src/services/tui_o/writer/pieces.rs#L484)에서 턴 경계와 게시할 본문이 묶음을 닫는다. |
+| `ObserveCall` | [tool_cards.rs:174](../../../src/services/tui_o/writer/tool_cards.rs#L174)에서 첫 호출의 마감과 멤버를 기록한다. 여덟 번째 호출은 기존 `close`로 곧바로 닫는다. |
+| `AdvanceTime`, `CloseOnTime` | [publishing.rs:100](../../../src/services/tui_o/writer/actor/publishing.rs#L100)에서 기존 폴 타이머를 묶음 마감까지 당긴다. [tool_cards.rs:90](../../../src/services/tui_o/writer/tool_cards.rs#L90)에서 전사 이벤트 없이도 닫고, [tool_cards.rs:98](../../../src/services/tui_o/writer/tool_cards.rs#L98)에서 전사 시각으로 재생 경계를 적용한다. |
+| `CloseOnBody` | [pieces.rs:350](../../../src/services/tui_o/writer/pieces.rs#L350)과 [pieces.rs:545](../../../src/services/tui_o/writer/pieces.rs#L545)에서 턴 경계와 게시할 본문이 묶음을 닫는다. |
 | `PublishCallCard` | [cards.rs:40](../../../src/services/tui_o/writer/actor/cards.rs#L40)에서 닫힌 멤버를 내구 기록한다. 기존 게시 경로가 [ledger.rs:600](../../../src/services/tui_o/store/ledger.rs#L600)에 Discord 메시지 ID를 정산한다. |
-| `CrashCallCard`, `ReplayCallCard` | [publishing.rs:197](../../../src/services/tui_o/writer/actor/publishing.rs#L197)에서 원장과 보관 전사를 재생한다. [tool_cards.rs:67](../../../src/services/tui_o/writer/tool_cards.rs#L67)에서 원장 멤버와 게시 여부로 새 게시 work의 생성 여부를 결정한다. |
-| `ObserveResult` | [tool_cards.rs:233](../../../src/services/tui_o/writer/tool_cards.rs#L233)과 [edits.rs:55](../../../src/services/tui_o/writer/tool_cards/edits.rs#L55)에서 도구 호출 ID를 따라 결과를 반영하고 편집 시간을 잡는다. |
-| `EditCallCard` | [card_edits.rs:5](../../../src/services/tui_o/writer/deliver/card_edits.rs#L5)에서 원장의 메시지 ID로 요청을 보낸다. [o_writer_io.rs:158](../../../src/services/discord/outbound/o_writer_io.rs#L158)에서 Discord PATCH를 실행한다. 원장은 [tool_cards.rs:135](../../../src/services/tui_o/store/ledger/tool_cards.rs#L135)에서 반영된 상태를 기록한다. |
+| `CrashCallCard`, `ReplayCallCard` | [publishing.rs:197](../../../src/services/tui_o/writer/actor/publishing.rs#L197)에서 원장과 보관 전사를 재생한다. [tool_cards.rs:69](../../../src/services/tui_o/writer/tool_cards.rs#L69)에서 원장 멤버와 게시 여부로 새 게시 work의 생성 여부를 결정한다. |
+| `ObserveResult` | [tool_cards.rs:239](../../../src/services/tui_o/writer/tool_cards.rs#L239)과 [edits.rs:55](../../../src/services/tui_o/writer/tool_cards/edits.rs#L55)에서 도구 호출 ID를 따라 결과를 반영하고 편집 시간을 잡는다. |
+| `EditCallCard` | [card_edits.rs:5](../../../src/services/tui_o/writer/deliver/card_edits.rs#L5)에서 원장의 메시지 ID로 요청을 보낸다. [o_writer_io.rs:158](../../../src/services/discord/outbound/o_writer_io.rs#L158)에서 공통 [http.rs:333](../../../src/services/discord/http.rs#L333) `dispatch_channel_edit` 경계로 Discord PATCH를 실행한다. 원장은 [tool_cards.rs:139](../../../src/services/tui_o/store/ledger/tool_cards.rs#L139)에서 반영된 상태를 기록한다. |
 
 | 진입점 | 코드 |
 | --- | --- |

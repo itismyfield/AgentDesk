@@ -62,8 +62,8 @@ impl ToolCardRun {
         }
     }
 
-    pub(super) fn has_pending_projection_probe(&self) -> bool {
-        !self.rows.is_empty() || !self.closed.is_empty() || self.edits.pending()
+    pub(super) fn projection_debt(&self) -> usize {
+        usize::from(!self.rows.is_empty()) + self.closed.len() + self.edits.dirty()
     }
 
     pub(super) fn restore(&mut self, ledger: &LedgerState) {

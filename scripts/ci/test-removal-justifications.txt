@@ -3045,7 +3045,6 @@ adk-runtime services::tui_o::writer::tool_card_tests::bounded_runs_flush_at_four
 adk-runtime services::tui_o::writer::tool_card_tests::codex_native_call_id_results_and_error_alias_are_supported | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::tui_o::writer::tool_card_tests::distinct_summaries_keep_caps_and_native_card_boundaries | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::tui_o::writer::tool_card_tests::fourteen_row_cap_applies_off_before_starting_a_new_run | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
-adk-runtime services::tui_o::writer::tool_card_tests::long_cards_shed_detail_first_without_moving_card_keys | removed | #8800: 옛 완료 시점·8개 정책 분기 삭제에 따라 지운 옛 정책 시험이다. 행 렌더링 단언은 tool_cards::known_tests::long_cards_shed_detail_first_without_moving_card_keys로 옮겼다.
 adk-runtime services::tui_o::writer::tool_card_tests::on_off_on_without_tools_between_toggles_replays_the_same_single_card | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::tui_o::writer::tool_card_tests::recorded_cards_still_start_a_new_run_at_a_hard_cap_while_currently_off | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::tui_o::writer::tool_card_tests::repeat_excluded_body_and_result_do_not_close_or_duplicate_a_run | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.

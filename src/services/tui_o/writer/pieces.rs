@@ -454,11 +454,12 @@ impl UnitDeriver {
         !self.seals.unsealed().is_empty()
     }
 
-    /// Projection buffers must be empty before a fresh-incarnation rebuild drops this deriver.
+    pub(super) fn tool_card_debt(&self) -> usize {
+        self.cards.as_ref().map_or(0, ToolCardRun::projection_debt)
+    }
+
     pub(super) fn has_pending_projection_probe(&self) -> bool {
-        self.cards
-            .as_ref()
-            .is_some_and(|run| run.has_pending_projection_probe())
+        self.tool_card_debt() > 0
             || self
                 .summary
                 .as_ref()
@@ -466,9 +467,7 @@ impl UnitDeriver {
     }
 
     pub(super) fn has_pending_parked_projection(&self, path: &std::path::Path) -> bool {
-        self.cards
-            .as_ref()
-            .is_some_and(|run| run.has_pending_projection_probe())
+        self.tool_card_debt() > 0
             || self
                 .summary
                 .as_ref()

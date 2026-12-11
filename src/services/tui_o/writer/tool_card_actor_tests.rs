@@ -183,8 +183,12 @@ async fn replay_edits_the_posted_card_once_for_two_late_results() {
     advance(Duration::from_secs(1)).await;
     tokio::task::yield_now().await;
     assert!(harness.port.edits.lock().unwrap().is_empty());
+    let debt =
+        || crate::services::tui_o::writer::progress::read(harness.channel_id).map(|p| p.debt);
+    assert!(debt().is_some_and(|debt| debt > 0), "{:?}", debt());
     advance(Duration::from_secs(1)).await;
-    tokio::task::yield_now().await;
+    polls(1).await;
+    assert_eq!(debt(), Some(0));
     halt(stop, task).await;
     let expected = [(message.1, "-# ▸ Bash  ✓\n-# ▸ Read  ✗".to_owned())];
     assert_eq!(*harness.port.edits.lock().unwrap(), expected);

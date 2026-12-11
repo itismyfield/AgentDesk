@@ -170,9 +170,13 @@ impl DiscordPort for GatewayPort {
             let edit = serenity::EditMessage::new()
                 .content(content)
                 .allowed_mentions(serenity::CreateAllowedMentions::new());
-            match ChannelId::new(channel)
-                .edit_message(&*http, MessageId::new(message), edit)
-                .await
+            match crate::services::discord::http::dispatch_channel_edit(
+                &http,
+                ChannelId::new(channel),
+                MessageId::new(message),
+                edit,
+            )
+            .await
             {
                 Ok(message) => PostOutcome::Created(seen(message)),
                 Err(error) => refusal(http_status(&error)).map_or_else(

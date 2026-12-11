@@ -205,6 +205,38 @@ fn bash_and_read_details_stay_allowlisted() {
 }
 
 #[test]
+fn long_cards_shed_detail_first_without_moving_card_keys() {
+    let derived = |extras: bool| {
+        let (mut derive, _) = enabled(ShadowProvider::Claude);
+        let mut work = Vec::new();
+        for n in 0..14 {
+            let path = format!("/work/project/src/{n:02}{}", ".abcdefgh".repeat(12));
+            let mut input = json!({"file_path": path});
+            if extras {
+                input["offset"] = json!(20);
+                input["limit"] = json!(80);
+            }
+            work.extend(derive.derive(&tool(&format!("x-{n}"), "Read", input)));
+        }
+        for n in 0..14 {
+            work.extend(derive.derive(&result(&format!("x-{n}"), false)));
+        }
+        work.extend(derive.derive(&body("end", "answer")));
+        pieces(&work)
+    };
+    let (rich, plain) = (derived(true), derived(false));
+    let keys = |work: &[(String, String)]| work.iter().map(|p| p.0.clone()).collect::<Vec<_>>();
+    assert_eq!(keys(&rich), keys(&plain));
+    assert_eq!(keys(&rich)[..2], ["x-7:0#card", "x-13:0#card"], "{rich:?}");
+    assert_eq!(rich.len(), 3, "{rich:?}");
+    assert!(!rich[2].0.ends_with("#card"), "{rich:?}");
+    for (_, payload) in &rich[..2] {
+        assert!(payload.encode_utf16().count() <= 1800, "{payload}");
+        assert!(payload.contains("20줄부터 최대 80줄"), "{payload}");
+    }
+}
+
+#[test]
 fn codex_card_details_keep_secrets_home_paths_and_mentions_hidden() {
     let (mut derive, _) = enabled(ShadowProvider::Codex);
     let call = |id: &str, name: &str, args: Value| {

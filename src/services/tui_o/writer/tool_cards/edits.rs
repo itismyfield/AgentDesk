@@ -71,8 +71,8 @@ impl Edits {
         self.due
     }
 
-    pub(in crate::services::tui_o::writer) fn pending(&self) -> bool {
-        self.due.is_some()
+    pub(super) fn dirty(&self) -> usize {
+        self.cards.values().filter(|edit| edit.dirty).count()
     }
 
     pub(in crate::services::tui_o::writer) fn due(&mut self, now: Instant) -> Vec<UnitKey> {
