@@ -204,8 +204,10 @@ AUDIT_FAILURE = re.compile(rf"- worker (\d+) `(?:failed|retry-exhausted)` ({ID})
 
 
 def log_lines(raw):
-    for line in raw.decode(errors="replace").splitlines():
-        yield LOG_TIME.sub("", ANSI.sub("", line)).strip()
+    with io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8", errors="replace", newline="") as text:
+        for chunk in text:
+            for line in chunk.splitlines():
+                yield LOG_TIME.sub("", ANSI.sub("", line)).strip()
 
 
 def rust_log(raw):
