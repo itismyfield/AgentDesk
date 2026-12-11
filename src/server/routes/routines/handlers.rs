@@ -402,7 +402,7 @@ pub async fn resume_routine(
     let changed = store
         .resume_routine(&routine_id, body.next_due_at_update())
         .await
-        .map_err(store_error)?;
+        .map_err(definition_store_error)?;
     if !changed {
         return Err(missing("paused ", &routine_id));
     }

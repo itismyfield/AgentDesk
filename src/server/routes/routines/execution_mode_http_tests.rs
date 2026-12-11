@@ -4,7 +4,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::{attach_routine, get_routine, patch_routine};
+use super::{attach_routine, get_routine, patch_routine, resume_routine};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::server::routes::AppState;
 use crate::server::routes::api_transport_tests::pg_route_state;
@@ -1144,6 +1144,23 @@ async fn command_runner_row_stores_null_script_ref_and_returns_its_runner_on_get
         view["runner"],
         json!({"kind": "command", "program": "/bin/sh", "args": ["-c", "true"], "cwd": "/tmp"})
     );
+
+    let refused = resume_routine(
+        State(state.clone()),
+        Path(attached.id.clone()),
+        Json(serde_json::from_value(json!({"next_due_at": "2030-01-01T00:00:00Z"})).unwrap()),
+    )
+    .await
+    .expect_err("a command runner cannot be enabled before it can run");
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert!(
+        refused
+            .message()
+            .contains("routines_command_runner_inactive_check"),
+        "{}",
+        refused.message()
+    );
+    assert_eq!(get_view(&state, &attached.id).await["status"], "paused");
 
     for (id, mode, runner) in [
         ("no-runner", None, None),
