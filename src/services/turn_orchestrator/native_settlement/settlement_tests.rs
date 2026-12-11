@@ -336,21 +336,20 @@ fn one_input_result_survives_compression_and_the_floor_refuses_old_evidence() {
             debt: 4,
         },
     );
-    for input in 10..14 {
+    for input in 1..5 {
         let key = format!("n{input}");
         plan(&mut settlement, &key, input, input).unwrap();
         run(&mut settlement, &key, Command::MarkNotSent).unwrap();
     }
-    assert!(settlement.input_not_sent(13));
+    assert!(settlement.input_not_sent(4));
 
-    plan(&mut settlement, "a", 1, 42).unwrap();
-    plan(&mut settlement, "b", 1, 43).unwrap();
+    plan(&mut settlement, "a", 21, 42).unwrap();
+    plan(&mut settlement, "b", 21, 43).unwrap();
     keyed_with_receipt(&mut settlement, "a", 2, 20);
     run(&mut settlement, "a", executed(20)).unwrap();
     run(&mut settlement, "b", Command::BindSource(handle(2))).unwrap();
-    run(&mut settlement, "b", Command::MarkKeyed).unwrap();
     assert_eq!(
-        run(&mut settlement, "b", Command::RecordReceipt(receipt(2, 30))),
+        run(&mut settlement, "b", Command::MarkKeyed),
         Err(Refusal::InputDelivered("a".into()))
     );
     assert_eq!(
@@ -358,18 +357,18 @@ fn one_input_result_survives_compression_and_the_floor_refuses_old_evidence() {
         Err(Refusal::SourceLive)
     );
 
-    plan(&mut settlement, "zc", 2, 50).unwrap();
+    plan(&mut settlement, "zc", 22, 50).unwrap();
     run(&mut settlement, "zc", Command::MarkNotSent).unwrap();
-    plan(&mut settlement, "d", 2, 51).unwrap();
+    plan(&mut settlement, "d", 22, 51).unwrap();
     keyed_with_receipt(&mut settlement, "d", 1, 50);
     for command in [executed(50), Command::AckCleanup, Command::Retire] {
         run(&mut settlement, "d", command).unwrap();
     }
     durable(&mut settlement, SettlementEvent::CloseSource { ordinal: 1 }).unwrap();
     assert!(settlement.attempt(&id("d")).is_none());
-    assert!(!settlement.input_not_sent(2));
+    assert!(!settlement.input_not_sent(22));
 
-    plan(&mut settlement, "e", 3, 52).unwrap();
+    plan(&mut settlement, "e", 23, 52).unwrap();
     assert_eq!(
         run(&mut settlement, "e", Command::BindSource(handle(1))),
         Err(Refusal::BelowFloor)

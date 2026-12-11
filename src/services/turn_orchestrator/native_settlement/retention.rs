@@ -51,6 +51,16 @@ impl Floor {
         ordinal <= self.through
     }
 
+    pub(super) fn admits(&self, ordinal: u64) -> bool {
+        !self.covers(ordinal) && !self.closed.contains(&ordinal)
+    }
+
+    pub(super) fn admits_source(&self, source: &SourceId) -> bool {
+        self.sources
+            .get(source)
+            .is_none_or(|ordinal| self.admits(*ordinal))
+    }
+
     pub(super) fn covers_source(&self, source: &SourceId) -> bool {
         self.sources
             .get(source)
@@ -117,6 +127,13 @@ impl Budget {
             .values()
             .map(|attempt| attempt.ticket.input)
             .collect();
-        state.inputs.retain(|input, _| live.contains(input));
+        let fence = &mut state.input_fence;
+        state.inputs.retain(|input, _| {
+            let kept = live.contains(input);
+            if !kept {
+                *fence = (*fence).max(*input);
+            }
+            kept
+        });
     }
 }

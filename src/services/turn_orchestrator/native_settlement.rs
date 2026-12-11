@@ -66,6 +66,7 @@ struct State {
     revision: u64,
     attempts: BTreeMap<AttemptId, Attempt>,
     inputs: BTreeMap<u64, InputRecord>,
+    input_fence: u64,
     rows: BTreeMap<RowKey, AttemptId>,
     floor: retention::Floor,
 }
@@ -192,6 +193,9 @@ impl ChannelSettlement {
                 Err(Refusal::AttemptExists)
             };
         }
+        if !next.inputs.contains_key(&ticket.input) && ticket.input <= next.input_fence {
+            return Err(Refusal::BelowFloor);
+        }
         if !self.budget.admits(next) {
             return Err(Refusal::AdmissionHeld);
         }
@@ -213,7 +217,7 @@ impl ChannelSettlement {
                 if handle.owner != self.channel {
                     return Err(Refusal::ForeignSource);
                 }
-                if next.floor.covers(handle.ordinal) || next.floor.covers_source(&handle.source) {
+                if !next.floor.admits(handle.ordinal) || !next.floor.admits_source(&handle.source) {
                     return Err(Refusal::BelowFloor);
                 }
             }
@@ -223,19 +227,10 @@ impl ChannelSettlement {
                     Some(owner) => return Err(Refusal::RowOwned(owner.key.clone())),
                     None => {}
                 }
-                if next.floor.covers_source(&receipt.source) {
+                if !next.floor.admits_source(&receipt.source) {
                     return Err(Refusal::BelowFloor);
                 }
-                match &next
-                    .inputs
-                    .get(&input)
-                    .and_then(|record| record.delivered.clone())
-                {
-                    Some(owner) if *owner != id => {
-                        return Err(Refusal::InputDelivered(owner.key.clone()));
-                    }
-                    _ => {}
-                }
+                delivered_elsewhere(next, input, &id)?;
                 if let Some(source) = current.source() {
                     let [start, end] = source.range;
                     if receipt.source != source.source
@@ -252,12 +247,16 @@ impl ChannelSettlement {
             Command::RecordBarrier(Barrier {
                 superseded_by: Some(supersession),
             }) => {
-                if supersession.by == id
-                    || next.rows.get(&row_key(&supersession.receipt)) != Some(&supersession.by)
-                {
+                let held = next
+                    .attempts
+                    .get(&supersession.by)
+                    .and_then(|owner| owner.phase.receipts())
+                    .and_then(|receipts| receipts.get(&supersession.receipt.kind));
+                if supersession.by == id || held != Some(&supersession.receipt) {
                     return Err(Refusal::UnprovenSupersession);
                 }
             }
+            Command::MarkKeyed => delivered_elsewhere(next, input, &id)?,
             _ => {}
         }
         let Some(phase) = current.apply(command)? else {
@@ -284,6 +283,17 @@ impl ChannelSettlement {
             attempt.phase = phase;
         }
         Ok(true)
+    }
+}
+
+fn delivered_elsewhere(state: &State, input: u64, id: &AttemptId) -> Result<(), Refusal> {
+    match state
+        .inputs
+        .get(&input)
+        .and_then(|record| record.delivered.as_ref())
+    {
+        Some(owner) if owner != id => Err(Refusal::InputDelivered(owner.key.clone())),
+        _ => Ok(()),
     }
 }
 
