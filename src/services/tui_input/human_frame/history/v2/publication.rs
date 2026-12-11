@@ -42,11 +42,8 @@ impl read_stamp::Cache {
                 self.disk = stamp.clone();
                 self.published(draft.state.clone(), *digest, draft.shape);
             }
-            (Some(Settled::Failed(failed)), Some(pending)) => {
-                if failed.is_some() {
-                    *pending = *failed;
-                }
-            }
+            (Some(Settled::Failed(None)), _) => {}
+            (Some(Settled::Failed(failed)), Some(pending)) => *pending = *failed,
             _ => self.draft = Some(draft),
         }
     }

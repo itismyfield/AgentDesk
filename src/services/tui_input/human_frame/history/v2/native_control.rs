@@ -412,7 +412,6 @@ impl Registry {
             ticket,
             PUBLICATION_BUSY,
         )?;
-        self.recover_publication(&mut pending, ticket)?;
         let mut cache = lock_mutex(
             &self.state.cached,
             &mut observation.cache,
@@ -420,6 +419,7 @@ impl Registry {
             CACHE_BUSY,
         )?;
         cache.settle(Some(&mut pending));
+        self.recover_publication(&mut pending, ticket)?;
         let stamp = if cache.publishing() {
             cache.disk.clone()
         } else {
