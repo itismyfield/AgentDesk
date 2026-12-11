@@ -103,6 +103,107 @@ async fn a_restored_queued_command_opens_the_boot_gate_after_its_turn_ends_pg() 
     db.drop().await;
 }
 
+#[tokio::test]
+async fn a_busy_paste_absorbed_after_a_contentless_enqueue_is_delivered_across_restart_pg() {
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::discord::turn_finalizer::native_prepare;
+    use crate::services::tui_input::human_frame::history::v2::native_delivery::Delivered;
+    use serde_json::json;
+    use std::io::Write;
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let root = runtime.path().join("runtime");
+    let mut shared = b2b_shared(Some(pool.clone()));
+    let channel = ChannelId::new(8487004);
+    let namespace = format!("claude/{}", shared.token_hash);
+    let frames = root.join("injected_frames.json");
+    let refused = Fixture::at_namespace(
+        frames.clone(),
+        channel.get(),
+        channel.get() + 1,
+        false,
+        json!({"host":"herdr", "owner":"fixture-pane", "execution_nonce":"incarnation-0"}),
+        &namespace,
+    );
+    refused
+        .history
+        .native_not_sent_blocking(&namespace, &refused.ticket)
+        .unwrap();
+    let f = Fixture::at_namespace(
+        frames.clone(),
+        channel.get(),
+        channel.get() + 1,
+        false,
+        json!({"host":"herdr", "owner":"fixture-pane", "execution_nonce":"incarnation-1"}),
+        &namespace,
+    );
+    let source = f.ticket.source.as_ref().unwrap();
+    let frame = f.input["payload"]["frame"].as_str().unwrap();
+    let pasted = format!("<pasted_content id=\"abcd\">\n{frame}\n</pasted_content id=\"abcd\">");
+    let user = |id, text| json!({"type":"user", "uuid":id, "sessionId":"native", "message":{"content":text}});
+    let answer = |id, text| {
+        json!({
+            "type":"assistant", "uuid":id, "sessionId":"native", "apiBlockIndex":0,
+            "message":{"id":id, "role":"assistant", "stop_reason":"end_turn",
+                       "content":[{"type":"text", "text":text}]}
+        })
+    };
+    let queue =
+        |operation| json!({"type":"queue-operation", "operation":operation, "sessionId":"native"});
+    let close = json!({"type":"system", "subtype":"turn_duration"});
+    let mut absorbed = queue("remove");
+    absorbed["content"] = json!(pasted);
+    absorbed["reason"] = json!("absorbed_mid_turn");
+    let mut enqueue = queue("enqueue");
+    enqueue["content"] = json!(pasted);
+    let rows = [
+        queue("enqueue"),
+        queue("dequeue"),
+        user("slot-turn", "slot turn"),
+        enqueue,
+        absorbed,
+        json!({"type":"attachment", "uuid":"own-command", "sessionId":"native", "attachment":{
+            "type":"queued_command", "prompt":pasted, "commandMode":"prompt",
+            "origin":{"kind":"human"}
+        }}),
+        answer("own-answer", "the absorbed answer"),
+        close,
+    ];
+    let mut transcript = std::fs::File::create(&source.transcript).unwrap();
+    for row in rows {
+        writeln!(transcript, "{row}").unwrap();
+    }
+    f.history
+        .note_native_any_key(&namespace, &f.ticket)
+        .unwrap();
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .restart
+        .current_generation = 2;
+    native_prepare::BootInputs::prepare_off_worker(root.clone(), 2)
+        .await
+        .unwrap()
+        .restore(&shared)
+        .await
+        .unwrap();
+
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    capture.poll(&shared).await;
+    let settled = f.history.native_settlement(&namespace, &f.ticket).unwrap();
+    let outcome = settled.outcome.expect("the absorbed input's turn ended");
+    assert_eq!(outcome.disposition, Disposition::Executed);
+    assert!(
+        Delivered::read(&frames, "claude")
+            .unwrap()
+            .contains(channel.get(), channel.get() + 1),
+        "the not-sent sibling of a delivered message raises no input notice"
+    );
+    pool.close().await;
+    db.drop().await;
+}
+
 /// A native completion commits its row's terminal with the origin it consumed, kept through a
 /// rewrite of the row, before the cleanup removes the row.
 #[tokio::test]
