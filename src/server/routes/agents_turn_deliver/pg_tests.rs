@@ -4,7 +4,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use super::tests::{deliver, get, post, router};
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::health::{
     HealthRegistry, register_bot_auth_for_tests, seed_external_turn_row_for_tests,
 };

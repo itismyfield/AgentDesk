@@ -2863,7 +2863,7 @@ mod stall_watchdog_auto_heal_tests {
             "AGENTDESK_ROOT_DIR",
             tempdir.path(),
         );
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_stall_watchdog_long_active_turn",
             "stall watchdog long-active-turn paging tests",
         )
@@ -2997,7 +2997,7 @@ mod stall_watchdog_auto_heal_tests {
             "AGENTDESK_ROOT_DIR",
             tempdir.path(),
         );
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_stall_watchdog_genuine_stall",
             "stall watchdog genuine-stall paging tests",
         )

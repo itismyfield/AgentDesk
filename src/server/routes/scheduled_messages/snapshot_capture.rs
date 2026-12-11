@@ -128,7 +128,7 @@ async fn resolve_snapshot_source(
         )
     })?;
     let resolve = |value: &str| -> Option<String> {
-        crate::services::dispatches::outbox_route::resolve_channel_alias_pub(value)
+        crate::config::resolve_channel_alias(value)
             .or_else(|| value.parse::<u64>().ok())
             .map(|id| id.to_string())
     };
