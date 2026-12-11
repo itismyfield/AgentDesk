@@ -141,13 +141,15 @@ fn provider_entry<'a>(json: &'a Value, name: &str) -> &'a Value {
 #[test]
 fn health_detail_reports_persisted_queue_holds_input() {
     use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+    use serde_json::json;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixtures: Value = serde_json::from_str(include_str!(
         "../../../../../scripts/e2e/tui_relay/tests/fixtures/queue_v2_cleared_unconfirmed_cases.json"
     ))
     .unwrap();
-    let mut waiting = fixtures["base"].clone();
+    let base = fixtures["base"].clone();
+    let mut waiting = base.clone();
     waiting["items"] = fixtures["cases"]
         .as_array()
         .unwrap()
@@ -155,27 +157,36 @@ fn health_detail_reports_persisted_queue_holds_input() {
         .find(|case| case["name"] == "waiting_item")
         .unwrap()["set"]["items"]
         .clone();
+    let mut cleared_bind = base.clone();
+    cleared_bind["admission_binds"] = json!([
+        {"receipt": "tk:discord-r0", "at": {"kind": "settled", "attempt": "a0", "source": null, "settled_at_ms": 1}},
+        {"receipt": "tk:discord-cleared", "at": {"kind": "queued", "index": 0, "item": "987bcf2c"}}
+    ]);
+    cleared_bind["retained_inputs"] = json!([]);
+    let legacy_item = json!([{"author_id": 7, "message_id": 1, "queued_generation": 5,
+        "source_message_ids": [1], "channel_id": 1, "text": "legacy"}]);
+    let cases = [
+        (true, Some(waiting.to_string()), Value::Bool(true)),
+        (true, Some(base.to_string()), Value::Bool(false)),
+        (true, None, Value::Bool(false)),
+        (true, Some("{".to_string()), Value::Null),
+        (true, Some(legacy_item.to_string()), Value::Bool(true)),
+        (false, Some(waiting.to_string()), Value::Bool(true)),
+        (false, Some(base.to_string()), Value::Bool(false)),
+        (false, Some(cleared_bind.to_string()), Value::Bool(false)),
+        (false, Some("[]".to_string()), Value::Bool(false)),
+        (false, Some(legacy_item.to_string()), Value::Bool(true)),
+        (false, Some("{".to_string()), Value::Null),
+    ];
 
     let registry = HealthRegistry::new();
     main_runtime().block_on(async {
         let shared = provider(&registry, "claude").await;
-        let cases = [
-            (Some(waiting.to_string()), Value::Bool(true)),
-            (Some(fixtures["base"].to_string()), Value::Bool(false)),
-            (None, Value::Bool(false)),
-            (Some("{".to_string()), Value::Null),
-            (
-                Some(
-                    serde_json::json!([{"author_id": 7, "message_id": 1, "queued_generation": 5,
-                        "source_message_ids": [1], "channel_id": 1, "text": "legacy"}])
-                    .to_string(),
-                ),
-                Value::Bool(true),
-            ),
-        ];
-        for (index, (content, _)) in cases.iter().enumerate() {
+        for (index, (with_mailbox, content, _)) in cases.iter().enumerate() {
             let channel = channel(6_871_300_000, index as u64);
-            shared.mailboxes.handle(channel);
+            if *with_mailbox {
+                shared.mailboxes.handle(channel);
+            }
             if let Some(content) = content {
                 let path =
                     pending_queue_file_path(&shared.provider, &shared.token_hash, channel).unwrap();
@@ -184,9 +195,26 @@ fn health_detail_reports_persisted_queue_holds_input() {
             }
         }
         let (json, _) = detail(&registry).await;
-        for (index, (_, expected)) in cases.iter().enumerate() {
-            let entry = mailbox(&json, "claude", channel(6_871_300_000, index as u64)).unwrap();
-            assert_eq!(entry.get("queue_holds_input"), Some(expected));
+        let persisted = &json["persisted_queues"]["claude"];
+        for (index, (with_mailbox, content, expected)) in cases.iter().enumerate() {
+            let channel = channel(6_871_300_000, index as u64);
+            let key = channel.get().to_string();
+            let reported = persisted.get(&key).cloned().unwrap_or(Value::Bool(false));
+            assert_eq!(&reported, expected, "persisted case {index}");
+            assert_eq!(
+                persisted.get(&key).is_some(),
+                content.is_some(),
+                "listed case {index}"
+            );
+            let entry = mailbox(&json, "claude", channel);
+            assert_eq!(entry.is_some(), *with_mailbox, "mailbox case {index}");
+            if let Some(entry) = entry {
+                assert_eq!(
+                    entry.get("queue_holds_input"),
+                    Some(expected),
+                    "mailbox case {index}"
+                );
+            }
         }
     });
 }

@@ -388,7 +388,8 @@ def preflight_busy_reasons(
     if runtime_root is None:
         raise ValueError("legacy preflight requires --queue-runtime-root")
     provider = cell_driver.cell_provider(cell)
-    mailboxes = cell_driver._read_health_detail(base_url).get("mailboxes")  # noqa: SLF001
+    detail = cell_driver._read_health_detail(base_url)  # noqa: SLF001
+    mailboxes = detail.get("mailboxes")
     if not isinstance(mailboxes, list):
         raise ValueError("/api/health/detail mailboxes is not a list")
     targets = [
@@ -405,6 +406,7 @@ def preflight_busy_reasons(
     busy.extend(
         cell_driver._runtime_queue_violations(  # noqa: SLF001
             runtime_root=runtime_root, provider=provider, channel_id=str(channel_id), mailboxes=targets,
+            persisted_queues=detail.get("persisted_queues"),
         )
     )
     return busy

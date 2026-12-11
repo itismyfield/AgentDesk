@@ -851,6 +851,7 @@ class CellResetTest(unittest.TestCase):
         self.inflight = {"222": True, "333": True}
         self.queue_holds_input = {"222": False, "333": False}
         self.absent_mailboxes = set()
+        self.persisted_queues = {"claude": {}, "codex": {}}
         self.sessions = []
         self.cleared = set()
         self.calls = []
@@ -906,7 +907,7 @@ class CellResetTest(unittest.TestCase):
                          "queue_holds_input": fixture.queue_holds_input[channel]}
                         for provider, channel in (("claude", "222"), ("codex", "333"))
                         if channel not in fixture.absent_mailboxes
-                    ]})
+                    ], "persisted_queues": fixture.persisted_queues})
                 elif self.path == "/api/sessions":
                     self.reply({"sessions": fixture.sessions})
                 elif "/messages?" in self.path:
@@ -992,12 +993,17 @@ class CellResetTest(unittest.TestCase):
         self.assertIn("queue_holds_input=true", self.output.getvalue())
         self.assertIn("queue_holds_input unavailable", self.output.getvalue())
         self.absent_mailboxes.add("222")
-        self.assertEqual(self.preflight("claude-tui", "222"), 0, self.output.getvalue())
         pending = self.root / "discord_pending_queue" / "claude" / "fixture" / "222.json"
         pending.parent.mkdir(parents=True)
-        pending.write_text("[]", encoding="utf-8")
-        self.assertEqual(self.preflight("claude-tui", "222"), 1, self.output.getvalue())
-        self.assertIn("present without a mailbox queue_holds_input verdict", self.output.getvalue())
+        pending.write_text('{"version": 2, "items": [{"message_id": 1}]}', encoding="utf-8")
+        for persisted, expected_rc in (({}, 0), ({"222": False}, 0), ({"222": True}, 1), ({"222": None}, 2)):
+            with self.subTest(persisted=persisted):
+                self.persisted_queues["claude"] = persisted
+                self.assertEqual(self.preflight("claude-tui", "222"), expected_rc, self.output.getvalue())
+        del self.persisted_queues["claude"]
+        self.assertEqual(self.preflight("claude-tui", "222"), 2, self.output.getvalue())
+        self.assertIn("persisted_queues claude:222 holds_input=true", self.output.getvalue())
+        self.assertIn("persisted_queues verdict unavailable", self.output.getvalue())
 
     def test_outside_allowlist_refused_without_any_http(self):
         self.identities["claude"]["channel_id"] = 999

@@ -11,7 +11,7 @@ use poise::serenity_prelude::ChannelId;
 use serde::Serialize;
 use tokio::time::{Instant, timeout_at};
 
-use super::super::mailbox::MailboxHealthSnapshot;
+use super::super::mailbox::{MailboxHealthSnapshot, PersistedQueues, queue_holds_input};
 use super::super::redaction;
 use super::super::session_enrichment::{self, SessionEnrichment};
 use super::super::stall_verdict;
@@ -27,6 +27,7 @@ use super::{
 use crate::services::discord::relay_health::FrontierProvenanceReport;
 use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
+use crate::services::turn_orchestrator::pending_queue_persistence::persisted_holds_input;
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxObservationFailure};
 
 /// One provider's first mailbox reads, keyed by channel.
@@ -153,6 +154,7 @@ pub(super) struct Sinks<'a> {
     pub(super) relay_polarity: super::relay_probe::RelayPolaritySinks<'a>,
     pub(super) mailbox_entries: &'a mut Vec<MailboxHealthSnapshot>,
     pub(super) read_failures: &'a mut Vec<MailboxReadFailure>,
+    pub(super) persisted_queues: &'a mut PersistedQueues,
 }
 
 pub(super) async fn channel_entries<'s>(
@@ -178,7 +180,13 @@ pub(super) async fn channel_entries<'s>(
         mut relay_polarity,
         mailbox_entries,
         read_failures,
+        persisted_queues,
     } = sinks;
+    let held = include_mailbox_details
+        .then(|| persisted_holds_input(&entry.shared.provider, &entry.shared.token_hash));
+    if let Some(held) = &held {
+        persisted_queues.insert(entry.name.clone(), held.clone());
+    }
     let mut loaded = Vec::new();
     for (channel_id, snapshot) in observed_mailboxes {
         let channel = *channel_id;
@@ -328,8 +336,10 @@ pub(super) async fn channel_entries<'s>(
                 has_cancel_token: mailbox_has_cancel_token,
                 // The owner's queue, as a cancel's `queued_remaining` counts it.
                 queue_depth: snapshot.queue_depth(),
-                queue_holds_input: super::super::mailbox::queue_holds_input(&entry.shared, channel)
-                    .await,
+                queue_holds_input: queue_holds_input(
+                    held.as_ref().and_then(Option::as_ref),
+                    channel,
+                ),
                 recovery_started: snapshot.recovery_started_at.is_some(),
                 active_request_owner: snapshot.active_request_owner.map(|id| id.get()),
                 active_user_message_id: mailbox_active_user_msg_id,

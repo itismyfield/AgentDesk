@@ -2635,6 +2635,7 @@ def durable_probe_safety_gate(
         ]
         queue_reasons = _runtime_queue_violations(
             runtime_root=runtime_root, provider=provider, channel_id=str(channel_id), mailboxes=targets,
+            persisted_queues=detail.get("persisted_queues"),
         )
     except Exception as error:  # noqa: BLE001 - unreadable safety state forbids injection
         source = "safety" if isinstance(error, assertions.AssertionError) and not isinstance(error, HarnessEvidenceError) else "harness"
@@ -2715,7 +2716,8 @@ def _mailbox_idle_evidence(mailbox: dict[str, Any]) -> dict[str, Any]:
 
 
 def _runtime_queue_violations(
-    *, runtime_root: Path, provider: str, channel_id: str, mailboxes: list[dict[str, Any]]
+    *, runtime_root: Path, provider: str, channel_id: str, mailboxes: list[dict[str, Any]],
+    persisted_queues: Any,
 ) -> list[str]:
     def optional_stat(path: Path):
         try:
@@ -2732,10 +2734,14 @@ def _runtime_queue_violations(
                 f"{_mailbox_label(mailbox)} /api/health/detail queue_holds_input unavailable"
             )
     if not mailboxes:
-        violations += [
-            f"pending_queue:{path}: present without a mailbox queue_holds_input verdict"
-            for path in sorted((runtime_root / "discord_pending_queue" / provider).glob(f"*/{channel_id}.json"))
-        ]
+        held = persisted_queues.get(provider) if isinstance(persisted_queues, dict) else None
+        verdict = held.get(str(channel_id), False) if isinstance(held, dict) else None
+        if verdict is True:
+            violations.append(f"persisted_queues {provider}:{channel_id} holds_input=true")
+        elif verdict is not False:
+            raise HarnessEvidenceError(
+                f"{provider}:{channel_id} /api/health/detail persisted_queues verdict unavailable"
+            )
 
     provider_dir = runtime_root / "discord_queued_placeholders" / provider
     try:
@@ -2818,7 +2824,7 @@ def assert_cell_idle(
             last_violations.extend(
                 _runtime_queue_violations(
                     runtime_root=runtime_root, provider=provider, channel_id=str(channel_id),
-                    mailboxes=target_mailboxes,
+                    mailboxes=target_mailboxes, persisted_queues=detail.get("persisted_queues"),
                 )
             )
         except HarnessEvidenceError as error:

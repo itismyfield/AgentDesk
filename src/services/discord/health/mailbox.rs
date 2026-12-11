@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 
 use poise::serenity_prelude::ChannelId;
@@ -8,8 +10,6 @@ use crate::services::discord::relay_health::{
 };
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
-use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
-use crate::services::turn_orchestrator::queued_head::compat;
 use crate::services::turn_orchestrator::registry_purge::MailboxPurgeOutcome;
 
 use super::HealthRegistry;
@@ -56,13 +56,13 @@ pub(super) struct MailboxHealthSnapshot {
     pub(super) relay_health: RelayHealthSnapshot,
 }
 
-pub(super) async fn queue_holds_input(shared: &SharedData, channel: ChannelId) -> Option<bool> {
-    let path = pending_queue_file_path(&shared.provider, &shared.token_hash, channel)?;
-    match tokio::fs::read_to_string(path).await {
-        Ok(content) => Some(compat::inspect(&content).ok()?.holds_input()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
-        Err(_) => None,
-    }
+pub(super) type PersistedQueues = BTreeMap<String, Option<BTreeMap<u64, Option<bool>>>>;
+
+pub(super) fn queue_holds_input(
+    held: Option<&BTreeMap<u64, Option<bool>>>,
+    channel: ChannelId,
+) -> Option<bool> {
+    held?.get(&channel.get()).copied().unwrap_or(Some(false))
 }
 
 /// How a guarded-finish residue is sitting on this channel's mailbox, as the
