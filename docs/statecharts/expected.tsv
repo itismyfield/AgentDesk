@@ -200,6 +200,7 @@ decision-request/FalseSuccess.cfg	DecisionRequest	NoFalseSuccess	-
 decision-request/Fence.cfg	DecisionRequest	CurrentAtDispatch	-
 decision-request/Fixed.cfg	DecisionRequest	-	-
 decision-request/ForumFixed.cfg	DecisionForum	-	-
+decision-request/ForumIntake.cfg	DecisionForumIntake	-	-
 decision-request/ForumRace.cfg	DecisionForum	NoDuplicateForum	-
 decision-request/ForumReuse.cfg	DecisionForum	-	-
 decision-request/ForumUnknown.cfg	DecisionForum	NoDuplicateForum	-

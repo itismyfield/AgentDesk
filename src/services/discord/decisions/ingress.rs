@@ -19,6 +19,17 @@ pub(crate) struct Forums(Mutex<Option<(Instant, HashSet<u64>)>>);
 
 static FORUMS: Forums = Forums(Mutex::new(None));
 
+pub(super) fn remember(parent: u64) {
+    if let Some((_, known)) = FORUMS
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_mut()
+    {
+        known.insert(parent);
+    }
+}
+
 /// Every Decision forum a guard may know: the ready rows and the configured overrides. A forum
 /// whose create is still unknown has no id yet, so nothing is matched for it.
 pub(crate) async fn load_forums(

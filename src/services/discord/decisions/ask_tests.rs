@@ -63,13 +63,13 @@ async fn decision_publication_journal_keeps_one_post_authority_and_receipt_pg() 
     assert!(created);
     assert_eq!(initial.publication, PublicationState::Pending);
 
-    let begin = || requests::begin_publication(&pool, id, 11, 12, 13);
+    let begin = || requests::begin_publication(&pool, id, 11, 12, 13, &[]);
     let (first, second) = await_within(async { tokio::join!(begin(), begin()) }, WAIT_CAP).await;
     assert_ne!(first.unwrap(), second.unwrap());
 
     // A later call sees a potentially sent post and cannot retarget or arm another one.
     assert!(
-        !requests::begin_publication(&pool, id, 21, 22, 23)
+        !requests::begin_publication(&pool, id, 21, 22, 23, &[])
             .await
             .unwrap()
     );
@@ -104,6 +104,124 @@ async fn decision_publication_journal_keeps_one_post_authority_and_receipt_pg() 
     assert_eq!(settled.forum_thread_id.as_deref(), Some("14"));
     assert_eq!(settled.forum_message_id.as_deref(), Some("15"));
 
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn decision_discussion_admits_the_owner_once_across_reconnect_pg() {
+    use crate::db::decisions::{discussion as db_discussion, load_event};
+    use poise::serenity_prelude::UserId;
+    use requests::{PublicationOutcome, PublicationState};
+
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let ask: Ask = serde_json::from_value(json!({
+        "agent_id": "a", "target": {"channel_id": "8"}, "ref": "r", "title": "t",
+        "options": [{"label": "Proceed"}, {"label": "Pause"}],
+    }))
+    .unwrap();
+    let (id, _, _) = store(&pool, &ask, (7, 8), "owner").await.unwrap();
+    let handle = crate::services::manual_steer::action_handle::ActionHandle::generate()
+        .to_namespaced_id(publication::BUTTON);
+    requests::begin_publication(&pool, id, 11, 12, 13, std::slice::from_ref(&handle))
+        .await
+        .unwrap();
+    requests::settle_publication(
+        &pool,
+        id,
+        PublicationOutcome::Disabled {
+            thread_id: 14,
+            message_id: 14,
+        },
+    )
+    .await
+    .unwrap();
+    db_discussion::rendered(
+        &pool,
+        id,
+        PublicationState::Disabled,
+        PublicationState::Activating,
+    )
+    .await
+    .unwrap();
+    db_discussion::rendered(
+        &pool,
+        id,
+        PublicationState::Activating,
+        PublicationState::Open,
+    )
+    .await
+    .unwrap();
+    let request = requests::load_owned(&pool, id, "owner")
+        .await
+        .unwrap()
+        .unwrap();
+    let owner = UserId::new(100);
+    let other = UserId::new(101);
+    let exact_reply = "  2번은 별로예요  ";
+    assert!(
+        publication::content(&request, owner, "선택 대기 중").contains("Pause (추천 확인 불가)")
+    );
+    assert!(
+        !discussion::admit(&pool, &request, (owner, other), Some(0), 15, "")
+            .await
+            .unwrap()
+    );
+    assert_eq!(discussion::classify(&request, exact_reply.trim()), None);
+    assert!(
+        discussion::admit(&pool, &request, (owner, owner), None, 16, exact_reply)
+            .await
+            .unwrap()
+    );
+    pool.close().await;
+
+    let pool = db.connect_and_migrate().await;
+    assert!(
+        !discussion::admit(&pool, &request, (owner, owner), None, 16, exact_reply)
+            .await
+            .unwrap()
+    );
+    assert!(
+        db_discussion::thread_request(&pool, 14, 12, 13, Some(99))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let thread = db_discussion::thread_request(&pool, 14, 12, 13, Some(14))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(thread.button_handles, [handle]);
+    let index = discussion::classify(&request, "2번");
+    assert_eq!(index, Some(1));
+    assert!(
+        !discussion::admit(&pool, &request, (owner, owner), index, 16, "2번")
+            .await
+            .unwrap()
+    );
+    assert!(
+        discussion::admit(&pool, &request, (owner, owner), index, 17, "2번")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !discussion::admit(&pool, &request, (owner, owner), Some(0), 18, "")
+            .await
+            .unwrap()
+    );
+    let pending = db_discussion::pending(&pool, id).await.unwrap();
+    assert_eq!(pending.len(), 2);
+    assert!(pending[0].1.ends_with(exact_reply));
+    assert_eq!(
+        pending[1].1,
+        "[사용자 결정 ref=r] t → 선택: Pause (추천 확인 불가)"
+    );
+    for (event, text) in pending {
+        let proof = load_event(&pool, event).await.unwrap().unwrap();
+        assert_eq!((proof.channel_id(), proof.actor_id()), (8, owner.get()));
+        assert!(proof.approves(&text));
+    }
     pool.close().await;
     db.drop().await;
 }

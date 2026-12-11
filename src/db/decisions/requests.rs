@@ -123,6 +123,10 @@ pub enum PublicationState {
     Pending,
     Posting,
     Disabled,
+    Activating,
+    Open,
+    Selected,
+    Closed,
     PostFailed,
 }
 
@@ -147,15 +151,17 @@ pub async fn begin_publication(
     forum_id: u64,
     provider_bot_id: u64,
     provider_application_id: u64,
+    button_handles: &[String],
 ) -> Result<bool, sqlx::Error> {
     let inserted = sqlx::query(
-        "INSERT INTO decision_publications (request_id, forum_id, provider_bot_id, provider_application_id)
-         VALUES ($1, $2, $3, $4) ON CONFLICT (request_id) DO NOTHING",
+        "INSERT INTO decision_publications (request_id, forum_id, provider_bot_id, provider_application_id, button_handles)
+         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (request_id) DO NOTHING",
     )
     .bind(request_id)
     .bind(forum_id.to_string())
     .bind(provider_bot_id.to_string())
     .bind(provider_application_id.to_string())
+    .bind(button_handles)
     .execute(pool)
     .await?;
     Ok(inserted.rows_affected() == 1)
@@ -228,13 +234,21 @@ pub async fn load_owned(
     request_id: Uuid,
     capability_sha256: &str,
 ) -> Result<Option<RequestRow>, sqlx::Error> {
+    load(pool, request_id, Some(capability_sha256)).await
+}
+
+pub(crate) async fn load(
+    pool: &PgPool,
+    request_id: Uuid,
+    capability_sha256: Option<&str>,
+) -> Result<Option<RequestRow>, sqlx::Error> {
     let request: Option<RequestRow> = sqlx::query_as(
         "SELECT r.request_id, r.requester_agent_id AS agent_id, r.logical_channel_id,
                 r.target_channel_id, r.request_ref, r.title, r.context, r.created_at,
                 COALESCE(p.state, 'pending') AS publication, p.forum_id, p.forum_thread_id,
                 p.forum_message_id, p.error AS publication_error
          FROM decision_requests r LEFT JOIN decision_publications p USING (request_id)
-         WHERE r.request_id = $1 AND r.capability_sha256 = $2",
+         WHERE r.request_id = $1 AND ($2::TEXT IS NULL OR r.capability_sha256 = $2)",
     )
     .bind(request_id)
     .bind(capability_sha256)

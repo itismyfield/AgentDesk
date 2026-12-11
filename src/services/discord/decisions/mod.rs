@@ -1,8 +1,8 @@
-//! Decision requests: what an agent asks its operator to choose. This slice stores the ask and
-//! keeps Decision forum threads out of agent intake; nothing is posted yet.
-
+pub(in crate::services::discord) mod discussion;
 pub(crate) mod ingress;
+pub(crate) mod publication;
 pub(crate) mod requester;
+pub(in crate::services::discord) mod worker;
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -110,6 +110,20 @@ pub(crate) async fn store(
 ) -> Result<(Uuid, bool, Publication), AskError> {
     let options = ask.stored_options().map_err(AskError::Invalid)?;
     let (request_ref, title) = (ask.request_ref.trim(), ask.title.trim());
+    let units = |value: &str| value.encode_utf16().count();
+    let body_units = units(request_ref) + units(title) + units(&ask.context) + units(&ask.agent_id);
+    let option_units: usize = options
+        .iter()
+        .map(|option| {
+            units(&option.label)
+                + units(&option.detail)
+                + units(&publication::recommendation(option.recommendation_percent))
+                + 8
+        })
+        .sum();
+    if body_units + option_units + 145 > 2000 {
+        return Err(AskError::Invalid("decision_post_too_long"));
+    }
     let key = (ask.idempotency_key.as_deref().map(str::trim))
         .filter(|key| !key.is_empty())
         .unwrap_or(request_ref);

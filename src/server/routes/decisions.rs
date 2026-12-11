@@ -1,6 +1,3 @@
-//! `POST /api/decisions` stores an agent's Decision request under the hash of its requester's
-//! capability; `GET /api/decisions/{id}` reads it back to that requester only. Nothing is posted.
-
 use axum::{
     Json,
     extract::{Path, State},
@@ -12,7 +9,7 @@ use super::AppState;
 use super::agents_turn_target::resolve_agent_turn_target;
 use super::auth::HumanInputCaller;
 use super::respond::{POOL_UNAVAILABLE, Reply, fail};
-use crate::services::discord::decisions::{self, Ask, AskError, requester};
+use crate::services::discord::decisions::{self, Ask, AskError, publication, requester};
 
 #[derive(serde::Serialize)]
 struct AskResponse {
@@ -47,15 +44,53 @@ pub async fn ask(
     };
     let scope = (target.logical_channel(), target.channel_id);
     match decisions::store(pool, &body, scope, &capability).await {
-        Ok((request_id, created, publication)) => (
-            StatusCode::ACCEPTED,
-            Json(json!(AskResponse {
-                ok: true,
-                request_id,
-                created,
-                publication
-            })),
-        ),
+        Ok((request_id, created, saved)) => {
+            use crate::db::decisions::requests::PublicationState;
+            let publication = match registry {
+                Some(registry)
+                    if matches!(
+                        saved.publication,
+                        PublicationState::Pending
+                            | PublicationState::Disabled
+                            | PublicationState::Activating
+                    ) =>
+                {
+                    match publication::publish(
+                        pool,
+                        registry,
+                        request_id,
+                        scope.0,
+                        &target.provider,
+                    )
+                    .await
+                    {
+                        Ok(publication) => publication,
+                        Err(error) => {
+                            tracing::warn!(%request_id, %error, "decision publication deferred");
+                            saved
+                        }
+                    }
+                }
+                _ => saved,
+            };
+            let status = match publication.publication {
+                PublicationState::Open if created => StatusCode::CREATED,
+                PublicationState::PostFailed => StatusCode::BAD_GATEWAY,
+                _ => StatusCode::ACCEPTED,
+            };
+            (
+                status,
+                Json(json!(AskResponse {
+                    ok: status.is_success(),
+                    request_id,
+                    created,
+                    publication,
+                })),
+            )
+        }
+        Err(AskError::Invalid("decision_post_too_long")) => {
+            fail(StatusCode::UNPROCESSABLE_ENTITY, "decision_post_too_long")
+        }
         Err(AskError::Invalid(rule)) => fail(StatusCode::BAD_REQUEST, rule),
         Err(AskError::Conflict) => fail(StatusCode::CONFLICT, "idempotency_conflict"),
         Err(AskError::Storage(error)) => {

@@ -35,8 +35,7 @@ pub enum Normalized {
     /// The session start carried this input as its first prompt, under this turn. Like any
     /// start it is no receipt: the event settles from the evidence that turn leaves.
     FirstPrompt(String),
-    /// A session is up and the input still has to be delivered.
-    Started,
+    RetryDelivery,
     NotSentRefused(String),
     Unknown(String),
 }
@@ -235,7 +234,7 @@ where
                     .await?;
                 return Ok(FirstAttempt::Started { turn_id });
             }
-            Normalized::Started => {
+            Normalized::RetryDelivery => {
                 if !workflow.step((Normalizing, Resolving), None, None).await? {
                     return Ok(FirstAttempt::AlreadyReserved);
                 }
@@ -253,15 +252,16 @@ where
 
 /// Delivers an approved event once on the runtime that owns its channel now. `provider` is the
 /// channel's current binding as the caller just resolved it.
-pub async fn deliver_once(
+pub(crate) async fn deliver_once(
     registry: &HealthRegistry,
     pool: &PgPool,
     (event_id, text): (Uuid, &str),
     provider: &ProviderKind,
+    thread: Option<&super::super::ThreadTurnRuntime>,
     normalizer: &dyn Normalizer,
 ) -> Result<FirstAttempt, sqlx::Error> {
     let resolve = |event: &DecisionProvenance| {
-        registry.live_ports(request_of(event, provider.clone(), text), None, None)
+        registry.live_ports(request_of(event, provider.clone(), text), None, thread)
     };
     first_attempt(pool, (event_id, text), resolve, normalizer).await
 }

@@ -1,0 +1,17 @@
+stateDiagram-v2
+    [*] --> Pending
+    Pending --> Posting: Persist post intent
+    Posting --> Open: Bind starter and arm controls
+    Open --> Open: Record one opinion per message ID
+    Open --> Selected: Commit first choice
+    Selected --> Closed: Record terminal delivery outcome
+
+    state "Delivery per approved event" as Delivery {
+        [*] --> Approved
+        Approved --> Waiting: Reserve workflow
+        Waiting --> Retry: Confirmed refusal
+        Waiting --> Journaled: Reserve write
+        Retry --> Journaled: Reserve write
+        Journaled --> Delivered: Delivery evidence
+        Journaled --> Unknown: Restart without receipt
+    }

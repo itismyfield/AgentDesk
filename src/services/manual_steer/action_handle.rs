@@ -23,12 +23,23 @@ impl ActionHandle {
     }
 
     pub(crate) fn to_custom_id(self) -> String {
-        format!("{CUSTOM_ID_PREFIX}{CUSTOM_ID_VERSION}:{}", self.to_hex())
+        self.to_namespaced_id(CUSTOM_ID_PREFIX)
     }
 
     pub(crate) fn parse_custom_id(custom_id: &str) -> Result<Self, CustomIdError> {
+        Self::parse_namespaced_id(custom_id, CUSTOM_ID_PREFIX)
+    }
+
+    pub(crate) fn to_namespaced_id(self, prefix: &str) -> String {
+        format!("{prefix}{CUSTOM_ID_VERSION}:{}", self.to_hex())
+    }
+
+    pub(crate) fn parse_namespaced_id(
+        custom_id: &str,
+        prefix: &str,
+    ) -> Result<Self, CustomIdError> {
         let rest = custom_id
-            .strip_prefix(CUSTOM_ID_PREFIX)
+            .strip_prefix(prefix)
             .ok_or(CustomIdError::NotManualSteer)?;
         let handle = rest
             .strip_prefix(CUSTOM_ID_VERSION)

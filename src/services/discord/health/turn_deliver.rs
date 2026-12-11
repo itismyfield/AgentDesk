@@ -317,15 +317,16 @@ impl DeliveryPorts for LivePorts {
                 router::reserve_headless_turn().behind_queue()
             }
         };
-        let reservation = if agy.is_some() || self.owner_takes().await {
-            reservation.for_input(
-                self.request.channel_id,
-                Some(&self.request.source),
-                self.request.metadata.as_ref(),
-            )
-        } else {
-            reservation
-        };
+        let reservation =
+            if agy.is_some() || request_is_decision(&self.request) || self.owner_takes().await {
+                reservation.for_input(
+                    self.request.channel_id,
+                    Some(&self.request.source),
+                    self.request.metadata.as_ref(),
+                )
+            } else {
+                reservation
+            };
         let Some(reply) = self
             .reply
             .as_ref()
@@ -470,12 +471,25 @@ impl LivePorts {
     }
 }
 
+fn request_is_decision(request: &HumanInputRequest) -> bool {
+    request.source == crate::db::decisions::SOURCE
+}
+
 /// The queue entry this input becomes, under a fresh headless message id, and its turn id.
 fn queue_entry(
     request: &HumanInputRequest,
     reply: Option<&ReplyObligation>,
 ) -> (Intervention, String) {
     let reservation = router::reserve_headless_turn();
+    let reservation = if request_is_decision(request) {
+        reservation.for_input(
+            request.channel_id,
+            Some(&request.source),
+            request.metadata.as_ref(),
+        )
+    } else {
+        reservation
+    };
     let message_id = reservation.user_msg_id();
     let generation = crate::services::discord::runtime_store::process_generation();
     let mut source = SourceMessageQueuedGeneration::user_instruction(message_id, generation);

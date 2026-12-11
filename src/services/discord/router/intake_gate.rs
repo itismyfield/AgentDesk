@@ -235,10 +235,10 @@ pub(in crate::services::discord) async fn handle_event(
                 )
                 .await;
                 let is_thread_context = thread_parent.is_some();
-                // A message under a Decision forum is not agent intake's, before any dedup.
                 let (pool, forum) = (data.shared.pg_pool.as_ref(), thread_parent.as_ref());
                 let forum = forum.map(|(parent, _)| *parent);
                 if super::super::decisions::ingress::consumes(ctx, pool, new_message, forum).await {
+                    super::super::decisions::discussion::reply(ctx, new_message, data).await?;
                     return Ok(());
                 }
 

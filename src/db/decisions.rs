@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+pub(crate) mod discussion;
 pub mod requests;
 
 /// The input source only the Decision service uses; a request that names it proves nothing.
@@ -84,8 +85,10 @@ pub async fn load_event(
     event_id: Uuid,
 ) -> Result<Option<DecisionProvenance>, sqlx::Error> {
     let row: Option<(String, String, String, String, String)> = sqlx::query_as(
-        "SELECT kind, origin, logical_channel_id, actor_user_id, text_sha256
-         FROM decision_input_events WHERE event_id = $1",
+        "SELECT e.kind, e.origin, COALESCE(r.target_channel_id, e.logical_channel_id),
+                e.actor_user_id, e.text_sha256
+         FROM decision_input_events e LEFT JOIN decision_requests r USING (request_id)
+         WHERE e.event_id = $1",
     )
     .bind(event_id)
     .fetch_optional(pool)
@@ -176,10 +179,14 @@ pub async fn reserve_first_attempt(
     ticket: &str,
 ) -> Result<bool, sqlx::Error> {
     let moved = sqlx::query(
-        "UPDATE decision_delivery_attempts
-         SET state = 'resolving', workflow_ticket = $2,
-             holder_instance_id = COALESCE($3, holder_instance_id), updated_at = NOW()
-         WHERE event_id = $1 AND state = 'not_started'",
+        "WITH reserved AS (
+             UPDATE decision_delivery_attempts
+             SET state = 'resolving', workflow_ticket = $2,
+                 holder_instance_id = COALESCE($3, holder_instance_id), updated_at = NOW()
+             WHERE event_id = $1 AND state = 'not_started' RETURNING event_id
+         )
+         UPDATE decision_input_events SET pending_text = NULL
+         FROM reserved WHERE decision_input_events.event_id = reserved.event_id",
     )
     .bind(event_id)
     .bind(ticket)
@@ -310,7 +317,8 @@ pub async fn unsettled(
     run: Option<&Run>,
 ) -> Result<Vec<Unsettled>, sqlx::Error> {
     let rows: Vec<(Uuid, String, String, String, String, bool)> = sqlx::query_as(
-        "SELECT e.event_id, e.origin, e.requester_agent_id, e.logical_channel_id, a.state,
+        "SELECT e.event_id, e.origin, e.requester_agent_id,
+                COALESCE(r.target_channel_id, e.logical_channel_id), a.state,
                 COALESCE(a.holder_instance_id IS NOT NULL AND (
                     (a.holder_instance_id = $2 AND a.updated_at < $3)
                     OR (a.holder_instance_id <> $2 AND NOT EXISTS (
@@ -318,8 +326,9 @@ pub async fn unsettled(
                         WHERE w.instance_id = a.holder_instance_id AND w.status = 'online'))),
                     FALSE)
          FROM decision_delivery_attempts a JOIN decision_input_events e USING (event_id)
+         LEFT JOIN decision_requests r USING (request_id)
          WHERE a.state IN ('resolving', 'normal_wait', 'normalizing', 'may_have_sent', 'closing')
-           AND ($1::TEXT IS NULL OR e.logical_channel_id = $1)
+           AND ($1::TEXT IS NULL OR COALESCE(r.target_channel_id, e.logical_channel_id) = $1)
          ORDER BY e.admission_sequence",
     )
     .bind(channel.map(|channel| channel.to_string()))
@@ -348,8 +357,9 @@ pub async fn closed_under(
     tickets: &[String],
 ) -> Result<Vec<(String, u64)>, sqlx::Error> {
     let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT e.origin, e.logical_channel_id
+        "SELECT e.origin, COALESCE(r.target_channel_id, e.logical_channel_id)
          FROM decision_delivery_attempts a JOIN decision_input_events e USING (event_id)
+         LEFT JOIN decision_requests r USING (request_id)
          WHERE a.workflow_ticket = ANY($1)
            AND a.state IN ('delivered', 'failed', 'unknown_closed')",
     )
