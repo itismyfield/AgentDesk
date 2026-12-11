@@ -172,6 +172,7 @@ impl<T: Keyed> Drop for ItemMut<'_, T> {
 }
 
 pub(super) fn same_key(registration: &Registration, namespace: &str, key: &Value) -> bool {
+    key_observation::count();
     registration.namespace == namespace && registration.key == *key
 }
 
@@ -180,6 +181,7 @@ fn item_hash(item: &impl Keyed) -> Option<u64> {
 }
 
 fn key_hash(namespace: &str, key: &Value) -> u64 {
+    key_observation::count();
     let mut hasher = DefaultHasher::new();
     namespace.hash(&mut hasher);
     value_hash(key, &mut hasher);
@@ -212,91 +214,28 @@ fn value_hash(value: &Value, hasher: &mut DefaultHasher) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    use std::cell::Cell;
+#[cfg(all(test, unix))]
+mod key_observation {
+    pub(super) use super::tests::count;
+}
 
-    const ITEMS: usize = 7000;
+#[cfg(not(all(test, unix)))]
+mod key_observation {
+    #[inline(always)]
+    pub(super) fn count() {}
+}
 
+#[cfg(all(test, unix))]
+pub(super) mod tests {
     thread_local! {
-        static KEYED: Cell<usize> = const { Cell::new(0) };
+        static KEY_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
-    #[derive(Clone)]
-    struct Counted(Registration);
-
-    impl Keyed for Counted {
-        fn keyed(&self) -> Option<&Registration> {
-            KEYED.with(|n| n.set(n.get() + 1));
-            Some(&self.0)
-        }
+    pub(super) fn count() {
+        KEY_WORK.with(|n| n.set(n.get() + 1));
     }
 
-    fn counted(nonce: usize) -> Counted {
-        Counted(Registration {
-            namespace: "slots-test".into(),
-            key: json!({"attempt": {"nonce": format!("passive-{nonce}")}}),
-            frame: Frame::new("ann", "synthetic"),
-            source: None,
-            native_settlement: None,
-        })
-    }
-
-    fn keyed_calls<R>(work: impl FnOnce() -> R) -> (R, usize) {
-        let before = KEYED.with(Cell::get);
-        let out = work();
-        (out, KEYED.with(Cell::get) - before)
-    }
-
-    fn linear(items: &[Counted], namespace: &str, key: &Value) -> Option<usize> {
-        items
-            .iter()
-            .position(|item| item.keyed().is_some_and(|r| same_key(r, namespace, key)))
-    }
-
-    fn probes() -> Vec<Value> {
-        (0..80)
-            .map(|at| match at % 4 {
-                3 => json!({"attempt": {"nonce": "absent"}}),
-                _ => json!({"attempt": {"nonce": format!("passive-{}", at * 87)}}),
-            })
-            .collect()
-    }
-
-    fn lookups_and_a_write(
-        find: impl Fn(&str, &Value) -> Option<usize>,
-        write: impl FnOnce(),
-    ) -> Vec<Option<usize>> {
-        let mut found: Vec<_> = probes().iter().map(|key| find("slots-test", key)).collect();
-        write();
-        found.push(find("slots-test", &counted(ITEMS).0.key));
-        found
-    }
-
-    #[test]
-    fn eighty_lookups_and_a_write_over_7000_items_stay_below_a_linear_scan() {
-        let items: Vec<Counted> = (0..ITEMS).map(counted).collect();
-        let reference = std::cell::RefCell::new(items.clone());
-        let (expected, linear_work) = keyed_calls(|| {
-            lookups_and_a_write(
-                |namespace, key| linear(&reference.borrow(), namespace, key),
-                || reference.borrow_mut().push(counted(ITEMS)),
-            )
-        });
-        let slots = std::cell::RefCell::new(Slots::from(items));
-        let (indexed, indexed_work) = keyed_calls(|| {
-            lookups_and_a_write(
-                |namespace, key| slots.borrow().find(namespace, key),
-                || slots.borrow_mut().push(counted(ITEMS)),
-            )
-        });
-        assert_eq!(indexed, expected);
-        assert!(linear_work >= 80 * ITEMS / 2, "linear did {linear_work}");
-        assert!(
-            indexed_work < 2 * ITEMS,
-            "indexed did {indexed_work} keyed calls, linear did {linear_work}"
-        );
+    pub(in super::super) fn key_work() -> usize {
+        KEY_WORK.with(std::cell::Cell::get)
     }
 }

@@ -681,8 +681,7 @@ fn passive_history(path: &Path, f: &Fixture, others: usize) {
 }
 
 #[test]
-fn native_lookups_and_an_outcome_write_over_a_7000_entry_passive_history_settle_the_retained_entry()
-{
+fn native_lookups_in_a_7000_entry_passive_history_do_not_scan_every_entry() {
     let (_runtime, dir) = scratch();
     let path = dir.path().join("frames.json");
     let f = Fixture::at(path.clone(), 80810301, true);
@@ -692,6 +691,7 @@ fn native_lookups_and_an_outcome_write_over_a_7000_entry_passive_history_settle_
     history.ack_native_withdrawal_notice(NS, ticket).unwrap();
     history.native_settlement(NS, ticket).unwrap();
 
+    let before = super::slots::tests::key_work();
     for _ in 0..20 {
         history.native_settlement(NS, ticket).unwrap();
         history.native_ticket(NS, &ticket.key).unwrap();
@@ -703,6 +703,11 @@ fn native_lookups_and_an_outcome_write_over_a_7000_entry_passive_history_settle_
     assert_eq!(
         history.native_settlement(NS, ticket).unwrap().outcome,
         Some(outcome)
+    );
+    let work = super::slots::tests::key_work() - before;
+    assert!(
+        work < 7000,
+        "82 lookups did {work} key comparisons or hashes"
     );
 }
 
