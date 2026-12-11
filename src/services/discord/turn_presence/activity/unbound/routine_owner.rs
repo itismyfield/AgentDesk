@@ -49,6 +49,15 @@ impl KeyReceipts {
 pub struct RoutineEvidence {
     /// Empty row vectors preserve that an exact registered key was queried and had no receipt.
     pub keys: BTreeMap<String, KeyReceipts>,
+    pub thread: ThreadRuns,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThreadRuns {
+    #[default]
+    None,
+    Settled,
+    Running,
 }
 
 impl RoutineEvidence {
@@ -66,6 +75,7 @@ pub(super) async fn routine_turn_evidence(
     pool: &sqlx::PgPool,
     runtimes: &[ReceiptRuntime],
     names: &[String],
+    thread: u64,
 ) -> Result<RoutineEvidence, String> {
     let mut keys = BTreeMap::new();
     for name in names {
@@ -87,28 +97,48 @@ pub(super) async fn routine_turn_evidence(
             });
         }
     }
-    if keys.is_empty() {
-        return Ok(RoutineEvidence { keys });
-    }
-    let rows: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT id, owned_tmux_session, turn_id, result_json ->> 'channel_id'
+    type Row = (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        bool,
+        bool,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT id, owned_tmux_session, turn_id, result_json ->> 'channel_id',
+                result_json ->> 'discord_thread_id' IS NOT DISTINCT FROM $2,
+                status IS NOT DISTINCT FROM 'running'
            FROM routine_runs
-          WHERE owned_tmux_session = ANY($1)
+          WHERE owned_tmux_session = ANY($1) OR result_json ->> 'discord_thread_id' = $2
           ORDER BY owned_tmux_session, id",
     )
     .bind(keys.keys().cloned().collect::<Vec<_>>())
+    .bind(thread.to_string())
     .fetch_all(pool)
     .await
     .map_err(|error| format!("routine ownership read: {error}"))?;
-    for (id, key, turn_id, channel_id) in rows {
-        let proof = keys.get_mut(&key).ok_or("foreign routine receipt key")?;
+    let mut runs = ThreadRuns::None;
+    for (id, key, turn_id, channel_id, in_thread, running) in rows {
+        if in_thread {
+            runs = match (runs, running) {
+                (ThreadRuns::Running, _) | (_, true) => ThreadRuns::Running,
+                _ => ThreadRuns::Settled,
+            };
+        }
+        let Some(proof) = key.as_ref().and_then(|key| keys.get_mut(key)) else {
+            if in_thread {
+                continue;
+            }
+            return Err("foreign routine receipt key".into());
+        };
         proof.rows.push(ReceiptRow {
             id,
             turn_id,
             channel_id,
         });
     }
-    Ok(RoutineEvidence { keys })
+    Ok(RoutineEvidence { keys, thread: runs })
 }
 
 #[cfg(test)]

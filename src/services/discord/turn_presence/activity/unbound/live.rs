@@ -490,6 +490,7 @@ impl Snapshot {
             epoch,
             &names,
             before.ports.clone(),
+            channel.get(),
         )
         .await?;
         before.owners = first.effective_owners(channel.get());
@@ -501,9 +502,15 @@ impl Snapshot {
             before.db_digest = publication::query_unbound_db_digest(pool).await.ok();
         }
         let mut after = Self::collect(shared, provider, channel, ports).await?;
-        let next =
-            ownership::OwnerInputs::collect(shared, membership, epoch, &names, after.ports.clone())
-                .await?;
+        let next = ownership::OwnerInputs::collect(
+            shared,
+            membership,
+            epoch,
+            &names,
+            after.ports.clone(),
+            channel.get(),
+        )
+        .await?;
         after.owners = next.effective_owners(channel.get());
         after.ownership = Some(next);
         Ok((before, inventory, after))

@@ -81,6 +81,17 @@ impl Snapshot {
                 .files
                 .historical_binding_name()
                 .map(|name| (name, Scope::HistoricalInventory)),
+            (HostedLookup::Missing, HostedLookup::Found(row))
+                if row.record == HostedRecord::Legacy
+                    && self
+                        .ownership
+                        .as_ref()
+                        .is_some_and(|owners| owners.routine_thread_settled()) =>
+            {
+                self.files
+                    .historical_binding_name()
+                    .map(|name| (name, Scope::HistoricalInventory))
+            }
             (HostedLookup::Found(row), HostedLookup::Found(_))
                 if self.exact == self.canonical
                     && row.record == HostedRecord::Legacy
@@ -175,6 +186,7 @@ impl Snapshot {
         };
         host_scope(HostReads {
             channel: self.channel.get(),
+            registration: self.registration,
             provider: &self.provider,
             token_hash: &shared.token_hash,
             name,
