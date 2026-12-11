@@ -1,5 +1,5 @@
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
@@ -141,11 +141,25 @@ pub fn persistent_sessions_dir() -> Option<PathBuf> {
 pub fn agentdesk_temp_dir() -> String {
     match persistent_sessions_dir() {
         Some(dir) => {
-            let _ = ensure_sessions_dir_inner(&dir);
+            let _ = ensure_sessions_dir_once(&dir);
             dir.display().to_string()
         }
         None => std::env::temp_dir().display().to_string(),
     }
+}
+
+static ENSURED_SESSIONS_DIRS: LazyLock<Mutex<HashSet<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn ensure_sessions_dir_once(dir: &PathBuf) -> std::io::Result<()> {
+    let mut ensured = ENSURED_SESSIONS_DIRS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if !ensured.contains(dir) {
+        ensure_sessions_dir_inner(dir)?;
+        ensured.insert(dir.clone());
+    }
+    Ok(())
 }
 
 fn ensure_sessions_dir_inner(dir: &PathBuf) -> std::io::Result<()> {
@@ -168,7 +182,7 @@ pub fn ensure_sessions_dir_on_startup() -> Result<(), String> {
     let Some(dir) = persistent_sessions_dir() else {
         return Ok(());
     };
-    ensure_sessions_dir_inner(&dir)
+    ensure_sessions_dir_once(&dir)
         .map_err(|e| format!("Failed to create sessions dir '{}': {}", dir.display(), e))
 }
 
