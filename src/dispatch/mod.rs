@@ -5,8 +5,6 @@ mod dispatch_context;
 mod dispatch_create;
 mod dispatch_query;
 mod dispatch_status;
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support;
 mod types;
 
 pub use completion_hooks::replay_marked_dispatch_completions_pg;

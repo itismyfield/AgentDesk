@@ -200,7 +200,7 @@ async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
     use poise::serenity_prelude::{ChannelId, MessageId};
 
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = ChannelId::new(7_849_847);
     let message = MessageId::new(1_000_000_000_000_849_747);
@@ -268,7 +268,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
 
     let temp = tempfile::tempdir_in("/tmp").unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(temp.path());
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = ChannelId::new(5_176_439);
     let message = 9_439;
