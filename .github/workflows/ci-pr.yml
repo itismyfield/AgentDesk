@@ -1294,7 +1294,7 @@ jobs:
               exit 1
             fi
           }
-          pin scripts/ci/nextest_required.py a0624dede9101cd000cffcba13eade889a8b29db509f94323f6fa91616e8ff66
+          pin scripts/ci/nextest_required.py 94c9fab3f7c060c8c9dc1ac36617edc30c279f7074ba29d1b32874d5b08b0e59
           pin scripts/check-ci-runner-hardening.sh 6b74eaa3962d995849fb126ac4eb176518f447e0ae91a897515a6062471aa9a2
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
