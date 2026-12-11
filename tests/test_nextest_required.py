@@ -235,9 +235,33 @@ class ClassifyWorker(Fixture):
         argv = ["classify-worker", "--plan", self.dir / "plan/plan.json", "--artifacts", self.dir / "art",
                 "--run-attempt", attempt, "--github-output", out]
         argv += [x for w in workers for x in ("--worker", w)] + [x for w in evidence for x in ("--infra-evidence", w)]
-        self.assertEqual(self.run_cli(*argv)[0], 0)
+        rc, err = self.run_cli(*argv)
+        self.assertEqual(rc, 0, err)
         got = dict(line.split("=", 1) for line in out.read_text().split())
         return got["class"], got["retryable"]
+
+    def test_classification_reports_junit_outcomes_in_one_pass(self):
+        self.attempt(0, 1)
+        name = self.p["workers"][0]["tests"][0][1]
+        cases = nci._cases
+        enumerated = set()
+
+        def cases_once(root):
+            if root in enumerated:
+                raise AssertionError("JUnit testcases traversed twice")
+            enumerated.add(root)
+            return cases(root)
+
+        with mock.patch.object(nci._SELF, "_cases", cases_once):
+            for cls, rows, reason in (
+                ("pass", [(name, "", 0.1)], "exit 0 and every testcase passed"),
+                ("unknown", [], "nextest exited 0 with a clean JUnit"),
+                ("test", [(name, "<failure/>", 0.1)], f"1 test(s) failed, e.g. {name}"),
+            ):
+                with self.subTest(cls=cls):
+                    self.write(f"art/{nreq.artifact_name(0, 1)}/junit.xml", junit(rows))
+                    self.assertEqual(self.classify(1), (cls, "false"))
+                    self.assertIn(f"worker 0 attempt 1: {cls} ({reason})", self.out.getvalue().splitlines())
 
     def test_test_failure_is_never_retryable_even_with_infra_evidence(self):
         self.attempt(0, 1, failed=True, exit_code="100")
