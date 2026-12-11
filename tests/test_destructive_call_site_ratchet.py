@@ -177,7 +177,7 @@ class RatchetDiscriminationTests(unittest.TestCase):
     def test_registry_consumers_across_src_require_reviewed_counts(self) -> None:
         for rel in (
             "src/services/discord/probe.rs",
-            "src/services/engine_runtime/probe.rs",
+            "src/services/discord/health/probe.rs",
             "src/services/other.rs",
             "src/domain/probe.rs",
         ):
@@ -201,10 +201,10 @@ class RatchetDiscriminationTests(unittest.TestCase):
                     "state.under_identity_fence(identity).with_terminal_delivery_fence(delivery); }")
             for owner in (
                 "src/services/discord/tmux_watcher_registry.rs",
-                "src/services/engine_runtime/relay_state.rs",
+                "src/services/discord/health/relay_state.rs",
             ):
                 write(root, owner, body)
-            child = "src/services/engine_runtime/relay_state/probe.rs"
+            child = "src/services/discord/health/relay_state/probe.rs"
             write(root, child, body)
             actual, subcounts = ratchet.scan(root)
             for category in ("registry_remove", "identity_fence_bind", "delivery_fence_bind"):

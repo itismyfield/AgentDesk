@@ -1,5 +1,3 @@
-//! Owned session values used by messenger adapters.
-
 use std::collections::HashMap;
 
 use poise::serenity_prelude::ChannelId;
@@ -7,7 +5,6 @@ use poise::serenity_prelude::ChannelId;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::ui::ai_screen::HistoryItem;
 
-/// Session values that require one atomic lock.
 pub struct CoreState {
     pub sessions: HashMap<ChannelId, EngineSession>,
 }
@@ -79,7 +76,6 @@ impl Clone for EngineSession {
     }
 }
 
-/// Paths and branch identity of a session's managed worktree.
 #[derive(Clone, Debug)]
 pub struct WorktreeInfo {
     pub original_path: String,

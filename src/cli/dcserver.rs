@@ -506,18 +506,13 @@ pub fn kill_existing_dcserver_processes() {
 #[cfg(test)]
 #[rustfmt::skip]
 pub(crate) fn run_quick_restart_with_production_effects_for_test(root: &Path, version: &str, attempt: &str, after_marker_acquired: impl FnOnce(&str)) -> super::dcserver_restart_wait::QuickRestartOutcome {
-    super::dcserver_restart_wait::run_quick_restart_with_production_effects(Some(root), version, attempt, |marker| after_marker_acquired(marker.nonce()))
+    super::dcserver_restart_wait::run_quick_restart_with_production_effects(Some(root), version, attempt, None, |marker| after_marker_acquired(marker.nonce()))
 }
 pub fn handle_restart_dcserver(
     report_context_override: Option<services::discord::restart_report::RestartReportContext>,
 ) -> Result<(), String> {
-    use super::dcserver_restart_wait::WaitTermination;
     use services::discord::load_discord_bot_launch_configs;
-    use services::discord::restart_report::{
-        RestartAttempt, RestartFailure, RestartReportState, clear_restart_handoff,
-        prepare_restart_handoff, restart_claim_for_context, restart_report_context_from_env,
-        settle_restart_handoff,
-    };
+    use services::discord::restart_report::{RestartAttempt, restart_report_context_from_env};
     const READY_TIMEOUT: Duration = Duration::from_secs(30);
 
     config::test_instance::environment::refuse_service_management()?;
@@ -567,65 +562,18 @@ pub fn handle_restart_dcserver(
         .as_deref()
         .and_then(read_release_link_target);
 
-    let report_claim = report_context.as_ref().and_then(restart_claim_for_context);
+    let attempt = RestartAttempt::new();
     let runtime_root = crate::config::runtime_root();
-    let (quick_attempt, outcome) = match (report_context.as_ref(), runtime_root.as_deref()) {
-        (Some(context), Some(root)) => {
-            let attempt =
-                prepare_restart_handoff(context, report_claim.as_ref()).map_err(|error| {
-                    format!("failed to prepare restart follow-up report: {error:?}")
-                })?;
-            let outcome = super::dcserver_restart_wait::run_quick_restart_with_production_effects(
-                Some(root),
-                VERSION,
-                attempt.as_str(),
-                |_| {},
-            );
-            (attempt, outcome)
-        }
-        _ => {
-            let attempt = RestartAttempt::new();
-            let outcome = super::dcserver_restart_wait::run_quick_restart_with_production_effects(
-                runtime_root.as_deref(),
-                VERSION,
-                attempt.as_str(),
-                |_| {},
-            );
-            (attempt, outcome)
-        }
-    };
-    match outcome {
-        super::dcserver_restart_wait::QuickRestartOutcome::Handled(termination) => {
-            if let Some(context) = report_context.as_ref() {
-                match termination {
-                    WaitTermination::Persisted => {
-                        if let Err(error) = settle_restart_handoff(
-                            context,
-                            &quick_attempt,
-                            RestartReportState::Succeeded,
-                        ) {
-                            eprintln!("⚠ failed to settle restart follow-up report: {error}");
-                        }
-                    }
-                    WaitTermination::Cancelled => {
-                        if let Err(error) = settle_restart_handoff(
-                            context,
-                            &quick_attempt,
-                            RestartReportState::Failed(RestartFailure::Cancelled),
-                        ) {
-                            eprintln!("⚠ failed to settle restart follow-up report: {error}");
-                        }
-                    }
-                    WaitTermination::ProcessGoneWithoutProof
-                    | WaitTermination::TimeoutWithoutProof => {}
-                    WaitTermination::AlreadyOwned | WaitTermination::CreateFailed => {
-                        clear_restart_handoff(context, &quick_attempt);
-                    }
-                }
-            }
-            return termination.into_result();
-        }
-        super::dcserver_restart_wait::QuickRestartOutcome::NoRuntimeRoot => {}
+    if let super::dcserver_restart_wait::QuickRestartOutcome::Handled(termination) =
+        super::dcserver_restart_wait::run_quick_restart_with_production_effects(
+            runtime_root.as_deref(),
+            VERSION,
+            attempt.as_str(),
+            report_context.as_ref(),
+            |_| {},
+        )
+    {
+        return termination.into_result();
     }
 
     // The supervisor fallback is reachable only when there is no runtime root;

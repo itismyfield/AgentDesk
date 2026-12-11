@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::engine_runtime::health_port::{ManagedResetPort, slot_runtime_health};
+use crate::services::discord::health::health_port::{ManagedResetPort, slot_runtime_health};
 
 /// (thread_group, priority_rank, batch_phase) per card in order. A requested
 /// `thread_group` keeps its lane; other cards get new lanes after the requested ones.
