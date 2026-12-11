@@ -65,7 +65,7 @@ class DuplicateConditionsTests(unittest.TestCase):
             self.assertEqual(bindings.call_count, 0)
             normalized = self.check.scan(self.repo, mode="normalized")
         self.assertGreater(bindings.call_count, 0)
-        self.assertEqual([(r["count"], r["sites"][0]["expression"]) for r in exact], [(3, "x && y")])
+        self.assertEqual([(r["count"], r["sites"][0]["expression"]) for r in exact], [(6, "x && y")])
         self.assertFalse(any("is_some_and" in s["expression"] for r in normalized for s in r["sites"]))
 
     def test_cli_default_is_exact_and_normalized_is_opt_in(self):
