@@ -27,7 +27,6 @@ pub(super) async fn decide(
             gate.decide(&DecisionRequest {
                 scope: Scope {
                     feature: Feature::Api,
-                    repository: None,
                 },
                 template_version: "decision_api_v1".into(),
                 input_text: match body.state {

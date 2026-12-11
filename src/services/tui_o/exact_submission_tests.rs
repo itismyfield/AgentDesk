@@ -1,4 +1,4 @@
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::tui_o::exact_episode::{
     Authority, EpisodeEvidence, EpisodeMetadata, ExactEpisodePin, SubmissionBasis,
 };

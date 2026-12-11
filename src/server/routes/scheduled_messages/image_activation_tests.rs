@@ -110,7 +110,7 @@ async fn request(
 
 #[tokio::test]
 async fn postgres_image_api_create_patch_and_redaction() {
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "image_api_activation",
         "image API activation",
     )
@@ -224,7 +224,7 @@ async fn postgres_image_api_create_patch_and_redaction() {
 
 #[tokio::test]
 async fn postgres_image_route_body_limit_and_eight_mib_boundary() {
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "image_body_limit",
         "scheduled image body boundary",
     )
@@ -280,7 +280,7 @@ async fn outbox_bytes(pool: &sqlx::PgPool, id: &str) -> Vec<u8> {
 
 #[tokio::test]
 async fn image_stale_registry_does_not_block_create_patch_fire_pg() {
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "image_stale_registry",
         "image activation ignores worker registry",
     )

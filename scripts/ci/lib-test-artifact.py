@@ -136,9 +136,10 @@ def _package(directory, executable, metadata, root, inventory=None, members=None
         plain = _capture([str((target / "lib-tests").resolve()), "--list"], root)
         ignored = _capture([str((target / "lib-tests").resolve()),
                             "--list", "--ignored"], root)
-        if not _inventory(plain) or not _inventory(ignored) <= _inventory(plain):
+        plain_ids = _inventory(plain)
+        if not plain_ids or not (ignored_ids := _inventory(ignored)) <= plain_ids:
             raise ValueError("empty or inconsistent compiled inventory")
-        if expected is not None and (_inventory(plain), _inventory(ignored)) != expected:
+        if expected is not None and (plain_ids, ignored_ids) != expected:
             raise ValueError("binary inventory differs from the nextest plan")
         (target / "plain.list").write_text(plain)
         (target / "ignored.list").write_text(ignored)
@@ -194,16 +195,15 @@ def prepare_nextest(directory, source, root=ROOT):
     if ROOT_PACKAGE not in binaries:
         raise ValueError("nextest archive lacks the agentdesk lib binary")
 
-    inventories = {binary: (set(), set()) for binary in binaries}
-    for lib, name in runnable:
-        inventories[lib][0].add(name)
-    for lib, name in ignored:
-        inventories[lib][0].add(name)
-        inventories[lib][1].add(name)
-
-    # `cargo test --lib` runs the root package's harness; `-p <member>` runs that member's.
+    inventories = {binary_id: (set(), set()) for binary_id in binaries}
+    for binary_id, name in runnable:
+        inventories[binary_id][0].add(name)
+    for binary_id, name in ignored:
+        plain_ids, ignored_ids = inventories[binary_id]
+        plain_ids.add(name)
+        ignored_ids.add(name)
     metadata["build"] = NEXTEST_BUILD
-    _package(directory, binaries.pop(ROOT_PACKAGE), metadata, root, inventories.pop(ROOT_PACKAGE),
+    _package(directory, binaries.pop(ROOT_PACKAGE), metadata, root, inventories[ROOT_PACKAGE],
              {name: (path, inventories[name]) for name, path in binaries.items()})
     print("lib-test artifact: reused validated nextest archive (no build)", file=sys.stderr)
 

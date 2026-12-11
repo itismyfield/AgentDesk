@@ -652,7 +652,7 @@ mod tests {
         should_wake_wait_queue_after_node_join, upsert_worker_node,
     };
     use crate::config::{BotConfig, ClusterIntakeRoutingMode, Config};
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use serde_json::json;
     use std::sync::Arc;

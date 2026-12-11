@@ -10,7 +10,7 @@ use crate::services::provider::ProviderKind;
 #[tokio::test]
 async fn keyed_host_gate_heal_retires_a_drifted_same_episode_row_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (shared, _registry) = runtime(&pool).await;
     let channel = 6_484_301;

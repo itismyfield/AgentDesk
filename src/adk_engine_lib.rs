@@ -133,7 +133,6 @@ pub mod services {
     pub(crate) use adk_runtime::services::session_backend;
     pub(crate) use adk_runtime::services::session_forwarding;
     pub(crate) use adk_runtime::services::session_host;
-    pub(crate) use adk_runtime::services::session_identity_metadata;
     pub(crate) use adk_runtime::services::settings;
     pub(crate) use adk_runtime::services::stream_json_cli;
     pub(crate) use adk_runtime::services::task_completion_v1;
@@ -285,7 +284,7 @@ mod ke_engine_test_host {
     mod exec_allowlist_tests;
     /// A routine thread admitted only on its verified provider's mailbox.
     mod routine_provider_choice {
-        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::db::test_postgres_db::TestPostgresDb;
         use crate::services::routines::agent_executor::*;
         use crate::services::routines::provider_choice::ProviderChoice;
         use crate::services::routines::runtime::RoutineRunOutcome;
