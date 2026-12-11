@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 
 // Probes that break whenever another test in the process touches STATE (resets or try_lock contention).
 const PRIVATE_REGISTRY_TESTS: &[&str] = &[
@@ -1344,10 +1345,8 @@ fn reconcile_holds_source_authority_across_read_decision_and_replacement() {
         .unwrap_or_else(|poison| poison.into_inner());
     reset_state();
     let tmux_session_name = "AgentDesk-reconcile-fence";
-    let unheld = || {
-        crate::services::tmux_common::try_with_tmux_source_authority(tmux_session_name, |_| ())
-            .is_some()
-    };
+    let unheld =
+        || session_host::try_with_tmux_source_authority(tmux_session_name, |_| ()).is_some();
     let installed = TuiRuntimeBinding {
         runtime_kind: RuntimeHandoffKind::CodexTui,
         output_path: "installed.jsonl".to_string(),

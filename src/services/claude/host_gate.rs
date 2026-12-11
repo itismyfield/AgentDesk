@@ -9,10 +9,10 @@ use crate::services::provider::session_probe::{
 use crate::services::provider::{ProviderKind, SessionProbe};
 #[cfg(unix)]
 use crate::services::session_host::{
-    HostKind, HostPresence, HostSessionRef, InteractiveSessionHost, TmuxHost,
+    self, HostKind, HostPresence, HostSessionRef, InteractiveSessionHost, TmuxHost,
 };
 #[cfg(unix)]
-use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
+use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
 
 /// `Err` before any tmux probe, cleanup or launch when the `.host_kind` marker names another
 /// host or cannot be read; an absent or tmux marker keeps the existing path.
@@ -123,8 +123,7 @@ fn tmux_server_socket() -> std::path::PathBuf {
 /// `Err`, never a stale session to kill and recreate.
 #[cfg(unix)]
 pub(super) fn live_pane(tmux_session_name: &str, session_exists: bool) -> Result<bool, String> {
-    let legacy =
-        crate::services::session_host::legacy_collapse::tmux_live_pane_bool(tmux_session_name);
+    let legacy = session_host::legacy_collapse::tmux_live_pane_bool(tmux_session_name);
     if legacy || !session_exists {
         return Ok(legacy);
     }

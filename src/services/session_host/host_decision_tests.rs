@@ -175,7 +175,7 @@ async fn thread_launch_decision_table_pg() {
         }
         #[cfg(unix)]
         if entry == "RetiredReturned" {
-            crate::services::tmux_common::host_marker::record_tmux_host_marker(&name);
+            crate::services::session_host::record_tmux_host_marker(&name);
         }
         if entry == "Unread" {
             pool.close().await;

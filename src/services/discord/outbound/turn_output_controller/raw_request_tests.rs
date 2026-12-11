@@ -515,7 +515,7 @@ use crate::services::provider::ProviderKind;
                 fixture.state.last_offset = std::fs::metadata(output).unwrap().len();
                 let tmux = fixture.state.tmux_session_name.as_ref().unwrap();
                 std::fs::write(
-                    crate::services::tmux_common::session_temp_path(tmux, "generation"),
+                    crate::services::session_host::session_temp_path(tmux, "generation"),
                     b"typed-prefix",
                 )
                 .unwrap();

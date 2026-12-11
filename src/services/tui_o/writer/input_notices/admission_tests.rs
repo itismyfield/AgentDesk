@@ -1,4 +1,4 @@
-use crate::services::tmux_common as tc;
+use crate::services::session_host;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_prompt_dedupe::binding_events as p5;
 use std::path::{Path, PathBuf};
@@ -38,7 +38,7 @@ fn bind_as(
 ) -> BindingRoot {
     let previous = p5::test_root();
     p5::set_test_root(Some(runtime));
-    let marker = PathBuf::from(tc::session_temp_path(logical, "spawn_nonce"));
+    let marker = PathBuf::from(session_host::session_temp_path(logical, "spawn_nonce"));
     std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
     std::fs::write(marker, nonce).unwrap();
     let proposal = p5::Proposal {
