@@ -1412,7 +1412,7 @@ D08FreshAdopt == turn = "none" /\ FreshAdopt
 
 D08TerminalLong(retired) ==
     /\ Booted /\ turn = "running"
-    /\ (Answer = "owned" \/ ~retired)
+    /\ (Answer = "owned" \/ ~retired \/ Mut = "uncaptured")
     /\ IF Answer = "owned"
        THEN /\ rowCleared' = TRUE /\ turn' = "done" /\ waitMark' = FALSE
             /\ dispatchSettled' = TRUE /\ UNCHANGED <<lp, adopt>>
@@ -1425,7 +1425,7 @@ D08TerminalLong(retired) ==
 
 \* The idle relay recovers the retained row with one receipt (idle_captured_response.rs:40).
 D08RetainedRecovery ==
-    /\ Booted /\ turn = "running" /\ Answer # "owned" /\ attempts = 0
+    /\ Booted /\ turn = "running" /\ Answer # "owned" /\ attempts = 0 /\ Mut # "uncaptured"
     /\ attempts' = 1 /\ turn' = "done" /\ rowCleared' = TRUE
     /\ waitMark' = FALSE /\ dispatchSettled' = TRUE
     /\ adopt' = IF adopt = "Pending" THEN "Released" ELSE adopt

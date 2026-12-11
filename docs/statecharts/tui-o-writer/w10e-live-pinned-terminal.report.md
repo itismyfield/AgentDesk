@@ -15,6 +15,9 @@
 | `D08RetainedRecovery` | `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:110`, `src/services/discord/tui_prompt_relay/codex_idle_rollout.rs:123` → `src/services/discord/recovery_engine/idle_captured_response.rs:40,70` → `src/services/discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs:701-745` | 두 공급자의 idle relay가 같은 `recover_idle_partial_response`로 보존 행을 한 번 게시하고 정산 |
 | `D08LateAdopt` | `src/services/tui_o/writer/late_adopt/child_run.rs:197` → `src/services/tui_o/writer/adoption.rs:525,632` | 정산된 턴 뒤 Legacy frontier가 EOF를 덮은 idle 채널을 EOF에서 채택(`oStart = "EOF"`, 정산된 답을 O가 다시 게시하지 않음) |
 | `Restart` | `src/services/discord/recovery_engine/restore_inflight.rs:89,111` | 보존 행이 재시작 복구 대상 |
+| `D08TerminalLong(TRUE)`, `Mut = "uncaptured"` | `terminal_outcome_delivery.rs:592-595`, `src/services/discord/inflight/save_store/identity_gate/runtime_stamp/captured_terminal_admission.rs:3-48` | source file identity 없이 admitted된 Codex 답(verified tail `hold_reason=source_identity_mismatch`, `captured_source: None`)은 고정 행이 아니어서 기존 라이브 게시로 간다 |
+| `D08RetainedRecovery`, Discord 입력 턴 | `bridge_handoff.rs:703,743,823-825` | Discord 입력 턴의 보존 행은 그 턴의 mailbox 토큰(`active_user_message_id`와 `turn_nonce`가 둘 다 같을 때만)을 증거로 복구 |
+| QUEUE-GUARD | `src/services/discord/mailbox_ops.rs:68-70` | 고정된 보존 행이 정산되기 전에는 다음 턴이 mailbox를 가져가지 않음 |
 | `HeadlessTerminal` | `terminal_outcome_delivery.rs:596` | 실패·빈 응답 안내와 비TUI는 기존 매크로 경로 |
 
 ## 진입점 전수표
@@ -36,12 +39,17 @@
 
 | cfg | 규칙 | RED | GREEN |
 |---|---|---|---|
+| `WriterAdoptionD08LongAfterUncaptured.cfg` | `AdoptionSettles`, `D08QueueUnblocked`, `D08DispatchSettled` | A1 전: W10e가 uncaptured admitted 답도 보존하고 retained recovery는 고정되지 않은 행을 받지 않아 턴이 `running`에 남음 | A1: uncaptured 답은 `D08TerminalLong`의 라이브 게시, 위반은 `NoLegacyBodyOnTui`(예외) 하나 |
 | `WriterAdoptionD08LongAfter.cfg` | `D08QueueUnblocked`, `D08DispatchSettled` | `D08RetainedRecovery` 없음: activation 전 `Input`의 `Answer = "legacy"` 턴이 `running`에 남음 | `D08RetainedRecovery` 추가 |
 | `WriterAdoptionD08LongAfter.cfg` | `AdoptionSettles` | `D08LateAdopt` 없음: 턴이 `done`이 된 뒤 `D08FreshAdopt`(`turn = "none"`만)가 열리지 않아 `adopt = "Deferred"`에 남음 | `D08LateAdopt` 추가 |
 
 `AdoptionSettles` 반례는 After 모델이 턴 하나만 두어 정산 뒤 채널이 다시 채택될 길이 없었던 모델 과잉 가정이다. 코드는 idle 채널을 늦은 채택(`late_adopt/child_run.rs:197`)으로 EOF에서 채택한다.
 
 `D08RetainedRecovery`를 넣기 전 After는 `D08QueueUnblocked`, `D08DispatchSettled`를 위반했다. 반례는 `store = "none"`, `bound = "fresh"`, `adopt = "Deferred"`에서 activation 전에 `Input`이 들어와 `Answer = "legacy"` 턴이 남는 것이다. late-adopt 수리(PR #8990) 뒤에도 같은 반례가 남았다. 정산 근거에 recovery receipt가 더해져 `RowClearedHasEvidence`, `NoEarlyDispatch`는 `D08SettledHasReceipt`로, `AnswerAtMostOnce`는 `W21AnswerAtMostOnce`로 바꿨다.
+
+## `NoLegacyBodyOnTui` 예외
+
+uncaptured admitted Codex 답은 legacy 라이브 게시로 간다. 이 행은 Codex source file identity가 없어 `requires_pinned_terminal_recovery()`가 거짓이고(`src/services/discord/inflight/save_store/identity_gate/runtime_stamp.rs:63-65`), 재시작 복구도 미채택 TUI 행의 고정되지 않은 답을 보내지 않는다(W31, `src/services/discord/recovery_engine/unadopted_answer.rs:27-31`). 보존하면 답이 영영 나가지 않으므로 W10e 보존 조건은 `unowned && (long || (admitted.is_some() && row.requires_pinned_terminal_recovery()))`다. `WriterAdoptionD08LongAfterUncaptured.cfg`(`Mut = "uncaptured"`)는 이 경우를 `D08TerminalLong`의 라이브 게시로 두고, `expected.tsv`에 `NoLegacyBodyOnTui` 위반을 기대값으로 적는다. 이 legacy 갈래는 tui_o가 이 경우를 캡처하기 전에는 지울 수 없다(L1①c 선행 조건).
 
 ## 증명 범위
 
@@ -59,3 +67,5 @@
 - `synthetic_terminal_duplicate_finalizer_preserves_same_nonce_recovery_actor` (기존 시험, 범주 ②): 실제 Claude TUI reader 경로에서 라이브 본문 없이 행이 보존되고, retained recovery가 A를 한 번 정산한 뒤 같은 nonce의 복구 actor B가 A의 중복 finalizer에도 살아남는다.
 - `codex_model_turn_queued_eight_ms_after_completion_delivers_both_answers` (기존 시험, 범주 ②): A 완료 8ms 뒤 B가 들어와도 수동 복구 없이 A·B 답이 순서대로 각 anchor에 한 번씩 게시되고 행과 mailbox가 풀린다. 수리 전 30초 동안 A 행 보존, B 대기로 실패했다.
 - `i7651_live_pinned_terminal_keeps_unowned_answer_pg` (범주 ②): 실제 `run_terminal_outcome_delivery`에 소스 범위가 고정된 Codex TUI 짧은·긴 답을 넣고 O 미확정에서 본문 POST·PATCH 0, 행·완료 근거·대기 입력 보존을 단언한다.
+- `discord_retained_recovery_needs_both_mailbox_message_and_turn_nonce` (범주 ②): 고정된 Discord 입력 Codex 행에서 mailbox의 `turn_nonce`가 다르거나 `active_user_message_id`가 다르면 복구가 행·mailbox·게시를 건드리지 않고, 둘 다 같으면 그 턴의 토큰으로 한 번 게시하고 정산한다.
+- `codex_clear_relaunch_tests` (기존 시험, 범주 ②): 운영 idle relay(`tui_prompt_relay.rs:253`)를 첫 kickoff에서 띄운 fixture로 uncaptured 완료 답이 게시되고 Q2가 provider에 닿는다.
