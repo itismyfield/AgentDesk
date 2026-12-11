@@ -13,6 +13,7 @@ pub(super) fn view<T>(
         .cached
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    cache.settle(None);
     Ok(apply(cache.current(path)?))
 }
 

@@ -24,8 +24,6 @@ struct Kept {
 pub(super) struct Cache {
     kept: Option<Kept>,
     pub(super) draft: Option<super::publication::Draft>,
-    pub(super) generation: u64,
-    pub(super) publishing: bool,
     pub(super) disk: Option<Fingerprint>,
     /// Native evidence results and channel revisions, kept across writes to other channels.
     #[cfg(unix)]
@@ -41,7 +39,7 @@ pub(super) struct Cache {
 
 impl Cache {
     pub(super) fn publishing(&self) -> bool {
-        self.publishing || self.draft.is_some()
+        self.draft.is_some()
     }
 
     pub(super) fn reopen(&mut self) {
@@ -79,9 +77,6 @@ impl Cache {
     }
 
     pub(super) fn snapshot(&self) -> Result<(Snapshot, Option<u64>), String> {
-        if let Some(draft) = &self.draft {
-            return Ok(((*draft.state).clone(), Some(draft.shape)));
-        }
         let kept = self.kept.as_ref().ok_or("history cache missing")?;
         Ok(((*kept.state).clone(), kept.shape))
     }

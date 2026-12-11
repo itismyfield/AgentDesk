@@ -419,6 +419,7 @@ impl Registry {
             ticket,
             CACHE_BUSY,
         )?;
+        cache.settle(Some(&mut pending));
         let stamp = if cache.publishing() {
             cache.disk.clone()
         } else {

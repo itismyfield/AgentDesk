@@ -576,6 +576,7 @@ impl Registry {
         let mut cache = observation
             .cache
             .hold(self.state.cached.lock().unwrap_or_else(|e| e.into_inner()));
+        cache.settle(None);
         self.refresh_read_cache(&mut cache)?;
         apply(&mut cache)
     }
