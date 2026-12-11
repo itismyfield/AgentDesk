@@ -326,7 +326,7 @@ async fn retry_leaf(
         &screen(&frame),
         &screen(""),
     );
-    let root = crate::services::tmux_common::current_tmux_owner_marker();
+    let root = crate::services::session_host::current_tmux_owner_marker();
     let context = json!({"schema":1,"provider":"claude","created_at":chrono::Utc::now(),
         "execution_nonce":execution,"tmux_session":session,"channel_id":7272791,
         "owner_runtime_root":root,"host":"owner-retry-test","expected_native_session_id":null,
@@ -336,7 +336,7 @@ async fn retry_leaf(
             serde_json::from_value(context).unwrap(),
         )
         .unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(&session, "spawn_nonce");
+    let marker = crate::services::session_host::session_temp_path(&session, "spawn_nonce");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, &execution).unwrap();
     let attempt = json!({"nonce":nonce,"provider":"claude","target":{"host":"tmux","owner":session,"root":root,"execution_nonce":execution},"source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}});
