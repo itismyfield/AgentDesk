@@ -250,6 +250,10 @@ fn a_returned_resume_without_its_resumed_start_types_nothing() {
         now: &|| started + elapsed.get(),
         sleep: &|interval| elapsed.set(elapsed.get() + interval),
     };
+    let returned_clearance = TeardownClearance::returned(
+        crate::services::herdr_launch::TmuxCreatePermit::from_policy(None, ProviderKind::Claude)
+            .ok(),
+    );
     let error = execute_streaming_local_tui_tmux(
         "hello",
         Some(session),
@@ -257,7 +261,7 @@ fn a_returned_resume_without_its_resumed_start_types_nothing() {
         tx,
         None,
         NAME,
-        Some(&TeardownClearance::Returned),
+        Some(&returned_clearance),
         None,
         clock,
         Default::default(),
@@ -385,6 +389,13 @@ esac
                 crate::services::tmux_common::write_tmux_session_auth_profile(&name, "test-claude")
                     .unwrap();
                 let (tx, _rx) = std::sync::mpsc::channel();
+                let returned_clearance = TeardownClearance::returned(
+                    crate::services::herdr_launch::TmuxCreatePermit::from_policy(
+                        None,
+                        ProviderKind::Claude,
+                    )
+                    .ok(),
+                );
                 let result = execute_streaming_local_tui_tmux(
                     "instance Claude prompt",
                     None,
@@ -392,7 +403,7 @@ esac
                     tx,
                     None,
                     &name,
-                    returned.then_some(&TeardownClearance::Returned),
+                    returned.then_some(&returned_clearance),
                     None,
                     Default::default(),
                     Default::default(),

@@ -173,7 +173,18 @@ pub(super) fn prepare_codex_tui_incarnation(
     overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
     resume_root: Option<&std::path::Path>,
 ) -> Result<PreparedIncarnation, CodexTuiLaunchRefused> {
-    prepare_codex_tui_incarnation_with_policy(tmux, channel, options, overlay, resume_root, false)
+    let permit =
+        crate::services::herdr_launch::TmuxCreatePermit::from_policy(channel, ProviderKind::Codex)
+            .map_err(|_| CodexTuiLaunchRefused::HerdrNotAdmitted)?;
+    prepare_codex_tui_incarnation_with_policy(
+        tmux,
+        channel,
+        options,
+        overlay,
+        resume_root,
+        false,
+        &permit,
+    )
 }
 
 #[cfg(all(test, unix))]
@@ -185,8 +196,17 @@ pub(super) fn preflight_codex_tui_turn(
     existing: (bool, bool),
     overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
 ) -> Result<(Option<PreparedIncarnation>, Option<PathBuf>), CodexTuiLaunchRefused> {
+    let permit =
+        crate::services::herdr_launch::TmuxCreatePermit::from_policy(channel, ProviderKind::Codex)
+            .map_err(|_| CodexTuiLaunchRefused::HerdrNotAdmitted)?;
     preflight_codex_tui_turn_with_policy(
-        tmux, channel, options, selection, existing, overlay, false,
+        tmux,
+        channel,
+        options,
+        selection,
+        existing,
+        (overlay, &permit),
+        false,
     )
 }
 
@@ -205,6 +225,10 @@ pub fn prepare_codex_tui_launch_script(
     warm: bool,
     overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
 ) -> Result<CodexTuiLaunchScript, String> {
+    let permit = crate::services::herdr_launch::TmuxCreatePermit::from_policy(
+        report.0,
+        ProviderKind::Codex,
+    )?;
     let (home, _) = codex_tui_home(overlay)?;
     let resume_root = options
         .resume_session_id
@@ -225,6 +249,7 @@ pub fn prepare_codex_tui_launch_script(
             overlay,
             prepared,
             crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence::acquire(tmux)?,
+            &permit,
         ),
     )
 }
@@ -688,6 +713,11 @@ mod tests {
                 .is_err(),
             "unused prepared evidence grants no current binding"
         );
+        let permit = crate::services::herdr_launch::TmuxCreatePermit::from_policy(
+            Some(CANARY_CHANNEL),
+            ProviderKind::Codex,
+        )
+        .unwrap();
         let script = publish_codex_tui_launch_script(
             CANARY_TMUX,
             Some(&id),
@@ -702,6 +732,7 @@ mod tests {
                     CANARY_TMUX,
                 )
                 .unwrap(),
+                &permit,
             ),
         )
         .unwrap();

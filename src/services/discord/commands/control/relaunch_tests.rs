@@ -16,7 +16,7 @@ use crate::services::discord::admin_host_guard::tests::{Recorder, api_child};
 use crate::services::discord::host_defer_gate::tests::{Case, map_channel, postgres};
 use crate::services::discord::host_teardown_fixture_test_host::shared_on;
 use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key};
-use crate::services::provider_teardown::test_support::{FakeTmux, cleared};
+use crate::services::provider_teardown::test_support::{FakeTmux, cleared_for};
 use crate::services::tmux_common as tc;
 
 const SESSION: &str = "64860000-0000-4000-8000-000000000001";
@@ -250,7 +250,8 @@ impl Fixture {
         let cancel = Arc::new(CancelToken::new());
         let (cwd, context) = (self.cwd.path().to_str().unwrap(), self.context(channel));
         std::thread::scope(|scope| {
-            let (token, clearance) = (cancel.clone(), cleared(name));
+            let clearance = cleared_for(name, Some(channel.get()), ProviderKind::Claude);
+            let token = cancel.clone();
             let turn = scope.spawn(move || {
                 crate::services::platform::with_provider_execution_context(context, || {
                     let (tx, _rx) = std::sync::mpsc::channel();
@@ -317,7 +318,8 @@ impl Fixture {
         let (cwd, name, channel) = (self.cwd.path().to_str().unwrap(), &self.name, self.channel);
         let context = self.context(channel);
         std::thread::scope(|scope| {
-            let (token, clearance) = (cancel.clone(), cleared(name));
+            let clearance = cleared_for(name, Some(channel.get()), ProviderKind::Claude);
+            let token = cancel.clone();
             let turn = scope.spawn(move || {
                 crate::services::platform::with_provider_execution_context(context, || {
                     let turn = crate::services::claude::tmux_tui_turn_for_tests;

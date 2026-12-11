@@ -1639,6 +1639,11 @@ fn execute_streaming_local_tui_tmux(
     hook_endpoint: String,
 ) -> Result<(), String> {
     host_gate::tmux_turn_admitted(tmux_session_name)?;
+    let create_permit = crate::services::provider_teardown::require_tmux_create_permit(
+        teardown,
+        report_channel_id,
+        ProviderKind::Claude,
+    )?;
     let publisher_observation =
         crate::services::tmux_common::runtime_hint_fence::TmuxPublisherObservation::capture(
             tmux_session_name,
@@ -1724,8 +1729,7 @@ fn execute_streaming_local_tui_tmux(
     if let Some(ref token) = cancel_token {
         token.bind_claude_tmux_session(tmux_session_name);
     }
-    // A returned resume waits for its own resumed start; subscribed before the launch.
-    let returned = matches!(teardown, Some(TeardownClearance::Returned));
+    let returned = teardown.is_some_and(TeardownClearance::is_returned);
     let mut starts =
         (returned && resume).then(crate::services::claude_tui::hook_server::subscribe_hook_events);
     let (owner_path, prepared, fence) = prepare_and_create_claude_tui_session(
@@ -1742,6 +1746,7 @@ fn execute_streaming_local_tui_tmux(
         report_channel_id,
         returned && session_exists,
         Some(publisher_observation),
+        &create_permit,
     )?;
     crate::services::tmux_common::write_tmux_session_auth_profile(
         tmux_session_name,
@@ -2478,9 +2483,11 @@ fn execute_streaming_local_tmux(
     // Clean up any leftover files in both persistent and legacy locations.
     let fence = publisher_observation.acquire()?;
     fence.validate_tmux_publisher(tmux_session_name)?;
-    if crate::services::herdr_launch::herdr_configured_for_tui_launch(report_channel_id) {
-        return Err(crate::services::herdr_launch::HERDR_NOT_ADMITTED.to_string());
-    }
+    crate::services::provider_teardown::require_tmux_create_permit(
+        teardown,
+        report_channel_id,
+        ProviderKind::Claude,
+    )?;
     crate::services::tmux_common::cleanup_session_temp_files_under_fence(
         &fence,
         tmux_session_name,

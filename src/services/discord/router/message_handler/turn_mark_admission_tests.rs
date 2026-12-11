@@ -174,7 +174,7 @@ async fn intake_at_provider(resumed: bool, ending: &str) {
             #[cfg(unix)]
             "terminate" => {
                 crate::services::provider_teardown::teardown_tmux(
-                    Some(&crate::services::provider_teardown::TeardownClearance::Unkeyed),
+                    Some(&crate::services::provider_teardown::TeardownClearance::unkeyed(None)),
                     &ProviderKind::Codex.build_tmux_session_name("turn-mark-entry"),
                     "fixture",
                     "terminate",

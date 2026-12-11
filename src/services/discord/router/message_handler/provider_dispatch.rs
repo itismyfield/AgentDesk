@@ -331,11 +331,16 @@ fn execute_inner(
     start
         .spend(&target, turn.prompt, &turn.cancel)
         .map_err(|refusal| format!("replay start refused: {refusal:?}"))?;
-    // The session comes back from Herdr first, then the owner or the driver runs it on tmux under
-    // a clearance that tears nothing down.
-    let (tmux, returned, mut turn) = (TurnHost::Tmux, TeardownClearance::Returned, turn);
+    let (tmux, mut turn) = (TurnHost::Tmux, turn);
+    let returned;
     if let TurnHost::Return(plan) = turn.host {
         return_to_tmux(&turn, plan)?;
+        let permit = crate::services::herdr_launch::TmuxCreatePermit::from_policy(
+            Some(turn.channel_id),
+            turn.provider.clone(),
+        )
+        .ok();
+        returned = TeardownClearance::returned(permit);
         (turn.host, turn.teardown) = (&tmux, Some(&returned));
     }
     #[cfg(unix)]

@@ -13,7 +13,7 @@ fn teardown_runs_only_for_its_own_clearance_or_an_unkeyed_turn() {
     let (_root, tmux) = FakeTmux::install_with_runtime_root(NAME);
     for (label, clearance) in [
         ("cleared", cleared(NAME)),
-        ("unkeyed", TeardownClearance::Unkeyed),
+        ("unkeyed", TeardownClearance::unkeyed(None)),
     ] {
         assert_eq!(
             teardown_tmux(Some(&clearance), NAME, "test", "code", "why"),
@@ -64,4 +64,53 @@ fn teardown_runs_only_for_its_own_clearance_or_an_unkeyed_turn() {
         );
         assert!(!take_exit_reason(NAME), "{label}");
     }
+}
+
+#[test]
+fn tmux_create_permit_only_admits_matching_tmux_judgement() {
+    use crate::services::herdr_launch::{HERDR_NOT_ADMITTED, TmuxCreatePermit};
+    use crate::services::session_host::host_decision::HoldReason;
+    use crate::services::session_host::thread_launch::{HerdrLaunchKind, ThreadLaunch};
+
+    let endpoint = crate::config::session_hosts::ChannelEndpoint {
+        key: "ep".into(),
+        execution_node: "node".into(),
+        socket_path: std::path::PathBuf::from("/tmp/herdr.sock"),
+        herdr_session: "main".into(),
+        mode: crate::config::session_hosts::EndpointMode::UserDefault,
+    };
+    for denied in [
+        ThreadLaunch::Herdr {
+            endpoint: endpoint.clone(),
+            kind: HerdrLaunchKind::Fresh,
+        },
+        ThreadLaunch::Herdr {
+            endpoint,
+            kind: HerdrLaunchKind::Bound,
+        },
+        ThreadLaunch::Hold(HoldReason::RelationUnresolved),
+    ] {
+        assert_eq!(
+            TmuxCreatePermit::from_launch(Some(77), ProviderKind::Claude, &denied),
+            Err(HERDR_NOT_ADMITTED)
+        );
+    }
+
+    let permit = TmuxCreatePermit::from_launch(Some(77), ProviderKind::Claude, &ThreadLaunch::Tmux)
+        .expect("Tmux launch issues permit");
+    let clearance = TeardownClearance::refused("no row", Some(permit));
+    assert!(require_tmux_create_permit(Some(&clearance), Some(77), ProviderKind::Claude).is_ok());
+    assert_eq!(
+        require_tmux_create_permit(Some(&clearance), Some(78), ProviderKind::Claude),
+        Err(HERDR_NOT_ADMITTED)
+    );
+    assert_eq!(
+        require_tmux_create_permit(Some(&clearance), Some(77), ProviderKind::Codex),
+        Err(HERDR_NOT_ADMITTED)
+    );
+    let denied_clearance = TeardownClearance::refused("held", None);
+    assert_eq!(
+        require_tmux_create_permit(Some(&denied_clearance), Some(77), ProviderKind::Claude),
+        Err(HERDR_NOT_ADMITTED)
+    );
 }

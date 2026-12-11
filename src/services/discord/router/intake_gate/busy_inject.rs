@@ -88,8 +88,9 @@ pub(in crate::services::discord) fn covers(channel: ChannelId, parent: Option<Ch
     if !listed_target(channel, parent) {
         return false;
     }
-    let herdr = crate::services::herdr_launch::herdr_configured_for_tui_launch;
-    !herdr(Some(channel.get())) && !parent.is_some_and(|id| herdr(Some(id.get())))
+    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+    let is_tmux = |id: ChannelId| matches!(parent_policy(id.get()), PolicyHost::Tmux);
+    is_tmux(channel) && parent.is_none_or(is_tmux)
 }
 
 /// Whether the queued head may be offered to the running pane, Herdr-hosted ones included.
