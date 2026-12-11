@@ -8,6 +8,16 @@ pub(super) struct Spent {
     pub(super) session: String,
 }
 
+fn started(turn: &HerdrTurn<'_>, nonce: &str) -> Option<bool> {
+    let logical = &turn.owner.logical_key;
+    let events = binding_events_since(turn.channel_id, 0).ok()?;
+    Some(events.iter().any(|event| {
+        event.tmux_session == *logical
+            && event.execution_nonce.as_deref() == Some(nonce)
+            && !matches!(event.new, BindingTarget::Rejected { .. })
+    }))
+}
+
 pub(super) fn spent(turn: &HerdrTurn<'_>, record: &HostedRecord) -> Option<Spent> {
     let HostedRecord::Known(record) = record else {
         return None;
@@ -19,32 +29,37 @@ pub(super) fn spent(turn: &HerdrTurn<'_>, record: &HostedRecord) -> Option<Spent
         return None;
     }
     let nonce = &record.execution_nonce;
-    let logical = &turn.owner.logical_key;
     let launch = execution_context("claude", nonce).ok()?;
-    let started = binding_events_since(turn.channel_id, 0)
-        .ok()?
-        .iter()
-        .any(|event| {
-            event.tmux_session == *logical
-                && event.execution_nonce.as_deref() == Some(nonce.as_str())
-                && !matches!(event.new, BindingTarget::Rejected { .. })
-        });
-    let own = launch.tmux_session == *logical;
+    let own = launch.tmux_session == turn.owner.logical_key;
+    let unstarted = started(turn, nonce) == Some(false);
     let session = launch
         .expected_native_session_id
-        .filter(|_| own && !started)?;
+        .filter(|_| own && unstarted)?;
     Some(Spent {
         nonce: nonce.clone(),
         session,
     })
 }
 
-pub(super) fn fresh(plan: Option<&serde_json::Value>, spent: Option<&Spent>) -> bool {
-    let left = |plan: &serde_json::Value| plan["resume_remaining"].as_i64();
-    spent.is_some()
-        && plan.is_some_and(|plan| {
-            plan["next_mode"] == "fresh" || left(plan).is_some_and(|left| left <= 1)
-        })
+pub(super) fn fresh(
+    turn: &HerdrTurn<'_>,
+    record: &HostedRecord,
+    plan: Option<&serde_json::Value>,
+    spent: Option<&Spent>,
+) -> bool {
+    let Some(plan) = plan else {
+        return false;
+    };
+    match plan["next_mode"] == "fresh" {
+        true => !matches!(record, HostedRecord::Known(record)
+            if started(turn, &record.execution_nonce) != Some(false)),
+        false => {
+            spent.is_some()
+                && plan["resume_remaining"]
+                    .as_i64()
+                    .is_some_and(|left| left <= 1)
+        }
+    }
 }
 
 pub(super) fn watch<'a>(

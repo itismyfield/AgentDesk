@@ -22,14 +22,25 @@ pub(super) fn announce(
     requested: &str,
     lost: Lost<'_>,
 ) {
-    let (reason, missing, why) = match lost {
+    let (reason, missing, why, next) = match lost {
         Lost::Missing(missing) => (
             "transcript_missing",
             Some(missing.display().to_string()),
             " 기록을 찾지 못해",
+            "시작했습니다",
         ),
-        Lost::Unresumable => ("resume_never_started", None, "을 이어받지 못해"),
-        Lost::OtherAccount => ("other_account", None, "은 이 계정에서 이어받을 수 없어"),
+        Lost::Unresumable => (
+            "resume_never_started",
+            None,
+            "을 이어받지 못해",
+            "전환합니다",
+        ),
+        Lost::OtherAccount => (
+            "other_account",
+            None,
+            "은 이 계정에서 이어받을 수 없어",
+            "시작했습니다",
+        ),
     };
     tracing::warn!(
         channel_id = channel,
@@ -46,7 +57,7 @@ pub(super) fn announce(
         return;
     };
     let content = format!(
-        "♻️ 이전 세션 {short}{why} 새 세션으로 시작했습니다. 이전 대화 맥락은 이어지지 않습니다."
+        "♻️ 이전 세션 {short}{why} 새 세션으로 {next}. 이전 대화 맥락은 이어지지 않습니다."
     );
     let session_key = format!("claude_resume_lost:{requested}");
     crate::services::message_outbox::enqueue_lifecycle_notification_best_effort(

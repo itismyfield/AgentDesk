@@ -135,7 +135,16 @@ pub(super) fn launched_source(
         .map_err(|e| launch_error("resume_fence", e))?;
     let mut earlier = ports.earlier_tmux(logical);
     let spent = super::dead_resume::spent(turn, &observed.record);
-    let stale = super::dead_resume::fresh(plan.as_ref(), spent.as_ref());
+    let stale = super::dead_resume::fresh(turn, &observed.record, plan.as_ref(), spent.as_ref());
+    let switched = stale
+        && plan
+            .as_ref()
+            .is_some_and(|plan| plan["next_mode"] == "resume");
+    if let Some(spent) = spent.as_ref().filter(|_| switched) {
+        use super::super::fresh_notice::{Lost, announce};
+        let channel = Some(turn.channel_id);
+        announce(Some(turn.pool), channel, &spent.session, Lost::Unresumable);
+    }
     let select = |earlier: &mut dyn EarlierExecution| {
         if turn.force_fresh || fence.is_some() || stale {
             return Ok(Selection::default());
@@ -278,17 +287,6 @@ pub(super) fn launched_source(
     let mut hooks = ports.hook_events();
     let launch = launch_with_preparation(turn.pool, launch, prepare, host, Some(preparation));
     let outcome = runtime.block_on(launch);
-    let switched = stale
-        && plan
-            .as_ref()
-            .is_some_and(|plan| plan["next_mode"] == "resume");
-    if let Some(spent) = spent.as_ref().filter(|_| switched)
-        && matches!(outcome, Ok(HerdrLaunchOutcome::Launched { .. }))
-    {
-        use super::super::fresh_notice::{Lost, announce};
-        let channel = Some(turn.channel_id);
-        announce(Some(turn.pool), channel, &spent.session, Lost::Unresumable);
-    }
     if let Ok(HerdrLaunchOutcome::Launched {
         execution_nonce,
         evidence: Err(EvidenceGap::NoneYet),
