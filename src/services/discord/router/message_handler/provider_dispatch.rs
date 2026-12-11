@@ -873,7 +873,7 @@ mod submission_tests;
 #[path = "provider_dispatch_idle_stash_tests.rs"]
 mod idle_stash_tests;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(super) mod producer_error_test_support;
 
 #[cfg(any(test, feature = "test-support"))]

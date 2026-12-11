@@ -1,6 +1,6 @@
 //! Session restore keeps the original policy and side-effect order.
 use super::*;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 
 pub(in crate::services::discord) struct Restore<'a> {
@@ -113,7 +113,7 @@ pub(in crate::services::discord) async fn restore(
 #[path = "session_preparation/restore_tests.rs"]
 mod tests;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) async fn selected_reply(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

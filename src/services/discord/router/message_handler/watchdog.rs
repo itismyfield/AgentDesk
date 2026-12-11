@@ -481,7 +481,7 @@ fn open_turn_pause_window(shared: &SharedData, owner: serenity::ChannelId) {
     }
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(all(test, unix))]
 mod relay_state_contract_refs {
     //! #4268 — relay-state contract symbol anchor for the `pause_epoch` producer
     //! (compiler-checked existence). `open_turn_pause_window` is the sole
@@ -508,7 +508,7 @@ mod relay_state_contract_refs {
     }
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(all(test, unix))]
 pub(in crate::services::discord) async fn incident_attach(
     shared: &Arc<SharedData>,
     http: Arc<serenity::Http>,

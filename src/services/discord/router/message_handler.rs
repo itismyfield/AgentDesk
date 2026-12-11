@@ -41,7 +41,7 @@ mod intake_turn;
 mod latency_spans;
 mod pre_admission_control;
 mod provider_dispatch;
-#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(all(test, unix))]
 pub(in crate::services::discord) use self::provider_dispatch::hand_busy;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use self::provider_dispatch::{
@@ -55,12 +55,12 @@ mod turn_lifecycle;
 mod unverified_thread_resume;
 pub(in crate::services::discord) use crate::services::discord::turn_presence::typing_indicator;
 mod watchdog;
-#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(all(test, unix))]
 pub(in crate::services::discord) use watchdog::incident_attach;
 
 use self::goal_lifecycle::*;
 pub(in crate::services::discord) use self::provider_dispatch::OwnerTurn;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) use self::provider_dispatch::producer_error_test_support::producer_error_frame;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use self::provider_dispatch::{
@@ -76,7 +76,7 @@ pub(in crate::services::discord) use self::provider_dispatch::{
 };
 use self::provider_isolation::*;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) fn thread_inheritance_for_tests(
     child: ChannelId,
     child_name: Option<&str>,

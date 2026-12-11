@@ -594,7 +594,7 @@ mod decision_tests;
 #[cfg(test)]
 pub(in crate::services::discord::router) mod transition_busy_tests;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 fn local_admission_config_after_shared_test_env_lock(
     root: &std::path::Path,
 ) -> crate::config::TestEnvVarGuard {

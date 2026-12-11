@@ -17,9 +17,9 @@ mod turn_start;
 
 pub(crate) use crate::services::cluster::intake_turn::IntakeExecution;
 pub(crate) use crate::services::cluster::intake_turn::TurnKind;
-#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(all(test, unix))]
 pub(in crate::services::discord) use intake_dispatch::IntakeAdmission;
-#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(all(test, unix))]
 pub(in crate::services::discord) use intake_dispatch::TRANSIENT_HELD;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use intake_dispatch::abort_transient_watch_for_test;
@@ -45,7 +45,7 @@ pub(crate) use intake_dispatch::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use intake_gate::busy_inject::test_support as busy_inject_support;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) use intake_gate::stale_turn::thread_guard_test_api;
 pub(super) use intake_gate::{
     TurnBotIds, TurnMessageRejection, handle_event, turn_message_rejection,
@@ -57,10 +57,10 @@ pub(super) use message_handler::{
     start_headless_turn, start_reserved_headless_turn, start_reserved_headless_turn_with_owner,
 };
 pub(crate) use message_handler::{IntakeRequest, execute_intake_turn_core, start_exact_retry};
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(super) use turn_start::claim_reserved_headless_turn;
 pub(super) use turn_start::reserve_headless_turn;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(crate) use turn_start::try_intake_runtime_transition_after_redirect;
 pub(crate) use turn_start::{
     HeadlessTurnReservation, HeadlessTurnStartError, HeadlessTurnStartOutcome,
