@@ -45,7 +45,7 @@ verify_helper_hash scripts/ci/reuse_pr_sweep.py a79ba7309ebabce3c90b1dedc24ad223
 verify_helper_hash scripts/ci/pr_nextest_wiring.rb 18ef2f7a8133c42aaa47a3dd0d0edf4e6ad08de5583be2f7040d99aca4d4c763 || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
-verify_helper_hash scripts/ci/nextest_archives.py 8c0040229bd6f94b0610c31fc84958d781df60910fd8681db45b7da4cdbc904e || exit 1
+verify_helper_hash scripts/ci/nextest_archives.py 2f6e6cb093ca42e4d0c859632c19ced81bc652faca418ded3b0760b5ba4e0c51 || exit 1
 verify_helper_hash scripts/ci/runner-memory.sh 8f480c0afa02b866679d69e42bc02103eb94c4105031527f2cf87aee118b6260 || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
 
@@ -903,7 +903,7 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "needs" => "changes",
     "if" => PrNextestWiring.cache_gate(relay_gate),
     "runs_on" => "ubuntu-24.04",
-    "job_sha256" => "cfae1825e8a21621c03b5fde5c054e5b91b924599717bf5149332441c948b656",
+    "job_sha256" => "e43227413319754719705c1f8941cafa6bf71f07c2048a5a97284bc063f6d6e6",
     "job_timeout_minutes" => 80,
     "cargo_steps" => {
       "Fetch Cargo dependencies" => {

@@ -8,6 +8,7 @@ use crate::services::claude_tui::{
 use crate::services::discord::{self, inflight::*, turn_bridge::TurnBridgeContext};
 use crate::services::memory::TokenUsage;
 use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding};
 use poise::serenity_prelude::{ChannelId, MessageId};
 use std::sync::{Arc, mpsc};
@@ -101,15 +102,11 @@ fn writer_state_with_busy(
         )
         .unwrap();
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(&session, "spawn_nonce"),
+        session_host::session_temp_path(&session, "spawn_nonce"),
         &incarnation.context.execution_nonce,
     )
     .unwrap();
-    std::fs::write(
-        crate::services::tmux_common::session_temp_path(&session, "generation"),
-        "1",
-    )
-    .unwrap();
+    std::fs::write(session_host::session_temp_path(&session, "generation"), "1").unwrap();
     tui_prompt_dedupe::register_tmux_runtime_binding(
         &session,
         TuiRuntimeBinding {
@@ -320,11 +317,8 @@ async fn hand_busy_children(
     crate::services::claude_tui::input::submission::tests::wait("queued-renderer-started", || {
         renderer.join("ready").exists()
     });
-    let nonce = std::fs::read_to_string(crate::services::tmux_common::session_temp_path(
-        session,
-        "spawn_nonce",
-    ))
-    .unwrap();
+    let nonce =
+        std::fs::read_to_string(session_host::session_temp_path(session, "spawn_nonce")).unwrap();
     let context =
         crate::services::tui_prompt_dedupe::binding_context::execution_context("claude", &nonce)
             .unwrap();
@@ -652,7 +646,7 @@ fn c2_c3_c4_actual_restart_rechecks_only_persisted_proof_pg() {
                 std::fs::rename(replacement, path).unwrap();
             }
             "spawn" => std::fs::write(
-                crate::services::tmux_common::session_temp_path(
+                session_host::session_temp_path(
                     state.tmux_session_name.as_deref().unwrap(),
                     "spawn_nonce",
                 ),

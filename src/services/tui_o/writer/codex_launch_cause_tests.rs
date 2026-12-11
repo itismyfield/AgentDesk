@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
-use crate::services::tmux_common as tc;
+use crate::services::session_host;
 use crate::services::tui_o::store::rotation::Boundary;
 use crate::services::tui_o::writer::binding::BindingLog;
 use crate::services::tui_o::writer::rotation::Sources;
@@ -52,7 +52,7 @@ impl Fixture {
         )
         .unwrap();
         std::fs::write(
-            tc::session_temp_path(&tmux, "spawn_nonce"),
+            session_host::session_temp_path(&tmux, "spawn_nonce"),
             &prepared.context.execution_nonce,
         )
         .unwrap();
@@ -228,11 +228,13 @@ fn unproven_contexts_never_promote_discovery_to_startup() {
             "owner" => fixture
                 .write_context(|context| context.owner_runtime_root = "/different-owner".into()),
             "channel" => fixture.write_context(|context| context.channel_id = Some(CHANNEL + 1)),
-            "marker_absent" => {
-                std::fs::remove_file(tc::session_temp_path(&fixture.tmux, "spawn_nonce")).unwrap()
-            }
+            "marker_absent" => std::fs::remove_file(session_host::session_temp_path(
+                &fixture.tmux,
+                "spawn_nonce",
+            ))
+            .unwrap(),
             "marker_unknown" => {
-                let marker = tc::session_temp_path(&fixture.tmux, "spawn_nonce");
+                let marker = session_host::session_temp_path(&fixture.tmux, "spawn_nonce");
                 std::fs::remove_file(&marker).unwrap();
                 std::fs::create_dir(marker).unwrap();
             }

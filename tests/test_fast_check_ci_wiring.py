@@ -68,10 +68,10 @@ UNREACHABLE_RUST_FILES = (
      "src/services/discord/tmux/monitor_auto_turn_inflight.rs"),
     ("src/services/discord/tmux/task_notification_kind_restart_roundtrip_tests.rs",
      "src/services/discord/tmux.rs"),
-    ("src/services/discord/tmux_output_stream/provider_output_guard_tests.rs",
-     "src/services/discord/tmux_output_stream.rs"),
     ("src/services/discord/tmux_watcher/terminal_direct_fallback_tests.rs",
      "src/services/discord/tmux_watcher/terminal_direct_fallback.rs"),
+    ("src/services/discord/turn_finalizer/transcript_lines/provider_output_guard_tests.rs",
+     "src/services/discord/turn_finalizer/transcript_lines/tests.rs"),
 )
 MAIN_WORKFLOW = REPO_ROOT / ".github/workflows/ci-main.yml"
 WARM_WORKFLOW = REPO_ROOT / ".github/workflows/ci-windows-cache-warm.yml"
@@ -792,9 +792,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
         filters = paths_filter_definitions(workflow)
         jobs = yaml.safe_load(workflow)["jobs"]
         for path in (
-            "src/services/engine_runtime/mod.rs",
-            "src/services/engine_runtime/relay_state.rs",
-            "src/services/engine_runtime/relay_state/coord.rs",
+            "src/services/discord/health/state.rs",
+            "src/services/discord/health/relay_state.rs",
+            "src/services/discord/health/relay_state/coord.rs",
+            "src/services/discord/health/relay_state/lease.rs",
         ):
             with self.subTest(path=path):
                 context = {"github.event.pull_request.draft": False}
@@ -2988,7 +2989,7 @@ class StatechartsMatrixWorkflowTests(unittest.TestCase):
         self.assertEqual(strategy, {"fail-fast": False, "matrix": {"shard": [0, 1, 2, 3, 4, 5, 6, 7]}})
         self.assertEqual(self.tlc["timeout-minutes"], 45)
         self.assertEqual(self.step(self.tlc, "Checker self-tests").get("if"), "${{ matrix.shard == 0 }}")
-        check = self.step(self.tlc, "Check models against expected.tsv")
+        check = self.step(self.tlc, "Check models against per-model expectations")
         self.assertEqual(check["env"]["SHARD_INDEX"], "${{ matrix.shard }}")
         self.assertIn('--shard-index "$SHARD_INDEX" --shard-count 8', check["run"])
         self.assertIn("--timeout 300 --jobs 2", check["run"])
@@ -3022,7 +3023,7 @@ class StatechartsMatrixWorkflowTests(unittest.TestCase):
             checkout = next(s for s in job["steps"] if s.get("uses") == "actions/checkout@v4")
             self.assertEqual(checkout["with"]["ref"], "${{ github.event.pull_request.head.sha || github.sha }}")
         for key in ("BASE_SHA", "HEAD_SHA"):
-            self.assertEqual(aggregate["env"][key], self.step(self.tlc, "Check models against expected.tsv")["env"][key])
+            self.assertEqual(aggregate["env"][key], self.step(self.tlc, "Check models against per-model expectations")["env"][key])
         self.assertIn('args+=(--base "$BASE_SHA" --head "$HEAD_SHA")', aggregate["run"])
 
     def test_nightly_alert_covers_failed_cancelled_skipped_and_missing_shards(self) -> None:

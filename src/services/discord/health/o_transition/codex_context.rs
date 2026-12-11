@@ -2,7 +2,8 @@
 use super::codex_census as census;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::{SharedData, health::HealthRegistry};
-use crate::services::tmux_common::{self as tc, TmuxSourceAuthority};
+use crate::services::session_host::{self, TmuxSourceAuthority};
+use crate::services::tmux_common as tc;
 use crate::services::tui_o::writer::codex_snapshot::{self as model, Observer};
 use crate::services::tui_prompt_dedupe::{
     self as dedupe, binding_context as context, binding_events::codex,
@@ -112,13 +113,13 @@ async fn prepare_current(shared: Arc<SharedData>, channel: u64) -> Result<Prepar
         tmux: tmux.clone(),
         nonce: nonce.clone(),
         host,
-        owner_runtime_root: tc::current_tmux_owner_marker(),
+        owner_runtime_root: session_host::current_tmux_owner_marker(),
         host_path,
     };
     let host = census::host_inventory(physical.as_deref(), &tmux)
         .map_err(|reason| Unavailable::new(Component::HostInventory, reason))?;
     let reader = tokio::task::spawn_blocking(move || {
-        let binding = tc::with_tmux_source_authority(&tmux, current_binding)
+        let binding = session_host::with_tmux_source_authority(&tmux, current_binding)
             .map_err(|reason| Unavailable::new(Component::RuntimeBinding, reason))?;
         let current = (|| {
             let root = launch
@@ -214,7 +215,7 @@ impl Observer for Read {
     fn observe(&self, authority: &TmuxSourceAuthority<'_>) -> Result<model::Inputs, String> {
         if authority.session() != self.target.tmux
             || context::stable_host_identity().as_deref() != Some(self.target.host.as_str())
-            || tc::current_tmux_owner_marker() != self.target.owner_runtime_root
+            || session_host::current_tmux_owner_marker() != self.target.owner_runtime_root
             || context::observe_spawn_nonce_marker(authority.session())
                 != SpawnNonceMarker::Known(self.target.nonce.clone())
             || context::execution_context("codex", &self.target.nonce)? != self.context
@@ -340,7 +341,7 @@ async fn hosted(
     {
         return Err("hosted Codex ownership mismatch".into());
     }
-    let view = crate::services::session_host::herdr_endpoints()
+    let view = session_host::herdr_endpoints()
         .view(&record)
         .ok_or("hosted Codex endpoint unavailable")?;
     let location = record

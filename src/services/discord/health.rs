@@ -12,6 +12,8 @@ use super::SharedData;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::provider::ProviderKind;
 
+pub(crate) use adk_engine::services::discord::health::{health_port, relay_state, state};
+
 // #3038 Phase A: `health.rs` is the module root — the `HealthRegistry` core
 // (provider/bot-HTTP registration, token rotation, channel-aware runtime
 // lookup). The former 2.9k-line monolith body lives in the submodules below
@@ -437,7 +439,7 @@ impl HealthRegistry {
         // Runtime readers below Discord reach custody and the strict journal through these hooks.
         super::terminal_delivery_custody::install_runtime_reads();
         #[cfg(unix)]
-        super::session_relay_sink::journal::install_exact_append();
+        super::delivery_journal::install_exact_append();
         Self {
             channel_home_seed_issues: tokio::sync::Mutex::new(Vec::new()),
             providers: tokio::sync::Mutex::new(Vec::new()),

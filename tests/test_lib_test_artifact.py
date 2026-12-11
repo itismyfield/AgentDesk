@@ -293,6 +293,14 @@ class LibTestArtifactTests(unittest.TestCase):
         os.environ["GITHUB_RUN_ATTEMPT"] = "3"
         self.assertEqual(artifact.validate(self.directory, self.root), self.directory / "lib-tests")
 
+    def test_prepare_nextest_parses_each_inventory_once_and_preserves_bytes(self):
+        source, _ = self.nextest_source()
+        with patch.object(artifact, "_inventory", wraps=artifact._inventory) as inventory:
+            self.import_nextest(source, self.nextest_list(source))
+        self.assertEqual((self.directory / "plain.list").read_bytes(), PLAIN.encode())
+        self.assertEqual((self.directory / "ignored.list").read_bytes(), IGNORED.encode())
+        self.assertCountEqual([call.args[0] for call in inventory.call_args_list], [PLAIN, IGNORED])
+
     def workspace_nextest_source(self):
         (self.root / "crates/adk-runtime").mkdir(parents=True)
         (self.root / "Cargo.toml").write_text('[package]\nname = "agentdesk"\n[workspace]\nmembers = ["crates/adk-runtime"]\n')
@@ -325,6 +333,17 @@ class LibTestArtifactTests(unittest.TestCase):
             self.assertEqual((target / "plain.list").read_text(), plain)
             self.assertEqual((target / "ignored.list").read_text(), ignored)
         self.assertCountEqual(parse.call_args_list, [call(text) for text in (PLAIN, IGNORED, *self.member)])
+
+    def test_member_artifact_run_resolves_package_dir_once(self):
+        source, listing = self.workspace_nextest_source()
+        self.import_nextest(source, listing)
+        member = self.directory / "packages/adk-runtime/lib-tests"
+        command = ["cargo", "test", "-p", "adk-runtime", "--lib", "--", "--exact", "gamma::pg"]
+        with patch.object(artifact, "_package_dir", wraps=artifact._package_dir) as lookup:
+            self.assertEqual(artifact.run(command, self.root, require_artifact=True), 0)
+        self.assertEqual(lookup.call_count, 1)
+        self.assertEqual(self.executed, [[str(member), "--exact", "gamma::pg"]])
+        self.assertEqual(self.cwds, [self.root / "crates/adk-runtime"])
 
     def test_workspace_archive_runs_each_package_from_its_own_binary(self):
         source, listing = self.workspace_nextest_source()

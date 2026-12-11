@@ -42,6 +42,7 @@ pub mod herdr_socket_rig_tests;
 pub mod legacy_collapse;
 pub mod model;
 pub mod operation_policy;
+mod pane_state;
 mod process_host;
 // Only unix keeps a Herdr execution to read again after a restart.
 #[cfg(unix)]
@@ -57,6 +58,7 @@ pub use recover::{
 };
 mod resolve;
 mod session_record;
+mod source_fence;
 mod submit;
 #[cfg(test)]
 pub(crate) use submit::SubmitSpy;
@@ -122,8 +124,21 @@ pub use model::{
     HostCapabilities, HostError, HostKey, HostKind, HostKindResolution, HostKindSource,
     HostLiveness, HostMutation, HostPresence, HostRefusal, HostSessionRef, HostedRuntimeLocator,
 };
+pub use pane_state::{
+    HostKindMarker, SessionPresence, marker_is_tmux, marker_refusal, read_host_kind_marker,
+    record_tmux_host_marker,
+};
 pub(crate) use process_host::ProcessHost;
 pub use resolve::{HostEvidence, HostWitness, SessionTargetEvidence, host_for, resolve_host_kind};
+pub(crate) use source_fence::session_temp_prefix;
+pub use source_fence::{
+    CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, TmuxSourceAuthority, agentdesk_temp_dir,
+    current_tmux_owner_marker, ensure_sessions_dir_on_startup, invalidate_session_temp_source,
+    legacy_tmp_session_path, persistent_sessions_dir, resolve_session_temp_path, session_temp_path,
+    try_with_tmux_source_authority, with_session_temp_source_authority, with_tmux_source_authority,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub use source_fence::{SOURCE_AUTHORITY_CONTENDED, source_authority_contention_key_for_tests};
 pub use submit::{
     AuthorizedHostTarget, InputSource, KeyOutcome, PinnedInput, SubmitOutcome, SubmitPayload,
 };
