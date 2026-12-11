@@ -194,7 +194,7 @@ stateDiagram-v2
 |---|---|
 | `LiveRuntimeReady` | stream loop 수신 `src/services/discord/turn_bridge/stream_loop.rs:676`. Claude·Codex·ProcessBackend는 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:605`에서 `RuntimeLocator`로 바뀌고 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:637`에서 `src/services/discord/turn_bridge/runtime_handoff_loop/guarded_save.rs:188`의 guarded stamp만 한다. 재소유 행은 같은 stamp가 거절하고 행·watcher를 건드리지 않는다. wrapper만 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:559`에서 기존 watcher 인계를 유지한다. |
 | `LiveEndsBeforeReady` | Herdr Claude 미확인 종료는 `RuntimeReady`를 보내지 않는다 `src/services/claude/herdr_turn/first_input.rs:666`. Codex는 `Completed`가 아니면 보내지 않는다 `src/services/codex/herdr_turn.rs:862`. |
-| `BridgeSettlesReceipt` | watcher 위임 판정 `src/services/discord/turn_bridge/post_loop_finalize.rs:389`가 거짓이 되어 bridge가 종료 전달을 소유하고, `src/services/discord/turn_bridge/completion_postlude.rs:1064`에서 `src/services/discord/turn_bridge/finalize_epilogue.rs:44`가 대기 턴 하나를 진행한다. |
+| `BridgeSettlesReceipt` | watcher 위임 판정 `src/services/discord/turn_bridge/post_loop_finalize.rs:389`가 거짓이 되어 bridge가 종료 전달을 소유하고, `src/services/discord/turn_bridge/completion_postlude.rs` `run_completion_postlude`에서 `src/services/discord/turn_bridge/finalize_epilogue.rs:44`가 대기 턴 하나를 진행한다. |
 | `WatcherSettlesReceipt` | 수정 전에만 도달. 지운 watcher claim·spawn은 `src/services/discord/turn_bridge/runtime_handoff_loop/watcher_handoff.rs`의 wrapper 경로로만 남는다. |
 | `Reboot` | 끊긴 턴은 기존 `RecoverNotice`·`Queue` 전이로 간다. |
 
