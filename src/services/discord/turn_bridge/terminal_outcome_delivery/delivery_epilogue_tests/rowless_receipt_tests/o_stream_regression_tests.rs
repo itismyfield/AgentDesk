@@ -857,7 +857,7 @@ async fn live_pinned_unowned_case() {
         let mut driver =
             TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 1)
                 .with_body(body.clone());
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_i7651_live_pinned",
             "live pinned unowned answer",
         )
