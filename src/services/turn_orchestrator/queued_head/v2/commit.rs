@@ -19,7 +19,7 @@ pub enum Fault {
 impl Owner {
     pub(super) fn commit(&mut self, mut next: SnapshotV2) -> Result<(), String> {
         next.prune_retry_wait();
-        next.mark_unkeyed_departures(&self.snapshot);
+        next.forget_departed_unkeyed_attempts();
         // An uncapped hold leaves in the commit that takes its original out of the queue.
         if !next.readiness_holds.is_empty() && self.snapshot.uncapped() {
             next.prune_readiness_holds();
