@@ -117,6 +117,7 @@ async fn replay_and_relay_codex_sources(
         if let Some(inflight) =
             inflight::load_inflight_state(&ProviderKind::Codex, channel_id.get())
         {
+            tracing::warn!(pinned = inflight.requires_pinned_terminal_recovery(), committed = inflight.terminal_delivery_committed, source = ?inflight.turn_source, msg = inflight.current_msg_id, "W10E_DIAG codex idle row");
             if inflight.requires_pinned_terminal_recovery()
                 && let (Some(http), Some(source)) = (
                     shared.serenity_http_or_token_fallback(),

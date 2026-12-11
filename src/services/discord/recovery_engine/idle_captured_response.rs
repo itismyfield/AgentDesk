@@ -61,6 +61,16 @@ pub async fn recover_idle_partial_response(
     let Some(tmux) = row.tmux_session_name.as_deref() else {
         return false;
     };
+    tracing::warn!(
+        ready = recovery_ready_without_output_has_captured_response(row),
+        restart = row.restart_mode.is_some(),
+        rebind = row.rebind_origin,
+        completed = row.terminal_delivery_completed(),
+        msg = row.current_msg_id,
+        emission = shared.relay_emission_in_flight(ChannelId::new(row.channel_id)),
+        retry_delay,
+        "W10E_DIAG recover gates"
+    );
     if !recovery_ready_without_output_has_captured_response(row)
         || row.restart_mode.is_some()
         || row.rebind_origin
@@ -131,9 +141,11 @@ async fn recover_idle_response_at_source(
     };
     let output = canonical_output.as_deref().unwrap_or(output);
     let Some(source) = SourceAtEof::capture(row, output) else {
+        tracing::warn!("W10E_DIAG source at eof none");
         return false;
     };
     let Some(start) = row.turn_start_offset.filter(|start| *start < source.end) else {
+        tracing::warn!("W10E_DIAG start none");
         return false;
     };
     if !row.requires_pinned_terminal_recovery()
@@ -143,6 +155,7 @@ async fn recover_idle_response_at_source(
     }
     let Some(claim) = (shared.router_ports.capture_dormant_partial)(shared, row, output).await
     else {
+        tracing::warn!("W10E_DIAG claim none");
         return false;
     };
     if SourceAtEof::capture(&claim.row, output).as_ref() != Some(&source)

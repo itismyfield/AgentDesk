@@ -707,6 +707,7 @@ async fn capture_dormant(
     )
     .try_lock_owned()
     .ok();
+    tracing::warn!(retained, synthetic, serial = serial.is_some(), kind = ?row.runtime_kind, owner = ?row.effective_relay_owner_kind(), out = row.output_path.as_deref().map(Path::new) == Some(output), rebind = row.rebind_origin, start = row.turn_start_offset.is_some(), nonce = row.turn_nonce.is_some(), watcher = tui_direct_watcher_can_own_output(&shared.tmux_watchers, tmux, Some(output)), "W10E_DIAG capture gates");
     if (serial.is_none() && !retained)
         || (!synthetic && !retained)
         || (row.runtime_kind != Some(RuntimeHandoffKind::ClaudeTui)
@@ -780,10 +781,13 @@ async fn capture_dormant(
                 )
             });
     }
-    let fence = AdmissionFence::capture(shared, &provider, channel, tmux, &lease, None)
-        .await
-        .ok()?;
+    let Ok(fence) = AdmissionFence::capture(shared, &provider, channel, tmux, &lease, None).await
+    else {
+        tracing::warn!("W10E_DIAG fence capture");
+        return None;
+    };
     if !row_matches_fence(row, &lease, &fence).await {
+        tracing::warn!("W10E_DIAG fence mismatch");
         return None;
     }
     let captured_pg_pin = capture_session_pin(shared, row.session_key.as_deref())
@@ -823,6 +827,7 @@ async fn capture_dormant(
             || (!synthetic
                 && snapshot.active_user_message_id == Some(MessageId::new(row.user_msg_id))
                 && actor.turn_nonce() == row.turn_nonce.as_deref());
+        tracing::warn!(proven, active = ?snapshot.active_user_message_id, row = row.user_msg_id, nonce_eq = actor.turn_nonce() == row.turn_nonce.as_deref(), "W10E_DIAG actor");
         if !proven || actor.cancelled.load(Ordering::Relaxed) {
             return None;
         }
