@@ -12,10 +12,10 @@ use crate::services::discord::health::routine_ports::{
 };
 use crate::services::discord::health::{HealthRegistry, register_bot_auth_for_tests};
 use crate::services::discord::test_fixtures::discord_http::MockDiscord;
-use crate::services::routines::RoutineDiscordLogger;
 use crate::services::routines::discord_port::{RoutineBotHttpPort, RoutineBotHttpResult};
 use crate::services::routines::execution_mode::{ExecutionDefinition, RoutineExecutionMode};
 use crate::services::routines::store::{ClaimedRoutineRun, NewRoutine, RoutineStore};
+use crate::services::routines::{RoutineDiscordLogger, routine_thread_delivery_bot};
 use crate::services::routines::{
     RoutineScriptLoader, after_startup_grace, run_due_tick, runtime::RoutineRunOutcome,
 };
@@ -361,15 +361,16 @@ async fn thread_attention_goes_out_as_the_parent_channel_bot_pg() {
         ("antigravity", refusing.http.clone()),
         ("claude", reading.http.clone()),
     ]);
-    let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), Some(Arc::new(bots)));
+    let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), None);
     let status = logger.log_run_outcome(&store, &outcome).await;
     assert_eq!(status.status, "ok", "{:?}", status.warning);
-    let queued = queued_attention(&pool).await;
-    let expected = (
-        "channel:1578350217277870150".to_string(),
-        "claude".to_string(),
+    let queued = queued_attention(&pool).await.map(|(target, _)| target);
+    assert_eq!(queued.as_deref(), Some("channel:1578350217277870150"));
+    let owner = routine_thread_delivery_bot(&pool, &bots, 1578350217277870150).await;
+    assert_eq!(
+        owner.expect("routine thread").expect("readable parent"),
+        "claude"
     );
-    assert_eq!(queued, Some(expected));
 
     pool.close().await;
     db.drop().await;
@@ -389,10 +390,16 @@ async fn thread_attention_is_queued_while_discord_is_unavailable_pg() {
         ("antigravity", down.http.clone()),
         ("claude", down.http.clone()),
     ]);
-    let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), Some(Arc::new(bots)));
+    let bots = Arc::new(bots);
+    let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), Some(bots.clone()));
     let status = logger.log_run_outcome(&store, &outcome).await;
     let queued = queued_attention(&pool).await;
     assert!(queued.is_some(), "{status:?}");
+    let owner = routine_thread_delivery_bot(&pool, bots.as_ref(), 1578350217277870150).await;
+    let unread = owner
+        .expect("routine thread")
+        .expect_err("parent unreadable");
+    assert!(unread.transient, "{}", unread.message);
 
     pool.close().await;
     db.drop().await;

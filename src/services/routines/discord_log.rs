@@ -25,6 +25,7 @@ mod failure_alert;
 mod presentation;
 mod thread_owner;
 use thread_owner::thread_owner_bot;
+pub use thread_owner::{ThreadOwnerUnread, routine_thread_delivery_bot};
 
 #[cfg(test)]
 const RUN_LOG_SECTION_ORDER: [&str; 4] = ["started", "js_inputs", "js_action", "outcome"];
@@ -329,22 +330,15 @@ impl RoutineDiscordLogger {
     ) -> Result<Option<RoutineLogTarget>, String> {
         if let Some(target) = discord_thread_id.and_then(channel_target_from_id) {
             let bot = match normalized_agent_id(agent_id) {
-                Some(agent_id) => {
-                    let thread = discord_thread_id.and_then(parse_channel_id);
-                    let bot = match thread {
-                        Some(thread) => self.saved_thread_bot(routine_id, agent_id, thread).await,
-                        None => Err(anyhow!("invalid routine thread id")),
-                    };
-                    match bot {
-                        Ok(bot) => bot,
-                        Err(error) => {
-                            tracing::warn!(
-                                "routine thread log bot resolution failed for {agent_id}: {error}"
-                            );
-                            return Err(error.to_string());
-                        }
+                Some(agent_id) => match self.routine_thread_bot(routine_id, agent_id).await {
+                    Ok(bot) => bot,
+                    Err(error) => {
+                        tracing::warn!(
+                            "routine thread log bot resolution failed for {agent_id}: {error}"
+                        );
+                        return Err(error);
                     }
-                }
+                },
                 None => UtilityBotRole::Notify.alias().to_string(),
             };
             return Ok(Some(RoutineLogTarget { target, bot }));
@@ -514,7 +508,9 @@ impl RoutineDiscordLogger {
         let (choice, route, channels) = self.routine_thread_route(routine_id, agent_id).await?;
         let provider = &route.provider;
         if let Some(thread_id) = existing_discord_thread_id.and_then(parse_channel_id) {
-            let bot = thread_owner_bot(bot_http, &channels, provider, agent_id, thread_id).await?;
+            let bot = thread_owner_bot(bot_http, &channels, provider, agent_id, thread_id)
+                .await
+                .map_err(|unread| anyhow!(unread.message))?;
             return Ok((format!("channel:{}", thread_id.get()), bot));
         }
 
@@ -525,7 +521,8 @@ impl RoutineDiscordLogger {
             .and_then(|routine| routine.discord_thread_id)
         {
             if let Some(thread_id) = parse_channel_id(&saved_thread_id) {
-                match thread_owner_bot(bot_http, &channels, provider, agent_id, thread_id).await {
+                let owner = thread_owner_bot(bot_http, &channels, provider, agent_id, thread_id);
+                match owner.await.map_err(|unread| unread.message) {
                     Ok(bot) => return Ok((format!("channel:{}", thread_id.get()), bot)),
                     Err(error) => {
                         tracing::warn!(

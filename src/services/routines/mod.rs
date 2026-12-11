@@ -31,7 +31,9 @@ pub use action::{RoutineAction, validate_routine_action};
 pub use agent_executor::RoutineAgentExecutor;
 #[cfg(any(test, feature = "test-support"))]
 pub use check_window::CHECK_NOW;
-pub use discord_log::{RoutineDiscordLogger, RoutineLifecycleEvent};
+pub use discord_log::{
+    RoutineDiscordLogger, RoutineLifecycleEvent, ThreadOwnerUnread, routine_thread_delivery_bot,
+};
 pub use loader::{
     RoutineScriptLoader, discover_routine_script_refs, unregistered_routine_script_refs,
 };
