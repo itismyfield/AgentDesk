@@ -729,6 +729,22 @@ impl Registry {
     }
 
     #[cfg(unix)]
+    pub fn awaits_native_no_key(&self, namespace: &str, key: &Value) -> bool {
+        reader::view(&self.path, |snapshot| {
+            snapshot
+                .and_then(|snapshot| snapshot.locate(namespace, key))
+                .and_then(|(registration, _)| registration.native_settlement.as_ref())
+                .is_some_and(|settlement| {
+                    !settlement.cleanup_complete
+                        && settlement.outcome.is_none()
+                        && !settlement.not_sent()
+                        && settlement.extra.get("any_key") != Some(&Value::Bool(true))
+                })
+        })
+        .unwrap_or(true)
+    }
+
+    #[cfg(unix)]
     pub fn note_native_any_key(&self, namespace: &str, ticket: &Ticket) -> Result<(), String> {
         self.native_transaction(namespace, &ticket.key, |registration| {
             let current = registration
