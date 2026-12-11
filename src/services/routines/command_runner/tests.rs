@@ -85,7 +85,7 @@ async fn sh(dir: &Path, script: &str, timeout: Duration) -> CommandResult {
 async fn timeout_stops_every_group_member_and_spares_a_foreign_group() {
     use std::os::unix::process::CommandExt;
     let dir = tempfile::tempdir().unwrap();
-    let foreign = Command::new("/bin/sleep")
+    let mut foreign = Command::new("/bin/sleep")
         .arg("600")
         .process_group(0)
         .spawn()
@@ -108,6 +108,8 @@ async fn timeout_stops_every_group_member_and_spares_a_foreign_group() {
     assert_eq!(members.len(), 2);
     all_gone(&members).await;
     assert!(alive(foreign_pid), "a foreign group must survive");
+    drop(cleanup);
+    foreign.wait().unwrap();
 }
 
 #[tokio::test]
