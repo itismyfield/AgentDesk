@@ -1909,12 +1909,6 @@ guard_no_foreign_active_turns_or_warn() {
   return 1
 }
 
-# AGENTDESK_RESTART_REQUEST_NONCE, AGENTDESK_RESTART_DRAIN_PERSISTENCE_NOT_REQUIRED
-# and AGENTDESK_RESTART_DRAIN_VERDICT are out-parameters read by deploy-release.sh
-# (shellcheck cannot see that, hence SC2034). The operator input
-# AGENTDESK_RESTART_PERSISTENCE_NOT_REQUIRED=1 is never written here; deploy-release
-# skips its durability gate when either that input or this function's result is 1.
-# shellcheck disable=SC2034
 wait_for_desktop_handoffs_to_close() {
   local port="$1" deadline=$((SECONDS + 600)) active
   while :; do
@@ -1926,6 +1920,12 @@ wait_for_desktop_handoffs_to_close() {
   done
 }
 
+# AGENTDESK_RESTART_REQUEST_NONCE, AGENTDESK_RESTART_DRAIN_PERSISTENCE_NOT_REQUIRED
+# and AGENTDESK_RESTART_DRAIN_VERDICT are out-parameters read by deploy-release.sh
+# (shellcheck cannot see that, hence SC2034). The operator input
+# AGENTDESK_RESTART_PERSISTENCE_NOT_REQUIRED=1 is never written here; deploy-release
+# skips its durability gate when either that input or this function's result is 1.
+# shellcheck disable=SC2034
 request_restart_drain_mode_or_fail() {
   local scope="$1"
   local label="$2"
