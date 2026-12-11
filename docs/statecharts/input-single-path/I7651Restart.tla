@@ -15,6 +15,7 @@ D11 == Mut \in {"d11Before", "d11After"}
 CodexCanLook == codexSource \in {"ready", "watcherReady"}
 W35 == Mut \in {"w35Before", "w35After"}
 D13 == Mut \in {"d13Before", "d13After"}
+D15 == Mut \in {"beforeD15", "d15After"}
 LiveReceiptSettled == liveHandoff \in {"outside", "settled", "restartCut"}
 
 CBSweepInit == CompletionWakeInit /\ CB.op = "staleCancel" /\ CB.wake
@@ -30,7 +31,7 @@ RestartInit == /\ CBSweepInit /\ boots = 0 /\ owner = "session"
         /\ committedAnchor = (IF W35 THEN "committed" ELSE "outside")
         /\ idlePartial = (IF W35 \/ D11 THEN "outside" ELSE "unseen")
         /\ liveHandoff = (IF D13 THEN "running" ELSE "outside")
-        /\ watchdogTick = (IF W35 \/ D11 THEN "outside" ELSE "ready")
+        /\ watchdogTick = (IF D15 THEN "ready" ELSE "outside")
         /\ \E interrupted \in (IF D11 THEN {{}} ELSE SUBSET Episodes), source \in NoticeSources :
              restartNotices = [e \in Episodes |-> [interrupted |-> e \in interrupted,
                  source |-> source, phase |-> "unseen", copies |-> 0, mayMiss |-> TRUE,
