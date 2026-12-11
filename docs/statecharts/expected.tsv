@@ -1146,6 +1146,8 @@ input-single-path/InputPathReadyResumeRestartGap.cfg	InputPath	-	ReadyPendingEve
 input-single-path/InputPathReadyResumeRestartPerson.cfg	InputPath	-	-
 input-single-path/InputPathReadyResumeRestartTmux.cfg	InputPath	-	-
 input-single-path/InputPathReadyResumeRestartTmuxBefore.cfg	InputPath	-	ReadyPendingEventuallyExecutes,ReadyRestartedIdleEventuallyReceives,ReadyResumedIdleEventuallyReceives
+input-single-path/InputPathReadySharedExpiryAfter.cfg	InputPath	-	-
+input-single-path/InputPathReadySharedExpiryBefore.cfg	InputPath	-	ReadySharedExpiryReleasesFront
 input-single-path/InputPathReadySuppressedCompact.cfg	InputPath	-	-
 input-single-path/InputPathReadySuppressedStop.cfg	InputPath	-	-
 input-single-path/InputPathReadyUnread.cfg	InputPath	-	-
