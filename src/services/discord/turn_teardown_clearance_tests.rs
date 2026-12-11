@@ -134,7 +134,7 @@ async fn tmux_launch_creates_no_session_for_herdr_or_hold_judgements_pg() {
     let _claude =
         TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &claude);
 
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (herdr_parent, tmux_parent) = (8_118_701, 8_118_702);
     let _hosts = force_for_test(Some("test-node"), &[(herdr_parent, "test-node")]);
