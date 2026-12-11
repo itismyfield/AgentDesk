@@ -246,13 +246,16 @@ def git(root, *args):
     return result.stdout
 
 
-def base_rows(root, base_ref):
+def base_rows(root, base_ref, rows_by_sha=None):
     require(nonempty(base_ref), "base: explicit base ref required")
     commit = git(root, "rev-parse", "--verify", f"{base_ref}^{{commit}}").strip()
+    if rows_by_sha is not None and commit in rows_by_sha:
+        return rows_by_sha[commit]
     present = git(root, "ls-tree", "--name-only", commit, "--", str(ROWS)).strip()
-    if not present:
-        return None
-    return yaml.safe_load(git(root, "show", f"{commit}:{ROWS}"))
+    rows = yaml.safe_load(git(root, "show", f"{commit}:{ROWS}")) if present else None
+    if rows_by_sha is not None:
+        rows_by_sha[commit] = rows
+    return rows
 
 
 def inventory_keys(index):
@@ -402,12 +405,12 @@ def source_hash(root, paths, tests=()):
 
 
 def generate(root: Path, base_ref: str, *, assertion_options=ASSERTION_OPTIONS,
-             allow_legacy_host_parity=False, include_removals=False):
+             allow_legacy_host_parity=False, include_removals=False, rows_by_sha=None):
     root = Path(root).resolve()
     with input_context(f"{base_ref}:{ROWS}"):
-        baseline = base_rows(root, base_ref)
+        baseline = base_rows(root, base_ref, rows_by_sha)
     with input_context(ROWS):
-        rows = load_yaml(root / ROWS)
+        rows = load_yaml(root / ROWS) if rows_by_sha is None else base_rows(root, "HEAD", rows_by_sha)
         index, comparisons = validate_rows(
             rows, assertion_options, allow_legacy_host_parity=allow_legacy_host_parity,
         )
