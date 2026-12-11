@@ -386,17 +386,16 @@ async fn postgres_campaign_node_phase_is_enum_and_repair_entries_count_attempts_
     )
     .await;
     let node = &created["campaign"]["nodes"][1];
-    assert_eq!(
-        (&node["phase"], &node["attempts"]),
-        (&Value::Null, &json!(0))
-    );
+    assert_eq!(node.get("phase"), Some(&Value::Null));
+    assert_eq!(node.get("attempts"), Some(&Value::Null));
     let mut revision = 1;
     for (phase, attempts) in [
-        ("review", 0),
-        ("repair", 1),
-        ("repair", 1),
-        ("ci", 1),
-        ("repair", 2),
+        (Some("review"), 0),
+        (None, 0),
+        (Some("repair"), 1),
+        (Some("repair"), 1),
+        (Some("ci"), 1),
+        (Some("repair"), 2),
     ] {
         let (status, saved) = patch(
             &app,
@@ -404,12 +403,12 @@ async fn postgres_campaign_node_phase_is_enum_and_repair_entries_count_attempts_
             json!({"expected_revision": revision, "phase": phase}),
         )
         .await;
-        assert_eq!(status, StatusCode::OK, "{phase}: {saved}");
+        assert_eq!(status, StatusCode::OK, "{phase:?}: {saved}");
         revision += 1;
         let node = &saved["campaign"]["nodes"][1];
         assert_eq!(
             (node["phase"].as_str(), &node["attempts"]),
-            (Some(phase), &json!(attempts))
+            (phase, &json!(attempts))
         );
         assert_eq!(node["stage"], "review", "free-text stage stays separate");
     }
@@ -420,6 +419,8 @@ async fn postgres_campaign_node_phase_is_enum_and_repair_entries_count_attempts_
         assert_eq!(patch(&app, "second", body).await.0, StatusCode::BAD_REQUEST);
     }
     let (_, read) = request(&app, Method::GET, "/campaigns/patch", None, true).await;
+    let node = &read["campaign"]["nodes"][0];
+    assert_eq!(node.get("attempts"), Some(&Value::Null));
     let mut document = read["campaign"].clone();
     document["expected_revision"] = json!(revision);
     document["nodes"][1]["attempts"] = json!(0);
