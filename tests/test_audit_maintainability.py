@@ -384,20 +384,19 @@ class RouteSrpCheck(unittest.TestCase):
             return json!({"ok": true});
         }
         """
-        clean_body = """
-        async fn handler() {
-            return json!({"ok": true});
-        }
-        """
+        boundary = body.replace("crate::services::", "crate::/* x */services::")
         with _FakeSrcTree(
             {
                 "src/server/routes/dirty.rs": body,
-                "src/server/routes/clean.rs": clean_body,
+                "src/server/routes/boundary.rs": boundary,
+                "src/server/routes/clean.rs": 'fn h() { json!({"ok": true}) }',
                 "src/server/mod.rs": body,  # not in routes/ -> ignored
             }
-        ):
+        ), mock.patch.object(route_srp, "strip_rust_comments",
+                             wraps=route_srp.strip_rust_comments) as strip:
             hits = list(route_srp.CHECK.runner(set()))
-        self.assertEqual(_files(hits), {"src/server/routes/dirty.rs"})
+        self.assertEqual(_files(hits), {"src/server/routes/dirty.rs", "src/server/routes/boundary.rs"})
+        self.assertEqual(strip.call_count, 2)
 
     def test_baseline_gate_allows_committed_file_counts(self) -> None:
         body = """
