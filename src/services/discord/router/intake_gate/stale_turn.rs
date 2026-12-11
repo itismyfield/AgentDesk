@@ -363,7 +363,7 @@ mod host_tests;
 
 /// The THREAD-GUARD verdict and clean, and the QUEUE-GUARD, as intake runs them, for tests
 /// outside intake.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) mod thread_guard_test_api {
     use super::*;
 

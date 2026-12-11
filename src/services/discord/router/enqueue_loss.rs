@@ -95,7 +95,7 @@ pub(in crate::services::discord::router) async fn notify_if_lost(
 }
 
 /// Captures a test thread's log lines and counts the lost-input WARNs among them.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord::router) mod test_logs {
     use std::sync::{Arc, Mutex};
 

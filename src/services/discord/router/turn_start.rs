@@ -61,9 +61,9 @@ pub(super) fn discord_turn_id(channel_id: ChannelId, user_msg_id: MessageId) -> 
     crate::db::turns::discord_turn_id(channel_id.get(), user_msg_id.get())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) const HEADLESS_TURN_MESSAGE_ID_BASE: u64 = 9_100_000_000_000_000_000;
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 const HEADLESS_TURN_MESSAGE_ID_BASE: u64 = 9_100_000_000_000_000_000;
 const HEADLESS_TURN_MESSAGE_ID_EPOCH_MILLIS: u64 = 1_700_000_000_000;
 const HEADLESS_TURN_MESSAGE_IDS_PER_MILLI: u64 = 1_024;
@@ -93,12 +93,12 @@ fn current_unix_millis() -> u64 {
         .unwrap_or(0)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn headless_turn_message_id_seed(now_millis: u64, process_id: u32) -> u64 {
     headless_turn_message_id_seed_impl(now_millis, process_id)
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn headless_turn_message_id_seed(now_millis: u64, process_id: u32) -> u64 {
     headless_turn_message_id_seed_impl(now_millis, process_id)
 }

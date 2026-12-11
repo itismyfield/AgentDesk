@@ -412,7 +412,7 @@ pub(super) async fn reject(
     Err(RECOVERY_REFUSED.into())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl super::OwnerTurn {
     pub(in crate::services::discord) async fn start_wait_screen_for_test(
         shared: &Shared,

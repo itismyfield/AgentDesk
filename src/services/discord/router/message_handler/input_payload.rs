@@ -1,6 +1,6 @@
 //! Shared preparation leaves raw provenance and file lifetimes with the caller.
 use super::super::response_format::retry_prompt_context;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use super::intake_turn::session_preparation::selected_reply;
 pub(in crate::services::discord) use super::intake_turn::session_preparation::{
     Restore as SessionRestore, restore as restore_session,

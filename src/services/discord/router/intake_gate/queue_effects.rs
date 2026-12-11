@@ -9,7 +9,7 @@ use crate::services::discord::outbound::reaction_control::{
 /// Pick the queue-pending reaction emoji based on the enqueue outcome.
 /// Standalone queue head entries get `📬`; merged-into-previous entries get
 /// `➕` so users can tell merged from standalone at a glance (#1190 follow-up).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord::router) fn queue_pending_reaction_for(
     outcome: crate::services::discord::MailboxEnqueueOutcome,
 ) -> char {
