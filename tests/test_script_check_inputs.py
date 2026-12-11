@@ -21,6 +21,7 @@ from scripts.ci import script_check_inputs as selector
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "scripts/ci/script_check_inputs.py"
+TIMING = "scripts/ci/script_check_timing.sh"
 
 
 class ScriptCheckInputSelection(unittest.TestCase):
@@ -287,6 +288,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
             helper = root / "scripts/ci/script_check_inputs.py"
             if not remove_helper:
                 helper.write_bytes(HELPER.read_bytes())
+            (root / TIMING).write_bytes((ROOT / TIMING).read_bytes())
             runner = root / "scripts/ci-script-checks.sh"
             runner.write_text(prefix + "\n".join(bodies))
             return subprocess.run(["/bin/bash", str(runner)], cwd=root,
@@ -308,6 +310,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
             helper = root / "scripts/ci/script_check_inputs.py"
             helper.parent.mkdir(parents=True)
             helper.write_bytes(HELPER.read_bytes())
+            (root / TIMING).write_bytes((ROOT / TIMING).read_bytes())
             runner = root / "checks"
             runner.write_text(prefix + marker + block)
             fake = root / "shellcheck"
@@ -337,7 +340,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                     self.assertEqual(len(calls), 1, calls)
                     (args, status), = calls
                     self.assertEqual(args[:2], ["-S", "warning"])
-                    self.assertCountEqual(args[2:], files)
+                    self.assertCountEqual(args[2:], (*files, f"./{TIMING}"))
                     self.assertEqual(status, expected_status)
                     self.assertEqual(done.returncode == 0, expected_status == 0,
                                      done.stdout + done.stderr)
