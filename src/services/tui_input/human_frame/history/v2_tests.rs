@@ -40,6 +40,36 @@ fn setup() -> (tempfile::TempDir, PathBuf, Registry) {
 }
 
 #[test]
+fn history_reads_passive_state_copy_at_runtime_root() {
+    let root = TestRuntimeRootGuard::new();
+    let runtime = root.path().join("runtime");
+    let files = root.path().join("staging");
+    std::fs::create_dir(&runtime).unwrap();
+    std::fs::create_dir_all(files.join("runtime")).unwrap();
+    let frame = super::super::super::idle("ann", "7", "copied passive input");
+    let mut passive = vec![json!({"state": "retained", "entry": {"class_hash": "other"}}); 6816];
+    passive.last_mut().unwrap()["entry"]["class_hash"] = json!(super::super::hash(frame.trim()));
+    std::fs::write(
+        files.join("runtime/injected_frames.json"),
+        json!({"version": 2, "passive": passive}).to_string(),
+    )
+    .unwrap();
+    assert!(!super::super::known(&frame));
+    let status = std::process::Command::new("python3")
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .args([
+            "-c",
+            "from pathlib import Path\nimport sys\nfrom scripts.dev_instance.state_copy import _install_runtime\nwith _install_runtime(*map(Path, sys.argv[1:])): pass",
+        ])
+        .arg(root.path())
+        .arg(files)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(super::super::known(&frame));
+}
+
+#[test]
 fn history_v2_same_body_retained_never_blocks_registration_or_claims_an_ambiguous_row() {
     let _root = TestRuntimeRootGuard::new();
     let (_dir, path, history) = setup();

@@ -11,9 +11,7 @@ from unittest.mock import patch
 from scripts.dev_instance import __main__ as cli, keeper, state_copy
 from scripts.dev_instance.lease import acquire
 from tests import test_dev_instance as fixture
-
-
-MIGRATIONS = "0001 0026 0032 0042 0052 0071 0080 0094 0101 0105 0106 0107 0140".split()
+from tests.test_dev_instance_credential import require_lane_binary
 
 
 class StateCopyTests(unittest.TestCase):
@@ -34,6 +32,7 @@ class StateCopyTests(unittest.TestCase):
         return code, output.getvalue().strip()
 
     def postgres(self, data, sockets, port, database):
+        binary = require_lane_binary(self) / "agentdesk"
         env = {"PATH": os.defpath, "HOME": str(self.home), "LC_ALL": "C"}
         if not shutil.which("pg_config", path=env["PATH"]) or not shutil.which("psql", path=env["PATH"]):
             self.skipTest("PostgreSQL tools are required")
@@ -54,10 +53,13 @@ class StateCopyTests(unittest.TestCase):
         self.addCleanup(stop)
         connection = dict(host=str(sockets), port=port, role=database, database=database)
         state_copy._psql({**connection, "database": "postgres"}, self.home, f"CREATE DATABASE {database};")
-        migrations = fixture.REPOSITORY / "migrations/postgres"
-        sql = ["SET search_path = public;", *(next(migrations.glob(f"{number}_*.sql")).read_text()
-                                             for number in MIGRATIONS)]
-        state_copy._psql(connection, self.home, "\n".join(sql))
+        config = self.home / "migration-config.json"
+        config.write_text(json.dumps({"server": {}, "data": {"dir": str(self.home / "migration-data")},
+                                     "database": {"enabled": True, "host": str(sockets), "port": port,
+                                                    "user": database, "dbname": database}}))
+        subprocess.run([binary, "release-migrate-postgres"], cwd=self.home,
+                       env={**env, "AGENTDESK_CONFIG": str(config), "AGENTDESK_ROOT_DIR": str(self.home)},
+                       stdout=subprocess.DEVNULL, check=True)
         return connection, stop
 
     def test_state_copy_refuses_without_held_lease(self):
@@ -90,23 +92,28 @@ class StateCopyTests(unittest.TestCase):
         data, sockets = Path(pg["data_dir"]), Path(pg["socket_dir"])
         target, stop_target = self.postgres(data, sockets, pg["port"], pg["database"])
         state_copy._psql(source, self.home, """
-            INSERT INTO sessions(id, tokens, discord_token_hash) VALUES (1, 42, 'fixture private value');
-            INSERT INTO channel_recovery_custody(channel_id, token_hash, revision, provider, owner_node,
-                process_incarnation, attempt_id, phase, canonical_seal, format_version)
-            VALUES ('1001', 'fixture private value', 1, 'codex', 'node', 'process', 'attempt', 'open', '{}', 1);
+            INSERT INTO sessions(id, tokens, discord_token_hash, instance_id, status)
+            VALUES (1, 42, 'fixture private value', 'node-a', 'turn_active'),
+                   (2, 51, 'fixture private value', 'node-b', 'idle');
+            INSERT INTO intake_session_owners(id, raw_channel_id, generation, provider, owner_instance_id)
+            VALUES (1, '1001', 1, 'codex', 'node');
             INSERT INTO intake_outbox(id, user_text, channel_id, user_msg_id, request_owner_id,
                 target_instance_id, forwarded_by_instance_id, turn_kind, agent_id)
             VALUES (1, 'fixture private value', '1001', '2001', '3001', 'node', 'other', 'normal', 'agent');
             INSERT INTO message_outbox(id, target, content, status)
             VALUES (1, 'fixture private value', 'fixture private value', 'pending');
             INSERT INTO resource_locks(lock_key, holder_instance_id, holder_job_id, expires_at, metadata)
-            VALUES ('fixture private value', 'node', 'job', now(), '{"private":"fixture private value"}');
+            SELECT 'fixture private value ' || id, 'node', 'job', now() + interval '1 hour', '{"private":"fixture private value"}'
+            FROM generate_series(1, 213) AS id;
         """)
         runtime = self.home / "runtime-export"
         queue = runtime / "discord_pending_queue" / "codex" / "fixture"
         queue.mkdir(parents=True)
         (queue / "1001.json").write_text('[{"text":"masked"}]')
-        (runtime / "injected_frames.json").write_text('{"version":2,"live":[],"passive":[]}')
+        passive = {"state": "retained", "entry": {"path": "/fixture-source", "class_hash": "probe"}}
+        (runtime / "injected_frames.json").write_text(json.dumps({
+            "version": 2, "live": ["excluded"], "planned": ["excluded"], "passive": [passive] * 6816,
+        }))
         self.spec.write_text(json.dumps({**source, "runtime": str(runtime)}))
 
         socket = sockets / f".s.PGSQL.{pg['port']}"
@@ -126,19 +133,23 @@ class StateCopyTests(unittest.TestCase):
             with patch.object(keeper, "request", side_effect=witness):
                 code, output = self.run_cli("state-copy", "--source", str(self.spec))
         self.assertEqual(code, 0, output)
-        self.assertRegex(output, r"^STATE_COPY rows=5 tables=5 source_at=\d{4}-\d\d-\d\dT[^ ]+Z$")
+        self.assertRegex(output, r"^STATE_COPY rows=218 tables=5 source_at=\d{4}-\d\d-\d\dT[^ ]+Z$")
         rows = state_copy._psql(target, self.home, """
-            SELECT tokens, discord_token_hash IS NULL FROM state_copy.sessions;
-            SELECT token_hash, canonical_seal FROM state_copy.channel_recovery_custody;
-            SELECT user_text FROM state_copy.intake_outbox;
-            SELECT target, content, status FROM state_copy.message_outbox;
-            SELECT lock_key <> 'fixture private value', metadata FROM state_copy.resource_locks;
-            SELECT count(*) FROM public.message_outbox;
+            SELECT tokens, discord_token_hash IS NULL, instance_id, status FROM public.sessions ORDER BY tokens;
+            SELECT raw_channel_id, generation, status FROM public.intake_session_owners;
+            SELECT user_text, status FROM public.intake_outbox;
+            SELECT target, content, status FROM public.message_outbox;
+            SELECT count(*) FROM public.resource_locks
+            WHERE expires_at > now() AND lock_key ~ '^[0-9a-f]{32}$' AND metadata = '{}';
         """)
-        self.assertEqual(rows, ["42|t", "[redacted]|{}", "[redacted]", "[redacted]|[redacted]|pending", "t|{}", "0"])
+        self.assertEqual(rows, ["42|t|node-a|turn_active", "51|t|node-b|idle", "state-copy:1001|1|released",
+                                "[redacted]|done", "[redacted]|[redacted]|sent", "213"])
         copied = self.root / "state-copy/runtime"
-        for path in (queue / "1001.json", runtime / "injected_frames.json"):
-            self.assertEqual((copied / path.relative_to(runtime)).read_bytes(), path.read_bytes())
+        path = queue / "1001.json"
+        self.assertEqual((copied / path.relative_to(runtime)).read_bytes(), path.read_bytes())
+        history = json.loads((self.root / "runtime/injected_frames.json").read_text())
+        self.assertEqual((history["live"], history["planned"], len(history["passive"])), ([], [], 6816))
+        self.assertEqual(history["passive"][-1]["entry"]["path"], "")
 
         stop_target()
         alias.unlink()

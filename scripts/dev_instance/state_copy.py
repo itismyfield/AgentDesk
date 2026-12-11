@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import fcntl
 import json
 import os
@@ -120,21 +121,57 @@ def _copy_tables(source, target, data_dir, staging, publish):
               "SELECT to_char(transaction_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"');"]
     load = ["BEGIN;",
             "SELECT 1 / (inet_server_addr() IS NULL AND current_setting('data_directory') = :'data_dir'"
-            " AND current_setting('port') = :'port' AND current_user = :'role' AND current_database() = :'database')::int;",
-            "CREATE SCHEMA state_copy;"]
+            " AND current_setting('port') = :'port' AND current_user = :'role' AND current_database() = :'database')::int;"]
     for table, fields in tables.items():
         name = f"public.{table}"
-        copy = f"state_copy.{table}"
         columns = ", ".join(fields)
         projection = ", ".join(expression or column for column, expression in fields.items())
         export.append(f"\\copy (SELECT {projection} FROM {name}) TO '{table}.csv' WITH (FORMAT csv)")
-        load += [f"CREATE TABLE {copy} (LIKE {name} INCLUDING DEFAULTS INCLUDING INDEXES);",
-                 f"\\copy {copy} ({columns}) FROM '{table}.csv' WITH (FORMAT csv)",
-                 f"ANALYZE {copy};", f"SELECT count(*) FROM {copy};"]
+        load += [f"\\copy {name} ({columns}) FROM '{table}.csv' WITH (FORMAT csv)",
+                 "\\echo :ROW_COUNT", f"ANALYZE {name};"]
     source_at, = _psql(source, staging, "\n".join([*export, "COMMIT;", ""]), read_only=True)
-    publish()
-    _, *counts = _psql(target, staging, "\n".join([*load, "COMMIT;", ""]), data_dir=data_dir)
+    with publish():
+        _, *counts = _psql(target, staging, "\n".join([*load, "COMMIT;", ""]), data_dir=data_dir)
     return f"STATE_COPY rows={sum(map(int, counts))} tables={len(counts)} source_at={source_at}"
+
+
+@contextmanager
+def _install_runtime(root, files):
+    history = root / "runtime/injected_frames.json"
+    published = root / "state-copy"
+    staged = files / "runtime/injected_frames.json"
+    source = json.loads(staged.read_bytes())
+    if source["version"] != 2 or not isinstance(source["passive"], list):
+        raise InstanceError("state-copy requires a V2 passive history export")
+    passive = []
+    for index, item in enumerate(source["passive"]):
+        frame = item.get("entry") or (item.get("registration") or {}).get("frame")
+        entry = None
+        if frame is not None:
+            entry = {key: frame.get(key, "") for key in
+                     ("author", "hash", "body_hash", "class_hash", "header", "screen_prefix")}
+            entry.update(id=f"state-copy-{index}", provider="", session="", path="",
+                         file=[0, 0], offset=0, events=[])
+        passive.append(dict(state=item["state"], entry=entry, registration=None,
+                            retired_at=item.get("retired_at")))
+    staged.write_text(json.dumps(dict(version=2, live=[], planned=[], passive=passive)), encoding="utf-8")
+    fd = os.open(history.with_suffix(".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.link(staged, history)
+        try:
+            staged.unlink()
+            files.rename(published)
+            try:
+                yield
+            except BaseException:
+                shutil.rmtree(published)
+                raise
+        except BaseException:
+            history.unlink()
+            raise
+    finally:
+        os.close(fd)
 
 
 def copy_state(base, instance_id, ambient, source_spec):
@@ -163,14 +200,9 @@ def copy_state(base, instance_id, ambient, source_spec):
 
             def publish():
                 _live_target(root, nonce)
-                files.rename(published)
+                return _install_runtime(root, files)
 
-            try:
-                return _copy_tables(source, target, data_dir, staging, publish)
-            except (InstanceError, ValueError):
-                if not files.exists() and published.is_dir():
-                    shutil.rmtree(published)
-                raise
+            return _copy_tables(source, target, data_dir, staging, publish)
     except (KeyError, TypeError, AttributeError, EOFError, OSError, ValueError) as error:
         if isinstance(error, InstanceError):
             raise

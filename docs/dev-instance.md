@@ -231,7 +231,7 @@ HEAD가 나중에 바뀌어도 정리할 수 있다. 오래된 RUNNING/HOLD rece
 
 ## 운영 크기 상태 사본
 
-시험 인스턴스를 `up --resources`로 띄운 뒤 lease와 keeper가 살아 있는 동안 실행한다.
+시험 인스턴스를 `up --resources`로 띄운 뒤 lease와 keeper가 살아 있는 동안, 첫 시험 입력 전에 실행한다.
 
 ```sh
 scripts/dev-instance.sh state-copy --instance <uuid> --source /absolute/source.json
@@ -241,17 +241,17 @@ scripts/dev-instance.sh state-copy --instance <uuid> --source /absolute/source.j
 디렉터리 또는 단일 호스트다. 원격 호스트에는 검증용 `sslrootcert` 절대경로가 필요하다. 인증이
 필요하면 전용 읽기 권한 role의 `passfile` 절대경로를 지정한다. `runtime`은 비밀을 제거한 별도
 내보내기 디렉터리의 절대경로다. `discord_pending_queue/`의 JSON 파일 트리와
-`injected_frames.json`을 준비한다. 파일과 경로 이름에서 자격 정보와 원문 비밀을 제거하고
+`injected_frames.json`의 V2 사본을 준비한다. 파일과 경로 이름에서 자격 정보와 원문 비밀을 제거하고
 큐·passive 항목 수는 유지한다.
 
 명령은 운영 PG를 `default_transaction_read_only=on`과 하나의 `REPEATABLE READ READ ONLY`
 트랜잭션으로 읽는다. [복사 목록](../scripts/dev_instance/state_copy_tables.json)에 명시된 열만
-시험 PG의 `state_copy` 스키마에 적재하고 일부 열에는 가림 값을 넣는다. 측정에서는
-`state_copy.<테이블>`과 `<instance root>/state-copy/runtime/`을 사용한다. 읽기 전용 측정
-세션에서는 `SET LOCAL search_path = state_copy, public`으로 기존 쿼리를 실행할 수 있다. live Gateway는
-자기 `public` 테이블과 runtime 디렉터리를 사용한다. 성공하면 `STATE_COPY rows=<합계> tables=<수> source_at=<UTC>`를
-출력한다. 인스턴스마다 한 번 복사하며 `down`이 파일과 시험 PG를 함께 지운다. 복사 중 `down`은
-`DEFERRED_BUSY`를 반환한다.
+시험 PG의 `public` 테이블에 추가하고 일부 열에는 가림 값을 넣는다. outbox와 mailbox 소유권은
+종료 상태로 적재하며 발송 대상을 가린다. 큐 파일은 재생 방지를 위해 `state-copy/runtime/`에 보관한다.
+Gateway의 history 판정은 `runtime/injected_frames.json`에 설치한 passive 항목을 사용한다.
+설치 과정에서 live·planned 항목과 실행 경로를 제거하며, 기존 history 파일이 있으면 복사를 거부한다.
+성공하면 `STATE_COPY rows=<합계> tables=<수> source_at=<UTC>`를 출력한다. 인스턴스마다 한 번
+복사하며 `down`이 파일과 시험 PG를 함께 지운다. 복사 중 `down`은 `DEFERRED_BUSY`를 반환한다.
 
 운영 크기 기준은 재현할 증상에 맞춰 고른다. 예를 들어 history 보유 비용은 `injected_frames.json`의
 passive 약 6,816항목을 기준으로 삼고, 전후에 같은 크기와 측정 조건을 사용한다. 관측값은
