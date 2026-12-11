@@ -113,7 +113,7 @@ pub(super) fn run_bot_build_shared_data(
             let settings = tokio::sync::RwLock::new(bot_settings);
             let api_timestamps = dashmap::DashMap::new();
             let registry =
-                Arc::new(crate::services::engine_runtime::relay_state::RegistryState::new());
+                Arc::new(crate::services::discord::health::relay_state::RegistryState::new());
             prepared_bot_state = Some((settings, api_timestamps));
             (core, mailboxes, registry)
         },
@@ -406,7 +406,7 @@ mod tests {
         let shared_registry = health::registry_for(&shared)
             .expect("caller retains its registry while the runtime lives");
         assert!(Arc::ptr_eq(&shared_registry, &registry));
-        use crate::services::engine_runtime::health_port::{
+        use crate::services::discord::health::health_port::{
             RuntimeRegistryPort, published_runtime_registry,
         };
         let port = published_runtime_registry().expect("KE must see the published runtime");
@@ -426,7 +426,7 @@ mod tests {
     }
 
     fn assert_original_engine_allocation(
-        allocations: crate::services::engine_runtime::AllocationRecorder,
+        allocations: crate::services::discord::health::state::AllocationRecorder,
         shared: &Arc<SharedData>,
     ) {
         let recorded = allocations.finish();
@@ -438,7 +438,7 @@ mod tests {
     }
 
     fn assert_engine_runtime_identity(shared: &Arc<SharedData>) {
-        use crate::services::engine_runtime::EngineRuntime;
+        use crate::services::discord::health::state::EngineRuntime;
         let through_shared: &EngineRuntime = shared.as_ref();
         assert!(std::ptr::eq(through_shared, shared.engine.as_ref()));
         let retained = Arc::clone(&shared.engine);
@@ -459,7 +459,7 @@ mod tests {
         assert!(std::ptr::eq(&shared.policy, &retained.policy));
         assert!(std::ptr::eq(&shared.core, &retained.core));
         assert!(std::ptr::eq(&shared.mailboxes, &retained.mailboxes));
-        let registry: &crate::services::engine_runtime::relay_state::RegistryState =
+        let registry: &crate::services::discord::health::relay_state::RegistryState =
             &shared.tmux_watchers;
         assert!(std::ptr::eq(registry, retained.watcher_registry.as_ref()));
         assert_eq!(Arc::strong_count(&retained), 2);

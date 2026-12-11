@@ -2496,7 +2496,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/turn_presence/supervisor.rs`
 - `src/services/dispatches/discord_delivery/orchestration.rs`
 - `src/services/dispatches/outbox_route.rs`
-- `src/services/engine_runtime/mod.rs`
+- `src/services/discord/health/state.rs`
 - `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`
