@@ -977,6 +977,6 @@ pub mod resume_pin_tests {
 pub(in crate::services::discord) use terminal_outcome_delivery::resume_foreign_terminal_custody;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub use runtime_handoff_loop::adopt_codex_replacement_for_test;
-#[cfg(all(any(test, feature = "test-support"), unix))]
 pub use runtime_handoff_loop::hand_failed_followup_read_to_watcher_for_test;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use runtime_handoff_loop::stamp_codex_replacement_for_test;
