@@ -3367,7 +3367,7 @@ if [ "$DEPLOY_PEER_INVOCATION" = "1" ]; then
         "$DEPLOY_PEER_BOOT_WAIT_SECS" || _peer_boot_rc=$?
     [ "$_peer_boot_rc" != "1" ] || exit 1
 fi
-bash "$REPO/scripts/wait_desktop_handoffs.sh" "$REL_PORT"
+wait_for_desktop_handoffs_to_close "$REL_PORT"
 # `$ADK_REL` is the sole canonical restart-marker root; `$ADK_REL/runtime` is not one.
 if ! request_restart_drain_mode_or_fail \
     "release" "$PLIST_REL" "$REL_PORT" "$ADK_REL" "deploy-release"; then

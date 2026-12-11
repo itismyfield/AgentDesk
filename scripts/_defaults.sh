@@ -1915,6 +1915,17 @@ guard_no_foreign_active_turns_or_warn() {
 # AGENTDESK_RESTART_PERSISTENCE_NOT_REQUIRED=1 is never written here; deploy-release
 # skips its durability gate when either that input or this function's result is 1.
 # shellcheck disable=SC2034
+wait_for_desktop_handoffs_to_close() {
+  local port="$1" deadline=$((SECONDS + 600)) active
+  while :; do
+    active=$(curl -s --max-time 3 -H "Origin: http://127.0.0.1:${port}" "http://127.0.0.1:${port}/api/handoffs" \
+      | python3 -c 'import json, sys; print(int(json.load(sys.stdin)["active"]))' 2>/dev/null) || return 0
+    { [ "$active" -gt 0 ] && [ "$SECONDS" -lt "$deadline" ]; } || return 0
+    echo "▸ [gate] waiting for ${active} desktop handoff session(s) before restart"
+    sleep 10
+  done
+}
+
 request_restart_drain_mode_or_fail() {
   local scope="$1"
   local label="$2"
