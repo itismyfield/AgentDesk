@@ -121,10 +121,6 @@ E2E_TURN_START_TIMEOUT_MAX_S = 180.0
 # one second and the default two observations may be raised to at most three.
 E2E_FINAL_REFETCH_INTERVAL_MAX_S = 60.0
 E2E_FINAL_REFETCHES_MAX = 3
-RUNTIME_QUEUE_DIRS: tuple[tuple[str, str], ...] = (
-    ("pending_queue", "discord_pending_queue"),
-    ("queued_placeholders", "discord_queued_placeholders"),
-)
 TUI_IDLE_DRAFT_GUARD_AFTER_S = float(
     os.environ.get("AGENTDESK_E2E_TUI_IDLE_DRAFT_GUARD_AFTER_S", "15")
 )
@@ -2623,14 +2619,20 @@ def durable_probe_safety_gate(
     *, base_url: str, cell: str, channel_id: str, runtime_root: Path, lease_run_id: str
 ) -> dict[str, Any]:
     reasons: list[str] = []
+    provider = cell_provider(cell)
     try:
         status, health = _read_api_json(base_url, "/api/health", timeout=5)
         detail = _read_health_detail(base_url, timeout=5)
         sessions_status, sessions_payload = _read_api_json(
             base_url, "/api/sessions", timeout=5
         )
+        targets = [
+            box for box in detail["mailboxes"] if isinstance(box, dict)
+            and _mailbox_channel_id(box) == str(channel_id)
+            and _mailbox_provider(box) == provider
+        ]
         queue_reasons = _runtime_queue_violations(
-            runtime_root=runtime_root, provider=cell_provider(cell), channel_id=str(channel_id)
+            runtime_root=runtime_root, provider=provider, channel_id=str(channel_id), mailboxes=targets,
         )
     except Exception as error:  # noqa: BLE001 - unreadable safety state forbids injection
         source = "safety" if isinstance(error, assertions.AssertionError) and not isinstance(error, HarnessEvidenceError) else "harness"
@@ -2643,13 +2645,6 @@ def durable_probe_safety_gate(
         }
     if status >= 400 or not isinstance(health, dict) or health.get("cluster_standby") is not False:
         reasons.append("cluster_standby is true or unreadable")
-    mailboxes = detail.get("mailboxes")
-    provider = cell_provider(cell)
-    targets = [
-        box for box in mailboxes if isinstance(box, dict)
-        and _mailbox_channel_id(box) == str(channel_id)
-        and _mailbox_provider(box) == provider
-    ] if isinstance(mailboxes, list) else []
     if not targets:
         reasons.append("target mailbox unavailable")
     for mailbox in targets:
@@ -2699,6 +2694,7 @@ def _mailbox_idle_evidence(mailbox: dict[str, Any]) -> dict[str, Any]:
     return {
         "agent_turn_status": mailbox.get("agent_turn_status"),
         "queue_depth": mailbox.get("queue_depth"),
+        "queue_holds_input": mailbox.get("queue_holds_input"),
         "has_cancel_token": mailbox.get("has_cancel_token"),
         "inflight_state_present": mailbox.get("inflight_state_present"),
         "active_user_message_id": mailbox.get("active_user_message_id"),
@@ -2716,172 +2712,8 @@ def _mailbox_idle_evidence(mailbox: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# Retained ownership and bind closure mirror SnapshotRead::v2_holds_input.
-# Unsettled drop receipts still need their owner even when every retained notice was enqueued.
-QUEUE_V2_KEYS = frozenset({
-    "version", "items", "head_injection", "retained_inputs", "terminal_identities", "namespace",
-    "admission_receipts", "admission_sequence", "admission_binds", "owed_drop_receipts",
-    "refused_inputs", "refused_fronts",
-})
-
-
-def _owed_to_owner(entry: Any) -> bool:
-    """An enqueued notice ends ownership for retry-required known/opaque unsent, disposition-free
-    unconfirmed, or cleared disposition-free unconfirmed evidence; other inputs remain owed."""
-    notice = entry.get("notice") if isinstance(entry, dict) else None
-    return not (isinstance(notice, dict) and set(notice) == {"kind", "enqueued"} and notice["enqueued"] is True
-                and ((entry.get("disposition"), notice["kind"]) in (
-                    ("known_not_sent", "retained_retry_required"),
-                    ("opaque_unsent", "retained_retry_required"), (None, "unconfirmed"))
-                     or (entry.get("disposition") is None and notice["kind"] == "cleared"
-                         and entry.get("reason") == {"kind": "unconfirmed"})))
-
-
-def _queue_v2_waiting(payload: Any) -> bool | None:
-    """Whether a V2 queue snapshot holds a waiting input; None when the payload is not one."""
-    if (not isinstance(payload, dict) or type(payload.get("version")) is not int or payload["version"] != 2
-            or not set(payload) <= QUEUE_V2_KEYS
-            or not isinstance(payload.get("items"), list) or not isinstance(payload.get("retained_inputs"), list)
-            or not isinstance(payload.get("terminal_identities"), list)
-            or not isinstance(payload.get("owed_drop_receipts", []), list)
-            or not all(isinstance(payload.get(key, []), list) for key in ("refused_inputs", "refused_fronts"))
-            or "head_injection" not in payload or not isinstance(payload["head_injection"], (dict, type(None)))):
-        return None
-    binds = payload.get("admission_binds", [])
-    if not isinstance(binds, list) or not all(isinstance(b, dict) and isinstance(b.get("at"), dict) for b in binds):
-        return None
-    return bool(payload["items"] or payload.get("owed_drop_receipts")
-                or any(_owed_to_owner(entry) for entry in payload["retained_inputs"])
-                or payload["head_injection"] is not None
-                or not all(_refusal_told(key, entry) for key in ("refused_inputs", "refused_fronts") for entry in payload.get(key, []))
-                or any(b["at"].get("kind") not in ("settled", "queued") and not _bind_closed_by_retained(b, payload["retained_inputs"])
-                       for b in binds))
-
-
-def _refusal_told(key: str, entry: Any) -> bool:
-    """A refused input whose notice went out stays only as history (runtime `owes_input`); a record the
-    runtime could not decode (`RefusedInput`, `RefusedFront`) is not one."""
-    def shaped(value: Any, **fields: Any) -> bool:
-        return isinstance(value, dict) and all(check(value.get(name)) for name, check in fields.items())
-
-    def u64(value: Any) -> bool:
-        return type(value) is int and 0 <= value < 2 ** 64
-
-    def text(value: Any) -> bool:
-        return type(value) is str
-
-    def optional(value: Any) -> bool:
-        return value is None or text(value)
-
-    def many(check: Any, size: int | None = None) -> Any:
-        return lambda value: type(value) is list and (size is None or len(value) == size) and all(map(check, value))
-
-    def named(value: Any) -> bool:
-        return shaped(value, primary=u64, queued_generation=u64,
-                      sources=many(lambda source: shaped(source, message_id=u64, queued_generation=u64)))
-
-    def origin(value: Any) -> bool:
-        kind = value.get("kind") if isinstance(value, dict) else None
-        if kind == "existing":
-            return shaped(value, session_id=text, transcript=text, file=many(u64, 2), offset=u64)
-        return kind == "pre_source" and shaped(
-            value, expected_session_id=optional, expected_transcript=optional, binding_watermark=optional)
-
-    def attempted(value: Any) -> bool:
-        return shaped(value, nonce=text, provider=text, source=origin, target=lambda target: shaped(
-            target, host=text, owner=text, root=text, execution_nonce=text))
-
-    def refused(value: Any) -> bool:
-        return (isinstance(value, dict) and named(value.get("identity"))
-                and (key == "refused_fronts" or attempted(value.get("attempt"))))
-
-    return (shaped(entry, input=refused, members=many(lambda member: shaped(member, identity=named, fingerprint=text)),
-                   reason=text, refused_at_ms=u64, notice=lambda notice: shaped(notice, kind=text))
-            and entry["notice"].get("enqueued") is True)
-
-
-def _bind_closed_by_retained(bind: dict, retained: list) -> bool:
-    """An unowed retained input closes the exact attempt bind of its stored identity or any member;
-    an opaque bind closes through the never-attempted input its receipt names."""
-    at = bind["at"]
-    if at.get("kind") == "opaque":
-        originals = [entry for entry in retained if _opaque_receipt_names(entry, bind.get("receipt"))]
-        return len(originals) == 1 and _closed_unattempted_retention(originals[0])
-    identity, attempt = at.get("identity"), at.get("attempt")
-    if (at.get("kind") != "attempt" or not isinstance(identity, dict) or "primary" not in identity
-            or not isinstance(attempt, dict) or not attempt.get("nonce")):
-        return False
-    return any(
-        not _owed_to_owner(entry) and isinstance(entry.get("input"), dict)
-        and entry["input"].get("attempt") == attempt
-        and (entry["input"].get("identity") == identity or identity in _member_identities(entry["input"]))
-        for entry in retained)
-
-
-def _opaque_receipt_names(entry: Any, receipt: Any) -> bool:
-    """Match the admission ticket's digest of the canonical original."""
-    input_ = entry.get("input") if isinstance(entry, dict) else None
-    if (not isinstance(input_, dict) or not isinstance(input_.get("original"), dict)
-            or not isinstance(receipt, str) or not re.fullmatch(r"tk:[a-zA-Z0-9_-]{1,64}:[0-9a-f]{32}", receipt)):
-        return False
-    canonical = {k: v for k, v in input_["original"].items()
-                 if k not in ("created_at_wall_time_ms", "channel_name", "queue_notice_claimed")}
-    if isinstance(canonical.get("source_message_queued_generations"), list):
-        canonical["source_message_queued_generations"] = [
-            {k: v for k, v in s.items() if k != "enqueued_at_epoch_us"} if isinstance(s, dict) else s
-            for s in canonical["source_message_queued_generations"]]
-    encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
-    return receipt.rsplit(":", 1)[-1] == hashlib.sha256(encoded).hexdigest()[:32]
-
-
-def _closed_unattempted_retention(entry: dict) -> bool:
-    input_, reason = entry["input"], entry.get("reason")
-    identity = _item_identity(input_["original"])
-    return (not _owed_to_owner(entry) and entry.get("disposition") == "known_not_sent"
-            and isinstance(reason, dict) and reason.get("kind") == "rejected"
-            and input_.get("phase") == "reserved" and identity is not None
-            and input_.get("identity") == identity
-            and all(input_.get(field) is None for field in (
-                "attempt", "legacy_attempt", "payload", "confirmation_deadline_ms", "resolved_source")))
-
-
-def _member_identities(input_: dict) -> list:
-    """QueueIdentity::of for the original and every follower its one attempt carried."""
-    payload = input_.get("payload")
-    followers = payload.get("followers") if isinstance(payload, dict) else None
-    members = [input_.get("original"), *(followers if isinstance(followers, list) else [])]
-    return [_item_identity(member) for member in members]
-
-
-def _item_identity(item: Any) -> dict | None:
-    """A stored item's identity; None for generation 0, which the runtime fills per process."""
-    if (not isinstance(item, dict) or type(item.get("message_id")) is not int
-            or type(item.get("queued_generation")) is not int or item["queued_generation"] == 0):
-        return None
-    generation, owners = item["queued_generation"], {}
-    for owner in item.get("source_message_queued_generations") or []:
-        if isinstance(owner, dict) and owner.get("message_id") and owner["message_id"] not in owners:
-            owners[owner["message_id"]] = owner.get("queued_generation") or generation
-    ids = item.get("source_message_ids") or [item["message_id"]]
-    return {"primary": item["message_id"], "queued_generation": generation,
-            "sources": [{"message_id": i, "queued_generation": owners.get(i, generation)} for i in ids]}
-
-
-def _runtime_payload_has_entries(payload: Any) -> bool:
-    waiting = _queue_v2_waiting(payload)
-    if waiting is not None:
-        return waiting
-    if payload in (None, False, "", [], {}):
-        return False
-    if isinstance(payload, list):
-        return len(payload) > 0
-    if isinstance(payload, dict):
-        return any(_runtime_payload_has_entries(value) for value in payload.values())
-    return True
-
-
 def _runtime_queue_violations(
-    *, runtime_root: Path, provider: str, channel_id: str
+    *, runtime_root: Path, provider: str, channel_id: str, mailboxes: list[dict[str, Any]]
 ) -> list[str]:
     def optional_stat(path: Path):
         try:
@@ -2892,27 +2724,34 @@ def _runtime_queue_violations(
             raise
 
     violations: list[str] = []
+    for mailbox in mailboxes:
+        holds_input = mailbox.get("queue_holds_input")
+        if holds_input is True:
+            violations.append(f"{_mailbox_label(mailbox)} queue_holds_input=true")
+        elif holds_input is not False:
+            raise HarnessEvidenceError(
+                f"{_mailbox_label(mailbox)} /api/health/detail queue_holds_input unavailable"
+            )
+
+    provider_dir = runtime_root / "discord_queued_placeholders" / provider
     try:
-        for label, subdir in RUNTIME_QUEUE_DIRS:
-            provider_dir = runtime_root / subdir / provider
-            directory_stat = optional_stat(provider_dir)
-            if directory_stat is None:
+        directory_stat = optional_stat(provider_dir)
+        if directory_stat is None:
+            return violations
+        if not stat.S_ISDIR(directory_stat.st_mode):
+            raise HarnessEvidenceError(f"placeholder provider path is not a directory: {provider_dir}")
+        for token_dir in provider_dir.iterdir():
+            target = token_dir / f"{channel_id}.json"
+            target_stat = optional_stat(target)
+            if target_stat is None:
                 continue
-            if not stat.S_ISDIR(directory_stat.st_mode):
-                raise HarnessEvidenceError(f"queue provider path is not a directory: {provider_dir}")
-            for token_dir in provider_dir.iterdir():
-                target = token_dir / f"{channel_id}.json"
-                target_stat = optional_stat(target)
-                if target_stat is None:
-                    continue
-                if not stat.S_ISREG(target_stat.st_mode):
-                    raise HarnessEvidenceError(f"queue target is not a regular file: {target}")
-                raw = target.read_text(encoding="utf-8").strip()
-                payload = json.loads(raw) if raw else []
-                if _runtime_payload_has_entries(payload):
-                    violations.append(f"{label}:{target}: nonempty")
+            if not stat.S_ISREG(target_stat.st_mode):
+                raise HarnessEvidenceError(f"placeholder target is not a regular file: {target}")
+            raw = target.read_text(encoding="utf-8").strip()
+            if raw and json.loads(raw):
+                violations.append(f"queued_placeholders:{target}: nonempty")
     except (OSError, ValueError) as error:
-        raise HarnessEvidenceError(f"runtime queue unreadable: {error}") from error
+        raise HarnessEvidenceError(f"runtime queued placeholders unreadable: {error}") from error
     return violations
 
 
@@ -2975,6 +2814,7 @@ def assert_cell_idle(
             last_violations.extend(
                 _runtime_queue_violations(
                     runtime_root=runtime_root, provider=provider, channel_id=str(channel_id),
+                    mailboxes=target_mailboxes,
                 )
             )
         except HarnessEvidenceError as error:

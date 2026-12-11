@@ -138,6 +138,51 @@ fn provider_entry<'a>(json: &'a Value, name: &str) -> &'a Value {
         .unwrap()
 }
 
+#[test]
+fn health_detail_reports_persisted_queue_holds_input() {
+    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let fixtures: Value = serde_json::from_str(include_str!(
+        "../../../../../scripts/e2e/tui_relay/tests/fixtures/queue_v2_cleared_unconfirmed_cases.json"
+    ))
+    .unwrap();
+    let mut waiting = fixtures["base"].clone();
+    waiting["items"] = fixtures["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "waiting_item")
+        .unwrap()["set"]["items"]
+        .clone();
+
+    let registry = HealthRegistry::new();
+    main_runtime().block_on(async {
+        let shared = provider(&registry, "claude").await;
+        let cases = [
+            (Some(waiting.to_string()), Value::Bool(true)),
+            (Some(fixtures["base"].to_string()), Value::Bool(false)),
+            (None, Value::Bool(false)),
+            (Some("{".to_string()), Value::Null),
+        ];
+        for (index, (content, _)) in cases.iter().enumerate() {
+            let channel = channel(6_871_300_000, index as u64);
+            shared.mailboxes.handle(channel);
+            if let Some(content) = content {
+                let path =
+                    pending_queue_file_path(&shared.provider, &shared.token_hash, channel).unwrap();
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, content).unwrap();
+            }
+        }
+        let (json, _) = detail(&registry).await;
+        for (index, (_, expected)) in cases.iter().enumerate() {
+            let entry = mailbox(&json, "claude", channel(6_871_300_000, index as u64)).unwrap();
+            assert_eq!(entry.get("queue_holds_input"), Some(expected));
+        }
+    });
+}
+
 /// Two stalled actors and three answering ones over two providers: the answering ones keep their
 /// entries, the stalled ones are named and never read as idle, and the build ends in time.
 #[test]

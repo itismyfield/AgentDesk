@@ -391,17 +391,20 @@ def preflight_busy_reasons(
     mailboxes = cell_driver._read_health_detail(base_url).get("mailboxes")  # noqa: SLF001
     if not isinstance(mailboxes, list):
         raise ValueError("/api/health/detail mailboxes is not a list")
-    busy = [
-        f"mailbox {provider}:{channel_id} {reason}"
-        for mailbox in mailboxes
+    targets = [
+        mailbox for mailbox in mailboxes
         if isinstance(mailbox, dict)
         and cell_driver._mailbox_channel_id(mailbox) == str(channel_id)  # noqa: SLF001
         and cell_driver._mailbox_provider(mailbox) == provider  # noqa: SLF001
+    ]
+    busy = [
+        f"mailbox {provider}:{channel_id} {reason}"
+        for mailbox in targets
         for reason in cell_driver._mailbox_busy_reasons(mailbox)  # noqa: SLF001
     ]
     busy.extend(
         cell_driver._runtime_queue_violations(  # noqa: SLF001
-            runtime_root=runtime_root, provider=provider, channel_id=str(channel_id)
+            runtime_root=runtime_root, provider=provider, channel_id=str(channel_id), mailboxes=targets,
         )
     )
     return busy

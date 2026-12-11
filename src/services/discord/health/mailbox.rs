@@ -8,6 +8,8 @@ use crate::services::discord::relay_health::{
 };
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
+use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+use crate::services::turn_orchestrator::queued_head::compat;
 use crate::services::turn_orchestrator::registry_purge::MailboxPurgeOutcome;
 
 use super::HealthRegistry;
@@ -25,6 +27,7 @@ pub(super) struct MailboxHealthSnapshot {
     pub(super) channel_id: u64,
     pub(super) has_cancel_token: bool,
     pub(super) queue_depth: usize,
+    pub(super) queue_holds_input: Option<bool>,
     pub(super) recovery_started: bool,
     pub(super) active_request_owner: Option<u64>,
     pub(super) active_user_message_id: Option<u64>,
@@ -51,6 +54,15 @@ pub(super) struct MailboxHealthSnapshot {
     #[serde(default, skip_serializing_if = "super::TailObservation::is_unmeasured")]
     pub(super) tail_observation: super::TailObservation,
     pub(super) relay_health: RelayHealthSnapshot,
+}
+
+pub(super) async fn queue_holds_input(shared: &SharedData, channel: ChannelId) -> Option<bool> {
+    let path = pending_queue_file_path(&shared.provider, &shared.token_hash, channel)?;
+    match tokio::fs::read_to_string(path).await {
+        Ok(content) => Some(compat::inspect(&content).ok()?.v2_holds_input()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
 }
 
 /// How a guarded-finish residue is sitting on this channel's mailbox, as the
