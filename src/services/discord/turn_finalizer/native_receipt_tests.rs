@@ -210,6 +210,10 @@ async fn absorbed_paste_is_delivered_across_restart(channel: ChannelId, not_sent
     let settled = f.history.native_settlement(&namespace, &f.ticket).unwrap();
     let outcome = settled.outcome.expect("the absorbed input's turn ended");
     assert_eq!(outcome.disposition, Disposition::Executed);
+    assert_eq!(
+        outcome.extra["native_proof"]["membership_row"],
+        "own-command"
+    );
     assert!(
         Delivered::read(&frames, "claude")
             .unwrap()
