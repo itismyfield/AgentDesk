@@ -14,7 +14,6 @@ use tokio::time::{Instant, timeout_at};
 use super::super::mailbox::MailboxHealthSnapshot;
 use super::super::redaction;
 use super::super::session_enrichment::{self, SessionEnrichment};
-use super::super::stall_verdict;
 use super::super::transcript_binding_stall as binding_stall;
 use super::super::unpaired_active_token::{
     self, RelayHealthBuildInput, build_relay_health_snapshot,
@@ -134,6 +133,7 @@ pub(super) fn degrade_on_read_failures(
 
 /// What one provider's channel pass reads besides the mailbox snapshots.
 pub(super) struct ChannelPass<'a> {
+    #[cfg(unix)]
     pub(super) registry: &'a HealthRegistry,
     pub(super) entry: &'a ProviderEntry,
     pub(super) provider_kind: &'a Option<ProviderKind>,
@@ -161,6 +161,7 @@ pub(super) async fn channel_entries<'s>(
     sinks: Sinks<'_>,
 ) {
     let ChannelPass {
+        #[cfg(unix)]
         registry,
         entry,
         provider_kind,
@@ -265,12 +266,6 @@ pub(super) async fn channel_entries<'s>(
         // The polarity pass above now runs on both builds; while it sat
         // inside this block the public `/api/health` reported `healthy` from
         // the same registry `/api/health/detail` called `degraded`.
-        //
-        // Everything the polarity pass does NOT read stays behind the gate,
-        // so raising the judgement did not raise the evidence: the r2 review
-        // found the counterpart-coordinate lookup, the frontier provenance
-        // report and the shadow stall verdict computed on the unauthenticated
-        // path and then discarded.
         if include_mailbox_details {
             // #5071 relay-tail S1 (I-4): the counterpart's coordinate is
             // read here, where the axis is already resolved, and published
@@ -287,13 +282,6 @@ pub(super) async fn channel_entries<'s>(
                         ChannelId::new(counterpart),
                     )
                 }),
-            );
-            let stall_shadow_verdict = stall_verdict::classify_health_snapshot_lossy(
-                provider_kind.as_ref(),
-                channel,
-                &session,
-                &relay_health,
-                registry.started_at_unix(),
             );
             #[cfg(unix)]
             let reachability = relay_verdict.report();
@@ -340,7 +328,6 @@ pub(super) async fn channel_entries<'s>(
                 tmux_present: false,
                 process_present: false,
                 active_dispatch_present: session.active_dispatch_present(),
-                stall_shadow_verdict,
                 #[cfg(unix)]
                 reachability,
                 frontier_provenance,

@@ -138,6 +138,24 @@ fn provider_entry<'a>(json: &'a Value, name: &str) -> &'a Value {
         .unwrap()
 }
 
+#[test]
+fn health_mailbox_omits_retired_stall_shadow_verdict() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    main_runtime().block_on(async {
+        let registry = HealthRegistry::new();
+        let shared = provider(&registry, "claude").await;
+        let channel = channel(6_871_350_000, 1);
+        nameless_turn(&shared, channel).await;
+
+        let (json, _) = detail(&registry).await;
+        let entry = mailbox(&json, "claude", channel).expect("active mailbox in health detail");
+        assert_eq!(entry["agent_turn_status"], "active");
+        assert_eq!(entry["relay_stall_state"], "orphan_pending_token");
+        assert!(entry["reachability"]["verdict"].is_string());
+        assert!(entry.get("stall_shadow_verdict").is_none());
+    });
+}
+
 /// Two stalled actors and three answering ones over two providers: the answering ones keep their
 /// entries, the stalled ones are named and never read as idle, and the build ends in time.
 #[test]
