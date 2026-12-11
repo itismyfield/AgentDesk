@@ -660,6 +660,111 @@ fn a_later_history_generation_survives_an_older_writer_finishing_last() {
     assert_eq!(std::fs::read(&path).unwrap(), published);
 }
 
+#[test]
+fn a_native_writer_settles_its_publication_while_another_thread_holds_the_cache() {
+    let (_runtime, dir) = scratch();
+    for (at, fail) in [vec![], vec![Step::FileSync]].into_iter().enumerate() {
+        let path = dir.path().join(format!("frames-{at}.json"));
+        let f = Fixture::at(path.clone(), 80810401 + at as u64, true);
+        let gate = Arc::new(Gate::default());
+        let watch = Watch::new(
+            &path,
+            Plan {
+                fail: fail.clone(),
+                block: Some((Step::FileSync, gate.clone())),
+            },
+        );
+        let release = ReleasePublish(gate.clone());
+        let (history, ticket) = (f.history.clone(), f.ticket.clone());
+        let (sent, finished) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            sent.send(history.try_native_not_sent(NS, &ticket)).unwrap();
+        });
+        assert!(
+            gate.wait_entered(WAIT_CAP),
+            "writer did not reach file sync"
+        );
+        let cache = f.history.state.cached.lock().unwrap();
+        drop(release);
+        let outcome = finished.recv_timeout(WAIT_CAP);
+        drop(cache);
+        join_within(writer, WAIT_CAP);
+        drop(watch);
+        assert_eq!(
+            outcome.map(|result| result.is_ok()),
+            Ok(fail.is_empty()),
+            "writer with {fail:?} waited on the held cache"
+        );
+    }
+}
+
+#[test]
+fn a_writer_that_reports_failure_leaves_its_change_out_of_a_later_publication() {
+    let (_runtime, dir) = scratch();
+    let path = dir.path().join("frames.json");
+    let first = Fixture::at(path.clone(), 80810501, true);
+    let second = Fixture::at(path.clone(), 80810502, true);
+    let failing = Arc::new(Gate::default());
+    let watch = Watch::new(
+        &path,
+        Plan {
+            fail: vec![Step::FileSync],
+            block: Some((Step::FileSync, failing.clone())),
+        },
+    );
+    let release_failing = ReleasePublish(failing.clone());
+    let (history, ticket) = (first.history.clone(), first.ticket.clone());
+    let older = std::thread::spawn(move || history.try_native_not_sent(NS, &ticket));
+    assert!(
+        failing.wait_entered(WAIT_CAP),
+        "older writer did not reach file sync"
+    );
+    drop(watch);
+    let overtakes = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))
+        .unwrap()
+        .try_lock()
+        .is_ok();
+
+    let later = Arc::new(Gate::default());
+    let watch = Watch::new(
+        &path,
+        Plan {
+            block: Some((Step::FileSync, later.clone())),
+            ..Plan::default()
+        },
+    );
+    let release_later = ReleasePublish(later.clone());
+    let newer =
+        std::thread::spawn(move || second.history.native_not_sent_blocking(NS, &second.ticket));
+    if overtakes {
+        assert!(
+            later.wait_entered(WAIT_CAP),
+            "newer writer did not reach file sync"
+        );
+    }
+    drop(release_failing);
+    let older = join_within(older, WAIT_CAP);
+    drop(release_later);
+    join_within(newer, WAIT_CAP).unwrap();
+    drop(watch);
+
+    assert!(older.is_err(), "the older writer's file sync failed");
+    let view = Registry::at(path)
+        .native_classification_registrations()
+        .unwrap();
+    let older_row = view
+        .iter()
+        .find(|registration| registration.ticket.channel_id == first.ticket.channel_id)
+        .unwrap();
+    assert!(
+        older_row.candidate,
+        "a change reported as failed was published by a later writer"
+    );
+}
+
 fn passive_history(path: &Path, f: &Fixture, others: usize) {
     let mut synthetic = f.history.json().unwrap();
     let bound = synthetic["live"][0].clone();
