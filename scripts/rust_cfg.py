@@ -353,7 +353,6 @@ def _mount_chain_conditions(declarations_by_parent: dict) -> dict[Path, set[str]
 
 
 def _files_under(declarations_by_parent: dict) -> dict[Path, list[Path]]:
-    """Every source file keyed by each of its ancestor directories."""
     index: dict[Path, list[Path]] = {}
     for path in declarations_by_parent:
         for directory in path.parents:
