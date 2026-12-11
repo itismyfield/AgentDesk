@@ -1,6 +1,6 @@
 #[cfg(test)]
 use super::{ChannelId, TmuxWatcherRegistry};
-pub use crate::services::engine_runtime::relay_state::registry::{
+pub use crate::services::discord::health::relay_state::registry::{
     AuthoritativeSessionBinding, TmuxWatcherBinding,
 };
 #[cfg(test)]

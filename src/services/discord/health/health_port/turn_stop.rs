@@ -1,6 +1,3 @@
-//! The turn-stop port: what a KE turn stop asks of the provider runtimes the Discord health
-//! registry holds, and the plain results those runtimes hand back.
-
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
@@ -19,10 +16,6 @@ pub struct RuntimeTurnStopResult {
     pub queue_depth: usize,
     pub inflight: InflightDisposition,
     pub termination_recorded: bool,
-    /// #5176 — whether this stop actually took the mailbox foreground anchor.
-    /// `true` also covers "the mailbox was already free when we checked": the
-    /// contract this field reports is *ownership released*, and the caller only
-    /// needs to know whether the channel is still locked.
     pub mailbox_foreground_free: bool,
 }
 
@@ -42,7 +35,6 @@ impl RuntimeTurnStopResult {
         }
     }
 
-    /// The host guard kept the judged turn: nothing was cancelled, finished or cleared.
     pub fn preserved_by_host_guard(queue_depth: usize) -> Self {
         Self {
             lifecycle_path: "host-guard-preserved",
@@ -54,7 +46,6 @@ impl RuntimeTurnStopResult {
         }
     }
 
-    /// The judged turn ended and another took the channel: the stop left the successor alone.
     pub fn token_superseded(queue_depth: usize, termination_recorded: bool) -> Self {
         Self {
             lifecycle_path: TOKEN_SUPERSEDED_PATH,
@@ -64,7 +55,6 @@ impl RuntimeTurnStopResult {
         }
     }
 
-    /// The finish went unobserved: the turn, its row and session are kept as a refused host's.
     pub fn finish_unobserved(queue_depth: usize) -> Self {
         Self {
             lifecycle_path: FINISH_UNOBSERVED_PATH,
@@ -74,19 +64,14 @@ impl RuntimeTurnStopResult {
     }
 }
 
-/// A stop whose judged turn was replaced before its finish; the channel stays locked.
 pub const TOKEN_SUPERSEDED_PATH: &str = "token-superseded";
-/// A stop whose finish the channel's actor did not answer; nothing was cleared.
 pub const FINISH_UNOBSERVED_PATH: &str = "finish-unobserved";
 
-/// What a runtime stop did with the channel's persistent inflight row.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InflightDisposition {
     Cleared,
     NotNeeded,
-    /// The stop was not a legacy one: the row stays for the turn's owner, and no caller clears it.
     PreservedByHostGuard,
-    /// A native stop has not published cancellation; its reader and row remain owned.
     PreservedByNativeStop,
 }
 
@@ -100,25 +85,18 @@ impl InflightDisposition {
     }
 }
 
-/// A pending-queue snapshot read only: its memory depth, disk presence and queued message ids.
 pub trait PendingQueueView {
     fn queue_depth(&self) -> usize;
     fn disk_present(&self) -> Option<bool>;
     fn message_ids(&self) -> &[u64];
 }
 
-/// A provider channel's turn stop, judged before its first write; nothing written.
 pub trait TurnStopJudgement {
-    /// The channel's active turn runs on a host that is not a confirmed legacy tmux, or its
-    /// turn could not be read.
     fn host_refused(&self) -> bool;
     fn unobserved_reason(&self) -> Option<&'static str>;
-    /// The session the verdict judged.
     fn session(&self) -> Option<String>;
 }
 
-/// The runtime reads, host guards and stops a KE turn stop runs against the registry of
-/// provider runtimes.
 pub trait TurnStopPort: Send + Sync {
     type Shared: Send + Sync;
     type Judged: TurnStopJudgement + Send;
@@ -130,7 +108,6 @@ pub trait TurnStopPort: Send + Sync {
         channel: ChannelId,
     ) -> BoxFuture<'a, Self::Judged>;
 
-    /// Stops the judged turn on the runtime the verdict resolved; `None` with no runtime.
     fn stop_judged_provider_channel<'a>(
         &'a self,
         judged: Self::Judged,
@@ -138,7 +115,6 @@ pub trait TurnStopPort: Send + Sync {
         cleanup_policy: TmuxCleanupPolicy,
     ) -> BoxFuture<'a, Option<RuntimeTurnStopResult>>;
 
-    /// A turn stop on `shared`'s channel run on the session a force-kill verdict approved.
     fn stop_channel_runtime<'a>(
         &'a self,
         shared: &'a Arc<Self::Shared>,
@@ -149,7 +125,6 @@ pub trait TurnStopPort: Send + Sync {
         approved: Option<Option<&'a str>>,
     ) -> BoxFuture<'a, RuntimeTurnStopResult>;
 
-    /// The cleanup path of a preserve stop of the runtime turn found by these keys.
     fn stop_runtime_turn_preserving_watcher<'a>(
         &'a self,
         provider_name: Option<&'a str>,
@@ -192,7 +167,6 @@ pub trait TurnStopPort: Send + Sync {
         caller: &'a str,
     ) -> BoxFuture<'a, Option<Arc<Self::Shared>>>;
 
-    /// Whether everything `channel_id`'s runtime would stop is the session a verdict approved.
     fn runtime_target_holds<'a>(
         shared: &'a Self::Shared,
         provider: &'a ProviderKind,
@@ -200,7 +174,6 @@ pub trait TurnStopPort: Send + Sync {
         approved: Option<&'a str>,
     ) -> BoxFuture<'a, bool>;
 
-    /// The host gate for a caller that read `session_key` from its own row, with the row lookup.
     fn row_gate<'a>(
         pool: &'a PgPool,
         stored_provider: Option<&'a str>,
@@ -210,7 +183,6 @@ pub trait TurnStopPort: Send + Sync {
         caller: &'a str,
     ) -> BoxFuture<'a, (ChannelTeardown, HostedLookup)>;
 
-    /// The inflight finalizer backfill the cancel lookup writes, run only once the guard admits.
     fn backfill_inflight_after_guard(provider: &ProviderKind, channel_id: ChannelId);
 
     fn record_stop_tombstone<'a>(
@@ -222,7 +194,6 @@ pub trait TurnStopPort: Send + Sync {
     fn clear_inflight_by_channel(provider: &ProviderKind, channel_id: ChannelId) -> bool;
 }
 
-/// A shared registry answers as the registry it holds.
 impl<T: TurnStopPort> TurnStopPort for Arc<T> {
     type Shared = <T as TurnStopPort>::Shared;
     type Judged = <T as TurnStopPort>::Judged;
