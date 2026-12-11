@@ -379,3 +379,69 @@ fn one_input_result_survives_compression_and_the_floor_refuses_old_evidence() {
         Err(Refusal::BelowFloor)
     );
 }
+
+#[test]
+fn provider_error_only_turn_settles_and_frees_the_channel() {
+    let mut settlement = ChannelSettlement::new(
+        CHANNEL,
+        EPOCH,
+        Budget {
+            passive: 0,
+            debt: 1,
+        },
+    );
+    plan(&mut settlement, "x", 1, 1).unwrap();
+    keyed_with_receipt(&mut settlement, "x", 1, 20);
+    assert_eq!(
+        plan(&mut settlement, "y", 2, 2),
+        Err(Refusal::AdmissionHeld)
+    );
+
+    for command in [executed(20), Command::AckCleanup, Command::Retire] {
+        run(&mut settlement, "x", command).unwrap();
+    }
+    durable(&mut settlement, SettlementEvent::CloseSource { ordinal: 1 }).unwrap();
+
+    assert!(!settlement.input_not_sent(1));
+    plan(&mut settlement, "y", 2, 2).unwrap();
+}
+
+#[test]
+fn operator_release_without_a_live_turn_settles_only_its_attempt() {
+    let mut settlement = ChannelSettlement::new(
+        CHANNEL,
+        EPOCH,
+        Budget {
+            passive: 0,
+            debt: 2,
+        },
+    );
+    for (key, ordinal) in [("x", 1), ("y", 2)] {
+        plan(&mut settlement, key, ordinal, ordinal).unwrap();
+        run(&mut settlement, key, Command::BindSource(handle(ordinal))).unwrap();
+        run(&mut settlement, key, Command::MarkKeyed).unwrap();
+    }
+    assert_eq!(
+        plan(&mut settlement, "z", 3, 3),
+        Err(Refusal::AdmissionHeld)
+    );
+
+    for command in [
+        Command::CommitControl(Control::OperatorReleased),
+        Command::AckCleanup,
+        Command::Retire,
+    ] {
+        run(&mut settlement, "x", command).unwrap();
+    }
+    durable(&mut settlement, SettlementEvent::CloseSource { ordinal: 1 }).unwrap();
+
+    assert!(run(&mut settlement, "x", executed(20)).is_err());
+    assert!(matches!(
+        settlement.attempt(&id("y")).unwrap().phase,
+        AttemptPhase::Keyed {
+            source: Some(_),
+            ..
+        }
+    ));
+    plan(&mut settlement, "z", 3, 3).unwrap();
+}
