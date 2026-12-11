@@ -80,7 +80,7 @@ fn a_sink_frame_waits_only_for_its_confirmed_admission_and_is_withheld() {
                     if mismatch == "own" {
                         candidate.invalidate_first(token.turn_nonce(), None);
                     }
-                    await_within(work, WAIT_CAP).await.expect("sink outcome")
+                    Ok(await_within(work, WAIT_CAP).await.expect("sink outcome"))
                 }
             };
             assert!(
