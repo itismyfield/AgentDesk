@@ -22,6 +22,8 @@ mod decision_api;
 mod decisions;
 #[cfg(test)]
 mod decisions_tests;
+#[cfg(all(test, unix))]
+mod desktop_handoff_pg_tests;
 pub mod discord;
 pub mod dispatched_sessions;
 pub mod dispatches;
