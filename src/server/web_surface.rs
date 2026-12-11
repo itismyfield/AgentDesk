@@ -17,9 +17,6 @@ pub(super) fn router(
     include_hook_receiver: bool,
 ) -> Router {
     let dashboard_enabled = state.config.cluster.runtime_profile.modules().dashboard;
-    let handoff = routes::desktop_handoff::Surface::new(
-        dashboard_enabled && dashboard_dir.join("index.html").is_file(),
-    );
     let peer_filter = peer_filter::PeerFilter::new(state.config.server.peer_filter);
     let browser_guard = browser_guard::BrowserGuard::new(&state.config);
     let access = DashboardAccess::new(&state.config).with_browser_guard(browser_guard.clone());
@@ -55,11 +52,6 @@ pub(super) fn router(
             .route("/settings", get(runner_entry))
     };
     // Outermost, so static files, fallbacks, /ws and hook routes are filtered too.
-    let app = app
-        .layer(axum::middleware::from_fn(
-            routes::desktop_handoff::page_gate,
-        ))
-        .layer(axum::Extension(handoff));
     peer_filter.wrap(browser_guard.wrap(app))
 }
 
@@ -73,13 +65,7 @@ async fn runner_entry() -> impl axum::response::IntoResponse {
 #[cfg(test)]
 mod tests;
 
-fn redact_request_path(path: &str) -> &str {
-    if path.starts_with("/api/handoffs/") {
-        return "/api/handoffs/***";
-    }
-    if path.starts_with("/handoff/") {
-        return "/handoff/***";
-    }
+fn redact_hook_path(path: &str) -> &str {
     match path
         .strip_prefix("/api/routines/")
         .and_then(|rest| rest.split_once('/'))

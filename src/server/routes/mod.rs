@@ -22,9 +22,7 @@ mod decision_api;
 mod decisions;
 #[cfg(test)]
 mod decisions_tests;
-pub(super) mod desktop_handoff;
-#[cfg(all(test, unix))]
-mod desktop_handoff_pg_tests;
+mod desktop_handoff;
 pub mod discord;
 pub mod dispatched_sessions;
 pub mod dispatches;

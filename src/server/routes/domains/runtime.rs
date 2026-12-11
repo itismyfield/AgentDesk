@@ -12,7 +12,10 @@ use axum::{
 };
 
 pub(crate) fn router(state: AppState) -> ApiRouter {
-    let handoff = super::super::desktop_handoff::router(state.clone());
+    let driver = dirs::home_dir()
+        .unwrap_or_default()
+        .join(".local/bin/cua-driver");
+    let handoff = super::super::desktop_handoff::router(state.clone(), driver);
     protected_api_domain(
         Router::new()
             .route(
