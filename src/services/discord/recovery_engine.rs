@@ -59,7 +59,7 @@ mod terminal_watcher;
 // helper cluster (handoff message, ready-for-input probes, worktree info /
 // spawn-cwd derivation) into a leaf module.
 #[path = "recovery_engine/analytics_transcript.rs"]
-mod analytics_transcript;
+pub(in crate::services::discord) mod analytics_transcript;
 #[cfg(unix)]
 #[path = "recovery_engine/producer_resume.rs"]
 pub mod producer_resume;
@@ -98,6 +98,8 @@ pub mod runtime;
 // their existing names.
 #[path = "recovery_engine/completion_delivery.rs"]
 pub mod completion_delivery;
+#[path = "recovery_engine/restart_notice.rs"]
+mod restart_notice;
 #[path = "recovery_engine/unadopted_answer.rs"]
 mod unadopted_answer;
 // #3834 r2: behavior-preserving extraction of the restart-path inflight recovery

@@ -1,4 +1,3 @@
-use super::outbound::notification_policy::scoped_flags;
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, CreateActionRow, CreateMessage, EditMessage, Message, MessageId};
@@ -179,10 +178,7 @@ pub async fn dispatch_channel_message(
     super::outbound::raw_output::request(
         channel_id,
         super::outbound::raw_output::Operation::Post,
-        channel_id.send_message(
-            http,
-            scoped_flags(channel_id.get(), message).allowed_mentions(relay_allowed_mentions()),
-        ),
+        channel_id.send_message(http, message.allowed_mentions(relay_allowed_mentions())),
     )
     .await
 }
@@ -201,7 +197,7 @@ pub(in crate::services::discord) async fn send_channel_message_with_nonce(
     super::outbound::raw_output::request(
         channel_id,
         super::outbound::raw_output::Operation::Post,
-        channel_id.send_message(http, scoped_flags(channel_id.get(), message)),
+        channel_id.send_message(http, message),
     )
     .await
 }
@@ -222,7 +218,7 @@ pub(in crate::services::discord) async fn send_channel_message_with_reference(
     super::outbound::raw_output::request(
         channel_id,
         super::outbound::raw_output::Operation::Post,
-        channel_id.send_message(http, scoped_flags(channel_id.get(), message)),
+        channel_id.send_message(http, message),
     )
     .await
     .inspect(|message| {
@@ -247,7 +243,7 @@ pub(in crate::services::discord) async fn send_channel_message_with_reference_an
     super::outbound::raw_output::request(
         channel_id,
         super::outbound::raw_output::Operation::Post,
-        channel_id.send_message(http, scoped_flags(channel_id.get(), message)),
+        channel_id.send_message(http, message),
     )
     .await
 }

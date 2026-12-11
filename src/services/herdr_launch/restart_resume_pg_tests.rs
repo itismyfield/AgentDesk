@@ -40,7 +40,7 @@ impl HerdrLaunchHost for CodexHost {
 async fn codex_restart_pending_keeps_resume_boundary_before_create_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let runtime = crate::config::runtime_root().unwrap();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut owner = owner(CHANNEL);
     owner.provider = "codex".into();
@@ -228,6 +228,8 @@ enum ResumeDrift {
     Clear,
     Profile,
     Root,
+    Truncated,
+    TruncatedBeforeRepin,
     Retry,
     ResetJournal,
     FreshRetry,
@@ -254,10 +256,16 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
     let session_id = uuid::Uuid::new_v4().to_string();
     let cwd = home.path();
     let bytes = format!("{}\n", serde_json::json!({"sessionId": session_id}));
+    let unverified = matches!(drift, ResumeDrift::TruncatedBeforeRepin);
+    let truncated = unverified || matches!(drift, ResumeDrift::Truncated);
+    let mut captured = bytes.clone();
+    if truncated {
+        captured.push_str("{}\n");
+    }
     let make_source = |provider_home: &Path| {
         let path = claude_transcript_path(cwd, &session_id, Some(provider_home)).unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, &bytes).unwrap();
+        std::fs::write(&path, &captured).unwrap();
         let meta = std::fs::metadata(&path).unwrap();
         SourceId {
             session_id: session_id.clone(),
@@ -286,8 +294,8 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         } else {
             source.clone()
         },
-        captured_through: bytes.len() as u64,
-        prefix_hash: hex::encode(Sha256::digest(bytes.as_bytes())),
+        captured_through: captured.len() as u64,
+        prefix_hash: hex::encode(Sha256::digest(captured.as_bytes())),
         retired: false,
         transition_cleanup: None,
     };
@@ -296,11 +304,20 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         serde_json::to_vec(&cursor).unwrap(),
     )
     .unwrap();
+    if truncated {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&source.path)
+            .unwrap()
+            .set_len(bytes.len() as u64)
+            .unwrap();
+    }
     let binding = serde_json::json!({
         "seq": 1, "channel_id": channel, "provider": "claude", "tmux_session": owner.logical_key,
-        "execution_nonce": N0, "old": null, "new": {"source": pinned}, "cause": "continuation",
+        "execution_nonce": N0, "old": null, "new": {"source": pinned},
+        "cause": if unverified { "resume" } else { "continuation" },
         "parent_hint": null, "evidence": {"hook_event": "session_start", "received_at": "2000-01-01T00:00:00Z"},
-        "committed_at": "2000-01-01T00:00:00Z", "verified": true,
+        "committed_at": "2000-01-01T00:00:00Z", "verified": !unverified,
     });
     let log = events::log_path(channel).unwrap().unwrap();
     std::fs::create_dir_all(log.parent().unwrap()).unwrap();
@@ -315,6 +332,28 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
     )
     .unwrap();
     write_claude_session_auth(&owner.logical_key, &session_id, "default").unwrap();
+    if unverified {
+        use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, context_path};
+        let context = BindingContext {
+            schema: 1,
+            provider: "claude".into(),
+            created_at: chrono::Utc::now(),
+            execution_nonce: N0.into(),
+            tmux_session: owner.logical_key.clone(),
+            channel_id: Some(channel),
+            owner_runtime_root: owner.runtime_root.clone(),
+            host: None,
+            expected_native_session_id: Some(session_id.clone()),
+            launch_mode: "resume".into(),
+            provider_root: None,
+            first_prompt_digest: None,
+            source_policy: None,
+            resume_start: None,
+        };
+        let context_file = context_path("claude", N0).unwrap();
+        std::fs::create_dir_all(context_file.parent().unwrap()).unwrap();
+        std::fs::write(context_file, serde_json::to_vec(&context).unwrap()).unwrap();
+    }
 
     let row = record(&owner, N0, HostedState::Retired);
     seed_row(pool, (!legacy).then(|| wire(&row))).await;
@@ -356,6 +395,8 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         after_selection: Box::new(move || match drift {
             ResumeDrift::None
             | ResumeDrift::Root
+            | ResumeDrift::Truncated
+            | ResumeDrift::TruncatedBeforeRepin
             | ResumeDrift::Retry
             | ResumeDrift::ResetJournal
             | ResumeDrift::FreshRetry
@@ -455,8 +496,19 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             assert_eq!(raw["state"], "retired");
         }
     } else {
-        let raw = raw.unwrap();
+        if unverified {
+            let (pin, _) =
+                events::claude_history_at(channel, &turn.owner.logical_key, Some(N0)).unwrap();
+            assert_eq!(pin.as_ref().map(|(file, _)| file), Some(&source));
+        }
         assert_eq!(host.creates.load(Ordering::SeqCst), 0, "{drift:?}: {error}");
+        if truncated {
+            assert!(
+                error.contains("resume transcript shrank or changed identity"),
+                "{error}"
+            );
+        }
+        let raw = raw.unwrap();
         assert_eq!(raw["state"], "retired", "{drift:?}: {error}");
         assert_eq!(marker_nonce.trim(), N0);
     }
@@ -554,7 +606,7 @@ async fn replace_hosted_owner(pool: &PgPool) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claude_resume_plan_preserves_reboot_evidence_after_pending_and_marker_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let pin = resume_plan_handoff(&pool, ResumeDrift::None).await;
     use crate::db::dispatched_sessions::hosted_execution::resume_plan::{
@@ -605,7 +657,7 @@ async fn claude_resume_plan_preserves_reboot_evidence_after_pending_and_marker_p
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claude_resume_plan_rejects_stale_owner_target_and_clear_before_effect_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for drift in [
         ResumeDrift::Owner,
@@ -613,6 +665,8 @@ async fn claude_resume_plan_rejects_stale_owner_target_and_clear_before_effect_p
         ResumeDrift::Clear,
         ResumeDrift::Profile,
         ResumeDrift::Root,
+        ResumeDrift::Truncated,
+        ResumeDrift::TruncatedBeforeRepin,
     ] {
         sqlx::query("DELETE FROM sessions")
             .execute(&pool)
@@ -637,7 +691,7 @@ async fn claude_resume_plan_rejects_stale_owner_target_and_clear_before_effect_p
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claude_resume_plan_retries_the_same_original_after_a_late_own_start_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for drift in [ResumeDrift::Retry, ResumeDrift::ResetJournal] {
         sqlx::query("DELETE FROM sessions")
@@ -651,13 +705,13 @@ async fn claude_resume_plan_retries_the_same_original_after_a_late_own_start_pg(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claude_resume_plan_ignores_legacy_status_drift_during_handoff_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     resume_plan_handoff(&db.connect_and_migrate().await, ResumeDrift::LegacyStatus).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claude_resume_plan_keeps_force_fresh_fence_after_an_unbound_exit_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     resume_plan_handoff(&db.connect_and_migrate().await, ResumeDrift::FreshRetry).await;
 }

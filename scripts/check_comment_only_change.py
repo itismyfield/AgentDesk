@@ -25,8 +25,11 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import re
 import subprocess
 import sys
+from collections.abc import Iterable
+from io import BytesIO
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -41,11 +44,12 @@ class GitError(RuntimeError):
     pass
 
 
-def git(*args: str, binary: bool = False) -> str | bytes:
+def git(*args: str, binary: bool = False, input_bytes: bytes | None = None) -> str | bytes:
     result = subprocess.run(
         ["git", "-C", str(REPO_ROOT), *args],
         check=False,
         capture_output=True,
+        input=input_bytes,
     )
     if result.returncode != 0:
         raise GitError(
@@ -135,6 +139,66 @@ def parse_name_status(payload: str) -> list[tuple[str, str, str]]:
     return entries
 
 
+def commit_diff(base: str, head: str) -> tuple[list[tuple[str, str, str]], dict[str, tuple[str, str]]]:
+    payload = git("diff", "--raw", "--no-abbrev", "--find-renames", "-z", base, head, "--")
+    fields = iter(payload.split("\0"))
+    entries = []
+    sides = {}
+    for header in fields:
+        if not header:
+            break
+        _, _, base_oid, head_oid, status = header.split()
+        status = status[0]
+        old_path = next(fields)
+        new_path = next(fields) if status in ("R", "C") else old_path
+        entries.append((status, old_path, new_path))
+        if status not in ("A", "D", "R", "C") and new_path.endswith(".rs"):
+            sides[new_path] = (base_oid, head_oid)
+    return entries, sides
+
+
+def decode_source(raw: bytes) -> str | None:
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def read_blobs(oids: Iterable[str]) -> dict[str, str | None]:
+    requested = dict.fromkeys(
+        oid for oid in oids if re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", oid)
+    )
+    if not requested:
+        return {}
+    requests = "".join(f"{oid}\n" for oid in requested).encode("ascii")
+    try:
+        frames = BytesIO(git("cat-file", "--batch", binary=True, input_bytes=requests))
+    except GitError:
+        return {}
+
+    blobs = {}
+    for oid in requested:
+        header = frames.readline()
+        if not header.endswith(b"\n"):
+            return {}
+        fields = header.split()
+        expected = oid.encode("ascii")
+        if fields == [expected, b"missing"]:
+            continue
+        if len(fields) != 3 or fields[0] != expected or not fields[2].isdigit():
+            return {}
+        try:
+            size = int(fields[2])
+            raw = frames.read(size)
+        except (ValueError, OverflowError):
+            return {}
+        if len(raw) != size or frames.read(1) != b"\n":
+            return {}
+        if fields[1] == b"blob":
+            blobs[oid] = decode_source(raw)
+    return blobs if not frames.read(1) else {}
+
+
 def read_side(rev: str, path: str) -> str | None:
     if rev == WORKING_TREE:
         candidate = REPO_ROOT / path
@@ -146,10 +210,7 @@ def read_side(rev: str, path: str) -> str | None:
             raw = git("show", f"{rev}:{path}", binary=True)
         except GitError:
             return None
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
+    return decode_source(raw)
 
 
 def resolve_base(base_ref: str, head_ref: str) -> str:
@@ -159,11 +220,8 @@ def resolve_base(base_ref: str, head_ref: str) -> str:
 
 def check(base_ref: str, head_ref: str, allow_non_rust: bool) -> int:
     base = resolve_base(base_ref, head_ref)
-    diff_args = ["diff", "--name-status", "--find-renames", "-z", base]
-    if head_ref != WORKING_TREE:
-        diff_args.append(head_ref)
-    entries = parse_name_status(git(*diff_args))
     if head_ref == WORKING_TREE:
+        entries = parse_name_status(git("diff", "--name-status", "--find-renames", "-z", base))
         # git diff omits untracked files. Treat them as additions, keeping
         # Git's ignore rules and NUL-delimited paths intact.
         entries.extend(
@@ -171,6 +229,9 @@ def check(base_ref: str, head_ref: str, allow_non_rust: bool) -> int:
             for path in git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
             if path
         )
+    else:
+        entries, sides = commit_diff(base, head_ref)
+        blobs = read_blobs(oid for pair in sides.values() for oid in pair)
 
     rust = [entry for entry in entries if entry[2].endswith(".rs")]
     other = [entry for entry in entries if not entry[2].endswith(".rs")]
@@ -186,8 +247,12 @@ def check(base_ref: str, head_ref: str, allow_non_rust: bool) -> int:
         if status in ("R", "C"):
             failures.append(f"{old_path} -> {new_path}: renamed or copied, not a comment edit")
             continue
-        base_text = read_side(base, old_path)
-        head_text = read_side(head_ref, new_path)
+        if head_ref == WORKING_TREE:
+            base_text = read_side(base, old_path)
+            head_text = read_side(head_ref, new_path)
+        else:
+            base_oid, head_oid = sides[new_path]
+            base_text, head_text = blobs.get(base_oid), blobs.get(head_oid)
         if base_text is None or head_text is None:
             failures.append(f"{new_path}: could not read both sides as UTF-8 text")
             continue

@@ -211,7 +211,7 @@ fn identity_unresolved_idle_front(name: &str, resolves: bool) {
     intake.runtime.block_on(async {
         let original = front_is_held(&fx, &intake, before, &heads).await;
         if !resolves {
-            settles_at_due(&fx, &intake, &original, before, &heads, true).await;
+            settles_at_due(&fx, &intake, &original, before, &heads).await;
             return;
         }
         // A terminal-direct turn ends in the pane; observing it brings the binding back.
@@ -248,32 +248,34 @@ fn an_idle_pane_whose_identity_never_resolves_is_settled_unsent_at_its_due_pg() 
     identity_unresolved_idle_front("restart-identity-idle-unresolved", false);
 }
 
-/// A live pinned provider with no conclusive turn record has a readiness deadline.
+/// A permission-mode tail leaves the turn undecided while the same pane can take input.
 #[test]
-fn a_live_pane_with_unknown_jsonl_settles_unsent_at_its_due_pg() {
-    let fx = Fixture::with_root(
-        "live-unknown-jsonl",
-        None,
-        crate::config::TestRuntimeRootGuard::new(),
-    );
-    let (_, started) = reconnect::launch(&fx, &Arc::new(Launcher::default()));
-    let before = fx.rig.sends().len();
-    let _registry = fx.rig.registry_on_this_thread();
-    let _admission = open_admission();
-    let _gate = discord::router::intake_gate::busy_inject::test_support::open_gate(CHANNEL);
-    let intake = Intake::new(&fx, &started);
-    append(
-        &started.path,
-        &[
-            json!({"type":"result","sessionId":started.session}),
-            json!({"type":"permission-mode","sessionId":started.session}),
-        ],
-    );
-    show_idle_screen(&fx);
-    let heads = late_tests::write_on_enter(&fx, &intake, &started.session, &started.path, false);
-    intake.runtime.block_on(async {
-        let original = front_is_held(&fx, &intake, before, &heads).await;
-        settles_at_due(&fx, &intake, &original, before, &heads, false).await;
+fn a_verified_pane_with_unknown_jsonl_delivers_the_original_once_pg() {
+    front_delivers_once(|fx, started| {
+        use crate::services::tui_turn_state::{
+            TuiTurnState, observe_claude_jsonl_running_turn_state,
+        };
+
+        let pin = crate::services::tui_prompt_dedupe::binding_events::pinned_source(
+            CHANNEL,
+            fx.logical(),
+        )
+        .unwrap()
+        .expect("the live execution has a pinned source");
+        assert_eq!(pin.path, started.path);
+        assert_eq!(pin.session_id, started.session);
+        append(
+            &started.path,
+            &[
+                json!({"type":"result","sessionId":started.session}),
+                json!({"type":"permission-mode","sessionId":started.session}),
+            ],
+        );
+        assert_eq!(
+            observe_claude_jsonl_running_turn_state(&started.path),
+            TuiTurnState::Unknown,
+        );
+        show_idle_screen(fx);
     });
 }
 
@@ -322,7 +324,6 @@ async fn settles_at_due(
     original: &PendingQueueItem,
     before: usize,
     heads: &Arc<Mutex<Vec<Value>>>,
-    identity: bool,
 ) {
     let (held, due, wait_ms) = intake
         .mailbox
@@ -337,7 +338,7 @@ async fn settles_at_due(
         })
         .await
         .unwrap();
-    assert_eq!(held, identity);
+    assert!(held);
     assert_eq!(wait_ms, 10_000);
     let ticked = intake
         .mailbox
@@ -360,12 +361,10 @@ async fn settles_at_due(
     let snapshot = settled.await.unwrap();
     let entry = &snapshot["refused_fronts"][0];
     assert_eq!(entry["input"]["identity"]["primary"], original.message_id);
-    let reason = if identity {
-        "readiness_deadline: busy_identity_unproven"
-    } else {
-        "readiness_deadline: busy_readiness_unproven"
-    };
-    assert_eq!(entry["reason"], reason, "{snapshot}");
+    assert_eq!(
+        entry["reason"], "readiness_deadline: busy_identity_unproven",
+        "{snapshot}"
+    );
     assert_eq!(snapshot["items"], json!([]), "{snapshot}");
     assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
     assert!(snapshot["head_injection"].is_null() && !snapshot.to_string().contains(INPUT));

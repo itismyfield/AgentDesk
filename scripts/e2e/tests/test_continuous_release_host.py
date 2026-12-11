@@ -536,16 +536,15 @@ class Supervisor(Fixture):
         self.assertEqual(release_host.tick(self.path, now=1000), {"status": "DISABLED"})
         self.assertEqual(release_host.after_deploy(self.path, "deploy-1", HEAD), {"status": "DISABLED"})
         self.assertEqual(sorted(path.name for path in self.root.iterdir()), before, "a machine that never ran stays untouched")
-        state, pending = self.root / "state", {"schema_version": 1, "observed": {}, "events": {"e": {"status": "pending"}}}
-        write_json(state / "outbox.json", pending)
+        state = self.root / "state"
         for now in (1100, 1200):  # The second round is a run that was in flight at the switch publishing enabled again.
-            self.assertEqual(publication.heartbeat(state, {**self.config, "enabled": True}, now - 50)["outbox_pending"], 1)
+            self.assertTrue(publication.heartbeat(state, {**self.config, "enabled": True}, now - 50)["enabled"])
             release_host.tick(self.path, now=now)
             shown = consumer.view(state / "status.json", head=HEAD, now=now + 5000)
-            self.assertEqual((shown["check"]["result"], shown["monitor"]["enabled"], shown["monitor"]["pending_alerts"]), ("DISABLED", 0, 0))
+            self.assertEqual((shown["check"]["result"], shown["monitor"]["enabled"]), ("DISABLED", 0))
         release_host.tick(self.path, now=1300)
         self.assertEqual(read_json(state / "status.json", {})["heartbeat_at"], 1200, "an off status is not rewritten")
-        self.assertEqual((self.detail.call_count, read_json(state / "outbox.json", {})), (0, pending))
+        self.assertEqual(self.detail.call_count, 0)
 
     def test_core_request_is_one_per_head_and_slot_and_yields_to_a_waiting_deploy_or_fresh_result(self):
         with mock.patch.object(runner, "tick", return_value={"status": "NOT_DUE"}) as ticked:

@@ -1,6 +1,6 @@
 //! A worker leaves an O channel's rows to its ready gateway and keeps draining other channels.
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::intake_outbox::{InsertPendingPayload, insert_pending};
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::cluster::intake_worker::*;
 use crate::services::tui_o::cutover::test_override;

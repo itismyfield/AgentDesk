@@ -33,7 +33,7 @@ Base `9d60fd0b33ef`, Refs #8591 #8328. The restart configuration models the two 
 |---|---|
 | Boot and turn-mode reconfirmation (`runtime_bootstrap.rs:311`, `runtime_bootstrap/o_writer_host.rs:435`, `recovery_engine/herdr_before_start_restart.rs:28`, `router/intake_dispatch.rs`) | The supervisor observes the registered provider and channel after confirmation. |
 | Queued and inflight restore (`runtime_bootstrap/recovery_flush.rs:43`, `runtime_bootstrap/queued_recovery.rs:190`) | An inflight owner holds absence even when a historical candidate is missing from inventory. |
-| Watcher restore and retry after source rediscovery (`watchers/lifecycle/restore.rs:17`, `watchers/lifecycle/restore_retry.rs:83,166`) | A live session or watcher claim blocks absence. |
+| Boot watcher restore (`watchers/lifecycle/restore.rs`, `restore_tmux_watchers`) and local Codex source admission (`activity/unbound/exact_bound.rs`, `LocalCodexSource`) | A live session or watcher claim blocks absence. A confirmed local Codex turn-mode owner can read its verified rehydrated transcript and request a queue wake after discovery. |
 | Claude and Codex source discovery and Herdr reconnect (`tui_prompt_relay/source_tick.rs:27,115`, `recovery_engine/herdr_reader.rs:162`, `tui_prompt_relay/herdr_source.rs:296`) | The same admitted execution reaches transcript reading. |
 | First input and subsequent source binding (`router/message_handler/intake_turn/session_preparation.rs:46`, `tui_prompt_relay/hook_observer.rs:86`) | Input can arrive while Unknown or after `Idle/no_session`. A restored provider conversation ID supplies resume context. |
 | #7513 local Legacy idle expiry and scheduled snapshot completion (`session_idle_cleanup.rs:212`, `services/scheduled_messages/turn_completion.rs:107`, `activity/unbound/live.rs:565`) | The canonical Legacy row is `disconnected`. The latest binding points to a completed scheduled pane still in tmux. `LocalInventory` excludes that pane when terminal evidence, ownership and the binding incarnation agree. |
@@ -48,3 +48,57 @@ TLC 1.7.4 checked 9,542 generated states and 5,216 distinct states for `TurnPres
 The existing PG canonical-lookup test now expects `Idle/no_session` when both locators miss and inventory is empty. A deleted row and a row outside the requested tuple at an unrelated key both leave only binding history in scope. A live historical pane still yields `watcher_unbound`. The tuple-mismatch cases also attach the historical key to the foreign row and assert `session_identity_unresolved` when that mismatch is visible. The invalid primary keys, ambiguous result, and failed read retain their Hold assertions.
 
 The disconnected Legacy row can select `HistoricalInventory` only on a channel with a configured Herdr endpoint (`activity/unbound/live.rs:413`, `activity/unbound/live_scope.rs:80`). The local path retains the completed-scheduled exclusion. On `02d2583c159b`, the new PG regression selected one test and failed with `Unknown/watcher_unbound` instead of `Idle/no_session` after idle cleanup and scheduled completion.
+
+## Watchdog legacy watcher retry over a native TUI episode (#7651 D14)
+
+Base `68695a5794`, Refs #7651. The periodic watchdog pinned the current inflight row and re-entered the legacy watcher rebind even when that row explicitly recorded a Claude or Codex TUI runtime. tui_o relays such episodes. The `Watchdog*` scenario models one channel's absence entry, a pinned episode, one optional successor, one restart, owner settlement and the next input.
+
+| Model transition | Code coordinate |
+|---|---|
+| `WatchdogPin` | `health/watcher_respawn.rs:581` due gate, `:650` load and pin the current row |
+| `WatchdogDecide("fixed")` retire | `health/watcher_respawn.rs:656` → `health/watcher_respawn/native_tui_retire.rs:18` exact pin lock, `:22` explicit `ClaudeTui`/`CodexTui`, `:31` clear the absence entry |
+| `WatchdogDecide` rebind | `health/watcher_respawn.rs:659` → `health.rs:747` (`legacy_rebind_enter`, `watcher_respawn.rs:364`); a mismatched pin is refused, so only a verified pin attaches |
+| `WatchdogOwnerSettle` | tui_o row end (`tui_prompt_relay/claude_idle_runtime.rs:8-50`, `recovery_engine/herdr_row_end.rs:34-72`) |
+| `WatchdogStart` | `queue_io/input_owner/closed.rs:11-34`, `queue_dispatch.rs:218-243` |
+| `WatchdogSweep` | `health/watcher_respawn.rs:171` re-arms an unwatched open turn on every tick, including after boot |
+| `WatchdogRestart`/`WatchdogBoot` | The absence map and watchers are process memory; the row survives |
+
+Entry census into the legacy rebind from the watchdog retry: W1 `retry_pending_watcher_respawns` in `health/watcher_respawn.rs` calls `retry_pending_watcher_respawn` in `health/watcher_respawn/live_bridge_guard.rs`, which admits `retry_pending_watcher_respawn_admitted` in `health/watcher_respawn.rs`. W2 `sweep_and_retry_absences` in `health/watcher_respawn.rs` reaches W1. W3 `respawn_watcher_after_force_clean` in `health/watcher_respawn.rs` calls `rebind_inflight_after_force_clean` in `health.rs`. The fix gates W3 at its only watchdog caller. The kind comes only from the row's explicit `runtime_kind`. An unset kind, a changed row or a failed lock keeps the existing path.
+
+The model has one assumption. A legacy watcher attached to a native episode suppresses tui_o settlement, so the turn's owner never ends while it holds the channel.
+
+| Config | Result |
+|---|---|
+| `TurnPresenceWatchdogRebindBefore.cfg` | `WatchdogNoNativeLegacyRebind` violated (verified native pin enters the rebind) |
+| `TurnPresenceWatchdogRebindBeforeLiveness.cfg` | `WatchdogNextInputStarts` violated (1,315 generated / 613 distinct); `WatchdogLegacyControlReaches` holds |
+| `TurnPresenceWatchdogRebindFixed.cfg` | Both invariants (`WatchdogNoNativeLegacyRebind`, `WatchdogNoOtherEpisodeChange`) and both properties (`WatchdogNextInputStarts`, `WatchdogLegacyControlReaches`) pass (1,121 generated / 493 distinct) |
+
+Test category ② covers the code: `watchdog_does_not_rebind_native_tui` drives a due retry on a pinned `ClaudeTui` row. It asserts zero `legacy_rebind_enter`, a retired absence entry, the row byte-identical, the mailbox active turn kept, and no re-entry on a later sweep. The same provider's explicit `LegacyTmuxWrapper` control reaches the rebind once.
+
+## Claude presence after operator lease release
+
+Base `0589d7d34c`. The model covers one captured open transcript and one change to the transcript, watch, or hook before publication. A same-turn terminal can arrive before or after release. A later prompt bypasses the released boundary on the next read.
+
+| Transition | Code coordinates |
+|---|---|
+| `ReleaseCapture` | `src/services/discord/turn_presence/activity/operator_boundary.rs:27` captures the key, generation, revision, file fingerprint and open offset. |
+| `ReleaseApply` | `src/services/discord/turn_finalizer/operator_release.rs:428` commits on removal of the exact token. `src/services/discord/health/recovery/zombie_reclaim.rs:36` also commits after a guarded release or confirmed empty mailbox. `operator_boundary.rs:59` checks the captured watch and fingerprint again. |
+| `ReleaseStopArrives` | `src/services/claude_tui/hook_server.rs:505` records hook evidence. `src/services/claude_tui/readiness/mod.rs:784` matches the final `Stop` to the current reply. `src/services/claude_tui/activity/mod.rs:263` admits the reply into the released turn's snapshot. |
+| `ReleaseChange` | `src/services/discord/turn_presence/activity.rs:706` advances the read revision on new bytes. `operator_boundary.rs:71` rejects changed source fingerprints. `src/services/claude_tui/readiness/mod.rs:115` checks the last published hook for the same file and execution. |
+| `ReleaseObserve` | `activity.rs:728` selects the released boundary. `operator_boundary.rs:81` reads Claude activity and `claude_activity.rs:110` shares the scoped terminal check. `activity.rs:738` observes a successor's fresh open transcript as Busy. |
+| `ReleasePublish` | `activity.rs:243` rechecks the watch key, generation, revision, hook snapshot and release fingerprint before publishing. `src/services/claude_tui/activity/mod.rs:202` rechecks the hook with current source authority. |
+
+| Entry into the released presence decision | Path |
+|---|---|
+| Explicit operator release | `src/server/routes/domains/runtime.rs:21` → `src/server/routes/turn_lease.rs:33` → `src/services/discord/turn_lease/registry.rs:30` → `operator_release.rs:237` |
+| Bound input hold resolution | `src/services/discord/queue_io/input_owner/hold_bound.rs:366` → `operator_release.rs:299` |
+| Stalled native custody | `src/services/discord/turn_finalizer/reconcile.rs:418` → `reconcile.rs:130` → `operator_release.rs:266` |
+| Stale session reconciliation by tmux name | `src/server/routes/dispatched_sessions.rs:230` → `src/services/discord/health/recovery/zombie_reclaim.rs:28` and `:47` |
+| Presence and effect reads | `activity.rs:157` and `:470` enter `read_now` at `:479`. The host-checked and ordinary branches at `:566` and `:568` share `judge_with_policy` and the decision at `:728`. The supervisor samples through `src/services/discord/turn_presence/supervisor.rs:903` and publishes through `supervisor.rs:487`. |
+
+| TLC 1.7.4 configuration | Result |
+|---|---|
+| `TurnPresenceOperatorReleaseBefore.cfg` | `ReleaseIdleNeedsSameStop` fails with a ready pane and no same-turn terminal. `ReleaseSameStopSettles` fails with a same-turn terminal and an unready pane. `ReleaseProtectsSuccessor` holds. |
+| `TurnPresenceOperatorReleaseFixed.cfg` | All three invariants hold. TLC explored 456 generated states and 338 distinct states with an empty queue. |
+
+The repository TLC checker matched both configurations' expected results in 3.8 seconds. Category ⑥ covers the model. Category ① regression `operator_release_retires_only_the_observed_open_transcript` observes a verified `Stop` through the hook receiver, then a successor, with screen readiness set to false.

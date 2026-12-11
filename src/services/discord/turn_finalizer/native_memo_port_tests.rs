@@ -107,7 +107,7 @@ async fn poll(capture: &mut SupplyCapture, port: &NativePort) {
 /// A registered native turn without custody yet, its capture and the counted real port.
 struct Rig {
     runtime: crate::config::TestRuntimeRootGuard,
-    db: crate::db::auto_queue::test_support::TestPostgresDb,
+    db: crate::db::test_postgres_db::TestPostgresDb,
     pool: sqlx::PgPool,
     f: Fixture,
     shared: Arc<SharedData>,
@@ -120,7 +120,7 @@ impl Rig {
     /// A withdrawn input's notice needs the pool, so its one connection lets a test starve it.
     async fn new(channel: u64, withdraw: bool) -> Self {
         let runtime = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = match withdraw {
             true => db.connect_and_migrate_with_max_connections(1).await,
             false => db.connect_and_migrate().await,
@@ -169,7 +169,7 @@ impl Rig {
     }
     fn receipts(&self) -> Vec<String> {
         let mut seen = (self.f.history.native_classification_registrations()).unwrap();
-        seen.remove(0).receipts
+        seen.remove(0).receipts.clone()
     }
     async fn custody(&self) {
         let (key, actor) = self.turn.clone();
@@ -282,6 +282,17 @@ async fn executed_native_cleanup_retries_without_a_new_stamp() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::at(runtime.path().join("runtime/retry.json"), 83850033, true);
     supply_rows(&fixture, false, true);
+    {
+        use std::io::Write;
+        let source = fixture.ticket.source.as_ref().unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&source.transcript)
+            .unwrap();
+        let child = serde_json::json!({"type":"progress","isSidechain":true,
+            "sessionId":source.session_id,"agentId":"child","data":{"type":"agent_progress"}});
+        writeln!(file, "{child}").unwrap();
+    }
     let shared = b2b_shared(None);
     let (key, actor) = b2b_active(&fixture, &shared).await;
     b2b_row(&fixture);
@@ -896,7 +907,7 @@ async fn a_cut_source_submits_nothing_until_a_reopened_seed_reads_new_rows_pg() 
 async fn a_refused_boot_record_is_tried_once_until_its_input_changes_pg() {
     use crate::services::discord::turn_finalizer::terminal_handler::native_supply::BOOT_RECORDS;
     let runtime = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let root = runtime.path().join("runtime");
     let f = Fixture::at(root.join("injected_frames.json"), 83850031, true);

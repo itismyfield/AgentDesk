@@ -21,7 +21,7 @@ jobs:
   retry:
     name: Retry infrastructure or known flaky failure once
     if: (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled') && github.event.workflow_run.run_attempt == 1
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       # workflow_run has a write-capable token. Always execute the classifier
       # from the trusted default branch, never from the pull request head.

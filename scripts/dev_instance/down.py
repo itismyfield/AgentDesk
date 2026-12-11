@@ -1,17 +1,14 @@
 """Remove a canonical instance only after its existing owners confirm shutdown."""
 
 import json
-import errno
 import os
 from pathlib import Path
-import socket
 import stat
-import subprocess
 import time
 import uuid
 
 from . import host, keeper, lifecycle
-from .files import InstanceError, _open_dir, _open_parent, _tmux_witness, credential_alias, instance_root, read_regular_text
+from .files import InstanceError, _open_dir, credential_alias, instance_root, read_regular_text
 from .lease import LeaseBusy, acquire
 from .manifest import validate
 
@@ -58,74 +55,6 @@ def _inode(metadata):
     return metadata.st_dev, metadata.st_ino
 
 
-def _close_tmux(manifest, witness, deadline):
-    if not witness:
-        return
-    root = Path(manifest['root'])
-    parent, name = _open_parent(root, 'runtime/tmux/socket', private=True)
-    previous = os.open('.', os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        # Relative addressing keeps the verified directory pinned across short Unix socket paths.
-        os.fchdir(parent)
-        expected = witness[str(root/'runtime/tmux/socket')]
-        def unchanged():
-            metadata = os.stat(name, dir_fd=parent, follow_symlinks=False)
-            if (not stat.S_ISSOCK(metadata.st_mode) or metadata.st_uid != os.geteuid()
-                    or metadata.st_nlink != 1 or _inode(metadata) != expected):
-                raise InstanceError('instance tmux socket changed')
-        def connected():
-            unchanged()
-            with socket.socket(socket.AF_UNIX) as channel:
-                channel.settimeout(max(.001, min(.1, deadline-time.monotonic())))
-                try:
-                    channel.connect(name)
-                    return True
-                except OSError as error:
-                    if error.errno == errno.ECONNREFUSED:
-                        return False
-                    raise lifecycle.CleanupPending(None) from None
-        try:
-            alive = connected()
-        except FileNotFoundError:
-            return
-        if alive:
-            from .manifest import child_environment
-            environment = child_environment(manifest, {})
-            def control(*args):
-                unchanged()
-                try:
-                    result = subprocess.run(['tmux', '-S', name, *args], env=environment,
-                                            stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                            timeout=max(.001, deadline-time.monotonic()))
-                except (OSError, subprocess.TimeoutExpired):
-                    raise lifecycle.CleanupPending(None) from None
-                if result.returncode:
-                    raise lifecycle.CleanupPending(None)
-                return result.stdout
-            sessions = control('list-sessions', '-F', '#{session_name}').splitlines()
-            prefix = manifest['hosts']['tmux']['prefix']
-            if not sessions or any(name != prefix and not name.startswith(prefix+'-') for name in sessions):
-                raise lifecycle.CleanupPending(None)
-            pids = control('list-panes', '-a', '-F', '#{pane_pid}').splitlines()
-            server_pids = control('display-message', '-p', '#{pid}').splitlines()
-            if not pids or not server_pids or any(not pid.isdecimal() or int(pid) <= 1 or int(pid) == os.getpid() for pid in pids + server_pids):
-                raise lifecycle.CleanupPending(None)
-            control('kill-server')
-            for pid in set(map(int, pids + server_pids)):
-                _wait_gone(pid, deadline)
-            try:
-                if connected():
-                    raise lifecycle.CleanupPending(None)
-            except FileNotFoundError:
-                return
-        unchanged()
-        os.unlink(name, dir_fd=parent)
-    finally:
-        os.fchdir(previous)
-        os.close(previous)
-        os.close(parent)
-
-
 def _erase(descriptor, entries, prefix=(), root=None):
     for name in os.listdir(descriptor):
         relative = prefix + (name,)
@@ -168,8 +97,8 @@ def _retired_owner(owner):
         if (owner.get('state') not in {'RUNNING', 'HOLD'}
                 or str(uuid.UUID(owner['nonce'])) != owner['nonce']
                 or type(owner.get('keeper_pid')) is not int or owner['keeper_pid'] <= 1
-                or type(owner.get('resources')) is not list or len(owner['resources']) != 2
-                or {child['kind'] for child in owner['resources']} != {'postgres', 'herdr'}):
+                or type(owner.get('resources')) is not list
+                or sorted(child['kind'] for child in owner['resources']) not in (['herdr', 'postgres'], ['herdr', 'postgres', 'tmux'])):
             return False
         pids = [owner['keeper_pid']] + [child['pid'] for child in owner['resources']]
         return all(type(pid) is int and pid > 1 and not lifecycle._pid_alive(pid) for pid in pids)
@@ -224,11 +153,14 @@ def remove(base, instance_id, ambient):
     root = instance_root(base, instance_id)
     owner = _record(root, keeper.OWNER_FILE)
     run = _record(root, 'runtime/instance-run.json')
+    if owner is not None and (root / keeper.SOCKET_FILE).exists():
+        try:
+            owner = keeper.request(root, owner.get('nonce'), 'witness', timeout=lifecycle.MAX_STOP_GRACE_SECONDS)
+        except EOFError:
+            raise lifecycle.CleanupPending(None) from None
     try:
         sockets = {path: tuple(token) for path, token in (owner or {}).get('sockets', {}).items()
                    if Path(path).exists()}
-        tmux = _tmux_witness(root)
-        sockets.update(tmux)
         manifest = validate(base, instance_id, ambient, check_ports=False, live_sockets=sockets, check_head=False,
                             allow_missing_directories=True, teardown=True)
         relative_sockets = {Path(path).relative_to(root).parts: token for path, token in sockets.items()}
@@ -252,7 +184,6 @@ def remove(base, instance_id, ambient):
         # The shared close-only lease excludes new up while every existing owner is gone.
         if (root.parent / keeper.MARKER_NAME).exists() or (root.parent / keeper.MARKER_NAME).is_symlink():
             raise lifecycle.CleanupPending(None)
-        _close_tmux(manifest, tmux, deadline)
         validate(base, instance_id, ambient, check_ports=False, check_head=False, allow_missing_directories=True,
                  teardown=True)
         entries = _scan(descriptor, root=root)

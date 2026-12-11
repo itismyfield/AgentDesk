@@ -313,7 +313,7 @@ mod tests {
 
     mod pg_integration {
         use super::super::*;
-        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::db::test_postgres_db::TestPostgresDb;
         use serde_json::json;
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

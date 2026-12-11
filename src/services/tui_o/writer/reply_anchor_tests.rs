@@ -57,7 +57,7 @@ fn registrations(
             .find(|(n, _)| *n == nonce)
             .map(|(_, id)| *id)
             .unwrap();
-        registration.ticket.key["identity"]["primary"] = json!(id);
+        std::sync::Arc::make_mut(registration).ticket.key["identity"]["primary"] = json!(id);
     }
     registrations
 }
@@ -85,7 +85,9 @@ fn settle(
     {
         let owner = registrations.iter_mut();
         let mut owner = owner.filter(|r| r.namespace == namespace && r.ticket == ticket);
-        owner.next().unwrap().receipts.push(row);
+        std::sync::Arc::make_mut(owner.next().unwrap())
+            .receipts
+            .push(row);
     }
     let runs = projection.memberships(&registrations).unwrap();
     anchors.settle(
