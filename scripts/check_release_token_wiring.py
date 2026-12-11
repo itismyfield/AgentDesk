@@ -22,6 +22,7 @@ ADK_DEFAULT_PORT=1
 setup_sccache_env() { return 1; }
 _preflight_resource_contention() { return 0; }
 wait_for_live_turns_to_drain_or_fail() { return 0; }
+_restart_report_origin() { return 0; }
 """
 SHELL_ENV = """
 readonly HOME PATH TMPDIR AGENTDESK_ROOT_DIR
