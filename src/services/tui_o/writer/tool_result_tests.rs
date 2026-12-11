@@ -220,6 +220,7 @@ async fn legacy_tool_result_retries_and_refusals_are_excluded_across_restart() {
         let mut store = harness.channel();
         store
             .append_ledger(LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
                 reply_to: None,
                 notice_origin: None,
                 serial: 0,
@@ -236,6 +237,7 @@ async fn legacy_tool_result_retries_and_refusals_are_excluded_across_restart() {
             "posted" => Some(LedgerEntry::Posted {
                 serial: 0,
                 msg_id: 999,
+                tool_card_members: Vec::new(),
                 confirmation: None,
             }),
             "rejected" | "approved" => Some(LedgerEntry::Rejected {
@@ -255,6 +257,7 @@ async fn legacy_tool_result_retries_and_refusals_are_excluded_across_restart() {
                 .unwrap();
         }
         let old = Derived::Piece(PieceWork {
+            tool_card_members: Vec::new(),
             output_origin: None,
             unit_key: key("legacy"),
             index: 0,
@@ -627,6 +630,7 @@ fn tool_image_post_open_image_closes_at_boot_without_lookup() {
     };
     store
         .append_ledger(LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             serial: 0,
             unit_key,
             piece_index: 0,

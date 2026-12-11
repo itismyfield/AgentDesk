@@ -25,6 +25,7 @@ pub use crate::services::tui_o::store::ledger::exclusion_reason::{
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PieceWork {
+    pub tool_card_members: Vec<String>,
     pub unit_key: UnitKey,
     pub index: u32,
     pub payload: String,
@@ -616,6 +617,7 @@ impl UnitDeriver {
         let (pieces, labelled) = split_payload(&content, identity_version);
         let piece = |(index, (payload, _))| {
             Derived::Piece(PieceWork {
+                tool_card_members: Vec::new(),
                 output_origin: None,
                 unit_key: unit_key.clone(),
                 index: u32::try_from(index).unwrap_or(u32::MAX),
@@ -674,6 +676,7 @@ fn image_work(
     let ext = media_type.strip_prefix("image/")?;
     let filename = format!("{}.{ext}", &sha256[..12]);
     let piece = PieceWork {
+        tool_card_members: Vec::new(),
         unit_key: UnitKey {
             native_key: format!("image:{sha256}"),
             kind: UnitKind::ToolImage,

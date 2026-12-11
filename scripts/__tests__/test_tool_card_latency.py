@@ -58,7 +58,7 @@ class ToolCardLatencyTests(unittest.TestCase):
             row("10", "posted", serial=1, msg_id=1001),
         ]
         cases = [
-            ([], 2, "n=1 p50=- p95=- max=- unposted=1 ambiguous=1"),
+            ([], 2, "n=1 p50=0.500000s p95=0.500000s max=0.500000s unposted=1 ambiguous=1"),
             (delayed, 0, "n=2 p50=5.250000s p95=10.000000s max=10.000000s unposted=0 ambiguous=0"),
         ]
         for tail, rc, summary in cases:
@@ -88,6 +88,16 @@ class ToolCardLatencyTests(unittest.TestCase):
             "channel=8 n=0 p50=- p95=- max=- unposted=1 ambiguous=0",
             "total n=2 p50=2.250000s p95=4.000000s max=4.000000s unposted=1 ambiguous=0",
         ])
+
+    def test_reports_each_call_in_a_multi_call_card(self):
+        rows = [
+            call("00", key(7, "claude", "m1:0")),
+            call("03.500", key(7, "claude", "m2:0")),
+            prepare("03.800", 0, key(7, "claude", "m2:0#card")),
+            row("04", "posted", serial=0, msg_id=1000, tool_card_members=["m1:0", "m2:0"]),
+        ]
+        summary = "n=2 p50=2.250000s p95=4.000000s max=4.000000s unposted=0 ambiguous=0"
+        self.assertEqual(self.run_ledgers({7: rows}), [f"channel=7 {summary}", f"total {summary}"])
 
     def test_empty_card_and_retry_preserve_call_attribution(self):
         lines = self.run_ledgers({7: [

@@ -76,6 +76,8 @@ pub enum LedgerEntry {
         anchor: u64,
     },
     Prepared {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tool_card_members: Vec<String>,
         serial: u64,
         unit_key: UnitKey,
         piece_index: u32,
@@ -92,6 +94,8 @@ pub enum LedgerEntry {
         reply_to: Option<Option<u64>>,
     },
     Posted {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tool_card_members: Vec<String>,
         serial: u64,
         msg_id: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -514,6 +518,7 @@ impl LedgerState {
                 }
             }
             LedgerEntry::Prepared {
+                tool_card_members,
                 serial,
                 unit_key,
                 piece_index,
@@ -571,6 +576,7 @@ impl LedgerState {
                     .insert(latest_fingerprint(&unit_key, piece_index), serial);
                 self.latest.insert((unit_key.clone(), piece_index), serial);
                 let piece = PieceRecord {
+                    tool_card_members,
                     unit_key,
                     piece_index,
                     payload,
@@ -840,6 +846,7 @@ mod tests {
             &LedgerEntry::Posted {
                 serial: 0,
                 msg_id: 20,
+                tool_card_members: Vec::new(),
                 confirmation: Some(Box::new(confirmation)),
             },
         )
@@ -881,6 +888,7 @@ mod tests {
             kind,
         };
         LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             reply_to: None,
             local_retry: None,
             notice_origin: None,
@@ -909,6 +917,7 @@ mod tests {
             Posted {
                 serial: 0,
                 msg_id: 20,
+                tool_card_members: Vec::new(),
                 confirmation: None,
             },
             prepared(1, 20),
@@ -929,11 +938,13 @@ mod tests {
                 Posted {
                     serial: 0,
                     msg_id: 20,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 },
                 Posted {
                     serial: 0,
                     msg_id: 21,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 },
             ],
@@ -942,6 +953,7 @@ mod tests {
                 Posted {
                     serial: 0,
                     msg_id: 9,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 },
             ],
@@ -966,12 +978,14 @@ mod tests {
             Posted {
                 serial: 0,
                 msg_id: first,
+                tool_card_members: Vec::new(),
                 confirmation: None,
             },
             prepared(1, first),
             Posted {
                 serial: 1,
                 msg_id: reordered,
+                tool_card_members: Vec::new(),
                 confirmation: None,
             },
             prepared(2, first),
@@ -984,18 +998,21 @@ mod tests {
                 Posted {
                     serial: 0,
                     msg_id: first,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 },
                 prepared(1, first),
                 Posted {
                     serial: 1,
                     msg_id: reordered,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 },
                 prepared(2, first),
                 Posted {
                     serial: 2,
                     msg_id: behind,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 },
             ]);
@@ -1030,6 +1047,7 @@ mod tests {
                     Posted {
                         serial,
                         msg_id: anchor,
+                        tool_card_members: Vec::new(),
                         confirmation: None,
                     }
                 }
@@ -1104,6 +1122,7 @@ mod tests {
             Posted {
                 serial: 0,
                 msg_id: 20,
+                tool_card_members: Vec::new(),
                 confirmation: None,
             },
             prepared(1, 20),

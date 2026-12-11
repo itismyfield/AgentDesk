@@ -620,6 +620,7 @@ fn seed_replay_store(
         let serial = serial as u64;
         writer
             .append_ledger(LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
                 serial,
                 unit_key: piece.unit_key,
                 piece_index: piece.index,
@@ -636,6 +637,7 @@ fn seed_replay_store(
                 .append_ledger(LedgerEntry::Posted {
                     serial,
                     msg_id: 101,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 })
                 .unwrap();
@@ -675,6 +677,7 @@ async fn managed_turn_boot_output_notice_reconciles_herdr_turn_start_pg() {
                 let posted = LedgerEntry::Posted {
                     serial: 1,
                     msg_id: 102,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 };
                 writer.append_ledger(posted).unwrap();
@@ -757,6 +760,7 @@ async fn boot_output_notice_waits_for_tui_o_replay_pg() {
         .append_ledger(LedgerEntry::Posted {
             serial: 1,
             msg_id: 102,
+            tool_card_members: Vec::new(),
             confirmation: None,
         })
         .unwrap();
@@ -821,6 +825,7 @@ async fn boot_output_notice_waits_for_the_live_turn_to_end_pg() {
         .append_ledger(LedgerEntry::Posted {
             serial: 1,
             msg_id: 102,
+            tool_card_members: Vec::new(),
             confirmation: None,
         })
         .unwrap();

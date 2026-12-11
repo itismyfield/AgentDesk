@@ -538,6 +538,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     // The exact permit is checked first and its lock held through the first poll.
                     let mut start = || {
                         let prepared = || LedgerEntry::Prepared {
+                            tool_card_members: piece.tool_card_members.clone(),
                             notice_origin: piece.notice_origin.clone(),
                             serial,
                             unit_key: piece.unit_key.clone(),
@@ -748,6 +749,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 LedgerEntry::Posted {
                     serial,
                     msg_id,
+                    tool_card_members: open.tool_card_members.clone(),
                     confirmation: None,
                 },
                 None,
@@ -846,8 +848,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
         let ledger = self.store.ledger();
         let (serial, anchor_id) = (ledger.next_serial(), ledger.anchor());
         let (origin, reply) = self.piece_origins(permit.key());
+        let tool_card_members = ledger
+            .latest_piece(permit.key().unit(), permit.key().piece_index())
+            .map(|(_, piece)| piece.tool_card_members.clone())
+            .unwrap_or_default();
         prepared::append_origins(&mut self.store, serial, origin, reply)?;
         let prepared = || LedgerEntry::Prepared {
+            tool_card_members,
             notice_origin: None,
             serial,
             unit_key: permit.key().unit().clone(),

@@ -4,6 +4,7 @@ use crate::services::tui_o::writer::local_retry;
 
 fn prepared(serial: u64, mark: Option<LocalRetryMark>) -> LedgerEntry {
     LedgerEntry::Prepared {
+        tool_card_members: Vec::new(),
         reply_to: None,
         notice_origin: None,
         serial,
@@ -51,6 +52,7 @@ fn local_retry_reducer_rejects_duplicate_mismatched_or_ineligible_children() {
         LedgerEntry::Posted {
             serial: 0,
             msg_id: 1,
+            tool_card_members: Vec::new(),
             confirmation: None,
         },
     ];
@@ -130,6 +132,7 @@ fn disk_replay_preserves_retry_identity_and_the_next_open_body() {
         LedgerEntry::Posted {
             serial: 0,
             msg_id: 100,
+            tool_card_members: Vec::new(),
             confirmation: None,
         },
         prepared(1, Some(LocalRetryMark::Budget)),
@@ -138,6 +141,7 @@ fn disk_replay_preserves_retry_identity_and_the_next_open_body() {
         LedgerEntry::Posted {
             serial: 2,
             msg_id: 101,
+            tool_card_members: Vec::new(),
             confirmation: None,
         },
         open,
@@ -145,7 +149,10 @@ fn disk_replay_preserves_retry_identity_and_the_next_open_body() {
     for mut entry in entries {
         // Begin at 99 and prepare each next piece against the last durable message id.
         if let LedgerEntry::Prepared {
-            serial, anchor_id, ..
+            tool_card_members: Vec::new(),
+            serial,
+            anchor_id,
+            ..
         } = &mut entry
         {
             *anchor_id = match *serial {
@@ -263,6 +270,7 @@ fn exclusion_key_storage_preserves_replay() {
     let posted = LedgerEntry::Posted {
         serial: 0,
         msg_id: 101,
+        tool_card_members: Vec::new(),
         confirmation: None,
     };
     append(&path, at, &posted).unwrap();

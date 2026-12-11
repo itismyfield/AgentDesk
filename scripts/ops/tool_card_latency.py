@@ -23,7 +23,7 @@ class Samples:
         n = len(ordered)
         prefix = f"{label} n={n}"
         suffix = f"unposted={self.calls - n} ambiguous={self.ambiguous}"
-        if not n or self.ambiguous:
+        if not n:
             return f"{prefix} p50=- p95=- max=- {suffix}"
         p95 = ordered[ceil(0.95 * n) - 1]
         return (
@@ -47,7 +47,7 @@ def measure(
     boundaries: set[ToolKey] = set()
     attempts: dict[int, ToolKey] = {}
     receipts: dict[ToolKey, datetime] = {}
-    last_receipt: dict[tuple[int, str], int] = {}
+    last_legacy_receipt: dict[tuple[int, str], int] = {}
     if path.parent.name.isdecimal():
         channels[int(path.parent.name)]
 
@@ -62,8 +62,20 @@ def measure(
                 if kind == "posted":
                     card = attempts.pop(entry["serial"], None)
                     if card is not None:
-                        receipts.setdefault(card, timestamp(row["at"]))
-                        last_receipt[card[:2]] = line_number
+                        members = entry.get("tool_card_members")
+                        if members is None:
+                            members = [card[2]]
+                            last_legacy_receipt[card[:2]] = line_number
+                        elif (
+                            not isinstance(members, list)
+                            or not members
+                            or not all(isinstance(member, str) and member for member in members)
+                            or members[-1] != card[2]
+                        ):
+                            raise ValueError("invalid card members")
+                        posted_at = timestamp(row["at"])
+                        for member in members:
+                            receipts.setdefault((*card[:2], member), posted_at)
                     continue
                 if kind not in ("excluded", "prepared"):
                     continue
@@ -100,7 +112,7 @@ def measure(
             if delay < 0:
                 raise ValueError(f"{path}:{line_number}: posted receipt predates its tool record")
             samples.seconds.append(delay)
-        elif key not in boundaries and line_number < last_receipt.get(key[:2], 0):
+        elif key not in boundaries and line_number < last_legacy_receipt.get(key[:2], 0):
             samples.ambiguous += 1
 
 
@@ -110,7 +122,7 @@ def main() -> int:
         "n counts calls with confirmed receipts. p50 is the median and p95 uses nearest rank.",
         epilog="ISO timestamps without an offset use UTC. The window selects tool records. "
         "Receipts after --until still count. Unposted counts calls without confirmed receipts. "
-        "Ambiguous card membership suppresses latency statistics and exits with status 2.",
+        "Latency statistics use confirmed calls. Ambiguous membership exits with status 2.",
     )
     parser.add_argument("ledgers", metavar="ledger.jsonl", type=Path, nargs="+")
     parser.add_argument("--since", metavar="ISO", type=timestamp, help="inclusive tool-record start")

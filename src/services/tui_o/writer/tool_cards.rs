@@ -185,10 +185,11 @@ impl ToolCardRun {
             let visible = self.rows.iter().filter(|row| !row.hidden_poll()).count();
             payload = format!("-# ▸ 도구 {visible}개");
         }
-        self.rows.clear();
+        let tool_card_members = self.rows.drain(..).map(|row| row.key.native_key).collect();
         // Keep the closing key even when no lines are visible. Delivery settles a fresh
         // empty card, while an older Prepared at that key still owns its saved bytes.
         vec![Derived::Piece(PieceWork {
+            tool_card_members,
             output_origin: None,
             unit_key,
             index: 0,
