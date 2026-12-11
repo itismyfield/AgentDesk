@@ -35,7 +35,10 @@ impl Pair {
             .unwrap();
         let registry = Arc::new(HealthRegistry::new());
         registry.register("claude".into(), shared.clone()).await;
-        let legs = [Leg::new(A, &registry), Leg::new(B, &registry)];
+        let legs = [
+            Leg::new(A, &registry, RuntimeHandoffKind::ClaudeTui),
+            Leg::new(B, &registry, RuntimeHandoffKind::ClaudeTui),
+        ];
         let io = TestHost::new(legs.iter().map(|leg| (leg.channel, leg.source())));
         let gate = Arc::new(OwnershipGate::default());
         gate.acquired();
@@ -697,7 +700,7 @@ async fn lost_lease() {
         .unwrap();
     let registry = Arc::new(HealthRegistry::new());
     registry.register("claude".into(), shared.clone()).await;
-    let leg = Leg::new(A, &registry);
+    let leg = Leg::new(A, &registry, RuntimeHandoffKind::ClaudeTui);
     let _candidates =
         cutover::test_override::force_candidates(&[(A, RuntimeHandoffKind::ClaudeTui)]);
     let check = crate::services::tui_o::channel_policy::BodyCheck::watch(A, &leg.body);

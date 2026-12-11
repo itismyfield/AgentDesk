@@ -351,7 +351,7 @@ struct Leg {
 const STARTED: &str = "2026-09-30T00:00:00Z";
 
 impl Leg {
-    fn new(channel: u64, registry: &Arc<HealthRegistry>) -> Self {
+    fn new(channel: u64, registry: &Arc<HealthRegistry>, runtime_kind: RuntimeHandoffKind) -> Self {
         let binding = matched(&channel.to_string());
         let source = Path::new(&binding.expected_rollout_path);
         std::fs::create_dir_all(source.parent().unwrap()).unwrap();
@@ -363,7 +363,7 @@ impl Leg {
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
             session,
             crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-                runtime_kind: RuntimeHandoffKind::ClaudeTui,
+                runtime_kind,
                 output_path: binding.expected_rollout_path.clone(),
                 relay_output_path: None,
                 input_fifo_path: None,
@@ -433,7 +433,10 @@ async fn run_canary_pair(selected: &[u64]) {
         .unwrap();
     let registry = Arc::new(HealthRegistry::new());
     registry.register("claude".into(), shared.clone()).await;
-    let legs = [Leg::new(640020, &registry), Leg::new(640021, &registry)];
+    let legs = [
+        Leg::new(640020, &registry, RuntimeHandoffKind::ClaudeTui),
+        Leg::new(640021, &registry, RuntimeHandoffKind::LegacyTmuxWrapper),
+    ];
     let owned: Vec<_> = selected
         .iter()
         .map(|&c| (c, RuntimeHandoffKind::ClaudeTui))
