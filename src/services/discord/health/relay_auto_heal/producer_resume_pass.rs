@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::discord::health::tick_mailboxes::TickMailboxes;
+use crate::services::discord::turn_evidence;
 
 pub(in crate::services::discord::health) async fn run_orphan_token_auto_heal_pass(
     registry: &HealthRegistry,
@@ -18,7 +19,7 @@ pub(in crate::services::discord::health) async fn run_orphan_token_auto_heal_pas
                     channel_id,
                 );
             }
-            if discord::turn_evidence::o_owns(channel_id.get()) {
+            if turn_evidence::o_owns(channel_id.get()) {
                 continue;
             }
             // An actor that did not answer is unknown, not idle: no cleanup or redrive this tick.
@@ -75,7 +76,7 @@ pub(in crate::services::discord::health) async fn run_orphan_token_auto_heal_pas
                     channel_id,
                 );
             }
-            if discord::turn_evidence::o_owns(channel_id.get()) {
+            if turn_evidence::o_owns(channel_id.get()) {
                 continue;
             }
             match redrive_undelivered_backlog(registry, provider, shared.clone(), channel_id).await
