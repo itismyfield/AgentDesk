@@ -124,6 +124,10 @@ class WriterNamespaceWindowsTargetsTests(unittest.TestCase):
                 catalog = 'include!("catalog_body.rs");\n'
             elif mutation == "catalog_platform_excluded":
                 catalog = catalog.replace("#[test]\nfn ", "#[test]\n#[cfg(unix)]\nfn ", 1)
+            elif mutation == "catalog_nested_twin":
+                catalog = catalog[:-2] + "mod nested { #[test] fn unregistered_descendant() {} }\n}\n"
+                namespace += "mod catalog_twin;\n"
+                (source / "catalog_twin.rs").write_text("#[cfg(test)]\nmod tests { #[test] fn unregistered_twin() {} }\n", encoding="utf-8")
             (source / "catalog.rs").write_text(catalog, encoding="utf-8")
         if mutation == "inactive_residue":
             namespace = "mod lexical;\n"
@@ -408,6 +412,35 @@ class WriterNamespaceWindowsTargetsTests(unittest.TestCase):
         unrelated = self.run_fixture(mutation="unrelated_family")
         self.assertEqual(unrelated.result.returncode, 0, unrelated.result.stderr)
         self.assertEqual(unrelated.calls, CARGO_CALLS)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.write_graph(root, active=True, optional_active=False, catalog_active=True, mutation="catalog_nested_twin")
+            plan = proof.parse_cli(self.command(root, (LEXICAL, CATALOG))[2:])
+            visits = {"static": 0, "windows": 0}
+
+            class CountingTests(dict):
+                def __iter__(self):
+                    visits["static"] += 1
+                    return super().__iter__()
+
+            class CountingCompiled(frozenset):
+                def __iter__(self):
+                    visits["windows"] += 1
+                    return super().__iter__()
+
+            real_split = proof.platform_split
+
+            def counting_split(inventory, target_os, features):
+                compiled, *rest = real_split(inventory, target_os, features)
+                self.assertIn("services::proof_protocol::namespace::catalog_twin::tests::unregistered_twin", compiled)
+                self.assertIn(f"{CATALOG_FAMILY}::nested::unregistered_descendant", compiled)
+                inventory.tests = CountingTests(inventory.tests)
+                return (CountingCompiled(compiled), *rest)
+
+            with mock.patch.object(proof, "platform_split", counting_split), \
+                    self.assertRaisesRegex(proof.ProofError, "owner catalog inventory/windows closure differs"):
+                proof.seal(plan)
+            self.assertEqual(visits, {"static": 1, "windows": 1})
 
     def test_inventory_source_site_accepts_windows_separators(self) -> None:
         for value in ("C:\\drive", "C:/drive", "C:drive", "a/C:/drive", "\\\\server\\share", "src\\mixed/path", "/absolute", "../traversal"):

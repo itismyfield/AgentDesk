@@ -20,7 +20,7 @@ async fn keys(pool: &PgPool, sql: &'static str) -> Vec<String> {
 /// recovery readers answer as before (the reopen reader is checked in `tuning_aggregate`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn db_retention_keeps_rows_the_resume_and_recovery_readers_use() {
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "agentdesk_db_retention_record_caps_r2c",
         "db_retention audit tuning checkpoint rows",
     )

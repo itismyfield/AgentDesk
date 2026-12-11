@@ -21,11 +21,13 @@ agy-acp/AgyAcpModelNoFence.cfg	AgyAcpSession	ModelConfirmedBeforePrompt	-
 agy-acp/AgyAcpModelSelection.cfg	AgyAcpSession	-	-
 agy-acp/AgyAcpModelStaleWitness.cfg	AgyAcpSession	NoStaleModelReply	-
 agy-acp/AgyAcpMutants.cfg	AgyAcpSession	AtMostOnePost,NoDuplicateExecution,NoForeignResponse,NoPromptToClearedSession,NoReviveAfterClear	-
+agy-acp/AgyAcpNativePrompt.cfg	AgyAcpSession	-	-
 agy-acp/AgyAcpNoFence.cfg	AgyAcpSession	NoForeignResponse	-
 agy-acp/AgyAcpNoWatchdog.cfg	AgyAcpSession	-	CancelSettles
 agy-acp/AgyAcpPathBoot.cfg	AgyAcpSession	-	-
 agy-acp/AgyAcpPathPerTurn.cfg	AgyAcpSession	SessionKeepsPath	-
 agy-acp/AgyAcpPerTurn.cfg	AgyAcpSession	-	-
+agy-acp/AgyAcpQueueCompletion.cfg	AgyAcpQueueCompletion	-	-
 agy-acp/AgyAcpReceiptBeforeKeep.cfg	AgyAcpRelay	NoFailedReceiptOnOwn	-
 agy-acp/AgyAcpReceiptFromMemory.cfg	AgyAcpSession	NoMissingOrigin	-
 agy-acp/AgyAcpRecordWaiter.cfg	AgyAcpSession	ChildRecorded	-
@@ -897,6 +899,7 @@ input-single-path/I7651RestartDeleteOnly.cfg	I7651Restart	ClosedNoticeWasDeliver
 input-single-path/I7651RestartDropInput.cfg	I7651Restart	NoInputLoss	NextInputEventuallyProcessed
 input-single-path/I7651RestartNoSweep.cfg	I7651Restart	-	NextInputEventuallyProcessed
 input-single-path/I7651RestartNotFoundRetry.cfg	I7651Restart	ClosedNoticeWasDelivered,NoticeAtMostOnce	NoticesEventuallySettled
+input-single-path/I7651RestartReattachReclaim.cfg	I7651Restart	NoInputLoss,OriginalKept	NextInputEventuallyProcessed
 input-single-path/I7651RestartUnknownForever.cfg	I7651Restart	-	NoticesEventuallyClosed
 input-single-path/I7651RestartW35After.cfg	I7651Restart	-	-
 input-single-path/I7651RestartW35Before.cfg	I7651Restart	-	-
@@ -1145,6 +1148,8 @@ input-single-path/InputPathReadyResumeRestartGap.cfg	InputPath	-	ReadyPendingEve
 input-single-path/InputPathReadyResumeRestartPerson.cfg	InputPath	-	-
 input-single-path/InputPathReadyResumeRestartTmux.cfg	InputPath	-	-
 input-single-path/InputPathReadyResumeRestartTmuxBefore.cfg	InputPath	-	ReadyPendingEventuallyExecutes,ReadyRestartedIdleEventuallyReceives,ReadyResumedIdleEventuallyReceives
+input-single-path/InputPathReadySharedExpiryAfter.cfg	InputPath	-	-
+input-single-path/InputPathReadySharedExpiryBefore.cfg	InputPath	-	ReadySharedExpiryReleasesFront
 input-single-path/InputPathReadySuppressedCompact.cfg	InputPath	-	-
 input-single-path/InputPathReadySuppressedStop.cfg	InputPath	-	-
 input-single-path/InputPathReadyUnread.cfg	InputPath	-	-
@@ -1609,6 +1614,9 @@ input-single-path/ThreadResumeRecord.cfg	ThreadIngress	RVerifiedMeansObserved	-
 input-single-path/ThreadResumeRecordLegacy.cfg	ThreadIngress	RVerifiedMeansObserved	RPersonServed
 input-single-path/ThreadResumeRecordLegacyLive.cfg	ThreadIngress	-	RPersonServed
 input-single-path/ThreadResumeSilentFail.cfg	ThreadIngress	RNoSilentFailure	RPersonServed
+input-single-path/UnkeyedEvidenceLifetimeDeparture.cfg	UnkeyedEvidenceLifetime	BootProofWhileUnsettled	-
+input-single-path/UnkeyedEvidenceLifetimeFixed.cfg	UnkeyedEvidenceLifetime	-	-
+input-single-path/UnkeyedEvidenceLifetimeKeep.cfg	UnkeyedEvidenceLifetime	BootProofWhileUnsettled,GoneAfterLaterCommit	EventuallyForgotten
 input-single-path/WatcherRetryReceiptBefore.cfg	WatcherRetryReceipt	NoFailedAfterRetrySuccess	-
 input-single-path/WatcherRetryReceiptFixed.cfg	WatcherRetryReceipt	-	-
 input-single-path/WatcherRetryReceiptFixedCarryLost.cfg	WatcherRetryReceipt	NoFailedAfterRetrySuccess	-
@@ -2453,6 +2461,7 @@ tui-o-writer/ToolImagePostRestartWindow.cfg	ToolImagePost	-	-
 tui-o-writer/ToolImagePostRollbackRefused.cfg	ToolImagePost	-	-
 tui-o-writer/ToolImagePostRoundTrip.cfg	ToolImagePost	-	-
 tui-o-writer/ToolImagePostSameHash.cfg	ToolImagePost	-	-
+tui-o-writer/ToolImagePostUserUpload.cfg	ToolImagePost	-	-
 tui-o-writer/ToolImagePostVerifiedBody.cfg	ToolImagePost	-	-
 tui-o-writer/ToolImageUnresolved.cfg	ToolImage	-	-
 tui-o-writer/WriterAbsorbedNoticeCurrent.cfg	WriterAbsorbedNotice	NoticeExactlyOnce	-
@@ -2475,6 +2484,8 @@ tui-o-writer/WriterAbsorbedNoticeW4AliasInterleaves.cfg	WriterAbsorbedNotice	Ali
 tui-o-writer/WriterAbsorbedNoticeW4DropNativeEnd.cfg	WriterAbsorbedNotice	NoEarlyAbsorptionSettlement	-
 tui-o-writer/WriterAbsorbedNoticeW4OwnedRemove.cfg	WriterAbsorbedNotice	-	-
 tui-o-writer/WriterAdoptionBudgetMut.cfg	WriterAdoption	RowClearedHasEvidence	-
+tui-o-writer/WriterAdoptionChildDeliveryAfter.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAdoptionChildDeliveryBefore.cfg	WriterAdoption	-	ChildDeliveryHeldEventuallyReleased,ChildDeliveryEventuallyAnswered
 tui-o-writer/WriterAdoptionD02After.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionD02Before.cfg	WriterAdoption	NoLegacyBodyOnTui,AnswerAtMostOnce	-
 tui-o-writer/WriterAdoptionD07.cfg	WriterAdoption	-	-
@@ -2716,6 +2727,8 @@ turn-presence/TurnPresenceM1.cfg	TurnPresence	NoProgressIdentityUnknown,NoProgre
 turn-presence/TurnPresenceM2.cfg	TurnPresence	-	PublicationContinues
 turn-presence/TurnPresenceM3.cfg	TurnPresence	NoOldProofAfterObservedBoundary,NoWrongAdmission,NoWrongPublication	-
 turn-presence/TurnPresenceMain.cfg	TurnPresence	NoProgressIdentityUnknown,NoProgressIdentityNotice	EventuallyStableBusy,PublicationContinues
+turn-presence/TurnPresenceOperatorReleaseBefore.cfg	TurnPresence	ReleaseIdleNeedsSameStop,ReleaseSameStopSettles	-
+turn-presence/TurnPresenceOperatorReleaseFixed.cfg	TurnPresence	-	-
 turn-presence/TurnPresenceOwnedBusyBefore.cfg	TurnPresenceOwnedBusy	-	FrontJoins
 turn-presence/TurnPresenceOwnedBusyFixed.cfg	TurnPresenceOwnedBusy	-	-
 turn-presence/TurnPresenceRestart.cfg	TurnPresence	-	-

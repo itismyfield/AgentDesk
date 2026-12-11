@@ -257,6 +257,7 @@ impl Trace {
             excluded_bytes_estimate = ledger_bytes.map(|bytes| bytes.excluded),
             gc_bytes_estimate = ledger_bytes.map(|bytes| bytes.gc),
             resolved_bytes_estimate = ledger_bytes.map(|bytes| bytes.resolved),
+            notices_bytes_estimate = ledger_bytes.map(|bytes| bytes.notices),
             sealed_bytes_estimate = details.sealed_bytes,
             "[tui_o] writer boot stage"
         );

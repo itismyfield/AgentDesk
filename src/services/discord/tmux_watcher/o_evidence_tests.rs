@@ -45,7 +45,7 @@ async fn plan_denial(
 async fn i7441b_actual_o_terminal_denials_and_true_orphans_pg() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "i7441b_terminal",
         "O terminal coverage",
     )
@@ -369,7 +369,7 @@ async fn assert_injected_tail_case(
 async fn i7441d_replayed_leftover_turn_proves_from_turn_start_pg() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "i7441d_replay",
         "leftover turn replay",
     )
@@ -384,7 +384,7 @@ async fn i7441d_replayed_leftover_turn_proves_from_turn_start_pg() {
 
 async fn with_residual_frame_pool(run: impl AsyncFnOnce(&sqlx::PgPool)) {
     let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "i7441r_large_frame",
         "long terminal evidence frame",
     )
@@ -1189,7 +1189,7 @@ async fn headless_restart_frame(
 async fn i7441r3_headless_bridge_seed_body_before_late_frame_needs_its_sent_outbox_row_pg() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "i7441r3_headless",
         "headless outbox terminal evidence",
     )
@@ -1238,7 +1238,7 @@ async fn i7441r3_headless_bridge_seed_body_before_late_frame_needs_its_sent_outb
 async fn headless_outbox_row_covers_only_its_producer_turn_pg() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "i7653_producer_turn",
         "headless outbox producer turn evidence",
     )
@@ -1272,7 +1272,7 @@ async fn headless_outbox_row_covers_only_its_producer_turn_pg() {
 async fn stale_turn_nonce_never_covers_the_next_turns_frame_pg() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "i7666_stale_turn_nonce",
         "stale headless turn nonce evidence",
     )
@@ -1309,7 +1309,7 @@ async fn renumbered_source_o_posted_terminal_records_nothing_but_unposted_body_r
     use crate::services::tui_o::shadow::capture::{file_identity, renumber};
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "i7441_renumber",
         "renumbered O terminal evidence",
     )
@@ -1388,7 +1388,7 @@ fn run_plan_case(
             runtime.block_on(async move {
                 let root = tempfile::tempdir().unwrap();
                 let _root = crate::config::set_agentdesk_root_for_test(root.path());
-                let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+                let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
                     "i7441_stall",
                     "seam timeout cleanup",
                 )
@@ -1433,7 +1433,7 @@ fn test_database_exists(database: &str) -> bool {
         .build()
         .unwrap()
         .block_on(async {
-            let admin_url = crate::dispatch::test_support::postgres_admin_database_url();
+            let admin_url = crate::db::dispatch_test_db::postgres_admin_database_url();
             let admin = crate::db::postgres::connect_test_pool(&admin_url, "stall leak probe")
                 .await
                 .unwrap();

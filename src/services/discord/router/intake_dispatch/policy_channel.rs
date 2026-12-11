@@ -65,7 +65,7 @@ pub(super) async fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use std::sync::Arc;
 
     #[tokio::test(flavor = "current_thread")]

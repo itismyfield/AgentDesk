@@ -53,23 +53,23 @@ impl BindingContext {
             .and_then(|store| store.read_init(channel).ok().flatten());
         !disposition.is_some_and(|init| {
             init.policy_parent == Some(parent)
-                && init.sources.iter().any(|source| {
-                    self.expected_native_session_id.as_deref()
-                        == Some(source.source_id.session_id.as_str())
+                && verified_claude_sources(channel).is_ok_and(|proofs| {
+                    proofs.iter().any(|proof| {
+                        proof.execution_nonce.as_deref() == Some(self.execution_nonce.as_str())
+                            && init.sources.iter().any(|source| {
+                                names_source(proof, &self.tmux_session, &source.source_id)
+                            })
+                    })
                 })
         })
     }
 
     /// Clear preserves the transcript. An unknown or existing file may still owe delivery.
     pub(crate) fn missing_claude_transcript(&self, native: &str, path: &std::path::Path) -> bool {
-        self.expected_native_session_id.as_deref() == Some(native)
-            && self.provider_root.as_deref().is_some_and(|root| {
-                crate::services::claude_tui::source_verify::is_top_level_transcript(
-                    root, path, native,
-                )
-            })
-            && std::fs::symlink_metadata(path)
-                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        self.provider_root.as_deref().is_some_and(|root| {
+            crate::services::claude_tui::source_verify::is_top_level_transcript(root, path, native)
+        }) && std::fs::symlink_metadata(path)
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
     }
 }
 
