@@ -375,10 +375,18 @@ async fn r2_finalizer_db_wait_of_one_channel_holds_no_other_native_settlement_pg
     let submit = |cleanup: NativeCleanup| {
         let (shared, history) = (shared.clone(), history.clone());
         tokio::spawn(async move {
-            shared
-                .turn_finalizer
-                .submit_native(cleanup, history, shared.clone())
-                .await
+            loop {
+                match shared
+                    .turn_finalizer
+                    .submit_native(cleanup.clone(), history.clone(), shared.clone())
+                    .await
+                {
+                    Err(error) if Registry::is_native_control_busy(&error) => {
+                        tokio::task::yield_now().await
+                    }
+                    result => break result,
+                }
+            }
         })
     };
     let mut work = work.into_iter();
