@@ -46,7 +46,7 @@ verify_helper_hash scripts/ci/pr_nextest_wiring.rb 3e74da8c9f92ab91c88830a3bd9b8
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 8db2f228c7a8eaf632753af7c19b6db6e89125c30411c157222d2e2337703010 || exit 1
-verify_helper_hash scripts/ci/runner-memory.sh a7ff404bcdfd4c9d035f9ac6eae780d30437ee838646b45d4ed53cf43e9d471c || exit 1
+verify_helper_hash scripts/ci/runner-memory.sh ac194b9ab26a9ea0c46add2bf1ec5203f49b215197ad23cc0964102a5f85090e || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
 
 if ! command -v ruby >/dev/null 2>&1; then
