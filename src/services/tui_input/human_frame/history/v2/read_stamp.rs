@@ -78,7 +78,9 @@ impl Cache {
     }
 
     pub(super) fn current(&mut self, path: &Path) -> Result<Option<&Snapshot>, String> {
-        self.load(path, SystemTime::now(), fstat, true)?;
+        if !self.publishing() {
+            self.load(path, SystemTime::now(), fstat, true)?;
+        }
         Ok(self
             .kept
             .as_ref()

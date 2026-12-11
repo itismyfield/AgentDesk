@@ -404,15 +404,20 @@ impl Registry {
         apply: impl FnOnce(&read_stamp::Cache) -> Result<T, String>,
     ) -> Result<T, String> {
         let ticket = Some(ticket);
-        let mut observation = self.locks.observe(ticket);
+        let mut observation = self.state.locks.observe(ticket);
         let mut pending = lock_mutex(
-            &self.pending,
+            &self.state.pending,
             &mut observation.publication,
             ticket,
             PUBLICATION_BUSY,
         )?;
         self.recover_publication(&mut pending, ticket)?;
-        let mut cache = lock_mutex(&self.cached, &mut observation.cache, ticket, CACHE_BUSY)?;
+        let mut cache = lock_mutex(
+            &self.state.cached,
+            &mut observation.cache,
+            ticket,
+            CACHE_BUSY,
+        )?;
         let stamp = if cache.publishing() {
             cache.disk.clone()
         } else {
@@ -436,7 +441,11 @@ impl Registry {
         &self,
         stamp: Option<crate::services::tui_o::shadow::capture::Fingerprint>,
     ) -> Result<(), String> {
-        let confirmed = self.confirmed.lock().unwrap_or_else(|e| e.into_inner());
+        let confirmed = self
+            .state
+            .confirmed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if stamp.is_some() && *confirmed == stamp {
             return Ok(());
         }
@@ -445,7 +454,11 @@ impl Registry {
         if durable_publish::retry_published_status(&self.path, context) != FlushStatus::Flushed {
             return Err(CONTROL_UNCONFIRMED.into());
         }
-        *self.confirmed.lock().unwrap_or_else(|e| e.into_inner()) = stamp;
+        *self
+            .state
+            .confirmed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = stamp;
         Ok(())
     }
 }

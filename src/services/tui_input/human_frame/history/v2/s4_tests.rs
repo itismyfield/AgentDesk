@@ -142,12 +142,12 @@ fn history_v2_unconfirmed_candidate_that_never_landed_releases_pending_on_the_ol
     let old = read(&history);
     // The old bytes still stand, as when an unconfirmed candidate never replaced them.
     let digest = |raw: &str| blake3::hash(raw.as_bytes());
-    *history.pending.lock().unwrap() = Some((digest(&old), digest("{\"never\":\"landed\"}")));
+    *history.state.pending.lock().unwrap() = Some((digest(&old), digest("{\"never\":\"landed\"}")));
     for (id, frame) in [(581, "B"), (582, "C")] {
         history
             .prepare("history-test", &input(&key(id, &path, false), frame))
             .expect("old bytes confirm the transition was not committed");
     }
-    assert!(history.pending.lock().unwrap().is_none());
+    assert!(history.state.pending.lock().unwrap().is_none());
     assert_eq!(history.json().unwrap()["live"].as_array().unwrap().len(), 3);
 }

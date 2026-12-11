@@ -8,7 +8,11 @@ pub(super) fn view<T>(
     apply: impl FnOnce(Option<&Snapshot>) -> T,
 ) -> Result<T, String> {
     let registry = Registry::shared(path.to_path_buf());
-    let mut cache = registry.cached.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = registry
+        .state
+        .cached
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     Ok(apply(cache.current(path)?))
 }
 

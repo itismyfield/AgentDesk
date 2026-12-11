@@ -267,30 +267,49 @@ const PUBLICATION_UNCONFIRMED: &str = "history publication unconfirmed; preserve
 #[derive(Clone)]
 pub struct Registry {
     path: PathBuf,
-    cached: Arc<Mutex<read_stamp::Cache>>,
-    /// (old, candidate) of a publication whose durability is unconfirmed.
-    pending: Arc<Mutex<PendingPublication>>,
-    locks: Arc<lock_observation::Locks>,
-    encode_fault: Arc<std::sync::atomic::AtomicBool>,
-    /// The file stamp whose directory entry this process last confirmed durable.
-    #[cfg(unix)]
-    confirmed: Arc<Mutex<Option<crate::services::tui_o::shadow::capture::Fingerprint>>>,
-    /// When a blocking transaction last pruned retired evidence.
-    pruned: Arc<Mutex<Option<std::time::Instant>>>,
+    state: Arc<RegistryState>,
     /// Active slot limit for this handle; only tests lower it below `CAPACITY`.
     capacity: usize,
 }
+
+struct RegistryState {
+    cached: Mutex<read_stamp::Cache>,
+    /// (old, candidate) of a publication whose durability is unconfirmed.
+    pending: Mutex<PendingPublication>,
+    locks: lock_observation::Locks,
+    encode_fault: std::sync::atomic::AtomicBool,
+    /// The file stamp whose directory entry this process last confirmed durable.
+    #[cfg(unix)]
+    confirmed: Mutex<Option<crate::services::tui_o::shadow::capture::Fingerprint>>,
+    /// When a blocking transaction last pruned retired evidence.
+    pruned: Mutex<Option<std::time::Instant>>,
+}
+
 impl Registry {
     pub fn at(path: PathBuf) -> Self {
+        use std::collections::HashMap;
+        use std::sync::{LazyLock, Weak};
+
+        static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<RegistryState>>>> =
+            LazyLock::new(Default::default);
+        let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        let state = open.get(&path).and_then(Weak::upgrade).unwrap_or_else(|| {
+            open.retain(|_, state| state.strong_count() != 0);
+            let state = Arc::new(RegistryState {
+                cached: Mutex::default(),
+                pending: Mutex::default(),
+                locks: lock_observation::Locks::new(&path),
+                encode_fault: Default::default(),
+                #[cfg(unix)]
+                confirmed: Mutex::default(),
+                pruned: Mutex::default(),
+            });
+            open.insert(path.clone(), Arc::downgrade(&state));
+            state
+        });
         Self {
-            locks: Arc::new(lock_observation::Locks::new(&path)),
             path,
-            cached: Arc::default(),
-            pending: Arc::new(Mutex::new(None)),
-            encode_fault: Arc::default(),
-            #[cfg(unix)]
-            confirmed: Arc::default(),
-            pruned: Arc::default(),
+            state,
             capacity: CAPACITY,
         }
     }
@@ -557,10 +576,10 @@ impl Registry {
         &self,
         apply: impl FnOnce(&mut read_stamp::Cache) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut observation = self.locks.observe(None);
+        let mut observation = self.state.locks.observe(None);
         let mut cache = observation
             .cache
-            .hold(self.cached.lock().unwrap_or_else(|e| e.into_inner()));
+            .hold(self.state.cached.lock().unwrap_or_else(|e| e.into_inner()));
         self.refresh_read_cache(&mut cache)?;
         apply(&mut cache)
     }

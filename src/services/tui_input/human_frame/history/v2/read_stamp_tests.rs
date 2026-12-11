@@ -188,7 +188,7 @@ fn a_stored_barrier_is_validated_on_every_call_beside_kept_registrations() {
     Fixture::at(path, 83850006, true);
     let transcript = barred.ticket.source.as_ref().unwrap().transcript.clone();
     let aside = transcript.with_extension("aside");
-    let derived = || barred.history.cached.lock().unwrap().derived;
+    let derived = || barred.history.state.cached.lock().unwrap().derived;
     let mut seen = Vec::new();
     for gone in [false, false, true, false] {
         if gone {
@@ -377,13 +377,14 @@ fn rejected_native_receipt_keeps_a_twelve_megabyte_history_warm() {
 
     let history = Registry::at(path.clone());
     history
+        .state
         .cached
         .lock()
         .unwrap()
         .refresh(&path, later(), fstat)
         .unwrap();
     let cache_stamp = || {
-        let cache = history.cached.lock().unwrap();
+        let cache = history.state.cached.lock().unwrap();
         (
             cache.reads,
             cache.derived,
@@ -433,7 +434,7 @@ fn native_durability_read_refreshes_the_cache_after_external_replacement() {
     let (_runtime, dir) = scratch();
     let path = dir.path().join("frames.json");
     let f = Fixture::at(path.clone(), 83850052, true);
-    let mut cache = f.history.cached.lock().unwrap();
+    let mut cache = f.history.state.cached.lock().unwrap();
     cache.refresh(&path, later(), fstat).unwrap();
     let raw = std::fs::read_to_string(&path).unwrap();
     let before = cache.reads;
@@ -448,7 +449,7 @@ fn native_durability_read_refreshes_the_cache_after_external_replacement() {
                 .is_none()
         );
     }
-    assert_eq!(f.history.cached.lock().unwrap().reads, before);
+    assert_eq!(f.history.state.cached.lock().unwrap().reads, before);
     assert!(watch.flushed(Step::ParentSync).is_empty());
 
     swapped(&path, &raw);
@@ -459,7 +460,7 @@ fn native_durability_read_refreshes_the_cache_after_external_replacement() {
             .outcome
             .is_none()
     );
-    assert_eq!(f.history.cached.lock().unwrap().reads, before + 1);
+    assert_eq!(f.history.state.cached.lock().unwrap().reads, before + 1);
     assert_eq!(watch.flushed(Step::ParentSync).len(), 1);
     assert!(f.history.try_native_settlement(NS, &f.ticket).is_ok());
     assert_eq!(watch.flushed(Step::ParentSync).len(), 1);
@@ -516,21 +517,23 @@ fn channel_views_derive_only_the_requested_channel_and_track_new_bytes() {
     let second = Fixture::at(path.clone(), 83850054, true);
     let history = Registry::at(path.clone());
     history
+        .state
         .cached
         .lock()
         .unwrap()
         .refresh(&path, later(), fstat)
         .unwrap();
+    let reads = history.state.cached.lock().unwrap().reads;
     let initial = history.native_classification_revision().unwrap();
     history.transaction(|_| Ok(())).unwrap();
     assert_eq!(history.native_classification_revision().unwrap(), initial);
-    assert_eq!(history.cached.lock().unwrap().reads, 1);
+    assert_eq!(history.state.cached.lock().unwrap().reads, reads);
     let view = history
         .native_classification_for_channel(second.ticket.channel_id)
         .unwrap();
     assert_eq!(view.registrations.len(), 1);
     assert_eq!(view.registrations[0].ticket, second.ticket);
-    assert_eq!(history.cached.lock().unwrap().derived, 1);
+    assert_eq!(history.state.cached.lock().unwrap().derived, 1);
     let channel_revision = |channel| {
         history
             .native_classification_revision_for_channel(channel)
@@ -554,7 +557,7 @@ fn channel_views_derive_only_the_requested_channel_and_track_new_bytes() {
         .unwrap();
     assert_eq!(unchanged.revision, view.revision);
     assert_eq!(unchanged.registrations[0].ticket, second.ticket);
-    assert_eq!(history.cached.lock().unwrap().derived, 2);
+    assert_eq!(history.state.cached.lock().unwrap().derived, 2);
 }
 
 /// A write to one channel's registration leaves another channel's revision and derived results.
@@ -565,7 +568,7 @@ fn another_channels_write_keeps_this_channels_view_and_revision() {
     let first = Fixture::at(path.clone(), 84710001, true);
     let second = Fixture::at(path, 84710002, true);
     let history = &first.history;
-    let derived = || history.cached.lock().unwrap().derived;
+    let derived = || history.state.cached.lock().unwrap().derived;
     let view = |channel| history.native_classification_for_channel(channel).unwrap();
     let before = view(second.ticket.channel_id);
     assert_eq!(view(first.ticket.channel_id).registrations.len(), 1);

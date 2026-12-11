@@ -54,19 +54,24 @@ impl Registry {
         check: impl FnOnce(&Snapshot) -> Result<C, String>,
         apply: impl FnOnce(Ledger<'_>, C) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut observation = self.locks.observe(ticket);
+        let mut observation = self.state.locks.observe(ticket);
         std::fs::create_dir_all(self.path.parent().ok_or("history parent missing")?)
             .map_err(|e| e.to_string())?;
         let lock = self.history_lock(ticket, &mut observation.history)?;
         let mut pending = lock_mutex(
-            &self.pending,
+            &self.state.pending,
             &mut observation.publication,
             ticket,
             PUBLICATION_BUSY,
         )?;
         self.recover_publication(&mut pending, ticket)?;
         drop(pending);
-        let mut cache = lock_mutex(&self.cached, &mut observation.cache, ticket, CACHE_BUSY)?;
+        let mut cache = lock_mutex(
+            &self.state.cached,
+            &mut observation.cache,
+            ticket,
+            CACHE_BUSY,
+        )?;
         let stamp = self.stamp()?;
         let present = stamp.is_some();
         if cache.draft.is_none() || cache.disk != stamp {
@@ -90,7 +95,7 @@ impl Registry {
         if ticket.is_none() {
             self.prune_due(&mut state);
         }
-        if self.encode_fault.load(Ordering::SeqCst) {
+        if self.state.encode_fault.load(Ordering::SeqCst) {
             return Err("history encoding failed".into());
         }
         state.drop_lost();
@@ -164,7 +169,7 @@ impl Registry {
         }
         let result = self.publish_draft(draft, ticket, keyless);
         if result.is_err() {
-            let mut cache = self.cached.lock().unwrap_or_else(|e| e.into_inner());
+            let mut cache = self.state.cached.lock().unwrap_or_else(|e| e.into_inner());
             if draft.durable() {
                 return Ok(());
             }
@@ -209,9 +214,9 @@ impl Registry {
             )
         };
         let candidate = hasher.finalize();
-        let mut observation = self.locks.observe(ticket);
+        let mut observation = self.state.locks.observe(ticket);
         let _lock = self.history_lock(ticket, &mut observation.history)?;
-        let mut cache = self.cached.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = self.state.cached.lock().unwrap_or_else(|e| e.into_inner());
         if draft.durable() {
             return Ok(());
         }
@@ -238,8 +243,8 @@ impl Registry {
             }
             Ok(status)
         });
-        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        let mut cache = self.cached.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = self.state.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = self.state.cached.lock().unwrap_or_else(|e| e.into_inner());
         cache.publishing = false;
         let status = status.map_err(|_| PUBLICATION_UNCONFIRMED)?;
         if matches!(status, Some(FlushStatus::Flushed))
@@ -248,7 +253,11 @@ impl Registry {
         {
             #[cfg(unix)]
             if matches!(status, Some(FlushStatus::Flushed)) {
-                *self.confirmed.lock().unwrap_or_else(|e| e.into_inner()) = stamp.clone();
+                *self
+                    .state
+                    .confirmed
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = stamp.clone();
             }
             cache.disk = stamp;
             cache.published(draft.state.clone(), candidate, draft.shape);

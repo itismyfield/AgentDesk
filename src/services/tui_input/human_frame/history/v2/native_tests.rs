@@ -604,8 +604,8 @@ fn native_8148_control_store_trylocks_cas_and_encoding_are_fail_closed() {
         .note_native_any_key("native-fixture", &f.ticket)
         .unwrap();
     for kind in ["cache", "pending", "flock"] {
-        let cache = (kind == "cache").then(|| f.history.cached.lock().unwrap());
-        let pending = (kind == "pending").then(|| f.history.pending.lock().unwrap());
+        let cache = (kind == "cache").then(|| f.history.state.cached.lock().unwrap());
+        let pending = (kind == "pending").then(|| f.history.state.pending.lock().unwrap());
         let lock = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -640,6 +640,7 @@ fn native_8148_control_store_trylocks_cas_and_encoding_are_fail_closed() {
         );
     }
     f.history
+        .state
         .encode_fault
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let before = std::fs::read(&path).unwrap();
@@ -655,6 +656,7 @@ fn native_8148_control_store_trylocks_cas_and_encoding_are_fail_closed() {
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
     f.history
+        .state
         .encode_fault
         .store(false, std::sync::atomic::Ordering::SeqCst);
     f.history
