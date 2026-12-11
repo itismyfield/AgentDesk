@@ -1,14 +1,24 @@
 name: Regen inventory docs
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "docs/data/**"
+      - "scripts/generate_inventory_docs.py"
+      - "scripts/generate_env_reference.py"
+      - "scripts/generate_cli_reference.py"
+      - "scripts/env_descriptions.py"
+      - "scripts/rust_lex.py"
+      - "scripts/rust_cfg.py"
   workflow_dispatch:
   schedule:
-    # Monday 01:00 UTC (10:00 KST). Surfaces accumulated docs drift weekly.
     - cron: "0 1 * * 1"
 
 concurrency:
   group: regen-docs-main
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -31,7 +41,7 @@ jobs:
 
       - name: Generate inventory docs
         run: |
-          python3 scripts/generate_inventory_docs.py --review-docs-only
+          python3 scripts/generate_inventory_docs.py --review-docs-only --sync-giant-docs
           python3 scripts/generate_env_reference.py
           python3 scripts/generate_cli_reference.py
 
@@ -41,7 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           drift_status=0
-          git diff --quiet -- ARCHITECTURE.md docs/generated/route-inventory.md docs/generated/worker-inventory.md docs/generated/env-reference.md docs/generated/cli-reference.md || drift_status=$?
+          git diff --quiet -- ARCHITECTURE.md docs/agent-maintenance/change-surfaces.md docs/generated/route-inventory.md docs/generated/worker-inventory.md docs/generated/env-reference.md docs/generated/cli-reference.md || drift_status=$?
           if [ "$drift_status" -eq 0 ]; then
             echo "has_drift=false" >> "$GITHUB_OUTPUT"
             echo "Tracked inventory docs are up to date."
@@ -70,12 +80,13 @@ jobs:
           fi
 
           git checkout -b "$branch"
-          git add ARCHITECTURE.md docs/generated/route-inventory.md docs/generated/worker-inventory.md docs/generated/env-reference.md docs/generated/cli-reference.md
-          git commit -m "chore: regenerate inventory docs"
+          git add ARCHITECTURE.md docs/agent-maintenance/change-surfaces.md docs/generated/route-inventory.md docs/generated/worker-inventory.md docs/generated/env-reference.md docs/generated/cli-reference.md
+          git commit -m "chore: regenerate generated docs after main ${short_sha}"
           git push -u origin "$branch"
 
           gh pr create \
             --base main \
             --head "$branch" \
-            --title "chore: weekly inventory docs regen (${short_sha})" \
-            --body "Automated weekly maintenance PR. Inventory drift detected against main HEAD [\`${short_sha}\`](${SERVER_URL}/${REPOSITORY}/commit/${BASE_SHA}). Review and merge when convenient. No auto-merge — drift in generated inventory is informational only."
+            --title "chore: regenerate generated docs (${short_sha})" \
+            --body "Generated docs regenerated after main [\`${short_sha}\`](${SERVER_URL}/${REPOSITORY}/commit/${BASE_SHA})."
+          gh pr merge "$branch" --auto --squash

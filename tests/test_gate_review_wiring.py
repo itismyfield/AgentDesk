@@ -15,6 +15,7 @@ import generate_inventory_docs as inventory
 from check_generated_doc_drift import GENERATED_DOCS as DOCS
 
 ROOT = Path(__file__).resolve().parents[1]
+CHANGE_SURFACES = "docs/agent-maintenance/change-surfaces.md"
 
 
 class GateReviewWiring(unittest.TestCase):
@@ -191,6 +192,8 @@ pub enum Commands { Fixture }
                    inventory.ARCHITECTURE_TOP_LEVEL_MAP_END, "")))
         for name in DOCS[1:]:
             self.write(name, "stale\n")
+        self.write(CHANGE_SURFACES, "# Surfaces\n\n<!-- BEGIN GENERATED: GIANT PATHS -->\nstale\n"
+                   "<!-- END GENERATED: GIANT PATHS -->\n")
         if existing_snapshots:
             for name in ("module-inventory.md", "giant-file-registry.md"):
                 self.write("docs/generated/" + name, "preserve checkout-local snapshot\n")
@@ -223,13 +226,13 @@ pub enum Commands { Fixture }
                 after = self.all_file_bytes()
                 changed = {path for path in before.keys() | after.keys()
                            if before.get(path) != after.get(path)}
-                self.assertEqual(changed, set(DOCS), result.stdout)
+                self.assertEqual(changed, set(DOCS) | ({CHANGE_SURFACES} if weekly else set()), result.stdout)
                 self.assertEqual(self.git("diff", "--cached", "--name-only").stdout, "")
 
     def test_push_hook_real_generators_write_only_five_docs(self):
         self.assert_real_output_scope(weekly=False)
 
-    def test_weekly_real_generators_write_only_five_docs(self):
+    def test_postmerge_real_generators_write_only_generated_docs(self):
         self.assert_real_output_scope(weekly=True)
 
     def test_document_only_push_warns_for_each_generated_path_without_changing_head(self):
