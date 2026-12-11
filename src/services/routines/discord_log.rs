@@ -24,6 +24,7 @@ mod census;
 mod failure_alert;
 mod presentation;
 mod thread_owner;
+use thread_owner::thread_owner_bot;
 
 #[cfg(test)]
 const RUN_LOG_SECTION_ORDER: [&str; 4] = ["started", "js_inputs", "js_action", "outcome"];
@@ -328,15 +329,22 @@ impl RoutineDiscordLogger {
     ) -> Result<Option<RoutineLogTarget>, String> {
         if let Some(target) = discord_thread_id.and_then(channel_target_from_id) {
             let bot = match normalized_agent_id(agent_id) {
-                Some(agent_id) => match self.routine_thread_bot(routine_id, agent_id).await {
-                    Ok(bot) => bot,
-                    Err(error) => {
-                        tracing::warn!(
-                            "routine thread log bot resolution failed for {agent_id}: {error}"
-                        );
-                        return Err(error);
+                Some(agent_id) => {
+                    let thread = discord_thread_id.and_then(parse_channel_id);
+                    let bot = match thread {
+                        Some(thread) => self.saved_thread_bot(routine_id, agent_id, thread).await,
+                        None => Err(anyhow!("invalid routine thread id")),
+                    };
+                    match bot {
+                        Ok(bot) => bot,
+                        Err(error) => {
+                            tracing::warn!(
+                                "routine thread log bot resolution failed for {agent_id}: {error}"
+                            );
+                            return Err(error.to_string());
+                        }
                     }
-                },
+                }
                 None => UtilityBotRole::Notify.alias().to_string(),
             };
             return Ok(Some(RoutineLogTarget { target, bot }));
@@ -503,10 +511,10 @@ impl RoutineDiscordLogger {
         agent_id: &str,
         existing_discord_thread_id: Option<&str>,
     ) -> Result<(String, String)> {
-        let (choice, route) = self.routine_thread_route(routine_id, agent_id).await?;
-        let provider = route.provider.as_str();
+        let (choice, route, channels) = self.routine_thread_route(routine_id, agent_id).await?;
+        let provider = &route.provider;
         if let Some(thread_id) = existing_discord_thread_id.and_then(parse_channel_id) {
-            let bot = validate_routine_thread(bot_http, provider, agent_id, thread_id).await?;
+            let bot = thread_owner_bot(bot_http, &channels, provider, agent_id, thread_id).await?;
             return Ok((format!("channel:{}", thread_id.get()), bot));
         }
 
@@ -517,7 +525,7 @@ impl RoutineDiscordLogger {
             .and_then(|routine| routine.discord_thread_id)
         {
             if let Some(thread_id) = parse_channel_id(&saved_thread_id) {
-                match validate_routine_thread(bot_http, provider, agent_id, thread_id).await {
+                match thread_owner_bot(bot_http, &channels, provider, agent_id, thread_id).await {
                     Ok(bot) => return Ok((format!("channel:{}", thread_id.get()), bot)),
                     Err(error) => {
                         tracing::warn!(
@@ -542,7 +550,7 @@ impl RoutineDiscordLogger {
         let title = routine_thread_title(routine_name, agent_id);
         let (thread_id, bot) = create_routine_thread(
             bot_http,
-            provider,
+            provider.as_str(),
             agent_id,
             poise::serenity_prelude::ChannelId::new(parent_channel_id),
             &title,
@@ -685,34 +693,6 @@ fn parse_message_id(value: &str) -> Option<poise::serenity_prelude::MessageId> {
         .parse::<u64>()
         .ok()
         .map(poise::serenity_prelude::MessageId::new)
-}
-
-async fn validate_routine_thread(
-    bot_http: &dyn RoutineBotHttpPort,
-    provider: &str,
-    agent_id: &str,
-    thread_id: poise::serenity_prelude::ChannelId,
-) -> Result<String> {
-    let resolved = resolve_routine_thread_http(bot_http, provider, agent_id).await?;
-    let channel = thread_id
-        .to_channel(&*resolved.http)
-        .await
-        .map_err(|error| anyhow!("fetch saved routine thread {}: {error}", thread_id.get()))?;
-    match channel {
-        poise::serenity_prelude::Channel::Guild(channel)
-            if matches!(
-                channel.kind,
-                poise::serenity_prelude::ChannelType::PublicThread
-                    | poise::serenity_prelude::ChannelType::PrivateThread
-            ) =>
-        {
-            Ok(resolved.bot)
-        }
-        _ => Err(anyhow!(
-            "saved routine discord_thread_id {} is not a thread",
-            thread_id.get()
-        )),
-    }
 }
 
 async fn create_routine_thread(

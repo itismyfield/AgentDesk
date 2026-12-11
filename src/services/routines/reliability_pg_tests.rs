@@ -11,11 +11,17 @@ use crate::services::discord::health::routine_ports::{
     build_routine_agent_executor, build_routine_discord_logger,
 };
 use crate::services::discord::health::{HealthRegistry, register_bot_auth_for_tests};
+use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+use crate::services::routines::RoutineDiscordLogger;
+use crate::services::routines::discord_port::{RoutineBotHttpPort, RoutineBotHttpResult};
 use crate::services::routines::execution_mode::{ExecutionDefinition, RoutineExecutionMode};
 use crate::services::routines::store::{ClaimedRoutineRun, NewRoutine, RoutineStore};
 use crate::services::routines::{
     RoutineScriptLoader, after_startup_grace, run_due_tick, runtime::RoutineRunOutcome,
 };
+use axum::http::Method;
+use futures::future::BoxFuture;
+use serde_json::json;
 
 fn store(pool: &PgPool) -> RoutineStore {
     RoutineStore::new_with_timezone_and_checkpoint_limit(
@@ -279,6 +285,16 @@ async fn logged_unicode_object_completion_and_next_due_run_persist_pg() {
     db.drop().await;
 }
 
+struct BotHttp(Vec<(&'static str, Arc<poise::serenity_prelude::Http>)>);
+
+impl RoutineBotHttpPort for BotHttp {
+    fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
+        let found = self.0.iter().find(|(name, _)| *name == bot);
+        let found = found.map(|(_, http)| http.clone());
+        Box::pin(async move { found.ok_or(("404 Not Found", format!("no bot {bot}"))) })
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn thread_attention_goes_out_as_the_parent_channel_bot_pg() {
     let db = TestPostgresDb::create().await;
@@ -291,17 +307,12 @@ async fn thread_attention_goes_out_as_the_parent_channel_bot_pg() {
     .await
     .unwrap();
     let store = store(&pool);
-    let routine = store
+    store
         .attach_routine(new_routine(
             "agy-cc-routine",
             Some("agy-agent"),
             Some("1578350217277870150"),
         ))
-        .await
-        .unwrap();
-    sqlx::query("UPDATE routines SET provider = 'claude' WHERE id = $1")
-        .bind(&routine.id)
-        .execute(&pool)
         .await
         .unwrap();
     let claimed = store
@@ -324,7 +335,27 @@ async fn thread_attention_goes_out_as_the_parent_channel_bot_pg() {
         error: Some("provider down".to_string()),
         fresh_context_guaranteed: false,
     };
-    let logger = build_routine_discord_logger(Arc::new(pool.clone()), None);
+    let refusing = MockDiscord::start_with(Arc::new(|_, _| {
+        Some((403, json!({"code": 50001, "message": "Missing Access"})))
+    }))
+    .await;
+    let reading = MockDiscord::start_with(Arc::new(|method, path| {
+        (*method == Method::GET && path == "/api/v10/channels/1578350217277870150").then(|| {
+            (
+                200,
+                json!({"id": "1578350217277870150", "type": 11, "guild_id": "1",
+                "parent_id": "6552002", "name": "routine", "thread_metadata": {"archived": false,
+                "auto_archive_duration": 1440, "archive_timestamp": "2026-12-08T00:00:00Z",
+                "locked": false}}),
+            )
+        })
+    }))
+    .await;
+    let bots = BotHttp(vec![
+        ("antigravity", refusing.http.clone()),
+        ("claude", reading.http.clone()),
+    ]);
+    let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), Some(Arc::new(bots)));
     let status = logger.log_run_outcome(&store, &outcome).await;
     assert_eq!(status.status, "ok", "{:?}", status.warning);
     let (target, bot): (String, String) = sqlx::query_as(
