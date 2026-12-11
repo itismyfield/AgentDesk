@@ -609,7 +609,7 @@ pub(super) fn run_decision_http_contract() {
 #[cfg(unix)]
 mod desktop_handoff {
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::health::{HealthRegistry, InjectPane, register_inject_runtime};
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use axum::extract::ConnectInfo;
