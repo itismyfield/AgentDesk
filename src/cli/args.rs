@@ -633,7 +633,6 @@ mod tests {
             "monitoring",
             "intake-outbox",
             "discord",
-            "card",
             "cherry-merge",
             "tmux-wrapper",
             "codex-tmux-wrapper",

@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 45
-- Commands including nested subcommands: 91
+- Top-level commands: 44
+- Commands including nested subcommands: 88
 
 ## Global options
 
@@ -58,9 +58,6 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk discord channel-create`](#agentdesk-discord-channel-create) | Create a text channel (list-then-create, not concurrency safe) or, with `--kind forum`, the category's Decision forum once under a PG lock. |  |
 | [`agentdesk discord thread-create`](#agentdesk-discord-thread-create) | Create a thread under a text/news channel or a post under a forum/media channel. Cross-process safe and idempotent by (parent, normalized name) across active and archived public threads. |  |
 | [`agentdesk discord thread-archive`](#agentdesk-discord-thread-archive) | Archive a thread after verifying its parent channel. |  |
-| [`agentdesk card`](#agentdesk-card) | Kanban utility commands without HTTP server dependency |  |
-| [`agentdesk card create`](#agentdesk-card-create) | Create a card from a GitHub issue |  |
-| [`agentdesk card status`](#agentdesk-card-status) | Inspect a card and connected lifecycle state |  |
 | [`agentdesk cherry-merge`](#agentdesk-cherry-merge) | Cherry-pick a worktree branch into main and optionally close its issue |  |
 | [`agentdesk tmux-wrapper`](#agentdesk-tmux-wrapper) | Claude session wrapper (tmux FIFO on Unix, process pipe on all platforms) |  |
 | [`agentdesk codex-tmux-wrapper`](#agentdesk-codex-tmux-wrapper) | Codex session wrapper (tmux FIFO on Unix, process pipe on all platforms) |  |
@@ -494,41 +491,6 @@ Usage: `agentdesk discord thread-archive [OPTIONS] <THREAD>`
 |---|---|---|---|
 | `<THREAD>` | `String` |  | Thread channel id |
 | `--expect-parent <EXPECT_PARENT>` (required) | `String` |  | Expected parent channel id |
-
-## `agentdesk card`
-
-Kanban utility commands without HTTP server dependency
-
-Usage: `agentdesk card <COMMAND>`
-
-Subcommands:
-
-- `create` — Create a card from a GitHub issue
-- `status` — Inspect a card and connected lifecycle state
-
-### `agentdesk card create`
-
-Create a card from a GitHub issue
-
-Usage: `agentdesk card create [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--from-issue <ISSUE_NUMBER>` (required) | `i64` |  | GitHub issue number to import |
-| `--repo <REPO>` | `String` |  | Repository in owner/repo form |
-| `--status <STATUS>` | `String` |  | Target status: backlog or ready |
-| `--agent <AGENT_ID>` | `String` |  | Agent assignment for ready cards |
-
-### `agentdesk card status`
-
-Inspect a card and connected lifecycle state
-
-Usage: `agentdesk card status [OPTIONS] <CARD_REF>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<CARD_REF>` | `String` |  | Card ID or GitHub issue number |
-| `--repo <REPO>` | `String` |  | Repository in owner/repo form |
 
 ## `agentdesk cherry-merge`
 
