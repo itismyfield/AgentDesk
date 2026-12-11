@@ -6,7 +6,7 @@ use super::*;
 async fn exact_receipt_rowless_terminal_custody_ack_survives_dispatch_failure_5521() {
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 1);
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "receipt_cleanup_retry",
         "custody transport ack survives dispatch failure",
     )
@@ -14,7 +14,7 @@ async fn exact_receipt_rowless_terminal_custody_ack_survives_dispatch_failure_55
     let pool = db.connect_and_migrate().await;
     Arc::get_mut(&mut driver.shared).unwrap().pg_pool = Some(pool.clone());
     let dispatch_id = "receipt-custody-cancel-5521";
-    crate::dispatch::test_support::seed_pg_dispatch(&pool, dispatch_id, "custody cancel").await;
+    crate::db::dispatch_test_db::seed_pg_dispatch(&pool, dispatch_id, "custody cancel").await;
     let (mut ctx, mut state, _) = receipt_parts(&driver, ProviderKind::Codex);
     state.inflight_state.runtime_kind = Some(RuntimeHandoffKind::ProcessBackend);
     ctx.cancelled = true;

@@ -49,7 +49,7 @@ pub(in crate::services::discord) async fn assert_aged_delivery_settled(
 #[tokio::test(flavor = "current_thread")]
 async fn i7441_repeated_too_old_sweep_one_row_pg() {
     let root = scoped_runtime_root();
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "i7441_repeat",
         "repeat TooOld",
     )
@@ -169,7 +169,7 @@ fn record(channel: u64, message: u64) -> RelayDeadLetterRecord {
 
 #[tokio::test(flavor = "current_thread")]
 async fn i7441_awaited_too_old_existing_prunes_retention_pg() {
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "i7441_retention",
         "awaited retention",
     )

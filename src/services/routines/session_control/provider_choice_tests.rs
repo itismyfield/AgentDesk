@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 #[tokio::test(flavor = "current_thread")]
 async fn recovery_target_keeps_the_claimed_provider_after_definition_patch_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::query("INSERT INTO agents(id,name,provider,discord_channel_cc,discord_channel_cdx) VALUES('duo','Duo','claude','8219101','8219102')")
         .execute(&pool).await.unwrap();
@@ -85,7 +85,7 @@ mod session_control_tests {
     async fn routine_truth_result(remote: bool) {
         let temp = tempfile::tempdir().unwrap();
         let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_cc) VALUES ('agent-1', 'queue truth', 'claude', '6038771')").execute(&pool).await.unwrap();
         let controller = build_routine_session_controller(Arc::new(pool.clone()), None);
