@@ -38,7 +38,7 @@ fn inflight_row(channel_id: u64, tmux: &str, host_kind: HostKind) -> InflightTur
 #[tokio::test]
 async fn keyed_teardown_admits_only_a_found_legacy_row_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = |n: u64| 1_479_671_301_387_059_400 + n;
     let seed = |name: &'static str, n: u64, raw: Option<Value>| {
@@ -153,7 +153,7 @@ async fn a_legacy_keyed_thread_under_a_herdr_parent_is_judged_as_a_plain_channel
     use crate::services::session_host::host_decision::force_presence_for_test;
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (parent, plain, thread) = (8_118_460, 8_118_461, 8_118_462);
     let _hosts = crate::config::session_hosts::force_for_test(None, &[(parent, "mac-mini")]);
@@ -187,7 +187,7 @@ async fn a_legacy_keyed_thread_under_a_herdr_parent_is_judged_as_a_plain_channel
 #[tokio::test(flavor = "current_thread")]
 async fn keyed_guard_warning_rearms_after_successful_clear_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let name = "log-rearm-target";
     let channel = 7_266;

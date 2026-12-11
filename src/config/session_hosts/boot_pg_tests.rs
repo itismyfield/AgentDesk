@@ -1,10 +1,10 @@
 use crate::config::session_hosts::approval_store::{ApprovalStore, FileApprovalStore, Loaded};
 use crate::config::session_hosts::migration::{self, NoHoldStore, PgRows, RowSource};
 use crate::config::session_hosts::{self, BootSessionHosts};
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record};
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 use crate::db::postgres;
+use crate::db::test_postgres_db::TestPostgresDb;
 
 fn config(root: &std::path::Path, socket: &str) -> crate::config::Config {
     serde_json::from_value(serde_json::json!({
@@ -434,7 +434,7 @@ fn boot_entries_select_approved_hosts_pg() {
 // SQL must include records that have no location, run on another node, or cannot be decoded.
 #[tokio::test]
 async fn migration_row_query_preserves_all_channel_records_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed(
         &pool,

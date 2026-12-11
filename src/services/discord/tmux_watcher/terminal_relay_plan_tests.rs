@@ -513,7 +513,7 @@ async fn bounded_terminal_cases(cases: &[u8]) {
     use std::sync::atomic::Ordering;
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "i7441c2_bounded",
         "bounded rowless soft terminal",
     )

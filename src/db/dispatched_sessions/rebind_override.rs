@@ -120,7 +120,7 @@ mod tests {
     use sqlx::Row;
 
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
 
     #[tokio::test]
     async fn health_rebind_override_upserts_selectors_with_recorded_at_guard_pg() {

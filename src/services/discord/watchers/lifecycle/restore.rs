@@ -925,7 +925,7 @@ mod keyed_teardown_tests {
     #[tokio::test]
     async fn startup_cleanup_runs_only_after_the_host_guard_admits_the_stored_rows_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let claude = ProviderKind::Claude;
         let channel = |n: u64| 1_479_671_301_387_059_600 + n;

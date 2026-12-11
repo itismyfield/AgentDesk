@@ -235,7 +235,7 @@ fn s3act_b1_scoped_probe_requires_complete_read_and_backfill() {
 async fn s3act_b1_scoped_invalidation_preserves_replay_and_foreign_rows_pg() {
     let root = tempfile::tempdir().unwrap();
     let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let provider = ProviderKind::Claude;
     let generation = runtime_store::process_generation().max(2);

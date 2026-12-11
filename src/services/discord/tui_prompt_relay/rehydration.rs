@@ -1518,7 +1518,7 @@ mod tests {
             tokio::runtime::Runtime::new().unwrap().block_on(async {
                 dedupe::reset_state_for_tests();
                 let tmux = ScriptedTmux::install();
-                let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+                let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
                 let pool = db.connect_and_migrate_with_max_connections(1).await;
                 let shared =
                     crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool)

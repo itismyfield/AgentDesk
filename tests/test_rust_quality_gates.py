@@ -124,7 +124,8 @@ class QualityWiringTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "scripts/ci").mkdir(parents=True)
-            for filename in (entrypoint, "scripts/ci/script_check_inputs.py"):
+            for filename in (entrypoint, "scripts/ci/script_check_inputs.py",
+                             "scripts/ci/script_check_timing.sh"):
                 shutil.copyfile(ROOT / filename, root / filename)
             (root / guards["run"]).write_text(sections[0] + advisory[0])
             (root / guards["run"]).chmod(0o755)

@@ -27,7 +27,7 @@ use crate::services::discord::recovery_engine::herdr_row_end::row_end_hook_tests
 };
 use serde_json::{Value, json};
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
 use crate::services::discord::recovery_engine::herdr_row_end::*;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::{self, DiscordMockState};

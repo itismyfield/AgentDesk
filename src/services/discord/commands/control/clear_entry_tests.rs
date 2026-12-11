@@ -97,7 +97,7 @@ struct Rig {
     ctx: serenity::Context,
     data: Data,
     pool: sqlx::PgPool,
-    db: crate::db::auto_queue::test_support::TestPostgresDb,
+    db: crate::db::test_postgres_db::TestPostgresDb,
     gateway: tokio::task::JoinHandle<()>,
     _root: crate::config::TestRuntimeRootGuard,
 }
@@ -1463,7 +1463,7 @@ async fn discord_audit_spool_handles_corrupt_utf8_pool_timeout_and_host_alias_pg
     use std::time::{Duration, Instant};
 
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let owner = OWNER.to_string();
 
@@ -1617,7 +1617,7 @@ async fn discord_audit_spool_recovers_with_implicit_and_explicit_database_pg() {
     await_within(
         async {
             let _root = crate::config::TestRuntimeRootGuard::new();
-            let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let admin = db.connect_and_migrate().await;
             let mut url = url::Url::parse(&db.database_url).unwrap();
             let role = url.path().trim_start_matches('/').to_owned();

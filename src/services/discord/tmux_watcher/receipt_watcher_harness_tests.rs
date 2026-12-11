@@ -23,7 +23,7 @@ async fn i8432_herdr_soft_terminal_submits_and_releases_the_handed_off_turn_pg()
     if !isolated_in_module(module_path!(), test, &[]) {
         return;
     }
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     run_herdr_soft_terminal_case(&pool, test, 432, HELD[4], true).await;
     run_herdr_soft_terminal_case(&pool, test, 433, HELD[1], false).await;
@@ -204,7 +204,7 @@ async fn a_replaced_watcher_records_nothing_and_the_ending_one_commits_before_th
     if !isolated_in_module(module_path!(), test, &[]) {
         return;
     }
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let seed = format!("{}{}{}", user("T0"), said(T0), stop());
     let mut h = Harness::on_shared(75, &seed, make(Some(pool.clone()))).await;
@@ -370,7 +370,7 @@ async fn a_stopped_pane_death_ends_cancelled_and_a_rebind_row_ends_nothing_pg() 
     if !isolated_in_module(module_path!(), test, &[]) {
         return;
     }
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for (case, rebind) in [(77, false), (78, true)] {
         let (mut h, row) = streaming_turn(case, &pool, rebind).await;
@@ -403,7 +403,7 @@ async fn a_stop_before_the_first_byte_ends_the_execution_cancelled_pg() {
     if !isolated_in_module(module_path!(), test, &[]) {
         return;
     }
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     // (case, the stop): the runtime force stop, which commits its own receipt first, or a mailbox
     // cancel, whose live token is all the watcher reads.
@@ -483,7 +483,7 @@ async fn a_prior_turns_stop_leaves_the_next_turns_pane_death_failed_pg() {
     if !isolated_in_module(module_path!(), test, &[]) {
         return;
     }
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     // (case, the mailbox turn): none, the execution's own still running, a stopped turn of
     // another nonce, or the execution's own whose cancel flag is a completion cleanup's.
@@ -588,7 +588,7 @@ async fn a_herdr_ending_without_its_own_end_issues_no_receipt_pg() {
     if !isolated_in_module(module_path!(), test, &[]) {
         return;
     }
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let blocked = sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(std::time::Duration::from_millis(50))

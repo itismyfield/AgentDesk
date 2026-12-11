@@ -218,7 +218,7 @@ impl HerdrTurnPorts for Ports<'_> {
 struct Fixture {
     ingress: Ingress,
     rt: tokio::runtime::Runtime,
-    db: Option<crate::db::auto_queue::test_support::TestPostgresDb>,
+    db: Option<crate::db::test_postgres_db::TestPostgresDb>,
     pool: PgPool,
     owner: HostedOwner,
     rig: HerdrRig,
@@ -269,7 +269,7 @@ impl Fixture {
             runtime_root: crate::config::runtime_root().unwrap().display().to_string(),
         };
         let (db, pool) = rt.block_on(async {
-            let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             sqlx::query(
                 "INSERT INTO sessions (session_key, provider, status, identity_kind,

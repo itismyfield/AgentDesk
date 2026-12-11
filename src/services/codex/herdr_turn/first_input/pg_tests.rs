@@ -66,7 +66,7 @@ fn run_case(case: Case) {
         .build()
         .unwrap();
     let _entered = rt.enter();
-    let db = rt.block_on(crate::db::auto_queue::test_support::TestPostgresDb::create());
+    let db = rt.block_on(crate::db::test_postgres_db::TestPostgresDb::create());
     let pool = rt.block_on(db.connect_and_migrate());
     let _registry = rig.registry_on_this_thread();
     let nonce = "11223344556677889900aabbccddeeff";

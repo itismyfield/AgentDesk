@@ -686,7 +686,7 @@ async fn native_8148_coldsource_cap_preserves_debt_and_reclaims_only_after_ack()
 }
 
 async fn actual_o_recovery(boot: bool) {
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::{inflight, turn_finalizer as finalizer};
     let f = Fixture::new().await;
     let db = TestPostgresDb::create().await;

@@ -52,10 +52,6 @@ pub use adk_runtime::services::message_outbox;
 pub use adk_runtime::services::monitoring_store;
 pub(crate) use adk_runtime::services::tui_input;
 
-// Flat path of `dispatches::discord_delivery`, kept for existing import sites.
-#[allow(unused_imports)]
-pub(crate) use dispatches::discord_delivery;
-
 pub mod observability {
     // Named instead of a glob so the layer audit can follow each path to its owner.
     #[allow(unused_imports)]

@@ -11,6 +11,7 @@ const SETTLED: Duration = Duration::from_secs(2);
 
 struct Kept {
     digest: blake3::Hash,
+    shape: Option<u64>,
     state: Snapshot,
     legacy: bool,
     #[cfg(unix)]
@@ -57,6 +58,7 @@ impl Cache {
         state.drop_lost();
         self.kept = Some(Kept {
             digest,
+            shape: None,
             state,
             legacy,
             #[cfg(unix)]
@@ -78,21 +80,33 @@ impl Cache {
         digest
     }
 
-    pub(super) fn changed(&mut self) -> Result<Option<blake3::Hash>, String> {
+    pub(super) fn changed(&mut self) -> Result<Option<u64>, String> {
         let kept = self.kept.as_mut().ok_or("history cache missing")?;
         kept.state.drop_lost();
-        let digest = kept.state.digest()?;
-        Ok((digest != kept.digest).then_some(digest))
+        let shape = kept.state.shape()?;
+        if kept.shape.is_none() && kept.state.digest()? == kept.digest {
+            kept.shape = Some(shape);
+        }
+        Ok((kept.shape != Some(shape)).then_some(shape))
     }
 
     pub(super) fn publish(
         &self,
         path: &Path,
         context: crate::services::discord::runtime_store::AtomicWriteContext<'_>,
-    ) -> Result<crate::services::discord::runtime_store::durable_publish::FlushStatus, String> {
+    ) -> Result<
+        (
+            crate::services::discord::runtime_store::durable_publish::FlushStatus,
+            blake3::Hash,
+        ),
+        String,
+    > {
         use crate::services::discord::runtime_store::durable_publish::critical_publish_stream;
         let state = self.state().ok_or("history cache missing")?;
-        critical_publish_stream(path, |file| state.write(file), context)
+        let mut hasher = blake3::Hasher::new();
+        let status =
+            critical_publish_stream(path, |file| state.write(Hashed(file, &mut hasher)), context)?;
+        Ok((status, hasher.finalize()))
     }
 
     pub(super) fn current(&mut self, path: &Path) -> Result<Option<&Snapshot>, String> {
@@ -138,9 +152,10 @@ impl Cache {
     }
 
     /// Names the bytes a transaction just published from the snapshot it changed.
-    pub(super) fn published(&mut self, digest: blake3::Hash) -> Result<(), String> {
+    pub(super) fn published(&mut self, digest: blake3::Hash, shape: u64) -> Result<(), String> {
         let kept = self.kept.as_mut().ok_or("history cache disappeared")?;
         kept.digest = digest;
+        kept.shape = Some(shape);
         kept.stamp = None;
         kept.legacy = false;
         #[cfg(unix)]
@@ -205,6 +220,19 @@ impl Cache {
             kept.stamp = stamp;
         }
         Ok(present)
+    }
+}
+
+struct Hashed<'a>(&'a mut std::fs::File, &'a mut blake3::Hasher);
+
+impl std::io::Write for Hashed<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let written = std::io::Write::write(self.0, bytes)?;
+        self.1.update(&bytes[..written]);
+        Ok(written)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::Write::flush(self.0)
     }
 }
 
@@ -336,4 +364,4 @@ impl Cache {
 
 #[cfg(all(test, unix))]
 #[path = "read_stamp_tests.rs"]
-mod tests;
+pub(super) mod tests;

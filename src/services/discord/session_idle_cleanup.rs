@@ -472,7 +472,7 @@ mod recap_cleanup_tests {
 
     #[tokio::test]
     async fn next_claim_deletes_recorded_idle_card_and_clears_pointer_pg() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "recap_cleanup",
             "last idle card cleanup",
         )
@@ -507,7 +507,7 @@ mod recap_cleanup_tests {
 
     #[tokio::test]
     async fn cleanup_preserves_normal_messages_and_a_successor_pointer_pg() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "recap_cleanup_guard",
             "idle card deletion boundary",
         )

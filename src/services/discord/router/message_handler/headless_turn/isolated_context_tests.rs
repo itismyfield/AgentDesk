@@ -33,7 +33,7 @@ struct Fixture {
     /// Records every runtime API call, the session status hook among them.
     api: Recorder,
     discord: crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::DiscordMockState,
-    db: crate::db::auto_queue::test_support::TestPostgresDb,
+    db: crate::db::test_postgres_db::TestPostgresDb,
     pool: PgPool,
     shared: Arc<SharedData>,
     registry: Arc<HealthRegistry>,

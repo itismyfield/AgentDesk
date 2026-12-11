@@ -98,7 +98,7 @@ impl TurnGateway for RetryCounter {
 #[tokio::test]
 async fn replay_hold_session_died_recovery_preserves_body_and_session_pg() {
     let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 1);
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let version: String = sqlx::query_scalar("SELECT version()")
         .fetch_one(&pool)

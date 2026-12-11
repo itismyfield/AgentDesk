@@ -287,7 +287,7 @@ fn actual_stop_action_keeps_hold_and_arms_pending_queue_backstop_pg() {
         .build()
         .expect("command action runtime");
     runtime.block_on(async {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "cancel_command_action",
             "actual stop action",
         )
@@ -401,7 +401,7 @@ fn native_idle_slash_recovery(missing: bool, completed: bool) {
         std::fs::write(root.path().join("tmux"), "#!/bin/sh\n[ \"$1\" = -u ] && shift\ncase \"$1\" in capture-pane) printf 'Ready for input (type message + Enter)\\n❯\\n' ;; esac\nexit 0\n").unwrap();
     }
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(Box::pin(async {
-    let db=crate::dispatch::test_support::DispatchPostgresTestDb::create("native_slash_recovery","native slash recovery").await;
+    let db=crate::db::dispatch_test_db::DispatchPostgresTestDb::create("native_slash_recovery","native slash recovery").await;
     let pool=db.connect_and_migrate_with_max_connections(4).await;
     let shared=crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let channel = serenity::ChannelId::new(discord_mock::CHANNEL_ID);

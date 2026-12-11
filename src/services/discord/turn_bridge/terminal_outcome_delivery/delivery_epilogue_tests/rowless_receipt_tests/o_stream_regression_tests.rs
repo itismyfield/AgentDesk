@@ -201,7 +201,7 @@ async fn watchdog(driver: &TerminalDeliveryDriver, open: bool) {
 async fn live_case(mut body: String, tool: bool, control: &str) {
     let mut driver =
         TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0);
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_i7453_live",
         "O stream finalization regression",
     )
@@ -714,7 +714,7 @@ async fn unowned_long_synthetic_case() {
 
     let mut driver =
         TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0);
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_i7651_unowned_synth",
         "unowned long synthetic actor",
     )

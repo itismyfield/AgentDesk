@@ -50,12 +50,12 @@ struct Fixture {
     record: std::path::PathBuf,
     logical: String,
     bound: HostedExecution,
-    db: crate::db::auto_queue::test_support::TestPostgresDb,
+    db: crate::db::test_postgres_db::TestPostgresDb,
 }
 
 impl Fixture {
     async fn new(rig: &HerdrRig) -> Self {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));

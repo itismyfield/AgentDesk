@@ -254,7 +254,7 @@ fn run<F: std::future::Future>(future: F) -> F::Output {
 #[tokio::test(flavor = "multi_thread")]
 async fn herdr_launch_commits_pending_then_marker_then_one_create_and_fills_that_nonce_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_row(&pool, None).await;
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -356,7 +356,7 @@ impl Rival {
 #[tokio::test(flavor = "multi_thread")]
 async fn herdr_launch_creates_nothing_unless_its_own_pending_commits_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let owner = owner(CHANNEL);
     let occupied = [
@@ -451,7 +451,7 @@ async fn herdr_launch_creates_nothing_unless_its_own_pending_commits_pg() {
 #[tokio::test(flavor = "multi_thread")]
 async fn herdr_launch_keeps_a_pending_that_names_a_pane_after_an_unsent_create_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut placed = pending(&owner(CHANNEL), "n1");
     placed.location = Some(location("pane-1"));
@@ -467,7 +467,7 @@ async fn herdr_launch_keeps_a_pending_that_names_a_pane_after_an_unsent_create_p
 #[tokio::test(flavor = "multi_thread")]
 async fn herdr_launch_keeps_pending_and_never_recreates_after_a_lost_create_reply_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let replies = [
         HerdrCreateOutcome::Indeterminate("reply EOF after the request was written".into()),
@@ -518,7 +518,7 @@ async fn herdr_launch_keeps_pending_and_never_recreates_after_a_lost_create_repl
 #[tokio::test(flavor = "multi_thread")]
 async fn herdr_launch_writes_the_pane_only_to_its_pending_and_keeps_stored_evidence_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
 
     // The record moves to another nonce while the create call is out.
@@ -595,7 +595,7 @@ async fn herdr_launch_writes_the_pane_only_to_its_pending_and_keeps_stored_evide
 #[tokio::test(flavor = "multi_thread")]
 async fn herdr_launch_probes_a_pending_pane_without_evidence_again_and_never_recreates_it_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_row(&pool, None).await;
     let host = Arc::new(FakeHost::created("pane-1"));
@@ -681,7 +681,7 @@ async fn herdr_launch_reads_restore_resume_again_right_before_create_pg() {
         RestoreResume::On,
         off(2),
     ] {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         seed_row(&pool, None).await;
         let host = Arc::new(FakeHost::created("pane-1").reading(&[off(1), second.clone()]));
@@ -721,7 +721,7 @@ async fn herdr_launch_reads_restore_resume_again_right_before_create_pg() {
 #[tokio::test(flavor = "multi_thread")]
 async fn herdr_launch_refuses_ineligible_commands_before_pending_and_keeps_unconfirmed_panes_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     type Prepare = fn(&PreparedIncarnation) -> Result<HerdrLaunchCommand, String>;
     let ineligible: [Prepare; 5] = [

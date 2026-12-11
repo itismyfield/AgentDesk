@@ -731,7 +731,7 @@ mod decision_retention_pg_tests {
     /// in-flight review's item list answer the same without them.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn retention_keeps_decisions_the_review_lookups_still_read() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_review_decision_retention",
             "review decision retention",
         )
