@@ -27,8 +27,8 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from audit_maintainability.checks.module_layer_baseline import (  # noqa: E402
-    BASELINE, MAPPING, MEASUREMENT_INPUTS, _edges, _id, _json, _matches_prefix, baseline, load_mapping, project,
-    uncertainty_sources)
+    BASELINE, MAPPING, MEASUREMENT_INPUTS, _edges, _id, _json, _matches_prefix, baseline_from_projection, load_mapping,
+    project, uncertainty_sources)
 from audit_maintainability.checks.module_layer_ratchet import SECTIONS, _path_targets, compare  # noqa: E402
 
 APPROVALS = "scripts/audit_maintainability/layer_approvals"
@@ -537,11 +537,11 @@ def _evaluate(repo, env):
         occurrences = []
         graph = analyze(repo, occurrence_projection=occurrences)
         mapping = load_mapping(repo)
-        head = baseline(graph, mapping, head_sha, occurrences)
         projection = project(graph, mapping, occurrences)
+        head = baseline_from_projection(projection, mapping, head_sha)
         head_layers = {r["module"]: r["layer"] for r in projection["classifications"]}
         ranks = mapping.get("layers", {}) if isinstance(mapping.get("layers"), dict) else {}
-        sources = uncertainty_sources(graph, mapping, occurrences)
+        sources = uncertainty_sources(projection)
         if pending:
             base_side = _finish(*pending, "base")
             if cache is not None:
