@@ -96,15 +96,7 @@ fn publish_durable_with(
     })
 }
 
-pub(crate) struct Prepared(std::path::PathBuf);
-
-impl Drop for Prepared {
-    fn drop(&mut self) {
-        if !self.0.as_os_str().is_empty() {
-            let _ = fs::remove_file(&self.0);
-        }
-    }
-}
+pub(crate) struct Prepared(crate::domain::atomic_write::UnpublishedTemp);
 
 fn failed(
     stage: PrePublishStage,
@@ -129,8 +121,8 @@ fn prepare_stream(
     #[cfg(any(test, feature = "test-support"))]
     flush_probe::inject(path, flush_probe::Step::CreateTemp, &tmp)
         .map_err(failed(PrePublishStage::CreateTemp, "create_tmp"))?;
-    let prepared = Prepared(tmp);
-    let tmp = &prepared.0;
+    let prepared = Prepared(crate::domain::atomic_write::UnpublishedTemp::new(tmp));
+    let tmp = prepared.0.path();
     let mut file =
         fs::File::create(tmp).map_err(failed(PrePublishStage::CreateTemp, "create_tmp"))?;
     #[cfg(any(test, feature = "test-support"))]
@@ -149,12 +141,12 @@ impl Prepared {
     fn rename(mut self, path: &Path) -> Result<(), PrePublishError> {
         super::log_discord_inflight_atomic_replace(path);
         #[cfg(any(test, feature = "test-support"))]
-        super::rename_fault::before(path, &self.0);
-        let renamed = fs::rename(&self.0, path);
+        super::rename_fault::before(path, self.0.path());
+        let renamed = fs::rename(self.0.path(), path);
         #[cfg(any(test, feature = "test-support"))]
         super::rename_fault::after(path, &renamed);
         renamed.map_err(failed(PrePublishStage::Rename, "rename"))?;
-        self.0.clear();
+        self.0.published();
         Ok(())
     }
 
