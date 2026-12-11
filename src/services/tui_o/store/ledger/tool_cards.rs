@@ -11,6 +11,10 @@ pub struct ToolMeta {
     pub(crate) label: String,
     pub(crate) summary: Option<String>,
     pub(crate) repl_summary: Option<String>,
+    #[serde(default)]
+    pub(crate) skill: Option<String>,
+    #[serde(default)]
+    pub(crate) detail: Option<String>,
     pub(crate) claude_poll: bool,
 }
 

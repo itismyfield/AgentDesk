@@ -29003,42 +29003,6 @@
     {
       "root": "src",
       "kind": "RUST",
-      "path": "src/services/automation_candidate_materializer/iteration_result_tests.rs",
-      "api": "sqlx::query",
-      "symbol": "query",
-      "classification": "STATIC",
-      "fingerprint": "sha256:29a79e5f992bfa38614c6febf172491968eae43f50d911871469adf6cbb0b67a"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
-      "path": "src/services/automation_candidate_materializer/iteration_result_tests.rs",
-      "api": "sqlx::query",
-      "symbol": "query",
-      "classification": "STATIC",
-      "fingerprint": "sha256:d0cac1abcc2296e3b3967c85d805fc112a373ae6fb68ce67d4f8636d5d86bcc5"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
-      "path": "src/services/automation_candidate_materializer/iteration_result_tests.rs",
-      "api": "sqlx::query",
-      "symbol": "query",
-      "classification": "STATIC",
-      "fingerprint": "sha256:dd28da45b3568f8731785f2860916ecbad6d4a73f17e166c1223681c49c86ba4"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
-      "path": "src/services/automation_candidate_materializer/iteration_result_tests.rs",
-      "api": "sqlx::query_scalar",
-      "symbol": "query_scalar",
-      "classification": "STATIC",
-      "fingerprint": "sha256:77e6ff9b69cf525af5fc60b25b5b001e4ed8ec8b5d886f4ac8fa15358f5ac8f0"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
       "path": "src/services/cluster/agent_execution_node.rs",
       "api": "sqlx::query",
       "symbol": "query",

@@ -3,7 +3,7 @@
 
 use super::boot_custody::CUT_BEFORE_COPY;
 use super::boot_reaper::{BootReapOnce, BootReapReport, reap_inflight_rows_at_boot_with_guard};
-use super::nondestructive_loader_tests::{CLAUDE, Env, G, row};
+use super::nondestructive_loader_tests::{CLAUDE, Env, G, STALE, row};
 use super::*;
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -496,4 +496,152 @@ async fn custody_copies_precede_manifest_publication() {
         assert!(ancestors.contains(&dir), "{} not flushed", dir.display());
     }
     assert_eq!(manifest(&episode, "rev-0000")["complete"], true);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn recorded_acp_boot_preserves_only_matching_execution() {
+    use super::boot_reaper::recorded_recovery::test_rows;
+    use crate::db::dispatched_sessions::hosted_execution::test_support::TOKEN;
+    use crate::db::dispatched_sessions::hosted_execution::{
+        ExpectedExecution, HostedExecution, HostedLocation, HostedOwner, HostedState, ProcessStamp,
+        SourceRef,
+    };
+    use crate::services::agy_acp::relay::{Header, Relay};
+    const AGY: ProviderKind = ProviderKind::Antigravity;
+    let env = Env::new();
+    let _hosts = crate::config::session_hosts::force_for_test(Some("node"), &[]);
+    let runtime = crate::config::runtime_root().unwrap().display().to_string();
+    let relays = env.dir().with_file_name("relays");
+    fs::create_dir_all(&relays).unwrap();
+    let recorded = |channel: u64, journal_of_other_execution: bool| {
+        let nonce = uuid::Uuid::new_v4();
+        let mut header = Header::new(channel, nonce, "cfg".into());
+        header.owner_node = Some("node".into());
+        let log_id = header.log_id;
+        if journal_of_other_execution {
+            header.log_id = uuid::Uuid::new_v4();
+        }
+        let dir = relays.join(nonce.to_string());
+        drop(Relay::create(&dir, header).unwrap());
+        let owner = HostedOwner {
+            provider: AGY.as_str().into(),
+            discord_token_hash: TOKEN.into(),
+            channel_id: channel.to_string(),
+            logical_key: format!("agy-{channel}"),
+            owner_node: "node".into(),
+            runtime_root: runtime.clone(),
+        };
+        let source = SourceRef {
+            runtime_root: runtime.clone(),
+            channel: channel.to_string(),
+            provider: AGY.as_str().into(),
+            logical_key: owner.logical_key.clone(),
+            execution_nonce: nonce.to_string(),
+            initial_source: Some(format!("{log_id}:{}", dir.display())),
+            baseline_event_seq: None,
+        };
+        let mut record = HostedExecution::pending(owner, nonce.to_string(), source);
+        record.state = HostedState::Bound;
+        record.location = Some(HostedLocation {
+            host: "herdr".into(),
+            execution_node: "node".into(),
+            endpoint_config_key: "default".into(),
+            socket_addr: "/fixture-herdr.sock".into(),
+            named_session: "fixture".into(),
+            pane_id: "pane".into(),
+        });
+        let process = ProcessStamp {
+            pid: 7,
+            start: "start".into(),
+        };
+        record.expected = Some(ExpectedExecution {
+            binding_provider: AGY.as_str().into(),
+            binding_nonce: nonce.to_string(),
+            root: process.clone(),
+            provider_process: process,
+            provenance: "fixture".into(),
+        });
+        let identity = [AGY.as_str(), "discord_channel", TOKEN, &channel.to_string()]
+            .map(|column| Some(column.to_owned()));
+        (nonce.to_string(), (identity, serde_json::json!(record)))
+    };
+    let (matching, other) = (5_997_301, 5_997_302);
+    let (matching_nonce, matching_row) = recorded(matching, false);
+    let (other_nonce, other_row) = recorded(other, true);
+    test_rows::install(Ok(vec![matching_row, other_row]));
+    let state = |channel_id: u64, nonce: Option<&str>, generation: Option<u64>, owed: bool| {
+        let mut state = row(channel_id, None);
+        state.provider = AGY.as_str().into();
+        state.hosted_execution_nonce = nonce.map(str::to_owned);
+        state.restart_generation = generation;
+        if owed {
+            state.input_origin_ids = vec![format!("origin-{channel_id}")];
+        }
+        state
+    };
+    let seed = |env: &Env, state: &InflightTurnState, age: i64| {
+        let path = inflight_state_path(&env.dir(), &AGY, state.channel_id);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        super::super::stale_read_test_support::rewrite(&path, state, age);
+        path
+    };
+    let unmarked = |path: &Path| {
+        let row: InflightTurnState = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        row.terminal_receipt.is_none()
+    };
+    let owed = state(matching, Some(&matching_nonce), None, true);
+    let kept = seed(&env, &owed, STALE);
+    let foreign_log = seed(&env, &state(other, Some(&other_nonce), None, false), STALE);
+    let print_row = seed(&env, &state(5_997_303, None, None, false), STALE);
+
+    let report = reap_inflight_rows_at_boot_with_guard(&BootReapOnce::default(), &AGY, None).await;
+    assert_eq!((report.kept, report.reaped_stale), (1, 2), "{report:?}");
+    assert!(
+        kept.exists() && unmarked(&kept),
+        "the recorded execution's row survives the boot reaper without a failed receipt"
+    );
+    assert!(!foreign_log.exists() && !print_row.exists());
+
+    let old_generation = state(matching, Some(&matching_nonce), Some(G - 2), true);
+    seed(&env, &old_generation, 0);
+    assert_eq!(
+        invalidate_stale_generation_in_root(&env.dir(), &AGY, G),
+        Vec::new()
+    );
+    assert!(
+        kept.exists() && unmarked(&kept),
+        "generation invalidation keeps it unmarked too"
+    );
+    let restore = super::boot_reaper::recorded_recovery::without_recorded;
+    assert!(
+        restore(vec![old_generation.clone()]).is_empty(),
+        "the general restore is not handed the recorded execution"
+    );
+    seed(
+        &env,
+        &state(matching, Some(&other_nonce), Some(G - 2), false),
+        0,
+    );
+    assert_eq!(
+        invalidate_stale_generation_in_root(&env.dir(), &AGY, G),
+        vec![(matching, Some(G - 2))],
+        "another execution on the same channel keeps the existing verdict"
+    );
+
+    drop(env);
+    let env = Env::new();
+    test_rows::install(Err("sessions unavailable".into()));
+    let held = seed(&env, &old_generation, 0);
+    let report = reap_inflight_rows_at_boot_with_guard(&BootReapOnce::default(), &AGY, None).await;
+    assert_eq!(report.incomplete, 1, "{report:?}");
+    assert_eq!(
+        invalidate_stale_generation_in_root(&env.dir(), &AGY, G),
+        Vec::new()
+    );
+    assert!(
+        held.exists() && unmarked(&held),
+        "a failed discovery holds the row at both boundaries"
+    );
+    assert!(restore(vec![old_generation]).is_empty());
 }

@@ -2463,7 +2463,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/pipeline.rs`
 - `src/receipt.rs`
 - `src/server/mod.rs`
-- `src/server/routes/agents.rs`
 - `src/server/routes/agents_crud.rs`
 - `src/server/routes/health_api.rs`
 - `src/server/routes/kanban.rs`
@@ -2478,6 +2477,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/codex_tmux_wrapper.rs`
 - `src/services/codex_tui/input.rs`
 - `src/services/discord/commands/control.rs`
+- `src/services/discord/health.rs`
 - `src/services/discord/health/snapshot.rs`
 - `src/services/discord/outbound/turn_output_controller.rs`
 - `src/services/discord/recovery_engine/restore_inflight.rs`

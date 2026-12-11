@@ -14,6 +14,7 @@ mod api_transport_tests;
 pub mod auth;
 pub mod auto_queue;
 pub mod campaigns;
+mod channel_clear_api;
 pub mod claude_accounts_api;
 pub mod cluster;
 pub mod cron_api;

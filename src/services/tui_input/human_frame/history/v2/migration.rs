@@ -25,6 +25,7 @@ impl Decoded {
                         entry: Some(entry),
                         retired_at: None,
                     })
+                    .map(Digested::from)
                     .collect(),
                 ..Default::default()
             },

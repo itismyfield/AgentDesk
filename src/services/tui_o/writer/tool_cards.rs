@@ -7,7 +7,9 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use super::pieces::{Derived, PieceWork, TOOL_CALL_CARD, TOOL_CALL_PANEL};
-use crate::domain::tool_summary::{class as tool_class, description_text, safe_tool_summary};
+use crate::domain::tool_summary::{
+    class as tool_class, description_text, safe_tool_summary, tool_card_extras,
+};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey};
 pub(super) use crate::services::tui_o::store::ledger::tool_cards::ToolMeta;
 use crate::services::tui_o::store::ledger::{
@@ -149,6 +151,8 @@ impl ToolCardRun {
                     Some(value) => value.to_string(),
                     None => String::new(),
                 };
+                let summary = safe_tool_summary(name, &input, self.cwd.as_deref());
+                let (skill, detail) = tool_card_extras(name, &input, summary.as_deref());
                 ToolMeta {
                     id: block
                         .get("call_id")
@@ -157,8 +161,10 @@ impl ToolCardRun {
                         .unwrap_or("")
                         .into(),
                     label: tool_class(name),
-                    summary: safe_tool_summary(name, &input, self.cwd.as_deref()),
+                    summary,
                     repl_summary,
+                    skill,
+                    detail,
                     claude_poll: claude && name == "Poll",
                 }
             })
@@ -286,8 +292,10 @@ fn piece(unit_key: UnitKey, payload: String) -> Derived {
 
 fn payload(rows: &[Row], posted: bool) -> String {
     let mut payload = render(rows.iter(), Layout::Full);
-    if units(&payload) > MAX_UNITS {
-        payload = render(rows.iter(), Layout::Labels);
+    for layout in [Layout::Plain, Layout::Labels] {
+        if units(&payload) > MAX_UNITS {
+            payload = render(rows.iter(), layout);
+        }
     }
     if units(&payload) > MAX_UNITS {
         let visible = rows.iter().filter(|row| !row.hidden_poll()).count();
@@ -313,6 +321,7 @@ impl Row {
 enum Layout {
     Boundary,
     Full,
+    Plain,
     Labels,
     PostedPoll,
 }
@@ -325,12 +334,23 @@ impl Layout {
     fn summary(self, row: &Row) -> Option<&str> {
         match self {
             Self::Boundary => row.meta.summary.as_deref(),
-            Self::Full => row
-                .meta
-                .repl_summary
-                .as_deref()
-                .or(row.meta.summary.as_deref()),
+            Self::Full | Self::Plain => {
+                let detail = row
+                    .meta
+                    .detail
+                    .as_deref()
+                    .filter(|_| matches!(self, Self::Full));
+                let repl = row.meta.repl_summary.as_deref();
+                repl.or(detail).or(row.meta.summary.as_deref())
+            }
             Self::Labels | Self::PostedPoll => None,
+        }
+    }
+
+    fn label(self, row: &Row) -> String {
+        match (self, &row.meta.skill) {
+            (Self::Boundary, _) | (_, None) => row.meta.label.clone(),
+            (_, Some(skill)) => format!("{} {skill}", row.meta.label),
         }
     }
 }
@@ -350,7 +370,7 @@ fn render<'a>(rows: impl Iterator<Item = &'a Row>, layout: Layout) -> String {
             while rows.get(at + count).is_some_and(|next| {
                 layout.includes(next)
                     && next.status == row.status
-                    && next.meta.label == row.meta.label
+                    && layout.label(next) == layout.label(row)
                     && layout.summary(next) == summary
             }) {
                 count += 1;
@@ -367,7 +387,7 @@ fn render<'a>(rows: impl Iterator<Item = &'a Row>, layout: Layout) -> String {
             .unwrap_or_default();
         lines.push(format!(
             "-# ▸ {}{count_label}{summary}  {}",
-            row.meta.label.replace('_', "\\_"),
+            layout.label(row).replace('_', "\\_"),
             row.status
         ));
         at += count;

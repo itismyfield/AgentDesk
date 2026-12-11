@@ -75,6 +75,7 @@ impl Registry {
                                 .is_some_and(|r| r.namespace == namespace && r.key == ticket.key)
                         })
                         .ok_or("source registration disappeared")?;
+                    let passive = &mut **passive;
                     let registration = passive
                         .registration
                         .as_mut()
