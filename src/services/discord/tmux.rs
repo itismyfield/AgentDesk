@@ -7,41 +7,31 @@ use std::time::Duration;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
 
-use crate::db::session_transcripts::{SessionTranscriptEvent, SessionTranscriptEventKind};
 use crate::db::turns::TurnTokenUsage;
-use crate::services::agent_protocol::{StatusEvent, TaskNotificationKind};
+use crate::services::agent_protocol::TaskNotificationKind;
 use crate::services::message_outbox::{
     LIFECYCLE_NOTIFIER_SOURCE, OutboxMessage, enqueue_lifecycle_notification_best_effort,
     enqueue_outbox_best_effort,
 };
 use crate::services::observability::turn_lifecycle::TurnEvent;
 use crate::services::provider::{ProviderKind, parse_provider_and_channel_from_tmux_name};
-use crate::services::session_backend::{
-    StreamLineState, classify_task_notification_kind, observe_stream_context,
-};
+use crate::services::session_backend::StreamLineState;
 use crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns;
 use crate::services::tmux_diagnostics::{
     build_tmux_death_diagnostic, read_tmux_exit_reason, record_tmux_exit_reason,
 };
 
-use super::formatting::{
-    ReplaceLongMessageOutcome, format_tool_input, plan_streaming_rollover, truncate_str,
-};
+use super::formatting::{ReplaceLongMessageOutcome, plan_streaming_rollover, truncate_str};
 use super::placeholder_cleanup::{PlaceholderCleanupOperation, PlaceholderCleanupOutcome};
-use super::placeholder_live_events::{
-    RecentPlaceholderEvent, events_from_json, status_events_from_json,
-};
 use super::settings::{
     channel_supports_provider, load_last_session_path, resolve_role_binding,
     validate_bot_channel_routing_with_provider_channel,
-};
-use super::tmux_error_detect::{
-    ProviderProseDiagnostic, classify_provider_prose_diagnostic, is_prompt_too_long_message,
 };
 use super::tmux_overload_retry::clear_provider_overload_retry_state;
 use super::tmux_restart_handoff::{
     resolve_dispatched_thread_dispatch_from_db, resume_aborted_restart_turn,
 };
+use super::turn_bridge::merge_task_notification_kind;
 use super::{
     SharedData, TmuxWatcherHandle, TmuxWatcherRegistry, lock_tmux_watcher_registry, rate_limit_wait,
 };
@@ -55,11 +45,10 @@ pub use self::relay_decisions::{
     WatcherLineOutcome, WatcherTerminalKind, should_gate_completion_for_tui_quiescence,
 };
 use self::relay_decisions::{
-    advance_buffer_start_offset, is_terminal_finalize_stop_candidate, merge_task_notification_kind,
-    record_watcher_invariant, should_suppress_relay_before_emit, stream_line_state_token_usage,
-    terminal_relay_decision, tmux_death_is_normal_completion,
-    watcher_ready_for_input_turn_completed, watcher_should_yield_to_active_bridge_turn,
-    watcher_stop_decision_after_terminal_finalize,
+    advance_buffer_start_offset, is_terminal_finalize_stop_candidate, record_watcher_invariant,
+    should_suppress_relay_before_emit, stream_line_state_token_usage, terminal_relay_decision,
+    tmux_death_is_normal_completion, watcher_ready_for_input_turn_completed,
+    watcher_should_yield_to_active_bridge_turn, watcher_stop_decision_after_terminal_finalize,
 };
 pub use self::turn_lifecycle::build_monitor_triggered_inflight_state;
 use self::turn_lifecycle::{
