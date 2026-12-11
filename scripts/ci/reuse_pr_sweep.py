@@ -131,7 +131,9 @@ def verify_source(repo, run_id, proof, tree, base_tree, work):
             directory = results / name
             directory.mkdir(parents=True)
             for filename in ("worker.json", "exit-code", "junit.xml"):
-                (directory / filename).write_bytes(bundle.read(f"nextest-results/{name}/{filename}"))
+                with (bundle.open(f"nextest-results/{name}/{filename}") as source,
+                      open(directory / filename, "wb") as target):
+                    shutil.copyfileobj(source, target)
             require(json.loads((directory / "worker.json").read_text())["run_attempt"] == "1",
                     "worker evidence came from another attempt")
 
