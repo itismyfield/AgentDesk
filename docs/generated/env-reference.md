@@ -12,7 +12,7 @@ when the code has none).
 
 Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this file drifts.
 
-- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 88
+- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 87
 - Platform and third-party variables: 33
 
 ## AgentDesk variables
@@ -74,7 +74,6 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `AGENTDESK_KAKAO_DEFAULT_ACCOUNT` | `src/services/kakao.rs` |  |
 | `AGENTDESK_KAKAO_ENABLED` | `src/services/kakao.rs` |  |
 | `AGENTDESK_KAKAO_LANDING_URL` | `src/services/kakao.rs` |  |
-| `AGENTDESK_KAKAO_TOKEN_STORE_DIR` | `src/services/kakao/token_store.rs` |  |
 | `AGENTDESK_MIGRATED_AGENTFACTORY_WORKDIR` | `src/services/routines/migrated.rs` |  |
 | `AGENTDESK_OBSIDIAN_AGENTS_SRC` | `src/services/operator_connectors.rs`, `src/services/routines/migrated.rs` |  |
 | `AGENTDESK_OBSIDIAN_SKILL_ROOT` | `src/services/operator_connectors.rs`, `src/services/routines/migrated.rs` |  |

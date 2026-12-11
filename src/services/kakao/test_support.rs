@@ -9,7 +9,6 @@ pub fn client(origin: &str, account: &str) -> KakaoClient {
         environment: KakaoEnvironment {
             account_id: account.into(),
             landing_url: "https://example.com/".into(),
-            env_prefix: account_env_prefix(account),
         },
         rest_api_key: Some("test-app-key".into()),
         client_secret: None,

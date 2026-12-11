@@ -89,7 +89,6 @@ pub use adk_engine::services::pr_summary;
 #[cfg(test)]
 pub use adk_engine::services::queue;
 pub(crate) use adk_runtime::services::legacy_body_census;
-pub(crate) use adk_runtime::services::org_catalog;
 pub use adk_runtime::services::pipeline_override;
 pub use adk_runtime::services::pipeline_routes;
 pub use adk_runtime::services::platform;
@@ -119,7 +118,6 @@ pub(crate) use adk_engine::services::stale_turn_reconciler;
 pub(crate) use adk_engine::services::tmux_turn_liveness;
 pub use adk_engine::services::tmux_wrapper;
 pub(crate) use adk_runtime::services::release_source;
-pub use adk_runtime::services::remote_stub;
 pub(crate) use adk_runtime::services::resident_loops;
 pub use adk_runtime::services::session_backend;
 pub use adk_runtime::services::session_forwarding;

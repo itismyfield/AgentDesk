@@ -1876,6 +1876,7 @@ adk-engine services::campaign_execution::view::tests::successors_distinguish_edg
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_warning_contains_exact_snapshot_used_by_gate | removed | keep-essential-tests-1202: 6범주 밖
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_window_reports_skips_and_drain_attempts_between_warnings | removed | keep-essential-tests-1202: 6범주 밖
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_window_uses_null_until_first_completed_drain | removed | keep-essential-tests-1202: 6범주 밖
+adk-engine services::kakao::tests::account_ids_map_to_stable_non_colliding_environment_prefixes | removed | #8710: Removed the unused Kakao credential environment prefix and kept account ID validation coverage in configured_accounts_are_bounded_and_deduplicated.
 adk-engine services::kakao::transport_tests::ambiguous_create_is_not_repeated_and_response_size_is_bounded | removed | i8705-track-c-menu-1(2026-12-10 사용자 승인): C14 카카오 캘린더·일정 동기화 기능 제거
 adk-engine services::kakao::transport_tests::calendar_adoption_requires_owned_complete_matching_content | removed | i8705-track-c-menu-1(2026-12-10 사용자 승인): C14 카카오 캘린더·일정 동기화 기능 제거
 adk-engine services::kakao::transport_tests::calendar_uses_fixed_methods_query_form_and_independent_success_contracts | removed | i8705-track-c-menu-1(2026-12-10 사용자 승인): C14 카카오 캘린더·일정 동기화 기능 제거
