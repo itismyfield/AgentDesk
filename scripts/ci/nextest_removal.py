@@ -28,10 +28,6 @@ def _module_targets(test):
         yield f"{binary} {name}{PREFIX_SUFFIX}"
 
 
-def _overlap(left, right):
-    return left == right or left in _module_targets(right) or right in _module_targets(left)
-
-
 def load_justifications(path):
     """Reasons keyed by exact test or module prefix, kind and optional platform."""
     return parse_justifications(Path(path).read_text(encoding="utf-8"), path)
@@ -39,7 +35,7 @@ def load_justifications(path):
 
 def parse_justifications(text, path):
     rows = {}
-    prefixes = set()
+    covered = set()
     for n, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
@@ -60,14 +56,12 @@ def parse_justifications(text, path):
             if kind != "removed" or platform not in PLATFORMS or not separator or not reason.strip():
                 raise PlanError(f"{path}:{n}: only removed rows may name platform=linux, platform=macos or platform=windows")
         scopes = PLATFORMS + (None,) if platform is None else (None, platform)
-        if (any((target, kind, scope) in rows for scope in scopes)
-                or any(k == kind and p in scopes and _overlap(target, t)
-                       for t, k, p in (rows if prefix else prefixes))):
+        ancestors = (target, *_module_targets(target))
+        if any((t, kind, scope) in rows for t in ancestors for scope in scopes) or any(
+                (target, kind, scope) in covered for scope in scopes):
             raise PlanError(f"{path}:{n}: {target} {kind} is listed twice (overlapping justifications)")
-        key = (target, kind, platform)
-        if prefix:
-            prefixes.add(key)
-        rows[key] = reason
+        covered.update((t, kind, platform) for t in ancestors)
+        rows[(target, kind, platform)] = reason
     return rows
 
 
