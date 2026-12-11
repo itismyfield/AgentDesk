@@ -287,36 +287,26 @@ async fn i8216_explicit_thread_posts_only_the_final_message() {
         });
         stream
     };
-    let final_only = with_isolated_runtime_root(|| {
-        routine_turn(ProviderKind::Claude, true, claude("완료 F8216"))
-    })
+    let final_only = isolated_turn(ProviderKind::Claude, true, claude("완료 F8216")).await;
+    let legacy = isolated_turn(ProviderKind::Claude, false, claude("완료 F8216")).await;
+    let codex = isolated_turn(
+        ProviderKind::Codex,
+        true,
+        vec![
+            StreamMessage::Text {
+                content: "진행 P8216".into(),
+            },
+            StreamMessage::Text {
+                content: "\n\n최종 A8216".into(),
+            },
+            StreamMessage::Done {
+                result: "진행 P8216\n\n최종 A8216".into(),
+                session_id: None,
+            },
+        ],
+    )
     .await;
-    let legacy = with_isolated_runtime_root(|| {
-        routine_turn(ProviderKind::Claude, false, claude("완료 F8216"))
-    })
-    .await;
-    let codex = with_isolated_runtime_root(|| {
-        routine_turn(
-            ProviderKind::Codex,
-            true,
-            vec![
-                StreamMessage::Text {
-                    content: "진행 P8216".into(),
-                },
-                StreamMessage::Text {
-                    content: "\n\n최종 A8216".into(),
-                },
-                StreamMessage::Done {
-                    result: "진행 P8216\n\n최종 A8216".into(),
-                    session_id: None,
-                },
-            ],
-        )
-    })
-    .await;
-    let quiet =
-        with_isolated_runtime_root(|| routine_turn(ProviderKind::Claude, true, claude("NO_REPLY")))
-            .await;
+    let quiet = isolated_turn(ProviderKind::Claude, true, claude("NO_REPLY")).await;
 
     let bodies = |(shown, _): &(Vec<(&'static str, String)>, String), word: &str| {
         shown.iter().filter(|(_, text)| text.contains(word)).count()
@@ -340,6 +330,20 @@ async fn i8216_explicit_thread_posts_only_the_final_message() {
         0,
         "{quiet:?}"
     );
+}
+
+async fn isolated_turn(
+    provider: ProviderKind,
+    final_only: bool,
+    stream: Vec<StreamMessage>,
+) -> (Vec<(&'static str, String)>, String) {
+    let mut out = None;
+    let slot = &mut out;
+    with_isolated_runtime_root(move || async move {
+        *slot = Some(routine_turn(provider, final_only, stream).await);
+    })
+    .await;
+    out.expect("the routine turn ran")
 }
 
 async fn routine_turn(
