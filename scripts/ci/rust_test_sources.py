@@ -130,7 +130,7 @@ def rust_tokens(text, *, extended=False):
     return tokens
 
 
-def production_tokens(path, *, unreadable=None, diagnostic_path=None):
+def production_tokens(path, *, raw=None, unreadable=None, diagnostic_path=None):
     """Return production tokens, or None when a file-level test gate excludes the file."""
     try:
         from rust_production import _production_text, production_lines
@@ -142,7 +142,7 @@ def production_tokens(path, *, unreadable=None, diagnostic_path=None):
         from scripts.rust_lex import StripState, cfg_item_end, strip_line
         from scripts.rust_cfg import find_test_only_cfg_attributes
         from scripts.generate_inventory_docs import scan_balanced
-    raw = path.read_text("utf-8")
+    raw = path.read_text("utf-8") if raw is None else raw
     tokens = rust_tokens(raw, extended=True)
     state = StripState()
     code = "".join(strip_line(line, state).ljust(len(line)) for line in raw.splitlines(keepends=True))
@@ -306,6 +306,7 @@ class Inventory:
     logical_modules: set = field(default_factory=set)
     read_failures: list = field(default_factory=list)
     source_tokens: dict = field(default_factory=dict)
+    source_texts: dict = field(default_factory=dict)
 
 
 def _include_target(tokens, index, source, manifest_dir, repo_root):
@@ -357,13 +358,15 @@ def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None
         inv.modules.setdefault(source.resolve(), set()).add(outer)
         inv.module_dirs.setdefault(source.resolve(), set()).add(base_dir)
         try:
-            text = source.read_text("utf-8")
             if production:
                 if source.resolve() not in inv.source_tokens:
+                    inv.source_texts[source.resolve()] = source.read_text("utf-8")
                     inv.source_tokens[source.resolve()] = production_tokens(
-                        source, unreadable=inv.unreadable, diagnostic_path=source.relative_to(repo_root).as_posix())
-                tokens = inv.source_tokens[source.resolve()]
+                        source, raw=inv.source_texts[source.resolve()], unreadable=inv.unreadable,
+                        diagnostic_path=source.relative_to(repo_root).as_posix())
+                text, tokens = inv.source_texts[source.resolve()], inv.source_tokens[source.resolve()]
             else:
+                text = source.read_text("utf-8")
                 tokens = rust_tokens(text)
         except (OSError, UnicodeError) as exc:
             if not production:
@@ -504,12 +507,12 @@ def _cfg_attr_predicate(tokens):
     return ("(", *values[1:end], ")")
 
 
-def workspace_packages(repo_root):
+def workspace_packages(repo_root, cargo=None):
     """Explicit workspace member manifests, with the root package first."""
     manifest = repo_root / "Cargo.toml"
     if not manifest.is_file():
         return [(manifest, {})]
-    cargo = tomllib.loads(manifest.read_text("utf-8"))
+    cargo = tomllib.loads(manifest.read_text("utf-8")) if cargo is None else cargo
     workspace = cargo.get("workspace", {})
     excluded = {path.resolve() for pattern in workspace.get("exclude", []) for path in repo_root.glob(pattern)}
     members = set()
@@ -527,10 +530,10 @@ def workspace_packages(repo_root):
     return packages
 
 
-def workspace_lib_roots(repo_root):
+def workspace_lib_roots(repo_root, packages=None):
     repo_root = repo_root.resolve()
     libraries = {}
-    for manifest, cargo in workspace_packages(repo_root):
+    for manifest, cargo in workspace_packages(repo_root) if packages is None else packages:
         root = (manifest.parent / cargo.get("lib", {}).get("path", "src/lib.rs")).resolve()
         if "lib" in cargo and not root.is_file():
             raise ValueError(f"library root not found: {root.relative_to(repo_root)}")
@@ -542,9 +545,11 @@ def workspace_lib_roots(repo_root):
     return libraries
 
 
-def crate_roots(repo_root):
-    roots = [root for _, root in workspace_lib_roots(repo_root).values()]
-    for manifest, _ in workspace_packages(repo_root):
+def crate_roots(repo_root, packages=None, libraries=None):
+    packages = workspace_packages(repo_root) if packages is None else packages
+    libraries = workspace_lib_roots(repo_root, packages) if libraries is None else libraries
+    roots = [root for _, root in libraries.values()]
+    for manifest, _ in packages:
         src = manifest.parent / "src"
         roots.extend((src / "main.rs", *sorted((src / "bin").glob("*.rs")),
                       *sorted((src / "bin").glob("*/main.rs"))))

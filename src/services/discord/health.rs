@@ -68,6 +68,8 @@ mod routine_process;
 mod routine_reset;
 pub(crate) use super::queue_io::input_owner::closed::repair_cleared_row;
 pub(crate) use routine_process::cancel_routine_process_turn;
+mod channel_clear;
+pub(crate) use channel_clear::ChannelClearError;
 mod channel_home_seed;
 mod runtime_resolve;
 pub(crate) mod waiting_inputs;
@@ -98,7 +100,6 @@ pub(in crate::services::discord) use super::shared_state::health_ports::UnboundR
 pub(in crate::services::discord) mod watcher_respawn;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use watcher_respawn::lock_watcher_absence_for_test;
-pub(in crate::services::discord) use watcher_respawn::reclaim_watcherless_session_bound_relay;
 
 // Keep the reservation type re-exported for the reserve/start API surface.
 #[cfg(all(test, unix))]

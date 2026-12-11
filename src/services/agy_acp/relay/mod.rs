@@ -1,6 +1,7 @@
 //! Unix recorded ACP transport. The host that owns an execution supplies the child
 //! with piped stdio. No admission route starts this service by default.
 
+mod cancel;
 mod journal;
 pub mod launch;
 mod transport;
@@ -23,8 +24,10 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
+pub(crate) use cancel::CancelExecution;
 pub use journal::{Action, Direction, Entry, Header, LOG, Prefix, Record, SOCKET, Span};
 pub use transport::Controller;
+pub(crate) use transport::cancel_execution;
 
 use journal::{Journal, invalid};
 
@@ -49,11 +52,13 @@ struct State {
     causes: HashSet<u64>,
     accepted: HashSet<String>,
     input_failed: bool,
+    prompts: cancel::Prompts,
 }
 
 impl State {
     fn append(&mut self, record: Record) -> io::Result<Span> {
         let pos = self.log.append(&record)?;
+        cancel::observe(&mut self.prompts, &record);
         if matches!(record, Record::Inbound { .. } | Record::Intent { .. }) {
             self.causes.insert(pos.start);
         }
@@ -180,6 +185,7 @@ impl Relay {
             causes: HashSet::new(),
             accepted: HashSet::new(),
             input_failed: false,
+            prompts: cancel::Prompts::default(),
         };
         Ok(Self {
             dir: dir.to_path_buf(),

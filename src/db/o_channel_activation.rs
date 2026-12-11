@@ -139,7 +139,7 @@ mod fence_tests;
 #[cfg(test)]
 mod postgres_tests {
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
 
     async fn intake(pool: &PgPool, channel: &str, key: &str, status: &str) {
         sqlx::query(

@@ -73,7 +73,7 @@ impl Fixture {
         );
         let channel = ChannelId::new(channel);
         clear_watcher_absence(&PROVIDER, channel);
-        RESPAWN_TEST_COUNTS.insert(channel.get(), [0, 0]);
+        RESPAWN_TEST_COUNTS.insert(channel.get(), 0);
         let shared = discord::make_shared_data_for_tests();
         let registry = HealthRegistry::new();
         registry
@@ -149,7 +149,7 @@ impl Fixture {
         );
     }
 
-    fn counts(&self) -> [usize; 2] {
+    fn counts(&self) -> usize {
         *RESPAWN_TEST_COUNTS.get(&self.channel.get()).unwrap()
     }
 
@@ -184,7 +184,7 @@ async fn a_registered_claude_original_keeps_the_watchdog_tick_from_respawning() 
     fx.sweep(t0).await;
     assert_eq!(
         fx.counts(),
-        [0, 0],
+        0,
         "no respawn may run while the original lives"
     );
     assert_eq!(
@@ -206,7 +206,7 @@ async fn a_registered_claude_original_keeps_the_watchdog_tick_from_respawning() 
         .await,
         0
     );
-    assert_eq!(fx.counts(), [0, 0]);
+    assert_eq!(fx.counts(), 0);
     assert_eq!(
         fx.failed_attempts(),
         None,
@@ -265,11 +265,7 @@ async fn a_bridge_panic_keeps_the_original_live_until_its_real_reader_ends() {
 
     assert!(discord::live_bridge::is_live(&PROVIDER, fx.channel.get()));
     fx.sweep(t0).await;
-    assert_eq!(
-        fx.counts(),
-        [0, 0],
-        "the producer still holds the registration"
-    );
+    assert_eq!(fx.counts(), 0, "the producer still holds the registration");
 
     let line = serde_json::json!({
         "type": "assistant",
@@ -288,7 +284,7 @@ async fn a_bridge_panic_keeps_the_original_live_until_its_real_reader_ends() {
     assert!(!discord::live_bridge::is_live(&PROVIDER, fx.channel.get()));
 
     fx.sweep(t0 + 30).await;
-    assert_eq!(fx.counts()[0], 1, "the next tick must drive one respawn");
+    assert_eq!(fx.counts(), 1, "the next tick must drive one respawn");
 }
 
 /// A respawn admitted first keeps a starting original off disk until the respawn ends.
@@ -338,14 +334,14 @@ async fn a_respawn_admitted_first_holds_the_original_start_until_it_ends() {
                 "a changed episode defers the start"
             );
             assert_eq!(durable.user_msg_id, 5_707_200);
-            assert_eq!(fx.counts(), [1, 1]);
+            assert_eq!(fx.counts(), 1);
         } else {
             let registration = registration.unwrap();
             assert!(
                 registration.is_some(),
                 "the start resumes once the respawn ends"
             );
-            assert_eq!(fx.counts(), [1, 0], "the respawn found no row to pin");
+            assert_eq!(fx.counts(), 1);
             assert_eq!(durable.user_msg_id, 5_707_103);
             assert_eq!(
                 durable.effective_relay_owner_kind(),
@@ -353,5 +349,109 @@ async fn a_respawn_admitted_first_holds_the_original_start_until_it_ends() {
             );
             assert!(discord::live_bridge::is_live(&PROVIDER, fx.channel.get()));
         }
+    }
+}
+
+#[tokio::test]
+async fn a_failed_reattach_keeps_the_unsettled_original_relay_owner() {
+    use discord::inflight::{RelayOwnerKind, TurnSource};
+    let _absence = lock_watcher_absence_for_test().await;
+    let fx = Fixture::new(5_707_012).await;
+    let mut row = fx.row(5_707_112);
+    row.current_msg_id = 0;
+    row.turn_source = TurnSource::ExternalInput;
+    row.injected_prompt_message_id = Some(5_707_113);
+    row.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
+    row.ensure_finalizer_turn_id();
+    discord::inflight::save_inflight_state_create_new(&row).unwrap();
+    let pin = discord::inflight::InflightEpisodePin::from_state(&row);
+    let t0 = chrono::Utc::now().timestamp();
+    fx.arm_idle_absence(t0);
+
+    let tick = TickMailboxes::enumerate(&PROVIDER, vec![fx.shared.clone()]).await;
+    assert_eq!(
+        retry_pending_watcher_respawns(&fx.registry, &PROVIDER, &tick, t0).await,
+        1
+    );
+    assert_eq!(
+        fx.failed_attempts(),
+        Some(1),
+        "the reattach reported failure"
+    );
+    let kept = discord::inflight::load_inflight_state(&PROVIDER, fx.channel.get())
+        .expect("the original row stays");
+    assert_eq!(
+        kept.effective_relay_owner_kind(),
+        RelayOwnerKind::SessionBoundRelay,
+        "the reattach attempt must not hand the original to ownerless recovery"
+    );
+    assert!(pin.matches_state(&kept), "same execution identity");
+    assert_eq!(
+        (kept.user_msg_id, kept.turn_nonce.as_deref()),
+        (5_707_112, Some("nonce-5707112"))
+    );
+}
+
+/// A due retry on a pinned native TUI episode skips legacy watcher rebind. The same provider's
+/// explicit legacy-wrapper episode still reaches the rebind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn watchdog_does_not_rebind_native_tui() {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    for (offset, kind) in [
+        (0, RuntimeHandoffKind::ClaudeTui),
+        (1, RuntimeHandoffKind::LegacyTmuxWrapper),
+    ] {
+        let _absence = lock_watcher_absence_for_test().await;
+        let fx = Fixture::new(5_707_010 + offset).await;
+        let user_msg_id = 5_707_110 + offset;
+        let _token = fx.claim(user_msg_id).await;
+        let mut row = fx.row(user_msg_id);
+        row.runtime_kind = Some(kind);
+        discord::inflight::save_inflight_state_create_new(&row).unwrap();
+        let before = serde_json::to_value(
+            discord::inflight::load_inflight_state(&PROVIDER, fx.channel.get()).unwrap(),
+        )
+        .unwrap();
+        let observed =
+            discord::inflight::o_seed_observation::Guard::new(&PROVIDER, fx.channel.get());
+        let t0 = chrono::Utc::now().timestamp();
+        fx.arm_idle_absence(t0);
+        let tick = TickMailboxes::enumerate(&PROVIDER, vec![fx.shared.clone()]).await;
+        let attempted = retry_pending_watcher_respawns(&fx.registry, &PROVIDER, &tick, t0).await;
+        let rebinds = observed.snapshot().event_count("legacy_rebind_enter");
+        if kind == RuntimeHandoffKind::LegacyTmuxWrapper {
+            assert_eq!(
+                rebinds, 1,
+                "the legacy-wrapper control keeps the respawn entry"
+            );
+            assert_eq!(attempted, 1);
+            continue;
+        }
+        assert_eq!(
+            rebinds, 0,
+            "a native TUI episode must not re-enter the legacy rebind"
+        );
+        assert_eq!(attempted, 0);
+        assert_eq!(
+            fx.failed_attempts(),
+            None,
+            "the episode's legacy retry is retired"
+        );
+        let after = discord::inflight::load_inflight_state(&PROVIDER, fx.channel.get()).unwrap();
+        assert_eq!(
+            serde_json::to_value(after).unwrap(),
+            before,
+            "the row is untouched"
+        );
+        let mailbox = discord::mailbox_snapshot(&fx.shared, fx.channel).await;
+        assert_eq!(
+            mailbox.active_user_message_id,
+            Some(MessageId::new(user_msg_id)),
+            "input authority stays with the live turn"
+        );
+        // Later ticks still never route the episode back to the legacy watcher.
+        fx.sweep(t0 + 3_600).await;
+        assert_eq!(observed.snapshot().event_count("legacy_rebind_enter"), 0);
+        assert_eq!(fx.failed_attempts(), None);
     }
 }
