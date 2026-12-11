@@ -12,7 +12,28 @@ pub(super) struct Slice {
     channel: u64,
     path: PathBuf,
     file: (u64, u64),
-    range: (u64, u64),
+    start: u64,
+    end: Option<u64>,
+}
+
+fn herdr_start(row: &Value) -> Option<(PathBuf, (u64, u64), u64)> {
+    let start = row.get("herdr_turn_start")?;
+    let nonce = row["turn_nonce"]
+        .as_str()
+        .filter(|nonce| !nonce.is_empty())?;
+    if start["turn_nonce"].as_str() != Some(nonce) {
+        return None;
+    }
+    if let Some(exec) = row["hosted_execution_nonce"].as_str()
+        && start["execution_nonce"].as_str() != Some(exec)
+    {
+        return None;
+    }
+    let path = PathBuf::from(start["source"].as_str()?);
+    let file = start["file"].as_array().filter(|pair| pair.len() == 2)?;
+    let file = (file[0].as_u64()?, file[1].as_u64()?);
+    let offset = start["offset"].as_u64()?;
+    path.is_absolute().then_some((path, file, offset))
 }
 
 impl Slice {
@@ -21,8 +42,6 @@ impl Slice {
         episode: &Value,
         provider: &ProviderKind,
     ) -> Option<Self> {
-        // The manifest records the source coordinates even when the custody copy exceeds its
-        // budget. Replay checks the live source against the writer's captured prefix.
         if entry["source_changed"] == true {
             return None;
         }
@@ -34,15 +53,36 @@ impl Slice {
             channel: episode["channel_id"].as_u64()?,
             path,
             file: (entry["dev"].as_u64()?, entry["ino"].as_u64()?),
-            range: (start, end),
+            start,
+            end: Some(end),
+        })
+    }
+
+    pub(super) fn from_row(row: &Value, episode: &Value, provider: &ProviderKind) -> Option<Self> {
+        let (path, file, start) = herdr_start(row)?;
+        Some(Self {
+            provider: provider.clone(),
+            channel: episode["channel_id"].as_u64()?,
+            path,
+            file,
+            start,
+            end: None,
         })
     }
 
     pub(super) fn matches_row(&self, row: &Value) -> bool {
+        if row
+            .get("herdr_turn_start")
+            .is_some_and(|start| !start.is_null())
+        {
+            return herdr_start(row).is_some_and(|(path, file, offset)| {
+                self.path == path && self.file == file && self.start == offset
+            });
+        }
         row["output_path"]
             .as_str()
             .is_some_and(|path| self.path == std::path::Path::new(path))
-            && row["turn_start_offset"].as_u64().unwrap_or(0) == self.range.0
+            && row["turn_start_offset"].as_u64().unwrap_or(0) == self.start
     }
 }
 
@@ -126,8 +166,13 @@ fn read(root: &std::path::Path, slice: &Slice, replaying: bool) -> Verdict {
     use crate::services::tui_o::store::{delivery_evidence, ledger::PieceOutcome};
     use tokio::time::Instant;
 
-    let (channel, path, file, range) =
-        (slice.channel, slice.path.as_path(), slice.file, slice.range);
+    let (channel, path, file) = (slice.channel, slice.path.as_path(), slice.file);
+    let end = slice.end.unwrap_or_else(|| {
+        std::fs::metadata(path)
+            .ok()
+            .map_or(slice.start, |meta| meta.len())
+    });
+    let range = (slice.start, end);
     let deadline = Instant::now() + Duration::from_millis(500);
     let Some((cursor, version)) =
         delivery_evidence::source_for_turn(root, channel, path, file, range, None, deadline)
