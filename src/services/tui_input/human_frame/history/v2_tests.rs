@@ -491,12 +491,15 @@ fn v3_fixture(path: &Path) -> Snapshot {
                 entry,
                 registration,
             }),
-            _ => snapshot.passive.push(Passive {
-                registration: Some(registration),
-                entry: Some(entry),
-                state: if id % 3 == 0 { "retained" } else { "settled" }.into(),
-                retired_at: (id % 7 == 0).then_some(id),
-            }),
+            _ => snapshot.passive.push(
+                Passive {
+                    registration: Some(registration),
+                    entry: Some(entry),
+                    state: if id % 3 == 0 { "retained" } else { "settled" }.into(),
+                    retired_at: (id % 7 == 0).then_some(id),
+                }
+                .into(),
+            ),
         }
     }
     snapshot
