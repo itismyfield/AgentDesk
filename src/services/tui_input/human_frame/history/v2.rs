@@ -20,6 +20,7 @@ pub mod native_delivery;
 pub mod native_support;
 #[cfg(all(test, unix))]
 pub(crate) mod native_tests;
+mod publication;
 mod read_stamp;
 pub(super) mod reader;
 mod retention;
@@ -130,14 +131,14 @@ struct Passive {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(transparent)]
 struct Digested<T> {
-    value: T,
+    value: Arc<T>,
     #[serde(skip)]
     digest: Option<u64>,
 }
 impl<T> From<T> for Digested<T> {
     fn from(value: T) -> Self {
         Self {
-            value,
+            value: Arc::new(value),
             digest: None,
         }
     }
@@ -148,10 +149,10 @@ impl<T> std::ops::Deref for Digested<T> {
         &self.value
     }
 }
-impl<T> std::ops::DerefMut for Digested<T> {
+impl<T: Clone> std::ops::DerefMut for Digested<T> {
     fn deref_mut(&mut self) -> &mut T {
         self.digest = None;
-        &mut self.value
+        Arc::make_mut(&mut self.value)
     }
 }
 impl<T: Serialize> Digested<T> {
@@ -193,7 +194,7 @@ impl Passive {
         texts.into_iter().for_each(|text| *text = String::new());
     }
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Snapshot {
     version: u32,
     live: Vec<Bound>,
@@ -206,12 +207,6 @@ impl Snapshot {
         let mut out = std::io::BufWriter::with_capacity(1 << 16, out);
         serde_json::to_writer(&mut out, self)?;
         std::io::Write::flush(&mut out)
-    }
-    fn digest(&self) -> Result<blake3::Hash, String> {
-        let mut hasher = blake3::Hasher::new();
-        self.write(&mut hasher).map_err(|e| e.to_string())?;
-        digest_observation::record_digest(&hasher);
-        Ok(hasher.finalize())
     }
     fn shape(&mut self) -> Result<u64, String> {
         let mut parts = vec![
@@ -340,85 +335,6 @@ impl Registry {
             Ledger::V2(state) => apply(state),
             Ledger::V1 => Err("a migrating transaction found a V1 store".into()),
         })
-    }
-    /// One transaction under the `cached` mutex and the `.lock` flock. A `keyless` writer gets a V1
-    /// file as [`Ledger::V1`] instead of migrating, and V1's success without a directory fsync.
-    #[track_caller]
-    fn locked<T>(
-        &self,
-        keyless: bool,
-        check: impl FnOnce(&Snapshot) -> Result<(), String>,
-        apply: impl FnOnce(Ledger<'_>) -> Result<T, String>,
-    ) -> Result<T, String> {
-        use crate::services::discord::runtime_store::{
-            AtomicWriteContext, durable_publish::FlushStatus,
-        };
-        let mut observation = self.locks.observe(None);
-        let mut cached = observation
-            .cache
-            .hold(self.cached.lock().unwrap_or_else(|e| e.into_inner()));
-        std::fs::create_dir_all(self.path.parent().ok_or("history parent missing")?)
-            .map_err(|e| e.to_string())?;
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.path.with_extension("lock"))
-            .map_err(|e| e.to_string())?;
-        lock.lock().map_err(|e| e.to_string())?;
-        let _lock = observation.history.hold(lock);
-        let context = || AtomicWriteContext::new("injected_frames_v2");
-        let mut pending = observation
-            .publication
-            .hold(self.pending.lock().unwrap_or_else(|e| e.into_inner()));
-        let present =
-            self.refresh_transaction_cache(&mut cached, &mut pending, CANDIDATE_UNCONFIRMED)?;
-        if keyless && present && cached.legacy() {
-            cached.clear();
-            return apply(Ledger::V1);
-        }
-        check(cached.state().ok_or("history cache unavailable")?)?;
-        let state = cached.state_mut().ok_or("history cache unavailable")?;
-        let applied = apply(Ledger::V2(state)).and_then(|result| {
-            self.prune_due(state);
-            if self.encode_fault.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err("history encoding failed".to_string());
-            }
-            Ok(result)
-        });
-        let (result, shape) = match applied.and_then(|result| Ok((result, cached.changed()?))) {
-            Ok(value) => value,
-            Err(error) => {
-                cached.clear();
-                return Err(error);
-            }
-        };
-        let Some(shape) = shape else {
-            cached.measure();
-            return Ok(result);
-        };
-        let published = cached.publish(&self.path, context());
-        match published {
-            Ok((FlushStatus::Flushed, candidate)) => {
-                cached.published(candidate, shape)?;
-                #[cfg(unix)]
-                self.note_confirmed();
-                Ok(result)
-            }
-            // The V1 writer it replaces confirms a rename alone on Windows (no directory fsync).
-            Ok((FlushStatus::UnflushedPlatform, candidate)) if keyless => {
-                cached.published(candidate, shape)?;
-                Ok(result)
-            }
-            status => {
-                let old = cached.take_digest();
-                if let Ok((_, candidate)) = status {
-                    *pending = old.map(|old| (old, candidate));
-                }
-                Err(PUBLICATION_UNCONFIRMED.into())
-            }
-        }
     }
     pub fn prepare(&self, namespace: &str, input: &Value) -> Result<(), String> {
         let key = json!({"identity":input["identity"],"attempt":input["attempt"]});
@@ -636,7 +552,6 @@ impl Registry {
     fn inspect<T>(&self, apply: impl FnOnce(&Snapshot) -> Result<T, String>) -> Result<T, String> {
         self.inspect_cache(|cache| apply(cache.state().ok_or("history cache missing")?))
     }
-    /// `apply` over the cache once it holds the file's current history, under the history lock.
     #[track_caller]
     fn inspect_cache<T>(
         &self,
@@ -646,16 +561,7 @@ impl Registry {
         let mut cache = observation
             .cache
             .hold(self.cached.lock().unwrap_or_else(|e| e.into_inner()));
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.path.with_extension("lock"))
-            .map_err(|e| e.to_string())?;
-        lock.lock().map_err(|e| e.to_string())?;
-        let _lock = observation.history.hold(lock);
-        cache.refresh(&self.path, std::time::SystemTime::now(), read_stamp::fstat)?;
+        self.refresh_read_cache(&mut cache)?;
         apply(&mut cache)
     }
     pub fn source(&self, namespace: &str, key: &Value) -> Result<Source, String> {

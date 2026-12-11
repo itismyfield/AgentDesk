@@ -1,11 +1,9 @@
 //! A release admission never waits for another registry owner or loses an unflushed candidate.
-use super::super::lock_observation::{Guard, Lock};
+use super::super::publication::{
+    CACHE_BUSY, CONTROL_CANDIDATE_UNCONFIRMED, HISTORY_BUSY, PUBLICATION_BUSY, lock_mutex,
+};
 use super::*;
 
-const CACHE_BUSY: &str = "native control cache busy";
-const HISTORY_BUSY: &str = "native control history busy";
-const PUBLICATION_BUSY: &str = "native control publication busy";
-const CONTROL_CANDIDATE_UNCONFIRMED: &str = "native control candidate durability unconfirmed";
 const CONTROL_UNCONFIRMED: &str = "native control durability unconfirmed";
 use crate::services::discord::runtime_store::{
     AtomicWriteContext,
@@ -98,12 +96,10 @@ impl Registry {
         namespace: &str,
         ticket: &Ticket,
     ) -> Result<Settlement, String> {
-        self.try_inspect_native_settlement(namespace, ticket, |current| {
+        self.try_inspect_native_settlement(namespace, ticket, true, |current| {
             if current.ticket != *ticket {
                 return Err("native settlement ticket mismatch".into());
             }
-            // A different process may have renamed this file without confirming the directory.
-            self.confirm_native_durability()?;
             Ok(current.clone())
         })
     }
@@ -115,7 +111,7 @@ impl Registry {
         ticket: &Ticket,
         check: impl FnOnce(&Ticket) -> Result<(), String>,
     ) -> Result<Option<(Settlement, Intent)>, String> {
-        self.try_inspect_native_settlement(namespace, ticket, |current| {
+        self.try_inspect_native_settlement(namespace, ticket, false, |current| {
             check(&current.ticket)?;
             let Some(value) = current.extra.get("control_intent") else {
                 return Ok(None);
@@ -130,9 +126,10 @@ impl Registry {
         &self,
         namespace: &str,
         ticket: &Ticket,
+        confirm: bool,
         inspect: impl FnOnce(&Settlement) -> Result<T, String>,
     ) -> Result<T, String> {
-        self.try_with_transaction_cache(ticket, |cache, _| {
+        self.try_read_cache(ticket, confirm, |cache| {
             let snapshot = cache.state().ok_or("history cache unavailable")?;
             let (registration, _) = snapshot
                 .locate(namespace, &ticket.key)
@@ -188,7 +185,7 @@ impl Registry {
         namespace: &str,
         ticket: &Ticket,
     ) -> Result<RestoredRecord, String> {
-        self.try_with_transaction_cache(ticket, |cache, _| {
+        self.try_read_cache(ticket, true, |cache| {
             let snapshot = cache.state().ok_or("history cache unavailable")?;
             let (registration, entry) = snapshot
                 .locate(namespace, &ticket.key)
@@ -201,7 +198,6 @@ impl Registry {
             if settlement.ticket != *ticket {
                 return Err("native boot record ticket changed".into());
             }
-            self.confirm_native_durability()?;
             Ok(RestoredRecord {
                 namespace: namespace.into(),
                 settlement,
@@ -394,80 +390,52 @@ impl Registry {
         check: impl FnOnce(&Snapshot) -> Result<C, String>,
         apply: impl FnOnce(&mut Snapshot, C) -> Result<T, String>,
     ) -> Result<T, String> {
-        self.try_with_transaction_cache(ticket, |cached, pending| {
-            let checked = check(cached.state().ok_or("history cache unavailable")?)?;
-            let context = AtomicWriteContext::new("injected_frames_v2");
-            let state = cached.state_mut().ok_or("history cache unavailable")?;
-            let applied = apply(state, checked).and_then(|result| {
-                if self.encode_fault.load(std::sync::atomic::Ordering::SeqCst) {
-                    return Err("history encoding failed".to_string());
-                }
-                Ok((result, cached.changed()?))
-            });
-            let (result, shape) = match applied {
-                Ok(value) => value,
-                Err(error) => {
-                    cached.clear();
-                    return Err(error);
-                }
-            };
-            let Some(shape) = shape else {
-                cached.measure();
-                self.confirm_native_durability()?;
-                return Ok(result);
-            };
-            match cached.publish(&self.path, context) {
-                Ok((FlushStatus::Flushed, candidate)) => {
-                    cached.published(candidate, shape)?;
-                    self.note_confirmed();
-                    Ok(result)
-                }
-                status => {
-                    let old = cached.take_digest();
-                    if let Ok((_, candidate)) = status {
-                        *pending = old.map(|old| (old, candidate));
-                    }
-                    Err(PUBLICATION_UNCONFIRMED.into())
-                }
-            }
+        self.write_history(Some(ticket), false, check, |ledger, checked| match ledger {
+            Ledger::V2(state) => apply(state, checked),
+            Ledger::V1 => Err("native control requires V2 history".into()),
         })
     }
 
     #[track_caller]
-    fn try_with_transaction_cache<T>(
+    fn try_read_cache<T>(
         &self,
         ticket: &Ticket,
-        apply: impl FnOnce(&mut read_stamp::Cache, &mut PendingPublication) -> Result<T, String>,
+        confirm: bool,
+        apply: impl FnOnce(&read_stamp::Cache) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut observation = self.locks.observe(Some(ticket));
-        let mut cached = try_mutex(&self.cached, &mut observation.cache, CACHE_BUSY)?;
-        std::fs::create_dir_all(self.path.parent().ok_or("history parent missing")?)
-            .map_err(|e| e.to_string())?;
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.path.with_extension("lock"))
-            .map_err(|e| e.to_string())?;
-        lock.try_lock().map_err(|error| match error {
-            std::fs::TryLockError::WouldBlock => observation.history.busy(HISTORY_BUSY),
-            std::fs::TryLockError::Error(error) => error.to_string(),
-        })?;
-        let _lock = observation.history.hold(lock);
-        let mut pending = try_mutex(
+        let ticket = Some(ticket);
+        let mut observation = self.locks.observe(ticket);
+        let mut pending = lock_mutex(
             &self.pending,
             &mut observation.publication,
+            ticket,
             PUBLICATION_BUSY,
         )?;
-        self.refresh_transaction_cache(&mut cached, &mut pending, CONTROL_CANDIDATE_UNCONFIRMED)?;
-        apply(&mut cached, &mut pending)
+        self.recover_publication(&mut pending, ticket)?;
+        let mut cache = lock_mutex(&self.cached, &mut observation.cache, ticket, CACHE_BUSY)?;
+        let stamp = if cache.publishing() {
+            cache.disk.clone()
+        } else {
+            let stamp = self.stamp()?;
+            cache.refresh_for_write(&self.path)?;
+            if stamp != self.stamp()? {
+                return Err(CONTROL_UNCONFIRMED.into());
+            }
+            stamp
+        };
+        let result = apply(&cache)?;
+        drop(cache);
+        drop(pending);
+        if confirm {
+            self.confirm_native_durability(stamp)?;
+        }
+        Ok(result)
     }
 
-    /// A file still carrying the stamp this process confirmed durable needs no directory flush:
-    /// another process's rename would have given it another inode or change time.
-    fn confirm_native_durability(&self) -> Result<(), String> {
-        let stamp = self.stamp();
+    pub(in crate::services::tui_input::human_frame::history::v2) fn confirm_native_durability(
+        &self,
+        stamp: Option<crate::services::tui_o::shadow::capture::Fingerprint>,
+    ) -> Result<(), String> {
         let confirmed = self.confirmed.lock().unwrap_or_else(|e| e.into_inner());
         if stamp.is_some() && *confirmed == stamp {
             return Ok(());
@@ -479,16 +447,6 @@ impl Registry {
         }
         *self.confirmed.lock().unwrap_or_else(|e| e.into_inner()) = stamp;
         Ok(())
-    }
-
-    /// Records the stamp of a publication confirmed durable under the history lock.
-    pub(in crate::services::tui_input::human_frame::history::v2) fn note_confirmed(&self) {
-        *self.confirmed.lock().unwrap_or_else(|e| e.into_inner()) = self.stamp();
-    }
-
-    fn stamp(&self) -> Option<crate::services::tui_o::shadow::capture::Fingerprint> {
-        let meta = std::fs::metadata(&self.path).ok()?;
-        crate::services::tui_o::shadow::capture::Fingerprint::of(&meta).ok()
     }
 }
 
@@ -533,17 +491,4 @@ fn settlement_mut<'a>(
         .find(|r| matches(r))
         .and_then(|r| r.native_settlement.as_mut())
         .ok_or_else(|| "native control registration missing".into())
-}
-
-fn try_mutex<'a, 'b, T>(
-    lock: &'a std::sync::Mutex<T>,
-    observation: &'a mut Lock<'b>,
-    busy: &'static str,
-) -> Result<Guard<'a, 'b, std::sync::MutexGuard<'a, T>>, String> {
-    let guard = match lock.try_lock() {
-        Ok(guard) => guard,
-        Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => return Err(observation.busy(busy)),
-    };
-    Ok(observation.hold(guard))
 }

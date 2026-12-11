@@ -89,22 +89,37 @@ fn publish_durable_with(
     path: &Path,
     write: impl FnOnce(&mut fs::File) -> io::Result<()>,
 ) -> Result<Published, PrePublishError> {
-    write_and_rename(path, write)?;
+    let prepared = prepare_stream(path, write)?;
+    prepared.rename(path)?;
     Ok(Published {
         flush_status: flush_published(root, path),
     })
 }
 
-fn write_and_rename(
+pub(crate) struct Prepared(std::path::PathBuf);
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+}
+
+fn failed(
+    stage: PrePublishStage,
+    prefix: &'static str,
+) -> impl FnOnce(io::Error) -> PrePublishError {
+    move |error| PrePublishError {
+        stage,
+        message: classify_io_error(prefix, error),
+    }
+}
+
+fn prepare_stream(
     path: &Path,
     write: impl FnOnce(&mut fs::File) -> io::Result<()>,
-) -> Result<(), PrePublishError> {
-    let failed = |stage, prefix| {
-        move |error| PrePublishError {
-            stage,
-            message: classify_io_error(prefix, error),
-        }
-    };
+) -> Result<Prepared, PrePublishError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(failed(PrePublishStage::CreateDir, "create_dir_all"))?;
     }
@@ -114,24 +129,52 @@ fn write_and_rename(
     #[cfg(any(test, feature = "test-support"))]
     flush_probe::inject(path, flush_probe::Step::CreateTemp, &tmp)
         .map_err(failed(PrePublishStage::CreateTemp, "create_tmp"))?;
+    let prepared = Prepared(tmp);
+    let tmp = &prepared.0;
     let mut file =
-        fs::File::create(&tmp).map_err(failed(PrePublishStage::CreateTemp, "create_tmp"))?;
+        fs::File::create(tmp).map_err(failed(PrePublishStage::CreateTemp, "create_tmp"))?;
     #[cfg(any(test, feature = "test-support"))]
-    flush_probe::inject(path, flush_probe::Step::Write, &tmp)
+    flush_probe::inject(path, flush_probe::Step::Write, tmp)
         .map_err(failed(PrePublishStage::Write, "write_all"))?;
     write(&mut file).map_err(failed(PrePublishStage::Write, "write_all"))?;
     #[cfg(any(test, feature = "test-support"))]
-    flush_probe::inject(path, flush_probe::Step::FileSync, &tmp)
+    flush_probe::inject(path, flush_probe::Step::FileSync, tmp)
         .map_err(failed(PrePublishStage::FileSync, "sync_all"))?;
     file.sync_all()
         .map_err(failed(PrePublishStage::FileSync, "sync_all"))?;
-    super::log_discord_inflight_atomic_replace(path);
-    #[cfg(any(test, feature = "test-support"))]
-    super::rename_fault::before(path, &tmp);
-    let renamed = fs::rename(&tmp, path);
-    #[cfg(any(test, feature = "test-support"))]
-    super::rename_fault::after(path, &renamed);
-    renamed.map_err(failed(PrePublishStage::Rename, "rename"))
+    Ok(prepared)
+}
+
+impl Prepared {
+    fn rename(mut self, path: &Path) -> Result<(), PrePublishError> {
+        super::log_discord_inflight_atomic_replace(path);
+        #[cfg(any(test, feature = "test-support"))]
+        super::rename_fault::before(path, &self.0);
+        let renamed = fs::rename(&self.0, path);
+        #[cfg(any(test, feature = "test-support"))]
+        super::rename_fault::after(path, &renamed);
+        renamed.map_err(failed(PrePublishStage::Rename, "rename"))?;
+        self.0.clear();
+        Ok(())
+    }
+
+    pub(crate) fn publish(
+        self,
+        path: &Path,
+        context: AtomicWriteContext<'_>,
+    ) -> Result<FlushStatus, String> {
+        self.rename(path)
+            .map_err(|error| log_pre_publish(path, &context, error))?;
+        Ok(retry_published_status(path, context))
+    }
+}
+
+pub(crate) fn prepare_critical_stream(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+    context: AtomicWriteContext<'_>,
+) -> Result<Prepared, String> {
+    prepare_stream(path, write).map_err(|error| log_pre_publish(path, &context, error))
 }
 
 fn flush_published(root: &Path, path: &Path) -> FlushStatus {
@@ -320,22 +363,28 @@ pub fn critical_publish_stream(
             log_flush_status(path, &context, &published.flush_status);
             Ok(published.flush_status)
         }
-        Err(error) => {
-            tracing::error!(
-                store = context.store,
-                path = %path.display(),
-                provider = ?context.provider,
-                token_hash = ?context.token_hash,
-                channel_id = ?context.channel_id,
-                session_key = ?context.session_key,
-                turn_id = ?context.turn_id,
-                stage = ?error.stage,
-                error = %error.message,
-                "recovery-critical atomic write failed"
-            );
-            Err(error.message)
-        }
+        Err(error) => Err(log_pre_publish(path, &context, error)),
     }
+}
+
+fn log_pre_publish(
+    path: &Path,
+    context: &AtomicWriteContext<'_>,
+    error: PrePublishError,
+) -> String {
+    tracing::error!(
+        store = context.store,
+        path = %path.display(),
+        provider = ?context.provider,
+        channel_id = ?context.channel_id,
+        token_hash = ?context.token_hash,
+        session_key = ?context.session_key,
+        turn_id = ?context.turn_id,
+        stage = ?error.stage,
+        error = %error.message,
+        "recovery-critical atomic write failed"
+    );
+    error.message
 }
 
 pub fn retry_published_status(path: &Path, context: AtomicWriteContext<'_>) -> FlushStatus {

@@ -12,7 +12,7 @@ const SETTLED: Duration = Duration::from_secs(2);
 struct Kept {
     digest: blake3::Hash,
     shape: Option<u64>,
-    state: Snapshot,
+    state: Arc<Snapshot>,
     legacy: bool,
     #[cfg(unix)]
     revision: u64,
@@ -23,6 +23,10 @@ struct Kept {
 #[derive(Default)]
 pub(super) struct Cache {
     kept: Option<Kept>,
+    pub(super) draft: Option<super::publication::Draft>,
+    pub(super) generation: u64,
+    pub(super) publishing: bool,
+    pub(super) disk: Option<Fingerprint>,
     /// Native evidence results and channel revisions, kept across writes to other channels.
     #[cfg(unix)]
     views: super::channel_views::Views,
@@ -36,20 +40,16 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    pub(super) fn publishing(&self) -> bool {
+        self.publishing || self.draft.is_some()
+    }
+
     pub(super) fn digest(&self) -> Option<blake3::Hash> {
         self.kept.as_ref().map(|kept| kept.digest)
     }
 
     pub(super) fn state(&self) -> Option<&Snapshot> {
-        self.kept.as_ref().map(|kept| &kept.state)
-    }
-
-    /// A mutation invalidates derived views. The kept digest names the file until publication.
-    pub(super) fn state_mut(&mut self) -> Option<&mut Snapshot> {
-        let kept = self.kept.as_mut()?;
-        #[cfg(unix)]
-        self.views.invalidate();
-        Some(&mut kept.state)
+        self.kept.as_ref().map(|kept| &*kept.state)
     }
 
     fn replace(&mut self, digest: blake3::Hash, decoded: migration::Decoded) {
@@ -59,7 +59,7 @@ impl Cache {
         self.kept = Some(Kept {
             digest,
             shape: None,
-            state,
+            state: Arc::new(state),
             legacy,
             #[cfg(unix)]
             revision: next_revision(),
@@ -69,53 +69,21 @@ impl Cache {
         self.views.invalidate();
     }
 
-    pub(super) fn clear(&mut self) {
-        self.kept = None;
-        self.measure();
-    }
-
-    pub(super) fn take_digest(&mut self) -> Option<blake3::Hash> {
-        let digest = self.kept.take().map(|kept| kept.digest);
-        self.measure();
-        digest
-    }
-
-    pub(super) fn changed(&mut self) -> Result<Option<u64>, String> {
-        let kept = self.kept.as_mut().ok_or("history cache missing")?;
-        kept.state.drop_lost();
-        let shape = kept.state.shape()?;
-        if kept.shape.is_none() && kept.state.digest()? == kept.digest {
-            kept.shape = Some(shape);
+    pub(super) fn snapshot(&self) -> Result<(Snapshot, Option<u64>), String> {
+        if let Some(draft) = &self.draft {
+            return Ok(((*draft.state).clone(), Some(draft.shape)));
         }
-        Ok((kept.shape != Some(shape)).then_some(shape))
-    }
-
-    pub(super) fn publish(
-        &self,
-        path: &Path,
-        context: crate::services::discord::runtime_store::AtomicWriteContext<'_>,
-    ) -> Result<
-        (
-            crate::services::discord::runtime_store::durable_publish::FlushStatus,
-            blake3::Hash,
-        ),
-        String,
-    > {
-        use crate::services::discord::runtime_store::durable_publish::critical_publish_stream;
-        let state = self.state().ok_or("history cache missing")?;
-        let mut hasher = blake3::Hasher::new();
-        let status =
-            critical_publish_stream(path, |file| state.write(Hashed(file, &mut hasher)), context)?;
-        Ok((status, hasher.finalize()))
+        let kept = self.kept.as_ref().ok_or("history cache missing")?;
+        Ok(((*kept.state).clone(), kept.shape))
     }
 
     pub(super) fn current(&mut self, path: &Path) -> Result<Option<&Snapshot>, String> {
-        self.load(path, SystemTime::now(), fstat, true, |_| Ok(()))?;
+        self.load(path, SystemTime::now(), fstat, true)?;
         Ok(self
             .kept
             .as_ref()
             .filter(|kept| !kept.legacy)
-            .map(|kept| &kept.state))
+            .map(|kept| &*kept.state))
     }
 
     /// Reports the kept bytes, derived views and snapshot rows to the process memory samples.
@@ -151,19 +119,27 @@ impl Cache {
         self.kept.as_ref().is_some_and(|kept| kept.legacy)
     }
 
-    /// Names the bytes a transaction just published from the snapshot it changed.
-    pub(super) fn published(&mut self, digest: blake3::Hash, shape: u64) -> Result<(), String> {
-        let kept = self.kept.as_mut().ok_or("history cache disappeared")?;
-        kept.digest = digest;
-        kept.shape = Some(shape);
-        kept.stamp = None;
-        kept.legacy = false;
-        #[cfg(unix)]
+    pub(super) fn published(&mut self, state: Arc<Snapshot>, digest: blake3::Hash, shape: u64) {
+        if let Some(kept) = &mut self.kept
+            && kept.digest == digest
         {
-            kept.revision = next_revision();
+            kept.state = state;
+            kept.shape = Some(shape);
+            self.measure();
+            return;
         }
+        self.kept = Some(Kept {
+            state,
+            digest,
+            shape: Some(shape),
+            stamp: None,
+            legacy: false,
+            #[cfg(unix)]
+            revision: next_revision(),
+        });
+        #[cfg(unix)]
+        self.views.invalidate();
         self.measure();
-        Ok(())
     }
 
     /// Holds the file's current V2 history afterwards, reading it unless the kept stamp still
@@ -174,11 +150,15 @@ impl Cache {
         now: SystemTime,
         stat: impl FnMut(&std::fs::File) -> std::io::Result<Fingerprint>,
     ) -> Result<(), String> {
-        self.load(path, now, stat, false, |_| Ok(()))?;
+        self.load(path, now, stat, false)?;
         if self.legacy() {
             return Err("V2 registration missing".into());
         }
         Ok(())
+    }
+
+    pub(super) fn refresh_for_write(&mut self, path: &Path) -> Result<bool, String> {
+        self.load(path, SystemTime::now(), fstat, true)
     }
 
     fn load(
@@ -187,14 +167,12 @@ impl Cache {
         now: SystemTime,
         stat: impl FnMut(&std::fs::File) -> std::io::Result<Fingerprint>,
         missing_is_empty: bool,
-        check: impl FnOnce(&blake3::Hash) -> Result<(), String>,
     ) -> Result<bool, String> {
         let stamp = self.kept.as_ref().and_then(|kept| kept.stamp.as_ref());
         if let Some(stamp) = stamp
             && std::fs::metadata(path)
                 .is_ok_and(|meta| Fingerprint::of(&meta).ok().as_ref() == Some(stamp))
         {
-            check(&self.digest().ok_or("history cache missing")?)?;
             return Ok(true);
         }
         #[cfg(test)]
@@ -209,7 +187,6 @@ impl Cache {
             Err(e) => return Err(e.to_string()),
         };
         let digest = blake3::hash(raw.as_bytes());
-        check(&digest)?;
         if self.digest() != Some(digest) {
             let decoded = migration::decode(&raw)?;
             drop(raw);
@@ -220,49 +197,6 @@ impl Cache {
             kept.stamp = stamp;
         }
         Ok(present)
-    }
-}
-
-struct Hashed<'a>(&'a mut std::fs::File, &'a mut blake3::Hasher);
-
-impl std::io::Write for Hashed<'_> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        let written = std::io::Write::write(self.0, bytes)?;
-        self.1.update(&bytes[..written]);
-        Ok(written)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        std::io::Write::flush(self.0)
-    }
-}
-
-impl Registry {
-    pub(super) fn refresh_transaction_cache(
-        &self,
-        cache: &mut Cache,
-        pending: &mut PendingPublication,
-        unconfirmed: &str,
-    ) -> Result<bool, String> {
-        use crate::services::discord::runtime_store::{
-            AtomicWriteContext,
-            durable_publish::{FlushStatus, retry_published_status},
-        };
-        cache.load(&self.path, SystemTime::now(), fstat, true, |digest| {
-            if let Some((old, candidate)) = pending.as_ref() {
-                if digest == candidate {
-                    let context = AtomicWriteContext::new("injected_frames_v2");
-                    if retry_published_status(&self.path, context) != FlushStatus::Flushed {
-                        return Err(unconfirmed.into());
-                    }
-                } else if digest != old {
-                    return Err(
-                        "history changed after an unconfirmed publication; preserve both".into(),
-                    );
-                }
-                *pending = None;
-            }
-            Ok(())
-        })
     }
 }
 
@@ -310,6 +244,10 @@ fn settled(stamp: &Fingerprint, now: SystemTime) -> bool {
 
 #[cfg(unix)]
 impl Cache {
+    pub(super) fn publishing(&self) -> bool {
+        self.publishing || self.draft.is_some()
+    }
+
     pub(super) fn revision(&self) -> Result<u64, String> {
         self.kept
             .as_ref()
@@ -333,12 +271,14 @@ impl Cache {
     ) -> Result<Vec<native::Shared>, String> {
         let kept = self.kept.as_mut().ok_or("history cache missing")?;
         let rebuild = !self.views.is_indexed();
-        let result = self.views.evidence(&mut kept.state, classify, channel, || {
-            #[cfg(test)]
-            {
-                self.derived += 1;
-            }
-        });
+        let result = self
+            .views
+            .evidence(Arc::make_mut(&mut kept.state), classify, channel, || {
+                #[cfg(test)]
+                {
+                    self.derived += 1;
+                }
+            });
         self.measure_views(rebuild);
         result
     }
@@ -349,7 +289,7 @@ impl Cache {
     ) -> Result<T, String> {
         let kept = self.kept.as_mut().ok_or("history cache missing")?;
         let rebuild = !self.views.is_indexed();
-        let result = apply(&mut self.views, &mut kept.state);
+        let result = apply(&mut self.views, Arc::make_mut(&mut kept.state));
         self.measure_views(rebuild);
         result
     }

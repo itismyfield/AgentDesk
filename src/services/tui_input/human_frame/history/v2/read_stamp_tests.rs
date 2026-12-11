@@ -617,3 +617,42 @@ fn a_write_and_the_next_channel_view_do_not_reencode_a_large_passive_history() {
         raw.len()
     );
 }
+
+#[test]
+fn a_later_history_generation_survives_an_older_writer_finishing_last() {
+    let (_runtime, dir) = scratch();
+    let path = dir.path().join("frames.json");
+    let first = Fixture::at(path.clone(), 80810201, true);
+    let second = Fixture::at(path.clone(), 80810202, true);
+    let gate = Arc::new(Gate::default());
+    let watch = Watch::new(
+        &path,
+        Plan {
+            block: Some((Step::FileSync, gate.clone())),
+            ..Plan::default()
+        },
+    );
+    let release = ReleasePublish(gate.clone());
+    let history = second.history.clone();
+    let first_ticket = first.ticket.clone();
+    let older = std::thread::spawn(move || history.try_native_not_sent(NS, &first_ticket));
+    assert!(
+        gate.wait_entered(WAIT_CAP),
+        "older writer did not reach file sync"
+    );
+    drop(watch);
+
+    let newer =
+        std::thread::spawn(move || second.history.native_not_sent_blocking(NS, &second.ticket));
+    join_within(newer, WAIT_CAP).unwrap();
+    let published = std::fs::read(&path).unwrap();
+    let view = Registry::at(path.clone())
+        .native_classification_registrations()
+        .unwrap();
+    assert_eq!(view.len(), 2);
+    assert!(view.iter().all(|registration| !registration.candidate));
+    drop(release);
+
+    join_within(older, WAIT_CAP).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), published);
+}
