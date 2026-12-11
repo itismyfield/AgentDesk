@@ -8,6 +8,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -70,7 +71,17 @@ mod caller {
             "src/db/queries.rs": '''
 pub fn write() { url::Url::parse("https://example.test/").unwrap(); }
 ''',
+            "src/main.rs": "fn main() {}",
+            "src/bin/tool.rs": "fn main() { store_seed::queries::write(); }",
         }
+        read_text = Path.read_text
+        manifest_reads = defaultdict(int)
+
+        def counted_read(path, *args, **kwargs):
+            if path.name == "Cargo.toml":
+                manifest_reads[path.resolve()] += 1
+            return read_text(path, *args, **kwargs)
+
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             for path, content in files.items():
@@ -78,7 +89,13 @@ pub fn write() { url::Url::parse("https://example.test/").unwrap(); }
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(content, encoding="utf-8")
             occurrences = []
-            graph = analyze(root, occurrence_projection=occurrences)
+            with mock.patch.object(Path, "read_text", autospec=True, side_effect=counted_read):
+                graph = analyze(root, occurrence_projection=occurrences)
+            manifests = {root.resolve() / path: 1 for path in files if path.endswith("Cargo.toml")}
+
+        self.assertEqual(dict(manifest_reads), manifests)
+        self.assertIn("src/bin/tool.rs", graph["coverage"]["reached_files"])
+        self.assertIn("src/main.rs", graph["coverage"]["reached_files"])
 
         store = "src/db/adk_store_lib.rs::crate"
         caller = "src/lib.rs::crate::caller"
@@ -93,6 +110,7 @@ pub fn write() { url::Url::parse("https://example.test/").unwrap(); }
                 (caller, store, "import"): 1,
                 (caller, store + "::queries", "import"): 1,
                 (caller, store + "::queries", "path"): 2,
+                ("src/bin/tool.rs::crate", store + "::queries", "path"): 1,
             },
         )
         self.assertEqual(graph["coverage"]["module_errors"], [])

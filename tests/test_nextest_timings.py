@@ -158,8 +158,8 @@ class TimingsScript(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertNotIn("::warning", err)
         self.assertIn("nextest timings: 7 JUnit reports from CI Main run 7", summary)
-        self.assertEqual(args[0::2], ["--timings"] * 7)
-        timings, _ = nci.load_timings(args[1::2])
+        self.assertEqual(args[0], "--timing-table")
+        timings = nci.load_timing_table(args[1])
         # Worker 1's second attempt (9s) beats its first (7s); nothing from runs 13..8 or the 8-day-old run 6.
         self.assertEqual(timings[(BIN, "m::t1")], 9.0)
         self.assertEqual({timings[(BIN, f"m::t{i}")] for i in (0, 2, 3, 4, 5)}, {7.0})
@@ -172,7 +172,7 @@ class TimingsScript(unittest.TestCase):
         rc, args, err, summary = self.run_script(state)
         self.assertEqual(rc, 0, err)
         self.assertIn("nextest timings: 12 JUnit reports from CI Main run 10", summary)
-        self.assertEqual(args[0::2], ["--timings"] * WORKERS)
+        self.assertEqual(args[0], "--timing-table")
         line, _ = self.plan(args)
         self.assertIn("timing timed, known 13, fallback 0", line)
 
@@ -186,10 +186,29 @@ class TimingsScript(unittest.TestCase):
         rc, args, err, summary = self.run_script(state)
         self.assertEqual(rc, 0, err)
         self.assertIn("12 JUnit reports from CI Main run 8", summary)
-        self.assertEqual(args[0::2], ["--timings"] * WORKERS)
-        timings, invalid = nci.load_timings(args[1::2])
-        self.assertEqual(invalid, 0)
+        self.assertEqual(args[0], "--timing-table")
+        timings = nci.load_timing_table(args[1])
         self.assertEqual([timings[BIN, f"m::t{i}"] for i in range(WORKERS)], [4.0] * WORKERS)
+
+    def test_validated_table_plans_without_the_original_junit(self):
+        artifacts = worker_artifacts(7)
+        artifacts.update(worker_artifacts(9, attempt=2, skip=set(range(1, WORKERS))))
+        artifacts["nextest-worker-3-attempt-1"]["junit.xml"] = junit({"m::slow": 1}).replace(
+            "</testsuite>", f'<testcase name="m::t3" classname="{BIN}" time="2"><flakyFailure time="15"/></testcase>'
+                            "</testsuite>")
+        rc, args, err, _ = self.run_script({"runs": [main_run(7)], "artifacts": {"7": artifacts}})
+        self.assertEqual(rc, 0, err)
+        reports = sorted((self.dir / "timings").rglob("junit.xml"))
+        self.assertEqual(len(reports), WORKERS + 1)
+        _, expected = self.plan([x for report in reports for x in ("--timings", str(report))])
+        for report in reports:
+            report.unlink()
+        _, plan = self.plan(args)
+        self.assertEqual(expected["timing"], plan["timing"])
+        self.assertEqual(expected["workers"], plan["workers"])
+        self.assertEqual(plan["timing"]["known"], WORKERS + 1)
+        self.assertEqual([[BIN, "m::slow"]], plan["workers"][0]["tests"])
+        self.assertIn([BIN, "m::t3"], plan["workers"][1]["tests"])
 
     def test_any_gap_prints_no_argument_and_warns_without_failing(self):
         def run7(**changes):

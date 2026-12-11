@@ -804,6 +804,42 @@ class ServiceServerBackflowRegressionCheck(unittest.TestCase):
 
 
 class DirectDiscordSendsCheck(unittest.TestCase):
+    def test_only_strips_candidates_and_preserves_diagnostics(self) -> None:
+        direct = (
+            "fn notify() {\n"
+            "    // ch.edit_message(&http, payload);\n"
+            "    ch.send_message(&http, payload);\n"
+            "}\n"
+        )
+        split_method = "fn update() {\n    Http::edit_/**/message(&http, payload);\n}\n"
+        with _FakeSrcTree({
+            "src/services/no_candidate.rs": "fn render() {}\n",
+            "src/services/agents.rs": direct,
+            "src/services/status.rs": split_method,
+        }), mock.patch.object(
+            direct_discord_sends, "strip_rust_comments", wraps=common.strip_rust_comments,
+        ) as strip_comments:
+            hits = list(direct_discord_sends.CHECK.runner(set()))
+
+        self.assertEqual(
+            hits,
+            [
+                common.Finding(
+                    "direct_discord_sends", "error", "src/services/agents.rs", 3,
+                    "direct Discord send/edit call: `.send_message(`",
+                    {"allowlist_key": "src/services/agents.rs#direct_discord_sends:819a78c75e54ecf9"},
+                ),
+                common.Finding(
+                    "direct_discord_sends", "error", "src/services/status.rs", 2,
+                    "direct Discord send/edit call: `Http::edit_message`",
+                    {"allowlist_key": "src/services/status.rs#direct_discord_sends:6d9b36638d559fef"},
+                ),
+            ],
+        )
+        self.assertCountEqual(
+            strip_comments.call_args_list, [mock.call(direct), mock.call(split_method)],
+        )
+
     def test_flags_direct_send_outside_outbound(self) -> None:
         outside = """
         async fn notify(http: Arc<Http>, ch: ChannelId) {
@@ -2472,6 +2508,28 @@ class HarnessRunSharingTest(unittest.TestCase):
                         self.assertEqual(self._run(specs, jobs=3), self._run(specs, jobs=1))
             finally:
                 sys.path.remove(tmp)
+
+    def test_audit_shares_rust_line_splits_and_preserves_both_findings(self) -> None:
+        files = {
+            "src/giant.rs": _residue_body(1000, 1),
+            "src/residue.rs": _residue_body(120, 500),
+        }
+        paths_by_body = {body: path for path, body in files.items()}
+        with _FakeSrcTree(files), mock.patch.object(
+            giant_files._INVENTORY, "split_prod_test_lines",
+            wraps=giant_files._INVENTORY.split_prod_test_lines,
+        ) as split:
+            findings, _ = HARNESS.run_all([giant_files.CHECK, parent_test_residue.CHECK], {})
+
+        self.assertEqual(
+            [(hit.file, hit.extra["loc"]) for hit in findings["giant_files"]],
+            [("src/giant.rs", "1000")],
+        )
+        self.assertEqual(
+            [(hit.file, hit.extra) for hit in findings["parent_test_residue"]],
+            [("src/residue.rs", {"prod": "120", "test": "503", "raw": "623", "ratio": "4.19"})],
+        )
+        self.assertCountEqual([paths_by_body[call.args[0]] for call in split.call_args_list], files)
 
     def test_run_cache_hands_out_copies_and_expires_with_the_run(self) -> None:
         big = "fn x() {}\n" * (giant_files.THRESHOLD + 1)
