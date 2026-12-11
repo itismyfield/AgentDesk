@@ -545,7 +545,7 @@ fn seed_replay_store(
     let mut pieces = Vec::new();
     let mut records = Vec::new();
     let mut deriver = UnitDeriver::new(channel, ShadowProvider::Claude);
-    let mut push_line = |id: &str, record_piece: bool| {
+    let mut push_line = |id: &str, record_piece: bool| -> u64 {
         let line = serde_json::to_vec(&serde_json::json!({
             "type": "assistant", "apiBlockIndex": 0,
             "message": {"id": id, "content": [{"type": "text", "text": id}]}
@@ -554,11 +554,8 @@ fn seed_replay_store(
         let start = bytes.len() as u64;
         bytes.extend_from_slice(&line);
         bytes.push(b'\n');
-        let record = CapturedRecord {
-            start,
-            end: bytes.len() as u64,
-            line,
-        };
+        let end = bytes.len() as u64;
+        let record = CapturedRecord { start, end, line };
         if record_piece {
             let Some(Derived::Piece(piece)) = deriver.derive(&record).pop() else {
                 panic!("expected a TUI O body piece");
@@ -566,11 +563,9 @@ fn seed_replay_store(
             pieces.push(piece);
         }
         records.push(record);
+        end
     };
-    if prior {
-        push_line("prior", false);
-    }
-    let turn_offset = bytes.len() as u64;
+    let turn_offset = if prior { push_line("prior", false) } else { 0 };
     for id in ["first", "second"] {
         push_line(id, true);
     }
