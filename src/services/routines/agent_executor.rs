@@ -59,6 +59,7 @@ struct AgentTranscriptCompletionRow {
     assistant_message: String,
     duration_ms: Option<i64>,
     created_at: DateTime<Utc>,
+    no_visible_result: bool,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
