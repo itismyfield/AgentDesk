@@ -295,37 +295,26 @@ impl RoutineBotHttpPort for BotHttp {
     }
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn thread_attention_goes_out_as_the_parent_channel_bot_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+async fn failed_agy_cc_run(pool: &PgPool, store: &RoutineStore) -> RoutineRunOutcome {
     sqlx::query(
         "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc)
          VALUES ('agy-agent', 'agy agent', 'antigravity', '6552001', '6552002')",
     )
-    .execute(&pool)
+    .execute(pool)
     .await
     .unwrap();
-    let store = store(&pool);
-    store
-        .attach_routine(new_routine(
-            "agy-cc-routine",
-            Some("agy-agent"),
-            Some("1578350217277870150"),
-        ))
-        .await
-        .unwrap();
+    let thread = Some("1578350217277870150");
+    let routine = new_routine("agy-cc-routine", Some("agy-agent"), thread);
+    store.attach_routine(routine).await.unwrap();
     let claimed = store
         .claim_due_runs(1)
         .await
         .unwrap()
         .pop()
         .expect("due run");
-    store
-        .fail_run(&claimed.run_id, "provider down", None, None)
-        .await
-        .unwrap();
-    let outcome = RoutineRunOutcome {
+    let failed = store.fail_run(&claimed.run_id, "provider down", None, None);
+    failed.await.unwrap();
+    RoutineRunOutcome {
         run_id: claimed.run_id,
         routine_id: claimed.routine_id,
         script_ref: claimed.script_ref,
@@ -334,7 +323,24 @@ async fn thread_attention_goes_out_as_the_parent_channel_bot_pg() {
         result_json: None,
         error: Some("provider down".to_string()),
         fresh_context_guaranteed: false,
-    };
+    }
+}
+
+async fn queued_attention(pool: &PgPool) -> Option<(String, String)> {
+    sqlx::query_as(
+        "SELECT target, bot FROM message_outbox WHERE reason_code = 'routine_run_attention'",
+    )
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn thread_attention_goes_out_as_the_parent_channel_bot_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let store = store(&pool);
+    let outcome = failed_agy_cc_run(&pool, &store).await;
     let refusing = MockDiscord::start_with(Arc::new(|_, _| {
         Some((403, json!({"code": 50001, "message": "Missing Access"})))
     }))
@@ -358,14 +364,35 @@ async fn thread_attention_goes_out_as_the_parent_channel_bot_pg() {
     let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), Some(Arc::new(bots)));
     let status = logger.log_run_outcome(&store, &outcome).await;
     assert_eq!(status.status, "ok", "{:?}", status.warning);
-    let (target, bot): (String, String) = sqlx::query_as(
-        "SELECT target, bot FROM message_outbox WHERE reason_code = 'routine_run_attention'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(target, "channel:1578350217277870150");
-    assert_eq!(bot, "claude");
+    let queued = queued_attention(&pool).await;
+    let expected = (
+        "channel:1578350217277870150".to_string(),
+        "claude".to_string(),
+    );
+    assert_eq!(queued, Some(expected));
+
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn thread_attention_is_queued_while_discord_is_unavailable_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let store = store(&pool);
+    let outcome = failed_agy_cc_run(&pool, &store).await;
+    let down = MockDiscord::start_with(Arc::new(|_, _| {
+        Some((503, json!({"message": "Service Unavailable"})))
+    }))
+    .await;
+    let bots = BotHttp(vec![
+        ("antigravity", down.http.clone()),
+        ("claude", down.http.clone()),
+    ]);
+    let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), Some(Arc::new(bots)));
+    let status = logger.log_run_outcome(&store, &outcome).await;
+    let queued = queued_attention(&pool).await;
+    assert!(queued.is_some(), "{status:?}");
 
     pool.close().await;
     db.drop().await;
