@@ -92,7 +92,7 @@ async fn assert_stored(
 
 #[tokio::test]
 async fn known_receipt_metadata_cleanup_decodes_bigint_count_pg() {
-    let pg_db = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let pg_db = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "adk_tc_meta_clean",
         "task-card canonical metadata cleanup BIGINT count",
     )

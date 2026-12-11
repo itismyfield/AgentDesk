@@ -8,7 +8,7 @@ async fn exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt() {
 #[cfg(unix)]
 #[tokio::test]
 async fn exact_ack_pg_waits_for_commit_barrier() {
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::tui_o::exact_episode::EpisodeEvidence;
     use crate::services::tui_o::exact_pg::record_episode_evidence;
     use crate::services::tui_o::exact_submission::{COMMIT_BARRIER, CommitBarrier};

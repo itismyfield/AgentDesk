@@ -711,7 +711,7 @@ async fn i7441b_mixed_local_and_pg_receipts_cover_all_pieces_pg() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     tokio::time::resume();
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "i7441b_mixed",
         "mixed O receipts",
     )

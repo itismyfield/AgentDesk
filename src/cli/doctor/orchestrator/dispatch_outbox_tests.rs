@@ -50,7 +50,7 @@ fn doctor_dispatch_outbox_missing_block_is_unmeasured() {
         ),
     );
     main.block_on(async {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let seed = db.connect_and_migrate().await;
         let proxy = PgWireProxy::start(&db.database_url, Duration::ZERO).await;
         let pool = proxy.pool(8);

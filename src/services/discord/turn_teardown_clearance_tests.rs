@@ -32,7 +32,7 @@ async fn verdict(pool: Option<&PgPool>, key: Option<&str>, tmux: Option<&str>) -
 #[tokio::test]
 async fn a_turn_is_cleared_only_by_the_row_its_writer_posted_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (name, first) = ("w2a-first-turn", key("w2a-first-turn"));
     let judged = |key| verdict(Some(&pool), key, Some(name));
@@ -64,7 +64,7 @@ async fn a_turn_is_cleared_only_by_the_row_its_writer_posted_pg() {
 #[tokio::test]
 async fn a_snapshot_turn_is_judged_by_its_own_row_only_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (channel_name, snapshot_name) = ("w2a-channel", "w2a-snapshot");
     seed_session_row_keyed(&pool, &key(channel_name), CHANNEL, None).await;

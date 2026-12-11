@@ -175,10 +175,10 @@ async fn source_lookup_error_preserves_for_retry_and_cancellation_precedes_looku
 async fn durable_test_pool(
     name: &str,
 ) -> Option<(
-    crate::dispatch::test_support::DispatchPostgresTestDb,
+    crate::db::dispatch_test_db::DispatchPostgresTestDb,
     sqlx::PgPool,
 )> {
-    let pg_db = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let pg_db = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         name,
         "durable headless outbox production seam tests",
     )

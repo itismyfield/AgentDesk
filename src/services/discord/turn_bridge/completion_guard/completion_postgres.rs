@@ -698,7 +698,7 @@ pub(super) async fn store_reconcile_marker_with_handles(
 #[cfg(test)]
 mod dispatch_failure_pg_tests {
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
 
     struct RuntimeConfigFixture {
         _root_guard: crate::config::TestEnvVarGuard,
