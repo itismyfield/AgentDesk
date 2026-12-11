@@ -2443,7 +2443,6 @@ Measured giant paths (planning metadata remains manual):
 
 - `src/cli/client.rs`
 - `src/cli/dcserver.rs`
-- `src/cli/direct.rs`
 - `src/cli/doctor/orchestrator.rs`
 - `src/cli/init.rs`
 - `src/cli/provider_cli/mod.rs`
@@ -2459,7 +2458,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/engine/loader.rs`
 - `src/engine/mod.rs`
 - `src/engine/ops/db_ops.rs`
-- `src/github/sync.rs`
 - `src/pipeline.rs`
 - `src/receipt.rs`
 - `src/server/mod.rs`
@@ -2478,6 +2476,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/codex_tui/input.rs`
 - `src/services/discord/commands/control.rs`
 - `src/services/discord/health.rs`
+- `src/services/discord/health/relay_state/lease.rs`
 - `src/services/discord/health/snapshot.rs`
 - `src/services/discord/outbound/turn_output_controller.rs`
 - `src/services/discord/recovery_engine/restore_inflight.rs`
@@ -2492,12 +2491,10 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/turn_bridge/completion_postlude.rs`
 - `src/services/discord/turn_bridge/terminal_controller_cutover.rs`
 - `src/services/discord/turn_bridge/terminal_outcome_delivery.rs`
-- `src/services/discord/turn_bridge/tmux_runtime.rs`
 - `src/services/discord/turn_presence/activity.rs`
 - `src/services/discord/turn_presence/supervisor.rs`
 - `src/services/dispatches/discord_delivery/orchestration.rs`
 - `src/services/dispatches/outbox_route.rs`
-- `src/services/engine_runtime/mod.rs`
 - `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`

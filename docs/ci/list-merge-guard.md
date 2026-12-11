@@ -5,11 +5,14 @@ duplicate/scope, three-way and sorted-order checks for these files.
 
 | List | Row key and sort order |
 |---|---|
-| `docs/statecharts/expected.tsv` | TLC config path |
 | `scripts/ci/test-removal-justifications.txt` | Binary and test or module prefix, removal kind, then platform scope |
 | `scripts/ci/source_text_guard_allowlist.txt` | Crate and test ID |
 | `scripts/ci/rust_test_relocations.txt` | Source binary and test ID, with unique destination IDs per binary |
 | `scripts/ci/test_wait_allowlist.txt` | Repository-relative path |
+
+The guard also checks the three-way result for the configs registered under
+`docs/statecharts/expected/`. It validates and compares the merged cfg, module
+and rule sets using the TLC checker's expectation reader.
 
 In `scripts/ci`, put Rust test moves in the `rust_test_relocations`
 subdirectory, one six-field row per `.txt` file. Use the lowercase SHA-256 of the UTF-8 string
@@ -47,7 +50,7 @@ python3 "$merged/scripts/ci/list_merge_guard.py" --base "$merge_base" --ours "$o
 
 | Exit | Meaning |
 |---|---|
-| 0 | All five lists pass parsing, duplicates/scopes, three-way content and sorted-order checks. |
+| 0 | All four lists and the model expectations pass their checks. |
 | 1 | List contract violation: malformed list, duplicate/overlapping key, conflicting edits, resurrection, missing/extra/changed row, or unsorted result. |
 | 2 | Input error: invalid arguments/refs, wrong or ambiguous merge-base, invalid PR candidate provenance, missing/unreadable list, decoding error or Git failure. |
 
@@ -76,7 +79,7 @@ prepared head and target SHAs, and the tree from
 `git merge-tree --write-tree <target> <prepared-head>` in a second unregistered
 clone. Pass when the helper and `merge-tree` both exit 0, the result tree equals
 the prepared head's tree, and GitHub's required checks pass on that PR head
-with `LIST_MERGE_GUARD_OK lists=5`.
+with `LIST_MERGE_GUARD_OK lists=4`.
 
 Protected function hashes in `scripts/check_legacy_supervision_census.py`
 require a reviewed change to the pin. Git and landing regeneration leave
