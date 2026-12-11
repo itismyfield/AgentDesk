@@ -5,8 +5,6 @@ use crate::services::session_host::{
     self, TmuxSourceAuthority, agentdesk_temp_dir, current_tmux_owner_marker,
     persistent_sessions_dir, try_with_tmux_source_authority, with_tmux_source_authority,
 };
-#[cfg(test)]
-use crate::services::session_host::{session_temp_path, source_authority_contention_key_for_tests};
 use std::{
     collections::HashMap,
     ffi::CString,
@@ -559,6 +557,9 @@ impl Drop for RuntimeHintFence {
 #[cfg(unix)]
 mod tests {
     use super::*;
+    use crate::services::session_host::{
+        session_temp_path, source_authority_contention_key_for_tests,
+    };
     use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
     use std::{
         io::{BufRead, BufReader, Write},

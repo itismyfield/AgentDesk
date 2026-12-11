@@ -2,8 +2,6 @@
 //! the composer and records no interrupt marker, so the turn's own records never end it.
 
 use crate::services::session_host::agentdesk_temp_dir;
-#[cfg(test)]
-use crate::services::session_host::session_temp_path;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::time::Duration;
 
@@ -346,6 +344,7 @@ mod tests {
     use crate::services::session_host::herdr_socket_rig_tests::{
         HerdrRig, KEY, NODE, PANE, SESSION,
     };
+    use crate::services::session_host::session_temp_path;
     use crate::services::session_host::{HerdrTarget, herdr_endpoints};
     use crate::services::tui_turn_state::{
         TuiTurnState, observe_claude_jsonl_running_turn_state, observe_claude_jsonl_turn_state,

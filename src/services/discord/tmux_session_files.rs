@@ -1,8 +1,3 @@
-#[cfg(test)]
-use crate::services::session_host::{
-    CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, agentdesk_temp_dir, session_temp_path,
-    source_authority_contention_key_for_tests,
-};
 use crate::services::session_host::{
     invalidate_session_temp_source, persistent_sessions_dir, resolve_session_temp_path,
     with_session_temp_source_authority, with_tmux_source_authority,
@@ -622,6 +617,10 @@ mod orphan_sweep_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::session_host::{
+        CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, agentdesk_temp_dir, session_temp_path,
+        source_authority_contention_key_for_tests,
+    };
     use crate::services::tmux_common::spawn_markers::{
         self, stamp_session_generation_marker, stamp_spawn_markers, write_spawn_nonce,
     };

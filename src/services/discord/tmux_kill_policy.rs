@@ -1,7 +1,5 @@
 use super::*;
 use crate::services::session_host::resolve_session_temp_path;
-#[cfg(test)]
-use crate::services::session_host::session_temp_path;
 
 const RECENT_TURN_STOP_CAPACITY: usize = 128;
 const RECENT_TURN_STOP_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
@@ -559,6 +557,7 @@ fn recent_turn_stop_matches_watcher_range(
 #[cfg(test)]
 mod recent_turn_stop_range_tests {
     use super::*;
+    use crate::services::session_host::session_temp_path;
 
     fn recent_stop(
         channel_id: ChannelId,
