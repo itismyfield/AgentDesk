@@ -854,7 +854,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
             .unwrap_or_default();
         prepared::append_origins(&mut self.store, serial, origin, reply)?;
         let prepared = || LedgerEntry::Prepared {
-            tool_card_members,
+            tool_card_members: tool_card_members.clone(),
             notice_origin: None,
             serial,
             unit_key: permit.key().unit().clone(),

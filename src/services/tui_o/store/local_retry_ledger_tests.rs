@@ -149,7 +149,6 @@ fn disk_replay_preserves_retry_identity_and_the_next_open_body() {
     for mut entry in entries {
         // Begin at 99 and prepare each next piece against the last durable message id.
         if let LedgerEntry::Prepared {
-            tool_card_members: Vec::new(),
             serial,
             anchor_id,
             ..
