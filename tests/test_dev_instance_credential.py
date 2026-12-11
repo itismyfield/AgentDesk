@@ -102,11 +102,11 @@ class InstanceCredentialFilesTests(unittest.TestCase):
 
     def test_require_credentials_matches_live_admission_set(self):
         validate_tree(self.root)
-        with self.assertRaisesRegex(InstanceError, "profile credentials"):
+        with self.assertRaisesRegex(InstanceError, "profile credential set"):
             validate_tree(self.root, require_credentials=True)
         for index, name in enumerate(("claude_bot_token", "codex_bot_token", "driver_bot_token")):
             write_credential(self.root, name, io.StringIO(f"sentinel-fake-token-{index}\n"))
-        with self.assertRaisesRegex(InstanceError, "profile credentials"):
+        with self.assertRaisesRegex(InstanceError, "profile credential set"):
             validate_tree(self.root, require_credentials=True)
         (self.root / "credential/driver_bot_token").unlink()
         for index, name in enumerate(("announce_bot_token", "notify_bot_token"), start=3):

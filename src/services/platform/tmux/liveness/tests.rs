@@ -165,5 +165,8 @@ fn real_empty_tmux_server_has_session_reads_missing() {
         String::from_utf8_lossy(&probed.stderr).trim(),
         "no current target"
     );
-    assert_eq!(classify_has_session_output(&probed), SessionPresence::Missing);
+    assert_eq!(
+        classify_has_session_output(&probed),
+        SessionPresence::Missing
+    );
 }

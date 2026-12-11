@@ -190,14 +190,16 @@ def validate_tree(root: str | Path, require_credentials: bool = False, live_sock
         if require_credentials:
             credentials = _open_dir(root / "credential")
             try:
-                if set(os.listdir(credentials)) != CREDENTIAL_NAMES:
-                    raise InstanceError("all three root credentials are required")
+                listed = set(os.listdir(credentials))
+                names = listed - AGY_PROVIDER_CREDENTIAL_NAMES if AGY_CREDENTIAL_NAMES <= listed else listed
+                if names not in ADMISSION_NAME_SETS:
+                    raise InstanceError("exactly one profile credential set is required")
                 values = []
-                for name in sorted(CREDENTIAL_NAMES):
+                for name in sorted(names):
                     leaf = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=credentials)
                     with os.fdopen(leaf, "rb") as source:
                         values.append(_token_bytes(source.read(4098)))
-                if len(set(values)) != 3:
+                if len(set(values)) != len(names):
                     raise InstanceError("credentials must be distinct")
             finally:
                 os.close(credentials)

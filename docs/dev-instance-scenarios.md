@@ -1,0 +1,13 @@
+# 시험 인스턴스 시나리오 목록
+
+착지 묶음 head를 확인할 때 시험 인스턴스에서 돌리는 시나리오다. 인스턴스 기동·정리 절차는
+`docs/dev-instance.md`를 따른다(`scripts/dev-instance.sh up` → 시나리오 → `down`).
+시나리오마다 보고서에 `DEV_VERIFY <key> <head 앞 10자> OBSERVED in=<입력 msg id> out=<응답 msg id>`
+한 줄을 쓴다. 인스턴스가 뜨지 않으면 `DEV_INSTANCE_DOWN <key> <사유>`를 쓴다.
+
+새 행은 배포 뒤 확인에서 실패한 사례가 나올 때마다 하나씩 더한다. 추가 계기 열에 그 사례를 적는다.
+
+| 시나리오 | 명령 | OBSERVED 판정 | 추가 계기 |
+| --- | --- | --- | --- |
+| Claude 셀 driver 턴 1회 | `python3 -m scripts.dev_instance.driver --instance <uuid> --provider claude` | 출력 JSON `status`가 `OBSERVED`이고 종료 코드 0. `UNEVALUABLE(*)`는 실패로 센다 | #8894: 빈 tmux server의 `has-session` `no current target`을 probe 실패로 읽어 턴이 `pane_unobserved`로 거절됐다(driver `UNEVALUABLE(admission)`) |
+| E-50 `/clear` | `python3 scripts/e2e/run_tui_relay.py <인스턴스 인자> --no-reset-before-each --filter E-50 --run-id <고유> --output <고유>` 뒤 `python3 scripts/e2e/post_deploy_turn_smoke.py judge --report <output>/report.claude-herdr.json --scenarios tests/e2e/tui_relay/scenarios --scenario E-50 --cell claude-herdr --channel-id <시험 채널> --driver-rc <rc>` | judge `status=pass`. T1·T2·AFTER_CLEAR 표식이 각각 정확히 한 번, clear 뒤 새 native 세션. `known_gap`·`not_applicable`은 pass로 바꾸지 않는다 | `/clear` 뒤 세션 교체·첫 턴 전달이 배포 뒤 확인 대상(`tests/e2e/tui_relay/scenarios/E-50-claude-clear-and-turns.yaml`) |
