@@ -529,6 +529,94 @@ async fn exercise_protected_thread_restart(
 
 #[cfg(unix)]
 #[tokio::test]
+async fn protected_child_adopts_the_verified_session_after_clear_with_a_missing_saved_source_pg() {
+    use crate::services::tui_o::cutover::{BodyClaim, IdentityError};
+    use crate::services::tui_prompt_dedupe::binding_events::{CauseSource, HookSignal, Proposal};
+
+    const CH: u64 = 8_118_270;
+    const PARENT: u64 = 8_118_271;
+    const CURRENT: &str = "c1a0de00-0000-4000-8000-000000007627";
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    seed_resume_row(&pool, CH, &Binds::new(CH).tmux).await;
+    tokio::time::pause();
+    let mut f = reserved_for(CH, Some(PARENT), |h, _| {
+        h._runtime.path().join("legacy.jsonl")
+    })
+    .await;
+    f.stop_host().await;
+    mark_fixture_launch(&f, SESSION, false);
+    let project = f.root().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let saved = project.join(format!("{SESSION}.jsonl"));
+    let current = project.join(format!("{CURRENT}.jsonl"));
+    let launch = Proposal {
+        channel_id: CH,
+        provider: "claude",
+        tmux_session: &f.binds.tmux,
+        session_id: Some(SESSION),
+        path: saved.to_str().unwrap(),
+        replaced: None,
+        cause: CauseSource::Launch,
+        hook: None,
+    };
+    assert_eq!(p5::record_source(&launch).unwrap(), p5::Committed::Appended);
+    let tmux = f.binds.tmux.clone();
+    let claim = BodyClaim::tmux(CH, Some(&tmux));
+    assert_eq!(claim.peek(), Err(IdentityError::ChildDeliveryHeld));
+
+    let hook = HookSignal::from_payload_for_test(
+        "session_start",
+        &serde_json::json!({"source": "clear", "transcript_path": current}),
+    );
+    let observed = Proposal {
+        session_id: Some(CURRENT),
+        path: current.to_str().unwrap(),
+        cause: CauseSource::Hook(p5::BindingCause::Clear),
+        hook: Some(&hook),
+        ..launch
+    };
+    assert_eq!(
+        p5::record_pending(&observed).unwrap(),
+        p5::PendingRecord::Recorded
+    );
+    std::fs::write(
+        &current,
+        closed_reply(CURRENT, "current", "answer after clear"),
+    )
+    .unwrap();
+    let source = source_id_for(CURRENT, &current).unwrap();
+    assert_eq!(
+        p5::record_verified(&observed, &source).unwrap(),
+        p5::Committed::Appended
+    );
+    assert!(!saved.exists());
+
+    *f.io.intake_pool.lock().unwrap() = Some(pool.clone());
+    f.start_host();
+    tokio::time::resume();
+    let posted = tokio::time::timeout(std::time::Duration::from_secs(12), async {
+        while f.body_posts().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(
+        posted.is_ok(),
+        "the verified current answer stayed held: {:?}",
+        claim.peek()
+    );
+    assert_eq!(f.init(), [(source, 0)]);
+    assert_eq!(f.body_posts(), ["answer after clear"]);
+    assert_eq!(claim.peek(), Ok(true));
+    f.stop_host().await;
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn protected_pending_replaced_by_a_verified_launch_releases_only_an_absent_source_pg() {
     const CHANNEL: u64 = 8_118_260;
     const PARENT: u64 = 8_118_261;
