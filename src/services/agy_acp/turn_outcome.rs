@@ -293,7 +293,7 @@ pub fn turn_failure(
             disposition: Disposition::Broken,
             ..TurnFailure::new(
                 FailureClass::ProviderError,
-                "Antigravity's saved conversation can no longer be sent to the model. The next message starts a fresh Antigravity session with this thread's context.",
+                "Antigravity's saved conversation can no longer be sent to the model.",
             )
         });
     }
@@ -431,7 +431,7 @@ pub fn prompt_baseline(profile: &Path, session: &str) -> Option<PromptBaseline> 
         && session
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-    if !native {
+    if !native || !std::fs::symlink_metadata(profile).ok()?.is_dir() {
         return None;
     }
     let (conversations, _) = managed_path(profile, &["antigravity-acp", "conversations"], false)?;
@@ -473,6 +473,9 @@ pub fn read_prompt_step(
         baseline.path.ancestors().nth(3)?,
         baseline.path.file_name()?.to_str()?,
     );
+    if !std::fs::symlink_metadata(profile).ok()?.is_dir() {
+        return None;
+    }
     let (_, meta) = managed_path(profile, &["antigravity-acp", "conversations", name], true)?;
     if baseline.identity.is_some() && identity(&meta) != baseline.identity {
         return None;

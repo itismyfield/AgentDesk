@@ -21,6 +21,7 @@ agy-acp/AgyAcpModelNoFence.cfg	AgyAcpSession	ModelConfirmedBeforePrompt	-
 agy-acp/AgyAcpModelSelection.cfg	AgyAcpSession	-	-
 agy-acp/AgyAcpModelStaleWitness.cfg	AgyAcpSession	NoStaleModelReply	-
 agy-acp/AgyAcpMutants.cfg	AgyAcpSession	AtMostOnePost,NoDuplicateExecution,NoForeignResponse,NoPromptToClearedSession,NoReviveAfterClear	-
+agy-acp/AgyAcpNativePrompt.cfg	AgyAcpSession	-	-
 agy-acp/AgyAcpNoFence.cfg	AgyAcpSession	NoForeignResponse	-
 agy-acp/AgyAcpNoWatchdog.cfg	AgyAcpSession	-	CancelSettles
 agy-acp/AgyAcpPathBoot.cfg	AgyAcpSession	-	-
@@ -1146,6 +1147,8 @@ input-single-path/InputPathReadyResumeRestartGap.cfg	InputPath	-	ReadyPendingEve
 input-single-path/InputPathReadyResumeRestartPerson.cfg	InputPath	-	-
 input-single-path/InputPathReadyResumeRestartTmux.cfg	InputPath	-	-
 input-single-path/InputPathReadyResumeRestartTmuxBefore.cfg	InputPath	-	ReadyPendingEventuallyExecutes,ReadyRestartedIdleEventuallyReceives,ReadyResumedIdleEventuallyReceives
+input-single-path/InputPathReadySharedExpiryAfter.cfg	InputPath	-	-
+input-single-path/InputPathReadySharedExpiryBefore.cfg	InputPath	-	ReadySharedExpiryReleasesFront
 input-single-path/InputPathReadySuppressedCompact.cfg	InputPath	-	-
 input-single-path/InputPathReadySuppressedStop.cfg	InputPath	-	-
 input-single-path/InputPathReadyUnread.cfg	InputPath	-	-
@@ -2720,6 +2723,8 @@ turn-presence/TurnPresenceM1.cfg	TurnPresence	NoProgressIdentityUnknown,NoProgre
 turn-presence/TurnPresenceM2.cfg	TurnPresence	-	PublicationContinues
 turn-presence/TurnPresenceM3.cfg	TurnPresence	NoOldProofAfterObservedBoundary,NoWrongAdmission,NoWrongPublication	-
 turn-presence/TurnPresenceMain.cfg	TurnPresence	NoProgressIdentityUnknown,NoProgressIdentityNotice	EventuallyStableBusy,PublicationContinues
+turn-presence/TurnPresenceOperatorReleaseBefore.cfg	TurnPresence	ReleaseIdleNeedsSameStop,ReleaseSameStopSettles	-
+turn-presence/TurnPresenceOperatorReleaseFixed.cfg	TurnPresence	-	-
 turn-presence/TurnPresenceOwnedBusyBefore.cfg	TurnPresenceOwnedBusy	-	FrontJoins
 turn-presence/TurnPresenceOwnedBusyFixed.cfg	TurnPresenceOwnedBusy	-	-
 turn-presence/TurnPresenceRestart.cfg	TurnPresence	-	-
