@@ -28,6 +28,10 @@ struct Input {
 }
 
 impl Input {
+    fn holds(&self, body: &str) -> bool {
+        self.body.as_deref() == Some(body)
+    }
+
     fn new(body: Option<String>, stage: Stage) -> Self {
         Self {
             body,
@@ -114,9 +118,7 @@ impl QueuedInputs {
     }
 
     fn withdraw(&mut self, body: &str) {
-        if let Some(at) =
-            self.find(|i| i.body.as_deref() == Some(body) && i.stage != Stage::Running)
-        {
+        if let Some(at) = self.find(|i| i.holds(body) && i.stage != Stage::Running) {
             self.inputs.remove(at);
         }
     }
@@ -124,15 +126,13 @@ impl QueuedInputs {
     /// An absorption is its input's run: the open turn runs it, or the turn it opens after a close.
     /// An input whose command row already ran it only records the absorption.
     fn absorb(&mut self, body: &str, open: bool) {
-        let ran = |i: &Input| {
-            i.body.as_deref() == Some(body) && i.command && !i.absorbed && i.stage != Stage::Waiting
-        };
+        let ran =
+            |i: &Input| i.holds(body) && i.command && !i.absorbed && i.stage != Stage::Waiting;
         if let Some(at) = self.find(ran) {
             self.inputs[at].absorbed = true;
             return;
         }
-        let taken =
-            |i: &Input| i.body.as_deref() == Some(body) && !i.absorbed && i.stage != Stage::Running;
+        let taken = |i: &Input| i.holds(body) && !i.absorbed && i.stage != Stage::Running;
         if let Some(at) = self.find(taken) {
             let input = &mut self.inputs[at];
             input.absorbed = true;
@@ -149,9 +149,7 @@ impl QueuedInputs {
         if self.paired_command(body) {
             return;
         }
-        if let Some(at) =
-            self.find(|i| i.body.as_deref() == Some(body) && i.stage != Stage::Running)
-        {
+        if let Some(at) = self.find(|i| i.holds(body) && i.stage != Stage::Running) {
             self.inputs[at].stage = Stage::Running;
             self.inputs[at].command = true;
         }
@@ -159,7 +157,7 @@ impl QueuedInputs {
 
     /// Records the command of an input whose absorption was read before it.
     fn paired_command(&mut self, body: &str) -> bool {
-        match self.find(|i| i.body.as_deref() == Some(body) && i.absorbed && !i.command) {
+        match self.find(|i| i.holds(body) && i.absorbed && !i.command) {
             Some(at) => {
                 self.inputs[at].command = true;
                 true
@@ -169,9 +167,7 @@ impl QueuedInputs {
     }
 
     fn run(&mut self, body: &str) {
-        if let Some(at) =
-            self.find(|i| i.body.as_deref() == Some(body) && i.stage != Stage::Running)
-        {
+        if let Some(at) = self.find(|i| i.holds(body) && i.stage != Stage::Running) {
             self.inputs[at].stage = Stage::Running;
         }
     }

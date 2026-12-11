@@ -62,6 +62,14 @@ struct Member {
     row: Option<String>,
 }
 
+impl Input {
+    fn holds(&self, body: &str) -> bool {
+        self.body
+            .as_deref()
+            .is_some_and(|queued| same_body(queued, body))
+    }
+}
+
 fn same_body(a: &str, b: &str) -> bool {
     let hashes = frame_hashes(a);
     frame_hashes(b).iter().any(|hash| hashes.contains(hash))
@@ -168,7 +176,7 @@ pub(crate) fn analyze_batch(
                             continue;
                         }
                         let prompt_matches = classify_queued_record(&record.value)
-                            .is_some_and(|event| matches!(event, QueueRecord::Prompt(body) if input.body.as_deref().is_some_and(|queued| same_body(&body, queued))));
+                            .is_some_and(|event| matches!(event, QueueRecord::Prompt(body) if input.holds(&body)));
                         member[owner] = Some(Member {
                             run: opened.clone(),
                             range: if prompt_matches {
@@ -302,9 +310,7 @@ pub(crate) fn analyze_batch(
                     .iter()
                     .enumerate()
                     .filter(|(_, i)| {
-                        i.body
-                            .as_deref()
-                            .is_some_and(|queued| same_body(queued, &body))
+                        i.holds(&body)
                             && matches!(i.stage, Stage::Waiting | Stage::Taken | Stage::Attached)
                     })
                     .map(|(at, _)| at)
@@ -345,9 +351,7 @@ pub(crate) fn analyze_batch(
                     .iter()
                     .enumerate()
                     .filter(|(_, i)| {
-                        i.body
-                            .as_deref()
-                            .is_some_and(|queued| same_body(queued, &body))
+                        i.holds(&body)
                             && i.stage != Stage::Removed
                             && if absorption {
                                 !i.absorbed
@@ -373,12 +377,7 @@ pub(crate) fn analyze_batch(
                         (matches.is_empty()
                             && !absorption
                             && !unmatched_dequeue
-                            && !inputs.iter().any(|input| {
-                                input
-                                    .body
-                                    .as_deref()
-                                    .is_some_and(|queued| same_body(queued, &body))
-                            }))
+                            && !inputs.iter().any(|input| input.holds(&body)))
                         .then(|| {
                             candidate(&body, false).filter(|i| registered[*i].receipts.is_empty())
                         })
