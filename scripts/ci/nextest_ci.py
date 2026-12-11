@@ -303,17 +303,22 @@ def _replace_ci_line(lines, old, new):
     lines[hits[0]] = new
 
 
-def worker_config(base_text, tests, policy, mode="policy"):
-    """Base config with this worker's exact default-filter and its retries: the policy overrides, or
-    one retry with a passing flaky result for every test under all-once."""
-    base = tomllib.loads(base_text)
-    _check_base_config(base)
+def base_config(base_text):
+    _check_base_config(tomllib.loads(base_text))
     lines = base_text.splitlines()
     hits = [i for i, line in enumerate(lines) if line.strip() == DEFAULT_FILTER_LINE]
     if len(hits) != 1:
         raise PlanError(f"base config must contain exactly one `{DEFAULT_FILTER_LINE}` line")
+    return tuple(lines), hits[0]
+
+
+def worker_config(base, tests, policy, mode="policy"):
+    """Checked base config with this worker's exact default-filter and its retries: the policy overrides, or
+    one retry with a passing flaky result for every test under all-once."""
+    base_lines, filter_line = base
+    lines = list(base_lines)
     expr = default_filter(tests)
-    lines[hits[0]] = f'default-filter = "{expr}"'
+    lines[filter_line] = f'default-filter = "{expr}"'
     if mode == "all-once":
         _replace_ci_line(lines, "retries = 0", "retries = 1")
         _replace_ci_line(lines, 'flaky-result = "fail"', 'flaky-result = "pass"')
@@ -471,12 +476,12 @@ def cmd_plan(args):
     if len({archive.parent for archive in archives}) != 1:
         raise PlanError("archives must share one directory")
     digests = [{"file": archive.name, "sha256": _sha256_file(archive)} for archive in archives]
-    base_text = Path(args.base_config).read_text()
+    base = base_config(Path(args.base_config).read_text())
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
     workers = []
     for index, tests in enumerate(buckets):
-        text = worker_config(base_text, tests, policy, args.retry_mode)
+        text = worker_config(base, tests, policy, args.retry_mode)
         (out / f"worker-{index}.toml").write_bytes(text.encode())
         workers.append({"index": index, "tests": [list(t) for t in tests],
                         "expected_seconds": round(loads[index], 3),
