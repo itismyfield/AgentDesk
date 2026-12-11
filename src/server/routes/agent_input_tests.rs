@@ -747,6 +747,7 @@ print(json.dumps({"ok": True}))
 
     #[tokio::test]
     async fn desktop_handoff_link_drives_one_window_resumes_once_and_closes_pg() {
+        let runtime_root = crate::config::TestRuntimeRootGuard::new();
         let root = tempfile::tempdir().unwrap();
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -940,5 +941,6 @@ print(json.dumps({"ok": True}))
         drop((app, restarted, pane, runtime));
         pool.close().await;
         db.drop().await;
+        drop(runtime_root);
     }
 }
