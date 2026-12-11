@@ -1,4 +1,5 @@
 use crate::services::codex_tui::input::strip_ansi_escape_sequences;
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DialogKind {
@@ -10,10 +11,12 @@ pub fn dialog_kind(pane: &str) -> Option<DialogKind> {
     plain_dialog_kind(&strip_ansi_escape_sequences(pane))
 }
 
-pub fn session_dialog_kind(session: &str, pane: &str) -> Option<DialogKind> {
+pub fn session_dialog_kind(session: &str, transcript: &Path, pane: &str) -> Option<DialogKind> {
     let plain = strip_ansi_escape_sequences(pane);
     let kind = plain_dialog_kind(&plain);
-    keep_paused_screen(session, &plain, kind == Some(DialogKind::SessionPaused));
+    let native = transcript.file_stem().unwrap_or_default().to_string_lossy();
+    let event = format!("{session}-{native}");
+    keep_paused_screen(&event, &plain, kind == Some(DialogKind::SessionPaused));
     kind
 }
 
@@ -38,11 +41,14 @@ fn keep_paused_screen(session: &str, plain: &str, paused: bool) {
         std::fs::create_dir_all(&dir)
             .and_then(|()| {
                 std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
+                    .append(true)
+                    .create(true)
                     .open(&open)
             })
-            .and_then(|mut file| std::io::Write::write_all(&mut file, plain.as_bytes()))
+            .and_then(|mut file| match file.metadata()?.len() {
+                0 => std::io::Write::write_all(&mut file, plain.as_bytes()),
+                _ => Ok(()),
+            })
     } else {
         std::fs::metadata(&open)
             .and_then(|meta| meta.modified())
@@ -54,7 +60,6 @@ fn keep_paused_screen(session: &str, plain: &str, paused: bool) {
     };
     match kept {
         Ok(()) => {}
-        Err(error) if paused && error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) if !paused && error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => tracing::warn!(session, %error, "session paused screen not kept"),
     }
@@ -159,9 +164,9 @@ mod tests {
         assert_eq!(captures, vec![PAUSED; count]);
     }
 
-    fn observe_pause() {
+    fn observe_pause(transcript: &str) {
         assert_eq!(
-            session_dialog_kind(SESSION, PAUSED),
+            session_dialog_kind(SESSION, Path::new(transcript), PAUSED),
             Some(DialogKind::SessionPaused)
         );
     }
@@ -170,7 +175,7 @@ mod tests {
     async fn paused_capture_keeps_the_same_event_once_across_restart() {
         const CHILD: &str = "ADK_PAUSED_CAPTURE_CHILD";
         if std::env::var_os(CHILD).is_some() {
-            observe_pause();
+            observe_pause("s1.jsonl");
             return;
         }
         let root = tempfile::tempdir().unwrap();
@@ -192,11 +197,14 @@ mod tests {
     #[test]
     fn paused_capture_keeps_a_new_event_without_transcript_growth() {
         let root = crate::config::TestRuntimeRootGuard::new();
-        observe_pause();
-        observe_pause();
+        observe_pause("s1.jsonl");
+        observe_pause("s1.jsonl");
         assert_captures(root.path(), 1);
-        assert_eq!(session_dialog_kind(SESSION, "✻ Baked for 2s"), None);
-        observe_pause();
+        let baked = session_dialog_kind(SESSION, Path::new("s1.jsonl"), "✻ Baked for 2s");
+        assert_eq!(baked, None);
+        observe_pause("s1.jsonl");
         assert_captures(root.path(), 2);
+        observe_pause("s2.jsonl");
+        assert_captures(root.path(), 3);
     }
 }
