@@ -244,10 +244,6 @@ fn settled(stamp: &Fingerprint, now: SystemTime) -> bool {
 
 #[cfg(unix)]
 impl Cache {
-    pub(super) fn publishing(&self) -> bool {
-        self.publishing || self.draft.is_some()
-    }
-
     pub(super) fn revision(&self) -> Result<u64, String> {
         self.kept
             .as_ref()
