@@ -31,8 +31,6 @@ pub enum ThreadLaunch {
     Hold(HoldReason),
 }
 
-const FRESH_FOLLOWS_PARENT: bool = false;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ThreadLaunchQuery {
     Turn,
@@ -75,8 +73,7 @@ impl<'a> ThreadLaunchFacts<'a> {
     }
 
     pub(crate) fn preflight(&self, provider: Option<&ProviderKind>) -> Option<ThreadLaunch> {
-        let follows_parent = FRESH_FOLLOWS_PARENT && provider == Some(&ProviderKind::Claude);
-        self.judge_policy(provider, follows_parent).ok()
+        self.judge_policy(provider, false).ok()
     }
 
     fn judge_policy(
@@ -115,7 +112,7 @@ impl<'a> ThreadLaunchFacts<'a> {
     }
 
     pub fn judge(&self, provider: &ProviderKind) -> ThreadLaunch {
-        self.judge_with_fresh_policy(provider, FRESH_FOLLOWS_PARENT)
+        self.judge_with_fresh_policy(provider, false)
     }
 
     pub(super) fn judge_with_fresh_policy(
