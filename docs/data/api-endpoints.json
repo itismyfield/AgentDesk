@@ -6842,7 +6842,7 @@
   },
   {
     "category": "routines",
-    "description": "List recent run history for one routine, including best-effort Discord log status and warning detail. run_spec is the definition pinned at claim (null for runs claimed before execution modes).",
+    "description": "List recent run history for one routine, including best-effort Discord log status and warning detail. run_spec is the definition pinned at claim (null for runs claimed before execution modes). Conditional skips include their reason and gate result in result_json when applicable. A positive gate decision is recorded in run_spec.gate.",
     "method": "GET",
     "params": {
       "id": {
@@ -6862,7 +6862,7 @@
   },
   {
     "category": "routines",
-    "description": "Pause an enabled routine, clear its next due time, and enqueue a best-effort Discord log when an attached agent has a channel.",
+    "description": "Pause an enabled routine, retaining its next due time. Enqueue a best-effort Discord log when an attached agent has a channel.",
     "method": "POST",
     "params": {
       "id": {
@@ -6876,7 +6876,7 @@
   },
   {
     "category": "routines",
-    "description": "Resume a paused routine with an optional next due time and best-effort Discord log.",
+    "description": "Resume a paused routine with an optional next due time and best-effort Discord log. Resets the conditional check failure count. A completed one-shot cannot be resumed.",
     "method": "POST",
     "params": {
       "id": {

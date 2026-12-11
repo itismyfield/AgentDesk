@@ -36,7 +36,21 @@ pub(super) fn guide_index() -> Vec<Value> {
             "path": "/api/docs/api-friction-markers",
             "summary": "Marker schema and collection path for API_FRICTION reports emitted when /api docs are missing or misleading.",
         }),
+        json!({
+            "name": "conditional-routines",
+            "title": "Conditional Routine Triggers",
+            "path": "/api/docs/conditional-routines",
+            "summary": "Define check, gate, once, and expiresAt metadata, then attach, inspect, pause, or delete the routine.",
+        }),
     ]
+}
+
+pub(super) fn conditional_routines_body() -> Value {
+    json!({
+        "title": "Conditional Routine Triggers",
+        "path": "/api/docs/conditional-routines",
+        "markdown": include_str!("../../../../docs/routines/conditional-triggers.md"),
+    })
 }
 
 pub(super) fn card_lifecycle_ops_body() -> Value {

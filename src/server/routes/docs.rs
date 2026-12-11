@@ -14,7 +14,9 @@ mod guides;
 mod inventory;
 mod taxonomy;
 
-use guides::{api_friction_markers_body, card_lifecycle_ops_body, guide_index};
+use guides::{
+    api_friction_markers_body, card_lifecycle_ops_body, conditional_routines_body, guide_index,
+};
 use inventory::{EndpointDoc, all_endpoints};
 use taxonomy::{
     GROUP_NAMES, canonical_category, categories_for_group, category_description,
@@ -104,6 +106,7 @@ fn resolve_docs_segment(segment: &str, flat: bool) -> (StatusCode, HeaderMap, Va
     match segment {
         "card-lifecycle-ops" => return (OK, HeaderMap::new(), card_lifecycle_ops_body()),
         "api-friction-markers" => return (OK, HeaderMap::new(), api_friction_markers_body()),
+        "conditional-routines" => return (OK, HeaderMap::new(), conditional_routines_body()),
         _ => {}
     }
 
