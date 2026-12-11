@@ -420,33 +420,26 @@ def select_configs(root: Path, expected: dict[str, tuple[str, set[str]]],
     if not changed_modules:
         return sorted(selected)
     sources = {p.relative_to(root) for p in root.rglob("*.tla")}
+    known = sources | changed_modules
     by_name: dict[str, set[Path]] = {}
-    # Deleted modules remain dependency candidates so their consumers cannot be skipped.
-    for path in sources | changed_modules:
+    for path in known:
         by_name.setdefault(path.stem, set()).add(path)
-    graph = {}
+    consumers: dict[Path, set[Path]] = {}
     for path in sources:
-        dependencies = set()
         try:
             names = module_dependencies((root / path).read_text(encoding="utf-8"))
         except CheckError as error:
             raise CheckError(f"{path}: {error}") from error
         for name in names:
             local = path.with_name(f"{name}.tla")
-            dependencies.update({local} if local in sources | changed_modules else by_name.get(name, set()))
-        graph[path] = dependencies
-    for cfg in configs:
-        pending = [Path(cfg).parent / f"{expected[cfg][0]}.tla"]
-        visited = set()
-        while pending:
-            path = pending.pop()
-            if path in visited:
-                continue
-            if path in changed_modules:
-                selected.add(cfg)
-                break
-            visited.add(path)
-            pending.extend(graph.get(path, set()) - visited)
+            for dependency in {local} if local in known else by_name.get(name, set()):
+                consumers.setdefault(dependency, set()).add(path)
+    affected, pending = set(changed_modules), list(changed_modules)
+    while pending:
+        for consumer in consumers.get(pending.pop(), set()) - affected:
+            affected.add(consumer)
+            pending.append(consumer)
+    selected.update(cfg for cfg in configs if Path(cfg).parent / f"{expected[cfg][0]}.tla" in affected)
     return sorted(selected)
 
 
