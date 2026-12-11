@@ -436,3 +436,51 @@ async fn postgres_campaign_node_phase_is_enum_and_repair_entries_count_attempts_
     pool.close().await;
     fixture.drop().await;
 }
+
+#[tokio::test]
+async fn postgres_campaign_attempts_continue_from_stored_ledgers_written_before_null_contract_pg() {
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let app = app(pool.clone());
+    let (status, _) = request(
+        &app,
+        Method::POST,
+        "/campaigns",
+        Some(document(false)),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    sqlx::query(
+        "UPDATE campaigns SET document = jsonb_set(document #- '{nodes,0,attempts}', \
+         '{nodes,1}', document->'nodes'->1 || '{\"phase\":\"repair\",\"attempts\":1}') \
+         WHERE id = 'patch'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, read) = request(&app, Method::GET, "/campaigns/patch", None, true).await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    let nodes = &read["campaign"]["nodes"];
+    assert_eq!(nodes[0].get("attempts"), Some(&Value::Null));
+    assert_eq!(nodes[1]["attempts"], json!(1));
+    let mut revision = 1;
+    for (node, phase, index, attempts) in [
+        ("first", None, 0, Value::Null),
+        ("first", Some("review"), 0, json!(0)),
+        ("second", Some("review"), 1, json!(1)),
+        ("second", Some("repair"), 1, json!(2)),
+    ] {
+        let (status, saved) = patch(
+            &app,
+            node,
+            json!({"expected_revision": revision, "phase": phase}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{node} {phase:?}: {saved}");
+        revision += 1;
+        assert_eq!(saved["campaign"]["nodes"][index]["attempts"], attempts);
+    }
+    pool.close().await;
+    fixture.drop().await;
+}
