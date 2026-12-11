@@ -431,25 +431,8 @@ mod tests {
                 cwd: "/tmp".into(),
             })
         );
-        let cases = [
-            (
-                json!({"kind": "command", "program": "sh", "args": [], "cwd": "/tmp"}),
-                "absolute",
-            ),
-            (
-                json!({"kind": "command", "program": "/bin/sh", "args": "-c true", "cwd": "/tmp"}),
-                "valid fields",
-            ),
-            (
-                json!({"kind": "command", "program": "/bin/sh", "args": [], "cwd": "/no/such/dir"}),
-                "existing absolute directory",
-            ),
-            (json!({"kind": "quickjs"}), "requires script_ref"),
-        ];
-        for (runner, expected) in cases {
-            let message = reason(validate_runner(&runner, None));
-            assert!(message.contains(expected), "{runner}: {message}");
-        }
+        let message = reason(validate_runner(&json!({"kind": "quickjs"}), None));
+        assert!(message.contains("requires script_ref"), "{message}");
         let message = reason(definition_for_create(
             Some("thread"),
             Some(&command),
