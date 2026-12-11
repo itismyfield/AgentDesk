@@ -419,7 +419,8 @@ pub(super) fn record(
         );
         return true;
     }
-    if row.external_turn_id.as_deref().is_none_or(str::is_empty)
+    if (row.turn_source == TurnSource::ExternalInput
+        && row.external_turn_id.as_deref().is_none_or(str::is_empty))
         || row.turn_nonce.as_deref() != actor.turn_nonce()
     {
         return false;
@@ -699,6 +700,7 @@ async fn capture_dormant(
     let channel = ChannelId::new(row.channel_id);
     let tmux = row.tmux_session_name.as_deref()?;
     let retained = !unpublished_only && row.requires_pinned_terminal_recovery();
+    let synthetic = row.turn_source == TurnSource::ExternalInput;
     let serial = super::super::super::tui_direct_pending_start::channel_lock(
         provider.as_str(),
         row.channel_id,
@@ -706,17 +708,18 @@ async fn capture_dormant(
     .try_lock_owned()
     .ok();
     if (serial.is_none() && !retained)
-        || row.turn_source != TurnSource::ExternalInput
+        || (!synthetic && !retained)
         || (row.runtime_kind != Some(RuntimeHandoffKind::ClaudeTui)
             && !(!unpublished_only
                 && provider == ProviderKind::Codex
                 && row.requires_pinned_terminal_recovery()))
         || row.user_msg_id == 0
-        || row.request_owner_user_id != TUI_DIRECT_SYNTHETIC_OWNER_USER_ID
-        || row.injected_prompt_message_id != Some(row.user_msg_id)
+        || (synthetic
+            && (row.request_owner_user_id != TUI_DIRECT_SYNTHETIC_OWNER_USER_ID
+                || row.injected_prompt_message_id != Some(row.user_msg_id)
+                || row.external_turn_id.as_deref().is_none_or(str::is_empty)))
         || row.effective_relay_owner_kind() != RelayOwnerKind::None
         || row.output_path.as_deref().map(Path::new) != Some(output)
-        || row.external_turn_id.as_deref().is_none_or(str::is_empty)
         || row.rebind_origin
         || row.turn_start_offset.is_none()
         || row.turn_nonce.as_deref().is_none_or(str::is_empty)
@@ -737,11 +740,12 @@ async fn capture_dormant(
         tmux,
         row.channel_id,
     );
-    let foreign = live_lease.as_ref().is_some_and(|lease| {
-        lease.turn_id != row.external_turn_id
-            || lease.session_key != row.session_key
-            || lease.relay_owner != ExternalInputRelayOwner::BridgeAdapter
-    });
+    let foreign = !synthetic
+        || live_lease.as_ref().is_some_and(|lease| {
+            lease.turn_id != row.external_turn_id
+                || lease.session_key != row.session_key
+                || lease.relay_owner != ExternalInputRelayOwner::BridgeAdapter
+        });
     if foreign && !retained {
         return None;
     }
@@ -815,7 +819,10 @@ async fn capture_dormant(
                         .actor
                         .upgrade()
                         .is_some_and(|saved| Arc::ptr_eq(&saved, &actor))
-            });
+            })
+            || (!synthetic
+                && snapshot.active_user_message_id == Some(MessageId::new(row.user_msg_id))
+                && actor.turn_nonce() == row.turn_nonce.as_deref());
         if !proven || actor.cancelled.load(Ordering::Relaxed) {
             return None;
         }
