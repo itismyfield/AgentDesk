@@ -1080,3 +1080,384 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
     pool.close().await;
     db.drop().await;
 }
+
+#[cfg(unix)]
+async fn conditional_k2_fixture(
+    root: &FsPath,
+    metadata: Value,
+    pool: &sqlx::PgPool,
+) -> (Router, String) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let check = root.join("check-k2.sh");
+    std::fs::write(
+        &check,
+        "#!/bin/sh\nprintf 'check\\n' >> calls-k2\nif [ -f fail-k2 ]; then exit 1; fi\ncat detection-k2\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(check, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(root.join("detection-k2"), "event A").unwrap();
+    std::fs::write(
+        root.join("condition-k2.js"),
+        format!(
+            r#"agentdesk.routines.register({{
+                name: "condition", metadata: {metadata},
+                tick(ctx) {{
+                    if (ctx.checkpoint?.$adk) throw new Error("engine checkpoint leaked");
+                    return {{action: "agent", prompt: ctx.trigger?.stdout || "fallback",
+                             checkpoint: {{seen: ctx.trigger?.stdout}}}};
+                }}
+            }});"#
+        ),
+    )
+    .unwrap();
+    sqlx::query("INSERT INTO agents(id, name, provider, discord_channel_cc) VALUES ('k2-agent', 'K2', 'claude', '78595003')")
+        .execute(pool).await.unwrap();
+    let mut state = conditional_state(pool.clone(), root);
+    Arc::make_mut(&mut state.config)
+        .routines
+        .max_consecutive_failures = 1;
+    let app = conditional_router(state);
+    let (status, _, body) = conditional_request(
+        &app,
+        "POST",
+        "/api/routines",
+        "100.64.0.1:1",
+        r#"{"script_ref":"condition-k2.js","agent_id":"k2-agent","execution_node":"routine-instance","execution_strategy":"persistent","schedule":"@every 3600s"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["routine"]["id"].as_str().unwrap();
+    (app, format!("/api/routines/{id}"))
+}
+
+#[cfg(unix)]
+async fn k2_run(app: &Router, path: &str) -> (StatusCode, Value) {
+    let (status, _, body) =
+        conditional_request(app, "POST", &format!("{path}/run-now"), "100.64.0.1:1", "").await;
+    (status, body)
+}
+
+#[cfg(unix)]
+async fn k2_get(app: &Router, path: &str) -> Value {
+    let (status, _, body) = conditional_request(app, "GET", path, "100.64.0.1:1", "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+#[cfg(unix)]
+async fn k2_fire(app: &Router, path: &str, pool: &sqlx::PgPool) {
+    use crate::services::discord::{health, runtime_store};
+    use crate::services::routines::agent_executor::owner_hook_tests::{
+        OWNER, ReservedStart, STARTS,
+    };
+    use crate::services::routines::store::NextDueAtUpdate;
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    use poise::serenity_prelude::ChannelId;
+    use std::cell::RefCell;
+
+    let generation = runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "5").unwrap();
+    health::runtime_registry::install_owner_actor();
+    let channel = ChannelId::new(78595003);
+    let owner = ChannelMailboxRegistry::default().handle(channel);
+    owner
+        .v2_adopt(
+            runtime_store::discord_pending_queue_root()
+                .unwrap()
+                .join("k2-owner.json"),
+            "conditional-k2".into(),
+        )
+        .await
+        .unwrap();
+    let turn_id = health::reserve_headless_agent_turn(channel)
+        .turn_id()
+        .to_string();
+    let (status, body) = OWNER
+        .scope(
+            owner,
+            STARTS.scope(
+                RefCell::new(
+                    [Some(ReservedStart {
+                        turn_id: turn_id.clone(),
+                        channel: channel.get(),
+                    })]
+                    .into(),
+                ),
+                k2_run(app, path),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["outcome"]["status"], "running", "{body}");
+    let store = super::helpers::routine_store(&pg_route_state(pool.clone(), None)).unwrap();
+    let runs = store.list_running_agent_runs(10).await.unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].turn_id.as_deref(), Some(turn_id.as_str()));
+    let checkpoint = runs[0].result_json.as_ref().unwrap()["checkpoint"].clone();
+    assert!(
+        store
+            .complete_agent_run(
+                &runs[0].run_id,
+                None,
+                Some(checkpoint),
+                None,
+                NextDueAtUpdate::Preserve,
+            )
+            .await
+            .unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn conditional_routine_k2_dedupes_detection_hash_pg() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (app, path) = conditional_k2_fixture(
+        root.path(),
+        json!({"check":{"entrypoint":"check-k2.sh"}}),
+        &pool,
+    )
+    .await;
+    k2_fire(&app, &path, &pool).await;
+    let (status, _, _) = conditional_request(
+        &app,
+        "PATCH",
+        &path,
+        "100.64.0.1:1",
+        r#"{"checkpoint":null}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let reopened = conditional_router(conditional_state(pool.clone(), root.path()));
+    let (_, result) = k2_run(&reopened, &path).await;
+    assert_eq!(
+        result["outcome"]["result_json"]["reason"], "duplicate_detection",
+        "{result}"
+    );
+    let definition = k2_get(&reopened, &path).await;
+    let hashes = definition["routine"]["checkpoint"]["$adk"]["detection_hashes"]
+        .as_array()
+        .unwrap();
+    assert_eq!(hashes.len(), 1);
+    assert_eq!(hashes[0].as_str().unwrap().len(), 64);
+    let history = k2_get(&reopened, &format!("{path}/runs")).await;
+    assert_eq!(
+        history["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|run| run["turn_id"].is_string())
+            .count(),
+        1
+    );
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn conditional_routine_k2_gate_no_records_probability_pg() {
+    use crate::services::decision_gate::DecisionGate;
+
+    const PROBE: &str = "ADK_CONDITIONAL_GATE_TEST_CHILD";
+    if std::env::var_os(PROBE).is_none() {
+        let test = format!(
+            "{}::conditional_routine_k2_gate_no_records_probability_pg",
+            module_path!()
+        )
+        .split_once("::")
+        .unwrap()
+        .1
+        .to_string();
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .env(PROBE, "1")
+            .args([test.as_str(), "--exact", "--nocapture"])
+            .output()
+            .await
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1beta/decisions", listener.local_addr().unwrap());
+    let upstream = tokio::spawn(
+        axum::serve(
+            listener,
+            Router::new().route(
+                "/v1beta/decisions",
+                axum::routing::post(|Json(request): Json<Value>| async move {
+                    assert_eq!(request["questions"]["q"]["type"], "noul");
+                    assert_eq!(
+                        request["questions"]["q"]["instructions"],
+                        "Is this an incident?"
+                    );
+                    assert!(
+                        request["input"][0]["text"]
+                            .as_str()
+                            .unwrap()
+                            .contains("event A")
+                    );
+                    Json(json!({"answers":{"q":{"type":"noul","noul":0.25,"confidence":0.9}}}))
+                }),
+            ),
+        )
+        .into_future(),
+    );
+    assert!(
+        DecisionGate::for_test(Default::default(), [Some("fixture-only"), None], endpoint,)
+            .install_for_test()
+    );
+
+    let root = tempfile::tempdir().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (app, path) = conditional_k2_fixture(
+        root.path(),
+        json!({
+            "check":{"entrypoint":"check-k2.sh"}, "gate":{"question":"Is this an incident?"}
+        }),
+        &pool,
+    )
+    .await;
+    let (status, outcome) = k2_run(&app, &path).await;
+    assert_eq!(status, StatusCode::OK, "{outcome}");
+    assert_eq!(outcome["outcome"]["status"], "skipped", "{outcome}");
+    let history = k2_get(&app, &format!("{path}/runs")).await;
+    let run = &history["runs"][0];
+    assert!(run["turn_id"].is_null());
+    assert_eq!(
+        run["result_json"],
+        json!({"reason":"gate_no", "gate":{
+            "answer":false, "confidence":0.9, "probabilities":{"false":0.75,"true":0.25}
+        }})
+    );
+    upstream.abort();
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn conditional_routine_k2_once_ends_after_first_turn_pg() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (app, path) = conditional_k2_fixture(
+        root.path(),
+        json!({"check":{"entrypoint":"check-k2.sh"}, "once":true}),
+        &pool,
+    )
+    .await;
+    k2_fire(&app, &path, &pool).await;
+    let definition = k2_get(&app, &path).await;
+    assert_eq!(definition["routine"]["status"], "paused");
+    assert_eq!(definition["routine"]["pause_reason"], "once_completed");
+    std::fs::write(root.path().join("detection-k2"), "event B").unwrap();
+    assert_eq!(k2_run(&app, &path).await.0, StatusCode::CONFLICT);
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("calls-k2"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn conditional_routine_k2_expires_at_boundary_without_opening_turn_pg() {
+    let root = tempfile::tempdir().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let expires = "2026-01-01T00:00:00Z";
+    let (app, path) = conditional_k2_fixture(
+        root.path(),
+        json!({
+            "check":{"entrypoint":"check-k2.sh"}, "expiresAt":expires
+        }),
+        &pool,
+    )
+    .await;
+    let (status, result) = crate::services::routines::CHECK_NOW
+        .scope(expires.parse().unwrap(), k2_run(&app, &path))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(
+        result["outcome"]["result_json"]["reason"], "expired",
+        "{result}"
+    );
+    assert!(!root.path().join("calls-k2").exists());
+    let history = k2_get(&app, &format!("{path}/runs")).await;
+    assert!(history["runs"][0]["turn_id"].is_null());
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn conditional_routine_k2_check_retries_are_capped_without_user_warnings_pg() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("fail-k2"), "").unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (app, path) = conditional_k2_fixture(
+        root.path(),
+        json!({"check":{"entrypoint":"check-k2.sh"}}),
+        &pool,
+    )
+    .await;
+    for (attempt, reason) in [
+        (1, "check_failed"),
+        (2, "check_failed"),
+        (3, "check_failed"),
+        (3, "check_failure_cap"),
+    ] {
+        let (status, result) = k2_run(&app, &path).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["outcome"]["status"], "skipped", "{result}");
+        assert_eq!(
+            result["outcome"]["result_json"]["reason"], reason,
+            "{result}"
+        );
+        assert_eq!(
+            result["outcome"]["result_json"]["checkFailures"], attempt,
+            "{result}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("calls-k2"))
+                .unwrap()
+                .lines()
+                .count(),
+            attempt
+        );
+    }
+    let history = k2_get(&app, &format!("{path}/runs")).await;
+    assert!(
+        history["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|run| run["turn_id"].is_null())
+    );
+    let notices: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox WHERE source = 'routine-runtime'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(notices, 0);
+    pool.close().await;
+    db.drop().await;
+}
