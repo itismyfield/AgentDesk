@@ -865,7 +865,7 @@ Sonnet 5.5's safeguards flagged this session.
                 output_path: path.display().to_string(),
                 relay_output_path: None,
                 input_fifo_path: None,
-                session_id: Some(native.clone()),
+                session_id: Some(native),
                 last_offset: 0,
                 relay_last_offset: None,
             },
@@ -936,21 +936,22 @@ Sonnet 5.5's safeguards flagged this session.
             "{name}"
         );
         if kind == Some(DialogKind::SessionPaused) {
-            use std::io::Write;
-            let mut transcript = std::fs::OpenOptions::new()
-                .append(true)
-                .open(&path)
-                .unwrap();
-            writeln!(transcript, "{}\n{}\n{}",
-                json!({"type":"user", "sessionId":native, "timestamp":old, "message":{"role":"user", "content":"Next input"}}),
-                json!({"type":"assistant", "sessionId":native, "timestamp":old, "message":{"role":"assistant", "content":[{"type":"text", "text":"Next answer"}]}}),
-                json!({"type":"system", "subtype":"turn_duration", "sessionId":native, "timestamp":old}),
-            ).unwrap();
-            rig.answer("pane.read", reply("recent_unwrapped"));
-            super::super::first_input::held_input_screen(
-                &logical, &target, false, NONCE, &path, &path,
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::metadata(&path).unwrap();
+            let file = (meta.dev(), meta.ino());
+            crate::services::claude::herdr_unanswered_stop::record_settled(
+                &path,
+                file,
+                meta.len(),
+                None,
             );
-            assert_eq!(captures().len(), 2, "{name}: the next pause is kept");
+            for (screen, count) in [("✻ Baked for 2s", 1), (paused, 2)] {
+                rig.answer("pane.read", read("recent_unwrapped", screen));
+                super::super::first_input::held_input_screen(
+                    &logical, &target, false, NONCE, &path, &path,
+                );
+                assert_eq!(captures().len(), count, "{name}: re-entry after {screen:?}");
+            }
         }
         tui_prompt_dedupe::clear_tmux_runtime_binding(&logical);
     }
