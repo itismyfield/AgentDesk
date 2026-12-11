@@ -12,6 +12,7 @@ use super::{AlarmSink, DeliveryLease, DiscordPort};
 use crate::services::tui_o::shadow::identity::{RecordFact, classify};
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, SourceId, UnitKey, UnitKind};
 use crate::services::tui_o::store::codex_provenance::Sidecar;
+use crate::services::tui_o::store::ledger::tool_cards::{Row, card_key as closing_key};
 use crate::services::tui_o::store::ledger::{LedgerState, PieceOutcome};
 use crate::services::tui_o::store::spool::{SpoolFrame, source_key};
 use crate::services::tui_o::store::{ChannelStore, StoreError};
@@ -75,6 +76,44 @@ impl OwedLog {
             .collect();
         coordinates.unwrap_or_default()
     }
+
+    fn register_card(&mut self, key: &UnitKey) {
+        let mut members = std::mem::take(&mut self.pending_card_members);
+        if !members
+            .last()
+            .is_some_and(|member| closing_key(member) == *key)
+        {
+            members.clear();
+        }
+        self.card_members.insert(key.clone(), members);
+    }
+
+    pub(super) fn record_card_members(&mut self, rows: &[Row]) {
+        if let Some(last) = rows.last() {
+            let members: Vec<_> = rows.iter().map(|row| row.key.clone()).collect();
+            self.pending_card_members
+                .retain(|member| !members.contains(member));
+            self.card_members.insert(closing_key(&last.key), members);
+        }
+    }
+
+    pub(super) fn owe_timed_card(
+        &mut self,
+        derived: Derived,
+        rows: &[Row],
+    ) -> Result<(), &'static str> {
+        let (source, range) = rows
+            .last()
+            .and_then(|last| self.associations.get(&last.key)?.last().cloned())
+            .ok_or("timed tool card has no native coordinate")?;
+        self.work.push(OwedWork {
+            derived,
+            source,
+            range,
+            origin: None,
+        });
+        Ok(())
+    }
 }
 
 impl Owe for OwedLog {
@@ -118,15 +157,7 @@ impl Owe for OwedLog {
                 self.pending_card_members.push(unit_key.clone());
             }
             if let Some(key) = card_key(&derived) {
-                let mut members = std::mem::take(&mut self.pending_card_members);
-                if !members.last().is_some_and(|member| {
-                    member.channel_id == key.channel_id
-                        && member.provider == key.provider
-                        && key.native_key.strip_suffix("#card") == Some(member.native_key.as_str())
-                }) {
-                    members.clear();
-                }
-                self.card_members.insert(key.clone(), members);
+                self.register_card(key);
             }
             // A closing prompt or another source cannot lend its origin to earlier tools.
             let (source, range) = card_key(&derived)

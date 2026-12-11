@@ -76,7 +76,8 @@ type PostHook = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
 #[derive(Default)]
 pub struct FakePort {
     usage_footer_pool: std::sync::OnceLock<sqlx::PgPool>,
-    pub history: Mutex<Vec<SeenMessage>>,
+    pub history: Arc<Mutex<Vec<SeenMessage>>>,
+    pub(super) edits: Arc<Mutex<Vec<(u64, String)>>>,
     pub replies: Mutex<VecDeque<Reply>>,
     pub(super) posts: Mutex<Vec<String>>,
     pub(super) prepared_before_post: Mutex<Vec<bool>>,
@@ -119,6 +120,27 @@ impl FakePort {
 }
 
 impl DiscordPort for FakePort {
+    fn edit_tool_card(
+        &self,
+        _: u64,
+        id: u64,
+        content: String,
+        _: String,
+        _: Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
+    ) -> impl Future<Output = PostOutcome> + Send + 'static {
+        let history = Arc::clone(&self.history);
+        let edits = Arc::clone(&self.edits);
+        async move {
+            let mut history = history.lock().unwrap();
+            let Some(message) = history.iter_mut().find(|message| message.id == id) else {
+                return PostOutcome::Refused(404);
+            };
+            message.content.clone_from(&content);
+            edits.lock().unwrap().push((id, content));
+            PostOutcome::Created(message.clone())
+        }
+    }
+
     fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {
         self.usage_footer_pool.get()
     }
