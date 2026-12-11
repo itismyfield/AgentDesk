@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -6,6 +6,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
+
+pub(super) fn binary(config: &crate::config::DesktopHandoffConfig) -> Option<PathBuf> {
+    config
+        .cua_driver_bin
+        .clone()
+        .or_else(|| dirs::home_dir().map(|home| home.join(".local/bin/cua-driver")))
+        .filter(|path| path.is_absolute())
+}
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 pub(super) struct Window {

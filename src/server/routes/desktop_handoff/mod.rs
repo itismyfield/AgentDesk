@@ -207,11 +207,7 @@ async fn create(
     {
         return Err(HandoffError::BadRequest);
     }
-    let bin = state
-        .config
-        .desktop_handoff
-        .driver()
-        .ok_or(HandoffError::Unavailable)?;
+    let bin = driver::binary(&state.config.desktop_handoff).ok_or(HandoffError::Unavailable)?;
     let author = state
         .config
         .discord
