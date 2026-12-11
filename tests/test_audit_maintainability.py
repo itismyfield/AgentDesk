@@ -1088,23 +1088,23 @@ class LegacySqliteCheck(unittest.TestCase):
 
 class SourceOfTruthAliasCheck(unittest.TestCase):
     def test_flags_writes_to_alias_paths(self) -> None:
-        body = """
-        let path = repo_root.join("ARCHITECTURE.md");
-        std::fs::write(&path, contents)?;
-        """
-        clean = """
-        let path = repo_root.join("ARCHITECTURE.md");
-        let _ = std::fs::read_to_string(&path);
-        """
-        with _FakeSrcTree(
-            {
-                "src/services/agents.rs": body,
-                "src/services/agents_clean.rs": clean,
-                "src/runtime_layout/sync.rs": body,  # exempt
-            }
-        ):
+        body = 'let path = repo_root.join("ARCHITECTURE.md");\nstd::fs::write(&path, contents)?;\n'
+        plain = "std::fs::write(&path, contents)?;\n"
+        split = 'let a = 1;\nstd::fs::write("docs/ARCHITECTURE/* x */.md", contents)?;\n'
+        clean = body.replace("std::fs::write", "std::fs::read_to_string")
+        files = {"src/services/agents.rs": body, "src/services/plain.rs": plain}
+        files |= {"src/services/split.rs": split, "src/services/agents_clean.rs": clean}
+        files["src/runtime_layout/sync.rs"] = body
+        strip = mock.Mock(side_effect=common.strip_rust_comments)
+        patch_strip = mock.patch.object(source_of_truth_alias, "strip_rust_comments", strip)
+        with _FakeSrcTree(files), patch_strip:
             hits = list(source_of_truth_alias.CHECK.runner(set()))
-        self.assertEqual(_files(hits), {"src/services/agents.rs"})
+        self.assertNotIn(mock.call(plain), strip.call_args_list)
+        self.assertEqual(strip.call_count, 3)
+        self.assertEqual(
+            [(h.file, h.line) for h in hits],
+            [("src/services/agents.rs", 1), ("src/services/split.rs", 2)],
+        )
 
 
 class HarnessCli(unittest.TestCase):
