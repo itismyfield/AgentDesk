@@ -190,9 +190,10 @@ async fn tmux_launch_creates_no_session_for_herdr_or_hold_judgements_pg() {
             let mut loc = location("pane-s2g");
             loc.endpoint_config_key.clone_from(&endpoint.key);
             loc.socket_addr = endpoint.socket_path.display().to_string();
+            let obs = load(&session_key).await;
             let ev = record_launch_evidence_pg(
                 &pool,
-                &load(&session_key).await,
+                &obs,
                 &row_owner,
                 &nonce,
                 loc,
