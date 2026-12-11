@@ -4,8 +4,8 @@ EXTENDS InputOwnership, FiniteSets
 (* Retain the exact owner-drive and sweep transitions from the first design leg.
    Each bound interrupted episode has a durable notice identity. The queue's
    progress is independent of Discord recovering a notice receipt. *)
-VARIABLE restartNotices, boots, bodyProbe, committedAnchor, idlePartial
-restartState == <<boots, bodyProbe, committedAnchor, idlePartial>>
+VARIABLE restartNotices, boots, bodyProbe, committedAnchor, idlePartial, watchdogTick
+restartState == <<boots, bodyProbe, committedAnchor, idlePartial, watchdogTick>>
 restartVars == <<vars, restartNotices, restartState>>
 Episodes == 1..2
 WatcherProviders == {"claude", "codex", "agy"}
@@ -23,6 +23,7 @@ RestartInit == /\ CBSweepInit /\ boots = 0
         /\ bodyProbe = (IF W35 THEN "outside" ELSE "ready")
         /\ committedAnchor = (IF W35 THEN "committed" ELSE "outside")
         /\ idlePartial = (IF W35 THEN "outside" ELSE "unseen")
+        /\ watchdogTick = (IF W35 THEN "outside" ELSE "ready")
         /\ \E interrupted \in SUBSET Episodes, source \in NoticeSources :
              restartNotices = [e \in Episodes |-> [interrupted |-> e \in interrupted,
                  source |-> source, phase |-> "unseen", copies |-> 0, mayMiss |-> TRUE,
@@ -88,26 +89,26 @@ Reboot ==
         ELSE IF restartNotices[e].phase = "prepared"
              THEN [restartNotices[e] EXCEPT !.phase = "owed"]
              ELSE restartNotices[e]]
-    /\ UNCHANGED <<vars, bodyProbe, committedAnchor, idlePartial>>
+    /\ UNCHANGED <<vars, bodyProbe, committedAnchor, idlePartial, watchdogTick>>
 
 (* W35 models an already committed TUI row with a matching Gone anchor after boot.
    In both versions mailbox completion precedes the guarded clear and queue wake. *)
 DecideCommittedAnchor ==
     /\ boots = 1 /\ committedAnchor = "committed"
     /\ committedAnchor' = (IF Mut = "w35Before" THEN "reposted" ELSE "skipped")
-    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, idlePartial>>
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, idlePartial, watchdogTick>>
 
 FinishCommittedMailbox ==
     /\ committedAnchor \in {"reposted", "skipped"}
     /\ committedAnchor' = "mailboxDone"
-    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, idlePartial>>
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, idlePartial, watchdogTick>>
 
 (* The idle tick encounters an unpinned Claude TUI partial without a receipt.
    The lifecycle sweep and its wake still run under their own authority. *)
 IdlePartialTick ==
     /\ idlePartial = "unseen" /\ CB.native = "idle" /\ CB.phase = "open" /\ CB.row
     /\ idlePartial' = "kept"
-    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor>>
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, watchdogTick>>
 
 \* Queue drive and sweep leave marker and partial publication independent.
 Queue == IdlePartialTick \/ (CBSweepNext /\ UNCHANGED <<restartNotices, restartState>>)
@@ -122,23 +123,27 @@ DropInput ==
 ProbeTick ==
     /\ bodyProbe = "ready" /\ CB.row
     /\ bodyProbe' = "stalled"
-    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial>>
+    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial, watchdogTick>>
 NudgeExisting ==
     /\ bodyProbe = "stalled"
     /\ bodyProbe' = "nudged"
-    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial>>
+    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial, watchdogTick>>
 NudgeUnavailable ==
     /\ bodyProbe = "stalled"
     /\ bodyProbe' = "declined"
-    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial>>
+    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial, watchdogTick>>
 SettleProbe(allowReattach) ==
     /\ bodyProbe = "declined"
     /\ bodyProbe' = IF allowReattach THEN "reattachRequested" ELSE "kept"
-    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial>>
+    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial, watchdogTick>>
+WatchdogNativeCandidate ==
+    /\ watchdogTick = "ready" /\ CB.row
+    /\ watchdogTick' = IF Mut = "beforeD15" THEN "reattachRequested" ELSE "kept"
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, idlePartial>>
 
 RestartNext(allowReattach) == Queue \/ Reboot \/ DropInput
         \/ DecideCommittedAnchor \/ FinishCommittedMailbox
-        \/ ProbeTick \/ NudgeExisting \/ NudgeUnavailable \/ SettleProbe(allowReattach)
+        \/ WatchdogNativeCandidate \/ ProbeTick \/ NudgeExisting \/ NudgeUnavailable \/ SettleProbe(allowReattach)
         \/ \E e \in Episodes : RecoverNotice(e) \/ Prepare(e) \/ Create(e) \/ MissBeforeCreate(e) \/ Resolve(e)
             \/ GiveUp(e)
 RestartFairness ==
@@ -158,6 +163,7 @@ RestartFairness ==
 RestartBeforeD22 == RestartInit /\ [][RestartNext(TRUE)]_restartVars /\ RestartFairness
 RestartSpec == RestartInit /\ [][RestartNext(FALSE)]_restartVars /\ RestartFairness
 NoProbeBodyReattach == bodyProbe # "reattachRequested"
+NoWatchdogBodyReattach == watchdogTick # "reattachRequested"
 
 (* P2-1: duplicate suppression holds in every state; delivery is claimed only when closed. *)
 NoticeAtMostOnce == \A e \in Episodes :
