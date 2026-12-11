@@ -325,6 +325,39 @@ class GiantRealSnapshotTest(unittest.TestCase):
             else:
                 self.assertIn("WARNING:", err)
 
+    def test_real_snapshot_archive_spools_tar_and_rejects_symlink(self):
+        runs = []
+        real_run = P.subprocess.run
+
+        def recording_run(*args, **kwargs):
+            result = real_run(*args, **kwargs)
+            runs.append((args[0], kwargs, result))
+            return result
+
+        snapshot = Path(self.temp.name) / "snapshot"
+        snapshot.mkdir()
+        with mock.patch.object(P.subprocess, "run", side_effect=recording_run):
+            P.archive(self.base, snapshot)
+        archive_runs = [(kwargs, result) for command, kwargs, result in runs if "archive" in command]
+        self.assertEqual(len(archive_runs), 1)
+        kwargs, result = archive_runs[0]
+        self.assertFalse(kwargs.get("capture_output"))
+        self.assertIsNone(result.stdout)
+        expected = sorted(self.git("ls-tree", "-r", "--name-only", self.base).splitlines())
+        extracted = sorted(path.relative_to(snapshot).as_posix()
+                           for path in snapshot.rglob("*") if path.is_file())
+        self.assertEqual(extracted, expected)
+        self.assertEqual((snapshot / "src/fixture.rs").read_text(), "pub fn fixture() {}\n" * 1200)
+
+        (self.repo / "docs").mkdir(exist_ok=True)
+        (self.repo / "docs/link").symlink_to("../src/fixture.rs")
+        linked = self.commit("symlink")
+        rejected = Path(self.temp.name) / "rejected"
+        rejected.mkdir()
+        with self.assertRaisesRegex(RuntimeError, "non-regular or unsafe path"):
+            P.archive(linked, rejected)
+        self.assertEqual(list(rejected.iterdir()), [])
+
     def test_real_snapshot_new_giant_warns(self):
         rc, evidence, err = self.run_pr({"src/new.rs": "pub fn new() {}\n" * 1000})
         self.assertEqual(rc, 0, evidence)
