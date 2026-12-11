@@ -243,12 +243,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             return Err(self.stop(WriterAlarm::LedgerViolation { detail }));
         }
         let ledger = self.store.ledger();
-        let terminal = |key: &UnitKey| {
-            ledger.excluded(key).is_some()
-                || ledger.latest_piece(key, 0).is_some_and(|(_, piece)| {
-                    matches!(piece.outcome, Some(PieceOutcome::Posted(_)))
-                })
-        };
         let pending: Vec<_> = pending
             .iter()
             .chain(
@@ -257,13 +251,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     .evidence
                     .values()
                     .filter_map(|input| input.unit_key.as_ref())
-                    .filter(|key| terminal(key)),
+                    .filter(|key| ledger.input_notice_settled(key)),
             )
             .cloned()
             .collect();
         let eligible: Vec<_> = eligible
             .iter()
-            .filter(|key| !terminal(key))
+            .filter(|key| !ledger.input_notice_settled(key))
             .cloned()
             .collect();
         let proof_ids: Vec<_> = (0..ledger.next_serial())

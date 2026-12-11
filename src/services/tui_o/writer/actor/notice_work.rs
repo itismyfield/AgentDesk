@@ -6,12 +6,12 @@ use super::super::progress::NoticePendingProgress;
 use super::super::reply_anchor::ReplyRef;
 use super::*;
 use crate::services::tui_o::shadow::{CapturedRecord, SourceId, UnitKind};
+use crate::services::tui_o::store::ledger::LedgerEntry;
 use crate::services::tui_o::store::ledger::exclusion_reason::INPUT_NOTICE_MIGRATION_FLOOR;
 use crate::services::tui_o::store::ledger::input_notices::{
     MigrationHistory, MigrationSnapshot, MigrationSource, NoticeEntry, NoticeEvidence,
     RetainedNoticeEvidence,
 };
-use crate::services::tui_o::store::ledger::{LedgerEntry, LedgerState};
 use sha2::Digest;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -30,17 +30,6 @@ fn notice(item: &Derived) -> Option<&PieceWork> {
         Derived::Piece(piece) if piece.unit_key.kind == UnitKind::InputNotice => Some(piece),
         _ => None,
     }
-}
-fn settled(ledger: &LedgerState, key: &UnitKey) -> bool {
-    ledger.excluded(key).is_some()
-        || ledger.latest_piece(key, 0).is_some_and(|(_, record)| {
-            matches!(
-                record.outcome,
-                Some(crate::services::tui_o::store::ledger::PieceOutcome::Posted(
-                    _
-                ))
-            )
-        })
 }
 fn covers(kept: &RetainedNoticeEvidence, next: &NoticeEvidence) -> bool {
     // The projection derived next.prompt from these bytes with the same extractor as validation.
@@ -508,7 +497,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 }
                 Err(NoticeRefusal::Busy) => self.defer_notice(id, "authority_busy", false),
                 Err(NoticeRefusal::Withheld(reason)) => {
-                    if settled(self.writer.store().ledger(), &piece.unit_key) {
+                    if self
+                        .writer
+                        .store()
+                        .ledger()
+                        .input_notice_settled(&piece.unit_key)
+                    {
                         self.writer.notice_pending.remove(&id);
                     } else {
                         self.defer_notice(id, &reason, false);
@@ -552,7 +546,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 let touched = p.notice_origin.as_ref().is_none_or(|o| {
                     changed.contains(&(o.record.source.clone(), o.record.start, o.record.end))
                 });
-                (!touched || ready.contains(&p.unit_key)) && !settled(ledger, &p.unit_key)
+                (!touched || ready.contains(&p.unit_key))
+                    && !ledger.input_notice_settled(&p.unit_key)
             })
         });
         let mut queued: HashSet<_> = self
@@ -563,7 +558,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             .collect();
         for piece in eligible {
             if ready.contains(&piece.unit_key)
-                && !settled(ledger, &piece.unit_key)
+                && !ledger.input_notice_settled(&piece.unit_key)
                 && queued.insert(piece.unit_key.clone())
             {
                 self.owed.push_back(Derived::Piece(piece));
@@ -652,7 +647,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             })
             .map(|(_, e)| e)
             .filter(|e| match &e.unit_key {
-                Some(key) => !settled(ledger, key) && counted.insert(key.clone()),
+                Some(key) => !ledger.input_notice_settled(key) && counted.insert(key.clone()),
                 None => true,
             })
             .count()
