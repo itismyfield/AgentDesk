@@ -1,4 +1,4 @@
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::health::reserve_headless_agent_turn;
 use crate::services::discord::health::routine_ports::build_routine_agent_executor;
 use crate::services::engine_runtime::health_port::owner_input::OwnerInput;

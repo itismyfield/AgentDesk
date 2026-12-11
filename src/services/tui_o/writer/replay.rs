@@ -1,7 +1,7 @@
 //! Retained replay drops only durable acknowledgements after all derivation has finished.
 
 use super::pieces::Derived;
-use crate::services::tui_o::store::ledger::LedgerState;
+use crate::services::tui_o::store::ledger::{LedgerState, PieceOutcome};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReplaySummary {
@@ -37,17 +37,20 @@ pub(super) fn filter(
             });
             return true;
         }
-        let excluded = match derived {
-            Derived::Piece(piece) | Derived::Image(piece, _) => {
-                ledger.excluded(&piece.unit_key).is_some()
+        let posted = match derived {
+            Derived::Piece(piece) | Derived::Image(piece, _)
+                if ledger.excluded(&piece.unit_key).is_none() =>
+            {
+                ledger
+                    .latest_piece(&piece.unit_key, piece.index)
+                    .is_some_and(|(_, p)| matches!(p.outcome, Some(PieceOutcome::Posted(_))))
             }
-            Derived::Excluded { .. } => true,
-            Derived::Blocked { .. } => false,
+            _ => false,
         };
-        if excluded {
-            summary.excluded += 1;
-        } else {
+        if posted {
             summary.posted += 1;
+        } else {
+            summary.excluded += 1;
         }
         false
     });

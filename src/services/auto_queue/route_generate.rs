@@ -903,7 +903,7 @@ mod dependency_hold_tests {
 
     #[tokio::test]
     async fn a_card_waits_until_its_declared_prerequisite_is_done_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         sqlx::query(
             "INSERT INTO agents (id, name, provider, status) VALUES ('agent-dep', 'Dep', 'codex', 'idle')",
@@ -986,7 +986,7 @@ mod concurrent_generate_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn two_generates_at_once_create_one_run_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate_with_max_connections(8).await;
         sqlx::query(
             "INSERT INTO agents (id, name, provider, status) VALUES ('agent-par', 'Par', 'codex', 'idle')",

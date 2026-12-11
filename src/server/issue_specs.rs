@@ -332,7 +332,7 @@ mod issue_specs_pg_tests {
 
     #[tokio::test]
     async fn campaign_required_text_trims_and_limits_utf8_bytes() {
-        use crate::dispatch::test_support::DispatchPostgresTestDb;
+        use crate::db::dispatch_test_db::DispatchPostgresTestDb;
         use crate::server::{task_dispatch_claims, test_phase_runs};
 
         let db = DispatchPostgresTestDb::create("agentdesk_required_text", "required text").await;

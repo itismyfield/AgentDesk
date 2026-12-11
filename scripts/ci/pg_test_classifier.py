@@ -22,6 +22,7 @@ import sys
 from typing import Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pg_self_exec  # noqa: E402
 import rust_test_sources  # noqa: E402
 import workspace_deps  # noqa: E402
 
@@ -1161,22 +1162,15 @@ def discover_pg_inventory(
         findings.extend(Finding("unresolved-test-support-item", reacher or "helper", "::".join(target)
                                 + ": names a test-support item the classifier cannot resolve")
                         for target, reacher in sorted(test_item_hits.items()))
-    # A self-exec parent needs PG when a test it runs does; repeat until stable so cycles settle.
-    paths = {name: path for name, path, *_rest in records}
-    changed = True
-    while changed:
-        changed = False
-        for parent, named in children.items():
-            if parent not in tests and named & set(tests):
-                tests[parent] = paths[parent]
-                changed = True
+    visits, edges = pg_self_exec.propagate_pg_parents(children, tests, {name: path for name, path, *_ in records})
     cache_info = _matching_brace_cached.cache_info()
     if findings is not None:
         findings.append(Finding(
             "operation-counter",
             "discover_pg_inventory",
             f"_matching_brace calls={brace_counter[0]} "
-            f"cache_hits={cache_info.hits} cache_misses={cache_info.misses}",
+            f"cache_hits={cache_info.hits} cache_misses={cache_info.misses} "
+            f"self_exec_visits={visits} self_exec_edges={edges}",
         ))
     _matching_brace_cached.cache_clear()
     return PgInventory(tests)
