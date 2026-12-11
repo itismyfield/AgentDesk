@@ -198,3 +198,31 @@ fn i8117_restart_preserves_policy_evidence_and_raw_coordinates() {
             .is_none()
     );
 }
+
+#[test]
+fn i8216_restart_keeps_final_only_pin_and_final_message() {
+    use crate::services::discord::routine_presentation::RoutinePresentation;
+    let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
+    driver.inflight.full_response = "보고\n\n완료".into();
+    let mut pin = RoutinePresentation::at_start(&ProviderKind::Claude, Some("routine"), true)
+        .show_final_only(true);
+    pin.observe_message("보고");
+    pin.observe_message("\n\n완료");
+    pin.observe_terminal("완료");
+    driver.inflight.routine_presentation = pin.clone();
+    crate::services::discord::inflight::save_inflight_state(&driver.inflight).unwrap();
+    let restored = crate::services::discord::inflight::load_inflight_state_read_only(
+        &ProviderKind::Claude,
+        DRIVER_CHANNEL_ID,
+    )
+    .unwrap();
+    assert_eq!(restored.routine_presentation, pin);
+    assert!(restored.routine_presentation.holds_body());
+    assert_eq!(
+        restored
+            .routine_presentation
+            .final_body(&restored.full_response),
+        "완료"
+    );
+    assert_eq!(restored.full_response, "보고\n\n완료");
+}

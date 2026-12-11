@@ -19,6 +19,8 @@ pub struct RoutinePresentation {
     scheduled_start: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub process_thread: Option<ProcessThread>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    final_message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +61,7 @@ enum Policy {
     #[default]
     Legacy,
     ClaudeProcessC1,
+    FinalOnly,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +88,7 @@ impl RoutinePresentation {
             && !self.routine
             && !self.scheduled_start
             && self.process_thread.is_none()
+            && self.final_message.is_none()
     }
 
     /// Pins a headless routine run to its own per-run session.
@@ -119,8 +123,28 @@ impl RoutinePresentation {
         }
     }
 
+    pub fn show_final_only(mut self, explicit_thread_process: bool) -> Self {
+        if self.routine && explicit_thread_process {
+            self.policy = Policy::FinalOnly;
+        }
+        self
+    }
+
     pub fn holds_body(&self) -> bool {
-        self.policy == Policy::ClaudeProcessC1
+        self.policy != Policy::Legacy
+    }
+
+    pub fn observe_message(&mut self, message: &str) {
+        if self.policy == Policy::FinalOnly && !message.trim().is_empty() {
+            self.final_message = Some(message.trim().to_owned());
+        }
+    }
+
+    pub fn final_body<'a>(&'a self, body: &'a str) -> &'a str {
+        match (&self.final_message, self.terminal) {
+            (Some(message), TerminalEvidence::Full) if self.policy == Policy::FinalOnly => message,
+            _ => body,
+        }
     }
 
     pub(super) fn scheduled_start(&self) -> bool {
@@ -157,6 +181,13 @@ impl RoutinePresentation {
         if !self.holds_body() && !self.routine {
             return;
         }
+        if self.policy == Policy::FinalOnly && self.final_message.is_none() {
+            self.observe_message(result);
+        }
+        let result = match self.policy {
+            Policy::FinalOnly => self.final_message.as_deref().unwrap_or(result),
+            _ => result,
+        };
         self.terminal = match self.terminal {
             TerminalEvidence::Missing if result.trim().is_empty() => TerminalEvidence::Ambiguous,
             TerminalEvidence::Missing if is_no_reply_only(result) => TerminalEvidence::NoReply,

@@ -255,3 +255,187 @@ async fn long_done_after_frozen_parts(
         .expect("the tail reaches the current message");
     assert_eq!(format!("{frozen}{}", tail.trim_end()), body);
 }
+
+#[tokio::test]
+async fn i8216_explicit_thread_posts_only_the_final_message() {
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let tool = || {
+        [
+            StreamMessage::ToolUse {
+                name: "Bash".into(),
+                input: "{\"command\":\"ls\"}".into(),
+                tool_use_id: Some("tool-1".into()),
+            },
+            StreamMessage::ToolResult {
+                content: "ok".into(),
+                is_error: false,
+                tool_use_id: Some("tool-1".into()),
+            },
+        ]
+    };
+    let claude = |last: &str| {
+        let mut stream = vec![StreamMessage::Text {
+            content: "보고 메시지 R8216".into(),
+        }];
+        stream.extend(tool());
+        stream.push(StreamMessage::Text {
+            content: last.into(),
+        });
+        stream.push(StreamMessage::Done {
+            result: last.into(),
+            session_id: None,
+        });
+        stream
+    };
+    let final_only = with_isolated_runtime_root(|| {
+        routine_turn(ProviderKind::Claude, true, claude("완료 F8216"))
+    })
+    .await;
+    let legacy = with_isolated_runtime_root(|| {
+        routine_turn(ProviderKind::Claude, false, claude("완료 F8216"))
+    })
+    .await;
+    let codex = with_isolated_runtime_root(|| {
+        routine_turn(
+            ProviderKind::Codex,
+            true,
+            vec![
+                StreamMessage::Text {
+                    content: "진행 P8216".into(),
+                },
+                StreamMessage::Text {
+                    content: "\n\n최종 A8216".into(),
+                },
+                StreamMessage::Done {
+                    result: "진행 P8216\n\n최종 A8216".into(),
+                    session_id: None,
+                },
+            ],
+        )
+    })
+    .await;
+    let quiet =
+        with_isolated_runtime_root(|| routine_turn(ProviderKind::Claude, true, claude("NO_REPLY")))
+            .await;
+
+    let bodies = |(shown, _): &(Vec<(&'static str, String)>, String), word: &str| {
+        shown.iter().filter(|(_, text)| text.contains(word)).count()
+    };
+    assert_eq!(bodies(&final_only, "완료 F8216"), 1, "{final_only:?}");
+    assert_eq!(
+        bodies(&final_only, "보고 메시지 R8216"),
+        0,
+        "{final_only:?}"
+    );
+    assert!(bodies(&legacy, "보고 메시지 R8216") > 0, "{legacy:?}");
+    assert_eq!(
+        final_only.1, legacy.1,
+        "the raw body and its range are the legacy ones"
+    );
+    assert!(final_only.1.contains("보고 메시지 R8216") && final_only.1.ends_with("/0"));
+    assert_eq!(bodies(&codex, "최종 A8216"), 1, "{codex:?}");
+    assert_eq!(bodies(&codex, "진행 P8216"), 0, "{codex:?}");
+    assert_eq!(
+        bodies(&quiet, "NO_REPLY") + bodies(&quiet, "보고 메시지 R8216"),
+        0,
+        "{quiet:?}"
+    );
+}
+
+async fn routine_turn(
+    provider: ProviderKind,
+    final_only: bool,
+    stream: Vec<StreamMessage>,
+) -> (Vec<(&'static str, String)>, String) {
+    const USER_MESSAGE: u64 = 9_100_000_000_000_082_161;
+    const PLACEHOLDER: u64 = 9_100_000_000_000_082_162;
+    let mut shared = make_shared_data_for_tests_with_storage(None);
+    Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+    shared.settings.write().await.provider = provider.clone();
+    let channel = ChannelId::new(NEXT_CHANNEL.fetch_add(1, Ordering::Relaxed));
+    let token = Arc::new(CancelToken::new());
+    let mailbox = shared.mailbox(channel);
+    assert!(
+        mailbox
+            .try_start_turn(token.clone(), UserId::new(7), MessageId::new(USER_MESSAGE))
+            .await
+    );
+    let mut row = inflight::InflightTurnState::new(
+        provider.clone(),
+        channel.get(),
+        None,
+        7,
+        USER_MESSAGE,
+        PLACEHOLDER,
+        "routine".into(),
+        None,
+        None,
+        None,
+        None,
+        0,
+    );
+    row.turn_nonce = token.turn_nonce().map(str::to_owned);
+    row.routine_presentation =
+        crate::services::discord::routine_presentation::RoutinePresentation::at_start(
+            &provider,
+            Some("routine"),
+            true,
+        )
+        .show_final_only(final_only);
+    inflight::save_inflight_state(&row).unwrap();
+    crate::services::discord::increment_global_active(&shared, "test_8216_bridge");
+    let shown = Arc::new(RecordingDirectGateway::default());
+    let context = TurnBridgeContext {
+        provider: provider.clone(),
+        gateway: shown.clone(),
+        channel_id: channel,
+        user_msg_id: Some(MessageId::new(USER_MESSAGE)),
+        user_text_owned: "routine".into(),
+        request_owner_name: "routine".into(),
+        role_binding: None,
+        adk_session_key: None,
+        adk_session_name: None,
+        adk_session_info: None,
+        adk_cwd: None,
+        dispatch_id: None,
+        dispatch_kind: None,
+        memory_recall_usage: TokenUsage::default(),
+        context_window_tokens: 0,
+        context_compact_percent: 0,
+        current_msg_id: Some(MessageId::new(PLACEHOLDER)),
+        response_sent_offset: 0,
+        full_response: String::new(),
+        tmux_last_offset: None,
+        new_session_id: None,
+        defer_watcher_resume: false,
+        reuse_status_panel_message: false,
+        completion_tx: None,
+        is_external_input_tui_direct: false,
+        inflight_state: row,
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    spawn_turn_bridge(shared.clone(), token.clone(), rx, context);
+    for message in stream {
+        tx.send(message).unwrap();
+    }
+    drop(tx);
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while mailbox.snapshot().await.cancel_token.is_some()
+            || inflight::load_inflight_state_read_only(&shared.provider, channel.get()).is_some()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the turn ends and releases its lease");
+    let done = crate::services::discord::turn_bridge::STREAM_TEST_EVENTS
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|(ch, event)| *ch == channel.get() && event.starts_with("done-body="))
+        .map(|(_, event)| event.clone())
+        .expect("the bridge observed Done");
+    let shown = shown.0.lock().unwrap().clone();
+    (shown, done)
+}

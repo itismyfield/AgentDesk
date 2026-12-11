@@ -167,6 +167,7 @@ pub(super) async fn handle_stream_content_message(
                             // `\n\n` separator + a chunk that itself begins with
                             // blank lines does not accumulate into `\n\n\n\n`.
                             chunk_compose::append_streamed_text_chunk(&mut full_response, &content);
+                            inflight_state.routine_presentation.observe_message(&content);
                             if (watcher_owns_assistant_relay && watcher_relay_available_for_turn)
                                 || standby_relay_owns_output
                             {
