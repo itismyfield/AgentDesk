@@ -3,7 +3,7 @@ use sqlx::PgPool;
 use std::sync::{Arc, Mutex};
 
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
-use crate::services::engine_runtime::health_port::{
+use crate::services::discord::health::health_port::{
     RuntimeRegistryPort, published_runtime_registry,
 };
 
