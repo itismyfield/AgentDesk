@@ -181,7 +181,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "outbound/confirmation.rs": {".send_notice_once": 1, "send_channel_message*": 1},
     "outbound/delivery.rs": {".edit_message": 1},
     "outbound/manual_delivery.rs": {"dispatch_channel_message": 3},
-    "outbound/o_writer_io.rs": {".send_message": 1},
+    "outbound/o_writer_io.rs": {".send_message": 1, ".edit_message": 1},
     "outbound/o_writer_io/attachment.rs": {".send_message": 1},
     "outbound/serenity_reference.rs": {".send_message": 2},
     "outbound/transport.rs": {".send_message": 1, ".edit_message": 1},
