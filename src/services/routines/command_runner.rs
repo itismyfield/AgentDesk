@@ -150,7 +150,7 @@ pub(super) async fn execute(
         .filter(|secs| *secs > 0)
         .map_or(DEFAULT_TIMEOUT, Duration::from_secs)
         .min(MAX_TIMEOUT);
-    let (result, admission) = run(program, args, cwd, timeout).await;
+    let (result, mut admission) = run(program, args, cwd, timeout).await;
     let closed = store
         .close_command_run(
             &claimed.run_id,
@@ -159,6 +159,11 @@ pub(super) async fn execute(
             result.result_json.clone(),
         )
         .await;
+    if closed.is_ok()
+        && let Some(admission) = &mut admission
+    {
+        admission.settle();
+    }
     drop(admission);
     if !closed? {
         return Ok(None);

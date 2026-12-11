@@ -55,6 +55,13 @@ impl RoutineExecutionMode {
     }
 }
 
+pub fn run_attention_in_routine_thread(mode: Option<&str>) -> bool {
+    !matches!(
+        mode.and_then(RoutineExecutionMode::parse),
+        Some(RoutineExecutionMode::Headless | RoutineExecutionMode::Script)
+    )
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExecutionDefinition {
     pub mode: RoutineExecutionMode,
@@ -190,17 +197,18 @@ pub fn definition_for_patch(
         return Err("runner cannot be cleared".into());
     }
     let mode = mode.flatten();
-    let runner = runner.flatten();
+    let requested_runner = runner.flatten();
+    let runner = requested_runner.or(current.runner.as_ref());
     let current_mode = current.explicit_mode();
     if mode.is_some() || current_mode.is_some() {
         reject_strategy_conflict(strategy)?;
     }
     match (mode, current_mode) {
         (Some(mode), _) => definition(mode, runner, current.script_ref.as_deref()).map(Some),
-        (None, Some(current_mode)) if runner.is_some() => {
+        (None, Some(current_mode)) if requested_runner.is_some() => {
             definition(current_mode.as_str(), runner, current.script_ref.as_deref()).map(Some)
         }
-        (None, None) if runner.is_some() => Err("runner requires execution_mode".into()),
+        (None, None) if requested_runner.is_some() => Err("runner requires execution_mode".into()),
         _ => Ok(None),
     }
 }

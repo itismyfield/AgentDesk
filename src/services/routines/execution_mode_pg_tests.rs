@@ -512,6 +512,7 @@ mod command_runner {
             },
         };
         let mut routine = new_routine(name, None);
+        routine.discord_thread_id = Some("1450000000000000001".into());
         if !due {
             routine.next_due_at = None;
         }
@@ -541,9 +542,13 @@ mod command_runner {
         let pool = db.connect_and_migrate().await;
         let store = store(&pool);
         let loader = RoutineScriptLoader::new().unwrap();
+        let logger = crate::services::discord::health::routine_ports::build_routine_discord_logger(
+            Arc::new(pool.clone()),
+            None,
+        );
         attach_command(&store, "exit-two", "exit 2", true).await;
 
-        let outcomes = run_due_tick(&store, &loader, &[], None, None, 1, false)
+        let outcomes = run_due_tick(&store, &loader, &[], None, Some(&logger), 1, false)
             .await
             .unwrap();
         assert_eq!(outcomes.len(), 1);
@@ -577,6 +582,15 @@ mod command_runner {
         assert_eq!(recovered.len(), 1);
         assert_eq!(recovered[0].run_id, claimed.run_id);
         assert_eq!(run_row(&pool, &claimed.run_id).await.0, "interrupted");
+        logger.log_recovery(&store, &recovered[0]).await;
+        let posted: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            posted, 0,
+            "script failures and recoveries stay on the dashboard"
+        );
         let outcomes = run_due_tick(&store, &loader, &[], None, None, 5, false)
             .await
             .unwrap();

@@ -140,7 +140,7 @@ async fn escaped_descendant_holding_the_pipe_ends_capture_after_the_drain_window
     let started = Instant::now();
     let result = sh(
         dir.path(),
-        "python3 -c 'import os, time; os.setsid(); open(\"pids\", \"w\").write(str(os.getpid())); time.sleep(600)' & \
+        "python3 -c 'import os, time; os.setsid(); open(\"pids\", \"w\").write(str(os.getpid())); time.sleep(3)\nwhile True: print(\"late\", flush=True); time.sleep(0.1)' & \
          while [ ! -s pids ]; do sleep 0.05; done; echo leader-done",
         Duration::from_secs(60),
     )
@@ -153,6 +153,7 @@ async fn escaped_descendant_holding_the_pipe_ends_capture_after_the_drain_window
     assert_eq!(result.result_json["capture_incomplete"], true);
     assert_eq!(result.result_json["stdout"], "leader-done\n");
     assert!(elapsed < Duration::from_secs(4), "{elapsed:?}");
+    all_gone(&escaped).await;
 }
 
 #[tokio::test]
@@ -220,17 +221,11 @@ async fn dropping_the_runner_future_stops_its_group() {
     all_gone(&members).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn shutdown_and_restart_drain_stop_each_group_once_after_its_result_is_stored() {
-    if std::env::var_os(FENCE_FIXTURE).is_some() {
-        fence_fixture().await;
-        return;
-    }
+async fn in_fence_process(test: &str) {
     let module = module_path!();
     let module = module
         .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
         .unwrap_or(module);
-    let test = "shutdown_and_restart_drain_stop_each_group_once_after_its_result_is_stored";
     let status = await_within(
         tokio::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", &format!("{module}::{test}"), "--nocapture"])
@@ -241,7 +236,57 @@ async fn shutdown_and_restart_drain_stop_each_group_once_after_its_result_is_sto
     )
     .await
     .unwrap();
-    assert!(status.success(), "fence fixture failed: {status}");
+    assert!(status.success(), "{test} fixture failed: {status}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_and_restart_drain_stop_each_group_once_after_its_result_is_stored() {
+    if std::env::var_os(FENCE_FIXTURE).is_some() {
+        fence_fixture().await;
+        return;
+    }
+    in_fence_process("shutdown_and_restart_drain_stop_each_group_once_after_its_result_is_stored")
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_drain_fails_while_a_stopped_group_result_is_unstored() {
+    if std::env::var_os(FENCE_FIXTURE).is_some() {
+        unstored_fixture().await;
+        return;
+    }
+    in_fence_process("restart_drain_fails_while_a_stopped_group_result_is_unstored").await;
+}
+
+async fn unstored_fixture() {
+    use crate::services::stream_json_cli::child_ownership::drain_for_restart;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_string_lossy().into_owned();
+    let owner = tokio::spawn(async move {
+        let (result, admission) = run(
+            "/bin/sh".into(),
+            vec![
+                "-c".into(),
+                "echo $$ > pids; sleep 600 & echo $! >> pids; wait".into(),
+            ],
+            path,
+            Duration::from_secs(600),
+        )
+        .await;
+        drop(admission);
+        result
+    });
+    let members = pids_written(dir.path(), 2).await;
+    let _cleanup = KillGroups(vec![members[0]]);
+
+    let drained = await_within(drain_for_restart(), WAIT_CAP).await;
+    assert!(
+        drained.is_err(),
+        "a result that was never stored must not settle the drain"
+    );
+    all_gone(&members).await;
+    let result = await_within(owner, WAIT_CAP).await.unwrap();
+    assert_eq!(result.status, "interrupted", "{:?}", result.result_json);
 }
 
 async fn fence_fixture() {
@@ -251,7 +296,7 @@ async fn fence_fixture() {
     let stored = Arc::new(AtomicBool::new(false));
     let marker = stored.clone();
     let owner = tokio::spawn(async move {
-        let (result, admission) = run(
+        let (result, mut admission) = run(
             "/bin/sh".into(),
             vec![
                 "-c".into(),
@@ -264,6 +309,9 @@ async fn fence_fixture() {
         .await;
         tokio::time::sleep(Duration::from_millis(300)).await;
         marker.store(true, Ordering::Release);
+        if let Some(admission) = &mut admission {
+            admission.settle();
+        }
         drop(admission);
         result
     });

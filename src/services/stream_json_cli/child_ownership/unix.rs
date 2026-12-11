@@ -139,7 +139,9 @@ pub(super) fn spawn_daemon_child(
         return Err(io::Error::other("daemon child cancelled before launch"));
     }
     let child = command.process_group(0).spawn()?;
-    Ok((child, turns.admit(cancel)))
+    let mut admission = turns.admit(cancel);
+    admission.unsettled = true;
+    Ok((child, admission))
 }
 
 pub(super) async fn shutdown() -> io::Result<()> {

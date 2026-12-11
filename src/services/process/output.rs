@@ -1,11 +1,11 @@
 use std::{
     io::{self, Read},
     process::{Child, ExitStatus, Output},
-    sync::{Arc, Mutex, mpsc},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
-use super::stream_child::{EXIT_DRAIN, EXIT_POLL, StreamChild, spawn_reader};
+use super::stream_child::{EXIT_DRAIN, EXIT_POLL, StreamChild};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CapturedStream {
@@ -16,6 +16,12 @@ pub struct CapturedStream {
 impl CapturedStream {
     pub fn dropped(&self) -> u64 {
         self.total - self.bytes.len() as u64
+    }
+
+    fn append(&mut self, chunk: &[u8], limit: usize) {
+        let keep = chunk.len().min(limit.saturating_sub(self.bytes.len()));
+        self.bytes.extend_from_slice(&chunk[..keep]);
+        self.total += chunk.len() as u64;
     }
 }
 
@@ -41,8 +47,7 @@ pub fn capture_group_output(
     limit: usize,
     cancelled: impl Fn() -> bool,
 ) -> io::Result<GroupOutput> {
-    let stdout = BoundedReader::spawn(child.stdout.take(), limit);
-    let stderr = BoundedReader::spawn(child.stderr.take(), limit);
+    let mut capture = Capture::new(&mut child, limit);
     let mut lifecycle = StreamChild::new(&child, None, None);
     let deadline = Instant::now() + timeout;
     let (status, stop) = loop {
@@ -54,33 +59,164 @@ pub fn capture_group_output(
         } else if cancelled() {
             GroupStop::Cancelled
         } else {
-            std::thread::sleep(EXIT_POLL);
+            capture.pump(EXIT_POLL);
             continue;
         };
         break (lifecycle.stop_group(&mut child)?, stop);
     };
-    let drain_deadline = Instant::now() + EXIT_DRAIN;
-    let (stdout, stdout_complete) = stdout.finish(drain_deadline);
-    let (stderr, stderr_complete) = stderr.finish(drain_deadline);
+    let (stdout, stderr, complete) = capture.finish(Instant::now() + EXIT_DRAIN);
     Ok(GroupOutput {
         status,
         stop,
         stdout,
         stderr,
-        capture_incomplete: !(stdout_complete && stderr_complete),
+        capture_incomplete: !complete,
     })
 }
 
+#[cfg(unix)]
+struct Stream {
+    pipe: Option<std::fs::File>,
+    captured: CapturedStream,
+    failed: bool,
+}
+
+#[cfg(unix)]
+impl Stream {
+    fn new(pipe: Option<impl Into<std::os::fd::OwnedFd>>) -> Self {
+        Self {
+            pipe: pipe.map(|pipe| std::fs::File::from(pipe.into())),
+            captured: CapturedStream::default(),
+            failed: false,
+        }
+    }
+
+    fn read_ready(&mut self, limit: usize) {
+        let Some(pipe) = &mut self.pipe else {
+            return;
+        };
+        let mut chunk = [0u8; 8192];
+        match pipe.read(&mut chunk) {
+            Ok(0) => self.pipe = None,
+            Ok(read) => self.captured.append(&chunk[..read], limit),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                ) => {}
+            Err(_) => self.abandon(),
+        }
+    }
+
+    fn abandon(&mut self) {
+        self.failed |= self.pipe.take().is_some();
+    }
+}
+
+#[cfg(unix)]
+struct Capture {
+    streams: [Stream; 2],
+    limit: usize,
+}
+
+#[cfg(unix)]
+impl Capture {
+    fn new(child: &mut Child, limit: usize) -> Self {
+        Self {
+            streams: [
+                Stream::new(child.stdout.take()),
+                Stream::new(child.stderr.take()),
+            ],
+            limit,
+        }
+    }
+
+    fn pump(&mut self, wait: Duration) {
+        use std::os::fd::AsRawFd;
+        let mut fds: Vec<libc::pollfd> = self
+            .streams
+            .iter()
+            .filter_map(|stream| stream.pipe.as_ref())
+            .map(|pipe| libc::pollfd {
+                fd: pipe.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
+        if fds.is_empty() {
+            std::thread::sleep(wait);
+            return;
+        }
+        let millis = i32::try_from(wait.as_millis()).unwrap_or(i32::MAX);
+        // SAFETY: `fds` holds `fds.len()` initialized pollfd entries for open descriptors.
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, millis) };
+        if rc < 0 {
+            if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                self.streams.iter_mut().for_each(Stream::abandon);
+            }
+            return;
+        }
+        let mut ready = fds.iter().map(|fd| fd.revents != 0);
+        for stream in self.streams.iter_mut().filter(|s| s.pipe.is_some()) {
+            if ready.next() == Some(true) {
+                stream.read_ready(self.limit);
+            }
+        }
+    }
+
+    fn finish(mut self, deadline: Instant) -> (CapturedStream, CapturedStream, bool) {
+        while self.streams.iter().any(|stream| stream.pipe.is_some()) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            self.pump(left);
+        }
+        self.streams.iter_mut().for_each(Stream::abandon);
+        let complete = self.streams.iter().all(|stream| !stream.failed);
+        let [stdout, stderr] = self.streams;
+        (stdout.captured, stderr.captured, complete)
+    }
+}
+
+#[cfg(not(unix))]
+struct Capture {
+    stdout: BoundedReader,
+    stderr: BoundedReader,
+}
+
+#[cfg(not(unix))]
+impl Capture {
+    fn new(child: &mut Child, limit: usize) -> Self {
+        Self {
+            stdout: BoundedReader::spawn(child.stdout.take(), limit),
+            stderr: BoundedReader::spawn(child.stderr.take(), limit),
+        }
+    }
+
+    fn pump(&mut self, wait: Duration) {
+        std::thread::sleep(wait);
+    }
+
+    fn finish(self, deadline: Instant) -> (CapturedStream, CapturedStream, bool) {
+        let (stdout, stdout_complete) = self.stdout.finish(deadline);
+        let (stderr, stderr_complete) = self.stderr.finish(deadline);
+        (stdout, stderr, stdout_complete && stderr_complete)
+    }
+}
+
+#[cfg(not(unix))]
 struct BoundedReader {
-    captured: Arc<Mutex<CapturedStream>>,
+    captured: std::sync::Arc<std::sync::Mutex<CapturedStream>>,
     done: mpsc::Receiver<bool>,
 }
 
+#[cfg(not(unix))]
 impl BoundedReader {
     fn spawn(pipe: Option<impl Read + Send + 'static>, limit: usize) -> Self {
-        let captured = Arc::new(Mutex::new(CapturedStream::default()));
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(CapturedStream::default()));
         let sink = captured.clone();
-        let done = spawn_reader(move || {
+        let done = super::stream_child::spawn_reader(move || {
             let Some(mut pipe) = pipe else {
                 return true;
             };
@@ -88,12 +224,7 @@ impl BoundedReader {
             loop {
                 match pipe.read(&mut chunk) {
                     Ok(0) => return true,
-                    Ok(read) => {
-                        let mut captured = sink.lock().unwrap();
-                        let keep = read.min(limit.saturating_sub(captured.bytes.len()));
-                        captured.bytes.extend_from_slice(&chunk[..keep]);
-                        captured.total += read as u64;
-                    }
+                    Ok(read) => sink.lock().unwrap().append(&chunk[..read], limit),
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                     Err(_) => return false,
                 }

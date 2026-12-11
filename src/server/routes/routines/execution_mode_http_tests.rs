@@ -3,7 +3,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::{attach_routine, get_routine, patch_routine, resume_routine};
+use super::{attach_routine, get_routine, patch_routine, resume_routine, run_routine_now};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::server::routes::AppState;
 use crate::server::routes::api_transport_tests::pg_route_state;
@@ -1170,6 +1170,26 @@ async fn command_runner_row_stores_null_script_ref_and_returns_its_runner_on_get
     .await
     .expect("a runnable command runner resumes");
     assert_eq!(get_view(&state, &attached.id).await["status"], "enabled");
+
+    let Json(patched) = patch_routine(
+        State(state.clone()),
+        Path(attached.id.clone()),
+        Json(serde_json::from_value(json!({"execution_mode": "script"})).unwrap()),
+    )
+    .await
+    .expect("an omitted runner keeps the stored command runner");
+    assert_eq!(
+        patched["routine"]["runner"],
+        json!({"kind": "command", "program": "/bin/sh", "args": ["-c", "true"], "cwd": "/tmp"})
+    );
+
+    let scripts = tempfile::tempdir().unwrap();
+    let runnable = conditional_state(pool.clone(), scripts.path());
+    let Json(ran) = run_routine_now(State(runnable), Path(attached.id.clone()))
+        .await
+        .expect("run-now runs a command runner through the common claim");
+    assert_eq!(ran["outcome"]["action"], "command", "{ran}");
+    assert_eq!(ran["outcome"]["status"], "succeeded", "{ran}");
 
     for (id, mode, runner) in [
         ("no-runner", None, None),

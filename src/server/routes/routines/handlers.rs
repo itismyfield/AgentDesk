@@ -485,20 +485,17 @@ pub async fn run_routine_now(
 
     let store = routine_store(&state)?;
     let routine = require_routine(&store, &routine_id).await?;
-    let script_ref = routine.script_ref.as_deref().ok_or_else(|| {
-        AppError::conflict(format!(
-            "routine {routine_id} has a command runner, which this server cannot run yet"
-        ))
-    })?;
     let dirs = state.config.routines.script_dirs();
     let loader = load_run_now_scripts(&dirs).await?;
-    let metadata = migrated_launchd_metadata(&loader, script_ref)?;
-    validate_migrated_launchd_activation(
-        script_ref,
-        routine.checkpoint.as_ref(),
-        metadata.as_ref(),
-        &dirs,
-    )?;
+    if let Some(script_ref) = routine.script_ref.as_deref() {
+        let metadata = migrated_launchd_metadata(&loader, script_ref)?;
+        validate_migrated_launchd_activation(
+            script_ref,
+            routine.checkpoint.as_ref(),
+            metadata.as_ref(),
+            &dirs,
+        )?;
+    }
 
     let claimed = store
         .claim_run_now(&routine_id)

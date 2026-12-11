@@ -22,7 +22,16 @@ pub async fn shutdown() -> io::Result<()> {
 
 pub struct DaemonChildAdmission {
     #[cfg(unix)]
-    _admission: unix::Admission,
+    admission: unix::Admission,
+}
+
+impl DaemonChildAdmission {
+    pub fn settle(&mut self) {
+        #[cfg(unix)]
+        {
+            self.admission.unsettled = false;
+        }
+    }
 }
 
 pub fn spawn_daemon_child(
@@ -32,12 +41,7 @@ pub fn spawn_daemon_child(
     #[cfg(unix)]
     {
         let (child, admission) = unix::spawn_daemon_child(command, cancel)?;
-        Ok((
-            child,
-            DaemonChildAdmission {
-                _admission: admission,
-            },
-        ))
+        Ok((child, DaemonChildAdmission { admission }))
     }
     #[cfg(not(unix))]
     {
