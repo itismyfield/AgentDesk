@@ -75,11 +75,7 @@ def is_test_rs(path: Path) -> bool:
 
 
 def production_rust_files() -> list[Path]:
-    """All production Rust files under ``src/`` (tests excluded)."""
-
-    if not SRC_ROOT.is_dir():
-        return []
-    return sorted(p for p in SRC_ROOT.rglob("*.rs") if p.is_file() and not is_test_rs(p))
+    return [p for p in _sorted_rust_files() if not is_test_rs(p)]
 
 
 def operational_shell_scripts() -> list[Path]:
@@ -91,9 +87,17 @@ def operational_shell_scripts() -> list[Path]:
 
 
 def all_rust_files() -> list[Path]:
+    return list(_sorted_rust_files())
+
+
+def _sorted_rust_files() -> tuple[Path, ...]:
+    return run_cached("rust_files", _walk_rust_files)
+
+
+def _walk_rust_files() -> tuple[Path, ...]:
     if not SRC_ROOT.is_dir():
-        return []
-    return sorted(p for p in SRC_ROOT.rglob("*.rs") if p.is_file())
+        return ()
+    return tuple(sorted(p for p in SRC_ROOT.rglob("*.rs") if p.is_file()))
 
 
 def rel_posix(path: Path) -> str:
