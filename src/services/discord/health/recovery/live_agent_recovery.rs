@@ -84,27 +84,31 @@ pub(in crate::services::discord) async fn observe_and_execute(
             }
         }
         Some(ChannelRecoveryStatus::TakeoverPending | ChannelRecoveryStatus::RestorePending) => {}
-        _ if crate::services::discord::turn_evidence::o_owns(health.channel_id) => {}
         _ => {
+            let o_owned = crate::services::discord::turn_evidence::o_owns(health.channel_id);
             let turn = health
                 .mailbox_active_user_msg_id
                 .unwrap_or(health.channel_id)
                 .to_string();
-            let checkpoint = crate::services::discord::inflight::load_inflight_state_read_only(
-                &owner,
-                health.channel_id,
-            )
-            .map(|state| {
-                agent_recovery::CheckpointPayload::compact(
-                    "",
-                    state.user_text.chars().take(4000).collect::<String>(),
-                    state.full_response.chars().take(8000).collect::<String>(),
-                    "",
-                    Vec::new(),
-                    "Inspect the inherited workspace and continue the unfinished request.",
-                    state.user_text,
-                )
-            });
+            let checkpoint = (!o_owned)
+                .then(|| {
+                    crate::services::discord::inflight::load_inflight_state_read_only(
+                        &owner,
+                        health.channel_id,
+                    )
+                })
+                .flatten()
+                .map(|state| {
+                    agent_recovery::CheckpointPayload::compact(
+                        "",
+                        state.user_text.chars().take(4000).collect::<String>(),
+                        state.full_response.chars().take(8000).collect::<String>(),
+                        "",
+                        Vec::new(),
+                        "Inspect the inherited workspace and continue the unfinished request.",
+                        state.user_text,
+                    )
+                });
             let workspace = if let Some(shared) = registry
                 .shared_for_provider_on_channel(&owner, ChannelId::new(health.channel_id))
                 .await
@@ -119,29 +123,30 @@ pub(in crate::services::discord) async fn observe_and_execute(
             } else {
                 None
             };
-            let outcome = agent_recovery::observe_with_checkpoint_durable(
-                ObserveInput {
-                    channel_id: channel.clone(),
-                    primary_turn_id: turn.clone(),
-                    signal: DetectorSignal::Mailbox {
-                        kind: agent_recovery::mailbox_kind_from_name(
-                            snapshot.relay_stall_state.as_str(),
-                        ),
-                        elapsed_secs: health
-                            .mailbox_turn_age_secs
-                            .unwrap_or(0)
-                            .min(u64::from(u32::MAX)) as u32,
-                        claimed_turn: health.mailbox_has_cancel_token,
+            let spawned = !o_owned
+                && agent_recovery::observe_with_checkpoint_durable(
+                    ObserveInput {
+                        channel_id: channel.clone(),
+                        primary_turn_id: turn.clone(),
+                        signal: DetectorSignal::Mailbox {
+                            kind: agent_recovery::mailbox_kind_from_name(
+                                snapshot.relay_stall_state.as_str(),
+                            ),
+                            elapsed_secs: health
+                                .mailbox_turn_age_secs
+                                .unwrap_or(0)
+                                .min(u64::from(u32::MAX))
+                                as u32,
+                            claimed_turn: health.mailbox_has_cancel_token,
+                        },
                     },
-                },
-                checkpoint.clone(),
-                workspace.clone(),
-            )
-            .await;
-            if outcome.spawn.is_none()
-                && health.tmux_alive == Some(false)
-                && health.mailbox_has_cancel_token
-            {
+                    checkpoint.clone(),
+                    workspace.clone(),
+                )
+                .await
+                .spawn
+                .is_some();
+            if !spawned && health.tmux_alive == Some(false) && health.mailbox_has_cancel_token {
                 agent_recovery::observe_with_checkpoint_durable(
                     ObserveInput {
                         channel_id: channel.clone(),

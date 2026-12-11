@@ -153,7 +153,7 @@ async fn page_o_stall(shared: &Arc<SharedData>, provider: &ProviderKind, channel
     }
     let why = match binding_stall::observe_o_turn(shared, channel_id, Some(&turn))
         .await
-        .verdict()
+        .verdict
     {
         TranscriptBindingStall::ODeliveryStalled => {
             "O가 보낼 조각이 남았는데 몇 분째 전달 장부가 움직이지 않습니다"

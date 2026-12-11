@@ -53,6 +53,7 @@ async fn pass_on_a_drained_o_turn(
     turn_age_secs: u64,
     still_secs: u64,
     expect_page: bool,
+    o_caught_up: bool,
 ) {
     let _absence = watcher_respawn::lock_watcher_absence_for_test().await;
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
@@ -131,7 +132,9 @@ async fn pass_on_a_drained_o_turn(
         ),
     )
     .expect("rollout fixture");
-    let (dev, ino) = file_identity(&std::fs::metadata(&rollout).unwrap());
+    let rollout_meta = std::fs::metadata(&rollout).unwrap();
+    let (dev, ino) = file_identity(&rollout_meta);
+    let captured = if o_caught_up { rollout_meta.len() } else { 0 };
     let previous = tempdir.path().join("previous-rollout.jsonl");
     std::fs::write(&previous, "").unwrap();
     let old = filetime::FileTime::from_unix_time(chrono::Utc::now().timestamp() - 3_600, 0);
@@ -165,12 +168,15 @@ async fn pass_on_a_drained_o_turn(
             serial: 96,
             ..ChannelProgress::default()
         },
-        Some(SourceId {
-            session_id: "current-session".into(),
-            path: rollout,
-            dev,
-            ino,
-        }),
+        Some((
+            SourceId {
+                session_id: "current-session".into(),
+                path: rollout,
+                dev,
+                ino,
+            },
+            captured,
+        )),
     );
     binding_stall::o_witness_backdate_for_tests(channel.get(), 96, still_secs);
 
@@ -187,10 +193,13 @@ async fn pass_on_a_drained_o_turn(
     drop(guard);
     let logs = String::from_utf8_lossy(&captured.0.lock().unwrap()).into_owned();
 
-    assert!(
-        logs.contains("o_drained_turn_open"),
-        "the snapshot names the open mailbox:\n{logs}"
-    );
+    let verdict = if o_caught_up {
+        "o_drained_turn_open"
+    } else {
+        "o_delivery_stalled"
+    };
+    assert!(logs.contains(verdict), "{verdict}:\n{logs}");
+    assert_eq!(logs.contains("o_drained_turn_open"), o_caught_up, "{logs}");
     assert!(
         !logs.contains("STALL-WATCHDOG: shadow_verdict"),
         "the capture axis is not judged for an O-owned channel:\n{logs}"
@@ -246,10 +255,15 @@ async fn pass_on_a_drained_o_turn(
 
 #[tokio::test]
 async fn a_drained_o_turn_pages_without_the_capture_axis_despite_a_self_refreshed_row() {
-    pass_on_a_drained_o_turn(ChannelId::new(7_333_401), 1_800, 400, true).await;
+    pass_on_a_drained_o_turn(ChannelId::new(7_333_401), 1_800, 400, true, true).await;
 }
 
 #[tokio::test]
 async fn a_drained_o_turn_younger_than_the_page_threshold_does_not_page_on_an_old_row() {
-    pass_on_a_drained_o_turn(ChannelId::new(7_333_411), 450, 350, false).await;
+    pass_on_a_drained_o_turn(ChannelId::new(7_333_411), 450, 350, false, true).await;
+}
+
+#[tokio::test]
+async fn an_o_turn_whose_transcript_end_o_never_captured_is_not_drained() {
+    pass_on_a_drained_o_turn(ChannelId::new(7_333_421), 900, 400, true, false).await;
 }

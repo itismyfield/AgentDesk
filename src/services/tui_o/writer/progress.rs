@@ -50,7 +50,7 @@ pub(super) fn position(
 pub struct Position {
     pub actor: u64,
     pub progress: ChannelProgress,
-    pub source: Option<SourceId>,
+    pub source: Option<(SourceId, u64)>,
 }
 
 type Board = Mutex<HashMap<u64, Position>>;
@@ -103,7 +103,7 @@ impl Publisher {
         });
     }
 
-    pub fn publish_source(&self, progress: ChannelProgress, source: Option<SourceId>) {
+    pub fn publish_source(&self, progress: ChannelProgress, source: Option<(SourceId, u64)>) {
         with_board(|board| {
             board.insert(
                 self.channel,

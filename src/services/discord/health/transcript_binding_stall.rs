@@ -115,8 +115,6 @@ pub(in crate::services::discord) struct TranscriptBindingStallView {
     /// Seconds since the turn now waiting began. A turn younger than the freeze threshold cannot
     /// have waited that long, whatever an older transcript's mtime says.
     pub turn_age_secs: Option<u64>,
-    /// Set when O posts this channel's body; the verdict is then O's, not the transcript's.
-    pub o: Option<OTurn>,
 }
 
 enum_labels!(
@@ -177,9 +175,6 @@ pub(in crate::services::discord) fn classify_transcript_binding_stall(
 ) -> TranscriptBindingStall {
     if !view.tmux_alive {
         return TranscriptBindingStall::None;
-    }
-    if let Some(o) = view.o {
-        return classify_o_turn(o, view.turn_age_secs, view.bound_transcript_idle_secs);
     }
     if !view.relay_attached {
         return TranscriptBindingStall::None;
@@ -322,7 +317,7 @@ impl TurnFacts {
             channel_id,
             turn_age_secs: turn_age_secs(mailbox, session.inflight_started_at().as_deref()),
             inflight_present: session.inflight_state_present,
-            o: None,
+            ..Self::default()
         }
     }
 }
@@ -331,7 +326,7 @@ impl TurnFacts {
 pub(super) struct OObservation {
     turn: OTurn,
     idle_secs: Option<u64>,
-    verdict: TranscriptBindingStall,
+    pub(super) verdict: TranscriptBindingStall,
 }
 
 pub(super) async fn observe_o_turn(
@@ -368,12 +363,6 @@ pub(super) async fn observe_o_turn(
     }
 }
 
-impl OObservation {
-    pub(super) fn verdict(self) -> TranscriptBindingStall {
-        self.verdict
-    }
-}
-
 /// Seconds since the younger of the mailbox turn's start and the inflight row's; either may be
 /// stale, and a turn cannot have waited longer than the newer of the two.
 pub(in crate::services::discord) fn turn_age_secs(
@@ -399,7 +388,6 @@ pub(in crate::services::discord) fn turn_age_secs(
 /// concern as [`resolve_bound_selector`] above — what transcript is delivery
 /// bound to, and is that transcript still alive — and because `snapshot.rs` sits
 /// against the 1000-line giant-file threshold.
-///
 pub(in crate::services::discord) fn resolve_transcript_binding_stall(
     provider_name: &str,
     tmux_session: Option<&str>,
@@ -409,18 +397,6 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
     tmux_session_alive: Option<bool>,
     turn: TurnFacts,
 ) -> TranscriptBindingStall {
-    let legacy_transcript_idle_secs = || {
-        bound_output_path
-            .map(std::path::Path::new)
-            .and_then(|path| std::fs::metadata(path).ok())
-            .and_then(|metadata| metadata.modified().ok())
-            .and_then(|modified| modified.elapsed().ok())
-            .map(|elapsed| elapsed.as_secs())
-    };
-    // Compare what delivery is bound to against what the running Claude process
-    // last told us it is writing. Both sides must be known: an unknown bound
-    // session, or a pane that never reported an adoption, is not evidence of
-    // anything and must fail closed to `None`.
     let hook_adopted_session_id =
         tmux_session.and_then(crate::services::tui_prompt_dedupe::hook_adopted_claude_session_id);
     let binding_session_is_superseded = match (
@@ -431,31 +407,32 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
         _ => false,
     };
     let o = turn.o.map(|observation| observation.turn);
-    let bound_transcript_idle_secs = turn
-        .o
-        .map_or_else(legacy_transcript_idle_secs, |observation| {
-            observation.idle_secs
-        });
-    let stall = turn.o.map_or_else(
-        || {
-            classify_transcript_binding_stall(TranscriptBindingStallView {
-                relay_attached,
-                // Unknown liveness must not alert: an unprobed pane is not evidence that
-                // a live TUI is being starved.
-                tmux_alive: tmux_session_alive == Some(true),
-                bound_transcript_idle_secs,
-                inflight_present: turn.inflight_present,
-                rotation_pending: tmux_session.is_some_and(|tmux| {
-                    crate::services::tui_prompt_dedupe::claude_session_rotation_for_tmux(tmux)
-                        .is_some()
-                }),
-                binding_session_is_superseded,
-                turn_age_secs: turn.turn_age_secs,
-                o,
+    let (stall, bound_transcript_idle_secs) = if let Some(observation) = turn.o {
+        (observation.verdict, observation.idle_secs)
+    } else {
+        let idle = bound_output_path
+            .and_then(|path| {
+                std::fs::metadata(path)
+                    .ok()?
+                    .modified()
+                    .ok()?
+                    .elapsed()
+                    .ok()
             })
-        },
-        OObservation::verdict,
-    );
+            .map(|elapsed| elapsed.as_secs());
+        let view = TranscriptBindingStallView {
+            relay_attached,
+            tmux_alive: tmux_session_alive == Some(true),
+            bound_transcript_idle_secs: idle,
+            inflight_present: turn.inflight_present,
+            rotation_pending: tmux_session.is_some_and(|tmux| {
+                crate::services::tui_prompt_dedupe::claude_session_rotation_for_tmux(tmux).is_some()
+            }),
+            binding_session_is_superseded,
+            turn_age_secs: turn.turn_age_secs,
+        };
+        (classify_transcript_binding_stall(view), idle)
+    };
     let key = if o.is_some() {
         format!("{provider_name}\u{1f}{}", turn.channel_id)
     } else {
@@ -528,7 +505,6 @@ mod tests {
             rotation_pending: false,
             binding_session_is_superseded: false,
             turn_age_secs: None,
-            o: None,
         }
     }
 

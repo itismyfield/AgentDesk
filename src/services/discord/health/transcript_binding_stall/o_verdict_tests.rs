@@ -6,23 +6,6 @@ use crate::services::tui_o::writer::progress::{ChannelProgress, Publisher};
 
 const T: u64 = BOUND_TRANSCRIPT_FROZEN_ALERT_SECS;
 
-fn o_view(
-    witness: OWitness,
-    turn_open: bool,
-    turn_age: u64,
-    idle: u64,
-) -> TranscriptBindingStallView {
-    TranscriptBindingStallView {
-        relay_attached: true,
-        tmux_alive: true,
-        bound_transcript_idle_secs: Some(idle),
-        inflight_present: true,
-        turn_age_secs: Some(turn_age),
-        o: Some(OTurn { witness, turn_open }),
-        ..Default::default()
-    }
-}
-
 fn seen(debt: usize, unsealed: bool, still_secs: u64) -> OWitness {
     OWitness::Seen {
         debt,
@@ -35,7 +18,11 @@ fn seen(debt: usize, unsealed: bool, still_secs: u64) -> OWitness {
 /// further, and the mailbox kept the turn open for 30 minutes.
 #[test]
 fn the_drained_turn_left_open_alerts_as_an_open_mailbox() {
-    let stall = classify_transcript_binding_stall(o_view(seen(0, false, 300), true, 306, 306));
+    let turn = OTurn {
+        witness: seen(0, false, 300),
+        turn_open: true,
+    };
+    let stall = classify_o_turn(turn, Some(306), Some(306));
     assert_eq!(stall, TranscriptBindingStall::ODrainedTurnOpen);
     assert!(stall.is_alerting());
     assert!(stall.describe().contains("mailbox still holds it open"));

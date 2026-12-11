@@ -114,7 +114,7 @@ impl<'a> Turn<'a> {
 
     pub fn delivery(&self, shared: &SharedData, channel: ChannelId) -> Option<Delivery> {
         let position = progress::read_position(channel.get())?;
-        let source = position.source.as_ref()?;
+        let (source, _) = position.source.as_ref()?;
         let (since, offset) = self.source_floor(shared, channel, source)?;
         let path = &source.path;
         let before = std::fs::metadata(path).ok()?;
@@ -137,12 +137,13 @@ impl<'a> Turn<'a> {
             DateTime::from_timestamp_nanos(latest_provider_record_unix_nanos(self.provider, path)?);
         let after = std::fs::metadata(path).ok()?;
         let current = progress::read_position(channel.get())?;
+        let (current_source, captured) = current.source.as_ref()?;
         if progressed < since
             || before.len() != after.len()
             || before.modified().ok()? != after.modified().ok()?
             || file_identity(&after) != (source.dev, source.ino)
             || current.actor != position.actor
-            || current.source.as_ref() != Some(source)
+            || current_source != source
         {
             return None;
         }
@@ -152,7 +153,8 @@ impl<'a> Turn<'a> {
             debt: current
                 .progress
                 .debt
-                .max(posts_in_flight(channel.get()).unwrap_or_default()),
+                .max(posts_in_flight(channel.get()).unwrap_or_default())
+                .max(usize::from(*captured < after.len())),
             unsealed: current.progress.unsealed || state != TuiTurnState::Idle,
             idle_secs: u64::try_from((Utc::now() - progressed).num_seconds()).ok()?,
         })
