@@ -452,7 +452,7 @@ impl RoutineStore {
         let candidate: Option<RoutineClaimCandidate> = sqlx::query_as(
             r#"
             SELECT id, agent_id, fallback_agent_id, max_retries,
-                   script_ref, name,
+                   COALESCE(script_ref, runner->>'program') AS script_ref, name,
                    execution_strategy, checkpoint, discord_thread_id, timeout_secs
             FROM routines
             WHERE id = $1

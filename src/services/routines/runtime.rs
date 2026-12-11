@@ -573,7 +573,11 @@ async fn close_action(
             last_result,
             next_due_at,
         } => {
-            let refusal = if agent_executor.is_none() {
+            let refusal = if store.run_execution_mode(&claimed.run_id).await?.as_deref()
+                == Some("script")
+            {
+                Some("agent_action_forbidden")
+            } else if agent_executor.is_none() {
                 Some("RoutineAction.agent requires RoutineAgentExecutor")
             } else if dm_user_id.is_some() && store.run_forbids_dm_override(&claimed.run_id).await?
             {

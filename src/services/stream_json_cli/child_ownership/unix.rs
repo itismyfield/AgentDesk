@@ -133,11 +133,14 @@ pub(super) fn spawn_daemon_child(
     command: &mut Command,
     cancel: &Arc<CancelToken>,
 ) -> io::Result<(std::process::Child, Admission)> {
-    let _ = cancel;
-    let admission = Admission {
-        id: Uuid::new_v4(),
-        unsettled: false,
-    };
+    let mut turns = FENCE.turns.lock().unwrap();
+    if turns.is_closed() {
+        return Err(io::Error::other("daemon child groups are shutting down"));
+    }
+    if cancel_requested(Some(cancel)) {
+        return Err(io::Error::other("daemon child cancelled before launch"));
+    }
+    let admission = turns.admit(cancel);
     let child = command.process_group(0).spawn()?;
     Ok((child, admission))
 }

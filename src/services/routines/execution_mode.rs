@@ -49,7 +49,8 @@ impl RoutineExecutionMode {
     /// provider capability rather than the legacy `headless_fresh_agents` flag.
     fn is_available(self) -> bool {
         match self {
-            Self::Headless | Self::Thread | Self::Channel | Self::Script => false,
+            Self::Headless | Self::Script => true,
+            Self::Thread | Self::Channel => false,
         }
     }
 }

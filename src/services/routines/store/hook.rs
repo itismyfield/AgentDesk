@@ -18,7 +18,7 @@ impl RoutineStore {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
             "SELECT id, agent_id, fallback_agent_id, max_retries,
-                    script_ref, name,
+                    COALESCE(script_ref, runner->>'program') AS script_ref, name,
                     execution_strategy, checkpoint, discord_thread_id, timeout_secs, runner, in_flight_run_id
              FROM routines WHERE id = $1 AND status = 'enabled' FOR UPDATE",
         )

@@ -58,6 +58,7 @@ pub(super) async fn run(
     timeout: Duration,
 ) -> (CommandResult, Option<DaemonChildAdmission>) {
     let cancel = Arc::new(CancelToken::new());
+    let mut guard = CancelOnDrop(Some(cancel.clone()));
     let task = tokio::task::spawn_blocking(move || {
         let mut command = isolated_command(Path::new(&program), Path::new(&cwd));
         command.args(&args);
@@ -77,6 +78,7 @@ pub(super) async fn run(
     let result = task
         .await
         .unwrap_or_else(|error| (failure("wait_error", error.to_string()), None));
+    guard.0 = None;
     result
 }
 
