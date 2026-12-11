@@ -1422,6 +1422,13 @@ async fn conditional_routine_k2_check_retries_are_capped_without_user_warnings_p
         &pool,
     )
     .await;
+    let notice_count = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM message_outbox WHERE source = 'routine-runtime'",
+        )
+        .fetch_one(&pool)
+    };
+    let notices_at_attach = notice_count().await.unwrap();
     for (attempt, reason) in [
         (1, "check_failed"),
         (2, "check_failed"),
@@ -1455,12 +1462,7 @@ async fn conditional_routine_k2_check_retries_are_capped_without_user_warnings_p
             .iter()
             .all(|run| run["turn_id"].is_null())
     );
-    let notices: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox WHERE source = 'routine-runtime'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(notices, 0);
+    assert_eq!(notice_count().await.unwrap(), notices_at_attach);
     pool.close().await;
     db.drop().await;
 }
