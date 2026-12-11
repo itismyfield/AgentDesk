@@ -659,3 +659,54 @@ fn a_later_history_generation_survives_an_older_writer_finishing_last() {
     join_within(older, WAIT_CAP).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), published);
 }
+
+fn passive_history(path: &Path, f: &Fixture, others: usize) {
+    let mut synthetic = f.history.json().unwrap();
+    let bound = synthetic["live"][0].clone();
+    let registration = bound["registration"].clone();
+    let mut entry = bound;
+    entry.as_object_mut().unwrap().remove("registration");
+    let mut passive: Vec<Value> = (0..others)
+        .map(|at| {
+            let mut other = registration.clone();
+            other["key"]["attempt"]["nonce"] = json!(format!("passive-{at}"));
+            other.as_object_mut().unwrap().remove("native_settlement");
+            json!({"registration": other, "entry": null, "state": "settled"})
+        })
+        .collect();
+    passive.push(json!({"registration": registration, "entry": entry, "state": "retained"}));
+    synthetic["live"] = json!([]);
+    synthetic["passive"] = json!(passive);
+    std::fs::write(path, synthetic.to_string()).unwrap();
+}
+
+#[test]
+fn native_lookups_in_a_7000_entry_passive_history_do_not_scan_every_entry() {
+    let (_runtime, dir) = scratch();
+    let path = dir.path().join("frames.json");
+    let f = Fixture::at(path.clone(), 80810301, true);
+    passive_history(&path, &f, 7000);
+    let history = Registry::at(path);
+    let ticket = &f.ticket;
+    history.ack_native_withdrawal_notice(NS, ticket).unwrap();
+    history.native_settlement(NS, ticket).unwrap();
+
+    let before = super::slots::tests::key_work();
+    for _ in 0..20 {
+        history.native_settlement(NS, ticket).unwrap();
+        history.native_ticket(NS, &ticket.key).unwrap();
+        history.native_boot_record(NS, ticket).unwrap();
+        history.source(NS, &ticket.key).unwrap();
+    }
+    let outcome = Fixture::outcome(Disposition::Executed);
+    assert!(history.record_native_outcome(NS, ticket, &outcome).unwrap());
+    assert_eq!(
+        history.native_settlement(NS, ticket).unwrap().outcome,
+        Some(outcome)
+    );
+    let work = super::slots::tests::key_work() - before;
+    assert!(
+        work < 7000,
+        "82 lookups did {work} key comparisons or hashes"
+    );
+}

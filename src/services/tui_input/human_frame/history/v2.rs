@@ -24,6 +24,7 @@ mod publication;
 mod read_stamp;
 pub(super) mod reader;
 mod retention;
+mod slots;
 
 /// A 64-bit content digest; equal digests stand for equal bytes.
 fn digest(bytes: &[u8]) -> u64 {
@@ -230,7 +231,7 @@ impl Snapshot {
                     .iter()
                     .filter_map(|p| p.registration.as_ref().map(|r| (r, p.entry.as_ref()))),
             )
-            .find(|(r, _)| r.namespace == namespace && r.key == *key)
+            .find(|(r, _)| slots::same_key(r, namespace, key))
     }
     /// The queue proved this attempt was never sent, so no native row can be its own.
     fn abandoned(&self, namespace: &str, key: &Value) -> bool {
@@ -238,7 +239,7 @@ impl Snapshot {
             p.state == collision::ABANDONED
                 && p.registration
                     .as_ref()
-                    .is_some_and(|r| r.namespace == namespace && r.key == *key)
+                    .is_some_and(|r| slots::same_key(r, namespace, key))
         })
     }
     fn entries(&self) -> impl Iterator<Item = (Option<&Registration>, &Entry)> {
