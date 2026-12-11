@@ -293,7 +293,11 @@ pub(super) fn launched_source(
     .map_err(|e| launch_error("session_start", e))?;
     if let Some(captured) = fence {
         runtime
-            .block_on(provider_resume_fence::release_pg(turn.pool, &captured))
+            .block_on(provider_resume_fence::release_pg(
+                turn.pool,
+                &captured,
+                &session_id,
+            ))
             .map_err(|error| launch_error("release_resume_fence", error))?;
     }
     attach(

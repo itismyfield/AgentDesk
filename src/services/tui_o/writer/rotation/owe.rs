@@ -414,17 +414,22 @@ impl NativeSources {
         let Ok(projection) = seed.projection() else {
             return false;
         };
-        let registrations: Vec<_> = registrations
-            .into_iter()
-            .filter(|r| r.ticket.channel_id == channel && !r.not_sent)
-            .map(|mut registration| {
-                registration.devices.extend_from_slice(devices);
-                registration
-            })
-            .collect();
+        let prepared = std::cell::OnceCell::new();
+        let registrations = || {
+            prepared
+                .get_or_init(|| {
+                    registrations
+                        .iter()
+                        .filter(|r| r.ticket.channel_id == channel && !r.not_sent)
+                        .cloned()
+                        .map(|r| super::super::input_facts::native::with_devices(r, devices))
+                        .collect::<Vec<_>>()
+                })
+                .as_slice()
+        };
         let generation = (revisions, channel, devices);
         let used = observe_memo::Use::Anchored;
-        let Ok(stamp) = seed.stamp(used, generation, &registrations) else {
+        let Ok(stamp) = seed.stamp(used, generation, registrations) else {
             return false;
         };
         let key = (
@@ -432,7 +437,7 @@ impl NativeSources {
             format!("{}:{devices:?}", stamp.fingerprint),
         );
         self.anchors
-            .settle(source, key, || projection.memberships(&registrations))
+            .settle(source, key, || projection.memberships(registrations()))
     }
 
     fn append(&mut self, source: &SourceId, record: &CapturedRecord) {
@@ -463,17 +468,25 @@ impl NativeSources {
             provider: crate::services::tui_o::shadow::ShadowProvider::Claude,
             source: source.clone(),
         };
-        let mut registrations = snapshot.registrations;
-        for registration in &mut registrations {
-            registration.devices.extend_from_slice(devices);
-        }
-        unbound(&binding, &registrations);
-        registrations.retain(|r| {
-            r.ticket.channel_id == channel && (r.ticket.source.is_none() || r.matches(&binding))
-        });
+        unbound(&binding, &snapshot.registrations, devices);
+        let prepared = std::cell::OnceCell::new();
+        let registrations = || {
+            prepared
+                .get_or_init(|| {
+                    snapshot
+                        .registrations
+                        .iter()
+                        .filter(|r| r.ticket.channel_id == channel)
+                        .cloned()
+                        .map(|r| super::super::input_facts::native::with_devices(r, devices))
+                        .filter(|r| r.ticket.source.is_none() || r.matches(&binding))
+                        .collect::<Vec<_>>()
+                })
+                .as_slice()
+        };
         let generation = (snapshot.registry_revisions.as_slice(), channel, devices);
-        let stamp = seed.stamp(observe_memo::Use::Observed, generation, &registrations)?;
-        let (evidence, barriers, receipts) = seed.analyzed(&registrations, stamp.spelled, raw)?;
+        let stamp = seed.stamp(observe_memo::Use::Observed, generation, registrations)?;
+        let (evidence, barriers, receipts) = seed.analyzed(registrations, stamp.spelled, raw)?;
         Ok((
             Observation {
                 binding,
@@ -648,8 +661,8 @@ impl<B: BindingEvents> Sources<B> {
         let native = self.native.as_ref()?;
         let origin = self.native_origin(source, record, None).ok()?;
         let snapshot = port.inner.snapshot(origin).await.ok()?;
-        for mut ticket in snapshot.registrations {
-            ticket.devices.clone_from(&observed.devices);
+        for ticket in snapshot.registrations {
+            let ticket = super::super::input_facts::native::with_devices(ticket, &observed.devices);
             let receipted = ticket.candidate && !ticket.receipts.is_empty();
             let Some(held) = ticket.ticket.source.clone().filter(|_| receipted) else {
                 continue;

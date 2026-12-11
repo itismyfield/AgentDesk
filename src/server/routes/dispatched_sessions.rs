@@ -110,6 +110,25 @@ pub async fn tmux_output(
         Path(id),
         Query(params),
         crate::services::discord::admin_host_guard::session_key_refusal_port,
+        false,
+    )
+    .await
+}
+
+/// GET /api/sessions/{id}/output?lines=N
+pub async fn session_output(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Query(params): Query<TmuxOutputQuery>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    crate::services::dispatched_sessions::tmux_output(
+        State(state),
+        headers,
+        Path(id),
+        Query(params),
+        crate::services::discord::admin_host_guard::session_key_refusal_port,
+        true,
     )
     .await
 }

@@ -106,6 +106,7 @@ async fn complete_parent(live: &PlaceholderLiveEvents, r: &Rig) -> bool {
     assert_eq!(collector::observe(&r.session).foreground, Foreground::Idle);
     let pending = crate::services::discord::tmux::sniff_background_agent_pending_for_completion(
         Some(&r.session),
+        true,
     )
     .await;
     live.push_status_event(
@@ -139,9 +140,10 @@ async fn async_ack_is_not_footer_completion_and_child_terminal_repairs_lost_stop
     for screen in ["", "  1 background task", "❯\ncontext\nfooter"] {
         tmux.show(screen);
         assert!(
-            crate::services::discord::tmux::sniff_background_agent_pending_for_completion(Some(
-                &r.session
-            ))
+            crate::services::discord::tmux::sniff_background_agent_pending_for_completion(
+                Some(&r.session),
+                true,
+            )
             .await
         );
     }

@@ -1154,8 +1154,6 @@ async fn start_reserved_headless_turn_admitted(
             .map(|(_, value)| value.parse::<u64>().unwrap_or(0))
     };
     // #1088: per-channel prompt-cache TTL (None|5|60). Only consumed by Claude.
-    let cache_ttl_minutes =
-        super::super::super::settings::resolve_cache_ttl_minutes(channel_id, None);
     let mut provider_execution_context = super::provider_isolation::execution_context(
         &provider,
         role_binding.as_ref(),
@@ -1234,7 +1232,6 @@ async fn start_reserved_headless_turn_admitted(
                                 compact_percent: compact_percent_for_claude,
                                 compact_lower_bound_tokens,
                                 compact_token_limit: compact_token_limit_for_codex,
-                                cache_ttl_minutes,
                                 dispatch_type: None,
                                 force_fresh: force_fresh_provider_session,
                                 submission: submission.as_ref(),

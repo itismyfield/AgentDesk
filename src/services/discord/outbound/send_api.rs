@@ -80,20 +80,8 @@ pub async fn handle_send_with_caller<'a>(
         }
         _ => None,
     };
-    let mut transcript_options = parse_transcript_options(&json);
-    let notice_class = json.get("notice_class").and_then(|value| value.as_str());
-    match notice_class
-        .map(str::parse::<super::notification_policy::NoticeClass>)
-        .transpose()
-    {
-        Ok(class) => transcript_options.notice_class = class,
-        Err(error) => {
-            return (
-                "400 Bad Request",
-                serde_json::json!({"ok": false, "error": error}).to_string(),
-            );
-        }
-    }
+    // Older callers may still include `notice_class`.
+    let transcript_options = parse_transcript_options(&json);
 
     send_message_with_backends_and_delivery_id_for_caller(
         registry,

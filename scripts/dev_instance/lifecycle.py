@@ -258,6 +258,8 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
     _bounds(wall_timeout, stop_grace, max_gateway)
     started = time.monotonic()
     manifest = validate(base, instance_id, ambient, check_ports=False)
+    if "claude_login" in manifest and resources is None:
+        raise InstanceError('a Claude login requires owned runtime resources')
     if profile_spec(manifest["profile"])["verified_run"]:
         # A missing frame is never a reason to fall back to the unverified legacy start.
         if resources is None:

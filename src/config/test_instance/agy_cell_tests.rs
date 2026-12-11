@@ -184,11 +184,13 @@ fn test_slot_binds_only_its_dedicated_directory_and_admits_by_metadata() {
         let config = super::super::read_json(&root.join("config/agentdesk.yaml")).unwrap();
         super::super::environment::load_for_test(&root, &manifest, &config).is_ok()
     };
-    assert!(loads(login(super::super::claude_slot::MODE, &slot)));
+    let data = root.join("home/.adk/profiles/claude/test-claude");
+    assert!(loads(login(super::super::claude_slot::MODE, &data)));
+    assert!(loads(login("default_active", &data)));
     for operating in [
         home.join(".claude"),
         home.join(".claude-swap-backup"),
-        root.join("home/.adk/profiles/claude/test-claude"),
+        slot.clone(),
         super::super::claude_slot::directory(&home, 3),
     ] {
         assert!(

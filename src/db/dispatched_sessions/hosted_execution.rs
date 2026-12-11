@@ -274,6 +274,12 @@ impl HostedObservation {
 pub enum HostedLookupKey<'a> {
     /// Full primary or alias session key.
     SessionKey(&'a str),
+    /// The same row and owner already resolved by the session output route.
+    OutputRow {
+        id: i64,
+        session_key: &'a str,
+        instance_id: Option<&'a str>,
+    },
     Canonical {
         provider: &'a str,
         identity: CanonicalSessionIdentity<'a>,
@@ -292,6 +298,11 @@ pub enum HostedLookup {
 /// Resolve exactly one sessions row by full key or exact canonical tuple, then read its record.
 pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -> HostedLookup {
     let resolved = match key {
+        HostedLookupKey::OutputRow {
+            id,
+            session_key,
+            instance_id,
+        } => return load_hosted_row_pg(pool, id, Some(session_key), instance_id).await,
         HostedLookupKey::SessionKey(session_key) if filled(&[session_key]) => {
             resolve_session_row_pg(pool, Some(session_key), None, None).await
         }
@@ -313,12 +324,24 @@ pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -
             );
         }
     };
+    load_hosted_row_pg(pool, session_id, None, None).await
+}
+
+async fn load_hosted_row_pg(
+    pool: &PgPool,
+    session_id: i64,
+    session_key: Option<&str>,
+    instance_id: Option<&str>,
+) -> HostedLookup {
     let row = sqlx::query(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution, status,
                 claude_session_id
-         FROM sessions WHERE id = $1",
+         FROM sessions WHERE id = $1
+           AND ($2::text IS NULL OR (session_key = $2 AND instance_id IS NOT DISTINCT FROM $3))",
     )
     .bind(session_id)
+    .bind(session_key)
+    .bind(instance_id)
     .fetch_optional(pool)
     .await;
     let row = match row {

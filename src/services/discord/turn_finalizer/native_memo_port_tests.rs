@@ -169,7 +169,7 @@ impl Rig {
     }
     fn receipts(&self) -> Vec<String> {
         let mut seen = (self.f.history.native_classification_registrations()).unwrap();
-        seen.remove(0).receipts
+        seen.remove(0).receipts.clone()
     }
     async fn custody(&self) {
         let (key, actor) = self.turn.clone();

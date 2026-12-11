@@ -398,34 +398,34 @@ impl Registry {
             let checked = check(cached.state().ok_or("history cache unavailable")?)?;
             let context = AtomicWriteContext::new("injected_frames_v2");
             let state = cached.state_mut().ok_or("history cache unavailable")?;
-            let encoded = apply(state, checked).and_then(|result| {
+            let applied = apply(state, checked).and_then(|result| {
                 if self.encode_fault.load(std::sync::atomic::Ordering::SeqCst) {
                     return Err("history encoding failed".to_string());
                 }
-                Ok((result, state.encode()?))
+                Ok((result, cached.changed()?))
             });
-            let (result, candidate) = match encoded {
+            let (result, shape) = match applied {
                 Ok(value) => value,
                 Err(error) => {
                     cached.clear();
                     return Err(error);
                 }
             };
-            if cached.raw() == Some(candidate.as_str()) {
+            let Some(shape) = shape else {
                 cached.measure();
                 self.confirm_native_durability()?;
                 return Ok(result);
-            }
-            match durable_publish::critical_publish_status(&self.path, &candidate, context) {
-                Ok(FlushStatus::Flushed) => {
-                    cached.published(candidate)?;
+            };
+            match cached.publish(&self.path, context) {
+                Ok((FlushStatus::Flushed, candidate)) => {
+                    cached.published(candidate, shape)?;
                     self.note_confirmed();
                     Ok(result)
                 }
                 status => {
-                    let old = cached.take_raw();
-                    if status.is_ok() {
-                        *pending = old.map(|raw| (raw, candidate));
+                    let old = cached.take_digest();
+                    if let Ok((_, candidate)) = status {
+                        *pending = old.map(|old| (old, candidate));
                     }
                     Err(PUBLICATION_UNCONFIRMED.into())
                 }
@@ -522,16 +522,15 @@ fn settlement_mut<'a>(
     namespace: &str,
     key: &Value,
 ) -> Result<&'a mut Settlement, String> {
+    let matches = |r: &Registration| r.namespace == namespace && r.key == *key;
+    let passive = (state.passive.iter()).position(|p| p.registration.as_ref().is_some_and(matches));
     state
         .live
         .iter_mut()
         .map(|b| &mut b.registration)
         .chain(state.planned.iter_mut())
-        .chain(state.passive.iter_mut().filter_map(|p| {
-            p.encoded = None;
-            p.registration.as_mut()
-        }))
-        .find(|r| r.namespace == namespace && r.key == *key)
+        .chain(passive.and_then(|at| state.passive[at].registration.as_mut()))
+        .find(|r| matches(r))
         .and_then(|r| r.native_settlement.as_mut())
         .ok_or_else(|| "native control registration missing".into())
 }
