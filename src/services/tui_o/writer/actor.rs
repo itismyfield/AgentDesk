@@ -569,6 +569,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         let open = self.writer.store().ledger().unresolved().is_some();
         if self.writer.is_stopped()
             || open
+            || !self.owed.is_empty()
             || !self.notice_raw_independent()
             || self.deriver.tool_card_debt() > 0
             || self.deriver.has_unsealed()
@@ -576,11 +577,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             return;
         }
         let protected = self.verified.as_ref().map(super::owed::protected);
+        let upload_input = self.deriver.upload_input_source();
         let collectable = self.sources.collectable().into_iter();
         let mut collectable = collectable.filter(|(source, _)| {
-            !protected
-                .as_ref()
-                .is_some_and(|keys| keys.contains(&source_key(source)))
+            upload_input != Some(source)
+                && !protected
+                    .as_ref()
+                    .is_some_and(|keys| keys.contains(&source_key(source)))
         });
         for (source, keep) in collectable.by_ref() {
             if !crate::services::tui_prompt_dedupe::codex_verified_o_source_allowed(

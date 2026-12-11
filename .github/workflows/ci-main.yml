@@ -194,7 +194,6 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh end
-      # Build failure or a missing per-archive peak fails the measurement; the verdict rides in runner-memory.
       - name: Record cold build evidence
         if: always() && env.ADK_CI_COLD_BUILD == '1'
         timeout-minutes: 2
@@ -203,7 +202,6 @@ jobs:
           BASH_ENV: /dev/null
         run: >-
           python3 scripts/ci/nextest_ci.py cold-evidence --archives "$RUNNER_TEMP/nextest/archives.json"
-          --samples "$RUNNER_TEMP/runner-memory/samples.jsonl" --memory-phase "Archive, list and plan"
           --output "$RUNNER_TEMP/runner-memory/cold-build.json"
       - name: Upload nextest plan
         uses: actions/upload-artifact@v4

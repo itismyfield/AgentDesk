@@ -45,7 +45,7 @@ pub(in crate::services::discord) struct Fixture {
     _confirmation: TestConfirmation,
     prior_binding_root: Option<PathBuf>,
     _ready: crate::config::TestEnvVarGuard,
-    _database: crate::db::auto_queue::test_support::TestPostgresDb,
+    _database: crate::db::test_postgres_db::TestPostgresDb,
     _hosts: crate::config::session_hosts::ForcedSessionHosts,
     _live: crate::config_live_reload::TestLiveGuard,
 }
@@ -66,7 +66,7 @@ impl Fixture {
             crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
         crate::config_live_reload::install(config);
         dedupe::reset_state_for_tests();
-        let database = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let database = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = database.connect_and_migrate().await;
         let (install, discord) =
             install_http::fixture_with_pool(ProviderKind::Codex, channel, Some(pool)).await;

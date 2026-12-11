@@ -312,9 +312,13 @@ fn unit_key(derived: &Derived) -> Option<&UnitKey> {
     }
 }
 
-/// Only a recorded Posted or a legitimate Excluded settles work; any other outcome is kept debt.
 pub(super) fn acked(ledger: &LedgerState, derived: &Derived) -> bool {
     match derived {
+        Derived::Piece(piece)
+            if piece.unit_key.kind == UnitKind::InputNotice && piece.index == 0 =>
+        {
+            ledger.input_notice_settled(&piece.unit_key)
+        }
         Derived::Piece(piece) | Derived::Image(piece, _) => {
             let latest = ledger.latest_piece(&piece.unit_key, piece.index);
             let posted =
@@ -371,8 +375,11 @@ pub(crate) async fn deliver_owed<P: DiscordPort, L: DeliveryLease, A: AlarmSink>
         });
         let behind = unit.as_ref().is_some_and(|unit| held_units.contains(unit))
             || episode.as_ref().is_some_and(|e| held_episodes.contains(e));
+        let already_uploaded = matches!(&work.derived,
+            Derived::Image(_, attachment) if attachment.already_uploaded);
         let record = match (&work.derived, &work.origin) {
             _ if behind => Err("held_behind_earlier_work"),
+            _ if already_uploaded => Ok(None),
             (Derived::Piece(_) | Derived::Image(..), None) => return,
             (Derived::Piece(_) | Derived::Image(..), Some(origin)) => {
                 admission::lookup(origin).map(Some)
@@ -397,7 +404,9 @@ pub(crate) async fn deliver_owed<P: DiscordPort, L: DeliveryLease, A: AlarmSink>
             continue;
         }
         match step {
-            Step::Done if acked(writer.store().ledger(), &log.work[at].derived) => {
+            Step::Done
+                if already_uploaded || acked(writer.store().ledger(), &log.work[at].derived) =>
+            {
                 if let Some(key) = card_key(&log.work[at].derived) {
                     log.card_members.remove(key);
                 }
