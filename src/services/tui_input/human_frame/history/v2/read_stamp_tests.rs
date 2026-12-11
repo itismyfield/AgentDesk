@@ -726,6 +726,46 @@ fn a_writer_that_reports_failure_leaves_its_change_out_of_a_later_publication() 
     );
 }
 
+#[test]
+fn a_native_read_after_an_unflushed_publication_does_not_return_the_unconfirmed_file() {
+    let (_runtime, dir) = scratch();
+    let path = dir.path().join("frames.json");
+    let f = Fixture::at(path.clone(), 80810601, true);
+    let _watch = Watch::new(
+        &path,
+        Plan {
+            fail: vec![Step::ParentSync],
+            ..Plan::default()
+        },
+    );
+    assert!(f.history.try_native_not_sent(NS, &f.ticket).is_err());
+    let read = f
+        .history
+        .try_native_control_settlement(NS, &f.ticket, |_| Ok(()));
+    assert_eq!(
+        read.err().as_deref(),
+        Some(super::super::publication::CONTROL_CANDIDATE_UNCONFIRMED)
+    );
+}
+
+#[test]
+fn a_failed_publication_stops_publishing_once_a_reader_settles_it() {
+    let (_runtime, dir) = scratch();
+    let path = dir.path().join("frames.json");
+    let f = Fixture::at(path.clone(), 80810602, true);
+    let watch = Watch::new(
+        &path,
+        Plan {
+            fail: vec![Step::FileSync],
+            ..Plan::default()
+        },
+    );
+    assert!(f.history.try_native_not_sent(NS, &f.ticket).is_err());
+    drop(watch);
+    let _ = f.history.source(NS, &f.ticket.key);
+    assert!(!f.history.state.cached.lock().unwrap().publishing());
+}
+
 fn passive_history(path: &Path, f: &Fixture, others: usize) {
     let mut synthetic = f.history.json().unwrap();
     let bound = synthetic["live"][0].clone();
