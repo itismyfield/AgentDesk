@@ -451,7 +451,8 @@ impl RoutineStore {
         let mut tx = self.pool.begin().await?;
         let candidate: Option<RoutineClaimCandidate> = sqlx::query_as(
             r#"
-            SELECT id, agent_id, fallback_agent_id, max_retries, script_ref, name,
+            SELECT id, agent_id, fallback_agent_id, max_retries,
+                   script_ref, name,
                    execution_strategy, checkpoint, discord_thread_id, timeout_secs
             FROM routines
             WHERE id = $1

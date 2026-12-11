@@ -363,12 +363,12 @@ mod tests {
     }
 
     #[test]
-    fn create_refuses_every_explicit_mode_until_its_runtime_exists() {
+    fn create_refuses_explicit_modes_without_a_runtime() {
         assert_eq!(
             definition_for_create(None, None, None, Some("daily.js")),
             Ok(None)
         );
-        for mode in ["headless", "thread", "channel", "script"] {
+        for mode in ["thread", "channel"] {
             let message = reason(definition_for_create(
                 Some(mode),
                 None,
@@ -443,13 +443,7 @@ mod tests {
             message.contains("requires execution_mode 'script'"),
             "{message}"
         );
-        let message = reason(definition_for_create(
-            Some("script"),
-            Some(&command),
-            None,
-            None,
-        ));
-        assert!(message.contains("not available"), "{message}");
+        assert!(definition_for_create(Some("script"), Some(&command), None, None).is_ok());
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -61,12 +61,18 @@ struct Runtime {
     generation: Generation,
     directory: PathBuf,
     held: AtomicBool,
-    turns: Mutex<Turns>,
-    drained: tokio::sync::Notify,
     _singleton: OwnedRuntimeRoot,
 }
 
 static RUNTIME: OnceLock<io::Result<Runtime>> = OnceLock::new();
+
+#[derive(Default)]
+struct Fence {
+    turns: Mutex<Turns>,
+    drained: tokio::sync::Notify,
+}
+
+static FENCE: LazyLock<Fence> = LazyLock::new(Fence::default);
 
 #[derive(Default)]
 struct Turns {
@@ -83,71 +89,82 @@ impl Turns {
 }
 
 pub(super) struct Admission {
-    runtime: &'static Runtime,
     id: Uuid,
     pub(super) unsettled: bool,
 }
 
 impl Drop for Admission {
     fn drop(&mut self) {
-        let mut turns = self.runtime.turns.lock().unwrap();
+        let mut turns = FENCE.turns.lock().unwrap();
         turns.unsettled |= turns.is_closed() && self.unsettled;
         turns.active.remove(&self.id);
         if turns.active.is_empty() {
-            self.runtime.drained.notify_waiters();
+            FENCE.drained.notify_waiters();
+        }
+    }
+}
+
+impl Turns {
+    fn admit(&mut self, token: &Arc<CancelToken>) -> Admission {
+        let id = Uuid::new_v4();
+        self.active.insert(id, token.clone());
+        Admission {
+            id,
+            unsettled: false,
         }
     }
 }
 
 pub(super) fn admit(cancel: &mut Option<Arc<CancelToken>>) -> io::Result<Option<Admission>> {
-    let Some(Ok(runtime)) = RUNTIME.get() else {
+    let Some(Ok(_)) = RUNTIME.get() else {
         return Ok(None);
     };
-    let mut turns = runtime.turns.lock().unwrap();
+    let mut turns = FENCE.turns.lock().unwrap();
     if turns.is_closed() {
         return Err(shutting_down());
     }
     let token = cancel.get_or_insert_with(|| Arc::new(CancelToken::new()));
-    let id = Uuid::new_v4();
-    turns.active.insert(id, token.clone());
-    Ok(Some(Admission {
-        runtime,
-        id,
+    Ok(Some(turns.admit(token)))
+}
+
+/// Spawns a daemon-owned group leader only while the fence is open; shutdown and restart cancel
+/// `cancel` and wait until the returned admission drops.
+pub(super) fn spawn_daemon_child(
+    command: &mut Command,
+    cancel: &Arc<CancelToken>,
+) -> io::Result<(std::process::Child, Admission)> {
+    let _ = cancel;
+    let admission = Admission {
+        id: Uuid::new_v4(),
         unsettled: false,
-    }))
+    };
+    let child = command.process_group(0).spawn()?;
+    Ok((child, admission))
 }
 
 pub(super) async fn shutdown() -> io::Result<()> {
-    let Some(Ok(runtime)) = RUNTIME.get() else {
-        return Ok(());
-    };
-    runtime.turns.lock().unwrap().closed = true;
-    cancel_and_drain(runtime, "sigterm").await
+    FENCE.turns.lock().unwrap().closed = true;
+    cancel_and_drain("sigterm").await
 }
 
-/// Keeps AGY fenced until the restart attempt exits or rolls back.
-pub struct RestartDrain(Option<&'static Runtime>);
+/// Keeps daemon child groups fenced until the restart attempt exits or rolls back.
+pub struct RestartDrain(());
 
 impl Drop for RestartDrain {
     fn drop(&mut self) {
-        if let Some(runtime) = self.0 {
-            runtime.turns.lock().unwrap().restart_fences -= 1;
-        }
+        FENCE.turns.lock().unwrap().restart_fences -= 1;
     }
 }
 
 pub async fn drain_for_restart() -> io::Result<RestartDrain> {
-    let Some(Ok(runtime)) = RUNTIME.get() else {
-        return Ok(RestartDrain(None));
-    };
-    runtime.turns.lock().unwrap().restart_fences += 1;
-    let drain = RestartDrain(Some(runtime));
-    cancel_and_drain(runtime, "deferred-restart").await?;
+    FENCE.turns.lock().unwrap().restart_fences += 1;
+    let drain = RestartDrain(());
+    cancel_and_drain("deferred-restart").await?;
     Ok(drain)
 }
 
-async fn cancel_and_drain(runtime: &Runtime, source: &str) -> io::Result<()> {
-    let active: Vec<_> = runtime
+async fn cancel_and_drain(source: &str) -> io::Result<()> {
+    let active: Vec<_> = FENCE
         .turns
         .lock()
         .unwrap()
@@ -160,11 +177,12 @@ async fn cancel_and_drain(runtime: &Runtime, source: &str) -> io::Result<()> {
     }
 
     loop {
-        let drained = runtime.drained.notified();
+        let drained = FENCE.drained.notified();
         {
-            let turns = runtime.turns.lock().unwrap();
+            let turns = FENCE.turns.lock().unwrap();
             if turns.active.is_empty() {
-                if runtime.held.load(Ordering::Acquire) || turns.unsettled {
+                let held = matches!(RUNTIME.get(), Some(Ok(runtime)) if runtime.held.load(Ordering::Acquire));
+                if held || turns.unsettled {
                     return Err(io::Error::other(
                         "agy --print shutdown settlement unconfirmed",
                     ));
@@ -232,8 +250,6 @@ impl Runtime {
             generation,
             directory,
             held: AtomicBool::new(held),
-            turns: Mutex::default(),
-            drained: tokio::sync::Notify::new(),
             _singleton: singleton.clone(),
         })
     }
@@ -558,7 +574,7 @@ pub(super) fn spawn(
         let runtime = runtime
             .as_ref()
             .map_err(|error| io::Error::other(error.to_string()))?;
-        let turns = runtime.turns.lock().unwrap();
+        let turns = FENCE.turns.lock().unwrap();
         if turns.is_closed() {
             return Err(shutting_down());
         }

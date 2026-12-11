@@ -1,4 +1,3 @@
-//! Routine handlers refuse explicit execution modes before any row is written.
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -17,7 +16,7 @@ async fn rows(pool: &sqlx::PgPool) -> Vec<Value> {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn explicit_modes_are_refused_with_422_and_leave_routines_untouched_pg() {
+async fn unavailable_modes_are_refused_and_headless_and_script_are_created_and_claimed_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let state = pg_route_state(pool.clone(), None);
@@ -38,12 +37,7 @@ async fn explicit_modes_are_refused_with_422_and_leave_routines_untouched_pg() {
     let routine_id = created["routine"]["id"].as_str().unwrap().to_string();
     let before = rows(&pool).await;
 
-    for mode in [
-        json!("headless"),
-        json!("thread"),
-        json!("channel"),
-        json!("script"),
-    ] {
+    for mode in ["thread", "channel"] {
         let body = json!({"script_ref": "other.js", "execution_mode": mode});
         let refused = attach_routine(
             State(state.clone()),
@@ -53,13 +47,7 @@ async fn explicit_modes_are_refused_with_422_and_leave_routines_untouched_pg() {
         .expect_err("explicit mode attach");
         assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "{mode}");
     }
-    for mode in [
-        json!("headless"),
-        json!("thread"),
-        json!("channel"),
-        json!("script"),
-        Value::Null,
-    ] {
+    for mode in [json!("thread"), json!("channel"), Value::Null] {
         let body = json!({"name": "renamed", "execution_mode": mode});
         let refused = patch_routine(
             State(state.clone()),
@@ -71,6 +59,35 @@ async fn explicit_modes_are_refused_with_422_and_leave_routines_untouched_pg() {
         assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "{mode}");
     }
     assert_eq!(rows(&pool).await, before, "refused requests must not write");
+
+    let store = crate::services::routines::RoutineStore::new_with_timezone_and_checkpoint_limit(
+        std::sync::Arc::new(pool.clone()),
+        "UTC",
+        4096,
+    );
+    for body in [
+        json!({"script_ref": "headless.js", "execution_mode": "headless"}),
+        json!({"name": "report", "execution_mode": "script",
+               "runner": {"kind": "command", "program": "/bin/sh", "args": ["-c", "true"], "cwd": "/tmp"}}),
+    ] {
+        let (status, _, Json(created)) = attach_routine(
+            State(state.clone()),
+            Json(serde_json::from_value(body.clone()).unwrap()),
+        )
+        .await
+        .expect("available explicit mode");
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let id = created["routine"]["id"].as_str().unwrap();
+        let claimed = store.claim_run_now(id).await.unwrap().expect("claim");
+        let mode: Option<String> = sqlx::query_scalar(
+            "SELECT run_spec ->> 'execution_mode' FROM routine_runs WHERE id = $1",
+        )
+        .bind(&claimed.run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(mode, body["execution_mode"].as_str().map(str::to_string));
+    }
 
     pool.close().await;
     db.drop().await;

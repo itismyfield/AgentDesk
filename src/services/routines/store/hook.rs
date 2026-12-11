@@ -17,7 +17,8 @@ impl RoutineStore {
     pub async fn claim_hook_run(&self, id: &str, token: &str, key: &str) -> Result<HookClaim> {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
-            "SELECT id, agent_id, fallback_agent_id, max_retries, script_ref, name,
+            "SELECT id, agent_id, fallback_agent_id, max_retries,
+                    script_ref, name,
                     execution_strategy, checkpoint, discord_thread_id, timeout_secs, runner, in_flight_run_id
              FROM routines WHERE id = $1 AND status = 'enabled' FOR UPDATE",
         )

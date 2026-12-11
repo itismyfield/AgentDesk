@@ -1,28 +1,49 @@
 use std::{
     io::{self, Read},
-    process::{Child, Output},
+    process::{Child, ExitStatus, Output},
     sync::mpsc,
     time::Duration,
 };
 
-/// Wait for process output and kill the child process group on timeout.
-pub fn wait_with_output_timeout(
-    child: Child,
-    timeout: Duration,
-    label: &str,
-) -> Result<Output, String> {
-    wait_for_output(child, timeout, label, Child::wait_with_output)
-        .map_err(|error| error.to_string())
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CapturedStream {
+    pub bytes: Vec<u8>,
+    pub total: u64,
 }
 
-/// Drain both pipes, retaining at most `limit` bytes per stream.
-pub fn wait_with_bounded_output_timeout(
+impl CapturedStream {
+    pub fn dropped(&self) -> u64 {
+        self.total - self.bytes.len() as u64
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupStop {
+    Exited,
+    TimedOut,
+    Cancelled,
+}
+
+#[derive(Debug)]
+pub struct GroupOutput {
+    pub status: ExitStatus,
+    pub stop: GroupStop,
+    pub stdout: CapturedStream,
+    pub stderr: CapturedStream,
+    pub capture_incomplete: bool,
+}
+
+pub fn capture_group_output(
     child: Child,
     timeout: Duration,
-    label: &str,
     limit: usize,
-) -> io::Result<Output> {
-    wait_for_output(child, timeout, label, move |mut child| {
+    _cancelled: impl Fn() -> bool,
+) -> io::Result<GroupOutput> {
+    let captured = |bytes: Vec<u8>| CapturedStream {
+        total: bytes.len() as u64,
+        bytes,
+    };
+    match wait_for_output(child, timeout, "command", move |mut child| {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let reader = std::thread::spawn(move || drain(stdout, limit));
@@ -36,7 +57,23 @@ pub fn wait_with_bounded_output_timeout(
             stdout,
             stderr: stderr?,
         })
-    })
+    }) {
+        Ok(output) => Ok(GroupOutput {
+            status: output.status,
+            stop: GroupStop::Exited,
+            stdout: captured(output.stdout),
+            stderr: captured(output.stderr),
+            capture_incomplete: false,
+        }),
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => Ok(GroupOutput {
+            status: std::os::unix::process::ExitStatusExt::from_raw(0),
+            stop: GroupStop::TimedOut,
+            stdout: CapturedStream::default(),
+            stderr: CapturedStream::default(),
+            capture_incomplete: false,
+        }),
+        Err(error) => Err(error),
+    }
 }
 
 fn drain(pipe: Option<impl Read>, limit: usize) -> io::Result<Vec<u8>> {

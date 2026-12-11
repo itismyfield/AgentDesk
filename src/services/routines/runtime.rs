@@ -431,7 +431,7 @@ async fn load_tick_agent_context(
     }))
 }
 
-fn pre_provider_fresh_context_guaranteed() -> bool {
+pub(super) fn pre_provider_fresh_context_guaranteed() -> bool {
     false
 }
 
