@@ -31,8 +31,6 @@ METRICS = (
     "largest_rss_bytes", "largest_hwm_bytes", "rustc_processes",
 )
 CRATE_TYPES = {"bin", "lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
-COMPILER_NAMES = {"rustc", "rustc-main"}
-TRACK_COMPILER_SESSIONS = os.environ.get("ADK_CI_COLD_BUILD") == "1"
 COPIED = ("metadata.json", "phase.json", "samples.jsonl")
 ARTIFACT_API = "/twirp/github.actions.results.api.v1.ArtifactService/"
 
@@ -92,19 +90,6 @@ def rustc_details(status, identity):
     return details
 
 
-def compiler_session(status):
-    try:
-        # Read the name and session together in case the PID was reused after reading status.
-        stat = status.with_name("stat").read_text(errors="replace")
-        name, _, tail = stat.partition("(")[2].rpartition(")")
-        state, _, _, session, *_ = tail.split()
-        if name in COMPILER_NAMES and state != "Z":
-            return int(session)
-    except (OSError, ValueError):
-        pass
-    return None
-
-
 def snapshot():
     values = dict.fromkeys(METRICS)
     errors = []
@@ -155,7 +140,6 @@ def snapshot():
     if limit_state == "unavailable" and not limits:
         errors.append("cgroup_limit_unavailable")
     rss_sum, peaks, names = 0, {}, []
-    compiler_sessions = set()
     for status in PROC.glob("[0-9]*/status"):
         try:
             with status.open(errors="replace") as stream:
@@ -169,10 +153,6 @@ def snapshot():
             continue
         if "Name" in fields:
             names.append(comm)
-        if TRACK_COMPILER_SESSIONS and comm in COMPILER_NAMES:
-            session = compiler_session(status)
-            if session is not None:
-                compiler_sessions.add(session)
         for field, metric in (("VmRSS", "rss"), ("VmHWM", "hwm")):
             parts = fields.get(field, "").split()
             if parts and parts[0].isdigit():
@@ -183,8 +163,6 @@ def snapshot():
                     peaks[metric] = (size, comm, status, identity)
     if names:
         values["rustc_processes"] = names.count("rustc")
-    if TRACK_COMPILER_SESSIONS:
-        values["rustc_sessions"] = sorted(compiler_sessions)
     if "rss" in peaks:
         values["rss_sum_bytes"] = rss_sum
     details = {}
